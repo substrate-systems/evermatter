@@ -65,6 +65,8 @@ PART = membership.PART_EDGE
 #: Why a file's scopes are not evaluated here: the kernel reads them from a source that the plan does not read.
 FROM_CONTAINER = "scopes_from_a_document_container"
 FROM_COMPANION = "scopes_from_a_companion"
+#: A retired page that the revert restores while the vault has class scopes: the audit holds no class lineage for it.
+RESTORED_UNDER_CLASS_SCOPES = "restored_page_under_class_scopes"
 
 #: Why an edge breaks and what that does to the page's scopes. These are the plan's own report values.
 FRAME_LEAVES_FRAMES_FOLDER = "frame_leaves_its_frames_folder"
@@ -246,6 +248,7 @@ class Disclosure:
             + skipped[FROM_COMPANION]
             + skipped["membership_unresolved_today"]
             + skipped["membership_unresolved_after"]
+            + skipped[RESTORED_UNDER_CLASS_SCOPES]
         )
 
     def figures(self) -> dict[str, int | None]:
@@ -836,6 +839,7 @@ def build(
         FROM_COMPANION: 0,
         "membership_unresolved_today": 0,
         "membership_unresolved_after": 0,
+        RESTORED_UNDER_CLASS_SCOPES: 0,
         "outside_the_managed_folder": sum(entry.files for entry in plan.outside) - len(plan.outside_files),
     }
     scopes: list[ScopeDiff] = []
@@ -985,7 +989,8 @@ def _count_members(reading: _Reading, not_evaluated: dict[str, int]) -> tuple[in
             before = frozenset() if item in restored else today.scopes(item)
             if item in restored and policy.class_scope_ids:
                 # A scope may rely on lineage derived after this hub was retired. The audit proves only its bytes.
-                then = None
+                not_evaluated[RESTORED_UNDER_CLASS_SCOPES] += 1
+                continue
             else:
                 then = after.scopes(item) if item in after_paths else frozenset()
             if before is None or then is None:

@@ -377,6 +377,7 @@ class LinkRewriter:
                     scan, page, region, read.get(start, inner), start,
                     restore=actions.get(start), preserve_valid=preserve_valid, written=inner,
                     quoting=quoting.get(start, ""), unlinks=unlinks,
+                    embedded=region == "body" and text[max(start - len(_OPEN) - 1, 0):start - len(_OPEN)] == "!",
                 )
         if counts.edits > before:
             counts.edit_pages += 1
@@ -385,12 +386,12 @@ class LinkRewriter:
     def _plan_link(
         self, scan: LinkScan, page: str, region: str, inner: str, start: int, *,
         restore: str | None = None, preserve_valid: bool = False, written: str | None = None, quoting: str = "",
-        unlinks: bool = True,
+        unlinks: bool = True, embedded: bool = False,
     ) -> None:
         """Plan one link. `inner` is what the link reads as; `written` is its text in the page, when that differs.
 
         `quoting` is the quote that opens the frontmatter value holding the link: a recorded text is written for
-        that quoting, so it is checked by what it reads as.
+        that quoting, so it is checked by what it reads as. `embedded` marks a body link written as an embed (`![[`).
         """
         written = inner if written is None else written
         counts = scan.counts
@@ -415,11 +416,13 @@ class LinkRewriter:
         elif target.path in self._removed:
             counts.to_retired_pages += 1
             if region == "body" and unlinks:
-                # The whole link goes, so that the revert finds its text again from the span's own bytes.
+                # The whole link goes, so that the revert finds its text again from the span's own bytes. An embed's
+                # `!` goes with it, or the page would show a stray `!` before the text.
+                bang = "!" if embedded else ""
                 counts.edits += 1
                 scan.edits.append(LinkEdit(
-                    page, region, f"{_OPEN}{written}{_CLOSE}", obsidian_links.link_label(inner), start - len(_OPEN),
-                    target_path=target.path, unlinks=True,
+                    page, region, f"{bang}{_OPEN}{written}{_CLOSE}", obsidian_links.link_label(inner),
+                    start - len(_OPEN) - len(bang), target_path=target.path, unlinks=True,
                 ))
             else:
                 scan.retired_unlinkable.append(note)

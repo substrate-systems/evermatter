@@ -191,14 +191,15 @@ def test_retiring_the_notes_hub_cannot_drop_its_scope(renamed_note_vault, capsys
     assert refused.value.code == "RELAYOUT_DISCLOSURE_CHANGED"
 
 
-def test_a_class_scoped_hub_moves_as_a_page(stored, writer):  # noqa: F811
+def test_a_class_scoped_hub_keeps_its_notes_folder(stored, writer):  # noqa: F811
     hub = f"{KB}/Notes/index.md"
     restrict_external(stored, 'sensitivity: ["health"]')
     write.commit(writer, put(hub, b"---\nsensitivity: [health]\n---\n\n# Notes\n"))
     assert not projector.drain(stored, writer)
 
     planned = plan(stored)
-    assert planned.moved[hub] == "Notes index.md"
+    assert planned.moved[hub] == "Notes/index.md"
+    assert planned.kept_in_notes == (hub,)
     assert not planned.retired
     preflight.require_plan(planned)
 

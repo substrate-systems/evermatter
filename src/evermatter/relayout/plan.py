@@ -32,7 +32,7 @@ import posixpath
 import time
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 
 from .. import (
@@ -417,13 +417,10 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
             placements = _place_all(inventory, facts, registry)
             hubs = tuple(placement.current_path for placement in placements if _is_hub(placement))
             policy = policy_read[1]
-            if hubs and policy is not None and policy.class_scope_ids:
-                # The stored lineage follows a move. An absent hub has no live class proof when it is restored.
-                placements = [
-                    replace(placement, new_dir="", stem=PurePosixPath(note_types.ROOT_NOTES_HUB_PAGE).stem)
-                    if placement.current_path in hubs else placement for placement in placements
-                ]
-            else:
+            # With class scopes the hub keeps `Notes/index.md`: an absent hub has no live class proof when a revert
+            # restores it, and a new name would drop the `index.md` basename by which search, recall and the
+            # working set treat a page as navigation.
+            if not (policy is not None and policy.class_scope_ids):
                 retired = tuple(sorted(hubs))
                 placements = [placement for placement in placements if placement.current_path not in retired]
         allocations = layout.allocate(placements)

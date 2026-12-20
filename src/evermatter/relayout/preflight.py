@@ -11,6 +11,7 @@ from sqlite3 import Connection, DatabaseError
 from ..cli_ops import OpError
 from ..collection_store import chain, connection, custody, schema
 from ..vault_store import derivation, mode
+from . import disclosure as disclosure_module
 from .plan import RelayoutPlan
 
 
@@ -43,6 +44,13 @@ def require_plan(plan: RelayoutPlan) -> None:
             raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", disclosure.authority.unresolved)
         if disclosure.authority.changes:
             raise OpError("RELAYOUT_PATH_AUTHORITY_CHANGED", disclosure.authority.changes[0].resolution())
+    if disclosure is not None and disclosure.not_evaluated.get(disclosure_module.RESTORED_UNDER_CLASS_SCOPES):
+        raise OpError(
+            "RELAYOUT_DISCLOSURE_UNVERIFIED",
+            "Remove the sensitivity class scopes "
+            f"{', '.join(disclosure.class_scopes)} from the policy, revert, then add them back: "
+            "the retired Notes hub has no class lineage to restore under them.",
+        )
     if disclosure is None or disclosure.differences is None or disclosure.unevaluated_governed():
         raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", "Resolve the disclosure gaps named by relayout --plan.")
     if disclosure.untranslatable:

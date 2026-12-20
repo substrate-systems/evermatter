@@ -463,7 +463,7 @@ Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse 
 - **AND** no page moves
 
 ### Requirement: Relayout places every page by rule
-The relayout SHALL keep a page in an exempt or unregistered folder at its path relative to the managed root, so that only the wrapper segment drops. A `Notes/<X>` folder whose `<X>` names no registered area SHALL count as unregistered, so it keeps its `Notes/` level, and `--plan` SHALL list each such folder. A page directly in `Notes/` SHALL move to the managed root. The plan SHALL list the nested Notes hub under `retired_pages` when the vault has no sensitivity class scopes. When it has class scopes, the plan SHALL move the page to `Notes index.md` at the vault root and keep its identity and inbound links. Other generated navigation pages directly in `Notes/` SHALL keep their folder, and the plan SHALL list them under `kept_in_notes`. The relayout SHALL flatten each partition folder below the group level into the group folder, or into the area when the area has no group folder. It SHALL keep every fixed name, and SHALL give every existing derived name the form of the vault's resolved filename style, which is `title` by default in `root`, with the date prefix taken from the page's recorded date, unique across the vault. A page named after the file it describes SHALL keep its name: the page `<file name>.md` of any file, and the page `<stem>-notes.md` of an unprotected Markdown original. A Markdown original that carries its own type and title SHALL keep its name together with its `<file name>.md` page. `--plan` SHALL report two fixed names that would take a single path. `--apply` SHALL refuse and name any page that the plan cannot map to exactly a single new path, including those pages.
+The relayout SHALL keep a page in an exempt or unregistered folder at its path relative to the managed root, so that only the wrapper segment drops. A `Notes/<X>` folder whose `<X>` names no registered area SHALL count as unregistered, so it keeps its `Notes/` level, and `--plan` SHALL list each such folder. A page directly in `Notes/` SHALL move to the managed root. The plan SHALL list the nested Notes hub under `retired_pages` when the vault has no sensitivity class scopes. When it has class scopes, the hub SHALL keep `Notes/index.md` with its identity and inbound links. Every other generated navigation page directly in `Notes/` SHALL keep its folder too, and the plan SHALL list them under `kept_in_notes`. The relayout SHALL flatten each partition folder below the group level into the group folder, or into the area when the area has no group folder. It SHALL keep every fixed name, and SHALL give every existing derived name the form of the vault's resolved filename style, which is `title` by default in `root`, with the date prefix taken from the page's recorded date, unique across the vault. A page named after the file it describes SHALL keep its name: the page `<file name>.md` of any file, and the page `<stem>-notes.md` of an unprotected Markdown original. A Markdown original that carries its own type and title SHALL keep its name together with its `<file name>.md` page. `--plan` SHALL report two fixed names that would take a single path. `--apply` SHALL refuse and name any page that the plan cannot map to exactly a single new path, including those pages.
 
 Content outside the old wrapper SHALL stay at its path and stay unmanaged: Exomem SHALL index it for search where it indexes it today and SHALL NOT write it. The layout record SHALL list each such top-level entry under `unmanaged`. `--plan` SHALL list each of them with its links into the managed tree, which the relayout cannot repoint. A top-level entry whose name is an area's, `index.md` or `log.md` SHALL refuse `--apply` until the owner renames or removes it.
 
@@ -504,11 +504,12 @@ Content outside the old wrapper SHALL stay at its path and stay unmanaged: Exome
 - **THEN** the plan reports the lost member
 - **AND** apply refuses before writing the marker
 
-#### Scenario: A vault with sensitivity class scopes keeps the hub at the root
+#### Scenario: A vault with sensitivity class scopes keeps the hub in Notes
 - **WHEN** a `nested` vault has sensitivity class scopes
-- **THEN** the plan moves its Notes hub to `Notes index.md` at the root
-- **AND** the moved hub keeps its identity and inbound links
+- **THEN** the plan lists its Notes hub under `kept_in_notes` at `Notes/index.md`
+- **AND** the kept hub keeps its identity and inbound links
 - **AND** restricted reads still omit hand-written text and frontmatter from the listing
+- **AND** restricted search does not return the hub's text
 
 #### Scenario: An unregistered Notes folder keeps its path
 - **WHEN** a relayout plans a page in `Notes/Scratch/` and no compiled type has the area `Scratch`

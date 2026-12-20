@@ -1725,19 +1725,20 @@ _SCAFFOLD_LISTINGS = {
 def generated_listing_kind(vault_root: Path, rel_path: str) -> str | None:
     """Which generated listing ``rel_path`` is (`log`, `top`, `sources`, `notes`, `entities`), or None.
 
-    A relaid-out Notes hub keeps its listing behaviour at its new path.
+    A relayout keeps the Notes hub at `Notes/index.md` in a vault with class scopes; there it stays a listing.
     """
     compiled_parent = note_types.compiled_parent()
     kinds = {managed_join(page): kind for kind, page in _SCAFFOLD_LISTINGS.items() if kind != "notes"}
     if compiled_parent:
         kinds[managed_join("/".join((*compiled_parent, "index.md")))] = "notes"
-    elif rel_path == note_types.ROOT_NOTES_HUB_PAGE and _is_relaid_notes_hub(vault_root, rel_path):
+    elif (vault_name_key(rel_path) == vault_name_key(managed_join(note_types.NOTES_HUB_PAGE))
+          and _is_relaid_notes_hub(vault_root, rel_path)):
         return "notes"
     return kinds.get(rel_path)
 
 
 def _is_relaid_notes_hub(vault_root: Path, path: str) -> bool:
-    """Distinguish the moved listing from an ordinary note with the same name."""
+    """Distinguish the kept listing from an owner page that later took its path: the relayout record names its origin."""
     from . import memory_refs, relayout_record
     from .vault_store import read
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -991,7 +992,7 @@ def test_the_relayout_removes_the_notes_hub_and_the_revert_brings_it_and_its_lin
     hub = f"{KB}/Notes/index.md"
     hub_body = b"# Notes\n\nSurvey order, as I keep it: Alpha first, then Beta.\n\n- [[Alpha]]\n- [[Beta]]\n"
     aliased = b"# Harbour log\n\nThe order is on [[Notes/index#Survey|the notes hub]], read it first.\n"
-    plain = b"# Harbour chart\n\nStart from [[Notes/index]] and then the chart.\n"
+    plain = b"# Harbour chart\n\nStart from [[Notes/index]] and then the chart.\n\n![[Notes/index]]\n"
     pages = {
         f"{KB}/Notes/Harbour log.md": aliased,
         f"{KB}/Notes/Harbour chart.md": plain,
@@ -1017,21 +1018,27 @@ def test_the_relayout_removes_the_notes_hub_and_the_revert_brings_it_and_its_lin
     report = planned(capsys, stored)
     assert report["retired_pages"]["pages"]["items"] == [hub]
     assert report["kept_in_notes"]["pages"]["items"] == []
-    unlinks = {edit["page"]: (edit["old"], edit["new"]) for edit in report["link_edits"]["items"] if edit["unlinks"]}
+    unlinks = sorted(
+        (edit["page"], edit["old"], edit["new"]) for edit in report["link_edits"]["items"] if edit["unlinks"]
+    )
     assert report["counts"]["links_to_retired_pages"] == len(unlinks)
-    assert unlinks == {
-        f"{KB}/Notes/Harbour log.md": ("[[Notes/index#Survey|the notes hub]]", "the notes hub"),
-        f"{KB}/Notes/Harbour chart.md": ("[[Notes/index]]", "Notes/index"),
+    assert unlinks == sorted([
+        (f"{KB}/Notes/Harbour log.md", "[[Notes/index#Survey|the notes hub]]", "the notes hub"),
+        (f"{KB}/Notes/Harbour chart.md", "[[Notes/index]]", "Notes/index"),
+        (f"{KB}/Notes/Harbour chart.md", "![[Notes/index]]", "Notes/index"),
         # The scaffold's own top index links the hub with an alias, as `init` does for a root vault.
-        f"{KB}/index.md": (f"[[{KB}/Notes/index|Notes]]", "Notes"),
-    }
+        (f"{KB}/index.md", f"[[{KB}/Notes/index|Notes]]", "Notes"),
+    ])
 
     assert cli.main([*flags, "--apply", "--backup", str(backup), "--why", "Move the vault to the root layout"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "relayout_complete"
     with read.snapshot(stored) as snapshot:
         assert snapshot.page(hub) is None and snapshot.page("Notes/index.md") is None
         assert snapshot.page("Harbour log.md").body == aliased.replace(b"[[Notes/index#Survey|the notes hub]]", b"the notes hub")
-        assert snapshot.page("Harbour chart.md").body == plain.replace(b"[[Notes/index]]", b"Notes/index")
+        # An embed loses its `!` with the link.
+        assert snapshot.page("Harbour chart.md").body == plain.replace(b"![[Notes/index]]", b"Notes/index").replace(
+            b"[[Notes/index]]", b"Notes/index"
+        )
         # Only the hub's line changes shape: the sibling listings stay links, as `init` writes a root vault's index.
         assert b"- Notes \xe2\x80\x94 compiled material\n" in snapshot.page("index.md").body
         assert b"- [[Sources/index|Sources]]" in snapshot.page("index.md").body
@@ -1041,6 +1048,13 @@ def test_the_relayout_removes_the_notes_hub_and_the_revert_brings_it_and_its_lin
     assert not (stored / "Notes").exists()
     reverse_plan = planned_back(capsys, stored)
     assert reverse_plan["counts"]["restored_files"] == 1
+
+    # A class scope added after the retirement leaves the restored hub's membership unknown; the refusal names the fix.
+    restrict_external(stored, 'sensitivity: ["health"]')
+    with pytest.raises(OpError, match="Remove the sensitivity class scopes 01ARZ3NDEKTSV4RRFFQ69G5FAV"):
+        preflight.require_plan(plan(stored, layout.Layout.NESTED))
+    for folder in ("scopes", "rules"):
+        shutil.rmtree(stored / "_Governance" / folder)
 
     def occupy_the_hub_path(_session, _token, owner, change):
         write.commit(owner, change)
@@ -1072,18 +1086,18 @@ def test_the_relayout_removes_the_notes_hub_and_the_revert_brings_it_and_its_lin
     assert json.loads(capsys.readouterr().out)["status"] == "verified"
 
 
-def test_a_relaid_notes_hub_still_filters_its_owner_text_for_restricted_readers(
+def test_a_class_scoped_notes_hub_stays_a_listing_for_restricted_readers(
     stored, tmp_path, monkeypatch, capsys,  # noqa: F811
 ):
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
     restrict_external(stored, 'sensitivity: ["health"]')
     hub = f"{KB}/Notes/index.md"
-    moved = "Notes index.md"
-    paragraph = "The owner's handwritten navigation."
+    kept = "Notes/index.md"
+    paragraph = "The owner's handwritten quillwort navigation."
     frontmatter = "The owner's private heading"
     hub_body = (
         f"---\nexomem_id: 00000000-0000-4000-8000-000000000927\n"
-        f"editor_heading: {frontmatter}\n---\n\n# Notes\n\n{paragraph}\n"
+        f"editor_heading: {frontmatter}\n---\n\n# Notes\n\n{paragraph}\n\n- [[Notes/Withheld entry]] about the clinic\n"
     ).encode()
     hidden = f"{KB}/Notes/Withheld entry.md"
     backup = tmp_path / "layout.sqlite3"
@@ -1111,16 +1125,19 @@ def test_a_relaid_notes_hub_still_filters_its_owner_text_for_restricted_readers(
             page = writer_lease.invoke_command(read_memory, stored, path=path, include_raw=True)
             with pytest.raises(ValueError, match="^NOT_FOUND:"):
                 writer_lease.invoke_command(read_memory, stored, path=hidden_path)
+            # Search keeps a listing out by its `index.md` basename, for every reader.
+            found = commands.op_find(stored, query="quillwort", limit=15, graph=False, rerank=False)
         assert paragraph not in page["body"]
         assert paragraph not in (page.get("content") or "")
         assert frontmatter not in str(page.get("frontmatter"))
+        assert "quillwort" not in json.dumps(found)
 
     check_listing(hub, hidden)
     capsys.readouterr()
     flags = ["store-mode", "relayout", "--vault", str(stored), "--backup", str(backup)]
-    assert cli.main([*flags, "--apply", "--why", "Move the Notes index with its classification"]) == 0
+    assert cli.main([*flags, "--apply", "--why", "Keep the Notes index with its classification"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "relayout_complete"
-    check_listing(moved, "Withheld entry.md")
+    check_listing(kept, "Withheld entry.md")
     assert cli.main([*flags, "--verify"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "verified"
 

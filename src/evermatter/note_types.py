@@ -60,8 +60,6 @@ STEMS = frozenset({"slug", "dated", "started"})
 NOTES_FOLDER = "Notes"
 #: The `nested` layout's generated hub page, below the managed root.
 NOTES_HUB_PAGE = f"{NOTES_FOLDER}/index.md"
-#: A relayout keeps the hub as a root page when the vault uses class scopes.
-ROOT_NOTES_HUB_PAGE = f"{NOTES_FOLDER} index.md"
 # nosemgrep: ep-word-set -- The typed writer renders these project shapes; a pack entry picks one.
 PROJECT_FIELDS = frozenset({"single", "list"})
 #: The typed arguments the writer renders, each at the position code fixes: `lead` after `updated`,

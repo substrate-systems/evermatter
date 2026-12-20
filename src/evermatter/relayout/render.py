@@ -83,13 +83,17 @@ def outcome(plan: RelayoutPlan) -> str:
     """The sentence that states the plan's result, for a person or an agent to repeat."""
     counts = plan.counts()
     managed = kbdir.managed_root_rel(layout=kbdir.Layout.NESTED)
+    # A link in frontmatter, an append-only page or another owner's page stays a link, and the apply refuses it.
+    unlinked = sum(edit.unlinks for edit in plan.links.edits)
+    kept = len(plan.links.retired_unlinkable) + len(plan.collection_links.retired_unlinkable)
     parts = [
         f"Relayout plan from {plan.current.value} to {plan.target.value}: the content of {managed} moves to the vault root.",
         f"{counts['moved_files']} of {counts['files']} files move and {counts['renamed_files']} get a new file name.",
         *(
             [
                 "The relayout removes the nested Notes hub, keeps its bytes in the audit and turns"
-                f" {counts['links_to_retired_pages']} links to it into the text they showed."
+                f" {unlinked} links to it into the text they showed."
+                + (f" {kept} more links to it cannot become text; the plan names them." if kept else "")
             ]
             if counts["retired_files"] else []
         ),
