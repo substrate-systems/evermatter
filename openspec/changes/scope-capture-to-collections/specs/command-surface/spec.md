@@ -95,11 +95,11 @@ For an unrestricted caller, the stale-change check SHALL cover each overlay entr
 - **THEN** the restricted caller's next change is not refused as stale
 
 ### Requirement: Settings repair an unreadable collection settings file
-When the `capture-scopes` overlay cannot be read, `memory_settings` `{"repair": "capture-scopes"}` SHALL write the newest kept version that reads, else an empty overlay. Its reply SHALL name each lost change by time, reason and after-hash, and ask the owner to set it again. After a clear, it SHALL name the newest change and say that every value is gone. The repair SHALL be refused while the overlay reads. Until then, `change` and `reset` SHALL refuse a collection value, naming the repair.
+When the `capture-scopes` overlay fails to parse or its `entries` is not a mapping, `{"repair": "capture-scopes"}` SHALL write the newest kept version that reads, else an empty overlay. Its reply SHALL name each lost change by time and after-hash only and ask to set it again; after a clear, it says every value is gone. The repair SHALL be refused while the overlay reads. Until then, `change` and `reset` SHALL refuse a collection value, naming the repair.
 
 #### Scenario: A broken file is repaired
 - **WHEN** the overlay holds invalid YAML, an earlier kept version reads, and the owner calls the repair
-- **THEN** the overlay holds that kept version, and the reply names the newest kept version's change by time, reason and after-hash, says to set it again, and says which values now apply
+- **THEN** the overlay holds that kept version, and the reply names the newest kept version's change by time and after-hash, says to set it again, and says which values now apply
 
 #### Scenario: A repair that finds no readable version
 - **WHEN** the overlay holds invalid YAML, no kept version reads, and the owner calls the repair
