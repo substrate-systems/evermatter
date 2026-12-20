@@ -7,7 +7,7 @@
 
 ## 2. Proof
 
-- [ ] 2.1 Compare the old and new guidance in Claude and Codex, each with MCP alone and with hooks.
+- [ ] 2.1 Compare the old and new guidance in Claude and Codex, each with MCP alone and with hooks. Claude Code, one draw per case: with hooks the new guidance offered the exact line and saved it on the move-on turn without touching the profile (2 of 2; the old guidance saved nothing on that turn). With MCP alone the agent made no Evermatter calls. With setup's always-loaded instruction and no hooks, the agent recalled on every first turn, offered the line in 1 of 2 cases and saved it on the move-on turn in none. Codex: not run yet.
   Run the following cases on each client path. Inspect the stored state after each turn.
   - Under silent capture, state a missing goal in passing and defend a missing goal against a design in separate cases.
   - When the agent offers a line, check its exact words. The offered goal must be absent from notes and the profile that turn.
