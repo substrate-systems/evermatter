@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import media_models, runtime_resources
+from . import media_models, runtime_resources, speech_terms
 from .asr_facts import AsrFacts
 from .embedding_backend import ModelFilesUnavailable
 from .speech_tracks import Track
@@ -544,6 +544,7 @@ class OnnxWhisperBackend:
                     report.language_probability = probability if requested is None else None
                     report.duration_seconds = seek / rate
                     report.policy = f"decoding-{self.spec['decoding']['revision']}"
+                    report.terms = speech_terms.without_hint(vault_root)
                 if progress is not None and track is None:
                     progress.unlink(missing_ok=True)
 

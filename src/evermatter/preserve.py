@@ -2686,12 +2686,21 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         (_ASR_MODE_FIELD, text(asr.language_mode)),
         *languages,
         ("asr_decoding", text(asr.decoding)),
+        *([("asr_decoding_reason", text(asr.decoding_reason))] if asr.decoding_reason is not None else []),
         ("asr_speech_seconds", number(asr.speech_seconds, 2)),
         ("asr_duration_seconds", number(asr.duration_seconds, 2)),
         ("asr_policy", text(asr.policy)),
     ]
     if asr.unread_stretches is not None:
         fields.append(("asr_unread_stretches", str(asr.unread_stretches)))
+    # Which of the vault's speech terms decoded the recording, so a reader can tell one term list's transcript from another's.
+    if asr.terms is not None:
+        fields.append(("asr_terms", text(asr.terms)))
+    for field, count in (("asr_terms_used", asr.terms_used), ("asr_terms_dropped", asr.terms_dropped)):
+        if count is not None:
+            fields.append((field, str(count)))
+    if asr.terms_fingerprint is not None:
+        fields.append(("asr_terms_fingerprint", text(asr.terms_fingerprint)))
     if asr.tracks_policy is not None:
         fields.append(("asr_tracks_policy", text(asr.tracks_policy)))
     if asr.tracks_skipped is not None:

@@ -272,6 +272,24 @@ def test_the_detected_language_and_its_probability_are_reported(monkeypatch, vau
     assert (report.language, report.language_probability) == ("et", 0.75)
 
 
+def test_a_vault_s_speech_terms_are_reported_as_unused_by_this_engine(monkeypatch, vault):
+    """Catches a sidecar that hides that this engine ignored the vault's terms, so it reads as decoded with them."""
+    from _speech_terms import save_terms
+
+    from evermatter.asr_facts import AsrFacts
+
+    audio = _recording(vault)
+    backend, _window = _resumable_backend(monkeypatch, [])
+    _knows_languages(backend)
+    save_terms(vault, ["Zarnowick Halvery"])
+    report = AsrFacts()
+
+    segments, _label = backend.transcribe(audio, vault_root=vault, report=report)
+    list(segments)
+
+    assert report.terms == "unsupported-engine"
+
+
 def test_a_language_the_model_does_not_publish_is_refused(monkeypatch, vault):
     from evermatter.extract import UnsupportedLanguage
 

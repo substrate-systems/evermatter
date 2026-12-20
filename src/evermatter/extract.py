@@ -49,6 +49,7 @@ from . import (
     diarizer_sidecar,
     language_runs,
     runtime_resources,
+    speech_terms,
     speech_tracks,
 )
 from .asr_facts import (
@@ -661,6 +662,22 @@ def _resuming_pipeline(model, max_passes: int):
     return Resuming(model)
 
 
+def _speech_hint(model, vault_root: Path | None) -> speech_terms.Hint:
+    """The vault's speech terms that fit faster-whisper's hint budget, counted by the model's own tokenizer."""
+    listed = speech_terms.terms(vault_root)
+    if not listed:
+        return speech_terms.fit((), len, 0)
+
+    def encode(text: str) -> list[int]:
+        # As `WhisperModel.get_prompt` encodes the hint, through `Tokenizer.encode` on the model's own tokenizer.
+        return model.hf_tokenizer.encode(" " + text.strip(), add_special_tokens=False).ids
+
+    # `get_prompt` cuts a hint of `max_length // 2` tokens or more to one token less, mid-term: half the decoder's
+    # context stays for the transcript. A hint within that cut is never cut. The speech policy sets no
+    # `max_new_tokens` or `prefix`; a policy that set either would share this budget or drop the hint.
+    return speech_terms.fit(listed, encode, model.max_length // 2 - 1)
+
+
 def _start_decoding(
     model,
     policy: dict,
@@ -669,6 +686,7 @@ def _start_decoding(
     language: str | None,
     multilingual: bool,
     clips: list[tuple[float, float]] | None = None,
+    hotwords: str | None = None,
 ):
     """Begin one decode under the policy: `(segments, info, decoding path)`.
 
@@ -681,10 +699,14 @@ def _start_decoding(
 
     `clips` are stretches of speech, in seconds, that are decoded alone with voice-activity detection off,
     because they are speech already; the segments keep their place in the whole recording.
+
+    `hotwords` are the vault's speech terms that fit the hint budget (`_speech_hint`); without them the call is the
+    one it was before the terms existed.
     """
+    hint = {} if hotwords is None else {"hotwords": hotwords}
     if _runs_on_cuda(model):
         batched = policy["batched"]
-        options = dict(batched["options"])
+        options = {**batched["options"], **hint}
         if clips is not None:
             options.update(vad_filter=False, clip_timestamps=[{"start": start, "end": end} for start, end in clips])
         try:
@@ -703,7 +725,7 @@ def _start_decoding(
                 "batched decoding ran out of GPU memory at batch size %s; decoding this file sequentially",
                 batched["batch_size"],
             )
-    options = dict(policy["options"])
+    options = {**policy["options"], **hint}
     # The library needs word timestamps to apply the hallucination guard, so the two go together.
     if options.get("hallucination_silence_threshold") is not None:
         options["word_timestamps"] = True
@@ -787,7 +809,9 @@ class _SetDecoding:
     voting_windows: int = 0
 
 
-def _decode_in_set(model, policy: dict, audio, languages: tuple[str, ...]) -> _SetDecoding:
+def _decode_in_set(
+    model, policy: dict, audio, languages: tuple[str, ...], *, hotwords: str | None = None
+) -> _SetDecoding:
     """Read a recording that declares two or more languages, decoding each long stretch in its own.
 
     Detection runs on short windows, limited to the set (`language_runs.assign` decides). Only windows
@@ -818,7 +842,7 @@ def _decode_in_set(model, policy: dict, audio, languages: tuple[str, ...]) -> _S
         for language in assignment.languages:
             clips = [(run.start, run.end) for run in assignment.runs if run.language == language]
             segments, _info, path = _start_decoding(
-                model, policy, audio, language=language, multilingual=False, clips=clips
+                model, policy, audio, language=language, multilingual=False, clips=clips, hotwords=hotwords
             )
             lines.extend(segments)
             paths.add(path)
@@ -830,7 +854,9 @@ def _decode_in_set(model, policy: dict, audio, languages: tuple[str, ...]) -> _S
     # One language: today's decode, forced to it. With no speech window at all, the set's first language is
     # forced, so the engine never reads the file as a language outside the set.
     language = assignment.language or languages[0]
-    segments, _info, path = _start_decoding(model, policy, audio, language=language, multilingual=False)
+    segments, _info, path = _start_decoding(
+        model, policy, audio, language=language, multilingual=False, hotwords=hotwords
+    )
     return _SetDecoding(segments, language, seconds, speech, duration, path, **decided)
 
 
@@ -863,8 +889,12 @@ class FasterWhisperBackend:
                         if code is not None and code not in (supported := model.supported_languages):
                             raise UnsupportedLanguage(code, supported)
                     audio = _decode_audio_float32(path) if track is None else _decode_audio_float32(path, track)
+                    hint = _speech_hint(model, vault_root)
+                    if report is not None:
+                        report.terms, report.terms_used, report.terms_dropped = hint.state, hint.used, hint.dropped
+                        report.terms_fingerprint = hint.fingerprint
                     if languages:
-                        decoded = _decode_in_set(model, policy, audio, languages)
+                        decoded = _decode_in_set(model, policy, audio, languages, hotwords=hint.hotwords)
                         segments = decoded.segments
                         if report is not None:
                             report.language, report.languages = decoded.language, decoded.languages
@@ -873,7 +903,8 @@ class FasterWhisperBackend:
                             report.language_rule, report.voting_windows = decoded.rule, decoded.voting_windows
                     else:
                         segments, info, decoding = _start_decoding(
-                            model, policy, audio, language=language, multilingual=multilingual
+                            model, policy, audio, language=language, multilingual=multilingual,
+                            hotwords=hint.hotwords,
                         )
                         if report is not None:
                             report.language = getattr(info, "language", None)
@@ -953,6 +984,7 @@ class MlxWhisperBackend:
         result = mlx_whisper.transcribe(audio, path_or_hf_repo=MLX_WHISPER_MODEL, **options)
         if report is not None:
             report.language = result.get("language")
+            report.terms = speech_terms.without_hint(vault_root)
         segments = [_MlxSegment(s) for s in result.get("segments", [])]
         return segments, f"mlx-whisper:{MLX_WHISPER_MODEL}"
 

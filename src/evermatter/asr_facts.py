@@ -26,6 +26,17 @@ LANGUAGE_MODES = frozenset({LANGUAGE_MODE_SINGLE, LANGUAGE_MODE_MULTILINGUAL})
 DECODING_BATCHED = "batched"
 DECODING_SEQUENTIAL = "sequential"
 DECODING_PATHS = frozenset({DECODING_BATCHED, DECODING_SEQUENTIAL})
+#: Why a decode that could run batched ran sequentially: the GPU ran out of memory, or the tokens failed the check
+#: that reading on in a window needs.
+DECODING_OUT_OF_MEMORY = "out-of-memory"
+DECODING_TOKEN_CHECK = "token-check"
+DECODING_REASONS = frozenset({DECODING_OUT_OF_MEMORY, DECODING_TOKEN_CHECK})
+#: What the decode did with the vault's speech terms (`speech_terms`): received them, found none listed, or ran on an
+#: engine that takes no hint words.
+TERMS_APPLIED = "applied"
+TERMS_NONE = "none"
+TERMS_UNSUPPORTED_ENGINE = "unsupported-engine"
+TERMS_STATES = frozenset({TERMS_APPLIED, TERMS_NONE, TERMS_UNSUPPORTED_ENGINE})
 
 
 @dataclass
@@ -48,6 +59,15 @@ class AsrFacts:
     voting_windows: int | None = None
     #: The decoding path the backend ran; None when the backend does not say.
     decoding: str | None = None
+    #: Why a decode ran sequentially where it would have run batched (`DECODING_REASONS`); None otherwise.
+    decoding_reason: str | None = None
+    #: What the decode did with the vault's speech terms (`TERMS_STATES`); None when the backend does not say.
+    terms: str | None = None
+    #: How many of the listed terms the decode received, and how many the hint budget left out.
+    terms_used: int | None = None
+    terms_dropped: int | None = None
+    #: A hash of the applied terms in order (`speech_terms.fingerprint`); None when none was applied.
+    terms_fingerprint: str | None = None
     #: How many stretches of detected speech carry a mark in the transcript because no sure text came of them;
     #: None when the engine did not measure it.
     unread_stretches: int | None = None
@@ -79,7 +99,7 @@ class AsrFacts:
             raise ValueError("ASR facts must be a mapping of the known fields")
         texts = (
             "language", "language_source", "language_requested", "language_mode", "language_rule", "decoding", "policy",
-            "tracks_policy", "tracks_skipped",
+            "tracks_policy", "tracks_skipped", "decoding_reason", "terms", "terms_fingerprint",
         )
         numbers = ("language_probability", "speech_seconds", "duration_seconds")
         for key in texts:
@@ -98,7 +118,7 @@ class AsrFacts:
             )
         ):
             raise ValueError("ASR fact 'languages' must map each language code to seconds")
-        for key in ("voting_windows", "unread_stretches"):
+        for key in ("voting_windows", "unread_stretches", "terms_used", "terms_dropped"):
             count = value.get(key)
             if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 0):
                 raise ValueError(f"ASR fact {key!r} must be a count")
@@ -111,4 +131,8 @@ class AsrFacts:
             raise ValueError("ASR fact 'language_mode' is not a known mode")
         if value.get("decoding") not in (None, *DECODING_PATHS):
             raise ValueError("ASR fact 'decoding' is not a known decoding path")
+        if value.get("decoding_reason") not in (None, *DECODING_REASONS):
+            raise ValueError("ASR fact 'decoding_reason' is not a known reason")
+        if value.get("terms") not in (None, *TERMS_STATES):
+            raise ValueError("ASR fact 'terms' is not a known state")
         return cls(**value)

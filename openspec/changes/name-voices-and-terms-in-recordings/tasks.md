@@ -2,7 +2,7 @@
 
 - [ ] 1.1 Confirm that the restorative fix that makes the voice embedder load has merged, and build on its branch point. Do not repeat its readiness, `unavailable`, folding or no-turn changes.
 - [ ] 1.2 Replay the two hard cases with today's code on public or synthetic audio: a far-field speaker matched against a profile enrolled from close speech, and a line that spans a short interjection by another speaker. Use a public multi-speaker corpus with headset and distant channels, or mix a far-field interjection into a public recording. Record the cluster scores, the turn scores and the labels. Failure it catches: the build fixes cases that do not reproduce, or misses the real ones.
-- [ ] 1.3 Diagnose the restoring-wait complaint from the service's media log before building section 6: which case the answer was in (no throughput after a restart, or a wait for the slot) and what held the slot. If the cause is neither, return to the design (D12).
+- [x] 1.3 Diagnose the restoring-wait complaint from the service's media log before building section 6: which case the answer was in (no throughput after a restart, or a wait for the slot) and what held the slot. If the cause is neither, return to the design (D12).
 
 ## 2. Matching
 
@@ -26,8 +26,8 @@
 
 ## 4. Speech terms
 
-- [ ] 4.1 Add the `speech-terms` registry with an empty core pack, the vault overlay, and its `schema_memory` subject.
-- [ ] 4.2 Pass the leading whole terms that fit the hint budget as `hotwords` on both faster-whisper paths. Record `asr_terms`, the counts used and dropped, and `asr_terms_fingerprint`. Record `unsupported-engine` on onnx-asr and mlx-whisper.
+- [x] 4.1 Add the `speech-terms` registry with an empty core pack, the vault overlay, and its `schema_memory` subject.
+- [x] 4.2 Pass the leading whole terms that fit the hint budget as `hotwords` on both faster-whisper paths. Record `asr_terms`, the counts used and dropped, and `asr_terms_fingerprint`. Record `unsupported-engine` on onnx-asr and mlx-whisper.
 - [ ] 4.3 On public recordings, compare transcripts with and without the terms: one that says an uncommon proper noun, one in a language other than English, one that says a real word that sounds like a listed term, and two that never say the terms. Use a term list that fills the budget. Failure it catches: the hint has no effect, replaces a real word, or puts words into speech that never said them.
 
 ## 5. Person links and speaker lines

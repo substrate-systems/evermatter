@@ -415,6 +415,25 @@ def test_mlx_backend_forwards_a_requested_language(monkeypatch: pytest.MonkeyPat
     assert capture["options"] == {"language": "et"}
 
 
+def test_mlx_backend_reports_the_vault_s_speech_terms_as_unused(monkeypatch: pytest.MonkeyPatch, vault) -> None:
+    """Catches a sidecar that hides that mlx-whisper ignored the vault's terms, so it reads as decoded with them."""
+    from pathlib import Path
+
+    from _speech_terms import save_terms
+
+    from evermatter import extract
+    from evermatter.asr_facts import AsrFacts
+
+    _fake_fw_decode(monkeypatch, [0.0])
+    _fake_mlx(monkeypatch, [])
+    save_terms(vault, ["Zarnowick Halvery"])
+    report = AsrFacts()
+
+    extract.MlxWhisperBackend().transcribe(Path("clip.wav"), vault_root=vault, report=report)
+
+    assert report.terms == "unsupported-engine"
+
+
 def test_mlx_load_audio_falls_back_to_path_without_faster_whisper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

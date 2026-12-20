@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from _identity_pdf import make_pdf
+from _speech_terms import save_terms
 
 from evermatter import (
     asr_runtime,
@@ -636,7 +637,24 @@ def test_the_speech_policy_reaches_the_model_and_the_engine_decisions_are_record
     assert result.asr == asr_facts.AsrFacts(
         language="et", language_probability=0.91, language_source="detected", language_mode="single",
         decoding="sequential", speech_seconds=40.25, duration_seconds=61.5, policy=policy["revision"],
+        terms="none", terms_used=0, terms_dropped=0,
     )
+
+
+def test_a_cpu_decode_receives_the_vault_s_speech_terms_too(
+    monkeypatch: pytest.MonkeyPatch, decoded_audio: list[float], vault: Path
+) -> None:
+    """Catches speech terms that reach only the GPU's batched decode, so a host without a GPU never hears them."""
+    save_terms(vault, ["Zarnowick Halvery", "Quellbrook"])
+    model = _FakeWhisper([_FakeSeg("tere", 0.0, 1.0)], device="cpu")
+    model.hf_tokenizer = SimpleNamespace(encode=lambda text, add_special_tokens: SimpleNamespace(ids=list(text)))
+    model.max_length = 448
+    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
+
+    result = extract._transcribe(Path("x.wav"), "audio", vault)
+
+    assert model.calls[0][1]["hotwords"] == "Zarnowick Halvery, Quellbrook"
+    assert (result.asr.terms, result.asr.terms_used, result.asr.terms_dropped) == ("applied", 2, 0)
 
 
 @pytest.mark.parametrize(
