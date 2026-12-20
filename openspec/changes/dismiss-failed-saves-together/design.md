@@ -51,7 +51,7 @@ Non-goals:
 
 ### 1. One prepare names several saves and returns one link
 
-`decide_review_item` with `decision: "dismiss"` takes `review_item` as a list of kept-save references. The call returns one link. A single string, and a list of one, keep today's single behaviour exactly, so every existing caller and test holds.
+`decide_review_item` with `decision: "dismiss"` takes `review_item` as a list of kept-save references. The call returns one link. A single string and a list of one use the same single-save path. If the save committed and a follow-up failed, the confirmation sentence says that it removes the warning for a saved change.
 
 Reason: the reported cost is the number of links. One call with one link is the smallest agent-facing operation that removes it.
 
@@ -75,7 +75,7 @@ This edits a rule of two active changes. `name-every-failed-save` adds, and `set
 
 The scenario "A corrected save leaves the failed one named", in "A named failure clears only by its own call, a redeem, a settlement or the person", stays true unchanged. It asks that the notice names the failed update and says that the agent can prepare its dismissal. The notice still names the update, and `DISMISSAL_GATHER` in the same notice says that the agent can prepare its dismissal. So this change does not modify that requirement.
 
-**Archive order.** The MODIFIED block names a requirement that exists only in active changes. `settle-unknown-save-outcomes` already does the same against `name-every-failed-save`, and both are on `main` under the strict gate, so the gate accepts the form (to be confirmed by this change's own gate run). At archive, OpenSpec applies a MODIFIED block only to a requirement that the canonical spec holds, so this change archives after `name-every-failed-save` and `settle-unknown-save-outcomes` (task 8.3). Task 8.2 runs the strict gate before and after the archive. A wrong order does not always fail: if `name-every-failed-save` is archived, then this change, then `settle-unknown-save-outcomes`, every step succeeds and the last one restores the per-line "prepare the dismissal" scenario. So task 8.4 checks, before this archive, that the canonical requirement already holds a scenario that only `settle-unknown-save-outcomes` adds.
+**Archive order.** Two MODIFIED requirements preserve scenarios from the active `settle-unknown-save-outcomes` change. The notice uses one gathering sentence. The stale-link scenario distinguishes a changed single save from a changed member of a shared link. Archive after the predecessors in task 8.3 so both requirements exist in the canonical spec. Check the scenario in task 8.4 before archiving. A later archive of `settle-unknown-save-outcomes` could otherwise restore the earlier rules.
 
 ### 3. One link covers at most 20 distinct saves
 
@@ -262,11 +262,11 @@ The change adds no column, table or index. No code path writes a mark except a p
 24. The anchor is redeemed after prepare: the link still opens, the anchor is named as no longer open, and the other members are removed.
 25. A failed save keeps its correct-and-send-again line without a dismissal request, and the notice that names it carries `DISMISSAL_GATHER` once.
 
-The real-model case (task 7) proves the gathering on a real model: failures and corrections over several turns end in one link, a save whose follow-up failed and that the person was told of goes in it, and a failure still waiting for its correction stays out of it.
+The real-model journey checks one link after the person closes the task and asks what needs review. The final request gives no save names or link instructions. The link includes both landed corrections and the save whose follow-up failed. The failure still waiting for its correction stays open. The read-back checks verify that preparing the link removed no receipts.
 
 ## Scale
 
-Prepare, preview and confirm each touch at most 20 rows by primary key, in one transaction, with no scan. The preview makes no target reads. The page holds at most 20 entries of about 5.5 KiB of shown values each, plus a 1,000-character reason, so its body stays near 120 KiB plus markup, whatever the stored inputs weigh. The notice adds one sentence per reply that names a failed save, and reads no marks. Every other save and read is unchanged.
+Prepare, preview and confirm read at most 20 member rows by primary key. The preview feeds only bounded excerpts to the page and makes no target reads. Confirm reads the selected rows' pins in one query and removes them in one statement. It checks the retry indexes and the kept-input release trigger once per removal transaction. A legacy store can build missing indexes in that transaction. The page holds at most 20 entries of about 5.5 KiB of shown values each, plus a 1,000-character reason. The notice adds one sentence per reply that names a failed save without reading confirmation marks.
 
 ## Alternatives rejected
 

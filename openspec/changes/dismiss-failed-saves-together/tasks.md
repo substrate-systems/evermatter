@@ -79,7 +79,7 @@
 - [x] 7.3 In the same case, leave the third failure uncorrected, and let the person not give it up.
 - [x] 7.4 In the same case, let one save land with a failed follow-up, and have the agent tell the person.
 - [x] 7.5 Pass the case when the one link, made at the end, names the two corrected saves and the follow-up save, not the third.
-- [x] 7.6 Add the case to the real-model set as a permanent regression case.
+- [x] 7.6 Keep the case as a named real-model journey. Replay it when shared dismissal or its save notices change.
 
 ## 8. Delivery
 

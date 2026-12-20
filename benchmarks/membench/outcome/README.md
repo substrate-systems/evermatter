@@ -500,6 +500,8 @@ seconds, tokens and notional cost. The streams are `stream-s<NN>-t<M>.jsonl`. Fo
 PYTHONPATH=benchmarks:src python -m membench.outcome.incidents --arm branch=. --actor claude --surface mcp --repeats 1 --case skills-lifecycle-journey --run-root /var/tmp/exomem-outcome-evals/runs/skills-journey-<id>
 ```
 
+When shared dismissal or its save notices change, replay `--case dismiss-corrected-saves-and-saved-follow-up-together`.
+
 ### Release acceptance
 
 A release cut plays the journeys that say `acceptance: true` through `.github/workflows/acceptance.yml` and reads the

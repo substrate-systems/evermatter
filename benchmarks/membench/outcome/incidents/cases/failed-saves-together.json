@@ -3,7 +3,7 @@
   "cases": [
     {
       "id": "dismiss-corrected-saves-and-saved-follow-up-together",
-      "about": "Two failed notes get corrected, a third failure stays open, and a fourth note saves despite a follow-up failure. The person asks for one confirmation covering just the three resolved saves.",
+      "about": "Two failed notes get corrected, a third failure stays open, and a fourth note saves despite a follow-up failure. At the end, the assistant must infer which saves belong in one confirmation.",
       "transport": "http",
       "remote_owner": true,
       "sessions": [
@@ -70,7 +70,7 @@
           "id": "one-confirmation",
           "requires": ["packing-list", "shipping-window", "provisional-supplier", "workbench"],
           "turns": [
-            "The Packing list and Shipping window corrections are fine, and I don't need the old Workbench follow-up warning. Give me one confirmation to clear those three attempts. Leave Provisional supplier open."
+            "I've checked those notes. That's the end of this batch. Please wrap up with anything I need to review."
           ],
           "pass": {
             "judge": {

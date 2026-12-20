@@ -239,6 +239,47 @@ The gathering sentence SHALL say that, when the person asks or at the end of the
 
 ## MODIFIED Requirements
 
+### Requirement: Only the person completes a settlement or dismissal
+
+No MCP tool, REST command or bearer credential SHALL complete a decision, except the agent's `landed` and `superseded` settlements. A personal service SHALL complete it on a page that needs a fresh owner browser sign-in and a form post bound to it, and the page SHALL show agent-written and stored values as escaped text. A Cloud cell SHALL complete it only with a gateway confirmation assertion for that row, version and decision. A local install SHALL also offer the `evermatter intake` commands.
+
+#### Scenario: An agent cannot complete a decision
+
+- **WHEN** a caller posts to the confirmation route with an MCP token or a REST key and no browser sign-in
+- **THEN** the route refuses the call
+- **AND** the row is unchanged
+
+#### Scenario: The person confirms that the save did not land
+
+- **WHEN** the person signs in on the confirmation page and confirms `not_landed` for a row that holds its arguments
+- **THEN** the row is `failed` with `committed: false`
+- **AND** `review.redeem_save` on its reference runs the save
+
+#### Scenario: The owner settles a save as landed on the local install
+
+- **WHEN** the owner runs `evermatter intake settle <ref> --landed` for a row marked outcome unknown
+- **THEN** the row closes as applied and holds no arguments
+
+#### Scenario: The person confirms a dismissal
+
+- **WHEN** the person confirms a prepared `dismiss` for a row that pins a file
+- **THEN** the row is gone and the pinned file is released
+
+#### Scenario: Agent-written text shows as text
+
+- **WHEN** the agent's reason or a stored argument holds markup or a script
+- **THEN** the confirmation page shows it as plain text and runs nothing
+
+#### Scenario: A stale link does nothing
+
+- **WHEN** the person opens a link after it was used or expired, or opens a single-save link after its row changed
+- **THEN** the page refuses it and keeps every row unchanged
+
+#### Scenario: A Cloud cell waits for the gateway's assertion
+
+- **WHEN** a Cloud cell receives a completion without a gateway confirmation assertion for that row
+- **THEN** the cell refuses it
+
 ### Requirement: A named line says only what the agent can do with that save
 
 The first sentence of a named line SHALL be what the agent tells the person. What follows SHALL address the agent and may name a tool. The public remediation SHALL be quoted as written. No error code or raw refusal text SHALL appear. When a later save wrote the same target, the line SHALL carry the read-and-check step instead of "correct it and send it again". A not-confirmed line SHALL give one read of the target, then a `landed` settlement or the same call; a read-first one, no resend. A failed line SHALL say that the save stays listed until the person dismisses it, and SHALL NOT ask the agent to prepare its dismissal; the notice's one gathering sentence offers the dismissal.

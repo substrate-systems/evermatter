@@ -504,25 +504,25 @@ def _preview_dismissals(conn: Any, prepared: dict) -> dict[str, Any]:
 def _confirm_dismissals(conn: Any, prepared: dict) -> tuple[dict[str, Any], bool, tuple[str, ...]]:
     from . import write_intake
 
-    removed, left, clear, pins = [], [], [], []
-    kept_inputs = False
+    remove_ids, left, clear = [], [], []
     for intake_id, row, covered, reason in _dismissal_members(conn, prepared):
-        ref = write_intake.ref_for(intake_id)
         if reason is None:
-            pins.extend(write_intake_pins.held_by(conn, intake_id))
-            kept_inputs |= write_intake.delete_row(conn, intake_id)
-            removed.append(ref)
+            remove_ids.append(intake_id)
         else:
-            left.append({"ref": ref, "title": _text(row["title"]) if row is not None else None,
+            left.append({"ref": write_intake.ref_for(intake_id),
+                         "title": _text(row["title"]) if row is not None else None,
                          "reason": reason})
             if covered:
                 clear.append((intake_id,))
+    pins = write_intake_pins.held_by(conn, *remove_ids)
+    kept_inputs = write_intake.delete_rows(conn, *remove_ids)
     conn.executemany("UPDATE intake SET prepared_decision = NULL WHERE id = ?", clear)
+    removed = [write_intake.ref_for(intake_id) for intake_id in remove_ids]
     count = len(removed)
     summary = f"Removed {count} {'save' if count == 1 else 'saves'}."
     if left:
         summary += f" Left {len(left)} {'save' if len(left) == 1 else 'saves'} unchanged."
-    return {"user_summary": summary, "dismissed": removed, "left": left}, kept_inputs, tuple(pins)
+    return {"user_summary": summary, "dismissed": removed, "left": left}, kept_inputs, pins
 
 
 def _preview_target(vault_root: Path, row: Any) -> dict[str, Any] | None:
@@ -804,7 +804,7 @@ def _apply(
     ref = write_intake.ref_for(intake_id)
     if decision == DISMISS:
         pins = write_intake_pins.held_by(conn, intake_id)
-        kept_inputs = write_intake.delete_row(conn, intake_id)
+        kept_inputs = write_intake.delete_rows(conn, intake_id)
         return {
             "user_summary": "Dismissed: the kept save is removed.",
             "dismissed": ref,

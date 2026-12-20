@@ -5973,7 +5973,7 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
                     "`evermatter intake dismiss <ref> --effect-checked` before sending it again.",
                 )
             pins = write_intake_pins.held_by(conn, intake_id)
-            kept_inputs = delete_row(conn, intake_id)
+            kept_inputs = delete_rows(conn, intake_id)
     except FileNotFoundError:
         raise OpError(
             "QUEUED_WRITE_NOT_FOUND", f"no queued save {intake_id}", "List saves with `evermatter intake list`."
@@ -5984,11 +5984,13 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
     return {"dismissed": ref_for(intake_id)}
 
 
-def delete_row(conn: sqlite3.Connection, intake_id: str) -> bool:
-    """Delete one save inside the caller's write transaction.
+def delete_rows(conn: sqlite3.Connection, *intake_ids: str) -> bool:
+    """Delete the named saves inside the caller's write transaction.
 
     Returns True when kept originals may need release.
     """
+    if not intake_ids:
+        return False
     _add_retry_indexes(conn)
     kept_inputs = conn.execute(
         "SELECT 1 FROM sqlite_schema WHERE name = 'intake_input_preparations'"
@@ -5999,7 +6001,8 @@ def delete_row(conn: sqlite3.Connection, intake_id: str) -> bool:
         from .write_intake_inputs import install_release
 
         install_release(conn)
-    conn.execute("DELETE FROM intake WHERE id = ?", (intake_id,))
+    marks = ", ".join("?" for _ in intake_ids)
+    conn.execute(f"DELETE FROM intake WHERE id IN ({marks})", intake_ids)
     return kept_inputs
 
 
