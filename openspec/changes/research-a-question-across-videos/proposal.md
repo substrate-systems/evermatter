@@ -13,7 +13,7 @@ The closest option exists today. An agent with web search finds video links itse
 - A new typed tool, `find_videos`, searches a video platform for a question on a personal server. It returns candidates with title, channel, length, views, an approximate date and the link. Any detail may be `unknown`. It saves nothing.
 - The search runs in the contained resolver child as its own `search` step, with a checked query and limit, and no login. The parent rebuilds each link from the video's id.
 - A provider row gains a `search` attribute and a short `platform` name. The tool's platform list and its refusal come from those rows.
-- The media skill's front matter triggers on questions about what people or owners say about a product or topic. The server's opening instructions gain one clause for the same case, when saving is allowed.
+- The media skill's front matter triggers on questions about public experience or opinion of a product, a place or a public topic that the person's own memory does not answer. The server's opening instructions gain one clause for the same case, where `find_videos` is listed and saving is allowed.
 - The media skill describes the research order: search, captions, a small number of comments when the question needs them, passages read with `search_memory`, then an answer that cites each video and keeps commenters' reports apart from the video's claims.
 - The search reply says that the step cost nothing. The answer says how many videos and comments the agent read.
 

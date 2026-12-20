@@ -115,7 +115,7 @@ A failed or empty search SHALL answer at once with a reason that names what to d
 
 ### Requirement: A Personal Search Keeps The Query Private And Costs Nothing
 
-The query SHALL go from the person's server to the site only. The logs, the call ledger, the diagnostics and every error SHALL omit its text and any hash of it; the call ledger MAY keep its length. The reply SHALL say that the step cost nothing.
+The query SHALL go from the person's server to the site only. What the server keeps or logs (the logs, the call ledger and the diagnostics) SHALL omit its text and any hash of it; the call ledger MAY keep its length. A retry that a refusal names SHALL leave `topic` for the agent to fill. The reply SHALL say that the step cost nothing.
 
 #### Scenario: An extractor error names the query
 

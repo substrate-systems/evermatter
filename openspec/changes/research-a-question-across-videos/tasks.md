@@ -10,7 +10,7 @@
 
 ## 2. What starts research, and the skill
 
-- [ ] 2.1 Add the trigger for questions about what people or owners say about a product or topic to the media skill's front matter.
+- [ ] 2.1 Add the trigger for questions about public experience or opinion of a product, a place or a public topic that the person's own memory does not answer to the media skill's front matter. A question about the person's own circle, such as what a team said, must not match.
 - [ ] 2.2 Add the clause to the server's opening instructions, true on every deployment: it names `find_videos` only where listed, and is conditional on saving being allowed. Keep the instructions within their character limit.
 - [ ] 2.3 Add the research order to the media skill: subject terms without personal details, captions first, passages with `search_memory` limited to the saved Sources, a small comment count, `pending` parts, and the counts of videos and comments read. Limit `search_memory` to the saved videos with `filters={"page.frontmatter:/provider_id": {"$in": [<video ids>]}}`, and prove it at run time; if it fails, change the requirement before the build goes on. Say what to do where `find_videos` is not listed.
 - [ ] 2.4 Generate the skill's files and add the user note.

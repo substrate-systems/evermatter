@@ -10,7 +10,7 @@ The resolver (yt-dlp) can search YouTube with no login or key. Its search entrie
 
 **Goals:**
 - An agent on a personal server can answer a question from videos without the person pasting links.
-- A question about what people or owners say about a product or topic starts research, also in a client that defers tool texts.
+- A question about public experience or opinion of a product, a place or a public topic that the person's own memory does not answer starts research, also in a client that defers tool texts.
 - The answer cites each video and keeps commenters' reports apart from the video's claims.
 
 **Non-Goals:**
@@ -23,7 +23,7 @@ The resolver (yt-dlp) can search YouTube with no login or key. Its search entrie
 
 ### D1. Search is its own typed tool
 
-`find_videos(query, platform?, limit?)` returns candidates and saves nothing. The agent then calls `save_source(url, parts=...)` for each video it chooses.
+`find_videos(topic, platform?, limit?)` returns candidates and saves nothing. The agent then calls `save_source(url, parts=...)` for each video it chooses.
 
 The tool is a typed tool, not an operation of a door. Its hints are its own: read-only, idempotent, not destructive, open-world.
 
