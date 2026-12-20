@@ -188,7 +188,7 @@ def _source(root: Path, source_ref: str, caller: Any):
     return page
 
 
-def _unit_candidates(page: Any, selected: Any) -> tuple[list[Any], dict[str, str]]:
+def _unit_candidates(page: Any, selected: Any) -> tuple[list[Any], dict[str, tuple[str, ...]]]:
     relation_registry = selected.definitions.snapshots["relations"].typed if selected.definitions is not None else None
     candidates, categories = [], {}
     for unit in selected.document.units:
@@ -197,7 +197,7 @@ def _unit_candidates(page: Any, selected: Any) -> tuple[list[Any], dict[str, str
             for error in selected.document.errors if error.line is not None
         ):
             continue
-        categories[unit.unit_ref] = unit.category
+        categories[unit.unit_ref] = unit.resolved_categories
         candidates.append(working_set.LaneItem(
             role="", level="unit", ref=unit.unit_ref, path=page.rel_path, title=page.title,
             text=unit.content, lifecycle=page.status or "", updated=unit.as_of or "", anchor=page.rel_path,
@@ -220,7 +220,7 @@ def _method_refs(
     if selected.parent_source_hash != page.snapshot_hash:
         raise ValueError("method source changed during selection")
     categories = context_roles.projection_categories(context_roles.load_roles(root), "method")
-    if not any(unit.category in categories for unit in selected.document.units):
+    if not any(categories.intersection(unit.resolved_categories) for unit in selected.document.units):
         return ()
     candidates, category_by_ref = _unit_candidates(page, selected)
     if admitted is None:
@@ -230,7 +230,7 @@ def _method_refs(
     current = working_set_currency.annotate(admitted, status_basis=basis, visible=caller.visible)
     return tuple(
         item.ref for item in current
-        if category_by_ref[item.ref] in categories and not working_set_currency.state(item, status_basis=basis)[0]
+        if categories.intersection(category_by_ref[item.ref]) and not working_set_currency.state(item, status_basis=basis)[0]
     )
 
 

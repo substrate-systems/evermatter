@@ -12,6 +12,7 @@ ROW_TABLES = (
     "graph_dependencies",
     "graph_dependency_coverage",
     "graph_unit_links",
+    "graph_unit_categories",
 )
 
 

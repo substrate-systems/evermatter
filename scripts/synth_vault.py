@@ -47,6 +47,7 @@ def gen_dense_vault(
     sources: int = 0,
     relations: bool = False,
     ids: bool = False,
+    observations: bool = False,
 ) -> list[str]:
     """Write `n` densely cross-linked KB notes under `root`; return their rels.
 
@@ -63,7 +64,10 @@ def gen_dense_vault(
     caller writes byte-identical notes: `sources=k` writes k Source pages and
     has note i cite ``Sources/report-(i % k)`` (one-Source clusters of n/k
     notes); `relations` adds a ``## Relations`` line to the next note; `ids`
-    gives every note a deterministic ``exomem_id``.
+    gives every note a deterministic ``exomem_id``; `observations` gives every
+    note a ``## Observations`` section of two units, and every fourth note's
+    first unit two categories (``[requirement, constraint]``), so ``constraint``
+    is reached only as a second category.
     """
     rng = random.Random(seed)
     kb = root / "Knowledge Base"
@@ -101,6 +105,13 @@ def gen_dense_vault(
         authored = (
             f"\n## Relations\n\n- relates_to [[{rels[(i + 1) % n][:-3]}]]\n" if relations else ""
         )
+        if observations:
+            filed = "requirement, constraint" if i % 4 == 0 else "requirement"
+            authored += (
+                "\n## Observations\n\n"
+                f"- [{filed}] Note {i} keeps the topic gate shut at night ^gate\n"
+                f"- [fact] Note {i} records topic reading {i} ^reading\n"
+            )
         (root / rel).write_text(
             "---\n"
             f"{identity}"

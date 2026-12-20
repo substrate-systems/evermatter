@@ -41,7 +41,8 @@ from .vocabulary import instances
 # v15 resolves the same project keys in every language and routing projection.
 # v16 derives each skill page's type columns from `vault_skills.implied_type` when the page declares no `type`,
 # and its title columns and title link key from the skill's `name` when it has no frontmatter `title`.
-PARSER_VERSION = 16
+# v17 reads several categories on one unit, so a `[a, b]` line that was one category or plain text derives again.
+PARSER_VERSION = 17
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _GENERATION_SCHEMA = "exomem.semantic-unit.parent-generation.v5"
 _ACTIVE_PARENT_STATES: ContextVar[Mapping[str, SemanticParentIndexState] | None] = ContextVar(

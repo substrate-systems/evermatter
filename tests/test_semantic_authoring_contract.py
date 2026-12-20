@@ -45,8 +45,8 @@ COMPILED_DESTINATIONS = {
     "research-note": "Notes/Research",
 }
 EXPECTED_NORMATIVE_IDENTITY = (
-    13,
-    "sha256:68f1ebbbd1c228ffbc43295bfe79cddfdb9df99a61c9af3b3139d9e7e7372e3b",
+    14,
+    "sha256:cc3a82b4b704d1236fc4ed9cf391aa47c4fd7c419dae864893ff31d3382e615e",
 )
 PORTABLE_CORE_KEYS = [
     "action",
@@ -58,6 +58,7 @@ PORTABLE_CORE_KEYS = [
     "design",
     "fact",
     "finding",
+    "goal",
     "insight",
     "preference",
     "problem",
@@ -77,6 +78,7 @@ PORTABLE_ALIASES = {
     "designs": "design",
     "facts": "fact",
     "findings": "finding",
+    "goals": "goal",
     "insights": "insight",
     "open_question": "question",
     "open_questions": "question",
@@ -93,7 +95,7 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
     contract = semantic_authoring.build_semantic_authoring_contract().as_dict()
 
     assert contract["contract_id"] == "exomem.semantic-authoring"
-    assert contract["version"] == 13
+    assert contract["version"] == 14
     assert (contract["version"], contract["content_digest"]) == (
         EXPECTED_NORMATIVE_IDENTITY
     )
@@ -302,6 +304,9 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
         "rules": [
             "Use exactly one primary category; kind is the governed form, tags are "
             "secondary facets, and relations are typed edges.",
+            "Add a second category after the primary, as `- [requirement, constraint] ...` "
+            "or `category: requirement, constraint`, only when the statement must be found "
+            "under both.",
             "The rich form's category defaults to its kind, so `category: decision` is "
             "redundant when the kind is Decision.",
             "Create multiple distinct semantic observations and typed relations when the "
@@ -335,7 +340,7 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             ),
         },
     }
-    assert len(contract["portable_categories"]["core_keys"]) == 16
+    assert len(contract["portable_categories"]["core_keys"]) == 17
 
 
 def test_contract_digest_is_deterministic_and_covers_normative_content() -> None:
@@ -480,9 +485,9 @@ def test_concise_and_expanded_renderers_are_byte_stable_and_complete() -> None:
 
     portable = contract.portable_categories
     # The full concise projection carries the complete portable-category teaching:
-    # exact 16 core keys, exact aliases, the open escape, role-first/domain escape
+    # exact 17 core keys, exact aliases, the open escape, role-first/domain escape
     # guidance, both compact examples, and the rich example.
-    assert len(portable["core_keys"]) == 16
+    assert len(portable["core_keys"]) == 17
     for key in portable["core_keys"]:
         assert f"`{key}`" in concise
         assert f"`{key}`" in expanded

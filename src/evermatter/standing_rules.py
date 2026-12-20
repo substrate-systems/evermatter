@@ -1,6 +1,6 @@
 """The rules in force that the pages of a turn's slice record, each attributed to its page and dated.
 
-A unit is a rule in force only when its category or its kind carries the registry trait `standing`. The block reads
+A unit is a rule in force only when a category or its kind carries the registry trait `standing`. The block reads
 the pages the turn slice listed, so it is served even when the request deadline cuts task discovery. One batched unit
 query, capped in rows, finds the slice's pages that hold a standing unit; `session_units` then admits those pages'
 units from the pages' own bytes, under the rules the recorded positions follow. A unit that is also a position is
@@ -138,6 +138,11 @@ def unavailable(root: Path, caller: Any, reason: str, *, turn: str) -> dict[str,
     return block
 
 
+def is_rule(registry: semantic_language_registry.SemanticLanguageRegistry, unit: semantic_language_registry.TypedUnit) -> bool:
+    # A unit that is also a position is framed once, by the positions block.
+    return registry.unit_has(unit, TRAIT) and not registry.unit_has(unit, positions.TRAIT)
+
+
 def _compile(
     root: Path, caller: Any, *, slice_block: Mapping[str, Any], query: str, snapshot: Any, today: date, about: bool,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -163,8 +168,6 @@ def _compile(
     categories, kinds = registry.categories_with(TRAIT), registry.kinds_with(TRAIT)
     if not categories and not kinds:
         return _block("empty", about=about), [], []
-    # A unit that is also a position is framed once, by the positions block.
-    position_categories, position_kinds = registry.categories_with(positions.TRAIT), registry.kinds_with(positions.TRAIT)
     from . import context_task
     from .structured_filters import IndexCandidateClause
 
@@ -194,10 +197,7 @@ def _compile(
     types = note_types.Basis(root)
     admission = session_units.admit(
         root, caller, set(page_dates), lambda page: not positions.framed_elsewhere(page, types),
-        units=lambda unit: (
-            (unit.category in categories or unit.kind in kinds)
-            and unit.category not in position_categories and unit.kind not in position_kinds
-        ),
+        units=lambda unit: is_rule(registry, unit),
         keep_unproven=True, with_pairs=True,
     )
     supersession = CHECKED if admission.replacements == CHECKED else UNCHECKED

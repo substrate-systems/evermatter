@@ -3800,8 +3800,9 @@ def _finish_unit_candidates(
                 raise ValueError("SEMANTIC_PARENT_UNAVAILABLE")
             read, by_ref = current
             unit = by_ref.get(candidate.unit_ref)
+            # A change to any category is a change (D11), so the whole list is compared.
             if (unit is None or unit.fingerprint != candidate.fingerprint
-                    or (unit.category, unit.kind) != (candidate.category, candidate.kind)):
+                    or (unit.resolved_categories, unit.kind) != (candidate.resolved_categories, candidate.kind)):
                 raise ValueError("SEMANTIC_UNIT_CHANGED")
             verified = _semantic_unit_hit(
                 read.page, unit, bm25_rank=candidate.bm25_rank, bm25_score=candidate.bm25_score,
@@ -4062,6 +4063,11 @@ def _unit_rank_score(
     return raw_score * penalty if raw_score >= 0 else raw_score / penalty
 
 
+def _several(categories: Sequence[str]) -> list[str]:
+    """A unit's categories as a hit lists them: all of them when there are several, else none (D2)."""
+    return list(categories) if len(categories) > 1 else []
+
+
 def _semantic_unit_hit(
     page: ParsedPage | _UnitCandidate,
     unit: Any,
@@ -4082,6 +4088,7 @@ def _semantic_unit_hit(
         category_raw=unit.category_raw,
         category_key=unit.category_key,
         category=unit.category,
+        categories=_several(getattr(unit, "resolved_categories", ())),
         kind=unit.kind,
         content=unit.content,
         excerpt=_unit_excerpt(unit.content),
@@ -5082,6 +5089,21 @@ def _merge_mixed_hits(
     return merged
 
 
+def _matched_unit(unit: SemanticUnitHit | semantic_units.SemanticUnit) -> dict[str, Any]:
+    """The same page match from a verified hit or a freshly read parent."""
+    if isinstance(unit, SemanticUnitHit):
+        categories = unit.categories
+        anchor, span, excerpt = unit.source_anchor, unit.source_span, unit.excerpt
+    else:
+        categories = _several(unit.resolved_categories)
+        anchor, span, excerpt = unit.anchor, _unit_span(unit), _unit_excerpt(unit.content)
+    return {
+        "unit_ref": unit.unit_ref, "form": unit.form, "category": unit.category,
+        "category_key": unit.category_key, **({"categories": categories} if categories else {}),
+        "kind": unit.kind, "anchor": anchor, "span": span, "excerpt": excerpt,
+    }
+
+
 def _annotate_matched_units(
     vault_root: Path,
     hits: list[Hit],
@@ -5104,11 +5126,7 @@ def _annotate_matched_units(
                 catalog_view=catalog_view,
             )
             matched = [unit for unit in verified if unit.snapshot_hash == hit.snapshot_hash]
-            hit.matched_units = [{
-                "unit_ref": unit.unit_ref, "form": unit.form, "category": unit.category,
-                "category_key": unit.category_key, "kind": unit.kind, "anchor": unit.source_anchor,
-                "span": unit.source_span, "excerpt": unit.excerpt,
-            } for unit in matched[:_MATCHED_UNITS_CAP]]
+            hit.matched_units = [_matched_unit(unit) for unit in matched[:_MATCHED_UNITS_CAP]]
             hit.matched_units_truncated = max(0, len(matched) - _MATCHED_UNITS_CAP)
         return
     if catalog_view is not None and parent_reads is None:
@@ -5174,19 +5192,7 @@ def _annotate_matched_units(
                 unit=structured_filters.unit_view(unit, instance=state.instance_id),
             )
         ]
-        hit.matched_units = [
-            {
-                "unit_ref": unit.unit_ref,
-                "form": unit.form,
-                "category": unit.category,
-                "category_key": unit.category_key,
-                "kind": unit.kind,
-                "anchor": unit.anchor,
-                "span": _unit_span(unit),
-                "excerpt": _unit_excerpt(unit.content),
-            }
-            for unit in matched[:_MATCHED_UNITS_CAP]
-        ]
+        hit.matched_units = [_matched_unit(unit) for unit in matched[:_MATCHED_UNITS_CAP]]
         hit.matched_units_truncated = max(0, len(matched) - _MATCHED_UNITS_CAP)
 
 
@@ -5915,6 +5921,10 @@ def _group_request(
             ),
             holder=holder,
             occurred_at=getattr(hit, "occurred_at", None),
+            categories=tuple(
+                str(category) for category in (view.get("categories") or (view.get("category"),))
+                if category and not structured_filters.foreign_entry("unit.category", category, view, instance)
+            ),
         )
         units[hit.unit_ref] = (unit, dimensions({"path": path}, view, own_kind=own_kind) & wanted)
     definitions = language.label_definitions(semantic_labels.DIMENSIONS, include_deprecated=True)
@@ -6386,9 +6396,13 @@ def _managed_page_metadata(
                                     # `lexstore._OCCURRENCE_COLUMNS` order; the stored page date the index keeps.
                                     page.updated or lexstore.UNDATED,
                                 )
+                                hit = lexstore._unit_hit(row, selected_unit, None)
                                 unit_view = structured_filters.unit_view(raw, instance=state.instance_id)
-                                unit_view.update(category=selected_unit.category, kind=selected_unit.kind)
-                                values.append((lexstore._unit_hit(row, selected_unit, None), parent, unit_view, key))
+                                unit_view.update(
+                                    category=selected_unit.category, kind=selected_unit.kind,
+                                    **structured_filters.category_facts(hit),
+                                )
+                                values.append((hit, parent, unit_view, key))
                             occurrences = tuple(values)
                 except (RetrievalIndexWarming, ValueError, OSError, KeyError, TypeError):
                     if include_units or include_occurrences:
