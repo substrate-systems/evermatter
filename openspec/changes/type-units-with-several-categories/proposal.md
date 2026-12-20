@@ -35,6 +35,7 @@ Categories are already registry data with closed traits, so code can act on what
   - `structured-retrieval-filters`: category filters over the set;
   - `semantic-write-contract`: list writes and preservation of evidence on category edits;
   - `domain-profiles`: served lines carry categories.
+  - `portable-category-authoring` takes core keys and aliases from the shipped category pack.
 - Code:
   - parsing and storage: `semantic_units.py`, `semantic_index.py`, `unit_rows.py`, `lexstore.py`, `epistemic_graph.py`, `vault_store/rederive.py`;
   - readers: `structured_filters.py`, `positions.py`, `working_set.py`, `context_task.py`, `audit.py`, `session_units.py`, `domain_profiles.py`, `recall_summary.py`, `memory_schema.py`, `governance/egress.py`;
