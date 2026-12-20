@@ -7139,7 +7139,7 @@ def test_a_queued_edit_whose_login_check_fails_is_told_queued_and_names_no_path_
     refusal = cli_ops.error_dict(unchecked.value)
     assert refusal["kept"] == {"ref": ref}
     assert refusal["kept_lead"] == "Not confirmed:" and refusal["kept_diagnostics"]["kept_state"] == "queued"
-    assert ref not in refusal["fate"] and "will apply" in refusal["fate"]
+    assert ref not in refusal["fate"] and "not saved yet" in refusal["fate"]
     assert "Check whether" not in refusal["fate"] and page not in refusal["fate"]
     issuer["login"] = auth_sessions.OriginLogin.VALID
     assert _wait_for_state(vault, ref, "applied")["state"] == "applied"

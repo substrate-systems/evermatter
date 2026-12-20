@@ -1899,7 +1899,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     save that no row holds gets the step without its settlement. `fill` names the redeem override
     that the agent fills with the row's current id (`Capture.fill`). `partly` counts the stored
     files of a partly saved capture, of all its files: its reply leads "Partly saved:". `queued` marks a save that is
-    accepted and has not run: its reply says it is queued and will apply, with the queued state. `overrides` are those
+    accepted and has not run: its reply says it is queued and not saved yet, with the queued state. `overrides` are those
     of the refused redeem that this reply offers again (`redeem_call`).
     """
     from . import write_intake

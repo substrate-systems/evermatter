@@ -519,8 +519,10 @@ def register_rest_facade(
 
                 if not defer:
                     await run_in_threadpool(log_failure, round((time.perf_counter() - t0) * 1000, 2))
+                from . import reporting_detail
+
                 response = RestJSONResponse(
-                    cli_ops.envelope(False, error=error),
+                    reporting_detail.with_guidance(cli_ops.envelope(False, error=error), reporting_wording),
                     status_code=cli_ops.http_status_for(error["code"]),
                 )
                 return observe_after_send(response, log_failure) if defer else response
@@ -583,20 +585,28 @@ def register_rest_facade(
                         ):
                             if check is not None:
                                 check()
-                            result = invoke_command(
-                                _cmd,
-                                *injected,
-                                idempotency_key=request.headers.get("idempotency-key"),
-                                idempotency_principal_scope=principal_scope,
-                                # Accepted under the `x-evermatter-` spelling too;
-                                # writers flip in a later release.
-                                mutation_request_id=canonical_request_id(
-                                    wire_headers.read(
-                                        request.headers.get, "x-exomem-request-id"
-                                    )
-                                ),
-                                **arguments,
-                            )
+                            try:
+                                result = invoke_command(
+                                    _cmd,
+                                    *injected,
+                                    idempotency_key=request.headers.get("idempotency-key"),
+                                    idempotency_principal_scope=principal_scope,
+                                    # Accepted under the `x-evermatter-` spelling too;
+                                    # writers flip in a later release.
+                                    mutation_request_id=canonical_request_id(
+                                        wire_headers.read(
+                                            request.headers.get, "x-exomem-request-id"
+                                        )
+                                    ),
+                                    **arguments,
+                                )
+                            except Exception:
+                                # A refusal is an outcome the agent reports too (choose-memory-reporting-detail).
+                                if not exact_receipt and check is None:
+                                    from . import reporting_detail
+
+                                    reporting_wording = reporting_detail.guidance(vault_root)
+                                raise
                             if not exact_receipt and check is None:
                                 from . import reporting_detail
 

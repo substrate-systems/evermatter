@@ -1512,6 +1512,10 @@ CONFIRM_PAGE_SAVE = "Confirm a save with read_page, not the file, a search or a 
 # without one, sees only the tool it is about to call, so the tools that pick a new item's home carry rule 3.
 
 
+#: One rule for both row writes: a number kept in prose or an untyped object cannot be compared, summed or charted.
+MEASURED_NUMBER_RULE = "Put each measured number in a number field named with its unit, such as weight_g, never in prose."
+
+
 def _tool(name, title, description, model, effect, translate, routes, *, writes_pages=False, new_content=False,
           **kw) -> WireTool:
     if new_content:
@@ -1660,14 +1664,14 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           example={"collection": "Workouts", "filters": [{"column": "type", "op": "eq", "value": "run"}], "sort_by": "date", "descending": True, "limit": 20},
           claims=(("record_memory", "query"), ("record_memory", "find_title"))),
     _tool("add_record", "Add record",
-          "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields.",
+          "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields. " + MEASURED_NUMBER_RULE,
           AddRecord, "write", _add_record,
           [Route("record_memory", when={"action": "append"}, inverse={"response_detail": "detail"}, bag="options")],
           claims=(("record_memory", "append"),),
           captures=True,
           new_content=True),
     _tool("edit_record", "Edit record",
-          "Change fields of one Records row.",
+          "Change fields of one Records row. " + MEASURED_NUMBER_RULE,
           EditRecord, "write", _edit_record,
           [Route("record_memory", when={"action": "update"}, inverse={"item_id": "record", "response_detail": "detail"},
                  bag="options", derived=frozenset({"item_key", "expected_item_version", "expected_container_hash"}))],
