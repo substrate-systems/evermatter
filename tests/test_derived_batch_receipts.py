@@ -1049,7 +1049,7 @@ def test_pending_components_schedule_on_server_start_without_new_write(
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _root: None)
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _root, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     activation = server_runtime.LocalRuntimeActivation(vault)
 
     activation._activate()
@@ -1120,7 +1120,7 @@ def test_local_runtime_starts_and_stops_derived_drain_before_watcher_work(
     )
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _root, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     activation = server_runtime.LocalRuntimeActivation(vault)
 
     activation._activate()

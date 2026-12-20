@@ -82,7 +82,7 @@ def test_readiness_only_traffic_recovers_a_failed_catalogue_publication(
         "_warm_request_path",
         "_warm_embedding_matrix",
     ):
-        monkeypatch.setattr(server_runtime, name, lambda _root: None)
+        monkeypatch.setattr(server_runtime, name, lambda _root, **_kw: None)
     for name in (
         "_start_vocabulary_recovery",
         "_start_recall_reembed",
