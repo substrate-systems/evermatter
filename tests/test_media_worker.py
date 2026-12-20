@@ -2475,10 +2475,12 @@ def test_start_skips_asr_prewarm_when_policy_disables_it(
 
 def test_start_logs_diarization_readiness(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list = []
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda v=None: calls.append(v))
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda v=None, **_kwargs: calls.append(v))
     w = media_worker.MediaWorker(vault, execution_mode="inline")
     w.start()
     try:
+        assert w._readiness_thread is not None
+        w._readiness_thread.join(timeout=10)
         assert calls == [vault]
     finally:
         w.stop()
@@ -4665,7 +4667,7 @@ def test_process_worker_restart_preserves_blocked_job_until_explicit_retry(
     error = "ExtractionUnavailable: install the ASR extra"
     store.mark(job_id, media_jobs.BLOCKED, error)
     monkeypatch.setattr(media_worker.MediaWorker, "_supervise", lambda _self: None)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
 
     worker = media_worker.MediaWorker(vault, execution_mode="process")
     worker.start()
@@ -5899,7 +5901,7 @@ def test_a_camera_raw_parked_for_its_codec_returns_only_once_the_codec_is_instal
     import types
 
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(extract, "resolve_tesseract_cmd", lambda: "tesseract")
     pillow = types.ModuleType("PIL")
     pillow.Image = types.ModuleType("PIL.Image")
@@ -5957,7 +5959,7 @@ def test_a_document_parked_for_a_missing_converter_dependency_returns_only_once_
     import types
 
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
     monkeypatch.setitem(sys.modules, "mammoth", None)
 
     markitdown = types.ModuleType("markitdown")
@@ -6054,7 +6056,7 @@ def test_a_speech_job_parked_with_no_backend_returns_once_the_onnx_backend_is_fo
     import importlib.util
 
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
     monkeypatch.delenv("EVERMATTER_ASR_BACKEND", raising=False)
     monkeypatch.setattr(extract, "_mlx_available", lambda: False)
 
@@ -6424,7 +6426,7 @@ def test_a_scanned_pdf_waits_for_ocr_and_is_read_once_ocr_is_on(
     pytest.importorskip("pypdfium2")
     monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "documents")
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(media_worker, "_writer_authority_available", lambda: True)
     result = preserve.preserve_bytes(
         vault,

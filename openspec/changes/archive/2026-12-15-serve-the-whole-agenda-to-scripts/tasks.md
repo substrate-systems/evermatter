@@ -166,6 +166,6 @@ what it exercises.
      or reaches its cost limit, the rows it titled are served, each untitled part of a collection is named
      `session_timeout` or `session_cost_limit`, and the counts stay exact.
   9. Past-dated open Records rows are not served, and each Records collection's window is named.
-- [ ] 7.3 Complete the blind review, the integrated CI and the ordinary release.
-- [ ] 7.4 Synchronize the deltas into the canonical specs and archive the change with `openspec archive`. Proof:
+- [x] 7.3 Complete the blind review, the integrated CI and the ordinary release.
+- [x] 7.4 Synchronize the deltas into the canonical specs and archive the change with `openspec archive`. Proof:
   the strict OpenSpec gate passes before and after the archive.
