@@ -1221,6 +1221,22 @@ def _sweep_rows(vault_root: Path, collection_id: str, row: connected_sources.Pro
         query["page"] = {"limit": 1000, "after": after}
 
 
+def _row_guards(vault_root: Path, collection_id: str, key: str) -> tuple[str, str] | None:
+    """The container hash and row version that an update of row `key` must carry, or None with no store writer here.
+
+    Two point reads on the store's keys. A keyed query filters rows and an id binds through a head map that a
+    collection over 100,000 rows does not keep, so both walk a large history and stop at the query cost limit.
+    The update itself checks the guards and the caller's authority again.
+    """
+    from .collection_store import preview
+
+    def read() -> tuple[str, str] | None:
+        writer = preview.bound_writer(vault_root)
+        return None if writer is None else writer.current_guards(collection_id, key)
+
+    return _served(vault_root, read)
+
+
 def _natural_order(row: connected_sources.Provider) -> Callable[[Mapping[str, Any]], tuple]:
     """A stored row's natural key as a comparable tuple: a datetime part by its instant, a number by its value."""
     declared = row.item_schema["fields"]
@@ -1244,9 +1260,8 @@ def _mark_duplicates(vault_root: Path, row: connected_sources.Provider, run: _Ru
     duplicate row, written in time order. When time runs out or the store is busy, the rest of the range waits in
     the run state for the next refresh. A mark that is refused for another reason is counted, and the range moves on.
     """
-    from . import collection_refs, write_intake
+    from . import write_intake
     from .query_engine import ir
-    from .record_memory import record_memory
 
     spec, collection_id = row.duplicates, run.collection_id
     if spec is None or run.sweep is None or not collection_id:
@@ -1258,6 +1273,7 @@ def _mark_duplicates(vault_root: Path, row: connected_sources.Provider, run: _Ru
         return _seconds(stored.get(row.cursor.field))
 
     marked = failed = 0
+    refused: str | None = None  # the first refusal's code, so a failed mark is not only a count
     start, end = run.sweep["from"], run.sweep["to"]
     while start <= end and time.monotonic() < deadline:
         last = min(start + MARK_STEP_SECONDS - 1, end)
@@ -1275,15 +1291,16 @@ def _mark_duplicates(vault_root: Path, row: connected_sources.Provider, run: _Ru
             if time.monotonic() >= deadline:
                 stopped = at(duplicate)
                 break
+            key = duplicate[ir.ITEM_KEY_FIELD]
             try:
-                # A range query carries no row version, so the row is read by its key for the id an update takes.
-                current = _served(vault_root, lambda key=duplicate[ir.ITEM_KEY_FIELD]: record_memory(
-                    vault_root, "query", collection=collection_id, item_key=key)).get("rows") or ({},)
-                if (item_id := collection_refs.row_id("records", current[0])) is None:
-                    failed += 1
-                    continue
-                _invoke("record_memory", vault_root, f"source-duplicate:{row.key}:{item_id}", action="update",
-                        collection=collection_id, item_id=item_id,
+                # A range query carries no row version, so the guards an update takes are read by the row's key.
+                if (guards := _row_guards(vault_root, collection_id, key)) is None:
+                    stopped = at(duplicate)  # no store writer serves this process now: the range waits
+                    break
+                container, version = guards
+                _invoke("record_memory", vault_root, f"source-duplicate:{row.key}:{key}:{version}", action="update",
+                        collection=collection_id, item_key=key, expected_item_version=version,
+                        expected_container_hash=container,
                         changes={spec.counted: False, spec.of: counted[ir.ITEM_KEY_FIELD]},
                         why=f"Mark a {row.label} play that a second submission path reported again",
                         saved="marked plays that a second app reported as repeats")
@@ -1293,6 +1310,10 @@ def _mark_duplicates(vault_root: Path, row: connected_sources.Provider, run: _Ru
                     stopped = at(duplicate)
                     break
                 failed += 1
+                refused = refused or refusal.code
+            except structured_collections.CollectionError as missing:  # the row went between the read and the mark
+                failed += 1
+                refused = refused or missing.code
         if stopped is not None:
             start = stopped
             break
@@ -1300,7 +1321,7 @@ def _mark_duplicates(vault_root: Path, row: connected_sources.Provider, run: _Ru
     run.sweep = {"from": start, "to": end} if start <= end else None
     if marked or failed or run.sweep is not None:
         reply.setdefault("diagnostics", {})["duplicates"] = {
-            "marked": marked, **({"failed": failed} if failed else {}),
+            "marked": marked, **({"failed": failed, "first_refusal": refused} if failed else {}),
             **({"waiting_from": _instant(start)} if run.sweep is not None else {})}
     if marked:
         reply["saved_to_vault"] = True

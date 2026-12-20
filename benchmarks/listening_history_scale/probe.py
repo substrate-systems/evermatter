@@ -403,6 +403,15 @@ def test_listening_history_at_scale(service, origin, silent, monkeypatch):
                   if row.role == "source" else row for row in connected_sources.rows())
     monkeypatch.setattr(connected_sources, "rows", lambda: local)
     root = service.root
+    # Each marking step's tally, from the reply that a scheduled tick does not return.
+    marking, mark = [], source_refresh._mark_duplicates
+
+    def tallied(*args):
+        mark(*args)
+        if (tally := (args[3].get("diagnostics") or {}).get("duplicates")) is not None:
+            marking.append(tally)
+
+    monkeypatch.setattr(source_refresh, "_mark_duplicates", tallied)
     end = int(time.time()) - END_BEFORE_NOW
     plays = history(end)
     newest = plays[-1][0]
@@ -433,7 +442,15 @@ def test_listening_history_at_scale(service, origin, silent, monkeypatch):
         weeks, _, _ = grouped(root, collection, {
             "version": 1, "group_by": [{"field": "listened_at", "bucket": "week"}, {"field": "artist"},
                                        {"field": "play_counted"}], "aggregates": {"plays": {"op": "count"}}})
+        report["mark_runs"] = {"runs": len(marking), "marked": sum(t["marked"] for t in marking),
+                               "failed": sum(t.get("failed", 0) for t in marking),
+                               "refusals": sorted({t["first_refusal"] for t in marking if t.get("first_refusal")})}
         report["marked"] = sum(group["plays"] for group in weeks if group.get("play_counted") is False)
+        try:  # the same count from the rows, which a large history refuses for its cost
+            report["marked_rows"] = call(root, "record_memory", action="query", collection=collection, limit=1,
+                                         filters=[{"column": "play_counted", "op": "eq", "value": False}])["total_matched"]
+        except OpError as error:
+            report["marked_rows"] = {"refused": error.code}
         report["config"]["duplicates"] = sum(play[4] for play in plays)
         mixed_release(root, collection)
         report["mixed"] = {name: timed(question) for name, question in asked.items()}
