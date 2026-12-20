@@ -349,7 +349,7 @@
               "type": "array"
             }
           ],
-          "description": "Review id, advisory ref or kept-save ref. Dismiss takes a list of kept-save refs."
+          "description": "Review id or ref. Dismiss can take a list."
         },
         "decision": {
           "enum": [
@@ -369,14 +369,15 @@
             "superseded"
           ],
           "type": "string",
-          "description": "For settle, the earlier save's outcome. Use superseded for a read-first save only when a new message asks for the change again or says to drop it, after you have told the person what the target holds."
+          "description": "For settle. Use superseded for a read-first save only after you report what the target holds and a new message asks for the change again or drops it."
         },
         "until": {
           "type": "string",
           "description": "Snooze end date."
         },
         "why": {
-          "type": "string"
+          "type": "string",
+          "description": "Required for settle or dismiss."
         },
         "relation": {
           "type": "string",

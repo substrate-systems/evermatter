@@ -259,6 +259,9 @@ def test_shared_form_bounds_and_escapes_contents_and_requires_the_owner(vault, b
                       follow_up.removeprefix(write_intake.REF_PREFIX)))
         conn.execute("UPDATE intake SET arguments = NULL WHERE id = ?",
                      (last.removeprefix(write_intake.REF_PREFIX),))
+    single = _prepare(vault, follow_up, "dismiss")
+    assert "remove the follow-up warning" in single["for_the_person"]
+    assert "which saved" in single["for_the_person"]
     prepared = _prepare_dismissals(vault, [first, follow_up, last], why=why)
 
     state = _begin(browser, prepared)

@@ -1405,15 +1405,14 @@ _TRIAGE_DECISIONS = tuple(decision for decision in get_args(Decision) if decisio
 
 class DecideReviewItem(Wire):
     review_item: str | list[str] = Field(
-        description="Review id, advisory ref or kept-save ref. Dismiss takes a list of kept-save refs."
+        description="Review id or ref. Dismiss can take a list."
     )
     decision: Decision
     outcome: Literal["landed", "not_landed", "superseded"] | None = Field(
-        default=None, description=("For settle, the earlier save's outcome. Use superseded for a read-first save "
-                                   "only when a new message asks for the change again or says to drop it, after you "
-                                   "have told the person what the target holds."))
+        default=None, description=("For settle. Use superseded for a read-first save only after you report what "
+                                   "the target holds and a new message asks for the change again or drops it."))
     until: str | None = Field(default=None, description="Snooze end date.")
-    why: str | None = None
+    why: str | None = Field(default=None, description="Required for settle or dismiss.")
     relation: str | None = Field(
         default=None, description="For accept, choose an offered relation.")
     vocabulary_ref: str | None = Field(default=None, description="New relation decision ref.")

@@ -211,7 +211,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     except FileNotFoundError:
         raise write_intake.reference_unavailable(caller.started_at, lookup=False) from None
     link = f"{base}{CONFIRM_PATH}?link={quote(f'{intake_id}.{secret}', safe='')}"
-    asked = _asked(decision, outcome, row["title"], row["kept_custody"], row["unresolved"])
+    asked = _asked(decision, outcome, row)
     return {
         "user_summary": "Prepared: nothing changes until the person confirms it at the link.",
         "for_the_person": (
@@ -905,13 +905,16 @@ def _service_base() -> str | None:
     return base
 
 
-def _asked(decision: str, outcome: Any, title: Any, kept: Any = True, unresolved: Any = False) -> str:
-    """The sentence that tells the person what they confirm; `kept` is false for a failed queued save."""
+def _asked(decision: str, outcome: Any, row: Any) -> str:
+    """The sentence that tells the person what they confirm."""
+    title = row["title"]
     named = f'"{title.strip()}"' if isinstance(title, str) and title.strip() else "a save"
     if decision == DISMISS:
+        if _confirmed_cleanup(row):
+            return f"Your assistant asks you to remove the follow-up warning for {named}, which saved."
         # Only a definite refusal did not save; a save with an unknown outcome may have landed.
-        why = ("whose outcome is not known" if unresolved
-               else "which Evermatter kept" if kept else "which did not save")
+        why = ("whose outcome is not known" if row["unresolved"]
+               else "which Evermatter kept" if row["kept_custody"] else "which did not save")
         return f"Your assistant asks you to remove {named}, {why}."
     if outcome == LANDED:
         return f"Your assistant found that {named} was saved, and asks you to confirm it."
@@ -926,7 +929,7 @@ def _command_reply(intake_id: str, decision: str, outcome: Any, row: Any) -> dic
     from . import write_intake
 
     ref = write_intake.ref_for(intake_id)
-    asked = _asked(decision, outcome, row["title"], row["kept_custody"], row["unresolved"])
+    asked = _asked(decision, outcome, row)
     if decision == DISMISS:
         checked = " --effect-checked" if row["unresolved"] else ""
         command = f"evermatter intake dismiss {ref}{checked}"
