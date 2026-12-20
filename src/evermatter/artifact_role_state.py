@@ -162,6 +162,7 @@ def describe(root: Path, state: Any, registries: _Registries | None = None) -> d
                     "fingerprint": unit.fingerprint,
                     "valid": resolution.status == "found",
                     "category": unit.category,
+                    **({"categories": list(unit.resolved_categories)} if len(unit.resolved_categories) > 1 else {}),
                     "kind": unit.kind,
                     "raw_links": raw,
                     "unit": {
@@ -305,8 +306,14 @@ def _view(page: Mapping[str, Any]) -> Any:
         page_type=page["type"],
         status=page["status"],
         frontmatter={"n": page["n"]},
-        document=SimpleNamespace(units=tuple(SimpleNamespace(**u["unit"]) for u in page["units"])),
+        document=SimpleNamespace(units=tuple(_unit_view(u) for u in page["units"])),
     )
+
+
+def _unit_view(row: Mapping[str, Any]) -> Any:
+    """An exported unit row as the sensor reads a unit."""
+    # A row exports its list only for two or more categories; a row stored before the list has its primary.
+    return SimpleNamespace(**row["unit"], resolved_categories=tuple(row.get("categories") or (row["unit"]["category"],)))
 
 
 def _candidate_row(candidate: Any) -> dict[str, Any]:
@@ -354,7 +361,7 @@ def _covers(
         return None
     links, sources, _, _ = _resolved(index, destination)
     for unit in destination["units"]:
-        view = SimpleNamespace(**unit["unit"])
+        view = _unit_view(unit)
         proper_role = (
             sensor.procedure(view, _PageKinds(destination))
             if candidate["role"] == "reusable_method"

@@ -404,7 +404,7 @@ def measure_document(
         if not registry.has(binding.relation, "plain_link"):
             registered.extend([binding.relation] * count)
 
-    assertion_blocks = sum(1 for unit in document.rich_units if language.has(unit.kind, "assertion"))
+    assertion_blocks = sum(1 for unit in document.rich_units if language.unit_has(unit, "assertion"))
     provenance_relations = sum(1 for kind in registered if registry.has(kind, "sources"))
     unique_unknown = {
         (str(item["label"]), str(item["anchor"])): item for item in unregistered

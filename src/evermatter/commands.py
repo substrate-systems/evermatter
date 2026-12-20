@@ -10248,7 +10248,7 @@ def op_observe_memory(
     vault_root: Path,
     path: str,
     operation: str = "add",
-    category: str | None = None,
+    category: str | list[str] | None = None,
     content: str | None = None,
     kind: str | None = None,
     tags: list[str] | None = None,

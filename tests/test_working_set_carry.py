@@ -2734,6 +2734,8 @@ def test_scoped_relation_requires_an_unambiguous_target(carry_vault: Path, budge
 @pytest.mark.parametrize("category, property_name", [
     ("constraint", "quillon vantry constraint"),
     ("calibration_record", "quillon vantry calibration"),
+    ("observation, constraint", "quillon vantry constraint"),
+    ("observation, calibration_record", "quillon vantry calibration"),
 ])
 def test_possessive_body_contact_requires_each_rich_units_subject_and_category(
     carry_vault: Path, budget_free, category: str, property_name: str,

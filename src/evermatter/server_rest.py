@@ -112,6 +112,7 @@ _OPENAPI_TYPES = {
     "int": {"type": "integer"},
     "bool": {"type": "boolean"},
     "list[str]": {"type": "array", "items": {"type": "string"}},
+    "str_or_list": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
     "dict": {"type": "object"},
     "json": {},
     "client_artifact_files": {
