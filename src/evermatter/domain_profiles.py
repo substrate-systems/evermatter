@@ -28,7 +28,9 @@ from . import (
     lifecycle_statuses,
     note_types,
     request_budget,
+    semantic_language_registry,
     session_units,
+    skills_context,
     source_taxonomy,
     vocabulary_resolution,
     working_set,
@@ -55,11 +57,51 @@ def enabled() -> bool:
 
 
 def item_line(label: str, item: Mapping[str, Any]) -> str:
-    """One line as the hook renders it (`_packet_line`): the service counts what the hook writes."""
+    """One profile line shared by the budget and the standalone hook."""
     marker = f" (review due {item['review_due']})" if item.get("review_due") else ""
-    fields = (label, f"{item['text']}{marker}", str(item["ref"]))
+    keys = item.get("categories")
+    categories = f"[{', '.join(map(str, keys))}] " if isinstance(keys, list) and keys else ""
+    fields = (label, f"{categories}{item.get('text') or ''}{marker}", str(item.get("ref") or ""))
     kind, body, handle = (" ".join(field.split()) for field in fields)
     return f"- profile {kind}: {body} [{handle}]" if handle else f"- profile {kind}: {body}"
+
+
+DEFINITIONS_FRAME = "- profile definitions: "
+DEFINITIONS_SEPARATOR = "; "
+
+
+def definition_text(item: Mapping[str, Any]) -> str:
+    """Show which lines use a page-specific definition."""
+    skill = f" (skill {item['skill']})" if item.get("skill") else ""
+    refs = " ".join(f"[{ref}]" for ref in item.get("refs") or ())
+    return " ".join(f"{item['category']}: {item['definition']}{skill} {refs}".split())
+
+
+def _define(block: dict[str, Any], room: int, meanings: list[tuple[str, dict[str, Any]]]) -> None:
+    """Fit whole definitions after the lines. A bare key must never describe a different line."""
+    groups: dict[tuple, list[str]] = {}
+    for ref, item in meanings:
+        groups.setdefault(tuple(item.items()), []).append(ref)
+    shared = semantic_language_registry.core_registry().core_categories
+    definitions: list[dict[str, Any]] = []
+    cost = len(DEFINITIONS_FRAME) + 1
+    omitted = 0
+    for fields, refs in groups.items():
+        item = dict(fields)
+        if not item["definition"]:
+            continue
+        # A client may still hold another page's meaning even if this turn refreshes only one profile.
+        if item["category"] not in shared:
+            item["refs"] = refs
+        piece = len(definition_text(item)) + (len(DEFINITIONS_SEPARATOR) if definitions else 0)
+        if cost + piece > room:
+            omitted += 1
+            continue
+        definitions.append(item)
+        cost += piece
+    if groups:
+        block["category_definitions"] = definitions
+        block["definitions_omitted"] = omitted
 
 
 def _empty(state: str = "empty", selection: str = domain_profile_selection.NONE) -> dict[str, Any]:
@@ -251,8 +293,12 @@ def compile_block(
         order = list(dict.fromkeys((*direct, *inherited_order)))
     domain_by_path = {page.path: domain for domain in order for page in by_domain[domain]}
     note_basis = note_types.Basis(root)
+    scopes: dict[str, tuple[str | None, tuple[str, ...], str | None]] = {}
 
     def accepts(page: Any) -> bool:
+        # A missing binding permits shipped meanings only. Never fall back to another overlay.
+        instance = page.definitions.instance_id if page.definitions is not None and not page.definitions_unavailable else None
+        scopes[page.path] = instance, page.projects, page.page_type
         # The catalogue may be a fold behind the page: decide again from the page's own bytes.
         scope = vocabulary_resolution.profile_scope(taxonomy, page.frontmatter.get("topics"))
         return (
@@ -264,6 +310,34 @@ def compile_block(
     admitted_by_domain: dict[str, list[working_set.LaneItem]] = {}
     for item in admitted:
         admitted_by_domain.setdefault(domain_by_path[item.path], []).append(item)
+    registries: dict[str | None, semantic_language_registry.SemanticLanguageRegistry] = {
+        None: semantic_language_registry.core_registry(),
+    }
+    visible: frozenset[str] | None = None
+
+    def meanings_for(entry: dict, items: Sequence[working_set.LaneItem]) -> list[tuple[str, dict[str, Any]]]:
+        nonlocal visible
+        by_ref = {item.ref: scopes[item.path] for item in items}
+        result = []
+        for line in entry["lines"]:
+            scope, projects, page_type = by_ref[line["ref"]]
+            if scope not in registries:
+                registries[scope] = semantic_language_registry.load_admitted(root, scope) or registries[None]
+            registry = semantic_language_registry.for_attached_projects(registries[scope], projects)
+            for key in dict.fromkeys(line.get("categories") or ()):
+                resolution = registry.resolve_category(key, page_type=page_type)
+                # Out-of-scope labels survive parsing with a warning. Their meaning does not apply here.
+                definition = resolution.definition if not resolution.findings else None
+                text = (definition.teach or definition.description) if definition else ""
+                meaning = {"category": key, "definition": text}
+                if definition and definition.skill:
+                    if visible is None:
+                        visible = skills_context.skill_names(root, caller, catalogue) or frozenset()
+                    meaning.update(semantic_language_registry.served_skill(definition.skill, visible))
+                result.append((line["ref"], meaning))
+        return result
+
+    meanings: list[tuple[str, dict[str, Any]]] = []
     block = _empty(selection=reading.evidence)
     pinned: list[dict[str, Any]] = []
     used = 0
@@ -280,6 +354,9 @@ def compile_block(
             block["omitted"].append(unfit)
             pinned.extend(units)
             continue
+        offered = meanings_for(entry, admitted_by_domain[domain])
+        # A registry edit can change the reading without changing the profile's Markdown.
+        entry["generation"] = _digest([entry["generation"], offered])
         if entry["generation"] == known.get(domain):
             block["profiles"].append({**entry, "state": "unchanged", "lines": []})
             continue
@@ -291,8 +368,10 @@ def compile_block(
             pinned.extend(units)
             continue
         block["profiles"].append(entry)
+        meanings.extend(offered)
         pinned.extend(units)
         used += cost
+    _define(block, total - used, meanings)
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"
     if block["state"] == "empty" and reading.evidence == domain_profile_selection.NONE and reading.subjects and turn.strip():
@@ -362,6 +441,6 @@ def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> tuple[dict[st
         return _empty("unavailable"), False
     block, served, requires_full_source = pinned
     # A bare {ref, text} line lacks the page path a release-gated vault needs for an identified page's unit refs.
-    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)):
+    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose, whole_pages=True)):
         return _empty("unavailable"), requires_full_source
     return copy.deepcopy(block), requires_full_source

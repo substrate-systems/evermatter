@@ -707,7 +707,7 @@ def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):
         # The id lets the page record a reviewed-none decision, which an edit of a page that links nowhere needs.
         b"---\ntitle: Compass\ntype: insight\nstatus: active\nexomem_id: 00000000-0000-4000-8000-000000000071\n---\n\n"
         b"# Compass\n\n"
-        b"- [rule] Check the compass.\n"
+        b"- [rule] Bring a map.\n"
     )
     with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
         writer = CollectionWriter(stored, handle)
@@ -718,15 +718,21 @@ def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
     mcp = _build(monkeypatch)
     with principal.request_scope(principal.owner_principal(surface="mcp")):
+        added = _tool(mcp, "edit_note", {
+            "action": "replace_text", "note": home, "old_text": "Bring a map.",
+            "new_text": "Bring a map.\n- [rule] Check the compass.",
+            "why": "State the rule.", "unlinked_reason": "A checklist kept on its own.",
+        })
+        assert "error" not in added, added
         page = _tool(mcp, "read_page", {"page": home, "part": "units"})
         assert "units" in page, page
-        [before] = page["units"]
+        [_, before] = page["units"]
         result = _tool(mcp, "manage_memory", {
             "operation": "observations.embed",
             "arguments": {"path": BETA, "unit_ref": before["unit_ref"], "reason": "Show the navigation rule."},
         })
         assert "unit_ref" in result, result
-        [after] = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"]
+        [_, after] = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"]
         embedded = _tool(mcp, "read_page", {"page": BETA, "options": {"expand_embeds": True}})["embeds"]
         stale = _tool(mcp, "edit_note", {
             "action": "edit_observation", "note": home, "observation": before["unit_ref"],
@@ -741,12 +747,26 @@ def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):
         }
         refused = _tool(mcp, "edit_note", removal)
         allowed = _tool(mcp, "edit_note", {**removal, "retire_units": [after["unit_ref"]]})
+        # Undoing the edit that added the line drops it whole, so the refusal's advice must work on a revert too.
+        history = _tool(mcp, "read_page", {"page": home, "part": "history"})
+        undo = {
+            "action": "revert", "note": home, "revision": history["revision_history"]["revisions"][0]["version"],
+            "why": "Undo the rule.", "unlinked_reason": "A checklist kept on its own.", "preview": True,
+        }
+        undo_refused = _tool(mcp, "edit_note", undo)
+        kept = unit_anchors.lookup(stored, before["unit_ref"])
+        undone = _tool(mcp, "edit_note", {**undo, "retire_units": [after["unit_ref"]], "preview": False})
+        left = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"]
     assert result["unit_ref"] == after["unit_ref"] != before["unit_ref"]
     assert embedded["items"][0]["unit_ref"] == after["unit_ref"]
     assert stale["error"]["code"] == "STALE_PAGE_REVISION"
     assert refused["error"]["code"] == "REFERENCED_UNIT_CHANGED"
     assert "error" not in allowed, allowed
-    assert unit_anchors.lookup(stored, before["unit_ref"]).anchor == anchor
+    assert undo_refused["error"]["code"] == "REFERENCED_UNIT_CHANGED", undo_refused
+    # The owner learns which page now links to nothing.
+    assert undone.get("links_broken") == ["Beta"], undone
+    assert len(left) == 1 and left[0]["unit_ref"] != after["unit_ref"], left
+    assert kept.anchor == anchor
 
 
 def test_removing_a_linked_line_names_every_page_whose_link_now_points_nowhere(stored, monkeypatch):  # noqa: F811

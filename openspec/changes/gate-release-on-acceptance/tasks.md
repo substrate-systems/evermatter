@@ -20,3 +20,4 @@
 - [ ] 3.2 Dispatch `acceptance.yml` on `main` once. Confirm that every journey was graded, that no journey reached the cap, and the public artifact's content.
 - [ ] 3.3 Dispatch it on `main`, one run at a time, until ten runs have graded every journey. Go on only when no journey failed in more than two of them; otherwise fix the journey or the product first.
 - [ ] 3.4 Set `RELEASE_ACCEPTANCE` to `on`.
+- [ ] 3.5 Play each journey in `cases/capability-journeys.json` ten times. Opt in each one that failed in no more than two, and set the run's cap from the spend those plays measured.

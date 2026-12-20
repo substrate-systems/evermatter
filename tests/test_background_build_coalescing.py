@@ -115,6 +115,43 @@ def test_a_request_that_ends_late_keeps_the_newer_key_another_request_brought(va
     assert working_set_index.WorkingSetIndex(vault).freshness_stamp() == "newer-key"
 
 
+def test_a_request_that_ends_during_a_newer_build_does_not_restore_its_older_key(
+    vault: Path, builds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slot drops a pending build when it takes it, so a late trigger must compare with the build it took."""
+    builds(0, vault)
+    real_warm = working_set_runtime._warm_index
+    newer_running, release = threading.Event(), threading.Event()
+
+    def warm(root, stamp, stop):
+        if stamp == "newer-key":
+            newer_running.set()
+            release.wait(10)
+        real_warm(root, stamp, stop)
+
+    monkeypatch.setattr(working_set_runtime, "_warm_index", warm)
+    older_read, older_may_end = threading.Event(), threading.Event()
+
+    def older_request() -> None:
+        with working_set_runtime.defer_index_refreshes():
+            working_set_runtime._schedule_build(vault, freshness_stamp="older-key")
+            older_read.set()
+            older_may_end.wait(10)
+
+    slow = threading.Thread(target=older_request)
+    slow.start()
+    assert older_read.wait(10)
+    with working_set_runtime.defer_index_refreshes():
+        working_set_runtime._schedule_build(vault, freshness_stamp="newer-key")
+    assert newer_running.wait(10)
+    older_may_end.set()
+    slow.join(10)
+    release.set()
+    working_set_runtime.join_builds(vault)
+
+    assert working_set_index.WorkingSetIndex(vault).freshness_stamp() == "newer-key"
+
+
 @pytest.mark.parametrize(("window", "cold"), [(0, False), (60, True)])
 def test_a_trigger_while_its_jobs_build_runs_leaves_one_rerun(tmp_path: Path, builds, window: float, cold: bool) -> None:
     """The running build may have read past the save that triggered it, so the save gets one more build.

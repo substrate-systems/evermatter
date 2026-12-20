@@ -438,10 +438,12 @@ def parse_timestamp(text: object) -> int | None:
 
 
 #: What a page can lend to another page's hit: its text (excerpt, matched passage and part, transcript
-#: time) or its scene frame. Each `Hit` field that can be lent names its role in its field metadata.
+#: time), its scene frame, or its path as the superseded page that led to the hit. Each `Hit` field that
+#: can be lent names its role in its field metadata.
 LENT_TEXT = "text"
 LENT_FRAME = "frame"
-LENT_ROLES = frozenset({LENT_TEXT, LENT_FRAME})
+LENT_PATH = "path"
+LENT_ROLES = frozenset({LENT_TEXT, LENT_FRAME, LENT_PATH})
 
 
 @dataclass
@@ -488,6 +490,9 @@ class Hit:
     transcript_ts: float | None = field(default=None, metadata={"lent": LENT_TEXT})
     status: str | None = None
     superseded_by: list[str] = field(default_factory=list)
+    #: How a keyword hit that does not hold the query literally came to be in the answer (see `match`).
+    match_kind: str | None = None
+    successor_of: str | None = field(default=None, metadata={"lent": LENT_PATH})
     activation: float | None = None
     usage_boost_applied: float | None = None
     graph_provenance: GraphProvenance | None = None
@@ -558,6 +563,17 @@ class Hit:
                 # `excerpt` is the one lendable field with no default: it clears to empty.
                 setattr(self, spec.name, "" if spec.default is dataclasses.MISSING else spec.default)
 
+    @property
+    def match(self) -> dict[str, str] | None:
+        """Why a keyword hit that does not hold the query literally is here; None for any other hit.
+
+        `partial` is a page that BM25 ranked on some of the query's words. `successor` is the current
+        version of the superseded page `of`, which is the page that matched.
+        """
+        if self.match_kind is None:
+            return None
+        return {"kind": self.match_kind, **({"of": self.successor_of} if self.successor_of else {})}
+
     def as_dict(self) -> dict:
         out: dict = {
             "path": self.path,
@@ -603,6 +619,8 @@ class Hit:
             out["status"] = self.status
         if self.superseded_by:
             out["superseded_by"] = self.superseded_by
+        if self.match is not None:
+            out["match"] = self.match
         if self.matched_units is not None:
             out["matched_units"] = self.matched_units
             if self.matched_units_truncated:
@@ -685,6 +703,8 @@ class Hit:
             out["status"] = self.status
         if self.superseded_by:
             out["superseded_by"] = self.superseded_by
+        if self.match is not None:
+            out["match"] = self.match
         if self.matched_units is not None:
             out["matched_units"] = self.matched_units
             if self.matched_units_truncated:
@@ -721,6 +741,8 @@ class SemanticUnitHit:
     parent_updated: str
     parent_superseded_by: list[str] = field(default_factory=list)
     relations: list[dict[str, Any]] = field(default_factory=list)
+    # Every resolved category, primary first, for a unit with several; empty for one, whose `category` is all.
+    categories: list[str] = field(default_factory=list)
     # Governed unit metadata. Absent means "not judged" / "no check date", which
     # is a different statement from any value, so both stay `None` and are
     # omitted from every serializer rather than emitted as null.
@@ -771,6 +793,7 @@ class SemanticUnitHit:
             "category_raw": self.category_raw,
             "category_key": self.category_key,
             "category": self.category,
+            **({"categories": self.categories} if self.categories else {}),
             "kind": self.kind,
             "content": self.content,
             "excerpt": self.excerpt,
@@ -818,6 +841,7 @@ class SemanticUnitHit:
             "result_type": "semantic_unit",
             "unit_ref": self.unit_ref,
             "category": self.category,
+            **({"categories": self.categories} if self.categories else {}),
             "kind": self.kind,
             "excerpt": self.excerpt,
             "source_anchor": self.source_anchor,

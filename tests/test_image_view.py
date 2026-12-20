@@ -19,7 +19,7 @@ from test_upload_endpoint import _ASGIClient
 from evermatter import commands, download_links, server, server_transfer
 
 # Runs in CI's frame-codecs step, the job that installs the pixel decoders.
-pytestmark = pytest.mark.frame_codecs
+pytestmark = [pytest.mark.frame_codecs, pytest.mark.usefixtures("lineage_read_time")]
 pytest.importorskip("PIL")
 
 

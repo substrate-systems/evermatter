@@ -166,6 +166,7 @@ from . import public_tools as public_tools_module
 from . import query_data as query_data_module
 from . import readiness as readiness_module
 from . import readings_schema as readings_schema_module
+from . import recall_request as recall_request_module
 from . import recall_timing as recall_timing_module
 from . import reconcile as reconcile_module
 from . import record_memory as record_memory_module
@@ -2652,7 +2653,15 @@ def op_bootstrap(
         result = (core_payload or compact_payload) | {
             "session_profile_unavailable": session_unavailable
         }
+        if skill_contract is not None:
+            from . import client_skill_copies
+
+            if installed := client_skill_copies.behind(vault_root, skill_contract):
+                result["installed_skill"] = installed
     elif session_requested:
+        from . import client_skill_copies
+
+        client_skill_copies.matched(vault_root, skill_contract)
         result = (
             bootstrap_core_module.project_session(compact_payload, core_payload)
             if core_payload is not None
@@ -2947,10 +2956,13 @@ def op_find(
     Args:
         query: Free-text search string. In "hybrid"/"vector" mode it's
             embedded with bge-base for semantic recall. In "keyword" mode
-            it's tokenized on whitespace and every token must appear in
-            title or body (any order) — `contract employment` matches a
-            page about "employment contract". Empty string always falls
-            back to "most-recent filtered" behaviour regardless of mode.
+            pages that hold every word and every quoted phrase in title or
+            body (any order) come back; when none does, unquoted words rank
+            by BM25. A query with a quoted phrase, a wikilink or a single
+            word stays exact. A quoted phrase that a page breaks over two
+            lines does not match; on a miss, try without the quotes.
+            Empty string always falls back to
+            "most-recent filtered" behaviour regardless of mode.
         types: Filter to these page types (source, research-note, insight, failure, pattern, experiment, production-log, entity).
         projects: Filter to pages whose `project` or `projects:` includes any of these keys.
         tags: Filter to pages whose `tags:` includes any of these (case-insensitive).
@@ -3000,11 +3012,14 @@ def op_find(
             "vault" before concluding absence.
         mode: Ranker. "hybrid" (default) fuses BM25 + local vector
             embeddings via reciprocal rank fusion — best recall on
-            natural-language queries. "keyword" preserves the original
-            case-insensitive substring matching, sorted by `updated:`.
+            natural-language queries. "keyword" returns the pages that
+            hold the query literally (case-insensitive substrings), sorted
+            by `updated:`, and puts the current successor of a superseded
+            match directly before it. When no page holds an unquoted query,
+            the pages come in BM25 order instead.
             "vector" is vector-only (testing aid). BM25 corpus is
             Snowball-stemmed so "regulation" reaches pages with
-            "regulator"; keyword mode stays strict-substring. If the
+            "regulator"; a literal keyword match is strict-substring. If the
             embedding sidecar hasn't been built yet, hybrid degrades
             to BM25-only; run `audit_fix(rebuild_embeddings=true)` to
             populate it.
@@ -3085,10 +3100,10 @@ def op_find(
             shape including `excerpt` and `signals`. "compact" returns the
             SAME ranked hits as token-cheap routing stubs — path, title,
             type, scope, updated, a short `excerpt` when the hit has one,
-            plus lifecycle/media/outside_kb markers when present —
-            omitting `signals`. Use compact for cheap proactive recall,
-            then `get` a chosen page (or rerun with detail="full") when you
-            need the why.
+            plus lifecycle/media/outside_kb markers and `match` when
+            present — omitting `signals`. Use compact for cheap proactive
+            recall, then `get` a chosen page (or rerun with detail="full")
+            when you need the why.
         include_timings: When true (off by default), the return becomes an
             envelope {"hits": [...], "timings": {...}} (with pack=true the
             envelope also carries "pack"). `timings` reports total_ms,
@@ -3113,16 +3128,21 @@ def op_find(
     Returns:
         With pack off (default): a list of {path, type, scope, title, updated,
         excerpt[, outside_kb]
-        [, status][, superseded_by][, signals]}. `outside_kb: true` is
+        [, status][, superseded_by][, match][, signals]}. `outside_kb: true` is
         present only on hits the "kb" auto-widen pulled from beyond
         the managed root (the `path` also shows the sibling folder).
         `status` + `superseded_by` appear only when a hit is NOT plain
         `active` — i.e. a superseded tombstone (or draft) — so you can tell
         it from a live conclusion and follow `superseded_by` to the replacement.
+        `match` appears only on a keyword hit that does not hold the query
+        literally: `{"kind": "partial"}` is a page that BM25 ranked on some
+        of the words, and `{"kind": "successor", "of": <path>}` is the
+        current version of the superseded page that matched.
         In hybrid mode `excerpt` shows the best-matching chunk; in
-        keyword mode it's a snippet anchored to the literal query
-        match. `signals` (hybrid/vector only) carries per-ranker
-        position: {bm25_rank?, vector_rank?, vector_score?, graph_hop?,
+        keyword mode it's a snippet around the first words of the query
+        that the page holds. `signals` carries the position that each
+        ranker gave, also on a keyword hit that BM25 ranked:
+        {bm25_rank?, vector_rank?, vector_score?, graph_hop?,
         graph_in_degree?, rerank_score?}. `graph_in_degree` is the
         number of top-N seeds whose body wikilinks to this hit —
         independent of graph_hop, which only fires for graph-only
@@ -3317,62 +3337,64 @@ def op_find(
         )
         hits = release.hits
     else:
-        with find_module._span(timings, "release_gate"):
-            admit_path = find_module.caller_admission(vault_root)
-            # Content admission precedes candidate selection; ordinary policy still
-            # uses its existing annotation pool and final authorization below.
-            _release_policy, _release_active = egress_module.gate_state(vault_root)
-            retrieval_limit = egress_module.pool_limit(limit) if _release_active else limit
-        catalog_proof: dict[str, Any] = {}
-        # `purpose` is a per-call leaf parameter, not a surface property: layer it onto the bound
-        # principal so the edge view a relation filter or `unit.dimension` reads decides under the
-        # purpose the release gate below decides under, or a purpose-conditioned rule withholds a
-        # page from the hits and not from the filter that names it. Undeclared, nothing is rebound.
-        with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
-            hits = find_module.find(
-                vault_root,
-                query=query,
-                types=types,
-                projects=projects,
-                tags=tags,
-                speakers=speakers,
-                file_types=file_types,
-                exclude_file_types=exclude_file_types,
-                categories=categories,
-                kinds=kinds,
-                source_kinds=source_kinds,
-                domains=domains,
-                relations=relations,
-                relation_of=relation_of,
-                relation_direction=relation_direction,
-                filters=filters,
-                people=people,
-                result_level=result_level,
-                limit=retrieval_limit,
-                scope=scope,
-                mode=mode,
-                graph=graph,
-                rerank=rerank,
-                rerank_max_candidates=rerank_max_candidates,
-                # rerank=None uses the mode/device-gated auto policy. Explicit
-                # true/false from the caller always wins over auto.
-                auto_rerank=auto_rerank,
-                prefer_compiled=prefer_compiled,
-                prefer_source_passages=prefer_source_passages,
-                prefer_active=prefer_active,
-                prefer_used=prefer_used,
-                widen_outside_kb=widen_outside_kb,
-                temporal=temporal,
-                timings=timings,
-                degraded_out=degraded,
-                failed_out=failed,
-                retrieval_trace=retrieval_trace,
-                catalog_proof_out=catalog_proof,
-                admit_path=admit_path,
-                dimension_check_out=dimension_check,
-                dimension_groups_out=dimension_groups,
-                partial_coverage_out=partial_coverage,
-            )
+        # Candidate selection can reuse policy. The release gate below reads it again.
+        with recall_request_module.request():
+            with find_module._span(timings, "release_gate"):
+                admit_path = find_module.caller_admission(vault_root)
+                # Content admission precedes candidate selection; ordinary policy still
+                # uses its existing annotation pool and final authorization below.
+                _release_policy, _release_active = egress_module.gate_state(vault_root)
+                retrieval_limit = egress_module.pool_limit(limit) if _release_active else limit
+            catalog_proof: dict[str, Any] = {}
+            # `purpose` is a per-call leaf parameter, not a surface property: layer it onto the bound
+            # principal so the edge view a relation filter or `unit.dimension` reads decides under the
+            # purpose the release gate below decides under, or a purpose-conditioned rule withholds a
+            # page from the hits and not from the filter that names it. Undeclared, nothing is rebound.
+            with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
+                hits = find_module.find(
+                    vault_root,
+                    query=query,
+                    types=types,
+                    projects=projects,
+                    tags=tags,
+                    speakers=speakers,
+                    file_types=file_types,
+                    exclude_file_types=exclude_file_types,
+                    categories=categories,
+                    kinds=kinds,
+                    source_kinds=source_kinds,
+                    domains=domains,
+                    relations=relations,
+                    relation_of=relation_of,
+                    relation_direction=relation_direction,
+                    filters=filters,
+                    people=people,
+                    result_level=result_level,
+                    limit=retrieval_limit,
+                    scope=scope,
+                    mode=mode,
+                    graph=graph,
+                    rerank=rerank,
+                    rerank_max_candidates=rerank_max_candidates,
+                    # rerank=None uses the mode/device-gated auto policy. Explicit
+                    # true/false from the caller always wins over auto.
+                    auto_rerank=auto_rerank,
+                    prefer_compiled=prefer_compiled,
+                    prefer_source_passages=prefer_source_passages,
+                    prefer_active=prefer_active,
+                    prefer_used=prefer_used,
+                    widen_outside_kb=widen_outside_kb,
+                    temporal=temporal,
+                    timings=timings,
+                    degraded_out=degraded,
+                    failed_out=failed,
+                    retrieval_trace=retrieval_trace,
+                    catalog_proof_out=catalog_proof,
+                    admit_path=admit_path,
+                    dimension_check_out=dimension_check,
+                    dimension_groups_out=dimension_groups,
+                    partial_coverage_out=partial_coverage,
+                )
         # Values of small datasets are a separate lane that `find` does not run. It answers an
         # unfiltered text query, and `annotate_hits` below releases its hits only at full level.
         if (
@@ -3782,6 +3804,7 @@ def _search_result_from_hit(hit: dict) -> SearchResult:
         updated=hit.get("updated"),
         status=hit.get("status"),
         superseded_by=hit.get("superseded_by"),
+        match=hit.get("match"),
         outside_kb=hit.get("outside_kb"),
         media_type=hit.get("media_type"),
         media_file=hit.get("media_file"),
@@ -5316,7 +5339,7 @@ def op_edit(
         relation_review_hash: Exact `relation_review_hash` returned by the
             validate-only semantic preflight.
         relation_review_reason: Audit reason for reviewed-none.
-        retire_units: Exact unit references this body edit may remove.
+        retire_units: Exact unit references this body edit or revert may remove.
         revision: Revert mode: a revision's `version` from a history read. Restores the page,
             body and frontmatter, as it stood before that change.
 
@@ -5372,7 +5395,7 @@ def op_edit(
     if retire_units and (row_key is not None or field is not None):
         raise ValueError("INVALID_EDIT: retire_units applies to body edits")
     retired = tuple(retire_units or ())
-    if revision is not None and (retired or new_body is not None or tags is not None or old_string is not None or heading is not None):
+    if revision is not None and (new_body is not None or tags is not None or old_string is not None or heading is not None):
         raise ValueError("INVALID_EDIT: a revert restores a whole revision; send it without other edits")
     try:
         if revision is not None:
@@ -5387,6 +5410,7 @@ def op_edit(
                 relation_disposition=relation_disposition,
                 relation_review_hash=relation_review_hash,
                 relation_review_reason=relation_review_reason,
+                retire_units=retired,
             )
         elif edits is not None:
             result = multi_edit_module.multi_edit(
@@ -7606,7 +7630,7 @@ def op_ask_memory(
 
         return passage_evidence.search_memory(vault_root, locals())
     with recall_timing_module.measure_recall(include_timings) as trace:
-        # Reuse request-local placement and policy work; terminal egress opens fresh scopes.
+        # Reuse request-local placement work; terminal egress opens fresh scopes.
         with state_paths_module.resolution_scope():
             result = op_find(
                 vault_root,
@@ -8010,10 +8034,7 @@ def op_activate_context(
                         with principal_module.declared_purpose_scope(purpose):
                             bounded = replace(
                                 bounded,
-                                refs=tuple(
-                                    page_names_module.resolve_hint(vault_root, ref)
-                                    for ref in bounded.refs
-                                ),
+                                refs=page_names_module.resolve_hints(vault_root, bounded.refs),
                             )
                     # The dispatcher runs this as a foreground request, ahead of in-process
                     # bulk passes (`writer_lease._foreground_priority_request`).
@@ -8162,7 +8183,7 @@ def op_activate_context(
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
-                            with activation_span("activation.vocabulary_delta"):
+                            with activation_span(vocabulary_delta_module.STAGE):
                                 vocabulary_delta_module.for_packet(
                                     vault_root, packet, session=session, after_release=deliveries,
                                 )
@@ -8196,8 +8217,8 @@ def op_activate_context(
 
                         if store_preview.pages_unavailable(vault_root):
                             packet["generation"]["collection_store"] = activation_result_module.UNAVAILABLE
-                    # Served packets include optional omissions; abstentions retain their own cause.
-                    if packet.get("abstained") is False:
+                    # Preserve the abstention's cause while recording any later omissions on budget-caused packets.
+                    if packet.get("abstained") is False or "request_budget" in packet:
                         active_budget = request_budget_module.current()
                         block = active_budget.as_response_block() if active_budget is not None else None
                         if block is not None:
@@ -8398,60 +8419,64 @@ def _compile_guarded_activation(
     # packet reference under the current audience and purpose.
     lexical_seconds = 0.0
     try:
-        _policy, release_active = egress_module.gate_state(vault_root)
-        # Measured unconditionally, not read back off `timings`: the shipped
-        # hook calls this door WITHOUT `include_timings`, so there is no
-        # collector on the very path the carry's budget gate exists to
-        # protect. The carry runs the same query shape against the same
-        # catalogue, so what this pass cost is the best estimate of what the
-        # second one will, and the gate asks the budget for room in
-        # proportion to it.
-        lexical_started = time.monotonic()
-        # How many of the turn's units the bounded stage kept and dropped;
-        # counts only, so the diagnostic never carries the turn's words.
-        lexical_selection: dict[str, int] = {}
-        with find_types.timing_span(timings, "working_set.lexical"):
-            # `None` for the owner, whose lexical state stays vault-wide.
-            if caller is None:
-                reader_view = egress_module.visible_page_filter(vault_root, purpose=purpose)
-            else:
-                reader_view = None if caller.visible is None else egress_module.page_filter_over(vault_root, caller.visible)
-            # The one checkpoint every lexical read of this request uses: the lexical
-            # lane, the dependence check and the role lanes (through the snapshot).
-            lexical_checkpoint = (
-                working_set_runtime_module.pin_lexical_checkpoint(vault_root, evidence.snapshot, reader_view)
-                if evidence.snapshot
-                else None
-            )
-            # Built after the pin, so the pages the pin proved withheld are rejected too.
-            slice_reader = lexical_admission = status_basis = None
-            if caller is not None and caller.visible is not None:
-                slice_reader = egress_module.reader_view(vault_root, purpose=purpose, keep=caller.visible)
-                status_basis = lifecycle_statuses_module.Basis(vault_root)
-                lexical_admission = working_set_runtime_module.request_admission(vault_root, slice_reader, status_basis)
-            if anchor and trigger == "user_turn":
-                hits, lexical_state = [], "agent_choice"
-            else:
-                hits, lexical_state = working_set_runtime_module.lexical_evidence(
-                    vault_root,
-                    turn,
-                    evidence.anchor_rows,
-                    limit=(
-                        egress_module.pool_limit(ACTIVATE_RETRIEVAL_LIMIT)
-                        if release_active or reader_view is not None
-                        else ACTIVATE_RETRIEVAL_LIMIT
-                    ),
-                    freshness=evidence.lexical_freshness,
-                    recall_checkpoint=lexical_checkpoint,
-                    selection=lexical_selection,
-                    query_context=lexical_admission,
+        with recall_request_module.request():
+            _policy, release_active = egress_module.gate_state(vault_root)
+            # Measured unconditionally, not read back off `timings`: the shipped
+            # hook calls this door WITHOUT `include_timings`, so there is no
+            # collector on the very path the carry's budget gate exists to
+            # protect. The carry runs the same query shape against the same
+            # catalogue, so what this pass cost is the best estimate of what the
+            # second one will, and the gate asks the budget for room in
+            # proportion to it.
+            lexical_started = time.monotonic()
+            # How many of the turn's units the bounded stage kept and dropped;
+            # counts only, so the diagnostic never carries the turn's words.
+            lexical_selection: dict[str, int] = {}
+            with find_types.timing_span(timings, "working_set.lexical"):
+                # `None` for the owner, whose lexical state stays vault-wide.
+                if caller is None:
+                    reader_view = egress_module.visible_page_filter(vault_root, purpose=purpose)
+                else:
+                    reader_view = None if caller.visible is None else egress_module.page_filter_over(vault_root, caller.visible)
+                # The one checkpoint every lexical read of this request uses: the lexical
+                # lane, the dependence check and the role lanes (through the snapshot).
+                lexical_checkpoint = (
+                    working_set_runtime_module.pin_lexical_checkpoint(vault_root, evidence.snapshot, reader_view)
+                    if evidence.snapshot
+                    else None
                 )
-        lexical_seconds = max(0.0, time.monotonic() - lexical_started)
-        if timings is not None and lexical_selection:
-            timings.profile["working_set.lexical"] = dict(lexical_selection)
+                # Built after the pin, so the pages the pin proved withheld are rejected too.
+                slice_reader = lexical_admission = status_basis = None
+                if caller is not None and caller.visible is not None:
+                    slice_reader = egress_module.reader_view(vault_root, purpose=purpose, keep=caller.visible)
+                    status_basis = lifecycle_statuses_module.Basis(vault_root)
+                    lexical_admission = working_set_runtime_module.request_admission(vault_root, slice_reader, status_basis)
+                if anchor and trigger == "user_turn":
+                    hits, lexical_state = [], "agent_choice"
+                else:
+                    hits, lexical_state = working_set_runtime_module.lexical_evidence(
+                        vault_root,
+                        turn,
+                        evidence.anchor_rows,
+                        limit=(
+                            egress_module.pool_limit(ACTIVATE_RETRIEVAL_LIMIT)
+                            if release_active or reader_view is not None
+                            else ACTIVATE_RETRIEVAL_LIMIT
+                        ),
+                        freshness=evidence.lexical_freshness,
+                        recall_checkpoint=lexical_checkpoint,
+                        selection=lexical_selection,
+                        query_context=lexical_admission,
+                    )
+            lexical_seconds = max(0.0, time.monotonic() - lexical_started)
+            if timings is not None and lexical_selection:
+                timings.profile["working_set.lexical"] = dict(lexical_selection)
         if working_set_module.budget_exhausted("working_set.release"):
             return stopped(working_set_runtime_module.UNAVAILABLE, budget_caused=True)
-        with find_types.timing_span(timings, "working_set.release"):
+        with (
+            governance_policy_module.outside_request_policy_snapshot(),
+            find_types.timing_span(timings, "working_set.release"),
+        ):
             release = egress_module.annotate_hits(
                 vault_root, hits, limit=ACTIVATE_RETRIEVAL_LIMIT, purpose=purpose
             )
@@ -8506,30 +8531,31 @@ def _compile_guarded_activation(
     # The caller's own thread, when it has one, is read here: after the early
     # exits above, so an abstention before this point carries no token.
     thread = read_thread() if read_thread is not None else None
-    packet = working_set_runtime_module.serve(
-        vault_root,
-        turn=turn,
-        max_chars=budget,
-        purpose=purpose,
-        timings=timings,
-        freshness_key=evidence.freshness_key,
-        continuity=continuity,
-        anchor=anchor,
-        retrieval_paths=frozenset(hit.path for hit in release.hits),
-        lexical_state=lexical_state,
-        evidence_token=evidence.evidence_token,
-        evidence_stamp=evidence.evidence_stamp,
-        freshness_snapshot=evidence.snapshot,
-        lexical_seconds=lexical_seconds,
-        attribution=thread.attribution if thread is not None else None,
-        conversation=conversation,
-        trigger=trigger,
-        intent_resolution=intent_resolution,
-        lexical_admission=lexical_admission,
-        reader=slice_reader,
-        status_basis=status_basis,
-        leads_only=caller is not None,
-    )
+    with recall_request_module.request():
+        packet = working_set_runtime_module.serve(
+            vault_root,
+            turn=turn,
+            max_chars=budget,
+            purpose=purpose,
+            timings=timings,
+            freshness_key=evidence.freshness_key,
+            continuity=continuity,
+            anchor=anchor,
+            retrieval_paths=frozenset(hit.path for hit in release.hits),
+            lexical_state=lexical_state,
+            evidence_token=evidence.evidence_token,
+            evidence_stamp=evidence.evidence_stamp,
+            freshness_snapshot=evidence.snapshot,
+            lexical_seconds=lexical_seconds,
+            attribution=thread.attribution if thread is not None else None,
+            conversation=conversation,
+            trigger=trigger,
+            intent_resolution=intent_resolution,
+            lexical_admission=lexical_admission,
+            reader=slice_reader,
+            status_basis=status_basis,
+            leads_only=caller is not None,
+        )
     # An override that resolved nothing named no anchor of this index. Refused
     # here, before the guard, with the same words a withheld ref gets below —
     # and deliberately NOT for the server's own abstentions (`index_warming`,
@@ -8555,7 +8581,11 @@ def _compile_guarded_activation(
     # Unconditional: every served packet crosses the guard. A guard that only ran
     # when the retrieval lane happened to succeed is not a guard.
     try:
-        with find_types.timing_span(timings, "working_set.guard"):
+        # A slice can run inside map compilation. Its guard still checks live policy.
+        with (
+            governance_policy_module.outside_request_policy_snapshot(),
+            find_types.timing_span(timings, "working_set.guard"),
+        ):
             guard_arguments: dict[str, Any] = {"purpose": purpose}
             if intent_resolution is not None:
                 guard_arguments["intent_resolution"] = intent_resolution
@@ -8994,11 +9024,21 @@ def _op_activate_context_body(
                 discovery_gap=reach.gap(),
             )
 
+        def standing_rules_in_force(caller, slice_block):
+            from . import standing_rules
+
+            return standing_rules.compile_block(
+                vault_root, caller, slice_block=slice_block, turn=turn, focus=task_conversation.focus, snapshot=snapshot,
+            )
+
         try:
             # This leaf guards the map it compiled, so a direct library call is an invocation of its own.
             with principal_module.invocation_scope():
                 # The map's exact catalogue reads share one snapshot; the guard below reads live state after it closes.
-                with working_set_runtime_module.request_catalogue_view(vault_root, snapshot):
+                with (
+                    recall_request_module.request(),
+                    working_set_runtime_module.request_catalogue_view(vault_root, snapshot),
+                ):
                     packet = context_views_module.activation_packet(
                         vault_root, budget, purpose=purpose, timings=timings,
                         generation={
@@ -9015,6 +9055,7 @@ def _op_activate_context_body(
                         repository=repository, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
+                        standing_rules=standing_rules_in_force,
                         reached=lambda: reach.paths,
                         packet_limit=working_set_module.clamp_budget(max_chars),
                         spent_after=reserved_chars,
@@ -10145,7 +10186,7 @@ def op_edit_memory(
         identity_decision: `{outcome: "distinct", candidate_fingerprint}` for an
             shared aliases/learned_aliases patch; fingerprint from refusal.
             Not needed for names only withheld pages answer to.
-        retire_units: Exact unit references this body edit may remove.
+        retire_units: Exact unit references this body edit or revert may remove.
     """
     # Flat keyword arguments (`**legacy`) remain accepted from direct
     # Python/runtime callers for one compatibility release; they are
@@ -10204,7 +10245,7 @@ def op_observe_memory(
     vault_root: Path,
     path: str,
     operation: str = "add",
-    category: str | None = None,
+    category: str | list[str] | None = None,
     content: str | None = None,
     kind: str | None = None,
     tags: list[str] | None = None,

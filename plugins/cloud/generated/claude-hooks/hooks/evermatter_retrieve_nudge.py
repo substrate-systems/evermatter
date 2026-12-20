@@ -280,7 +280,9 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
  'task_read': 'Use `read_page` to open a read ref from the task context before relying on it. Read '
               'its scope and exclusions before applying it within existing authority.',
  'task_refresh': 'Recall ran out of time before it finished its context. Call `recall_context` '
-                 'again with the same turn and `trigger` set to `task_refresh`.'}
+                 'again with the same turn and `trigger` set to `task_refresh`.',
+ 'unfinished': 'Recall did not finish searching and found no lead. Use `search_memory` with the '
+               'names or key words in the message as the query before you say what memory holds.'}
 KIND_SKILL = 'skill'
 
 
@@ -3634,10 +3636,23 @@ def _format_domain_profiles_block(block: object) -> str:
             continue
         label = str(entry.get("label") or entry.get("domain") or "")
         for item in entry.get("lines") or ():
-            text = str(item.get("text") or "")
-            if item.get("review_due"):
-                text += f" (review due {item['review_due']})"
-            lines.append(_packet_line(f"profile {label}", text, str(item.get("ref") or "")))
+            lines.append(item_line(label, item))
+    pieces = [
+        definition_text(item) for item in block.get("category_definitions") or ()
+        if isinstance(item, dict) and item.get("category") and item.get("definition")
+    ]
+    if pieces:
+        lines.append(DEFINITIONS_FRAME + DEFINITIONS_SEPARATOR.join(pieces))
+    # Omission notices have their own room even when profile lines fill the service budget.
+    dropped = block.get("definitions_omitted")
+    if type(dropped) is int and dropped > 0:
+        noun = "definition" if dropped == 1 else "definitions"
+        left_out.append(
+            f"- profile definitions: {dropped} category {noun} not shown. "
+            "Use inspect_memory with operation=schema.inspect. "
+            "In arguments, pass subject=categories and the page's registry_scope. "
+            "If the scope is unknown, leave the meaning unresolved."
+        )
     omitted = block.get("omitted")
     for entry in omitted if isinstance(omitted, list) else ():
         if isinstance(entry, dict) and entry.get("ref"):
@@ -3663,6 +3678,27 @@ def register_line(label: str, keys: Iterable[object], omitted: object) -> str:
     body = "; ".join(f"{name}: {', '.join(found)}" for name, found in groups.items()) or "empty"
     more = f" (+{omitted} more)" if type(omitted) is int and omitted > 0 else ""
     return " ".join(f"- register {label}: {body}{more}".split())
+
+
+DEFINITIONS_FRAME = '- profile definitions: '
+DEFINITIONS_SEPARATOR = '; '
+
+
+def item_line(label: str, item: Mapping[str, Any]) -> str:
+    """One profile line shared by the budget and the standalone hook."""
+    marker = f" (review due {item['review_due']})" if item.get("review_due") else ""
+    keys = item.get("categories")
+    categories = f"[{', '.join(map(str, keys))}] " if isinstance(keys, list) and keys else ""
+    fields = (label, f"{categories}{item.get('text') or ''}{marker}", str(item.get("ref") or ""))
+    kind, body, handle = (" ".join(field.split()) for field in fields)
+    return f"- profile {kind}: {body} [{handle}]" if handle else f"- profile {kind}: {body}"
+
+
+def definition_text(item: Mapping[str, Any]) -> str:
+    """Show which lines use a page-specific definition."""
+    skill = f" (skill {item['skill']})" if item.get("skill") else ""
+    refs = " ".join(f"[{ref}]" for ref in item.get("refs") or ())
+    return " ".join(f"{item['category']}: {item['definition']}{skill} {refs}".split())
 # END GENERATED DOMAIN REGISTER DISPLAY
 
 
@@ -3778,6 +3814,85 @@ def _format_positions_block(block: object) -> str:
     return "\n".join([f"- positions: {about}" if about else "- positions:", *lines, *tail, *([note] if note else [])])
 
 
+#: The most a vault may set for `budgets.standing_rules_max_chars` (`activation_conventions.BUDGET_BOUNDS`, pinned by a
+#: test): the service bounds the block's lines and refs to the vault's value, so this caps only a malformed block.
+_STANDING_RULES_MAX_CHARS = 8000
+
+
+def _rule_line(item: dict) -> str:
+    """One rule in force and the entry it replaced, written exactly as the service's `standing_rules.item_line` counts them."""
+    # nosemgrep: ep-word-set -- the standing-rules block's closed wire fields
+    date, title, text, ref = (" ".join(str(item.get(key) or "").split()) for key in ("date", "title", "text", "ref"))
+    dated = f"{date}, " if date else ""
+    line = f"- rule ({dated}{title}): {text} [{ref}]"
+    replaced = item.get("replaced")
+    if isinstance(replaced, dict) and replaced.get("text"):
+        # nosemgrep: ep-word-set -- the standing-rules block's closed wire fields
+        was_date, was_text, was_ref = (" ".join(str(replaced.get(key) or "").split()) for key in ("date", "text", "ref"))
+        was = f" ({was_date})" if was_date else ""
+        others = replaced.get("more")
+        more = f" (+{others} more)" if isinstance(others, int) and others > 0 else ""
+        line += f"\n  replaced{was}: {was_text} [{was_ref}]{more}"
+    return line
+
+
+def _rules_overflow_line(refs: list[str], omitted: int) -> str:
+    """The line for the rules left out, written exactly as the service's `standing_rules.overflow_line` writes it."""
+    if not refs:
+        return f"- rules not shown: {omitted} more"
+    more = f" (+{omitted} more)" if omitted else ""
+    return f"- rules not shown, read by ref: {', '.join(f'[{ref}]' for ref in refs)}{more}"
+
+
+def _rules_state_line(block: dict) -> str:
+    """The line that says the block is not the whole, so a rule the service did not read never reads as none."""
+    # nosemgrep: ep-word-set -- the standing-rules block's closed states that say the block is not the whole
+    state = block.get("state")
+    if state not in ("partial", "unavailable"):
+        return ""
+    reason = " ".join(str(block.get("reason") or "").split())[:_POSITIONS_REASON_MAX_CHARS]
+    because = f" ({reason})" if reason else ""
+    return f"- rules in force {state}{because}: rules may exist that are not shown; search before you treat one as absent"
+
+
+def _format_standing_rules_block(block: object) -> str:
+    """The rules in force on the turn's leads under the service's framing line; nothing for a block with no rule.
+
+    The header says whether a later change was checked. The refs of the rules that did not fit and a count of the rest
+    follow the lines within the block's own bound, and a partial or unavailable block ends with a line that says so,
+    even when it carries no rule.
+    """
+    # nosemgrep: ep-word-set, ep-word-membership -- the standing-rules block's closed states that render
+    if not isinstance(block, dict) or block.get("state") not in ("ready", "partial", "unavailable"):
+        return ""
+    note = _rules_state_line(block)
+    lines, used = [], 0
+    for item in block.get("items") or ():
+        if not isinstance(item, dict) or not item.get("text"):
+            continue
+        line = _rule_line(item)
+        if used + len(line) + 1 > _STANDING_RULES_MAX_CHARS:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    refs = [" ".join(str(ref).split()) for ref in block.get("overflow_refs") or () if isinstance(ref, str) and ref.strip()]
+    omitted = block.get("omitted") if isinstance(block.get("omitted"), int) and block["omitted"] > 0 else 0
+    shown: list[str] = []
+    for ref in refs:
+        if used + len(_rules_overflow_line([*shown, ref], 0)) + 1 > _STANDING_RULES_MAX_CHARS:
+            break
+        shown.append(ref)
+    unseen = len(refs) - len(shown) + omitted
+    if not lines and not shown and not unseen:
+        return note
+    tail = [_rules_overflow_line(shown, unseen)] if shown or unseen else []
+    # nosemgrep: ep-word-set -- the block's closed supersession values
+    checked = "checked" if block.get("supersession") == "checked" else "unchecked"
+    about = " ".join(str(block.get("about") or "").split())
+    header = f"- rules in force (supersession {checked}):" + (f" {about}" if about else "")
+    return "\n".join([header, *lines, *tail, *([note] if note else [])])
+
+
 def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, last_stance: str = "") -> tuple[str, bool, bool, bool]:
     """Keep reset and standing data before optional routes, with one supplied move last.
 
@@ -3822,11 +3937,12 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     positions_text = _format_positions_block(packet.get("positions"))
+    rules_text = _format_standing_rules_block(packet.get("standing_rules"))
     # The positions lead, after the fixed protocol reset, as they lead the service's response. Replays of that response
     # on a leading yes/no question opened every first answer with the person's position when its block came first,
-    # and in 1 of 8 when it came last. Do not move it back.
+    # and in 1 of 8 when it came last. Do not move it back. The rules in force follow them, as in the response.
     parts = (
-        reset, positions_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
+        reset, positions_text, rules_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
         current, action,
     )
     return "\n".join(part for part in parts if part), complete, stance_complete, shown

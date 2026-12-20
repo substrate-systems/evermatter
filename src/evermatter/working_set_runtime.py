@@ -365,6 +365,9 @@ class _Pending:
 _PENDING: dict[Path, dict[str, _Pending]] = {}
 #: When each job's last build in a vault's slot ended, by label: its next build waits out its gap from there.
 _JOB_ENDS: dict[Path, dict[str, float]] = {}
+#: When the key of each job's last build taken from the slot arrived, by label: a trigger held back to its request's
+#: end that brings an older key than that build's is already covered by it.
+_TAKEN_STAMPS: dict[Path, dict[str, float]] = {}
 #: Wakes a slot thread that waits out a gap: a trigger or a stop may change what it runs next.
 _SLOT_WAKE = threading.Condition(_CACHE_LOCK)
 #: When the build in a vault's slot started, which job it runs, and how the last ones failed.
@@ -1211,6 +1214,7 @@ def reset_caches_for_tests(*, packets_only: bool = False) -> None:
         _BUILD_SHUTDOWNS.clear()
         _PENDING.clear()
         _JOB_ENDS.clear()
+        _TAKEN_STAMPS.clear()
         _REEMBED_SCHEDULED.clear()
         _INLINE_LOCKS.clear()
         _STAMP_CHECKPOINTS.clear()
@@ -3075,6 +3079,8 @@ def _schedule_build(
         jobs = _PENDING.setdefault(root, {})
         prior = jobs.get(label)
         at = now if triggered_at is None else triggered_at
+        if prior is None and freshness_stamp and at < _TAKEN_STAMPS.get(root, {}).get(label, 0.0):
+            return  # the build taken last, or running now, was asked for a newer key than this late trigger
         newer = bool(freshness_stamp) and (prior is None or at >= prior.stamp_at)
         jobs[label] = entry = _Pending(
             job=job,
@@ -3128,6 +3134,8 @@ def _run_slot(root: Path) -> None:
                     remaining = _ready_at(entry, ends.get(label), gap) - time.monotonic()
                     if remaining <= 0.0:
                         del jobs[label]
+                        if entry.stamp:
+                            _TAKEN_STAMPS.setdefault(root, {})[label] = entry.stamp_at
                         _BUILD_RECORD.started(root, job=label)
                         break
                     if shown != label:

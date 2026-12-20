@@ -65,7 +65,7 @@ _NODE_TABLES = ("graph_nodes",)
 _PARENT_TABLES = ("graph_parent_refs",)
 _LINK_TABLES = ("graph_dependencies", "graph_dependency_coverage")
 #: The lexical catalogue's page, name-key and unit tables.
-_LEXICAL_UNIT_TABLES = ("semantic_units", "unit_row_keys", "unit_revisions")
+_LEXICAL_UNIT_TABLES = ("semantic_units", "unit_row_keys", "unit_categories", "unit_revisions")
 _LEXICAL_TABLES = ("pages", "wikilink_keys", *_LEXICAL_UNIT_TABLES)
 
 
@@ -86,6 +86,8 @@ REGISTRY: dict[str, Mapped | Excluded] = {
               "store_relationships", "store_relationship_history", "store_unit_referrer_reviews", protected=True),
     **_mapped("released_edges", "graph_edges", protected=True),
     **_mapped("the trusted source, cut to released authors by graph_released.Released", "graph_unit_links",
+              protected=True),
+    **_mapped("the trusted source, cut to released pages by graph_released.Released", "graph_unit_categories",
               protected=True),
     **_mapped("released_nodes", *_NODE_TABLES, protected=True),
     **_mapped("released_unit_parents", *_PARENT_TABLES, protected=True),

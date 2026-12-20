@@ -83,18 +83,23 @@ def _cue(unit: Any, cues: tuple[str, ...]) -> bool:
 
 
 # The kind leg reads the page's registry, so a vault kind with the trait counts. The category legs
-# stay fixed category keys: the category registry is out of scope for the kind-trait change.
+# stay fixed category keys (debt: the category registry is out of scope for the kind-trait change),
+# tested against every category of the unit.
 def procedure(unit: Any, kinds: Any) -> bool:
-    return kinds.has(unit.kind, "procedure") or unit.category in {"procedure", "technique"}
+    return kinds.has(unit.kind, "procedure") or _filed_under(unit, {"procedure", "technique"})
 
 
 def outcome(unit: Any, kinds: Any) -> bool:
-    return kinds.has(unit.kind, "outcome") or unit.category in {"result", "outcome"}
+    return kinds.has(unit.kind, "outcome") or _filed_under(unit, {"result", "outcome"})
 
 
 # Debt (C11): a category branch with no kind leg, so a kind trait does not reach it.
 def synthesis(unit: Any) -> bool:
-    return unit.category in {"finding", "inference", "synthesis"}
+    return _filed_under(unit, {"finding", "inference", "synthesis"})
+
+
+def _filed_under(unit: Any, names: set[str]) -> bool:
+    return not names.isdisjoint(unit.resolved_categories)
 
 
 def unit_identity(unit: Any) -> str:
@@ -231,7 +236,7 @@ def detect(
     units = []
     seen = set()
     for unit in all_units:
-        signature = (unit.category, unit.content, unit.context)
+        signature = (unit.resolved_categories, unit.content, unit.context)
         if signature not in seen and unit_identity(unit) not in superseded_refs:
             seen.add(signature)
             units.append(unit)
