@@ -233,8 +233,15 @@ def binding_digests(session, field_bindings) -> dict[str, str]:
 def _binding(admitted: AdmittedQuery):
     admitted.check()
     dependencies = set(admitted.compiled.dependency_paths) | set(admitted.fields)
+    visible = _visible(admitted, dependencies)
+    if admitted.query.order_by.last_change:
+        # A write can change the order without changing a selected field. The first indexed key is its watermark.
+        latest = admitted.session.connection.execute(
+            f"SELECT p.updated_txn FROM {indexed_relation(admitted)} ORDER BY {admitted.compiled.order_sql} LIMIT 1"
+        ).fetchone()
+        visible = _hash([visible, latest])
     return {**caller_binding(admitted.session, admitted.query), "schema": _hash(admitted.schema_identity),
-            "visible": with_rows(admitted.session, admitted.query.source.ref, _visible(admitted, dependencies))}
+            "visible": with_rows(admitted.session, admitted.query.source.ref, visible)}
 
 
 def _resume(admitted, payload):
@@ -243,7 +250,8 @@ def _resume(admitted, payload):
     columns = ",".join(column for column, _ in admitted.compiled.order_terms)
     membership = admitted.membership_sql.replace("i.row_id", "p.row_id")
     key = payload["boundary"]
-    if isinstance(admitted.projection, NativeProjectionPlan):
+    # The last-change relation holds the canonical TEXT key even on a native collection.
+    if isinstance(admitted.projection, NativeProjectionPlan) and not admitted.query.order_by.last_change:
         try:
             key = native_identity.encode(key, admitted.projection.layout.identity)
         except (ValueError, UnicodeError) as error:

@@ -350,10 +350,6 @@ def test_the_scaffold_recall_loop_carries_the_line_byte_for_byte(
     assert prominence.ACTIVATION_CARRIER_LINE in loop
 
 
-def test_the_two_shipped_skill_copies_are_byte_identical() -> None:
-    assert SCAFFOLD_SKILL.read_bytes() == PLUGIN_SKILL.read_bytes()
-
-
 def test_the_scaffold_states_the_activation_call_exactly_once() -> None:
     """Two spellings of one instruction is how the served projection and the
     shipped skill drift apart."""

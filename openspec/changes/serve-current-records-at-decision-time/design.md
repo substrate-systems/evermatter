@@ -40,7 +40,10 @@ The code facts below are read on `origin/main` at d65ba407ad.
 
 ### 1. The block keeps the collection visible; the query call gives the answer
 
-Constraint 1 means that recall room does not deliver the keyed rows a question needs. The block's job is narrower: keep the collection and its currency visible on a strong route, and say what was left out. Each served row carries its row id, the id that `query_records` returns and `edit_record` accepts. An entry that shows fewer rows than exist says so in its lead, for example "showing 5 of 9; the call lists them all, a page at a time". The complete answer comes from the `query_records` call that `next_action` names (decision 3).
+The block shows how current the collection is and how many rows the agent still needs to read.
+Each row carries the id that `query_records` returns and `edit_record` accepts.
+A partial entry can lead with "Showing 5 of 9 rows. Read one page at a time."
+The agent follows the query in `next_action` and checks each page for a continuation or a size limit.
 
 ### 2. A strong reach gives the block its own bound
 
@@ -61,6 +64,24 @@ Constraint 2 applies here. The pointer is therefore `next_action`, with the call
 - A surface that cannot call the Records query gets no records move.
 - The trade-off: on a turn where `next_action` points at the rows, the skills list is still in that packet, and the catalogue pointer is not owed later. The catalogue is sent once per conversation (`skills_context.py:5`), so a later turn cannot be pointed at it without serving it again.
 
+#### Repeating a read ordered by last write
+
+A store without an indexed date can still show recent edits. The default query orders by key, so it can skip those edits on the first page.
+Use `order_by: "last_change"` in the version 1 query for this read. This form names an order, so a field with the same name stays usable.
+The query sorts by last write transaction descending, then by item key ascending. It accepts a scalar selection and a page.
+It uses the query engine's admission, visit charge, temporary storage limit, deadline, page size and cursor.
+Only the admitted row identities and their order need a temporary index. A write that moves a row invalidates the cursor, even for an unselected field.
+
+This order reveals writes. Offer it only on uniformly released store Records whose reader can see every field and every link.
+If recall cannot show ages and lacks a readable date order, serve a header with the ordinary query.
+A caller can still read released values without learning that a hidden field changed.
+Keep recall's existing scan limit. Prove the call against the served rows, including a continuation, a write between pages and a restricted reader.
+
+For either order, use the query engine's page reader with the same space reserved for age metadata.
+Size the original values before recall shortens them. A page that ends early keeps its continuation.
+If even one row cannot fit alone, the query reports its size limit. Recall reports an unavailable read when this happens on the first row.
+The caller can request fewer columns. Neither reply promises that pagination can split a single row.
+
 ### 4. A row page, a `latest` row and the records block carry `changed`
 
 The promise, of an age and of a date-passed note, covers a closed list: the records block's rows, each row under a `query_records` reply's `rows`, and the row of a `latest` aggregate. Two producers mark the query rows: `row_ages.mark_reply` for a flat reply and `row_ages.for_page` for a typed or reference page. A promise for every query path is an open set that no test can cover, so any reply outside the list promises neither, whatever rows it shows. Today these are:
@@ -72,7 +93,8 @@ The promise, of an age and of a date-passed note, covers a closed list: the reco
 
 The last three say nothing about age in the reply; the guidance says it once for all of them. A caller who needs the age queries the row. Marking title matches and the newest rows of `subject_records` is the first item of this programme's next Records change.
 
-`changed` is the one name for a row's last change, as rows in last-change order already carry it. No second name is added.
+A row uses `changed`, `changed_basis` and `date_passed` for its age metadata.
+When a name belongs to the collection or appears on the row, prefix it with `row_` until the name is free.
 
 - **Store collections.** One statement per served collection or `query_records` page reads `items` by `(collection_id, item_key)`, then `txns` by `updated_txn`. Each lookup uses a primary key or a unique index. The row carries `changed` and no stated effective time. Every row page of the queried collection carries ages, whichever path builds it: the flat query, a typed page, and the row pages of a query or a filtered total that follows a reference. A related row that a reference brings in carries none.
 - **Planning collections** share the query engine and carry no ages. The agenda reads their dates.
@@ -108,7 +130,7 @@ The new closed tokens are protocol values that this change defines: the `records
 - **Agents may ignore the next step.** Prose that names a next step is easy for an agent to skip. The structured field with the full call is this change's answer. The base already passes both replay cases, so the replays guard against a loss and prove no gain. The offline comparison shows what changes: the rows and the date-passed note are served, where the base serves a cut header and no note.
 - **Packets grow on strong routes.** A strong route adds at most `records_max_chars` charged characters beyond `max_chars`, and more serialized bytes than that. Task 4.6 measures charged characters and serialized packet bytes per turn before and after.
 - **A held-back link costs the age of rows with no link too.** A held-back link reads like one never saved, so a caller from whom egress can hold back a link gets `changed: "withheld"` on every row that does not show a single link value in each field that can hold a link. The records block shows no link, so it withholds ages from such a caller for a collection with a link field.
-- **Old debt: write order leaks to field-limited readers.** The block's last-change order already shows the order of writes to a reader whose field plan withholds fields. Withholding `changed` does not hide that order. This change does not fix it.
+- **A restricted reader can lose a preview.** When a reader cannot see every edit, a header keeps the query available without revealing write order.
 
 ## Migration Plan
 

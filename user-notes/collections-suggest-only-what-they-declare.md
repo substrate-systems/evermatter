@@ -1,4 +1,4 @@
 ---
-title: Fewer wrong collection suggestions
+title: Which lists get suggested
 ---
-When you save a page, a tracked list is suggested only if the list says which pages belong to it, so wrong suggestions stop and a list that says nothing is no longer suggested.
+When you save a page, Evermatter suggests a tracked list only if the page matches a rule on that list.

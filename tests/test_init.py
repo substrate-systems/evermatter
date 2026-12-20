@@ -257,13 +257,13 @@ def test_refresh_rewrites_a_stale_shipped_doc(tmp_path: Path) -> None:
     vault.mkdir()
     init_module.init_vault(vault)
     kb = vault / "Knowledge Base"
+    shipped = _shipped(kb).read_bytes()
     _shipped(kb).write_text("stale contract from an older release\n", encoding="utf-8")
 
     refreshed = init_module.refresh_shipped_schema(vault)
 
     assert ".exomem/schema/SKILL.md" in refreshed
-    packaged = Path(init_module.__file__).parent / "_scaffold" / "_Schema" / "SKILL.md"
-    assert _shipped(kb).read_bytes() == packaged.read_bytes()
+    assert _shipped(kb).read_bytes() == shipped
 
 
 def test_refresh_is_a_no_op_when_already_current(tmp_path: Path) -> None:

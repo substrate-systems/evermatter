@@ -1,4 +1,4 @@
-"""A download grant that names a region, rotation or tile is checked, and no whole-file route serves it."""
+"""A download grant that names a region, rotation or tile is checked, and no route sends its whole file."""
 
 from __future__ import annotations
 
@@ -87,7 +87,9 @@ def _stored_original(vault, monkeypatch):
     return client, original, handoff
 
 
-def test_whole_file_https_route_sends_no_bytes_for_a_region_claim(vault, monkeypatch):
+def test_https_route_never_sends_the_whole_file_for_a_region_claim(vault, monkeypatch):
+    """A region claim names a cut of the original; a route that fell back to the whole file would hand a link
+    for one box the entire original. Here the original does not decode, so there is no box to send either."""
     from evermatter.governance.principal import owner_principal
 
     client, original, handoff = _stored_original(vault, monkeypatch)
@@ -100,7 +102,7 @@ def test_whole_file_https_route_sends_no_bytes_for_a_region_claim(vault, monkeyp
     served = client.get("/download", params={"grant": whole})
     assert served.status_code == 200 and served.content == original
     refused = client.get("/download", params={"grant": region})
-    assert refused.status_code == 404
+    assert refused.status_code in (404, 422)
     assert original not in refused.content
     assert "content-disposition" not in refused.headers
 

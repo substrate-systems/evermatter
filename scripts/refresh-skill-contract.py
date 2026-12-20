@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Refresh shared portable rules, authoring projections and skill-contract stamps."""
+"""Refresh the shared portable rules and authoring projections."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from evermatter import (  # noqa: E402
     activation_conventions,
+    domain_profiles,
     domain_registers,
     read_next_action,
     repository_identity,
@@ -26,7 +27,7 @@ from evermatter import (  # noqa: E402
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--check", action="store_true", help="verify the maintained projections and stamps"
+        "--check", action="store_true", help="verify the maintained projections"
     )
     args = parser.parse_args()
     concise = semantic_authoring.render_concise()
@@ -67,7 +68,11 @@ def main() -> None:
         f"_REGISTERS_MAX_CHARS = {register_limit}\n"
         f"_REGISTERS_HEADER = {domain_registers.DISPLAY_HEADER!r}\n"
         f"_REGISTERS_STALE_NOTICE = {domain_registers.STALE_NOTICE!r}\n\n\n"
-        f"{inspect.getsource(domain_registers.register_line)}"
+        f"{inspect.getsource(domain_registers.register_line)}\n\n"
+        f"DEFINITIONS_FRAME = {domain_profiles.DEFINITIONS_FRAME!r}\n"
+        f"DEFINITIONS_SEPARATOR = {domain_profiles.DEFINITIONS_SEPARATOR!r}\n\n\n"
+        f"{inspect.getsource(domain_profiles.item_line)}\n\n"
+        f"{inspect.getsource(domain_profiles.definition_text)}"
     )
     hook_text = before + start + register_display + end + after
     start = "# BEGIN GENERATED REPOSITORY KEY\n"
@@ -107,13 +112,11 @@ def main() -> None:
     else:
         for path in stale:
             path.write_text(changes[path], encoding="utf-8", newline="\n")
-        workflow_skills.refresh_skill_contract_stamps()
-    digest = workflow_skills.validate_skill_contract()
     for name, source in workflow_skills.contract_sources(schema):
         if name.startswith("workflow-skills/"):
             workflow_skills.validate_contract_projection(source.parent.name, source.parent)
     workflow_skills.validate_contract_projection(workflow_skills.CORE_SKILL_NAME, schema, core=True)
-    print(f"{'checked' if args.check else 'refreshed'} skill contract {digest}")
+    print(f"{'checked' if args.check else 'refreshed'} skill projections")
 
 
 if __name__ == "__main__":

@@ -2542,6 +2542,21 @@ def revalidate_held_binary(copied: GenericFileCopy) -> Iterator[GenericFileCopy]
         raise ReservedPathLeafError("IO_REFUSED") from error
 
 
+def ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
+    """Whether a direct attachment link names a retained ordinary file."""
+    try:
+        rel = candidate.relative_to(vault_root).as_posix()
+        # A compatibility fold can introduce a forbidden character. Only a unique physical spelling may open then.
+        if kept_as_written(rel):
+            rel = resolve_physical_relative(vault_root, rel)
+            inspect_generic_file(vault_root, rel, physical=True)
+        else:
+            inspect_generic_file(vault_root, rel)
+        return True
+    except (OSError, ValueError, ReservedPathLeafError):
+        return False
+
+
 def inspect_generic_file(
     vault_root: Path,
     value: object,
@@ -2641,6 +2656,20 @@ def _note_machinery(vault_root: Path, rels: Iterable[str]) -> None:
     from . import vault
 
     vault.machinery_changed(vault_root, rels)
+
+
+def _note_skills(vault_root: Path, source: object, destination: object, arrived: list[str]) -> None:
+    """Fold the skill pages a move took away and placed, so a recall lists them at their new place, or not at all."""
+    from . import context_catalogue
+
+    source_rel = Path(os.fspath(source)).as_posix().rstrip("/")
+    destination_rel = Path(os.fspath(destination)).as_posix().rstrip("/")
+    # A folder move reports the files it placed; each one also left the same place under the old folder.
+    departed = [
+        source_rel + rel[len(destination_rel):] if rel.startswith(destination_rel + "/") else source_rel
+        for rel in arrived
+    ]
+    context_catalogue.fold_written_skills(vault_root, [*arrived, *departed])
 
 
 def _refuse_stored_pages(
@@ -2963,6 +2992,7 @@ def move_generic_path(
         )
     _note_census(vault_root, arrived, removed=[os.fspath(source)])
     _note_machinery(vault_root, [*arrived, os.fspath(source)])
+    _note_skills(vault_root, source, destination, arrived)
 
 
 def _move_generic_path_held(

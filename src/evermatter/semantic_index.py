@@ -24,6 +24,7 @@ from . import (
     state_paths,
     vault,
 )
+from .project_membership import page_projects as page_projects
 from .vocabulary import instances
 
 # Matching source bytes must not reuse an older parser's interpretation.
@@ -37,7 +38,11 @@ from .vocabulary import instances
 # v13 derives page-admission facts again at facts version 3, whose project subjects
 # `find_corpus.all_projects` now reads item by item; this file's own `page_projects` is unchanged.
 # v14 derives page rows again under the bounded YAML merge reader, with facts version 4.
-PARSER_VERSION = 14
+# v15 resolves the same project keys in every language and routing projection.
+# v16 derives each skill page's type columns from `vault_skills.implied_type` when the page declares no `type`,
+# and its title columns and title link key from the skill's `name` when it has no frontmatter `title`.
+# v17 reads several categories on one unit, so a `[a, b]` line that was one category or plain text derives again.
+PARSER_VERSION = 17
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _GENERATION_SCHEMA = "exomem.semantic-unit.parent-generation.v5"
 _ACTIVE_PARENT_STATES: ContextVar[Mapping[str, SemanticParentIndexState] | None] = ContextVar(
@@ -934,19 +939,6 @@ def current_registry_identity(vault_root: Path) -> tuple[int, str, str]:
         relation_registry.core_registry(),
     )
     return (PARSER_VERSION, *hashes)
-
-
-def page_projects(frontmatter: Mapping[Any, Any]) -> tuple[str, ...]:
-    projects: set[str] = set()
-    project = frontmatter.get("project")
-    if project:
-        projects.add(str(project))
-    attached = frontmatter.get("projects")
-    if isinstance(attached, (list, tuple)):
-        projects.update(str(value) for value in attached if str(value))
-    elif attached:
-        projects.add(str(attached))
-    return tuple(sorted(projects))
 
 
 def _rows_by_parent(

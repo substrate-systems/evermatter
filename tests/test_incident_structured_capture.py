@@ -23,6 +23,7 @@ import pytest
 from membench.outcome import billing
 from membench.outcome.incidents import __main__ as incidents
 from membench.outcome.incidents import openai_actor
+from membench.outcome.incidents import spend
 from membench.outcome.incidents import store as store_module
 from membench.outcome.incidents.server import loopback_mcp
 from membench.outcome.incidents.store import ENROLMENT_PATH
@@ -331,7 +332,8 @@ def merge_alder_and_birch(created: dict) -> None:
         (duplicate_the_first_row, {**SPEC, "min_rows": 3}, False),
         (lambda c: c.update(natural_key=[]), SPEC, False),
         (lambda c: c.update(rows={"error": "unreadable"}), SPEC, None),
-        (lambda c: c.update(rows=None), SPEC, False),
+        # A Planning collection lists its items as rows too, so only the profile tells it from Records.
+        (lambda c: c.update(semantic_profile="planning"), SPEC, False),
     ],
     ids=[
         "wrong-count",
@@ -713,7 +715,7 @@ class FakeClaude:
         return subprocess.CompletedProcess(argv, code, stdout=stdout, stderr="")
 
 
-def play_claude(tmp_path, monkeypatch, case: dict, replies: list[tuple[int, str]]):
+def play_claude(tmp_path, monkeypatch, case: dict, replies: list[tuple[int, str]], *, cap=None):
     work = tmp_path / "work"
     work.mkdir()
     (work / "CLAUDE.md").write_text("learning instruction")
@@ -729,6 +731,7 @@ def play_claude(tmp_path, monkeypatch, case: dict, replies: list[tuple[int, str]
         executable=Path("fake-claude"),
         model="m",
         max_turns=20,
+        cap=cap,
     )
     return played, record, fake
 
@@ -742,8 +745,9 @@ def test_one_turn_runs_unpersisted_with_its_stream_where_it_always_was(
     tmp_path, monkeypatch
 ) -> None:
     case = {"id": "x", "prompt": "only turn", "pass": {"called_any": ["recall_context"]}}
+    cap = spend.SpendCap(0.25)
     played, record, fake = play_claude(
-        tmp_path, monkeypatch, case, [(0, stream("done", tool=("recall_context", "{}")))]
+        tmp_path, monkeypatch, case, [(0, stream("done", tool=("recall_context", "{}")))], cap=cap
     )
     argv = fake.runs[0]["argv"]
     assert argv[2] == "only turn" and "--no-session-persistence" in argv and "--resume" not in argv
@@ -752,6 +756,7 @@ def test_one_turn_runs_unpersisted_with_its_stream_where_it_always_was(
         played["answer"] == "done" and played["answers"] == ["done"] and played["follow_up"] is None
     )
     assert played["tools"] == ["recall_context"] and record["notional_usd"] == 0.25
+    assert cap.record()["spent_usd"] == 0.25 and "cap_stop" not in record
 
 
 @pytest.mark.reads_repository_docs
@@ -819,6 +824,43 @@ def test_a_list_follow_up_plays_each_entry_as_its_own_new_session_in_order(
         "stream-follow-up-2-1.jsonl",
         "stream-follow-up-2-2.jsonl",
     }
+
+
+@pytest.mark.reads_repository_docs
+@pytest.mark.parametrize(
+    ("actor", "follow_up", "budget", "started"),
+    [
+        ("claude", "later", 0.25, ["first", "second"]),
+        ("claude-hookless", ["later", ["last", "one more"]], 0.75, ["first", "second", "later"]),
+        ("deferred-skill", "later", 0.25, ["first", "second"]),
+        ("plugin-skills", ["later", ["last", "one more"]], 0.75, ["first", "second", "later"]),
+    ],
+)
+def test_a_claude_actor_finishes_its_session_but_skips_later_sessions_at_the_cap(
+    tmp_path, monkeypatch, actor, follow_up, budget, started
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(incidents, "seed_unit", lambda *args, **kwargs: (None, {"transport": "stdio"}, work))
+    monkeypatch.setattr(incidents.skills_client, "start_problem", lambda init: None)
+    monkeypatch.setattr(billing, "launches", lambda: False)
+    fake = FakeClaude([(0, stream("answer")) for _ in started])
+    monkeypatch.setattr(incidents.subprocess, "run", fake)
+    cap = spend.SpendCap(budget)
+    judge = StubJudge()
+    case = {"id": "capped", "turns": ["first", "second"], "follow_up": follow_up,
+            "pass": {"follow_up_judge": JUDGE}}
+
+    result = incidents.run_unit(
+        case, REPO_ROOT, tmp_path, actor=actor, judge=judge, cap=cap,
+        executable=Path("fake-claude"), model="m", max_turns=5,
+    )
+
+    assert [run["argv"][2] for run in fake.runs] == started
+    assert result["passed"] is None and result["cap_stop"] in result["reason"]
+    assert not judge.prompts
+    assert result["notional_usd"] == cap.record()["spent_usd"] == 0.25 * len(started)
+    assert cap.record()["unknown_sessions"] == 0
 
 
 class CorrectsInTheLastSession(FakeClaude):
@@ -1024,20 +1066,51 @@ def test_the_openai_actor_plays_the_follow_up_as_a_second_session_and_meters_bot
     assert record["warm_seconds"] == 1.0 and record["follow_up_warm_seconds"] == 2.0
 
 
-def test_a_failed_follow_up_is_a_fault_of_the_unit_and_still_meters_the_main_session(
+@pytest.mark.parametrize("price_known", [True, False])
+def test_openai_does_not_warm_another_session_at_the_cap(tmp_path, monkeypatch, price_known) -> None:
+    sessions = []
+
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace, *_, **__):
+        sessions.append(turns)
+        tokens = 20_000 if turns == ["first"] else 140_000
+        trace["responses"].append(SimpleNamespace(usage=SimpleNamespace(input_tokens=tokens, output_tokens=2)))
+        record["warm_seconds"] = 1.0
+        return ["answer"]
+
+    monkeypatch.setattr(openai_actor, "converse", converse)
+    monkeypatch.setattr(openai_actor, "mcp_server", lambda *_: {})
+    monkeypatch.setattr(openai_actor, "record_spend", lambda *_: "recorded")
+    prices = {"input": 5.0, "cached": 0.0, "output": 0.0} if price_known else None
+    cap = spend.SpendCap(0.8 if price_known else spend.UNKNOWN_SESSION_USD)
+    record: dict = {}
+
+    played = openai_actor.play(
+        {"id": "capped", "prompt": "first", "follow_up": ["later", "last"]},
+        REPO_ROOT, tmp_path, record, server_instructions="x", model="m", max_turns=5,
+        timeout=5, skills=False, usd_per_mtok=prices, cap=cap,
+    )
+
+    assert sessions == ([["first"], ["later"]] if price_known else [["first"]])
+    assert played["follow_up"] is None and played["fault"] is None and record["cap_stop"]
+    assert cap.record()["spent_usd"] == (0.8 if price_known else 0)
+    assert cap.record()["unknown_sessions"] == (0 if price_known else 1)
+    assert record["notional_usd"] == (0.8 if price_known else None)
+
+
+def test_a_failed_follow_up_keeps_known_spend_and_counts_one_unknown_session(
     tmp_path, monkeypatch
 ) -> None:
     calls, spent = [], []
 
     async def converse(spec, root, instructions, turns, model, max_turns, record, trace, *_, **__):
         calls.append(turns)
-        if len(calls) == 2:
-            raise TimeoutError("provider timed out")
         trace["responses"] += [
             SimpleNamespace(
                 usage=SimpleNamespace(input_tokens=10, output_tokens=2, input_tokens_details=None)
             )
         ]
+        if len(calls) == 2:
+            raise TimeoutError("provider timed out on the second turn")
         return ["answer"]
 
     monkeypatch.setattr(openai_actor, "converse", converse)
@@ -1046,8 +1119,9 @@ def test_a_failed_follow_up_is_a_fault_of_the_unit_and_still_meters_the_main_ses
         openai_actor, "record_spend", lambda model, usage: spent.append(usage) or "recorded"
     )
     record: dict = {}
+    cap = spend.SpendCap(1)
     played = openai_actor.play(
-        {"id": "x", "prompt": "hi", "follow_up": "later", "pass": {}},
+        {"id": "x", "prompt": "hi", "follow_up": [["later", "then"]], "pass": {}},
         REPO_ROOT,
         tmp_path,
         record,
@@ -1055,9 +1129,13 @@ def test_a_failed_follow_up_is_a_fault_of_the_unit_and_still_meters_the_main_ses
         model="m",
         max_turns=5,
         timeout=5,
+        usd_per_mtok={"input": 1.0, "cached": 0.0, "output": 0.0},
+        cap=cap,
     )
-    assert "TimeoutError" in played["fault"] and spent == [{"input": 10, "cached": 0, "output": 2}]
-    assert record["usage_partial"]
+    assert "TimeoutError" in played["fault"] and spent == [{"input": 20, "cached": 0, "output": 4}]
+    assert record["usage_partial"] and record["notional_usd"] is None
+    assert cap.record()["spent_usd"] == 0.00002
+    assert cap.record()["unknown_sessions"] == 1
 
 
 # --- a store vault ----------------------------------------------------------------------------------------------
@@ -1330,3 +1408,25 @@ def test_every_collection_a_structured_capture_case_seeds_is_accepted_by_the_pro
     assert [item["path"] for item in written] == [
         f"Knowledge Base/{seed['manifest_path']}" for seed in seeds
     ]
+
+
+def test_a_case_that_lowers_a_domain_plays_on_a_vault_that_resolves_the_lowered_value(
+    tmp_path, monkeypatch
+) -> None:
+    """A seed that took no effect would score every unit as the unlowered product, and a per-arm pass would mean nothing."""
+    play_stub(monkeypatch, lambda root: None, answer="Noted.")
+    case = {
+        "id": "lowered-domain",
+        "prompt": "I started a new medication.",
+        "capture_disposition": "silent",
+        "domain_capture": {"health": "advisory"},
+        "pass": {"no_new_collection": True},
+    }
+
+    result = run(case, tmp_path, StubJudge())
+
+    assert result["domain_capture"] == {
+        "supported": True,
+        "requested": {"health": "advisory"},
+        "in_force": {"health": "advisory"},
+    }

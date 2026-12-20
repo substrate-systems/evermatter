@@ -329,7 +329,9 @@ def test_audit_allowance_interrupts_guarded_hashing_and_releases_descriptors(vau
 def test_foreign_corpus_lock_owner_survives_an_expired_resolver_proof(vault):
     from concurrent.futures import ThreadPoolExecutor
 
-    from evermatter import semantic_contract
+    from evermatter import freshness, semantic_contract
+
+    freshness.rebaseline(vault)  # without live file events the proof declines before it takes the lock
 
     def attempt():
         budget = request_budget.RequestBudget(seconds=0.05)

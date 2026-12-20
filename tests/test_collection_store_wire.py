@@ -240,7 +240,7 @@ def _query_parity_projection(result):
         # The row `id` embeds the item version, which differs between the two modes.
         row.pop("item_version", None)
         row.pop("id", None)
-        for slot in (*record_currency.CHANGED_SLOTS, *record_currency.BASIS_SLOTS, *record_currency.NOTE_SLOTS):
+        for slot in (record_currency.CHANGED, record_currency.BASIS, record_currency.DATE_PASSED):
             row.pop(slot, None)
     if isinstance(projected.get("aggregate"), dict):
         profile = projected["aggregate"].get("profile")
@@ -470,7 +470,7 @@ def test_numeric_date_and_list_queries_match_file_mode(paired):
                    for mode in (0, 1)]
         assert _query_parity_projection(results[0]) == _query_parity_projection(results[1])
         # A `latest` row is returned outside `rows`; without its age it would read as current.
-        ages = [record_currency.CHANGED_SLOTS[0] in row for row in record_currency.returned_rows(results[1])]
+        ages = [record_currency.CHANGED in row for row in record_currency.returned_rows(results[1])]
         assert all(ages) and bool(ages) is (query != {"aggregate": "sum:count"})
         assert results[0].get("row_ages") == (record_currency.UNKNOWN if ages else None)
         if query.get("filters", [{}])[0].get("column") == "related":
@@ -582,15 +582,22 @@ def test_validate_preserves_state_and_returns_guards_for_a_revision(paired, prof
 
 
 @pytest.mark.parametrize("profile", ["records", "planning"])
-def test_validate_refuses_an_identity_change_in_both_storage_modes(paired, profile):
+@pytest.mark.parametrize(("before", "after", "named"), [
+    (CID, OTHER, "cannot change id."),
+    # An author who adds a field tends to raise the version with it, and must learn that from the reply.
+    ("schema_version: 1", "schema_version: 2", "cannot change schema_version; schema_version stays 1"),
+])
+def test_validate_names_the_property_a_revision_cannot_change_in_both_storage_modes(paired, profile, before, after, named):
     """Preflight must not approve a representation change that a guarded revision refuses."""
     invoke, _roots, _handle = paired
     paired_create(paired, profile)
-    proposed = manifest_text(profile).replace(CID, OTHER)
+    current = manifest_text(profile)
+    assert before in current
     for mode in (0, 1):
         with pytest.raises(OpError) as caught:
-            invoke(mode, profile, "validate", collection=manifest_path(profile), manifest_text=proposed)
+            invoke(mode, profile, "validate", collection=manifest_path(profile), manifest_text=current.replace(before, after))
         assert caught.value.code == "IMMUTABLE_COLLECTION_REPRESENTATION"
+        assert named in caught.value.message
 
 
 @pytest.mark.parametrize("profile", ["records", "planning"])

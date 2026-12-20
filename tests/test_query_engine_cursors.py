@@ -44,7 +44,7 @@ def page(store, intent):
         result = cursors.execute_page(session, intent, as_of=AS_OF)
     # These tests pin cursor semantics; a row's age and id change with every write and have their own tests.
     for row in result["rows"]:
-        for slot in (*record_currency.CHANGED_SLOTS, *record_currency.BASIS_SLOTS, *record_currency.NOTE_SLOTS,
+        for slot in (record_currency.CHANGED, record_currency.BASIS, record_currency.DATE_PASSED,
                      *page_ids.ROW_ID_SLOTS):
             row.pop(slot, None)
     return result

@@ -31,7 +31,7 @@ import json
 import logging
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -245,90 +245,154 @@ def reaches_strongly(packet: Mapping[str, Any], linked: Iterable[tuple[str, str]
 
 def linked_collections(vault_root: Path, leads: Sequence[Mapping[str, Any]], *,
                        purpose: str | None = None) -> list[tuple[str, str]]:
-    """(manifest path, lead ref) for each Records collection that a served lead's page links to. Never raises.
-
-    The activation index holds no link to a collection (its walk skips structured paths), so each lead's page is
-    read from the page cache. The collections are the Records manifests the index update published, which include
-    those a store owns and no file holds. A link resolves by Obsidian's rule over the manifests' paths, or by the
-    collection's title or folder name, the way agents name a collection; a name that fits two collections resolves
-    to neither. A collection the caller may not read takes no part, not even in that rule.
-    """
-    from . import context_views, find_corpus, find_results, obsidian_links, provenance
-    from .working_set_index import WorkingSetIndex, normalize, records_manifests
+    """Return the released Records manifests linked from the caller's visible leads. Never raises."""
+    from .governance.principal import declared_purpose_scope
 
     try:
         root = Path(vault_root)
-        index = WorkingSetIndex(root)
-        token = index.token()
-        # Most leads carry their path; only one that does not costs a pass over the index.
-        unplaced = any(not lead.get("path") for lead in leads)
-        paths = {row.ref: row.path for row in index.anchors() if row.ref} if unplaced else {}
-        links: list[tuple[str, list[str]]] = []
-        for lead in leads:
-            ref = lead.get("ref")
-            path = lead.get("path") or paths.get(ref)
-            if not isinstance(ref, str) or not isinstance(path, str):
-                continue
-            page = find_corpus.CACHE.get(root / path, root)
-            if page is not None:
-                targets = dict.fromkeys(find_results.wikilink_targets(provenance.without_carriers(page.body)))
-                links.append((ref, [target.split("#", 1)[0] for target in targets]))
-        # Both rules need a link that holds the collection's title or folder name, so no other manifest is judged.
-        spelled = "\n".join(normalize(text) for _, texts in links for text in texts)
-        caller = context_views.CallerView.current(root, purpose=purpose)
-        manifests = _readable(root, caller, [
-            manifest for manifest in records_manifests(root, token[1], token=token) if manifest.path
-            and any(name and name in spelled for name in (normalize(str(manifest.title or "")),
-                                                        normalize(Path(manifest.path).parent.name)))])
-        if not manifests:
+        settings = settings_for(root) if leads else None
+        seconds = _window(settings) if settings is not None else 0.0
+        if seconds <= 0:
             return []
-        resolver = obsidian_links.IndexResolver(obsidian_links.build_index(manifests))
-        by_name: dict[str, set[str]] = {}
-        for manifest_path, title in manifests.items():
-            for name in (title, Path(manifest_path).parent.name):
-                by_name.setdefault(normalize(name), set()).add(manifest_path)
-        found: list[tuple[str, str]] = []
-        for ref, texts in links:
-            for text in texts:
-                manifest = resolver.resolve(text).path
-                if manifest is None and len(named := by_name.get(normalize(text), ())) == 1:
-                    manifest = next(iter(named))
-                if manifest is not None and (manifest, ref) not in found:
-                    found.append((manifest, ref))
-        return found
+        with declared_purpose_scope(purpose), open_reads(root) as reads:
+            with request_budget.bound_to(seconds), request_budget.optional_read("activation.records_links") as allowed:
+                if allowed:
+                    return _linked(root, leads, reads)
+            return []
     except Exception:  # noqa: BLE001 - an optional route never breaks an activation
         log.debug("records digest: linked collections unavailable", exc_info=True)
         return []
 
 
-def _readable(root: Path, caller: Any, manifests: Sequence[Any]) -> dict[str, str]:
-    """The path and title of each manifest the caller may read.
+def _linked(root: Path, leads: Sequence[Mapping[str, Any]], reads) -> list[tuple[str, str]]:
+    from . import context_views, find_corpus, find_results, obsidian_links, provenance
+    from .page_citations import RECALL_HITS
+    from .working_set_index import MAX_LINKS_PER_ANCHOR, WorkingSetIndex, normalize, published_collection_manifests
 
-    The published manifests are the owner's. The page filter judges one that a vault file holds. One that only the
-    store holds needs the store's own admission, before any of its text is used: a linked collection can be named
-    without a read of its rows. One that cannot be judged now is left out.
-    """
-    named = {str(manifest.path): str(manifest.title or "") for manifest in manifests}
-    if not caller.restricted:
-        return named
-    stored = [manifest for manifest in manifests if not (root / manifest.path).is_file()]
-    admitted: set[str] = set()
-    if stored:
-        with open_reads(root) as reads:
-            if reads is not None:
-                try:
-                    with reads.session(root) as session:
-                        for manifest in stored:
-                            try:
-                                session.admit_lookup(str(manifest.collection_id), visit_rows=False)
-                            except QueryError as error:
-                                log.debug("records digest: a linked collection was not admitted: %s", error)
-                            else:
-                                admitted.add(str(manifest.path))
-                except QueryError as error:
-                    log.debug("records digest: linked collections could not be judged: %s", error)
-    judged = {str(manifest.path) for manifest in stored}
-    return {path: title for path, title in named.items() if (path in admitted if path in judged else caller.sees(path))}
+    index = WorkingSetIndex(root)
+    token = index.token()
+    published = published_collection_manifests(root, token[1], token=token)
+    if not published:
+        return []
+    caller = context_views.CallerView.current(root)
+    leads = leads[:RECALL_HITS]
+    unplaced = any(not lead.get("path") for lead in leads)
+    paths = {row.ref: row.path for row in index.anchors() if row.ref} if unplaced else {}
+    mentions: list[tuple[str, str]] = []
+    for lead in leads:
+        request_budget.checkpoint()
+        ref = lead.get("ref")
+        path = lead.get("path") or paths.get(ref)
+        if not isinstance(ref, str) or not isinstance(path, str) or not caller.sees(path):
+            continue
+        page = find_corpus.CACHE.get(root / path, root)
+        if page is None:
+            continue
+        targets = dict.fromkeys(text for target in find_results.wikilink_targets(provenance.without_carriers(page.body))
+                                if (text := target.split("#", 1)[0]).strip())
+        mentions.extend((text, ref) for text in list(targets)[:MAX_LINKS_PER_ANCHOR])
+    if not mentions:
+        return []
+
+    names = {text: normalize(obsidian_links.without_suffix(text)) for text, _ in mentions}
+    page_matches = index.resolve_names(names.values())
+    visible: dict[str, bool] = {}
+    unresolved = set()
+    for text, key in names.items():
+        matches = page_matches.get(key, ())
+        if len(matches) > MAX_LINKS_PER_ANCHOR:
+            continue  # An unchecked match could make the name ambiguous.
+        for path in matches:
+            request_budget.checkpoint()
+            if path not in visible:
+                visible[path] = caller.sees(path)
+            if visible[path]:
+                break
+        else:
+            unresolved.add(text)
+    if not unresolved:
+        return []
+
+    keys = {normalize(text) for text in unresolved}
+    path_keys = {obsidian_links.vault_name_key(obsidian_links.without_suffix(text)) for text in unresolved}
+    candidates = []
+    for manifest in published:
+        if not manifest.path or manifest.semantic_profile != "records":
+            continue
+        request_budget.checkpoint()
+        folder = Path(manifest.path).parent.name
+        parts = obsidian_links.vault_name_key(obsidian_links.without_suffix(manifest.path)).split("/")
+        if (normalize(manifest.title) in keys or normalize(folder) in keys
+                or any("/".join(parts[start:]) in path_keys for start in range(len(parts)))):
+            candidates.append(manifest)
+            if len(candidates) > MAX_LINKS_PER_ANCHOR:
+                return []  # A partial candidate batch cannot prove that a link is unique.
+    manifests = _released_link_manifests(root, candidates, reads)
+    resolver = obsidian_links.IndexResolver(obsidian_links.build_index(manifests))
+    by_name: dict[str, set[str]] = {}
+    for path, manifest in manifests.items():
+        for name in (manifest.title, Path(path).parent.name):
+            by_name.setdefault(normalize(name), set()).add(path)
+    resolved = {}
+    for text in unresolved:
+        match = resolver.resolve(text)
+        path = match.path
+        if match.outcome == obsidian_links.Resolution.UNRESOLVED and len(named := by_name.get(normalize(text), ())) == 1:
+            path = next(iter(named))
+        if path is not None:
+            resolved[text] = path
+    return list(dict.fromkeys((resolved[text], ref) for text, ref in mentions if text in resolved))
+
+
+def _released_link_manifests(root: Path, manifests: Sequence[Any], reads) -> dict[str, Any]:
+    """Check current store ownership and release in batches, then judge the remaining file collections."""
+    from . import record_governance
+
+    if not manifests:
+        return {}
+    stored, released = {}, {}
+    if connection.store_path(root).exists():
+        if reads is None:
+            return {}
+        with reads.session(root) as session:
+            stored = _held_collections(session, [m.path for m in manifests], [m.collection_id for m in manifests])
+            released = _released_store_manifests(session, manifests, stored)
+    held_ids = set(stored.values())
+    files = [manifest for manifest in manifests if manifest.path not in stored and manifest.collection_id not in held_ids]
+    if not files:
+        return released
+    with record_governance.authorization_pass(root):
+        for manifest in files:
+            request_budget.checkpoint()
+            current = record_governance.released_collection(root, manifest.path)
+            if (current is not None and current.path == manifest.path and current.collection_id == manifest.collection_id
+                    and current.manifest_version.hash == manifest.manifest_version.hash):
+                released[manifest.path] = current
+    return released
+
+
+def _released_store_manifests(session, manifests, stored) -> dict[str, Any]:
+    from .collection_store import governance
+    from .governance.egress import LEVEL_FULL
+
+    matching = {m.collection_id: m for m in manifests if stored.get(m.path) == m.collection_id}
+    if not matching:
+        return {}
+    operation = session._authorization
+    store_id, = session.connection.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()
+    operation._load_grants()
+    released = {}
+    with closing(governance.manifest_catalogue(operation, list(matching), store_id=store_id, check=session.check)) as subjects:
+        for subject, _, _, _ in subjects:
+            current = matching[subject.collection_id]
+            basis = subject.basis
+            connection.track_release_collection(session.connection, subject.collection_id)
+            if (basis.identity == basis.subject.path == current.path
+                    and basis.manifest_hash == current.manifest_version.hash):
+                decision = operation.decision(subject, mutation=False)
+                if decision.level >= LEVEL_FULL and not decision.release_strip:
+                    released[current.path] = current
+    return released
 
 
 # --- reach ---------------------------------------------------------------------------------------------------
@@ -493,11 +557,8 @@ def _store_held(session, jobs: Sequence[Reach]) -> dict[Reach, str]:
     """The jobs whose collection the store holds, with its id, from one statement over their paths and ids."""
     paths = [job.path for job in jobs if job.path]
     ids = [found for job in jobs if job.ref and (found := memory_refs.parse_memory_ref(job.ref))]
-    rows = session.connection.execute(
-        "SELECT collection_id,manifest_path FROM collections WHERE manifest_path IN (SELECT value FROM json_each(?)) "
-        "OR collection_id IN (SELECT value FROM json_each(?))", (json.dumps(paths), json.dumps(ids))).fetchall()
-    by_path = {path: collection_id for collection_id, path in rows}
-    by_id = {collection_id for collection_id, _ in rows}
+    by_path = _held_collections(session, paths, ids)
+    by_id = set(by_path.values())
     held = {}
     for job in jobs:
         collection_id = by_path.get(job.path) if job.path else None
@@ -507,6 +568,13 @@ def _store_held(session, jobs: Sequence[Reach]) -> dict[Reach, str]:
         if collection_id is not None:
             held[job] = collection_id
     return held
+
+
+def _held_collections(session, paths, ids) -> dict[str, str]:
+    rows = session.connection.execute(
+        "SELECT collection_id,manifest_path FROM collections WHERE manifest_path IN (SELECT value FROM json_each(?)) "
+        "OR collection_id IN (SELECT value FROM json_each(?))", (json.dumps(paths), json.dumps(ids)))
+    return {path: collection_id for collection_id, path in rows}
 
 
 def _refused(error: QueryError, job: Reach) -> Read | None:
@@ -541,11 +609,11 @@ def _arguments(item: _Item, *, columns: bool = False) -> dict[str, Any]:
     No call names a page size: one the size of the block returns only the rows the caller was already shown.
     """
     read, arguments = item.read, {"action": "query", "collection": item.reach.selector}
-    chosen = list(read.select) if columns and read is not None and read.select else None
-    if read is not None and read.order not in (None, records_rows.LAST_CHANGE) and read.rows:
+    chosen = list(read.select) if read is not None and read.select and (columns or read.last_change) else None
+    if read is not None and read.order is not None and read.rows:
         if read.engine:
             arguments["query"] = {"version": 1, **({"select": chosen} if chosen else {}),
-                                  "order_by": [{"field": read.order, "direction": "desc"}]}
+                                  "order_by": records_rows.order_request(read.order, last_change=read.last_change)}
         else:
             arguments |= {"sort_by": read.order, "descending": True, **({"columns": chosen} if chosen else {})}
     return arguments
@@ -638,10 +706,10 @@ def _sentence(item: _Item, now: dt.datetime, count: int, day: record_currency.Da
     """
     read = item.read
     assert read is not None
-    by = "by last change" if read.order == records_rows.LAST_CHANGE else f"by {read.order}"
+    by = "by last change" if read.last_change else f"by {read.order}"
     when = f"read at {now.strftime('%H:%M')} UTC"
     call = _call(item)
-    rest = "the call lists them all, a page at a time" + (", in another order" if read.order == records_rows.LAST_CHANGE else "")
+    rest = "read one page at a time with"
     if read.total == 0:
         lead = f"{item.title} holds no rows, {when}; read again with: {call}."
     elif read.total is not None and read.total <= count:

@@ -441,6 +441,16 @@ def test_wider_material_query_still_filters_common_background(material_vault: Pa
     assert not any("incidental-" in path for path in paths)
 
 
+def test_a_goal_in_the_preferences_role_keeps_its_label(material_vault: Path):
+    path = _note(material_vault, "goal", "- [goal] Reduce docking delays. ^docks", updated="2026-10-01")
+    lexstore.ensure_fresh(material_vault)
+    working_set_runtime.reset_caches_for_tests()
+    working_set_index.WorkingSetIndex(material_vault).rebuild()
+    packet = working_set.compile_packet(material_vault, turn="harbor-study")
+    goals = [u for u in packet["units"] if u["provenance"]["path"] == path and u["role"] == "preferences"]
+    assert [u["provenance"]["category"] for u in goals] == ["goal"]
+
+
 def test_role_ceiling_reports_material_omission(material_vault: Path):
     # Six higher-priority lanes cannot silently look like material was searched.
     packet = working_set.compile_packet(material_vault, turn="harbor-study who is currently turbine calibration")

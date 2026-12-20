@@ -74,3 +74,26 @@ A date-passed note SHALL NOT state that a row renewed, ended or is overdue. A le
 
 - **WHEN** a legacy row's import checkpoint is later than its date value, and that value has passed
 - **THEN** the row says its last change is at or before the checkpoint, and carries no date-passed note
+
+### Requirement: A Records query can repeat the last-write order of recall
+
+A version 1 row query with `order_by: "last_change"` SHALL list store Records by last write transaction descending, then by item key ascending. This order SHALL require uniform release of rows and full access to fields and links. The query SHALL accept a selection and pagination. A change to the order SHALL invalidate the continuation.
+
+#### Scenario: The caller asks for the next page after an edit
+
+- **WHEN** a write to an unselected field moves a row across a page boundary
+- **THEN** the query refuses the old continuation
+
+#### Scenario: The order could disclose a hidden edit
+
+- **WHEN** the caller cannot see every field or a link can be withheld
+- **THEN** the query refuses last-write order and recall does not order rows by last write
+
+### Requirement: Row metadata preserves declared fields
+
+The query SHALL prefix each of `changed`, `changed_basis` and `date_passed` with `row_` until the name is free of declared fields and returned values.
+
+#### Scenario: Two names belong to the collection
+
+- **WHEN** a row with a known age declares both `changed` and `row_changed`
+- **THEN** the query keeps both values and puts the age in `row_row_changed`

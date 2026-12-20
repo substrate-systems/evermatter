@@ -16,7 +16,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -123,24 +124,36 @@ def compile_block(
     return block
 
 
+def framed_elsewhere(page: Any, types: note_types.Basis) -> bool:
+    """Whether a page supplies the stance or a domain profile, which their own blocks read under their own framing.
+
+    They do so even on a turn where that block does not serve the page; framed as a position or a rule, a standing
+    line would read as a dated view and a stance line could arrive twice. These are the closed attributes stance and
+    domain_profiles select by.
+    """
+    return page.frontmatter.get("stance") is True or types.selects(
+        activation.normalized_page_type(page.page_type), note_types.profile,
+    )
+
+
 def _compile(
     root: Path, caller: Any, *, reach: Collection[str], query: str, snapshot: Any, today: date,
     discovery_gap: str | None = None,
-) -> tuple[dict[str, Any], list[dict[str, Any]], set[str]]:
-    """The block, the units it serves in full, and the pages of the units it only counts."""
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """The block, the units it serves in full, and the units it only counts."""
     limit = _limit(root)
     if limit == 0:
-        return _empty(reason="disabled"), [], set()
+        return _empty(reason="disabled"), [], []
     parents = {path for path in reach if caller.sees(path)}
     if not parents:
         # No page to read is a quiet turn only when discovery finished; otherwise nothing was looked at.
-        return (_empty("unavailable", discovery_gap) if discovery_gap else _empty()), [], set()
+        return (_empty("unavailable", discovery_gap) if discovery_gap else _empty()), [], []
     registry = semantic_language_registry.load_admitted(root) or semantic_language_registry.core_registry()
     categories, kinds = registry.categories_with(TRAIT), registry.kinds_with(TRAIT)
     if not categories and not kinds:
-        return _empty(), [], set()
+        return _empty(), [], []
     if working_set.budget_exhausted("working_set.positions"):
-        return _empty("unavailable", "budget"), [], set()
+        return _empty("unavailable", "budget"), [], []
     from . import context_task
     from .structured_filters import IndexCandidateClause
 
@@ -165,29 +178,24 @@ def _compile(
         )
     if result.readiness.status == lexstore.DEADLINE_STATUS:
         working_set.note_stopped("working_set.positions")
-        return _empty("unavailable", "budget"), [], set()
+        return _empty("unavailable", "budget"), [], []
     if not result.readiness.complete:
-        return _empty("unavailable", "lane_failed"), [], set()
+        return _empty("unavailable", "lane_failed"), [], []
     hits = list(result.value or ())
     page_dates = {hit.parent_path: hit.parent_updated for hit in hits}
     types = note_types.Basis(root)
 
     def accepts(page: Any) -> bool:
-        # A page that supplies the stance or a domain profile is read by its own block, under its own framing, even
-        # on a turn where that block does not serve it; framed here, a standing line would read as a dated view and
-        # a stance line could arrive twice. These are the closed attributes stance and domain_profiles select by.
-        return page.frontmatter.get("stance") is not True and not types.selects(
-            activation.normalized_page_type(page.page_type), note_types.profile,
-        )
+        return not framed_elsewhere(page, types)
 
     try:
         admitted, basis = session_units.admit(
             root, caller, set(page_dates), accepts,
-            units=lambda unit: unit.category in categories or unit.kind in kinds,
+            units=lambda unit: registry.unit_has(unit, TRAIT),
         )
     except working_set_currency.CurrencyUnavailable:
         # A page resolution changed while the units were read; the turn may retry, so say so rather than empty.
-        return _empty("unavailable", "currency"), [], set()
+        return _empty("unavailable", "currency"), [], []
     order = {item.ref: index for index, item in enumerate(admitted)}
     current = session_units.current(admitted, basis, today=today)
     # `read_page` serves a restricted caller at most the page's excerpt bound of the page's text, so the units served
@@ -196,43 +204,21 @@ def _compile(
     page_bounds = {} if full_access else egress.page_text_bounds(
         root, {item.path for item, _review_due in current.items}, purpose=caller.purpose,
     )
-    remaining = dict(page_bounds)
-    block = _empty()
-    served: list[dict[str, Any]] = []
-    leftover: list[working_set.LaneItem] = []
-    unreadable: list[working_set.LaneItem] = []
-    for item, review_due in _ranked(current.items, query, page_dates, order):
-        page_bound = page_bounds.get(item.path)
-        if page_bound == 0:
-            # Neither a line nor a ref: the caller may read none of this page's text, so naming its unit would be a dead end.
-            continue
-        line = {"ref": item.ref, "text": item.text, "title": item.title}
+
+    def line(item: working_set.LaneItem, review_due: str | None, _room: int | None) -> list[tuple[dict[str, Any], list, list]]:
+        entry = {"ref": item.ref, "text": item.text, "title": item.title}
         if item.updated:
-            line["date"] = item.updated
+            entry["date"] = item.updated
         if review_due:
-            line["review_due"] = review_due
-        # Beyond what remains of the page's excerpt bound, the block's own bound is the only size test: a careful
-        # position runs long, and the working set's per-unit cap would turn exactly those into references.
-        room = remaining.get(item.path)
-        if (room is None or len(item.text) <= room) and chars({"items": [*block["items"], line]}) <= limit:
-            block["items"].append(line)
-            served.append(working_set._served_unit(item))  # noqa: SLF001 - the shape admission decided
-            if room is not None:
-                remaining[item.path] = room - len(item.text)
-        elif page_bound is None:
-            leftover.append(item)
-        else:
-            # An excerpt-level caller cannot read a unit by ref, so a ref would be a dead end: the unit is only counted.
-            unreadable.append(item)
-    # The references share the bound, after every line that fits.
-    for item in leftover:
-        refs = [*block["overflow_refs"], item.ref]
-        if chars({**block, "overflow_refs": refs}) <= limit:
-            block["overflow_refs"] = refs
-            served.append(working_set._served_unit(item))  # noqa: SLF001 - a ref names the unit, so egress decides it
-    block["omitted"] = len(leftover) - len(block["overflow_refs"]) + len(unreadable)
-    # A count says a unit exists, so the pages of the units only counted are decided at the terminal too.
-    counted = {item.path for item in (*leftover, *unreadable) if item.ref not in block["overflow_refs"]}
+            entry["review_due"] = review_due
+        return [(entry, [item], [])]
+
+    filled = fill(
+        ranked(current.items, query, page_dates, order), line, limit=limit, page_bounds=page_bounds, chars=chars,
+    )
+    block = _empty()
+    block.update(items=filled.items, overflow_refs=filled.overflow_refs, omitted=filled.omitted)
+    served, counted = filled.served, filled.counted
     if block["items"] or block["overflow_refs"] or block["omitted"]:
         # The framing leads the block: a model reads the items in the light of what it read first.
         block = {"about": ABOUT, **block, "state": "ready"}
@@ -244,20 +230,93 @@ def _compile(
     return block, served, counted
 
 
-def _ranked(
+@dataclass(slots=True)
+class Filled:
+    """What `fill` serves of a ranked list: the lines, the refs after them, the count left unnamed, the unit shapes
+    the terminal decides again (each line's units in line order, then the refs) and the units only counted."""
+
+    items: list[dict[str, Any]] = field(default_factory=list)
+    overflow_refs: list[str] = field(default_factory=list)
+    omitted: int = 0
+    served: list[dict[str, Any]] = field(default_factory=list)
+    counted: list[dict[str, Any]] = field(default_factory=list)
+
+
+def fill(
+    ranked: Sequence[tuple[working_set.LaneItem, str | None]],
+    line: Callable[
+        [working_set.LaneItem, str | None, int | None],
+        list[tuple[dict[str, Any], list[working_set.LaneItem], list[working_set.LaneItem]]],
+    ],
+    *, limit: int, page_bounds: Mapping[str, int | None], chars: Callable[[Mapping[str, Any]], int],
+) -> Filled:
+    """Whole lines in rank order within `limit` and each page's text bound, then refs within `limit`.
+
+    `line` gives the choices for one unit, best first, each a line, the units whose text it serves, the unit
+    itself first, and the units that the line only counts, all on its page; it is told the room its page bound leaves
+    after the unit's own text, or None when the page has no bound. The first choice that fits `chars` within `limit`
+    is served, and every unit it serves is charged to its page's bound.
+    """
+    remaining = dict(page_bounds)
+    filled = Filled()
+    leftover: list[working_set.LaneItem] = []
+    unnamed: list[working_set.LaneItem] = []
+    for item, review_due in ranked:
+        page_bound = page_bounds.get(item.path)
+        if page_bound == 0:
+            # Neither a line nor a ref: the caller may read none of this page's text, so naming its unit would be a dead end.
+            continue
+        # Beyond what remains of the page's excerpt bound, the block's own bound is the only size test: a careful
+        # unit runs long, and the working set's per-unit cap would turn exactly those into references.
+        room = remaining.get(item.path)
+        chosen = None
+        if room is None or len(item.text) <= room:
+            chosen = next((
+                choice for choice in line(item, review_due, None if room is None else room - len(item.text))
+                if chars({"items": [*filled.items, choice[0]]}) <= limit
+            ), None)
+        if chosen is not None:
+            entry, units, further = chosen
+            filled.counted.extend(working_set._served_unit(unit) for unit in further)  # noqa: SLF001
+            filled.items.append(entry)
+            filled.served.extend(working_set._served_unit(unit) for unit in units)  # noqa: SLF001 - the shape admission decided
+            if room is not None:
+                remaining[item.path] = room - sum(len(unit.text) for unit in units)
+        elif page_bound is None:
+            leftover.append(item)
+        else:
+            # An excerpt-level caller cannot read a unit by ref, so a ref would be a dead end: the unit is only counted.
+            unnamed.append(item)
+    # The references share the bound, after every line that fits.
+    for item in leftover:
+        refs = [*filled.overflow_refs, item.ref]
+        if chars({"items": filled.items, "overflow_refs": refs}) <= limit:
+            filled.overflow_refs = refs
+            filled.served.append(working_set._served_unit(item))  # noqa: SLF001 - a ref names the unit, so egress decides it
+        else:
+            unnamed.append(item)
+    filled.omitted = len(unnamed)
+    # A count says that its units exist, so the terminal decides each unit that is only counted too.
+    filled.counted.extend(working_set._served_unit(item) for item in unnamed)  # noqa: SLF001
+    return filled
+
+
+def ranked(
     current: list[tuple[working_set.LaneItem, str | None]], query: str, page_dates: Mapping[str, str],
-    order: Mapping[str, int],
+    order: Mapping[str, int], *, with_title: bool = True,
 ) -> list[tuple[working_set.LaneItem, str | None]]:
     """Units that share more content words with the turn first; on a tie the newest first.
 
-    A unit is read with its page title, because a unit is about its page's subject. The date is the unit's own,
-    else its page's. On one date the later line on the page comes first, since a later line revises an earlier one.
+    With `with_title` a unit is read with its page title, because a position is about its page's subject. The date is
+    the unit's own, else its page's. On one date the later line on the page comes first, since a later line revises
+    an earlier one.
     """
     wanted = set(working_set_runtime.content_stems(query))
 
     def key(entry: tuple[working_set.LaneItem, str | None]) -> tuple:
         item = entry[0]
-        shared = len(wanted & set(working_set_runtime.content_stems(f"{item.title}\n{item.text}")))
+        text = f"{item.title}\n{item.text}" if with_title else item.text
+        shared = len(wanted & set(working_set_runtime.content_stems(text)))
         return (-shared, _descending(item.updated or page_dates.get(item.path, "")), -order[item.ref])
 
     return sorted(current, key=key)
@@ -269,36 +328,59 @@ def _descending(day: str) -> tuple[int, ...]:
     return tuple(-part for part in digits) if len(digits) == 3 else (1,)
 
 
-def _pin(root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], counted: set[str]) -> None:
+def _pin(
+    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], counted: list[dict[str, Any]], *, name: str = "positions",
+) -> None:
     held = principal.invocation_served()
     if held is not None:
-        held[("positions", str(root), caller.binding, _digest(block))] = (copy.deepcopy(block), copy.deepcopy(served), set(counted))
+        held[(name, str(root), caller.binding, _digest(block))] = (copy.deepcopy(block), copy.deepcopy(served), copy.deepcopy(counted))
 
 
-def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> dict[str, Any]:
-    """Restore this invocation's block and decide its complete unit prose at terminal egress."""
+def pin(
+    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], counted: list[dict[str, Any]], *, name: str,
+) -> None:
+    """Keep a block of units for `guard_block`, under its block name, as this block keeps its own."""
+    _pin(root, caller, block, served, counted, name=name)
+
+
+def guard_block(
+    root: Path, caller: Any, block: dict[str, Any], *, name: str = "positions",
+    prose: Callable[[Mapping[str, Any]], int] | None = None,
+    empty: Callable[[Mapping[str, Any] | None], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Restore this invocation's block and decide its complete unit prose at terminal egress.
+
+    A unit that is no longer released fails the block, also one that the block only counts: a count says it exists.
+    Another block of units shares this guard under its own `name`. `prose` counts the entries of `served` that are
+    prose rather than refs (the items, by default), and `empty` builds the block that a failure serves, from the
+    pinned block when there is one.
+    """
+    fail = empty or (lambda _pinned: _empty("unavailable"))
     held = principal.invocation_served()
     pinned = None if held is None or not isinstance(block, dict) else held.get(
-        ("positions", str(root), caller.binding, _digest(block)),
+        (name, str(root), caller.binding, _digest(block)),
     )
     if pinned is None:
-        return _empty("unavailable")
+        return fail(None)
     block, served, counted = pinned
-    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)):
-        return _empty("unavailable")
-    if not _within_page_bounds(root, caller, block, served, counted):
-        return _empty("unavailable")
+    decided = copy.deepcopy([*served, *counted])
+    if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, decided, purpose=caller.purpose, whole_pages=True)):
+        return fail(block)
+    lines = (prose or (lambda kept: len(kept.get("items", ()))))(block)
+    if not _within_page_bounds(root, caller, lines, served, {unit["provenance"]["path"] for unit in counted}):
+        return fail(block)
     return copy.deepcopy(block)
 
 
 def _within_page_bounds(
-    root: Path, caller: Any, block: Mapping[str, Any], served: Sequence[Mapping[str, Any]], counted: Collection[str],
+    root: Path, caller: Any, lines: int, served: Sequence[Mapping[str, Any]], counted: Collection[str],
 ) -> bool:
     """Whether the page bounds that hold now still admit what `_compile` served: a policy may tighten in between.
 
-    `served` lists the lines first, then the refs. A page text bound of 0 admits neither, and any other bound admits
-    lines only, up to the bound in total: the compile-time rule, decided again at the terminal. A page of which a unit
-    is only counted has no served line, yet a bound of 0 there means the count would reveal that the unit exists.
+    `served` lists the `lines` prose entries first, then the refs. A page text bound of 0 admits neither, and any other
+    bound admits prose only, up to the bound in total: the compile-time rule, decided again at the terminal. A page of
+    which a unit is only counted has no served line, yet a bound of 0 there means the count would reveal that the unit
+    exists.
     """
     if not served and not counted:
         return True
@@ -306,7 +388,6 @@ def _within_page_bounds(
     if any(bounds[path] == 0 for path in counted):
         return False
     spent: dict[str, int] = {}
-    lines = len(block.get("items", ()))
     for index, unit in enumerate(served):
         path = unit["provenance"]["path"]
         bound = bounds[path]

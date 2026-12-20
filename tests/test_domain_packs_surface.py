@@ -46,7 +46,7 @@ def call(service, principal=OWNER, **arguments):  # noqa: F811
     """One call of the registered pack command, as an MCP request reaches it."""
     command = next(item for item in commands.product_commands_for("mcp") if item.name == "manage_packs")
     with request_scope(principal):
-        return writer_lease.invoke_command(command, service.root, **arguments)
+        return writer_lease.invoke_command(command, service.root, implicit_idempotency_scope="principal:test", **arguments)
 
 
 def stored_pack(service) -> dict:  # noqa: F811
@@ -61,11 +61,20 @@ def leaf(result):
     return {**result, "outcome": result.get("outcome") or result["user_summary"]}
 
 
+def finished(run):
+    """Rerun one confirmed pack call until it ends: a store that still publishes the last new collection pauses it."""
+    deadline = time.monotonic() + 120
+    while (result := run()).get("paused"):
+        assert time.monotonic() < deadline, "The same confirmed call stayed paused."
+        time.sleep(0.25)
+    return result
+
+
 def test_a_pack_installs_through_the_pipeline_and_its_skill_can_be_switched_off_and_on(service):  # noqa: F811
     source = stored_pack(service)
 
     plan_id = leaf(call(service, action="preview", source=source))["plan_id"]
-    installed = leaf(call(service, action="install", source=source, plan_id=plan_id))
+    installed = finished(lambda: leaf(call(service, action="install", source=source, plan_id=plan_id)))
 
     assert installed["outcome"].startswith("Installed Reading list 1.0.0")
     assert len(titles(service)) == 3
@@ -82,8 +91,12 @@ def test_the_command_line_takes_a_pack_folder_and_a_pack_id_without_json(service
 
     assert cli.main(["pack", "preview", folder, *vault]) == 0
     plan_id = json.loads(capsys.readouterr().out)["data"]["plan_id"]
-    assert cli.main(["pack", "install", folder, "--plan-id", plan_id, *vault]) == 0
-    assert "Installed Reading list 1.0.0" in capsys.readouterr().out
+
+    def install():
+        assert cli.main(["pack", "install", folder, "--plan-id", plan_id, *vault]) == 0
+        return json.loads(capsys.readouterr().out)["data"]
+
+    assert finished(install)["user_summary"].startswith("Installed Reading list 1.0.0")
     assert cli.main(["pack", "disable", "reading-list", *vault]) == 0
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
 

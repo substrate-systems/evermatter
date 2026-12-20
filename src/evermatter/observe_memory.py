@@ -25,6 +25,7 @@ from . import (
     note_types,
     origin_bindings,
     page_ids,
+    project_membership,
     provenance,
     relation_registry,
     request_budget,
@@ -182,7 +183,7 @@ def observe_memory(
     *,
     path: str,
     operation: ObserveOperation = "add",
-    category: str | None = None,
+    category: str | list[str] | None = None,
     content: str | None = None,
     kind: str | None = None,
     tags: list[str] | None = None,
@@ -417,7 +418,7 @@ def observe_memory(
         )
         removed_unit = current_unit
     elif op in {"supersede", "assess"}:
-        page_projects = _page_projects(frontmatter)
+        page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
         existing_anchors: set[str | None] = {
             unit.anchor
@@ -469,7 +470,7 @@ def observe_memory(
                     "observation cannot carry a supersedes relation",
                 )
             normalized_category = (
-                _canonical_category(str(category))
+                _canonical_category(category)
                 if category is not None and str(category).strip()
                 else resolved.category
             )
@@ -626,7 +627,7 @@ def observe_memory(
                 removed_unit = resolved.unit
     else:
         assert content is not None
-        page_projects = _page_projects(frontmatter)
+        page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
         selected_kind = _select_kind(
             language,
@@ -635,17 +636,52 @@ def observe_memory(
             projects=page_projects,
             page_type=page_type,
         )
-        normalized_category = _canonical_category(str(category))
+        normalized_category = (
+            _kept_categories(current_unit)
+            if proposal_mode == "update" and _omitted(category)
+            else _canonical_category(category)
+        )
         normalized_content = str(content).strip()
-        if "[[" in normalized_content:
-            # A link in a unit is stored as the vault stores one in a note body: `[[Title]]` becomes
-            # the page's path form. A forward reference stays as written.
-            normalized_content, link_warnings = vault.normalize_body_wikilinks(
-                normalized_content, vault_root, resolver=find.writer_resolver_snapshot(vault_root)
-            )
-        normalized_tags = _canonical_tags(tags or [])
-        normalized_context = _canonical_context(context)
         base_unit = current_unit if proposal_mode == "update" else None
+        category_edit = (
+            base_unit if base_unit is not None and selected_kind == base_unit.kind
+            and normalized_category != _authored_categories(base_unit) else None
+        )
+        if "[[" in normalized_content and (
+            category_edit is None or normalized_content != category_edit.content
+        ):
+            resolver = find.writer_resolver_snapshot(vault_root)
+            # Public reads show titles even when a legacy link uses an older spelling.
+            if (
+                category_edit is not None
+                and normalized_content
+                == vault.render_title_links(
+                    category_edit.content,
+                    vault_root,
+                    resolver=resolver,
+                    visible=vault.writer_link_visibility(vault_root),
+                ).text
+            ):
+                normalized_content = category_edit.content
+            else:
+                normalized_content, link_warnings = vault.normalize_body_wikilinks(
+                    normalized_content, vault_root, resolver=resolver,
+                )
+        reclassified = (
+            category_edit
+            if category_edit is not None and normalized_content == category_edit.content
+            else None
+        )
+        normalized_tags = (
+            tuple(reclassified.tags)
+            if reclassified is not None and tags is None
+            else _canonical_tags(tags or [])
+        )
+        normalized_context = (
+            reclassified.context
+            if reclassified is not None and context is None
+            else _canonical_context(context)
+        )
         normalized_verdict = _resolve_verdict(
             verdict, base_unit, language,
         )
@@ -724,7 +760,11 @@ def observe_memory(
             # Every relation is a provenance link to captured material, so the unit commits
             # compact and each target lands in its page field in the same atomic write.
             normalized_relations = ()
-        if base_unit is not None and relations is None and base_unit.relations:
+        if reclassified is not None and relations is None:
+            normalized_relations = tuple(
+                (edge.kind, edge.target) for edge in reclassified.relations
+            )
+        elif base_unit is not None and relations is None and base_unit.relations:
             # `relations` replaces on update, so a call that omits it removes every relation the
             # unit had. A list the caller sent, even an empty one, is its stated intent.
             dropped_relations = tuple((item.kind, item.target) for item in base_unit.relations)
@@ -1349,6 +1389,7 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
             "id": unit_id(unit),
             "unit_ref": unit.unit_ref,
             "category": unit.category,
+            **({"categories": list(unit.resolved_categories)} if len(unit.categories) > 1 else {}),
             "text": unit.content,
             "as_of": unit.as_of,
             "supersedes": supersedes.get(unit_id(unit), []),
@@ -1470,8 +1511,32 @@ def _resolved_claim(
 
 def _claim_classification(unit: semantic_units.SemanticUnit) -> tuple[str | None, str]:
     kind = unit.kind if unit.form == "rich" else None
-    category = unit.category_key or _canonical_category(unit.category or "")
+    # A re-rendered claim keeps every authored category, so an assessment never drops one.
+    category = _authored_categories(unit) or _canonical_category(unit.category or "")
     return kind, category
+
+
+def _omitted(category: object) -> bool:
+    """Whether a call names no category: none passed, or a blank one."""
+    return category is None or (isinstance(category, str) and not category.strip())
+
+
+def _kept_categories(unit: semantic_units.SemanticUnit | None) -> str:
+    """The categories an update that names none keeps: the unit's whole list, in order."""
+    kept = _authored_categories(unit) if unit is not None else None
+    if not kept:
+        raise ObserveMemoryError(
+            "INVALID_OBSERVE_INPUT",
+            "this unit has no category to keep; pass `category` with the update",
+        )
+    return kept
+
+
+def _authored_categories(unit: semantic_units.SemanticUnit) -> str | None:
+    """The unit's authored categories as one rendered `category` value."""
+    if len(unit.categories) > 1:
+        return semantic_units.render_categories(unit.category_keys)
+    return unit.category_key
 
 
 def _claim_anchor_payload(
@@ -1832,7 +1897,7 @@ def _plan_stored_relationships(
             if fragment is not None and unit is None:
                 raise _relationship_end_missing()
             definition = semantic_contract._registry_resolution(
-                registry, kind, projects=_page_projects(current.frontmatter),
+                registry, kind, projects=project_membership.page_projects(current.frontmatter),
                 page_type=_page_type(current.frontmatter), source_kind=selected_kind,
                 target_kind=unit.kind if unit is not None else None, origin="semantic_relation",
             )
@@ -1946,12 +2011,17 @@ def _unchanged_unit(unit: semantic_units.SemanticUnit, expected: Mapping[str, An
     """Compare parsed fields so a relationship-only edit preserves even noncanonical layout."""
     relations = tuple((relation.kind, relation.target) for relation in unit.relations)
     return (
-        unit.anchor == expected["anchor"] and unit.kind == expected["kind"]
-        and unit.category_key == expected["category"] and unit.content == expected["content"]
-        and unit.tags == expected["tags"] and unit.context == expected["context"]
+        unit.anchor == expected["anchor"]
+        and unit.kind == expected["kind"]
+        and _authored_categories(unit) == expected["category"]
+        and unit.content == expected["content"]
+        and unit.tags == expected["tags"]
+        and unit.context == expected["context"]
         and relations == expected["relations"]
-        and unit.verdict == expected["verdict"] and unit.check_by == expected["check_by"]
-        and unit.as_of == expected["as_of"] and unit.until == expected["until"]
+        and unit.verdict == expected["verdict"]
+        and unit.check_by == expected["check_by"]
+        and unit.as_of == expected["as_of"]
+        and unit.until == expected["until"]
         and _preserved_metadata(unit) == expected["preserved"]
     )
 
@@ -1974,11 +2044,20 @@ def _legacy_edit_resolution(rel_path: str) -> dict[str, Any]:
     return {"action": "use-existing-edit-owner", "path": rel_path}
 
 
-def _canonical_category(value: str) -> str:
-    try:
-        from .semantic_units import canonicalize_category
+def _canonical_category(value: object) -> str:
+    """Use the parser's list rules so each accepted category list survives a round trip."""
+    from .semantic_units import canonicalize_category, parse_categories, render_categories
 
-        return canonicalize_category(value)
+    try:
+        if isinstance(value, list | tuple):
+            if not all(isinstance(item, str) for item in value):
+                raise ValueError("category is one label or a list of labels, primary first")
+            # Each element is one label: a comma inside one would split it into two.
+            for item in value:
+                if item.strip():
+                    canonicalize_category(item)
+            value = ", ".join(item.strip() for item in value)
+        return render_categories(key for _raw, key in parse_categories(str(value)))
     except ValueError as error:
         raise ObserveMemoryError("INVALID_SEMANTIC_CATEGORY", str(error)) from error
 
@@ -2188,7 +2267,7 @@ def _require_edit_request(
     unit: str | None,
     unit_ref: str | None,
     span: str | None,
-    category: str | None,
+    category: str | list[str] | None,
     content: str | None,
     kind: str | None,
     tags: list[str] | None,
@@ -2311,7 +2390,8 @@ def _require_edit_request(
     if proposal_mode in {"add", "insert", "update"}:  # nosemgrep: ep-word-membership -- enum.
         # These are the closed required argument fields, spelled by the serving surface.
         missing = {}
-        if category is None or not str(category).strip():
+        # An update that names no category keeps the unit's own list.
+        if proposal_mode != "update" and _omitted(category):
             missing["category"] = "<category>"
         if content is None:
             missing["content"] = "<text>"
@@ -2427,7 +2507,7 @@ def refusal_before_page(
     *,
     page: Callable[[], str | None],
     operation: str,
-    category: str | None,
+    category: str | list[str] | None,
     content: str | None,
     kind: str | None,
     unit: str | None,
@@ -2507,7 +2587,7 @@ def writes_new_unit(
 
 def _canonical_arguments(
     *,
-    category: str | None,
+    category: str | list[str] | None,
     tags: list[str] | None,
     context: str | None,
     relations: list[dict[str, Any]] | None,
@@ -2522,7 +2602,7 @@ def _canonical_arguments(
     the caller. The page's verdict vocabulary, checked between the context and the dates, is left
     to the commit.
     """
-    canonical_category = _canonical_category(str(category))
+    canonical_category = _canonical_category(category)
     canonical_tags = _canonical_tags(tags or [])
     canonical_context = _canonical_context(context)
     dates = {
@@ -2612,21 +2692,23 @@ def one_line_refusal(
     return None
 
 
-def _page_kinds_remediation(vault_root: Path, rel_path: str, category: str) -> str | None:
+def _page_kinds_remediation(
+    vault_root: Path, rel_path: str, category: str | list[str],
+) -> str | None:
     """The rich-kind step that `observe_memory` names for this page, or None if it is unreadable."""
     try:
         editable = edit.load_editable(vault_root, rel_path)
         current = semantic_index.selected_parent_index_state(
             vault_root, editable.rel_path, source=editable.original_text
         )
-        normalized_category = _canonical_category(str(category))
+        normalized_category = _canonical_category(category)
     except (edit.EditError, ObserveMemoryError, OSError, ValueError):
         return None
     frontmatter, _body, _ = vault.parse_frontmatter(editable.original_text)
     return _rich_kind_remediation(
         _page_language(current),
         category=normalized_category,
-        projects=_page_projects(frontmatter),
+        projects=project_membership.page_projects(frontmatter),
         page_type=_page_type(frontmatter),
     )
 
@@ -2662,19 +2744,6 @@ def _page_language(current: Any) -> semantic_language_registry.SemanticLanguageR
         if current.definitions is not None
         else semantic_language_registry.core_registry()
     )
-
-
-def _page_projects(frontmatter: dict[Any, Any]) -> tuple[str, ...]:
-    projects: set[str] = set()
-    project = frontmatter.get("project")
-    if project:
-        projects.add(str(project))
-    attached = frontmatter.get("projects")
-    if isinstance(attached, (list, tuple)):
-        projects.update(str(value) for value in attached if str(value))
-    elif attached:
-        projects.add(str(attached))
-    return tuple(sorted(projects))
 
 
 def _canonical_tags(values: list[str]) -> tuple[str, ...]:
@@ -2929,9 +2998,12 @@ def _canonical_check_by(value: str) -> str:
 def _canonical_date(value: str, key: str) -> str:
     candidate = semantic_units.calendar_date(value)
     if candidate is None:
+        message = f"{key} must be one exact ISO calendar date spelled YYYY-MM-DD"
+        if key == "as_of":
+            message += ". If you only know the month or year, omit as_of and put it in the text"
         raise ObserveMemoryError(
             f"INVALID_SEMANTIC_{key.upper()}",
-            f"{key} must be one exact ISO calendar date spelled YYYY-MM-DD",
+            message,
         )
     return candidate
 
@@ -3383,7 +3455,7 @@ def _assert_round_trip(
         authored_names.update(block.name for block in blocks.names)
     common_matches = bool(
         unit.kind == kind
-        and unit.category_key == category
+        and _authored_categories(unit) == category
         and unit.content == content
         and authored_names.issubset(unit.block_names)
         and unit.anchor == anchor
@@ -3455,7 +3527,7 @@ def _suffix_read_from_text(
     """
     if (
         unit.kind != kind
-        or unit.category_key != category
+        or _authored_categories(unit) != category
         or unit.anchor != anchor
         or relation_values != relations
         or unit.tags[len(unit.tags) - len(tags) :] != tags

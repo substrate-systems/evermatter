@@ -30,7 +30,7 @@ from pathlib import Path
 from sqlite3 import Connection
 
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
-from ..governance import scope_sets
+from ..governance import page_admission, scope_sets
 from ..kbdir import managed_join
 from . import (
     block_names,
@@ -65,7 +65,8 @@ SCOPE_ROWS = "vault_store_scope_rows"
 #: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
 #: version 9 retains referrers that lose a binding or use a moved unit alias, version 10 keeps block-name
 #: conflicts, version 11 adds the stored scope sets of page visibility, version 12 adds the durable
-#: name-mention walks, and version 13 adds canonicity rows.
+#: name-mention walks, version 13 adds canonicity rows, version 14 adds sensitivity lineage, and version 15 adds
+#: the extra-category rows of the lexical catalogue and the graph.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -86,7 +87,8 @@ SCOPE_SETS_OWNER_VERSION = 11
 NAME_MENTIONS_OWNER_VERSION = 12
 CANONICITY_OWNER_VERSION = 13
 SENSITIVITY_LINEAGE_OWNER_VERSION = 14
-OWNER_SCHEMA_VERSION = SENSITIVITY_LINEAGE_OWNER_VERSION
+UNIT_CATEGORIES_OWNER_VERSION = 15
+OWNER_SCHEMA_VERSION = UNIT_CATEGORIES_OWNER_VERSION
 #: The oldest owner schema that answers may read while a pass builds the newer owner objects. Each newer object's
 #: readers must withhold what its unfilled rows cannot prove: sensitivity lineage answers None for an unproven
 #: item, and a filtering read refuses until the lineage settles. Raise it to the new version when an owner bump's
@@ -94,12 +96,18 @@ OWNER_SCHEMA_VERSION = SENSITIVITY_LINEAGE_OWNER_VERSION
 SERVING_OWNER_FLOOR = CANONICITY_OWNER_VERSION
 #: The newest owner version whose readers were checked for the floor's rule. A build past it refuses during its pass
 #: until someone checks the new objects' readers and moves this, so a forgotten floor fails closed, never open.
-SERVING_CHECKED_THROUGH = SENSITIVITY_LINEAGE_OWNER_VERSION
+# Checked at 15: category filters, question and position reads and usage counts read `unit_categories` and
+# `graph_unit_categories`. Each reader treats an absent table as "no unit holds a second category". The parser bump
+# re-derives every parent too, and until its pass reaches a parent that parent's rows are unproven, so the
+# parser-pass rules withhold that parent rather than serve its unfilled rows as "no extra category".
+SERVING_CHECKED_THROUGH = UNIT_CATEGORIES_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
+# An admission change can require new facts without changing parser inputs.
+ADMISSION_VERSION = "vault_store_admission_version"
 KEYS = (
     OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, SCOPE_ROWS, OWNER_SCHEMA, PARSER_VERSION,
-    name_mention_pass.ENTITY_NAMES,
+    ADMISSION_VERSION, name_mention_pass.ENTITY_NAMES,
 )
 
 #: The states that status reports: the closed set of this module's own states. ``unknown`` is
@@ -139,6 +147,11 @@ class Registry:
     #: Whether answers may read the owner objects while they are behind: the store records an owner schema at
     #: or past ``SERVING_OWNER_FLOOR`` and its lexical catalogue is this build's.
     owners_answerable: bool = False
+    #: The admission generation the store's pages were last refreshed under (``page_admission.FACTS_VERSION``),
+    #: and whether it differs from this build's. The generation moves when the project membership rule or
+    #: another admission rule changes, which a parser change alone does not do.
+    admission_version: int | None = None
+    admission_behind: bool = False
 
     @property
     def serving_upgrade(self) -> bool:
@@ -302,6 +315,7 @@ def record_derived_from_files(tx: Connection, revision: int) -> None:
     _set(tx, REGISTRY_REVISION, str(revision))
     _set(tx, OWNER_SCHEMA, str(OWNER_SCHEMA_VERSION))
     _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
+    _set(tx, ADMISSION_VERSION, str(page_admission.FACTS_VERSION))
     epistemic_graph.stamp_unit_links_generation(tx)
     name_mention_pass.bump_entity_generation(tx)
     tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
@@ -318,12 +332,12 @@ def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
     ``unknown`` is a store that records no reflected revision, and one whose record of the last
     overlay change is not a number: neither says which overlay the rows reflect, and a guess of
     ``current`` would serve the rows of an overlay that may have changed. A store whose owner
-    objects or parser inputs differ from this build's is ``unknown`` too: some rows do not exist yet.
+    objects, parser inputs or admission rules differ from this build's is ``unknown`` too.
     """
     meta = dict(
         conn.execute(
-            "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?, ?)",
-            (OVERLAY_REVISION, REGISTRY_REVISION, OWNER_SCHEMA, PARSER_VERSION),
+            "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?, ?, ?)",
+            (OVERLAY_REVISION, REGISTRY_REVISION, OWNER_SCHEMA, PARSER_VERSION, ADMISSION_VERSION),
         )
     )
     reflected = _revision(meta.get(REGISTRY_REVISION))
@@ -338,7 +352,9 @@ def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
         behind = not epistemic_graph.unit_links_generation_current(conn)
     parser = _revision(meta.get(PARSER_VERSION))
     parser_behind = parser != semantic_index.PARSER_VERSION
-    if reflected is None or changed is None or behind or parser_behind:
+    admission = _revision(meta.get(ADMISSION_VERSION))
+    admission_behind = admission != page_admission.FACTS_VERSION
+    if reflected is None or changed is None or behind or parser_behind or admission_behind:
         # One pass over every page to the head settles it, and until then it is unknown.
         head = conn.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
         state, target = mode.UNKNOWN, None if head is None else head[0]
@@ -349,7 +365,9 @@ def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
         lexical_current and owner is not None and owner >= SERVING_OWNER_FLOOR
         and OWNER_SCHEMA_VERSION <= SERVING_CHECKED_THROUGH
     )
-    return Registry(state, reflected, target, behind, parser, parser_behind, owner, answerable)
+    return Registry(
+        state, reflected, target, behind, parser, parser_behind, owner, answerable, admission, admission_behind
+    )
 
 
 def recorded_revisions(conn: Connection) -> dict[str, str | None]:
@@ -480,6 +498,7 @@ def settle(
                 _set(tx, OWNER_SCHEMA, str(OWNER_SCHEMA_VERSION))
                 epistemic_graph.stamp_unit_links_generation(tx)
             _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
+            _set(tx, ADMISSION_VERSION, str(page_admission.FACTS_VERSION))
             if caught_up:
                 # Every page derived its lineage under today's registry, so lineage is settled for its claim rules.
                 # A change that arrived during the pass leaves early pages on older rules, and the next pass settles it.
@@ -610,7 +629,8 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     _record_objects(tx, created)
     # These are schema tables an earlier pass may not have created.
     if created.keys() & {
-        "page_admission", "prior_paths", "graph_unit_links", canonicity.TABLE,
+        "page_admission", "prior_paths", "graph_unit_links", "unit_categories", "graph_unit_categories",
+        canonicity.TABLE,
         block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, *scope_sets.TABLES,
         *sensitivity_lineage.TABLES,
     }:
@@ -680,11 +700,12 @@ def _cursor(tx: Connection) -> dict | None:
 
 
 def _generation() -> dict[str, int]:
-    """What a pass derives under: the owners' version, the lexical schema its rows and stamp follow, and the parser."""
+    """The versions that can attest to the rows before a saved cursor."""
     return {
         "owner_schema": OWNER_SCHEMA_VERSION,
         "lexical_schema": lexstore.SCHEMA_VERSION,
         "parser_version": semantic_index.PARSER_VERSION,
+        "admission_version": page_admission.FACTS_VERSION,
     }
 
 

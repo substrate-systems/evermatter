@@ -599,6 +599,17 @@ def test_declared_empty_project_metadata_is_present(frontmatter: object) -> None
     assert not evaluate_filter(contains, page=page)
 
 
+@pytest.mark.parametrize("operand", ["alpha", " alpha ", "\talpha\n"])
+def test_a_padded_project_operand_matches_the_page_that_names_it(operand: str) -> None:
+    """The page's names are read without surrounding whitespace, so the operand is too."""
+    page = page_view(
+        SimpleNamespace(frontmatter={"project": " alpha "}, file_kind_under=lambda _: "note"),
+        SHIPPED_TYPES,
+    )
+    assert evaluate_filter(compile_filter({"page.project": {"$contains": operand}}), page=page)
+    assert evaluate_filter(compile_filter({"page.project": {"$in": [operand]}}), page=page)
+
+
 def test_absent_project_metadata_remains_missing() -> None:
     page = page_view(
         SimpleNamespace(frontmatter={}, file_kind_under=lambda _: "note"),

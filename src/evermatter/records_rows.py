@@ -43,14 +43,14 @@ from . import (
     structured_collections,
 )
 from .collection_store import derived_rows, index_migrations, row_ages
-from .query_engine import typed_rows, typed_sql, validation
+from .query_engine import ir, typed_rows, typed_sql, validation
 from .query_engine.errors import QueryError
 from .working_set_state import bounded_statement
 
 log = logging.getLogger(__name__)
 
 READY, PARTIAL, HEADER, UNAVAILABLE = "ready", "partial", "header", "unavailable"
-#: The order token of a collection read by last write: not a field name, so no schema field can collide with it.
+#: The display name of the last-write order. `Read.last_change` distinguishes it from field names.
 LAST_CHANGE = "<last change>"
 #: A total past this many rows is stated as unknown, never counted whole.
 COUNT_CAP = 10_000
@@ -68,6 +68,7 @@ BUILDING = "Its index is still being built."
 UNREADABLE = "It could not be read this time."
 BUSY = "The store's readers were busy."
 TIMED_OUT = "The read ran out of time."
+ROW_TOO_LARGE = "The first row exceeded the query size limit. Request fewer columns."
 
 # Why rows carry no age. A field-limited reader gets none, since a write to a withheld field moves it; a file
 # collection keeps no commit time, and a file's modification time is not the row's.
@@ -120,6 +121,7 @@ class Read:
     dates: frozenset[str] = frozenset()
     #: The read's columns in the order its query selects them, so a call can repeat them.
     select: tuple[str, ...] = ()
+    last_change: bool = False
 
 
 def _now() -> dt.datetime:
@@ -146,7 +148,8 @@ def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Rea
     natural = manifest.schema.natural_key
     # The key shows as text only while every part of it is a readable plain value; otherwise the ref stands for it,
     # and only a hashed key makes a ref that spells nothing (an ordered one spells the key it replaces).
-    by_ref = any(_is_link(fields[name]) for name in natural) or plan.natural_key_withheld
+    by_ref = any(_is_link(fields[name]) or fields[name].type not in structured_collections.NON_LINK_SCALAR_TYPES
+                 for name in natural) or plan.natural_key_withheld
     if plan.item_key_withheld or (by_ref and scheme != item_keys.HASHED_V1):
         return Read(HEADER, title, KEY_NOT_SHOWN)
     key_parts = () if by_ref else tuple(natural)
@@ -154,28 +157,34 @@ def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Rea
     ready = index_migrations.ready_plan(session.connection, collection_id)
     if ready is None:
         return Read(UNAVAILABLE, title, BUILDING)
-    order = _order_field(manifest, ready)
+    order = _order_field(manifest, ready, readable=plan.whole_fields)
     as_of = _now().isoformat()
-    if order is None:
-        return _by_last_write(session, lookup, shown, key_parts, by_ref, rows, scan_rows, fields_left)
-    select = (*key_parts, *shown, *(("item_key",) if by_ref else ()))
-    query = _query(collection_id, lookup, select, order, rows)
+    last_change = order is None
+    whole = _shows_ages(session, lookup)
+    if last_change and (lookup.source is not derived_rows.STORE or not whole):
+        return Read(HEADER, title, NO_ORDER)
+    selected = set(key_parts) | set(shown)
+    select = (*(name for name in fields if name in selected), *(("item_key",) if by_ref else ()))
+    query = _query(collection_id, lookup, select, order, rows, last_change=last_change)
     known = None
     if typed_sql.compile_rows(query, ready, as_of=as_of).usable_index is None:
         known = _scan_count(session, lookup, scan_rows)
         if known is None:
             return Read(HEADER, title, TOO_LARGE)
-    page = typed_rows.execute_rows(session.admit_query(query, as_of=as_of))
+    admitted = session.admit_query(query, as_of=as_of)
+    ages = row_ages.for_page(session, collection_id, admitted.items)
+    try:
+        page = typed_rows.execute_rows(admitted, row_reserve_bytes=ages.reserve_bytes)
+    except QueryError as error:
+        if error.code == "QUERY_RESULT_TOO_LARGE":
+            return Read(UNAVAILABLE, title, ROW_TOO_LARGE)
+        raise
     served = _aged(session, lookup, [_row(collection_id, record, key_parts, shown, by_ref) for record in page.rows],
-                   page.row_ids)
-    read = Read(READY, title, order=order, rows=served, fields_left=fields_left, engine=True,
-                **_age_facts(session, lookup), select=select)
+                   page.row_ids, whole=whole)
+    read = Read(READY, title, order=LAST_CHANGE if last_change else order, rows=served, fields_left=fields_left,
+                engine=True, ages=None if whole else AGES_WITHHELD, dates=record_currency.date_fields(fields),
+                select=select, last_change=last_change)
     return _totalled(session, lookup, read, has_more=page.has_more, known=known)
-
-
-def _age_facts(session, lookup) -> dict[str, Any]:
-    return {"ages": None if _shows_ages(session, lookup) else AGES_WITHHELD,
-            "dates": record_currency.date_fields(lookup.manifest.schema.fields)}
 
 
 def _shows_ages(session, lookup) -> bool:
@@ -187,11 +196,10 @@ def _shows_ages(session, lookup) -> bool:
             and row_ages.held_links(session.vault_root, lookup.manifest.schema.fields) is None)
 
 
-def _aged(session, lookup, rows: list[Row], row_ids) -> tuple[Row, ...]:
+def _aged(session, lookup, rows: list[Row], row_ids, *, whole: bool) -> tuple[Row, ...]:
     """``rows`` with their row ids and, for a reader of whole rows, when each last changed (one statement)."""
     collection_id = lookup.collection_id
     ages = row_ages.by_row_id(session.connection, row_ids)
-    whole = _shows_ages(session, lookup)
     # A non-owner's row id names the version of the values released to it, as its flat query does.
     released = None if lookup.plan.owner else session.released_versions(collection_id, row_ids)
     out = []
@@ -222,7 +230,7 @@ def _shown(manifest, plan, key_parts: tuple[str, ...]) -> tuple[tuple[str, ...],
     return tuple(eligible[:MAX_FIELDS]), max(0, len(eligible) - MAX_FIELDS)
 
 
-def _order_field(manifest, ready) -> str | None:
+def _order_field(manifest, ready, *, readable=None) -> str | None:
     """The date field the newest rows are ordered by, or None when the collection has none to order by.
 
     A store-held collection's engine orders only by a field its ready projection holds (an index key), so it passes
@@ -233,7 +241,8 @@ def _order_field(manifest, ready) -> str | None:
 
     def dated(name: str | None) -> bool:
         spec = fields.get(name) if name is not None else None
-        return spec is not None and spec.type in _DATE_TYPES and spec.references is None
+        return (spec is not None and spec.type in _DATE_TYPES and spec.references is None
+                and (readable is None or name in readable))
 
     def orderable(name: str | None) -> bool:
         return dated(name) and (projected is None or name in projected)
@@ -248,9 +257,13 @@ def _order_field(manifest, ready) -> str | None:
     return only[0] if len(only) == 1 and orderable(only[0]) else None
 
 
-def _query(collection_id: str, lookup, select: tuple[str, ...], order: str, limit: int):
+def order_request(order: str | None, *, last_change: bool):
+    return ir.LAST_CHANGE_ORDER if last_change else [{"field": order, "direction": "desc"}]
+
+
+def _query(collection_id: str, lookup, select: tuple[str, ...], order: str | None, limit: int, *, last_change: bool):
     """The version-1 query the block's call repeats: the newest rows by ``order``, the engine's own tie-break."""
-    raw = {"version": 1, "select": list(select), "order_by": [{"field": order, "direction": "desc"}],
+    raw = {"version": 1, "select": list(select), "order_by": order_request(order, last_change=last_change),
            "page": {"limit": limit}}
     declaration = typed_rows.declaration(lookup.manifest, lookup.basis, item_key_withheld=lookup.plan.item_key_withheld)
     result = validation.normalize_query(raw, declarations={collection_id: declaration}, collection=collection_id)
@@ -294,29 +307,6 @@ def _totalled(session, lookup, read: Read, *, has_more: bool, known: int | None 
     if found > COUNT_CAP:
         return replace(read, state=PARTIAL, more_than=COUNT_CAP)
     return replace(read, total=found)
-
-
-def _by_last_write(session, lookup, shown, key_parts, by_ref, rows, scan_rows, fields_left) -> Read:
-    """The newest rows by their last write, for a collection that declares no date; only while it is small."""
-    title = lookup.manifest.title
-    if lookup.source is not derived_rows.STORE:
-        return Read(HEADER, title, NO_ORDER)
-    total = _scan_count(session, lookup, scan_rows)
-    if total is None:
-        return Read(HEADER, title, TOO_LARGE)
-    with closing(session.connection.execute(
-            "SELECT row_id,item_key FROM items WHERE collection_id=? ORDER BY updated_txn DESC,item_key ASC LIMIT ?",
-            (lookup.collection_id, rows))) as cursor:
-        found = cursor.fetchall()
-    session.charge_visits(len(found))
-    served = []
-    for row_id, raw_key in found:
-        record = dict(session.lookup_values(lookup.collection_id, row_id, (*key_parts, *shown)))
-        if by_ref:
-            record["item_key"] = typed_rows.decode_item_key(lookup.layout, raw_key)
-        served.append(_row(lookup.collection_id, record, key_parts, shown, by_ref))
-    return Read(READY, title, order=LAST_CHANGE, rows=_aged(session, lookup, served, [row_id for row_id, _ in found]),
-                total=total, fields_left=fields_left, **_age_facts(session, lookup))
 
 
 def _row(collection_id: str, record: dict[str, Any], key_parts, shown, by_ref: bool) -> Row:

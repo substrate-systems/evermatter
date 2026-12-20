@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from .. import page_ids
-from . import tokens
+from . import derived_rows, tokens
 
 #: The `changed_basis` of a row whose `changed` is the legacy import's checkpoint, an upper bound.
 AT_OR_BEFORE = "at_or_before"
@@ -149,7 +149,9 @@ def for_page(session, collection_id: str, items: str) -> PageAges:
     if not session.holds_records(collection_id):
         return PageAges(0, lambda rows, ids: {})
     fields = session.full_fields(collection_id)
-    if fields is not None and items != _STORE_ITEMS:
+    if fields is None:
+        return PageAges(0, lambda rows, ids: {"row_ages": record_currency.WHOLE_ROWS_ONLY} if rows else {})
+    if items != derived_rows.STORE.items:
         return PageAges(0, lambda rows, ids: {"row_ages": record_currency.UNKNOWN} if rows else {})
 
     # Any other reader's id names the version of the values released to it, which costs a read of each whole row
@@ -179,7 +181,3 @@ def reserve_bytes(fields: Mapping[str, Any] | None, *, row_id: bool = False) -> 
         added[page_ids.ROW_ID_SLOTS[-1]] = page_ids.part_id("", "")
     # The members' bytes inside an existing JSON object, with the comma before each.
     return len(json.dumps(added, ensure_ascii=False, separators=(",", ":")).encode()) - 2 + len(added)
-
-
-# The relation a store-backed query reads; a derived file collection reads its own.
-_STORE_ITEMS = "main.items"

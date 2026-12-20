@@ -92,6 +92,31 @@ def test_raw_page_does_not_change_guest_schema_frequencies(tmp_path: Path) -> No
     assert "private_locator" in str(local)
 
 
+def test_inference_rejects_a_blank_project_that_saving_would_reject(tmp_path: Path) -> None:
+    """Defect this guards: a whitespace-only project read as no scope, so inference profiled the
+    whole vault into a proposal that saving then refused."""
+    vault = tmp_path / "vault"
+    _seed_pages(vault, count=4)
+
+    with pytest.raises(ValueError, match="INVALID_CONTRACT"):
+        memory_schema.infer_contract(
+            vault, name="atlas-insights", project="   ", page_type="insight"
+        )
+
+
+@pytest.mark.parametrize(
+    "infer", [memory_schema.infer_relation_registry, memory_schema.infer_category_registry]
+)
+def test_registry_inference_rejects_a_blank_project(tmp_path: Path, infer) -> None:
+    """Defect this guards: a whitespace-only project read as no filter, so a project-scoped profile
+    covered the whole vault and said nothing of it."""
+    vault = tmp_path / "vault"
+    _seed_pages(vault, count=4)
+
+    with pytest.raises(ValueError, match="INVALID_CONTRACT"):
+        infer(vault, project="   ")
+
+
 def test_inference_profiles_fields_blocks_relations_and_enums(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     _seed_pages(vault)
@@ -1172,6 +1197,29 @@ def _seed_category_pages(vault: Path) -> list[Path]:
         )
         pages.append(path)
     return pages
+
+
+def test_two_spellings_of_one_category_count_the_same_unit_once(tmp_path: Path) -> None:
+    from evermatter.vocabulary import registry, usage
+
+    vault = tmp_path / "vault"
+    [note] = _seed_pages(vault, count=1)
+    note.write_text(
+        "---\ntype: insight\n---\n# Harbour\n\n"
+        "- [requirement, requirements, constraint] Close the gate. ^gate\n"
+        "- [fact, requirements] Record the opening time. ^opening\n",
+        encoding="utf-8",
+    )
+    initialize_vault_state_offline(vault, source="category usage fixture")
+    with library_scope():
+        epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+        snapshot = registry.load(semantic_language_registry.CATEGORY_SPEC, vault)
+        counts = usage.categories(vault, snapshot)
+        profile = commands.op_schema_memory(vault, operation="infer", subject="categories")
+    assert counts.count("requirement") == 2
+    assert counts.count("constraint") == 1
+    assert profile["unit_count"] == 2
+    assert profile["observation_count"] == 5
 
 
 def test_category_inference_profiles_authored_keys_forms_scopes_and_examples(

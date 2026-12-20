@@ -776,10 +776,11 @@ def test_a_strong_reach_leaves_the_map_the_slice_and_the_leads_as_they_were(vaul
 
 
 @pytest.mark.parametrize("indexes", [BY_DAY, ""], ids=["by date", "by last change"])
+@pytest.mark.parametrize("layout", ["sqlite", "markdown-items"], ids=["typed rows", "json rows"])
 def test_a_cut_read_sends_the_agent_to_a_call_that_returns_the_rows_it_left_out(store, monkeypatch, corpus_cache_on,
-                                                                               indexes):
+                                                                               indexes, layout):
     """The failure this catches: a next step whose call returns only the rows already shown, read as the whole."""
-    build = world(store, monkeypatch, indexes=indexes)
+    build = world(store, monkeypatch, indexes=indexes, layout=layout)
     _override(build.root, {"schema_version": 1, "budgets": {"records_rows": 3}})
     packet, cuts = served(build.root, packet_of(lead()))
     entry = tab(packet)
@@ -787,13 +788,98 @@ def test_a_cut_read_sends_the_agent_to_a_call_that_returns_the_rows_it_left_out(
     found = read_next_action.move(packet, records=cuts)
     assert found["state"] == read_next_action.RECORDS_QUERY and found["tool"] == "record_memory"
     assert len(found["say"]) <= read_next_action.MAX_CHARS and '"Tab"' in found["say"]
+    assert found["args"]["query"] == {
+        "version": 1, "select": ["label", "amount", "status", "day", "note"],
+        "order_by": [{"field": "day", "direction": "desc"}] if indexes else "last_change",
+    }
     with store_call(build):
         reply = commands.op_record_memory(build.root, **found["args"])
     assert {row["label"] for row in reply["rows"]} == {"r1", "r2", "r3", "r4", "r5"} and len(entry["rows"]) == 3
-    if indexes:  # the call keeps the entry's order and columns, so the agent can match the two
-        assert [row["label"] for row in reply["rows"]][:3] == [row["key"] for row in entry["rows"]]
-        shown = {name for row in entry["rows"] for name in row["values"]}
-        assert shown <= set().union(*reply["rows"]) and not any("person" in row for row in reply["rows"])
+    assert [row["label"] for row in reply["rows"]][:3] == [row["key"] for row in entry["rows"]]
+    shown = {name for row in entry["rows"] for name in row["values"]}
+    assert shown <= set().union(*reply["rows"]) and not any("person" in row for row in reply["rows"])
+
+
+@pytest.mark.parametrize("layout", ["sqlite", "markdown-items"], ids=["typed rows", "json rows"])
+def test_last_change_cursor_resumes_and_stales_on_an_unselected_edit(store, monkeypatch, corpus_cache_on, layout):
+    """The failure this catches: a boundary encoded as a projection key, or a skipped row after an unseen edit."""
+    build = world(store, monkeypatch, layout=layout)
+    query = {"version": 1, "select": ["label"], "order_by": "last_change", "page": {"limit": 2}}
+    with store_call(build):
+        first = route.run(build, LEDGER, query, facade_profile="records")
+        after = {**query, "page": {"limit": 2, "after": first["next_cursor"]}}
+        second = route.run(build, LEDGER, after, facade_profile="records")
+        assert [row["label"] for row in first["rows"] + second["rows"]] == ["r5", "r4", "r3", "r2"]
+        current = commands.op_record_memory(build.root, "query", collection=LEDGER_PATH)
+        row = next(row for row in current["rows"] if row["label"] == "r2")
+        commands.op_record_memory(build.root, "update", collection=LEDGER_PATH, item_id=row["id"],
+                                  changes={"note": "new note"}, why="correct the note")
+    ledgers._ready(build, LEDGER)
+    with store_call(build):
+        with pytest.raises(runtime.QueryError, match="QUERY_CURSOR_STALE"):
+            route.run(build, LEDGER, after, facade_profile="records")
+        newer = route.run(build, LEDGER, query, facade_profile="records")
+    assert newer["rows"][0]["label"] == "r2"
+
+
+def test_last_change_order_does_not_shadow_a_declared_field(store, monkeypatch, corpus_cache_on):
+    """The failure this catches: reserving the name of a field someone can declare and sort on."""
+    index = "indexes:\n  by_value:\n    keys: [{field: last_change}]\n"
+    fields = ledgers.FIELDS + "    last_change: {type: string}\n"
+    build = world(store, monkeypatch, indexes=index, fields=fields, rows=())
+    with request_scope(owner_principal()):
+        for key, value in (("r1", "a"), ("r2", "b")):
+            build.append_record(LEDGER, item={"label": key, "last_change": value}, item_key=ledgers.key(key),
+                                why="record")
+    ledgers._ready(build, LEDGER)
+    query = {"version": 1, "select": ["last_change"], "order_by": "last_change"}
+    with store_call(build):
+        by_write = route.run(build, LEDGER, query, facade_profile="records")
+        by_field = route.run(build, LEDGER, {**query, "order_by": [{"field": "last_change"}]}, facade_profile="records")
+        with pytest.raises(runtime.QueryError, match="QUERY_UNSUPPORTED"):
+            route.run(build, LEDGER, {**query, "where": {"field": "last_change", "op": "eq", "value": "a"}},
+                      facade_profile="records")
+    assert [row["last_change"] for row in by_write["rows"]] == ["b", "a"]
+    assert [row["last_change"] for row in by_field["rows"]] == ["a", "b"]
+
+
+@pytest.mark.parametrize("indexes", [BY_DAY, ""], ids=["by date", "by last change"])
+def test_an_oversized_first_row_is_unavailable_in_query_and_recall(store, monkeypatch, corpus_cache_on, indexes):
+    """The failure this catches: a shortened recall preview whose original query row cannot fit on any page."""
+    build = world(store, monkeypatch, indexes=indexes, rows=(), fields=ledgers.FIELDS + "    detail: {type: string}\n")
+    text = "x" * (runtime.MAX_RESULT_BYTES // 2 - 1024)
+    with request_scope(owner_principal()):
+        build.append_record(LEDGER, item={"label": "r1", "day": "2026-11-20", "note": text, "detail": text},
+                            item_key=ledgers.key("r1"), why="record")
+    ledgers._ready(build, LEDGER)
+    packet, _ = served(build.root, packet_of(lead()))
+    entry = tab(packet)
+    assert entry["state"] == "unavailable" and "rows" not in entry
+    assert "Request fewer columns" in entry["summary"]
+    query = {"version": 1, "select": ["label", "note", "detail"],
+             "order_by": [{"field": "day", "direction": "desc"}] if indexes else "last_change"}
+    with store_call(build):
+        with pytest.raises(runtime.QueryError, match="QUERY_RESULT_TOO_LARGE") as oversized:
+            route.run(build, LEDGER, query, facade_profile="records")
+        reply = route.run(build, LEDGER, {**query, "select": ["label"]}, facade_profile="records")
+    assert "fewer columns" in oversized.value.repair and reply["rows"][0]["label"] == "r1"
+
+
+@pytest.mark.parametrize("restriction", ["field", "link"])
+def test_last_change_requires_the_whole_row_and_all_its_links(store, monkeypatch, corpus_cache_on, restriction):
+    """The failure this catches: an order or preview that gives away an edit the caller cannot see."""
+    hidden = ledgers.FIELDS.replace("type: integer,", "type: integer, classification: location,")
+    build = world(store, monkeypatch, fields=hidden if restriction == "field" else ledgers.FIELDS)
+    if restriction == "link":
+        write_scope(build.root, paths="Entities/People/Mara*")
+        write_rule(build.root, ceiling=0)
+    packet, cuts = served(build.root, packet_of(lead()), principal=_external())
+    assert tab(packet)["state"] == "header" and "rows" not in tab(packet)
+    assert "query" not in cuts[0].arguments
+    with store_call(build, _external()):
+        with pytest.raises(runtime.QueryError, match="QUERY_UNSUPPORTED"):
+            route.run(build, LEDGER, {"version": 1, "select": ["label"], "order_by": "last_change"},
+                      facade_profile="records")
 
 
 def test_a_truncated_entry_counts_its_rows_and_each_row_carries_an_id_an_edit_accepts(store, monkeypatch,
@@ -878,6 +964,7 @@ def test_a_link_from_the_entity_the_turn_resolved_serves_rows_and_one_from_anoth
     note = {"kind": "page", "ref": f"exomem://memory/{ledgers.METHOD}", "path": METHOD_PAGE, "match": "partial",
             "title": "Keeping the tab"}
     with store_call(build):  # the server's bound store, which lists the collections it owns
+        working_set_index.WorkingSetIndex(build.root).rebuild()
         from_entity = records_digest.linked_collections(build.root, [entity])
         from_note = records_digest.linked_collections(build.root, [note])
     assert from_entity == [(LEDGER_PATH, ledgers.MARA_REF)]
@@ -909,6 +996,48 @@ def test_a_link_to_a_collection_the_caller_may_not_read_is_never_named(store, mo
     assert linked(_external()) == linked(owner_principal()) == [LEDGER_PATH, LEDGER_PATH]
     write_scope(build.root, paths="Records/Tab/**")
     assert linked(_external()) == [] and linked(owner_principal()) == [LEDGER_PATH, LEDGER_PATH]
+
+
+def test_a_link_to_a_file_collection_with_a_withheld_source_yields_no_reach(vault):
+    """The failure this catches: a readable manifest becoming a weak header or a strong cut for a hidden source."""
+    depot(vault)
+    ledgers.person(vault, "Mara Quillon", ledgers.MARA)
+    page = vault / MARA_PAGE
+    page.write_text(page.read_text() + "\nSee [[Depot stock]].\n")
+    _built(vault).close()
+    entity = {"kind": "page", "ref": ledgers.MARA_REF, "path": MARA_PAGE, "match": "resolved", "anchor_kind": "entity"}
+    withhold_from_external(vault, "Records/Depot Stock/Items*")
+    with request_scope(owner_principal()):
+        assert records_digest.linked_collections(vault, [entity]) == [(DEPOT_PATH, ledgers.MARA_REF)]
+    with request_scope(_external()):
+        for match in ("resolved", "partial"):
+            lead_item = {**entity, "match": match}
+            links = records_digest.linked_collections(vault, [lead_item])
+            assert links == []
+            packet = digest(vault, packet_of(lead_item), principal=_external(), linked=links)
+            assert "records" not in packet
+
+
+def test_a_visible_page_name_blocks_the_collection_fallback_even_when_ambiguous(vault):
+    """The failure this catches: reading a collection from a wikilink to another page, or counting withheld matches."""
+    depot(vault)
+    ledgers.person(vault, "Mara Quillon", ledgers.MARA)
+    page = vault / MARA_PAGE
+    page.write_text(page.read_text() + "\nSee [[Depot stock]].\n")
+    notes = vault / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    for label in ("A", "B"):
+        (notes / f"Copy {label}.md").write_text(f"---\naliases: [Depot stock]\n---\n\n# Copy {label}\n\nFiled.")
+    _built(vault).close()
+    entity = {"kind": "page", "ref": ledgers.MARA_REF, "path": MARA_PAGE}
+    write_rule(vault, ceiling=0)
+    with request_scope(_external()):
+        write_scope(vault, paths="Notes/Copy A*")
+        assert records_digest.linked_collections(vault, [entity]) == []
+        write_scope(vault, paths="Notes/Copy*")
+        assert records_digest.linked_collections(vault, [entity]) == [(DEPOT_PATH, ledgers.MARA_REF)]
+    with request_scope(owner_principal()):
+        assert records_digest.linked_collections(vault, [entity]) == []
 
 
 @contextmanager
@@ -1035,14 +1164,17 @@ def test_the_row_a_reader_just_read_can_be_corrected_by_the_id_it_carries(store,
 def test_a_declared_field_named_changed_keeps_its_value_and_the_age_takes_the_next_name(
         store, monkeypatch, corpus_cache_on, version):
     """The failure this catches: a row's own `changed` value overwritten by its age, so the stored value is lost."""
-    fields = ledgers.FIELDS + "    changed: {type: string}\n"
+    occupied = {name: "kept as written" for name in ("changed", "row_changed", "date_passed", "row_date_passed")}
+    fields = ledgers.FIELDS + "".join(f"    {name}: {{type: string}}\n" for name in occupied)
     build = world(store, monkeypatch, fields=fields, rows=())
     with request_scope(owner_principal()):
-        build.append_record(LEDGER, item={"label": "r1", "changed": "kept as written"}, item_key=ledgers.key("r1"),
-                            why="record")
+        build.append_record(LEDGER, item={"label": "r1", "day": "2099-02-10", **occupied},
+                            item_key=ledgers.key("r1"), why="record")
     ledgers._ready(build, LEDGER)
+    today(monkeypatch, "2099-03-01")
     [row] = query_page(build, version)["rows"]
-    assert row["changed"] == "kept as written" and row["row_changed"].endswith("Z")
+    assert all(row[name] == value for name, value in occupied.items())
+    assert row["row_row_changed"].endswith("Z") and row["row_row_date_passed"]
 
 
 @QUERY_SHAPES

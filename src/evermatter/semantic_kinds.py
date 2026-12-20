@@ -38,6 +38,10 @@ KIND_TRAITS = frozenset(
         # `position` marks a unit as the person's own standing position, which recall carries with
         # attribution. A category can carry it as well as a kind.
         "position",
+        # `standing` marks a unit as a rule in force that a page records, such as a decision or a
+        # constraint; recall serves it, dated and attributed to its page. Unlike `position`, it never
+        # says the rule is the person's own view.
+        "standing",
         # The shipped carrier is the default when superseding a compact observation.
         "replacement",
         # The kind a dated observation takes when the caller names none: a compact unit carries no
