@@ -238,6 +238,11 @@ ocr-second-reader = [
 # used to break sentence-transformers on the next restart.)
 diarization = [
     "speechbrain>=1.0",  # ECAPA-TDNN speaker embeddings for named-speaker attribution
+    # speechbrain imports torchaudio. A CUDA torchaudio refuses to import beside a torch built
+    # for another CUDA version, and no CUDA torchaudio build loads beside torch 2.12. Declared
+    # here only so [tool.uv.sources] can take the CPU build: uv ignores a source for a package
+    # that is only a transitive dependency. The embedder decodes and computes with torch alone.
+    "torchaudio>=2.11",
 ]
 # Keep this extra available for existing install commands.
 vision = [
@@ -381,10 +386,19 @@ required-version = "==0.11.28"
 torch = [
   { index = "pytorch-cu132", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
 ]
+# The CPU build has no CUDA version to disagree with torch's (see the `diarization` extra).
+torchaudio = [
+  { index = "pytorch-cpu", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
 
 [[tool.uv.index]]
 name = "pytorch-cu132"
 url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.ruff]
