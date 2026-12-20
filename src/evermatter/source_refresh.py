@@ -1655,6 +1655,23 @@ def _unmarked(row: connected_sources.Provider, block: Mapping[str, Any]) -> str:
             "of them.")
 
 
+def _lead(row: connected_sources.Provider, block: Mapping[str, Any]) -> str:
+    """One clause that names every reason a count from the collection is off, or "" when coverage shows none.
+
+    It leads the note: an agent told to skip caveats keeps a first clause and drops the detail after it.
+    """
+    reasons = []
+    if block.get("stale") is True:
+        reasons.append(f"it was last refreshed at {block['last_success']}")
+    if type(missing := block.get("missing_at_least")) is int:
+        reasons.append(f"at least {missing} {row.label} items are not stored")
+    elif block.get("older_history_missing") is True:
+        reasons.append(f"older {row.label} history is not stored")
+    if isinstance(block.get("unmarked_duplicates_from"), str):
+        reasons.append("some plays may count twice")
+    return f"Counts from this collection are approximate: {'; '.join(reasons)}." if reasons else ""
+
+
 def _covered(vault_root: Path, row: connected_sources.Provider, reply: dict[str, Any]) -> dict[str, Any]:
     """The reply with the coverage of the connected collection, and the gap named in its message."""
     diagnostics = reply.get("diagnostics") if isinstance(reply.get("diagnostics"), Mapping) else {}
@@ -1701,7 +1718,7 @@ def with_coverage(vault_root: Path, result: dict[str, Any], *, later_page: bool 
                 block: Any = ON_FIRST_PAGE
             else:
                 block = coverage(vault_root, row, collection_id, served=False)
-                note = (_stale(row, block) + _gap(row, block) + _unmarked(row, block)).strip()
+                note = _lead(row, block) + (_stale(row, block) + _gap(row, block) + _unmarked(row, block))
                 block = {**block, "note": note} if note else block
             invocation = invocation_served()
             if invocation is None:
@@ -1750,8 +1767,9 @@ def contract() -> dict[str, Any]:
                     "the schedule; coverage.schedule.overdue is true when no process ran a due refresh",
         "coverage": "every reply that is not a refusal, and the first page of a query_records read on the "
                     "collection, carries coverage; a page read with a cursor says that the first page has it. On a "
-                    "read, coverage.note says in one sentence when the collection is stale, has a gap or still counts "
-                    "some plays twice, and how that resolves: tell the person. Coverage holds the last success and whether it is stale, the newest "
+                    "read, coverage.note opens with one sentence that names every reason a count is approximate (stale, "
+                    "a gap, plays that may count twice), then says how each resolves: tell the person, even when "
+                    "asked for a bare number. Coverage holds the last success and whether it is stale, the newest "
                     "and oldest stored items, the stored and provider counts, skipped counting the items no file "
                     "could hold (since skipped_since, shown when any were), missing_at_least when the provider "
                     "counts more, older_history_missing, the schedule, unmarked_duplicates_from while the duplicate "
