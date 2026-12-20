@@ -106,6 +106,25 @@ def test_an_alias_cannot_choose_between_namesakes(tmp_path, monkeypatch):
     assert entry["unresolved"]
 
 
+def test_an_exact_subject_survives_more_than_a_page_of_ambiguous_links(tmp_path, monkeypatch):
+    root, call = _serve(tmp_path, monkeypatch)
+    for name in ("Red Port", "Blue Port"):
+        _write(root, f"Knowledge Base/Notes/{name}.md", "type: insight\naliases: [Mariner]", f"# {name}")
+    # Different spellings share a lookup key but need separate resolution before a match is certain.
+    variants = [
+        "".join(letter.upper() if n & (1 << i) else letter for i, letter in enumerate("mariner"))
+        for n in range(52)
+    ]
+    links = " ".join(f"[[{name}]]" for name in variants)
+    _write(root, NOTE, "type: insight", f"# Harbour\n\n- [fact] {links} [[Blue Port]] issues tickets.")
+    _publish(EpistemicGraphIndex(root))
+
+    for name in ("Red Port", "Blue Port"):
+        reply = call("read_page", {"page": name, "part": "about"})["about"]
+        assert reply["status"] == "incomplete" and "origins truncated" in reply["reasons"]
+        assert len(reply["units"]) == (1 if name == "Blue Port" else 0)
+
+
 def test_about_pages_multiple_origins_by_unit_and_separates_citations(tmp_path, monkeypatch):
     root, call = _serve(tmp_path, monkeypatch)
     graph = EpistemicGraphIndex(root)
