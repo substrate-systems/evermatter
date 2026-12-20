@@ -22,6 +22,10 @@ When an update changes categories but keeps the text and kind, validation and co
 - **WHEN** an author adds a category to an unchanged claim without supplying `relations`
 - **THEN** the claim keeps its `evidenced_by` link and its stored relationships
 
+#### Scenario: A caller copies the public text
+- **WHEN** a caller changes categories and resends the same claim with links shown by title
+- **THEN** the writer keeps the stored link spelling and any omitted evidence in preview and commit
+
 #### Scenario: Replace links explicitly
 - **WHEN** an author changes the categories of an unchanged claim and sends an empty `relations` list
 - **THEN** the writer removes optional relations under the same rules as any explicit replacement

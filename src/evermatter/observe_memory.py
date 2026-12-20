@@ -643,18 +643,22 @@ def observe_memory(
         )
         normalized_content = str(content).strip()
         base_unit = current_unit if proposal_mode == "update" else None
-        # A category edit reclassifies the same claim. A new text or kind must not inherit its evidence.
-        reclassified = (
+        category_edit = (
             base_unit if base_unit is not None and selected_kind == base_unit.kind
-            and normalized_content == base_unit.content and normalized_category != _authored_categories(base_unit)
-            else None
+            and normalized_category != _authored_categories(base_unit) else None
         )
-        if "[[" in normalized_content and reclassified is None:
-            # A link in a unit is stored as the vault stores one in a note body: `[[Title]]` becomes
-            # the page's path form. A forward reference stays as written.
-            normalized_content, link_warnings = vault.normalize_body_wikilinks(
-                normalized_content, vault_root, resolver=find.writer_resolver_snapshot(vault_root)
-            )
+        if "[[" in normalized_content and (category_edit is None or normalized_content != category_edit.content):
+            resolver = find.writer_resolver_snapshot(vault_root)
+            # A public read shows titles even for legacy links whose stored spelling differs from today's default.
+            if category_edit is not None and normalized_content == vault.render_title_links(
+                category_edit.content, vault_root, resolver=resolver, visible=vault.writer_link_visibility(vault_root)
+            ).text:
+                normalized_content = category_edit.content
+            else:
+                normalized_content, link_warnings = vault.normalize_body_wikilinks(
+                    normalized_content, vault_root, resolver=resolver,
+                )
+        reclassified = category_edit if category_edit is not None and normalized_content == category_edit.content else None
         normalized_tags = (
             tuple(reclassified.tags) if reclassified is not None and tags is None else _canonical_tags(tags or [])
         )
