@@ -1015,7 +1015,8 @@ _REMAINING = {
         _row("rename-speakers", "change_media", ("path", "renames"), ("path", "renames"), verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
         _row("attach-readings", "change_media", ("path", "binary_sha256", "binary_size", "readings", "retract", "engine", "reader"), ("path", "binary_sha256", "binary_size", "engine", "reader"), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
     )),
-    "dismiss_saves": (None, (_row("dismiss", "triage_memory", queues_when_busy=False),)),
+    # Preparing the link updates the proposed decision. The owner performs the dismissal.
+    "dismiss_saves": (None, (_row("dismiss", "triage_memory", verb="updated", queues_when_busy=False),)),
     "triage_memory": (None, (
         _row("decision", "triage_memory", verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         # The family, envelope and vocabulary decisions name a kind of signal or a request, not one item, so no short id reaches them.

@@ -18101,13 +18101,14 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         ],
     },
     "review": {
-        "intent": "Review stale, contradictory, disconnected, or unprocessed knowledge before acting.",
+        "intent": "Review pending knowledge and saves.",
         "route": {"tool": "review_memory", "args": {"mode": "attention"}},
         "audit_route": {"tool": "maintain_memory", "args": {"mode": "audit"}},
-        "safety": "read-only by default; triage state changes are explicit through triage_memory",
+        "safety": "Read by default. Owners confirm save dismissals.",
         "advanced": [
             "review_item_context",
             "triage_memory",
+            "dismiss_saves",
             "prepare_note",
             "coordination_status",
             "inspect_name_drift",
@@ -19954,7 +19955,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         None,
         _MCRC,
         (),
-        {"public_title": "Prepare dismissal of named saves", "surface": "primary", "actions": ("review", "update"), "first_run_safe": False},
+        {"public_title": "Prepare dismissal of named saves", "surface": "primary", "actions": ("review",), "first_run_safe": False},
     ),
     (
         "triage_memory",
