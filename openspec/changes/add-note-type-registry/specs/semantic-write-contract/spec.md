@@ -5,10 +5,15 @@
 The shared semantic write boundary SHALL define
 `compiled_intent(after_state)` as exactly
 `canonical_compiled_destination(path) OR the normalized type's note-type role is compiled`.
-The effective note-type registry SHALL supply each type's role and each compiled
-type's area. A vault MAY register more compiled types. The canonical destination
-resolver SHALL map each compiled type to its registered area under `Notes/` in a
-`nested` vault or under the managed root in a `root` vault. A
+The effective note-type registry SHALL supply each type's note-type role and each
+compiled type's area. The shipped pack gives role `compiled` to `research-note`,
+`insight`, `failure`, `pattern`, `experiment`, and `production-log`, and a vault MAY
+register more. The canonical destination resolver SHALL map each compiled type to
+its registered area, below the parent that the vault's layout supplies: `Notes/` in
+`nested` layout and the managed root in `root` layout. The shipped pack's areas are
+`Research`, `Insights`, `Failures`, `Patterns`, `Experiments`, and `Productions`,
+respectively, so a `nested` vault keeps `Notes/Research`, `Notes/Insights`,
+`Notes/Failures`, `Notes/Patterns`, `Notes/Experiments`, and `Notes/Productions`. A
 `folder` value that starts with `Notes/` reads as the `nested` parent plus the area
 name, in either layout. The resolver SHALL apply the existing index, log, schema/admin,
 template, dataset-card, hub, snapshot, and activation exclusions. A type folder
