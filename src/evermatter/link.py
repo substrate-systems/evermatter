@@ -29,7 +29,6 @@ from . import (
     memory_refs,
     note_types,
     origin_bindings,
-    project_membership,
     promotions,
     provenance,
     relation_barrier,
