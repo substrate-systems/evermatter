@@ -1017,20 +1017,28 @@ def compile_context(
             activation_conventions.load_conventions(root).conventions.budget("method_contract_max_chars") or 0
         )
 
-        def affordable(path: str) -> bool:
-            """Whether one more projection, of `path`, still leaves the final guard its time."""
-            if not projected:
-                return True
-            mean_projection = projection_seconds / projected
+        def projection_hold(path: str, *, default_cost: float = 0.0) -> float | None:
+            """The guard's reserve if one more projection fits, or None if it would spend that time."""
+            budget = request_budget.current()
+            if budget is None or (not projected and not default_cost):
+                return 0.0
+            estimated_cost = projection_seconds / projected if projected else default_cost
             paths = {item["source_ref"] for item in candidates} | {path}
             reserve = _guard_reserve(
-                root, caller, paths, set(methods_by_source), full_cost=mean_projection, ceiling=guard_ceiling,
+                root, caller, paths, set(methods_by_source), full_cost=estimated_cost, ceiling=guard_ceiling,
             )
-            budget = request_budget.current()
-            return budget is None or budget.can_afford(mean_projection + reserve)
+            # Before a measurement, the stage reserve already covers the start threshold. The first
+            # projection can use even a short allowance left by discovery, bounded by the guard hold.
+            needed = reserve + estimated_cost if projected else reserve
+            return reserve if budget.can_afford(needed) else None
 
         for candidate in discovered:
-            if not affordable(candidate["source_ref"]):
+            path = candidate["source_ref"]
+            cache_hit = path in sources
+            reserve = projection_hold(
+                path, default_cost=0.0 if cache_hit else request_budget.ACTIVATION_STAGE_RESERVE_SECONDS,
+            )
+            if reserve is None:
                 # The leads already projected are complete; the next one would leave the guard no time. It is a
                 # time cut like the deadline's, so the request budget records it: the reply says time ran out,
                 # and the positions read it, rather than a lead that did not fit the size limit.
@@ -1038,12 +1046,25 @@ def compile_context(
                 _add_missing(block, "budget")
                 break
             if candidate.pop("routed", False):
-                routed.add(candidate["source_ref"])
-            cache_hit = candidate["source_ref"] in sources
+                routed.add(path)
             started = time.monotonic()
             try:
                 with find_types.timing_span(timings, PROJECTION_STAGE):
-                    source = project_source(root, candidate["source_ref"], caller, cache=sources)
+                    if cache_hit or not reserve:
+                        source = project_source(root, path, caller, cache=sources)
+                    else:
+                        completed = False
+                        with request_budget.optional_read(PROJECTION_STAGE, reserve=reserve) as run:
+                            if run:
+                                # The affordability check already priced the start. Check the child deadline
+                                # without keeping another stage reserve inside it.
+                                source = project_source(
+                                    root, path, caller, cache=sources, check=request_budget.checkpoint,
+                                )
+                                completed = True
+                        if not completed:
+                            _add_missing(block, "budget")
+                            break
             except TaskDeadline:
                 # The leads already projected are complete; the rest stay unread and the block says so.
                 _add_missing(block, "budget")
@@ -1093,7 +1114,8 @@ def compile_context(
                 methods_by_source.setdefault(candidate["source_ref"], []).extend(items)
         passage, gaps = recall_recording.prepare(
             root, caller, cited, carriers={item["source_ref"] for item in candidates}, sources=sources,
-            query=turn if turn.strip() else conversation.focus, affordable=affordable,
+            query=turn if turn.strip() else conversation.focus,
+            affordable=lambda path: projection_hold(path) is not None,
         )
         for reason in gaps:
             _add_missing(block, reason)

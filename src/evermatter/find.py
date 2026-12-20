@@ -2222,8 +2222,9 @@ def find(
     reads_semantics = (
         effective_result_level != "page" or requested_plan.has_unit_predicate or bool(query.strip())
     )
-    if lexstore.store_catalogue() and (reads_projects or reads_semantics):
-        refuse_stale_store_rows(vault_root, reads_projects=reads_projects, reads_semantics=reads_semantics)
+    refuse_stale_store_rows(
+        vault_root, reads_projects=reads_projects, reads_semantics=reads_semantics
+    )
     # A filter that names `unit.dimension` at its top level asks for that dimension's group. The
     # groups' display behaviours read edges from the same graph read as membership.
     group_keys: tuple[str, ...] = ()
