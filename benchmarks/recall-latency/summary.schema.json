@@ -78,7 +78,11 @@
                   "temporal",
                   "mixed",
                   "unit",
-                  "dimension_filter"
+                  "dimension_filter",
+                  "dimension_authored_keyword",
+                  "dimension_authored_hybrid",
+                  "dimension_stored_keyword",
+                  "dimension_stored_hybrid"
                 ]
               },
               "state": {
@@ -235,7 +239,11 @@
                   "temporal",
                   "mixed",
                   "unit",
-                  "dimension_filter"
+                  "dimension_filter",
+                  "dimension_authored_keyword",
+                  "dimension_authored_hybrid",
+                  "dimension_stored_keyword",
+                  "dimension_stored_hybrid"
                 ]
               },
               "state": {
@@ -843,7 +851,11 @@
             "temporal",
             "mixed",
             "unit",
-            "dimension_filter"
+            "dimension_filter",
+            "dimension_authored_keyword",
+            "dimension_authored_hybrid",
+            "dimension_stored_keyword",
+            "dimension_stored_hybrid"
           ]
         },
         "principal": {
