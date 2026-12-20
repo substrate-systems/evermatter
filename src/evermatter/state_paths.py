@@ -247,13 +247,16 @@ def note_live_read() -> None:
 
 @contextmanager
 def counting_live_reads() -> Iterator[list[int]]:
-    """Count the `note_live_read` calls made inside this block, in the one-item list it yields."""
+    """Count this block's live reads and include them in any enclosing tally."""
+    outer = _LIVE_READS.get()
     tally = [0]
     token = _LIVE_READS.set(tally)
     try:
         yield tally
     finally:
         _LIVE_READS.reset(token)
+        if outer is not None:
+            outer[0] += tally[0]
 
 
 def _placement_environment() -> tuple[str, ...]:

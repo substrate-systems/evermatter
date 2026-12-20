@@ -13,7 +13,6 @@ import uuid
 from collections import Counter
 from contextlib import closing
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 from test_context_catalogue import _built
@@ -509,14 +508,25 @@ def test_a_held_rows_release_reaches_one_witness_from_both_threads_and_its_verdi
     assert allowed is False and allowed == today
 
 
-def entries_of(model, extra=()):
-    """A task entry for each live Markdown page of `model`, in path order, and any `extra` ones."""
+def entries_of(root, model, extra=()):
+    """Publish the fixture's carriers as real journaled catalogue rows."""
     paths = sorted(path for path in model.ids if path.endswith(".md") and model.page_id(path) is not None)
     found = tuple(
         context_catalogue.TaskEntry(f"entry-{index}", "page", path, None, path.rsplit("/", 1)[-1][:-3], "active")
         for index, path in enumerate(paths)
     )
-    return SimpleNamespace(task_entries=lambda: (*found, *extra))
+    catalogue = context_catalogue.ContextCatalogue(root)
+    conn = catalogue._connect()
+    with conn:
+        conn.execute("DELETE FROM entries")
+        for task in (*found, *extra):
+            entry = context_catalogue.Entry(
+                task.entry_id, task.kind, task.anchor_kind, task.path, task.ref, task.title,
+                "", "", task.status, None, "", "", "", "",
+            )
+            context_catalogue._insert_entry(conn, entry, entry.digest())
+    settled(root)
+    return catalogue
 
 
 #: A Planning anchor whose ref names another page, so its verdict reads that page too.
@@ -531,6 +541,8 @@ def served_and_today(root, who, catalogue):
         legs = working_set._admission_legs(root, caller)
         today = working_set._todays_task_entries(catalogue, legs)
         served = working_set._task_entries(root, catalogue, caller, legs=legs)
+        assert isinstance(served, crm.AdmittedSet)
+        served = served.task_entries()
         model, revisions = crm.pin(root), crm._revisions(root)
         assert model is not None
         differences = []
@@ -591,7 +603,7 @@ def test_kept_verdicts_equal_todays_after_page_container_collection_held_and_ref
     store_commit(root, puts=(write.PagePut(REF_TARGET, note("Ref target")), write.PagePut(MEMBER, note("Member"))))
     for step in [*rng.sample(writes, len(writes)), *rng.choices(writes, k=3)]:
         step()
-        catalogue = entries_of(settled(root), (PLAN_ENTRY,))
+        catalogue = entries_of(root, settled(root), (PLAN_ENTRY,))
         for _request in range(2):  # the first request decides and keeps; the second reads what it kept
             answered, today, differences = served_and_today(root, who, catalogue)
             assert answered == today, step.__name__
@@ -612,7 +624,7 @@ def test_a_commit_to_one_collection_decides_again_only_that_collections_pages(st
         return decide(vault_root, leg, path, row, records)
 
     monkeypatch.setattr(crm, "_decided", counting)
-    catalogue = entries_of(settled(root))
+    catalogue = entries_of(root, settled(root))
     for who in (owner_principal(), EXTERNAL):
         served_and_today(root, who, catalogue)
     model = settled(root)
@@ -631,6 +643,75 @@ def test_a_commit_to_one_collection_decides_again_only_that_collections_pages(st
     assert WORK_MANIFEST in again
     # A kept verdict of another collection's page, or of a page that the commit did not change, stays kept.
     assert again & kept <= {WORK_MANIFEST} | after.changed
+
+
+def test_a_warm_task_handle_only_revisits_live_paths(store_served, monkeypatch):
+    root = store_served
+    catalogue = entries_of(root, settled(root), (PLAN_ENTRY,))
+    with request_scope(owner_principal()), read.request_snapshot(root):
+        caller = context_views.CallerView.current(root)
+        first = working_set._task_entries(root, catalogue, caller)
+    assert isinstance(first, crm.AdmittedSet)
+    assert first.entry(PLAN_ENTRY.path) == PLAN_ENTRY
+    assert len(first) == len({entry.path for entry in first.task_entries()})
+
+    stable = {
+        first.model.pages.get(page_id).path for page_id in first.page_ids()
+        if page_id not in first._table.selection.pending
+    }
+    assert stable
+    checked = []
+    stack = crm.Model.task_entries
+
+    def entries(model, path):
+        checked.append(path)
+        return stack(model, path)
+
+    monkeypatch.setattr(crm.Model, "task_entries", entries)
+    with request_scope(owner_principal()), read.request_snapshot(root):
+        caller = context_views.CallerView.current(root)
+        second = working_set._task_entries(root, catalogue, caller)
+    assert isinstance(second, crm.AdmittedSet)
+    assert second.task_entries() == first.task_entries()
+    assert not stable.intersection(checked)
+
+
+def test_a_warm_dense_mask_keeps_the_legacy_membership_after_a_save(store_served):
+    import numpy as np
+
+    from evermatter.embedding_index import EmbeddingIndex, _EmbCache
+
+    root = store_served
+    catalogue = entries_of(root, settled(root))
+    index = EmbeddingIndex(root)
+
+    def entries():
+        with request_scope(owner_principal()), read.request_snapshot(root):
+            caller = context_views.CallerView.current(root)
+            admitted = working_set._task_entries(root, catalogue, caller)
+            today = working_set._todays_task_entries(catalogue, working_set._admission_legs(root, caller))
+            return admitted, {entry.path for entry in today}
+
+    first, today = entries()
+    assert isinstance(first, crm.AdmittedSet)
+    selected = min(today)
+    metadata = sorted([(selected, 0), (selected, 1), (DELTA, 0)])
+    matrix = _EmbCache(0, 1, 0, 0.0, ("test", "test"), metadata, np.eye(len(metadata), dtype=np.float32))
+    warm = index.task_admitted_mask(matrix, first)
+    assert warm.tolist() == [path in today for path, _ in metadata]
+    assert index.task_admitted_mask(matrix, first) is warm
+
+    # Delta already has a matrix row but was absent from the model's ID space.
+    store_commit(root, puts=(write.PagePut(f"{NOTES}/Cargo.md", page("Cargo")), write.PagePut(DELTA, page("Delta"))))
+    catalogue = entries_of(root, settled(root))
+    after, today = entries()
+    assert isinstance(after, crm.AdmittedSet)
+    assert DELTA in today and after.model.id_epoch is first.model.id_epoch
+    assert index.task_admitted_mask(matrix, after).tolist() == [path in today for path, _ in metadata]
+    # A slow request can pin before the save and reach the matrix after another reader mapped the new IDs.
+    later = EmbeddingIndex(root)
+    assert later.task_admitted_mask(matrix, after).tolist() == [path in today for path, _ in metadata]
+    assert later.task_admitted_mask(matrix, first).tolist() == warm.tolist()
 
 
 # -- 1.8 the published plan's storage ------------------------------------------------ #
@@ -724,7 +805,7 @@ def test_a_policy_change_between_two_requests_decides_every_page_once_under_the_
     from evermatter.governance import policy
 
     root = store_served
-    catalogue = entries_of(settled(root))
+    catalogue = entries_of(root, settled(root))
 
     def visible_key():
         with request_scope(EXTERNAL), read.request_snapshot(root):
@@ -750,6 +831,72 @@ def test_a_policy_change_between_two_requests_decides_every_page_once_under_the_
     # Every verdict that the new key keeps was decided once in that request, never read from the old key.
     counts = Counter(path for part, path in decided if part == new_key[1])
     assert {path: counts[path] for path in kept_after} == dict.fromkeys(kept_after, 1)
+
+
+def test_a_manifest_only_revision_redecides_its_region_without_dropping_other_keys(store_served, monkeypatch):
+    import yaml
+
+    from evermatter.collection_store import authority
+    from evermatter.vault import parse_frontmatter
+    from evermatter.vault_store import projector
+
+    root = store_served
+    initial = settled(root)
+    cid = next(cid for cid, row in initial.declarations.items() if row[1] == WORK_MANIFEST)
+    # The migration fixture has no ready projection. A revision over a building projection replaces its table.
+    projector.store_thread_runner(root)(lambda owner: owner.backfill_query_indexes(cid))
+    assert store_rows(root, "SELECT state FROM query_projection_mappings WHERE collection_id = ?", cid) == [("ready",)]
+    catalogue = entries_of(root, settled(root))
+    who = owner_principal()
+    served_and_today(root, who, catalogue)
+    before = settled(root)
+    kept = {path for path, page_id in before.ids.items() if any(
+        key[0] == "leg" and table.verdict_class(page_id) != crm.LIVE for key, table in before.verdicts.items()
+    )}
+    assert WORK_MANIFEST in kept and {path for path in kept if path.startswith(NOTES)}
+
+    front, body, _ = parse_frontmatter((root / WORK_MANIFEST).read_text(), strict=True)
+    guards = store_call(root, "record_memory", action="inspect", collection=cid)["lifecycle_guards"]
+    manifest = "---\n" + yaml.safe_dump({**front, "title": "Harbour Work"}, sort_keys=False) + "---\n" + body
+    store_call(root, "record_memory", action="revise", collection=cid, why="revise the title",
+               manifest_text=manifest, **guards)
+    after = settled(root)
+    assert after.declarations[cid] != before.declarations[cid]
+    assert after.id_epoch is before.id_epoch, (before.generation, after.generation)
+
+    decided = decisions_by_component(monkeypatch)
+    answered, today, differences = served_and_today(root, who, catalogue)
+    assert answered == today and differences == []
+    repeated = {path for _part, path in decided}.intersection(kept)
+    assert WORK_MANIFEST in repeated
+    _, manifest_path, source, layout, _ = before.declarations[cid]
+    region = {path for path in kept if authority._owns(
+        {"manifest_path": manifest_path, "source_path": source, "layout": layout}, path,
+    )}
+    assert repeated <= region | after.changed
+
+
+def test_a_source_move_selects_the_old_and_new_subtrees(store_served):
+    root = store_served
+    before = settled(root)
+    cid = next(cid for cid, row in before.declarations.items() if row[1] == WORK_MANIFEST)
+    old = (cid, WORK_MANIFEST, "Knowledge Base/Records/Work/Old", "markdown-items", "old")
+    new = (cid, WORK_MANIFEST, "Knowledge Base/Records/Work/New", "markdown-items", "new")
+    old_item = "Knowledge Base/Records/Work/OLD/first.md"
+    new_item = "Knowledge Base/Records/Work/new/second.md"
+    unrelated = "Knowledge Base/Records/Work/Newer/third.md"
+    paths = (WORK_MANIFEST, old_item, new_item, unrelated)
+    before = replace(
+        before,
+        pages=crm.Chunked.of(crm.PageRow(path, True) for path in paths),
+        ownership_paths=crm._ownership_index(root, paths),
+        declarations=before.declarations.insert(cid, old),
+    )
+
+    declarations, affected = crm._ownership_delta(root, before, frozenset((cid,)), {cid: new})
+
+    assert declarations[cid] == new
+    assert affected == {WORK_MANIFEST, old_item, new_item}
 
 
 def test_live_keys_past_the_bound_drop_the_least_recently_read(store_served, monkeypatch):

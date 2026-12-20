@@ -2059,10 +2059,11 @@ class _SelectedUnits:
     """
 
     def __init__(
-        self, vault_root: Path, conn: sqlite3.Connection, *, admitted: set[str] | None = None,
-        released: set[str] | None = None, filter_plan: Any | None = None,
+        self, vault_root: Path, conn: sqlite3.Connection, *, admitted: Set[str] | None = None,
+        released: Set[str] | None = None, filter_plan: Any | None = None,
     ) -> None:
         from . import semantic_index
+        from .catalogue_read_model import AdmittedSet
         from .governance import egress
         from .vault_store import read as store_read
 
@@ -2079,7 +2080,7 @@ class _SelectedUnits:
         def allowed_many(paths: list[str]) -> dict[str, bool]:
             wanted = [path for path in paths if admitted is None or path in admitted]
             if released is not None:
-                kept = released.intersection(wanted)
+                kept = {path for path in wanted if path in released}
             else:
                 if "cut" not in decided:
                     decided["cut"] = _released_cut(vault_root)
@@ -2091,6 +2092,7 @@ class _SelectedUnits:
                 )
             return {path: path in kept for path in paths}
 
+        self.admission_key = admitted.key if admitted is released and isinstance(admitted, AdmittedSet) else None
         self.conn = conn
         self.filter_plan = filter_plan
         self.page_views: dict[str, dict[str, Any]] = {}
@@ -4457,7 +4459,7 @@ class _UnitMerge:
     merge per scope bounds it.
     """
 
-    digest: str
+    digest: str | tuple
     dependency: Any
     revisions: Mapping[str, str]
     parents: Mapping[str, _ParentUnits]
@@ -5095,7 +5097,7 @@ class RequestQueryContext:
     status_basis: Any
     catalogue_ranking: bool = False
     generation: tuple | None = None
-    admitted_paths: set[str] | None = None
+    admitted_paths: Set[str] | None = None
     complete: bool = False
     #: Whether `visible` is the request caller's own release check, so that caller's `released_pages` cut may
     #: decide the pages that the store owns in its place (D9).
@@ -5240,8 +5242,8 @@ def search_bm25(
     *,
     scope: str = "kb",
     freshness: tuple | None = None,
-    allowed_paths: set[str] | None = None,
-    admitted_paths: set[str] | None = None,
+    allowed_paths: Set[str] | None = None,
+    admitted_paths: Set[str] | None = None,
     repair: bool = True,
 ) -> list[tuple[str, float]] | None:
     """Top-k `(rel_path, score)` from the FTS5 index, or None → use the
@@ -5281,8 +5283,8 @@ def search_bm25_result(
     *,
     scope: str = "kb",
     freshness: tuple | None = None,
-    allowed_paths: set[str] | None = None,
-    admitted_paths: set[str] | None = None,
+    allowed_paths: Set[str] | None = None,
+    admitted_paths: Set[str] | None = None,
     query_context: RequestQueryContext | None = None,
     allow_delta: bool = True,
     min_matched_terms: int = 1,
@@ -5376,7 +5378,7 @@ def carry_term_statistics(
     freshness: tuple | None = None,
     recall_checkpoint: Any | None = None,
     query_context: RequestQueryContext | None = None,
-) -> CatalogQueryResult[tuple[dict[str, int], int, dict[str, tuple[str, ...]], set[str]]]:
+) -> CatalogQueryResult[tuple[dict[str, int], int, dict[str, tuple[str, ...]], Set[str]]]:
     """Admitted carry counts and bounded discount paths from one SQL snapshot.
 
     Counts are exact up to `path_limit(pages)` and read `path_limit(pages) + 1`
@@ -5751,9 +5753,9 @@ def search_semantic_units(
     scope: str = "kb",
     freshness: tuple | None = None,
     allowed_unit_refs: set[str] | None = None,
-    allowed_parent_paths: set[str] | None = None,
-    admitted_parent_paths: set[str] | None = None,
-    released_parent_paths: set[str] | None = None,
+    allowed_parent_paths: Set[str] | None = None,
+    admitted_parent_paths: Set[str] | None = None,
+    released_parent_paths: Set[str] | None = None,
     literal_all: bool = False,
     _repair_stale: bool = False,
     _validate_current: bool = True,
@@ -5916,9 +5918,9 @@ def search_semantic_units_result(
     scope: str = "kb",
     freshness: tuple | None = None,
     allowed_unit_refs: set[str] | None = None,
-    allowed_parent_paths: set[str] | None = None,
-    admitted_parent_paths: set[str] | None = None,
-    released_parent_paths: set[str] | None = None,
+    allowed_parent_paths: Set[str] | None = None,
+    admitted_parent_paths: Set[str] | None = None,
+    released_parent_paths: Set[str] | None = None,
     literal_all: bool = False,
     _repair_stale: bool = False,
     _validate_current: bool = True,
@@ -7761,7 +7763,7 @@ class LexicalStore:
         self._admitted_statistics: dict[str, OrderedDict[tuple, _AdmittedStatisticsEntry]] = {}
         # (scope, admitted-set digest) -> the pages that admitted corpus was last built from, most recent
         # last; see `_admitted_corpus` and `_ADMITTED_BASES_MAX`. Guarded by `_term_frequency_cache_lock`.
-        self._admitted_bases: OrderedDict[tuple[str, str], _AdmittedBase] = OrderedDict()
+        self._admitted_bases: OrderedDict[tuple[str, str | tuple], _AdmittedBase] = OrderedDict()
         # scope -> the public-instance parents the latest admitted unit corpus of that scope was built
         # from; see `_UnitBase`. Guarded by `_term_frequency_cache_lock`.
         self._unit_bases: dict[str, _UnitBase] = {}
@@ -13197,10 +13199,10 @@ class LexicalStore:
         k: int,
         scope: str,
         freshness: tuple | None,
-        allowed_paths: set[str] | None = None,
+        allowed_paths: Set[str] | None = None,
         repair: bool = True,
         *,
-        admitted_paths: set[str] | None = None,
+        admitted_paths: Set[str] | None = None,
     ) -> list[tuple[str, float]] | None:
         if self._sidecar_unreadable() and (self._failed or not repair):
             # A store-mode vault never gets here: its rows answer at the store's snapshot.
@@ -13230,9 +13232,9 @@ class LexicalStore:
         k: int | Callable[[int], int],
         scope: str,
         freshness: tuple | None,
-        allowed_paths: set[str] | None = None,
+        allowed_paths: Set[str] | None = None,
         *,
-        admitted_paths: set[str] | None = None,
+        admitted_paths: Set[str] | None = None,
         query_context: RequestQueryContext | None = None,
         allow_delta: bool = True,
         min_matched_terms: int = 1,
@@ -13346,7 +13348,7 @@ class LexicalStore:
         freshness: tuple | None,
         recall_checkpoint: Any | None,
         query_context: RequestQueryContext | None = None,
-    ) -> CatalogQueryResult[tuple[dict[str, int], int, dict[str, tuple[str, ...]], set[str]]]:
+    ) -> CatalogQueryResult[tuple[dict[str, int], int, dict[str, tuple[str, ...]], Set[str]]]:
         """Admitted carry counts, admitted page total, bounded paths and the
         admitted set, from one snapshot.
 
@@ -13723,24 +13725,31 @@ class LexicalStore:
             return _CatalogueRows(generation, position, context, dict(sorted(pages.items())), revisions)
 
     def _admitted_corpus_statistics(
-        self, conn: sqlite3.Connection, scope: str, admitted_paths: set[str]
+        self, conn: sqlite3.Connection, scope: str, admitted_paths: Set[str]
     ) -> tuple[_AdmittedStatisticsEntry, tuple]:
         """Okapi figures reused only for the same snapshot or complete SQL inputs,
         with the snapshot generation they were read at."""
+        from .catalogue_read_model import AdmittedSet
+
         owns_snapshot = not conn.in_transaction
         if owns_snapshot:
             conn.execute("BEGIN")
         try:
-            ordered = sorted(admitted_paths)
-            digest = hashlib.blake2b(
-                "\0".join(ordered).encode("utf-8", "surrogatepass"),
-                digest_size=16,
-            ).hexdigest()
             generation = self._snapshot_generation(conn)
+            handle = admitted_paths if isinstance(admitted_paths, AdmittedSet) else None
+            ordered = None if handle is not None else sorted(admitted_paths)
+            if handle is not None:
+                digest = handle.key
+            else:
+                digest = hashlib.blake2b(
+                    "\0".join(ordered).encode("utf-8", "surrogatepass"), digest_size=16,
+                ).hexdigest()
             key = (scope, *generation, digest)
             cached = self._kept_statistics(_PAGE_STATISTICS, key)
             if cached is not None:
                 return cached, generation
+            if ordered is None:
+                ordered = sorted(admitted_paths)
             col = "in_vault" if scope == "vault" else "in_kb"
             in_scope = operator.attrgetter(col)
             pages = self._catalogue_rows(conn, generation).pages
@@ -13814,7 +13823,7 @@ class LexicalStore:
 
     def _request_admitted_paths(
         self, conn: sqlite3.Connection, context: RequestQueryContext, scope: str = "kb"
-    ) -> set[str]:
+    ) -> Set[str]:
         if Path(context.vault_root).absolute() != self.vault_root.absolute():
             raise ValueError("query context belongs to another vault")
         snapshot = self._snapshot_generation(conn)
@@ -13828,8 +13837,6 @@ class LexicalStore:
             # Hidden labels never reach classification; navigation and retired
             # pages still belong in the admitted denominator.
             candidates = rows.carry_candidates
-            admission = admission_of(context.visible)
-            identity = admission.identity() if admission is not None else None
             cut = _released_cut(self.vault_root, context.release_purpose) if context.caller_release else None
             from . import catalogue_read_model
 
@@ -13837,8 +13844,13 @@ class LexicalStore:
                    else catalogue_read_model.CutLeg(cut, context.release_purpose, context.visible))
             # The request's generation and key, or None (counted by reason in status) when today's path serves.
             keyed = catalogue_read_model.keyed(self.vault_root, (leg,))
-            served = None if keyed is None else catalogue_read_model.admitted(self.vault_root, keyed, leg, candidates)
-            if served is not None and catalogue_read_model.mode() != catalogue_read_model.PARITY:
+            served = None if keyed is None else catalogue_read_model.admitted_handle(
+                self.vault_root, keyed, leg, scope, candidates,
+            )
+            parity = catalogue_read_model.mode() == catalogue_read_model.PARITY
+            admission = admission_of(context.visible) if served is None or parity else None
+            identity = admission.identity() if admission is not None else None
+            if served is not None and not parity:
                 # The key's verdicts are the published plan's storage: no plan entry and no signature map is kept.
                 context.admitted_paths = served
             elif cut is not None:
@@ -13862,11 +13874,20 @@ class LexicalStore:
                 )
             # Checked only where configuration allows catalogue ranking: its
             # statistics count every page row, raw material and pages outside
-            # the scope included. Stops at the first withheld row.
-            finding_holds = context.catalogue_ranking and (
-                len(context.admitted_paths) == len(candidates)
-                and all(context.visible(path) for path in rows.outside_carry)
-            )
+            # the scope included.
+            finding_holds = context.catalogue_ranking and len(context.admitted_paths) == len(candidates)
+            if finding_holds:
+                outside = None
+                if served is not None and not parity:
+                    outside_key = keyed if cut is None else catalogue_read_model.keyed(self.vault_root, (context.visible,))
+                    if outside_key is not None:
+                        outside = catalogue_read_model.admitted_handle(
+                            self.vault_root, outside_key, context.visible, f"outside:{scope}", rows.outside_carry,
+                        )
+                finding_holds = (
+                    len(outside) == len(rows.outside_carry) if outside is not None
+                    else all(context.visible(path) for path in rows.outside_carry)
+                )
             # Rows that the live access policy withholds still count in the catalogue's statistics
             # and would rank, so such a snapshot ranks on admission. That is no configuration fault.
             context.complete = finding_holds and not rows.withheld
@@ -13880,7 +13901,7 @@ class LexicalStore:
     @staticmethod
     def _admitted_postings(
         conn: sqlite3.Connection, entry: _AdmittedStatisticsEntry, col: str,
-        admitted_paths: set[str], words: Set[str],
+        admitted_paths: Set[str], words: Set[str],
     ) -> dict[str, WordPosting] | None:
         """The postings of `words` in the admitted corpus, counting the ones not yet
         kept, or None when the index cannot vouch for one of them.
@@ -13955,7 +13976,7 @@ class LexicalStore:
         return frozenset(store_read.cut_admitted(self.vault_root, cut, rows.paths, check))
 
     def _admitted_unit_statistics(
-        self, conn: sqlite3.Connection, scope: str, parents: set[str], view: _SelectedUnits,
+        self, conn: sqlite3.Connection, scope: str, parents: Set[str], view: _SelectedUnits,
     ) -> _AdmittedStatisticsEntry:
         """Selected-unit figures and first-occurrence row identities for this snapshot.
 
@@ -13968,20 +13989,24 @@ class LexicalStore:
         whose winning tokens differ from the base's corpus. A build that the request budget stops
         keeps no figures, but keeps the parents it finished.
         """
-        # One decision for the whole set, not one for each parent.
-        view.parents.admit(parents)
-        admitted = {path for path in parents if view.parents.allowed(path)}
-        ordered = sorted(admitted)
-        digest = hashlib.blake2b(
-            "\0".join(ordered).encode("utf-8", "surrogatepass"), digest_size=16,
-        ).hexdigest()
         generation = self._snapshot_generation(conn)
         dependency = view.interpretations.dependency()
-        # This technical tag separates unit statistics from page statistics.
+        ordered = None
+        if view.admission_key is not None:
+            digest = view.admission_key
+        else:
+            view.parents.admit(parents)
+            ordered = sorted(path for path in parents if view.parents.allowed(path))
+            digest = hashlib.blake2b(
+                "\0".join(ordered).encode("utf-8", "surrogatepass"), digest_size=16,
+            ).hexdigest()
         key = (_UNIT_STATISTICS, scope, *generation, digest, dependency)
         cached = self._kept_statistics(_UNIT_STATISTICS, key)
         if cached is not None:
             return cached
+        if ordered is None:
+            # Both parents sets are the same handle, so every path it yields is released.
+            ordered = sorted(parents)
         # A parent with no row here has no unit row either: every write that gives it one gives it a revision.
         held = self._catalogue_rows(conn, generation).revisions
         stored = [(path, kept) for path in ordered if (kept := held.get(path)) is not None]
@@ -14204,9 +14229,9 @@ class LexicalStore:
         tokens: list[str],
         k: int | Callable[[int], int],
         scope: str,
-        allowed_paths: set[str] | None = None,
+        allowed_paths: Set[str] | None = None,
         *,
-        admitted_paths: set[str] | None = None,
+        admitted_paths: Set[str] | None = None,
         query_context: RequestQueryContext | None = None,
         min_matched_terms: int = 1,
         term_units: list[list[object]] | None = None,
@@ -14220,6 +14245,8 @@ class LexicalStore:
         term_selection: dict[str, int] | None = None,
         retained_query_units: list | None = None,
     ) -> list[tuple[str, float]]:
+        from .catalogue_read_model import AdmittedSet
+
         _require_current_parser(conn)  # answer read: ranking over the snapshot's rows
         if query_context is not None:
             # Configuration decides: a request whose admission can withhold
@@ -14405,7 +14432,7 @@ class LexicalStore:
                             ),
                         )
                 pool = None
-                if postings is not None and not excluded_clause:
+                if postings is not None and not excluded_clause and not isinstance(admitted_paths, AdmittedSet):
                     with call_spans.span(call_spans.LexicalStage.CATALOGUE_ROWS):
                         pages = self._stored_page_rows(conn)
                         if pages is not None:
@@ -16062,9 +16089,9 @@ class LexicalStore:
         repair: bool = True,
         *,
         clauses: tuple | None = None,
-        allowed_parent_paths: set[str] | None = None,
-        admitted_parent_paths: set[str] | None = None,
-        released_parent_paths: set[str] | None = None,
+        allowed_parent_paths: Set[str] | None = None,
+        admitted_parent_paths: Set[str] | None = None,
+        released_parent_paths: Set[str] | None = None,
         registry_scope: str | None = None,
     ) -> list[SemanticUnitLexicalHit] | None:
         from .vocabulary.registry import RegistryError
@@ -16138,9 +16165,9 @@ class LexicalStore:
         clauses: tuple | None = None,
         recall_checkpoint: Any | None = None,
         allow_delta: bool = True,
-        allowed_parent_paths: set[str] | None = None,
-        admitted_parent_paths: set[str] | None = None,
-        released_parent_paths: set[str] | None = None,
+        allowed_parent_paths: Set[str] | None = None,
+        admitted_parent_paths: Set[str] | None = None,
+        released_parent_paths: Set[str] | None = None,
         excluded_categories_by_parent: dict[str, list[str]] | None = None,
         query_units: list | None = None,
         term_budget: QueryTermBudget | None = None,
@@ -16228,9 +16255,9 @@ class LexicalStore:
         literal_tokens: tuple[str, ...] = (),
         dnf_clauses: tuple | None = None,
         *,
-        allowed_parent_paths: set[str] | None = None,
-        admitted_parent_paths: set[str] | None = None,
-        released_parent_paths: set[str] | None = None,
+        allowed_parent_paths: Set[str] | None = None,
+        admitted_parent_paths: Set[str] | None = None,
+        released_parent_paths: Set[str] | None = None,
         excluded_categories_by_parent: dict[str, list[str]] | None = None,
         registry_scope: str | None = None,
         selected_units: _SelectedUnits | None = None,
@@ -16283,15 +16310,20 @@ class LexicalStore:
             clauses.append(f"({proposal}) IS NOT 0")
             params.extend(proposed_params)
             page_join = f" JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path"
+        from .catalogue_read_model import AdmittedSet
+
         # Both sets bound the parents, so one list of the pages in both reaches SQL.
         parents = (
             admitted_parent_paths if allowed_parent_paths is None
-            else allowed_parent_paths if admitted_parent_paths is None
+            else allowed_parent_paths if admitted_parent_paths is None or allowed_parent_paths is admitted_parent_paths
             else set(allowed_parent_paths).intersection(admitted_parent_paths)
         )
         if parents is not None:
             clauses.append("u.parent_path IN (SELECT value FROM json_each(?))")
-            params.append(json.dumps(sorted(parents), ensure_ascii=False))
+            params.append(
+                parents.sql_paths() if isinstance(parents, AdmittedSet)
+                else json.dumps(sorted(parents), ensure_ascii=False)
+            )
         clauses.extend("instr(lower(u.content), ?) > 0" for _ in literal_tokens)
         params.extend(literal_tokens)
         where = " AND ".join(clauses)

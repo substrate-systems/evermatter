@@ -94,8 +94,36 @@ class TitleIndex:
 # These keys identify the canonical snapshot, including a replica newly adopted at the same head.
 _TITLE_STAMP = (schema.META_STORE_ID, schema.META_INSTANCE_ID, schema.META_STORE_HEAD_HASH)
 _DECLARATION_IDS = "c.collection_id,c.manifest_path,c.source_path,c.layout,m.manifest_hash"
-_DECLARATION_ROWS = ("FROM collections c LEFT JOIN collection_manifests m ON m.collection_id=c.collection_id "
-                     "AND m.manifest_version=c.manifest_version ORDER BY c.collection_id")
+_DECLARATION_SOURCE = ("FROM collections c LEFT JOIN collection_manifests m ON m.collection_id=c.collection_id "
+                       "AND m.manifest_version=c.manifest_version")
+_DECLARATION_ROWS = f"{_DECLARATION_SOURCE} ORDER BY c.collection_id"
+
+
+def declaration_revisions(conn, collection_ids=None):
+    """The owner inputs of the declarations at one store snapshot."""
+    if collection_ids is None:
+        return conn.execute(f"SELECT {_DECLARATION_IDS} {_DECLARATION_ROWS}")
+    return conn.execute(
+        f"SELECT {_DECLARATION_IDS} {_DECLARATION_SOURCE} "
+        "WHERE c.collection_id IN (SELECT value FROM json_each(?)) ORDER BY c.collection_id",
+        (json.dumps(sorted(collection_ids)),),
+    )
+
+
+@dataclass(frozen=True)
+class ReadModelBinding:
+    """The marker inputs beyond the declarations, which the follower tracks by region."""
+
+    binding: tuple
+    identity: tuple[str, str] | None = field(default=None, compare=False)
+    revisions: tuple = field(default=(), compare=False)
+
+    def matches(self, identity, declarations):
+        if self.identity is None:
+            return True
+        return self.identity == identity and len(self.revisions) == len(declarations) and all(
+            row == declarations.get(row[0]) for row in self.revisions
+        )
 
 
 @dataclass(frozen=True)
@@ -121,12 +149,19 @@ class Proof:
             return self.titles
         if stamp[:2] != self.title_stamp[:2]:
             return None
-        revisions = conn.execute(f"SELECT {_DECLARATION_IDS} {_DECLARATION_ROWS}")
+        revisions = declaration_revisions(conn)
         for expected, actual in zip_longest(self.titles.revisions, revisions):
             check()
             if expected != actual:
                 return None
         return self.titles
+
+    def read_model_binding(self) -> ReadModelBinding:
+        """Keep the host and transition proof, and verify declarations against the pinned model separately."""
+        if self.marker is None:
+            return ReadModelBinding(self.binding)
+        placement, store, instance, fence, _declared, transition = self.binding
+        return ReadModelBinding((placement, store, instance, fence, transition), (store, instance), self.titles.revisions)
 
     @property
     def entries(self):

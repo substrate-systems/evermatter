@@ -66,6 +66,7 @@ from .kbdir import managed_split
 from .runtime_resources import SEMANTIC_PREPARATION_BYTES as TASK_CORPUS_MAX_BYTES
 
 if TYPE_CHECKING:
+    from . import catalogue_read_model
     from .find import UnitParentReads
 
 log = logging.getLogger(__name__)
@@ -1574,6 +1575,7 @@ def task_candidates(
     """
     from . import (
         bm25,
+        catalogue_read_model,
         collection_claims,
         context_task,
         find,
@@ -1591,10 +1593,14 @@ def task_candidates(
         except BudgetExhausted:
             # A prefix of the catalogue would quietly narrow the allowed set, so a stopped scan gives no lead.
             return [], [{"role": "task_context", "reason": "budget"}], {}
-    by_path = {entry.path: entry for entry in entries}
     from . import working_set_runtime
 
-    allowed = set(by_path)
+    if isinstance(entries, catalogue_read_model.AdmittedSet):
+        by_path = catalogue_read_model.AdmittedEntries(entries)
+        allowed: AbstractSet[str] = entries
+    else:
+        by_path = {entry.path: entry for entry in entries}
+        allowed = set(by_path)
     found: dict[str, dict[str, Any]] = {}
     missing: list[dict[str, str]] = []
     token_corpus = None
@@ -1605,6 +1611,8 @@ def task_candidates(
         restricted = not context_task.full_source_access(vault_root, caller)
         metadata_full = record_governance.full_release_filter(vault_root) if restricted else None
     if restricted:
+        if catalogue_read_model.mode() != catalogue_read_model.OFF:
+            catalogue_read_model.note_restricted_projection(vault_root)
         with find_types.timing_span(timings, "working_set.task_context_released_corpus"):
             projections = projections if projections is not None else {}
             token_corpus = {}
@@ -1633,7 +1641,7 @@ def task_candidates(
             allowed = set(token_corpus)
 
     def add(path: str, origin: str) -> None:
-        if path not in by_path or path not in allowed:
+        if path not in allowed:
             return
         if path not in found:
             entry = by_path[path]
@@ -2464,26 +2472,22 @@ def _released(legs: _AdmissionLegs, paths: Sequence[str], *, stage: str = "worki
     return released
 
 
-def _task_entries(vault_root: Path, catalogue: Any, caller: Any, *, legs: _AdmissionLegs | None = None) -> list[Any]:
-    """The catalogue entries the caller may be offered as task context, in catalogue order.
-
-    The caller's `released_pages` cut decides each page that the store holds (D9), and the release filter any other
-    admitted page. Raises `BudgetExhausted` when the request budget runs out.
-    """
-    from . import catalogue_read_model
+def _task_entries(
+    vault_root: Path, catalogue: Any, caller: Any, *, legs: _AdmissionLegs | None = None,
+) -> list[Any] | catalogue_read_model.AdmittedSet:
+    """The caller's released task entries, or today's ordered list when the read model cannot serve."""
+    from . import catalogue_read_model, context_catalogue
 
     legs = legs if legs is not None else _admission_legs(vault_root, caller)
-    # The request's generation and key, or None (counted by reason in status) when today's path serves.
-    keyed = catalogue_read_model.keyed(vault_root, (legs.sees, legs.page_visible, legs.indexable))
-    if keyed is not None:
-        served = catalogue_read_model.task_entries(
-            vault_root, keyed, legs, catalogue.task_entries(), checkpoint=budget_checkpoint,
-        )
-        if catalogue_read_model.mode() != catalogue_read_model.PARITY:
-            return served
-        today = _todays_task_entries(catalogue, legs)
-        catalogue_read_model.compare(vault_root, "task_entries", served, today)
-        return today
+    if isinstance(catalogue, context_catalogue.ContextCatalogue) and catalogue.path == context_catalogue.sidecar_path(vault_root):
+        keyed = catalogue_read_model.keyed(vault_root, (legs.sees, legs.page_visible, legs.indexable))
+        if keyed is not None:
+            served = catalogue_read_model.task_entries(vault_root, keyed, legs, checkpoint=budget_checkpoint)
+            if catalogue_read_model.mode() != catalogue_read_model.PARITY:
+                return served
+            today = _todays_task_entries(catalogue, legs)
+            catalogue_read_model.compare(vault_root, "task_entries", served.task_entries(), today)
+            return today
     return _todays_task_entries(catalogue, legs)
 
 
@@ -4253,7 +4257,14 @@ def _resident_vector_paths(
     """
     import numpy as np
 
-    from . import embeddings, ranking_config, readiness, recall_space, working_set_runtime
+    from . import (
+        catalogue_read_model,
+        embeddings,
+        ranking_config,
+        readiness,
+        recall_space,
+        working_set_runtime,
+    )
     from .embedding_index import ChunkProof, ChunkRef, PageScorer
 
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
@@ -4297,10 +4308,16 @@ def _resident_vector_paths(
         # A lagging matrix still holds the old rows of a page rewritten since; those rows answer for nothing. The hits
         # stand, but a rewritten page the caller may see went unread by meaning, so the reading is not the whole.
         state = "lane_failed" if any(path in allowed for path in stale) else "ready"
-        rows = np.fromiter(
-            (index for index, (path, _chunk) in enumerate(resident.metadata) if path in allowed and path not in stale),
-            dtype=np.int64,
-        )
+        if isinstance(allowed, catalogue_read_model.AdmittedSet):
+            mask = embedding_index.task_admitted_mask(resident, allowed)
+            if stale:
+                mask, _count = embedding_index._without_paths(resident.metadata, mask, stale)
+            rows = np.flatnonzero(mask)
+        else:
+            rows = np.fromiter(
+                (index for index, (path, _chunk) in enumerate(resident.metadata) if path in allowed and path not in stale),
+                dtype=np.int64,
+            )
         if rows.size == 0:
             return [], state
         # Score the whole matrix, then mask: indexing first copies most of the matrix on every query (#951).

@@ -675,6 +675,7 @@ class _ReleaseContributors:
     whole_vault: bool = False
     # One check per file collection that the release read: True while its files are unchanged.
     file_proofs: list[Callable[[], bool]] = field(default_factory=list)
+    transaction: int | None = None
 
     def include(self, other: _ReleaseContributors) -> None:
         self.collections.update(other.collections)
@@ -739,13 +740,14 @@ class ReleaseRecords:
     The catalogue read model keeps a verdict only when every answer that it consumed carries a witness.
     """
 
-    __slots__ = ("_lock", "_served", "_parent")
+    __slots__ = ("_lock", "_served", "_parent", "_transaction")
 
-    def __init__(self, parent: ReleaseRecords | None = None) -> None:
+    def __init__(self, parent: ReleaseRecords | None = None, transaction: int | None = None) -> None:
         self._lock = threading.Lock()
         self._served: dict[str, list[_ReleaseContributors | None]] = {}
         #: The enclosing pass's records, which receive every answer this one notes.
         self._parent = parent
+        self._transaction = transaction
 
     def mark(self, path: str) -> int:
         """A position in the page's answers, to read the answers consumed after it (`since`)."""
@@ -761,17 +763,21 @@ class ReleaseRecords:
     def since(self, path: str, mark: int) -> list[_ReleaseContributors | None]:
         """The witnesses of the page's answers consumed after `mark`, None for an answer without one."""
         with self._lock:
-            return list(self._served.get(path, ())[mark:])
+            records = self._served.get(path, ())[mark:]
+            # A queued decision can read a commit after the caller's pinned catalogue.
+            return [record if self._transaction is None or (
+                record is not None and record.transaction == self._transaction
+            ) else None for record in records]
 
 
 _RECORDING: ContextVar[ReleaseRecords | None] = ContextVar("collection_store_release_records", default=None)
 
 
 @contextmanager
-def recording_releases() -> Iterator[ReleaseRecords]:
+def recording_releases(*, transaction: int | None = None) -> Iterator[ReleaseRecords]:
     """Record the release of each page that the block asks the collection store about. An enclosing pass still
     receives each answer that the block notes."""
-    records = ReleaseRecords(_RECORDING.get())
+    records = ReleaseRecords(_RECORDING.get(), transaction)
     token = _RECORDING.set(records)
     try:
         yield records

@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from rpds import HashTrieMap
+from rpds import HashTrieMap, HashTrieSet
 
 from . import change_journal
 from .governance.principal import owner_local_thread
@@ -215,6 +215,10 @@ class Model:
     #: The kept verdicts of each live key at this generation (`Verdicts`). The mapping is the one mutable part:
     #: requests that pin this generation add the verdicts they decide, and the follower carries them forward.
     verdicts: dict = field(default_factory=dict, compare=False)
+    verdicts_lock: Any = field(default_factory=threading.Lock, compare=False, repr=False)
+    id_epoch: object = field(default_factory=object, compare=False, repr=False)
+    declarations: HashTrieMap = field(default_factory=HashTrieMap, repr=False)
+    ownership_paths: HashTrieMap = field(default_factory=HashTrieMap, repr=False)
 
     def page_id(self, path: str) -> int | None:
         """The page's ID while it is live in this generation, else None."""
@@ -265,6 +269,7 @@ class _Vault:
         self.last_pinned = 0.0
         #: Verdicts that requests decided with today's predicates because no table kept them.
         self.decided = 0
+        self.restricted_projections = 0
 
     def count(self, reason: str) -> None:
         with self.lock:
@@ -431,45 +436,34 @@ def keyed(vault_root: Path, legs: Iterable[Any]) -> tuple[Model, tuple] | None:
     if key is None:
         _vault(vault_root).count(UNKEYED_LEG)
         return None
+    from .collection_store.ownership import ReadModelBinding
+
+    for part in key[:-1]:
+        # A cut still uses the marker-owned leg for paths that its store does not hold.
+        while isinstance(part, tuple) and len(part) == 4 and part[0] == "cut":
+            part = part[-1]
+        binding = part[-1] if isinstance(part, tuple) and part else None
+        if isinstance(binding, ReadModelBinding) and not binding.matches(model.generation.identity, model.declarations):
+            _vault(vault_root).count(GENERATION_MISMATCH)
+            return None
     return model, key
 
 
 def _revisions(vault_root: Path) -> tuple:
-    """The registry and overlay revisions and the collection declarations at the request's store snapshot, read
-    once per request.
-
-    The declarations (`ownership._DECLARATION_IDS`) decide which collection owns a page, so a manifest edit moves
-    every key and each page is decided again once. Every manifest revision also builds a new query table, whose DDL
-    moves the lexical journal's schema, so the follower reloads the model on that commit in any case.
-    """
+    """The registry and overlay revisions at the request's store snapshot, read once per request."""
     from .vault_store import read as store_read
     from .vault_store import rederive
 
     with store_read.snapshot(Path(vault_root)) as view:
         found = view.memo.get(_REVISIONS_MEMO)
         if found is None:
-            found = view.memo[_REVISIONS_MEMO] = (
-                *sorted(rederive.recorded_revisions(view.connection).items()), _declarations(view.connection),
-            )
+            found = view.memo[_REVISIONS_MEMO] = tuple(sorted(rederive.recorded_revisions(view.connection).items()))
         return found
-
-
-def _declarations(conn: Any) -> tuple:
-    """Each collection declaration's owner inputs at this snapshot, or () where the store holds no collections."""
-    import sqlite3
-
-    from .collection_store import ownership
-
-    try:
-        return ("declarations", *conn.execute(
-            f"SELECT {ownership._DECLARATION_IDS} {ownership._DECLARATION_ROWS}").fetchall())
-    except sqlite3.OperationalError:
-        return ("declarations",)
 
 
 # -- verdicts (D3) ------------------------------------------------------------ #
 
-#: A page's state under one key: no kept verdict, admitted, refused. One byte per page ID holds the key's two bits.
+#: A page's state under one key: no kept verdict, admitted, refused.
 UNDECIDED, ADMITTED, REFUSED = 0, 1, 2
 #: The verdict classes (D3). A live verdict is never kept, so no table holds that class.
 PAGE_LOCAL, COLLECTION_HELD, DEPENDENT, LIVE = 1, 2, 3, 4
@@ -498,6 +492,95 @@ class Record(NamedTuple):
 _LOCAL = Record()
 
 
+@dataclass(frozen=True, slots=True)
+class _Selection:
+    """The admitted IDs and IDs that still need a decision for a candidate source."""
+
+    kept: HashTrieMap
+    pending: HashTrieSet
+    source: tuple[str, ...] | None = None
+    identity: object = field(default_factory=object)
+
+
+class AdmittedSet(Set[str]):
+    """A request's admitted IDs, with live verdicts applied only to this handle."""
+
+    __slots__ = ("model", "admission_key", "_kept", "_table", "key")
+
+    def __init__(
+        self, model: Model, key: tuple, selection: _Selection, live: dict[int, Any], table: Verdicts,
+    ) -> None:
+        self.model = model
+        self.admission_key = key
+        self._table = table
+        self._kept = selection.kept.update(live.items()) if live else selection.kept
+        # A live page can change membership without moving the generation. The cache key holds no model or proof.
+        self.key = (selection.identity, frozenset(live))
+
+    @classmethod
+    def _from_iterable(cls, paths: Iterable[str]) -> frozenset[str]:
+        return frozenset(paths)
+
+    def __contains__(self, path: object) -> bool:
+        return isinstance(path, str) and self.model.page_id(path) in self._kept
+
+    def __iter__(self) -> Iterator[str]:
+        for page_id in self._kept:
+            yield self.model.pages.get(page_id).path
+
+    def __len__(self) -> int:
+        return len(self._kept)
+
+    def page_ids(self) -> Iterable[int]:
+        return self._kept.keys()
+
+    def entry(self, path: str) -> Any:
+        entries = self._kept.get(self.model.page_id(path))
+        # The previous by-path map took the last released entry in catalogue order.
+        return entries[-1] if entries else None
+
+    def sql_paths(self) -> str:
+        """The sorted path list legacy unit SQL needs, shared at one admission outcome."""
+        import json
+
+        held = self._table.sql_paths
+        if held is not None and held[0] == self.key:
+            return held[1]
+        encoded = json.dumps(sorted(self), ensure_ascii=False)
+        self._table.sql_paths = self.key, encoded
+        return encoded
+
+    def task_entries(self) -> list[Any]:
+        return sorted((entry for found in self._kept.values() for entry in found), key=lambda entry: entry.entry_id)
+
+
+class AdmittedEntries(Mapping[str, Any]):
+    """Entries by path for task links and cited recordings, built only when a consumer asks for one."""
+
+    def __init__(self, admitted: AdmittedSet) -> None:
+        self.admitted = admitted
+
+    def __getitem__(self, path: str) -> Any:
+        entry = self.admitted.entry(path)
+        if entry is None:
+            raise KeyError(path)
+        return entry
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.admitted)
+
+    def __len__(self) -> int:
+        return len(self.admitted)
+
+
+_NO_IDS = HashTrieSet()
+
+
+def _without_id(index: HashTrieMap, key: str, page_id: int) -> HashTrieMap:
+    remaining = index.get(key, _NO_IDS).discard(page_id)
+    return index.insert(key, remaining) if remaining else index.discard(key)
+
+
 class Verdicts:
     """One key's kept verdicts at one generation, by page ID.
 
@@ -507,23 +590,25 @@ class Verdicts:
     pages whose records name the whole vault, and by named path.
     """
 
-    __slots__ = ("lock", "states", "entries", "records", "by_collection", "whole_vault", "dependants", "used")
+    __slots__ = ("lock", "states", "entries", "records", "by_collection", "whole_vault", "dependants", "used", "selection", "sql_paths")
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.states = bytearray()
-        #: Page ID -> {entry: admitted}. Each inner mapping is replaced, never changed, so a carry copies the outer one.
-        self.entries: dict[int, dict[Any, bool]] = {}
-        self.records: dict[int, Record] = {}
-        self.by_collection: dict[str, set[int]] = {}
-        self.whole_vault: set[int] = set()
-        self.dependants: dict[str, set[int]] = {}
+        # A follower must drop only the affected IDs and share the other verdicts with pinned readers.
+        self.states = HashTrieMap()
+        self.entries = HashTrieMap()
+        self.records = HashTrieMap()
+        self.by_collection = HashTrieMap()
+        self.whole_vault = HashTrieSet()
+        self.dependants = HashTrieMap()
         self.used = time.monotonic()
+        self.selection: _Selection | None = None
+        self.sql_paths: tuple[tuple, str] | None = None
 
     def kept(self, page_id: int) -> tuple[int, Record]:
         """The page's state and the record of its kept verdict."""
         with self.lock:
-            state = self.states[page_id] if page_id < len(self.states) else UNDECIDED
+            state = self.states.get(page_id, UNDECIDED)
             return state, self.records.get(page_id, _LOCAL)
 
     def kept_entry(self, page_id: int, entry: Any) -> tuple[bool | None, Record]:
@@ -534,19 +619,17 @@ class Verdicts:
     def verdict_class(self, page_id: int) -> int:
         """The class of the page's kept verdict, or `LIVE` when none is kept."""
         with self.lock:
-            decided = (page_id < len(self.states) and self.states[page_id]) or page_id in self.entries
+            decided = page_id in self.states or page_id in self.entries
             return self.records.get(page_id, _LOCAL).verdict_class() if decided else LIVE
 
     def keep(self, page_id: int, allowed: bool, record: Record) -> None:
         with self.lock:
-            if page_id >= len(self.states):
-                self.states.extend(bytes(page_id + 1 - len(self.states)))
-            self.states[page_id] = ADMITTED if allowed else REFUSED
+            self.states = self.states.insert(page_id, ADMITTED if allowed else REFUSED)
             self._index(page_id, record)
 
     def keep_entry(self, page_id: int, entry: Any, allowed: bool, record: Record) -> None:
         with self.lock:
-            self.entries[page_id] = {**self.entries.get(page_id, {}), entry: allowed}
+            self.entries = self.entries.insert(page_id, {**self.entries.get(page_id, {}), entry: allowed})
             held = self.records.get(page_id)
             self._index(page_id, record if held is None else held.joined(record))
 
@@ -554,23 +637,24 @@ class Verdicts:
         self._unindex(page_id)
         if record == _LOCAL:
             return
-        self.records[page_id] = record
+        self.records = self.records.insert(page_id, record)
         for cid in record.collections:
-            self.by_collection.setdefault(cid, set()).add(page_id)
+            self.by_collection = self.by_collection.insert(cid, self.by_collection.get(cid, _NO_IDS).insert(page_id))
         if record.whole_vault:
-            self.whole_vault.add(page_id)
+            self.whole_vault = self.whole_vault.insert(page_id)
         for path in record.paths:
-            self.dependants.setdefault(path, set()).add(page_id)
+            self.dependants = self.dependants.insert(path, self.dependants.get(path, _NO_IDS).insert(page_id))
 
     def _unindex(self, page_id: int) -> None:
-        record = self.records.pop(page_id, None)
+        record = self.records.get(page_id)
         if record is None:
             return
+        self.records = self.records.discard(page_id)
         for cid in record.collections:
-            self.by_collection.get(cid, set()).discard(page_id)
-        self.whole_vault.discard(page_id)
+            self.by_collection = _without_id(self.by_collection, cid, page_id)
+        self.whole_vault = self.whole_vault.discard(page_id)
         for path in record.paths:
-            self.dependants.get(path, set()).discard(page_id)
+            self.dependants = _without_id(self.dependants, path, page_id)
 
     def carried(self, changed_ids: Iterable[int], changed: Iterable[str], moved: frozenset[str]) -> Verdicts:
         """This table at the next generation: every verdict kept except those that the commit may change.
@@ -582,43 +666,49 @@ class Verdicts:
         with self.lock:
             dropped = set(changed_ids)
             for path in changed:
-                dropped |= self.dependants.get(path, set())
+                dropped.update(self.dependants.get(path, _NO_IDS))
             for cid in moved:
-                dropped |= self.by_collection.get(cid, set())
+                dropped.update(self.by_collection.get(cid, _NO_IDS))
             if moved:
-                dropped |= self.whole_vault
+                dropped.update(self.whole_vault)
             following = Verdicts()
-            following.states = bytearray(self.states)
-            following.entries = {page_id: found for page_id, found in self.entries.items() if page_id not in dropped}
-            records = {page_id: found for page_id, found in self.records.items() if page_id not in dropped}
+            following.states, following.entries = self.states, self.entries
+            following.records, following.by_collection = self.records, self.by_collection
+            following.whole_vault, following.dependants = self.whole_vault, self.dependants
             following.used = self.used
+            selection = self.selection
         for page_id in dropped:
-            if page_id < len(following.states):
-                following.states[page_id] = UNDECIDED
-        for page_id, record in records.items():
-            following._index(page_id, record)
+            following.states = following.states.discard(page_id)
+            following.entries = following.entries.discard(page_id)
+            following._unindex(page_id)
+        if selection is not None and selection.source is None:
+            kept, pending = selection.kept, selection.pending
+            for page_id in dropped:
+                kept = kept.discard(page_id)
+                pending = pending.insert(page_id)
+            following.selection = _Selection(kept, pending)
         return following
 
 
-def _carried(model: Model, changed: frozenset[str], moved: frozenset[str]) -> dict:
+def _carried(model: Model, ids: HashTrieMap, changed: frozenset[str], moved: frozenset[str]) -> dict:
     """The verdict tables of the generation after `model`, for its most recently read keys."""
-    tables = sorted(dict(model.verdicts).items(), key=lambda item: item[1].used, reverse=True)[:KEYS_KEPT]
-    changed_ids = [found for path in changed if (found := model.ids.get(path)) is not None]
+    with model.verdicts_lock:
+        tables = tuple(model.verdicts.items())
+    changed_ids = [found for path in changed if (found := ids.get(path)) is not None]
     return {key: table.carried(changed_ids, changed, moved) for key, table in tables}
 
 
 def _table(model: Model, key: tuple) -> Verdicts:
     """The key's table at this generation. A new key past `KEYS_KEPT` drops the least recently read table."""
-    table = model.verdicts.get(key)
-    if table is None:
-        while len(model.verdicts) >= KEYS_KEPT:
-            oldest = min(dict(model.verdicts).items(), key=lambda item: item[1].used, default=None)
-            if oldest is None:
-                break
-            model.verdicts.pop(oldest[0], None)
-        table = model.verdicts.setdefault(key, Verdicts())
-    table.used = time.monotonic()
-    return table
+    with model.verdicts_lock:
+        table = model.verdicts.get(key)
+        if table is None:
+            if len(model.verdicts) >= KEYS_KEPT:
+                oldest = min(model.verdicts, key=lambda found: model.verdicts[found].used)
+                del model.verdicts[oldest]
+            table = model.verdicts[key] = Verdicts()
+        table.used = time.monotonic()
+        return table
 
 
 class _Reading:
@@ -744,25 +834,26 @@ class _Decider:
         cut = leg.cut.cut if isinstance(leg, egress.CutRelease) else leg.cut if isinstance(leg, CutLeg) else None
         return cut is not None and (path in cut.paths or self.model.pages.get(page_id).store_held)
 
-    def entry(self, sees: Any, entry: Any) -> bool:
+    def entry(self, sees: Any, entry: Any) -> tuple[bool, Record | None]:
         """`context_views._admits(entry, sees)`, kept under the entry key of `sees`."""
         from . import context_views
 
         if sees is None:
-            return True
+            return True, _LOCAL
         part = self._component(sees)
         page_id = self.model.page_id(entry.path)
         if page_id is None or part is None:
-            return context_views._admits(entry, sees)
+            return context_views._admits(entry, sees), None
         table = _table(self.model, ("entries", part, self.revisions))
-        allowed, _record = table.kept_entry(page_id, entry)
+        allowed, record = table.kept_entry(page_id, entry)
         if allowed is not None:
-            return allowed
+            return allowed, record
         reading = _Reading(self, sees)
         allowed = context_views._admits(entry, reading)
-        if (record := reading.record(entry.path)) is not None:
+        record = reading.record(entry.path)
+        if record is not None:
             table.keep_entry(page_id, entry, allowed, record)
-        return allowed
+        return allowed, record
 
 
 def _decided(root: Path, leg: Any, path: str, row: PageRow | None, records: Any) -> tuple[bool, Record | None]:
@@ -857,14 +948,9 @@ def _classified(root: Path, path: str, page_local: bool, row: PageRow | None, an
 
 
 def task_entries(
-    vault_root: Path, keyed_request: tuple[Model, tuple], legs: Any, entries: Iterable[Any],
-    checkpoint: Any = None,
-) -> list[Any]:
-    """`working_set._task_entries` at the request's pinned generation: the same entries, in the same order.
-
-    The key's tables answer each verdict they keep; today's predicates decide the rest, and each verdict is kept
-    by its class. `legs` is `working_set._AdmissionLegs`. `checkpoint(stage)` is the request budget's check.
-    """
+    vault_root: Path, keyed_request: tuple[Model, tuple], legs: Any, checkpoint: Any,
+) -> AdmittedSet:
+    """Read the released task entries of the pinned generation, re-deciding only pending IDs."""
     from contextlib import nullcontext
 
     from . import request_budget
@@ -872,30 +958,124 @@ def task_entries(
     from .published_admission import deciding
 
     model, key = keyed_request
-    with connection.recording_releases() as records:
+    slot = ("task", *key)
+    table = _table(model, slot)
+    selection = table.selection
+    if selection is None:
+        selection = _Selection(HashTrieMap(), HashTrieSet(model.ids[path] for path in model.entries))
+    if not selection.pending:
+        with table.lock:
+            table.selection = selection
+        return AdmittedSet(model, slot, selection, {}, table)
+
+    kept, pending, live = selection.kept, HashTrieSet(), {}
+    with connection.recording_releases(transaction=model.generation.txn) as records:
         decider = _Decider(vault_root, model, key[-1], records)
-        admitted = []
-        for position, entry in enumerate(entries):
-            if checkpoint is not None and position and not position % request_budget.CHECKPOINT_EVERY:
-                checkpoint("working_set.task_context_entries")
-            if entry.path and decider.entry(legs.sees, entry):
-                admitted.append(entry)
-        paths = [entry.path for entry in admitted]
-        released: set[str] = set()
-        # The pages that no table keeps and no cut decides are announced, so the store decides them on one request.
-        undecided = [path for path in paths if not decider.settled(legs.page_visible, path)]
-        with deciding(undecided) if legs.page_visible is not None else nullcontext():
-            for position, path in enumerate(paths):
-                if checkpoint is not None and position and not position % request_budget.CHECKPOINT_EVERY:
+        candidates = []
+        scanned = 0
+        for page_id in selection.pending:
+            page = model.pages.get(page_id)
+            if not page.live:
+                continue
+            entries, record = [], _LOCAL
+            for entry in model.task_entries(page.path):
+                if scanned and not scanned % request_budget.CHECKPOINT_EVERY:
                     checkpoint("working_set.task_context_entries")
-                if (legs.page_visible is None or decider.verdict(legs.page_visible, path)[0]) and (
-                    legs.indexable is None or decider.verdict(legs.indexable, path)[0]
-                ):
-                    released.add(path)
+                scanned += 1
+                allowed, read = decider.entry(legs.sees, entry)
+                record = _joined(record, read)
+                if allowed:
+                    entries.append(entry)
+            candidates.append((page_id, page.path, tuple(entries), record))
+        undecided = [path for _, path, entries, _ in candidates if entries and not decider.settled(legs.page_visible, path)]
+        with deciding(undecided) if legs.page_visible is not None else nullcontext():
+            for position, (page_id, path, entries, record) in enumerate(candidates):
+                if position and not position % request_budget.CHECKPOINT_EVERY:
+                    checkpoint("working_set.task_context_entries")
+                for leg in (legs.page_visible, legs.indexable) if entries else ():
+                    allowed, read = decider.verdict(leg, path)
+                    record = _joined(record, read)
+                    if not allowed:
+                        entries = ()
+                        break
+                if record is None:
+                    pending = pending.insert(page_id)
+                    if entries:
+                        live[page_id] = entries
+                else:
+                    if entries:
+                        kept = kept.insert(page_id, entries)
+                    with table.lock:
+                        table._index(page_id, record)
+    selection = _Selection(
+        kept, pending, identity=selection.identity if kept is selection.kept else object(),
+    )
+    with table.lock:
+        table.selection = selection
     vault = _vault(vault_root)
     with vault.lock:
         vault.decided += decider.decided
-    return [entry for entry in admitted if entry.path in released]
+    return AdmittedSet(model, slot, selection, live, table)
+
+
+def _joined(first: Record | None, second: Record | None) -> Record | None:
+    return None if first is None or second is None else first.joined(second)
+
+
+def admitted_handle(
+    vault_root: Path, keyed_request: tuple[Model, tuple], leg: Any, scope: str, candidates: tuple[str, ...],
+) -> AdmittedSet | None:
+    """Admit the lexical recall projection without walking it again at this generation."""
+    from .collection_store import connection
+    from .published_admission import deciding
+
+    model, key = keyed_request
+    slot = ("recall", scope, *key)
+    table = _table(model, slot)
+    selection = table.selection
+    if selection is None or selection.source is not candidates:
+        ids = [model.page_id(path) for path in candidates]
+        if None in ids:
+            _vault(vault_root).count(GENERATION_MISMATCH)
+            return None
+        selection = _Selection(HashTrieMap(), HashTrieSet(ids), candidates)
+    if not selection.pending:
+        with table.lock:
+            table.selection = selection
+        return AdmittedSet(model, slot, selection, {}, table)
+
+    kept, pending, live = selection.kept, HashTrieSet(), {}
+    with connection.recording_releases(transaction=model.generation.txn) as records:
+        decider = _Decider(vault_root, model, key[-1], records)
+        paths = {model.pages.get(page_id).path: page_id for page_id in selection.pending}
+        with deciding(path for path in paths if not decider.settled(leg, path)):
+            verdicts = decider.many(leg, paths)
+        part = decider._component(leg)
+        leg_table = None if part == ALL else _table(model, ("leg", part, key[-1]))
+        for path, allowed in verdicts.items():
+            page_id = paths[path]
+            state = ADMITTED if leg_table is None else leg_table.kept(page_id)[0]
+            if state == UNDECIDED:
+                pending = pending.insert(page_id)
+                if allowed:
+                    live[page_id] = True
+            elif allowed:
+                kept = kept.insert(page_id, True)
+    selection = _Selection(
+        kept, pending, candidates, selection.identity if kept is selection.kept else object(),
+    )
+    with table.lock:
+        table.selection = selection
+    vault = _vault(vault_root)
+    with vault.lock:
+        vault.decided += decider.decided
+    return AdmittedSet(model, slot, selection, live, table)
+
+
+def note_restricted_projection(vault_root: Path) -> None:
+    vault = _vault(vault_root)
+    with vault.lock:
+        vault.restricted_projections += 1
 
 
 def admitted(
@@ -915,7 +1095,7 @@ def admitted(
     wanted, pending = [], []
     for path in dict.fromkeys(candidates):
         (pending if path in live else wanted).append(path)
-    with connection.recording_releases() as records:
+    with connection.recording_releases(transaction=model.generation.txn) as records:
         decider = _Decider(vault_root, model, key[-1], records)
         undecided = [path for path in wanted if not decider.settled(leg, path)]
         with deciding([*undecided, *pending]):
@@ -1012,6 +1192,7 @@ def _vault_status(vault: _Vault) -> dict[str, Any]:
             "errors": vault.errors,
             "parity_differences": len(vault.differences),
             "verdicts_decided": vault.decided,
+            "restricted_projections": vault.restricted_projections,
         }
     if model is None:
         return {"generation": None, **counters}
@@ -1092,6 +1273,7 @@ def _generation(
 def _advance(vault: _Vault) -> None:
     """Publish the generation that the store and the context catalogue hold now."""
     from . import context_catalogue
+    from .collection_store import ownership
     from .vault_store import read as store_read
 
     with store_read.snapshot(vault.root, join_request=False, holder=_HOLDER) as view:
@@ -1124,7 +1306,8 @@ def _advance(vault: _Vault) -> None:
                 entries = entries.discard(path)
             for path, found in _grouped(rows.rows).items():
                 entries = entries.insert(path, found)
-        _publish(vault, _patched(model, now, changed, moved, lexical_rows, held, entries))
+        revisions = {row[0]: row for row in ownership.declaration_revisions(view.connection, moved)} if moved else {}
+        _publish(vault, _patched(vault.root, model, now, changed, moved, lexical_rows, held, entries, revisions))
     if vault.model is not None and vault.model.compaction_due():
         _compact(vault, vault.model)
 
@@ -1146,12 +1329,15 @@ def _delta(view: Any, model: Model, now: Generation, rows: Any) -> tuple[frozens
 
 
 def _patched(
-    model: Model, now: Generation, changed: frozenset[str], moved: frozenset[str],
+    root: Path, model: Model, now: Generation, changed: frozenset[str], moved: frozenset[str],
     lexical: Mapping[str, tuple[bool, bool, bool]], held: set[str], entries: HashTrieMap,
+    revisions: Mapping[str, tuple],
 ) -> Model:
     """The next generation: `model` with the rows of `changed` read again, sharing every untouched chunk."""
     sequence = model.sequence + 1
     ids, tombstones, rows = model.ids, model.tombstones, {}
+    declarations, affected = _ownership_delta(root, model, moved, revisions)
+    ownership_paths = model.ownership_paths
     next_id = len(model.pages)
     size = model.bytes + ENTRY_ROW_BYTES * sum(
         len(entries.get(path, ())) - len(model.entries.get(path, ())) for path in changed
@@ -1163,6 +1349,7 @@ def _patched(
         if row is None:
             if before is not None and before.live:
                 rows[found] = PageRow(path, False, changed=sequence)
+                ownership_paths = _index_ownership_path(root, ownership_paths, path, found, keep=False)
                 tombstones += 1
             continue
         if found is None:
@@ -1171,11 +1358,76 @@ def _patched(
             size += _row_bytes(path)
         elif not before.live:
             tombstones -= 1
+        if before is None or not before.live:
+            ownership_paths = _index_ownership_path(root, ownership_paths, path, found, keep=True)
         rows[found] = row
     return Model(
         now, sequence, model.epoch, ids, model.pages.updated(rows), entries, tombstones, changed, moved, size,
-        _carried(model, changed, moved),
+        _carried(model, ids, changed | affected, moved), id_epoch=model.id_epoch,
+        declarations=declarations, ownership_paths=ownership_paths,
     )
+
+
+def _index_ownership_path(root: Path, index: HashTrieMap, path: str, page_id: int, *, keep: bool) -> HashTrieMap:
+    from . import structured_collections
+    from .collection_store import ownership
+
+    if not ownership.relevant(path):
+        return index
+    reference = structured_collections._reference_key(root, path)
+    if reference is None:
+        return index
+    key = structured_collections._portable_path_key(reference)
+    # Assignment can change at an exact path, a subtree or a log item boundary.
+    for prefix in (key, *(key[:offset + 1] for offset, separator in enumerate(key) if separator in "/#")):
+        index = (index.insert(prefix, index.get(prefix, _NO_IDS).insert(page_id)) if keep
+                 else _without_id(index, prefix, page_id))
+    return index
+
+
+def _ownership_index(root: Path, paths: Iterable[str]) -> HashTrieMap:
+    from . import foreground_priority
+
+    index = HashTrieMap()
+    for page_id, path in enumerate(paths):
+        if page_id and not page_id % BULK_YIELD_EVERY:
+            foreground_priority.yield_in_bulk()
+        index = _index_ownership_path(root, index, path, page_id, keep=True)
+    return index
+
+
+def _ownership_delta(
+    root: Path, model: Model, moved: frozenset[str], revisions: Mapping[str, tuple],
+) -> tuple[HashTrieMap, frozenset[str]]:
+    from . import structured_collections
+    from .collection_store import authority
+
+    declarations = model.declarations
+    affected = set()
+    for cid in moved:
+        before, after = declarations.get(cid), revisions.get(cid)
+        if before == after:
+            continue
+        for row in (before, after):
+            if row is None:
+                continue
+            _, manifest, source, layout, _ = row
+            regions = authority._region_keys(manifest, source, layout)
+            exact, subtrees, log_prefix = regions
+            ids = set()
+            for key in (*exact, *subtrees):
+                ids.update(model.ownership_paths.get(key, _NO_IDS))
+            if log_prefix is not None:
+                for page_id in model.ownership_paths.get(log_prefix, _NO_IDS):
+                    path = model.pages.get(page_id).path
+                    reference = structured_collections._reference_key(root, path)
+                    if reference is not None and authority._owns_key(
+                        regions, structured_collections._portable_path_key(reference),
+                    ):
+                        ids.add(page_id)
+            affected.update(model.pages.get(page_id).path for page_id in ids)
+        declarations = declarations.discard(cid) if after is None else declarations.insert(cid, after)
+    return declarations, frozenset(affected)
 
 
 def _row_bytes(path: str) -> int:
@@ -1277,6 +1529,7 @@ def _bulk_load(vault: _Vault, view: Any, values: tuple[tuple[str, str], int, cha
     and one read transaction of the context catalogue. Requests serve from today's path until it publishes.
     """
     from . import context_catalogue, foreground_priority
+    from .collection_store import ownership
 
     started = time.monotonic()
     with vault.lock:
@@ -1291,6 +1544,8 @@ def _bulk_load(vault: _Vault, view: Any, values: tuple[tuple[str, str], int, cha
                 return
             entries = _grouped(rows.rows)
             paths = sorted({*lexical, *held, *entries})
+            declarations = HashTrieMap((row[0], row) for row in ownership.declaration_revisions(view.connection))
+            ownership_paths = _ownership_index(vault.root, paths)
             before = vault.model
             epoch = 0 if before is None else before.epoch + 1
             pages = Chunked.of(_row(path, lexical.get(path), path in held, path in entries, 1) for path in paths)
@@ -1298,6 +1553,7 @@ def _bulk_load(vault: _Vault, view: Any, values: tuple[tuple[str, str], int, cha
                 _generation(values, rows.position), 1, epoch,
                 HashTrieMap({path: index for index, path in enumerate(paths)}), pages,
                 HashTrieMap(entries), 0, frozenset(paths), frozenset(), _bytes(paths, entries),
+                declarations=declarations, ownership_paths=ownership_paths,
             ))
     finally:
         with vault.lock:
@@ -1321,9 +1577,10 @@ def _compact(vault: _Vault, model: Model) -> None:
         _publish(vault, replace(
             model, sequence=model.sequence + 1, epoch=model.epoch + 1,
             ids=HashTrieMap({path: index for index, path in enumerate(live)}), pages=pages, tombstones=0,
+            ownership_paths=_ownership_index(vault.root, live),
             changed=frozenset(), moved=frozenset(), bytes=_bytes(live, model.entries),
             # A new epoch gives every page a new ID, so no kept verdict names its page any more.
-            verdicts={},
+            verdicts={}, verdicts_lock=threading.Lock(), id_epoch=object(),
         ))
     with vault.lock:
         vault.compactions += 1

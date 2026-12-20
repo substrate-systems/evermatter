@@ -10409,7 +10409,8 @@ def release_walk_filter(
         # Disjoint files keep the empty-policy answer. Collection paths join the
         # enclosing consumer's canonical ownership proof before their per-path decision.
         return OwnedRelease(
-            keep, owned, None if unrestricted_content_access(vault_root, who) else content_ok, request_identity,
+            vault_root, keep, owned, None if unrestricted_content_access(vault_root, who) else content_ok,
+            request_identity,
             lambda: content_admission(vault_root, who).admission.identity(),
         )
     return keep
@@ -10424,12 +10425,14 @@ class OwnedRelease:
     keys this release on `keep`'s request identity (`read_model_component`).
     """
 
-    __slots__ = ("keep", "owned", "content_ok", "_request_identity", "_content_identity")
+    __slots__ = ("root", "keep", "owned", "content_ok", "_request_identity", "_content_identity")
 
     def __init__(
-        self, keep: Callable[[str], bool], owned: Callable[[str], bool], content_ok: Callable[[str], bool] | None,
-        request_identity: Callable[[], tuple | None], content_identity: Callable[[], Any],
+        self, root: Path, keep: Callable[[str], bool], owned: Callable[[str], bool],
+        content_ok: Callable[[str], bool] | None, request_identity: Callable[[], tuple | None],
+        content_identity: Callable[[], Any],
     ) -> None:
+        self.root = root
         self.keep = keep
         self.owned = owned
         self.content_ok = content_ok
@@ -10442,15 +10445,21 @@ class OwnedRelease:
         return self.content_ok is None or self.content_ok(rel_path)
 
     def read_model_component(self) -> tuple | None:
-        """`("owned", keep's request identity, the content floor's identity or all)`, or None when either is
-        unnamed (`catalogue_read_model.component`)."""
+        """The request and ownership identities, and the content floor's identity."""
+        from ..cli_ops import OpError
+        from ..collection_store import ownership
+
         named = self._request_identity()
-        if named is None:
+        content = ("all",) if self.content_ok is None else self._content_identity()
+        if named is None or content is None:
             return None
-        if self.content_ok is None:
-            return ("owned", named, ("all",))
-        content = self._content_identity()
-        return None if content is None else ("owned", named, content)
+        try:
+            # A marker transition can change file authority without committing a catalogue row.
+            # Join the whole-result ownership proof even when a warm handle decides no page.
+            proof = ownership.current(self.root)
+        except OpError:
+            return None
+        return "owned", named, content, proof.read_model_binding()
 
 
 class CallerRelease(AdmittedPredicate):

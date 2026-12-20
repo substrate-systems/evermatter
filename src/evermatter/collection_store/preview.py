@@ -522,11 +522,14 @@ class _Decide:
         token = _CHECKED_HASHES.set(checked)
         writer = bound_writer(self.vault_root) if self.witnesses else None
         try:
+            transaction = None if writer is None else connection.pin_commit(writer.connection)
             for path, (args, kwargs) in self.calls.items():
                 request_budget.checkpoint()
                 if self.deadline is not None and time.monotonic() >= self.deadline:
                     raise _DeadlinePassed(answers)
                 witness = None if writer is None else self.witnesses.get(path)
+                if witness is not None:
+                    witness.transaction = transaction
                 with nullcontext() if witness is None else connection.recording_into(witness, writer.connection):
                     try:
                         kind, payload = "value", self.read(self.vault_root, *args, **kwargs)

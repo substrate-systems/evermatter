@@ -46,6 +46,7 @@ from .cli_ops import OpError
 from .vector_index_common import vec_gate
 
 if TYPE_CHECKING:
+    from . import catalogue_read_model
     from .vault_store.read import SidecarCut
     from .vault_store.vectors import Withheld
 
@@ -546,6 +547,17 @@ class _MaskCache(NamedTuple):
     allowed_paths: frozenset[str]
     mask: np.ndarray
     eligible: int
+
+
+class _TaskRows(NamedTuple):
+    """The resident matrix's rows mapped to page IDs in one catalogue epoch."""
+
+    metadata: list[tuple[str, int]]
+    token: tuple[int, int, int]
+    id_epoch: object
+    page_count: int
+    ids: np.ndarray
+    missing: np.ndarray
 
 
 class _CutMaskCache(NamedTuple):
@@ -1293,6 +1305,8 @@ class EmbeddingIndex:
         self._passage_matrix_requested = False
         # One-slot memo for search()'s allowed-paths row mask (see _MaskCache).
         self._mask_cache: _MaskCache | None = None
+        self._task_rows: _TaskRows | None = None
+        self._task_mask: tuple[_TaskRows, tuple, np.ndarray] | None = None
         # One-slot memo for a filtering caller's page-cut row mask (see _CutMaskCache).
         self._cut_mask_cache: _CutMaskCache | None = None
         # The resident semantic-unit matrix (see `_unit_vectors`).
@@ -1706,6 +1720,10 @@ class EmbeddingIndex:
             # and the catch-up that replaces it both reuse it.
             if mask is not None and (cached is None or mask.metadata is not cached.metadata):
                 self._mask_cache = None
+            task_rows = self._task_rows
+            if task_rows is not None and (cached is None or task_rows.metadata is not cached.metadata):
+                self._task_rows = None
+                self._task_mask = None
             cut_mask = self._cut_mask_cache
             if cut_mask is not None and (cached is None or cut_mask.metadata is not cached.metadata):
                 self._cut_mask_cache = None
@@ -2911,6 +2929,8 @@ class EmbeddingIndex:
                 if retire:
                     self._cache = None
                     self._mask_cache = None
+                    self._task_rows = None
+                    self._task_mask = None
                     self._cut_mask_cache = None
                     self._matrix_invalidation = object()
             del cached
@@ -2949,6 +2969,8 @@ class EmbeddingIndex:
             # the caller asked for the memory back. Correctness never depended
             # on this — a reload builds a new list and simply misses.
             self._mask_cache = None
+            self._task_rows = None
+            self._task_mask = None
             self._cut_mask_cache = None
             return loaded
 
@@ -3902,6 +3924,30 @@ class EmbeddingIndex:
         eligible = int(np.count_nonzero(mask))
         self._mask_cache = _MaskCache(metadata, key, mask, eligible)
         return mask, eligible
+
+    def task_admitted_mask(self, resident: _EmbCache, admitted: catalogue_read_model.AdmittedSet) -> np.ndarray:
+        """Mask a task reading with its pinned admission, without walking matrix rows again."""
+        model = admitted.model
+        token = resident.epoch, resident.generation, resident.instance
+        rows = self._task_rows
+        if (rows is None or rows.metadata is not resident.metadata or rows.token != token
+                or rows.id_epoch is not model.id_epoch):
+            # Keep even tombstoned IDs: a later generation can revive the path in this epoch.
+            ids = np.fromiter((model.ids.get(path, -1) for path, _chunk in resident.metadata), dtype=np.int64)
+            rows = self._task_rows = _TaskRows(
+                resident.metadata, token, model.id_epoch, len(model.pages), ids, np.flatnonzero(ids < 0),
+            )
+        cached = self._task_mask
+        if cached is not None and cached[0] is rows and cached[1] == admitted.key:
+            return cached[2]
+        # A pinned reader can reuse a matrix mapped by a newer request. Leave newer IDs and slot -1 unset.
+        bitmap = np.zeros(max(len(model.pages), rows.page_count) + 1, dtype=bool)
+        bitmap[np.fromiter(admitted.page_ids(), dtype=np.int64, count=len(admitted))] = True
+        mask = bitmap[rows.ids]
+        for row in rows.missing:
+            mask[row] = rows.metadata[row][0] in admitted
+        self._task_mask = rows, admitted.key, mask
+        return mask
 
     def _cut_mask(self, metadata: list[tuple[str, int]], cut: SidecarCut) -> np.ndarray:
         """The row mask of `metadata` that a filtering caller's page cut leaves to serve.

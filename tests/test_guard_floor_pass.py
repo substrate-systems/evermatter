@@ -295,14 +295,17 @@ def test_a_floor_that_reads_the_live_world_says_so(pass_vault, floor):
         "held report evidence": lambda: egress._held_fast_evidence(root, ALPHA),
         "connector read view": lambda: connector_boundary.ceiling(root, ViewedPrincipal(OWNER_AUDIENCE, view="any")),
     }
-    with state_paths.counting_live_reads() as live:
+    with state_paths.counting_live_reads() as outer:
+        state_paths.note_live_read()
         with egress.held_report_evidence({ALPHA: object()}), egress.exact_report_paths(frozenset({ALPHA})):
             try:
-                reads[floor]()
+                with state_paths.counting_live_reads() as inner:
+                    reads[floor]()
             except connector_boundary.BoundaryUnavailable:
                 pass  # the view names no scope here; the mark comes before the refusal
 
-    assert live[0] == 1
+    assert inner[0] == 1
+    assert outer[0] == 2
 
 
 def test_a_refusal_is_never_kept_as_a_permit(pass_vault, monkeypatch):
