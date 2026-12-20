@@ -90,9 +90,13 @@ def test_a_waiting_index_build_records_the_newest_key_a_trigger_brought(vault: P
     assert working_set_index.WorkingSetIndex(vault).freshness_stamp() == "third-save"
 
 
-def test_a_trigger_while_its_jobs_build_runs_leaves_one_rerun(tmp_path: Path, builds) -> None:
-    """The running build may have read past the save that triggered it, so the save gets one more build."""
-    builds(0, tmp_path)
+@pytest.mark.parametrize(("window", "cold"), [(0, False), (60, True)])
+def test_a_trigger_while_its_jobs_build_runs_leaves_one_rerun(tmp_path: Path, builds, window: float, cold: bool) -> None:
+    """The running build may have read past the save that triggered it, so the save gets one more build.
+
+    Cold triggers, which a reader that abstains on lag sends, skip the gap, so this bounds them to one rerun per build.
+    """
+    builds(window, tmp_path)
     running, release = threading.Event(), threading.Event()
     runs: list[str] = []
 
@@ -107,7 +111,7 @@ def test_a_trigger_while_its_jobs_build_runs_leaves_one_rerun(tmp_path: Path, bu
     working_set_runtime._schedule_build(tmp_path, job=job("first"), label="fold")
     assert running.wait(10)
     for stamp in ("second", "third"):
-        working_set_runtime._schedule_build(tmp_path, job=job(stamp), label="fold")
+        working_set_runtime._schedule_build(tmp_path, job=job(stamp), label="fold", cold=cold)
     release.set()
     working_set_runtime.join_builds(tmp_path)
 
