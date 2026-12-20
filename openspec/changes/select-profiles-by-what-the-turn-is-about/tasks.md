@@ -1,12 +1,12 @@
 ## 1. Measurement first
 
 - [ ] 1.1 Build the synthetic fixture, the 60 turns and their keys in separate lanes, as the design's Measurement section says, and freeze them before any run.
-- [ ] 1.3 Measure `recall_context` on the recall latency gate before the change.
+- [ ] 1.3 Time the `working_set.profiles` span through `recall_context` on the fixture before the change.
 - [ ] 1.2 Run the old rule on the fixture through `recall_context` at the MCP door and record per-turn served domains.
 
 ## 2. Selection
 
-- [ ] 2.0 Skip chunk rows that carry no prose in the semantic reading, with a keep mask built per matrix snapshot from `chunks.chunk_text` through `find_results._chunk_carries_prose`.
+- [ ] 2.0 Skip heading-only chunk rows of profile pages in the semantic reading, with a per-page keep mask rebuilt only for changed profile pages within the stage budget.
 - [ ] 2.1 Select a page by its vector score when it has one and by the keyword floor when it has none; run the keyword query only when some page has no vector score; rank by score over floor.
 - [ ] 2.2 Return each selected page's admitting reading, score and floor from `domain_profile_selection.select`.
 - [ ] 2.3 Add `basis` to every served and omitted profile entry, for the semantic, lexical, subject and ancestor routes.
@@ -16,7 +16,7 @@
 
 ## 3. Proof
 
-- [ ] 3.1 Run the new rule on the frozen fixture, compare with 1.2 against the design's bar, and record the run in the eval-runs collection.
-- [ ] 3.2 Measure the recall latency gate after the change and record both results.
+- [ ] 3.1 Run the D1 and D0-with-D1 arms on the frozen fixture, compare each with 1.2 against the design's bar, and record the run in the eval-runs collection.
+- [ ] 3.2 Time the same span after the change and record both results.
 - [ ] 3.3 Add a user note.
 - [ ] 3.4 Sync the delta into the canonical specs and archive the change with `openspec archive`, with the strict gate before and after.

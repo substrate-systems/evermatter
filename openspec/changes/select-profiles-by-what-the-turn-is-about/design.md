@@ -4,9 +4,9 @@
 
 The floors were calibrated in round R1 of `add-domain-profiles-and-curation`, on one fixture of about 3,300 notes and six profile pages. BM25's inverse document frequency grows with the number of documents, so the keyword floor means something different on every vault size.
 
-A reproduction with the shipped encoder (bge-m3 int8) and floors shows the effect. A synthetic vault held three profile pages and 3,000 filler notes. The games and media pages each shared one incidental word with a turn about poor sleep and a stomach ache; the health page shared none. The games and media pages scored BM25 8.9 and 8.7 against the 8.5 floor and cosine 0.42 and 0.37 against the 0.50 floor. They were served on the keyword score alone. The health page scored cosine 0.498 and was not selected. With 28 pages instead of 3,000, the same shared words scored BM25 4.4, and no profile reached the keyword floor.
+A reproduction with the shipped encoder (bge-m3 int8) and floors shows the effect. A synthetic vault held three profile pages and 3,000 filler notes. The games and media pages each shared one incidental word with a turn about an unrelated everyday subject; the profile for that subject shared none. The games and media pages scored BM25 8.9 and 8.7 against the 8.5 floor and cosine 0.42 and 0.37 against the 0.50 floor. They were served on the keyword score alone. The profile for the turn's subject scored cosine 0.498 and was not selected. With 28 pages instead of 3,000, the same shared words scored BM25 4.4, and no profile reached the keyword floor.
 
-A second cause works through the vector reading itself. The chunker (`embeddings.chunk_text`) splits a body on blank lines and prefixes each piece with the page title, so a section heading such as `## Observations` becomes a chunk of its own: the title and the heading, with no line of the profile. Such a chunk is close to almost any personal turn. In a scratch run on real profile pages, the heading chunk was each page's best chunk and sat just under the 0.50 floor, while the page's best line sat well below it. A small difference in the turn vector then decides whether an unrelated profile is served. This matches a reported case in which two profiles whose lines share nothing with the turn were served together.
+A second, suspected cause works through the vector reading itself. The chunker (`embeddings.chunk_text`) splits a body on blank lines and prefixes each piece with the page title, so a section heading such as `## Observations` becomes a chunk of its own: the title and the heading, with no line of the profile. In a scratch run of one unrelated turn against two profile pages in that shape, the title-and-heading chunk was each page's best chunk and sat just under the 0.50 floor, while each page's best line sat well below it. Neither page was selected in that run, so this route is not reproduced. It is a hazard: a small difference in the turn vector decides whether a profile whose lines are far from the turn is served.
 
 Two further effects follow from the code but did not show in that run. The summed ranking adds a 0..1 cosine to an unbounded BM25, so a page that the keyword reading admits outranks every page that the vector reading admits. With the cap of two, that can push a profile the turn is about out of the block. Such a cut leaves no trace today, because only subject cuts are listed in `omitted`.
 
@@ -18,13 +18,20 @@ Non-goals: changing the floors, the cap or the subject-domain route; a learned o
 
 ## Decisions
 
-### D0. A profile is scored by the chunks that hold its lines
+### D0. A profile is scored by the chunks that hold its lines (hardening)
 
-The vector reading skips chunk rows that carry no prose: a row whose chunk, once its title and heading lines are removed, holds fewer than `MIN_CHUNK_EXCERPT_CHARS` characters. `find_results._chunk_carries_prose` already makes this decision for excerpts, and selection reuses it. A row carries only its page and chunk index at scoring time. So the keep mask is built once per matrix snapshot from the stored `chunks.chunk_text` and cached under the matrix token. A request reads no chunk text and encodes nothing.
+D0 hardens selection against the suspected vector-side cause; it ships only if the measurement shows it helps (see the arms below).
+
+The vector reading skips a chunk row when every non-blank line of its chunk, after the title prefix that the chunker adds, is a Markdown ATX heading (`semantic_blocks._HEADING_RE`). A short profile line is prose and still counts. A page whose rows are all skipped has no line the reading can score: it is not selected by meaning, and since it is embedded, the keyword rule does not apply to it either. Such a page holds no line to serve.
+
+A row carries only its page and chunk index at scoring time. The keep mask covers profile pages only and is kept per page, keyed by the page's row set in the matrix. Building it reads the chunk text of that one page's rows. It is rebuilt only for a profile page whose rows changed since the last build, which is at most the two to eight profile pages and normally none. The rebuild runs inside the stage budget. When the budget cannot afford it, the page is scored without its mask for that request, and `basis` says `mask: "unread"`.
+
+Dropping the heading chunk can lower a page's best score against a 0.50 floor that R1 calibrated with those chunks present. The dev-half floor sensitivity reports that shift.
 
 Rejected:
 - Scoring profiles by their observation-unit vectors (`semantic_unit_vectors`). It scores exactly the lines, but on a different score distribution, so it needs new floors and a wider calibration.
 - Dropping heading-only pieces in the chunker for all retrieval. That is the sounder fix for recall as a whole, but it changes every page's rows, needs a full re-embed and shifts chunk indexes that other code holds. It is reported as debt for the recall owner.
+- `find_results._chunk_carries_prose`. Its 40-character test would also drop a short profile line.
 
 ### D1. A page's vector score decides when it has one
 
@@ -69,7 +76,7 @@ The R1 fixture and run files are not available. The proof builds a new synthetic
 2. A turn lane writes 60 turns. It writes the 36 on-subject turns from the subject names alone, without the profile lines. They include turns that name a subject only through a title, a person or a project codename, and 8 turns about two subjects at once. A second turn lane, which sees the profile lines, writes 24 bait turns: 12 about no profiled subject that share ordinary words with a profile, and 12 about one profiled subject that also share words with another.
 3. A key lane that sees only each turn's text writes which profiled subjects the turn is about. Keys are final before any run.
 
-Both rules run on the same fixture, turns and encoder, through `recall_context` at the MCP door in maps mode. The turns split into dev and test halves at random, stratified by kind; floor sensitivity is read on dev, and the bar is judged on test.
+The fixture's profile pages use the shipped profile shape, with an `## Observations` heading, so the title-and-heading chunk exists. Three arms run on the same fixture, turns and encoder: the old rule, D1 alone, and D0 with D1. Each new arm is judged against the old rule on its own, so D1 can ship without D0. They run through `recall_context` at the MCP door in maps mode. The turns split into dev and test halves at random, stratified by kind; floor sensitivity is read on dev, and the bar is judged on test.
 
 Metrics count turn-selected domains only, never ancestors or subject domains:
 - Recall on on-subject turns: the share of keyed subjects served.
@@ -78,7 +85,7 @@ Metrics count turn-selected domains only, never ancestors or subject domains:
 
 Bar, on the test half:
 - Wrong fires fall.
-- Recall on on-subject turns falls by no more than 0.05, judged by the lower end of a paired bootstrap 95% interval.
+- At most one keyed subject on the test half's on-subject turns is lost against the old rule, and each loss is listed with its scores. With about 18 on-subject test turns an interval is too wide to bound a small loss, so the bar counts losses.
 
 Reported beside the bar: the mean F1 per rule with the paired difference, and dev-half recall and wrong fires at floors 0.40, 0.45, 0.50 and 0.55. Below the bar, the change stops and the design is revisited. The shipped floor changes only through a later change backed by this sensitivity data. The run records in the eval-runs collection.
 
@@ -86,10 +93,10 @@ Selection is deterministic for a fixed encoder and fixture, so one draw answers 
 
 ## Latency
 
-The recall latency gate (`tests/test_recall_latency_gate.py` and `tests/test_recall_timing.py`, the suite that `latency-measurements.yml` runs) measures `recall_context` before and after the change on the same machine. D1 skips the keyword query on a fully embedded vault, and D4 admits cut domains, so the expected net change is small. The result records beside the measurement.
+The profile selection stage already has a timing span in `context_views` (`working_set.profiles`). The proof times that span through `recall_context` on the measurement fixture, with a resident encoder, for all 60 turns, before and after the change on the same machine. It reports the median and the 95th percentile. D1 skips the keyword query on a fully embedded vault, D0 adds a mask lookup and D4 admits cut domains, so the expected net change is small. The general recall latency gate does not exercise profile selection, so it is not this change's instrument.
 
 ## Risks / Trade-offs
 
-- A turn that names a subject only by a rare word that the encoder does not place near the profile loses that profile. The measurement's 30 on-subject turns bound this loss.
+- A turn that names a subject only by a rare word that the encoder does not place near the profile loses that profile. The measurement's 36 on-subject turns bound this loss.
 - The lexical-only mode keeps the scale defect. It serves vaults without a resident encoder, which are rare, and `selection` already says `lexical` there. A scale-free keyword score is a later change if that mode matters.
 - `basis` adds about 60 characters per served profile to the block, outside the request's `max_chars`, as profile lines already are.
