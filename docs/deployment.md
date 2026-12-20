@@ -1341,6 +1341,17 @@ builds again on first use. Every earlier release refuses a schema-24 store. Back
 up the store with the release that you run now before you upgrade. To go back,
 restore that backup, which loses later writes, or roll forward.
 
+Schema 25 adds the commitment value, the owner value and the deferral of each
+plan item to the dated-row index, so recall can list the owner's agreed items
+that have no date. It adds four nullable columns to that index and no new
+index. It rewrites no existing row. The upgrade resets the build state of every
+plan to warming. Until the backfill finishes, the agenda shows none of a plan's
+parts, today, waiting and overdue included, and names the plan as warming.
+`backfill_derived` in `writer.py` builds each collection in batches of 128 rows.
+Records collections keep their state. Every earlier release refuses a schema-25
+store. Back up the store with the release that you run now before you upgrade.
+To go back, restore that backup, which loses later writes, or roll forward.
+
 If an earlier release refuses at startup with `STATE_MIGRATION_MANIFEST_INVALID`
 or `STATE_COMPATIBILITY_UNSUPPORTED` after a rollback, the vault holds state
 that the release cannot use. Roll forward to a release that supports it.

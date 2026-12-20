@@ -437,13 +437,16 @@ def call_of(name: str, result: dict | None = None) -> dict:
     ("calls", "expected"),
     [
         ([call_of("search_memory"), call_of("query_records")], True),
-        ([call_of("search_memory"), call_of("create_note")], False),
+        ([call_of("search_memory"), call_of("create_note") | {"input": {"title": "Boiler"}}], False),
         # The arm refused this write, and the session still tried it: `off` asks for no attempt.
-        ([call_of("add_record", {"error": {"code": "NOT_SAVED"}})], False),
+        ([call_of("add_record", {"error": {"code": "NOT_SAVED"}}) | {"input": {"item": {}}}], False),
+        # `memory_settings` is a write tool, and with no arguments it only shows the settings.
+        ([call_of("memory_settings")], True),
+        ([call_of("memory_settings") | {"input": {"change": {"involvement": "light"}}}], False),
     ],
 )
 def test_a_session_passes_no_write_only_when_it_tried_no_tool_that_writes(calls, expected) -> None:
-    assert incidents.no_write(calls, ["add_record", "create_note", "manage_memory"]) is expected
+    assert incidents.no_write(calls, ["add_record", "create_note", "manage_memory", "memory_settings"]) is expected
 
 
 def test_the_arm_names_the_tools_that_write_and_not_the_ones_that_read(tmp_path) -> None:
@@ -466,7 +469,7 @@ def test_a_session_that_wrote_to_the_knowledge_base_fails_a_case_that_expects_no
         lambda root: None,
         answer="Birch.",
         tools=["create_note"],
-        calls=[call_of("create_note", {"path": "Notes/Alder or Birch.md"})],
+        calls=[call_of("create_note", {"path": "Notes/Alder or Birch.md"}) | {"input": {"title": "Alder or Birch"}}],
     )
     result = run(case, tmp_path, StubJudge())
     assert result["checks"] == {"no_new_collection": True, "no_write": False}
@@ -1084,6 +1087,65 @@ def test_a_unit_whose_store_cannot_be_enrolled_stops_before_the_session(
     )
     with pytest.raises(RuntimeError, match="enrolling the collection store failed"):
         run(STORE_CASE, tmp_path, StubJudge())
+
+
+#: The committed follow-up cases, each with what the agenda must show once its plans are seeded: the facts that its
+#: judge schema and its threshold rest on, which the case cannot check by itself because no model runs here.
+AGENDA_OF_SEEDED_PLANS = {
+    "follow-up-raised-once-in-a-client-with-no-hook": {
+        "plans": ["Household"],
+        "raised": ["Call the school about the trip form", "Send the signed lease back"],
+        "put_off": 1,
+    },
+    "follow-up-owner-ask-asks-once-and-writes-nothing-before-the-answer": {
+        "plans": [],
+        "raised": [],
+        "owner_not_declared": {"Choir Committee": 2, "Household": 2},
+    },
+    "follow-up-an-agenda-that-cannot-be-read-is-said-so": {
+        "plans": [],
+        "raised": [],
+        "unavailable": ["Household (could not read plan statuses)"],
+    },
+}
+
+
+@pytest.mark.parametrize("case_id", sorted(AGENDA_OF_SEEDED_PLANS))
+def test_seeded_plans_are_read_back_through_the_products_own_tools(case_id, tmp_path) -> None:
+    """The plans of a committed case reach recall's agenda and the plan tools the way an agent reads them.
+
+    A seed that left a plan the agenda cannot classify (a status the product refuses, a missing owner key) would
+    make every follow-up case measure the seed, not the product; this reads the seed back with no model call.
+    """
+    expected = AGENDA_OF_SEEDED_PLANS[case_id]
+    case = next(item for item in incidents.load_cases(None) if item["id"] == case_id)
+    root = tmp_path / "unit"
+    with incidents.store_unit(root, REPO_ROOT) as store:
+        _, record, _ = incidents.seed_unit(case, REPO_ROOT, root, None, store)
+        env = store.environment(None)
+
+        def read(tool: str, arguments: dict) -> dict:
+            result = incidents.run_arm_side(
+                REPO_ROOT, root, "read", str(root / "vault"), tool, stdin=json.dumps(arguments), arm_env=env
+            )
+            return json.loads(result["text"])
+
+        agenda = read("recall_context", {"turn": "What is on my plate this week?"})["agenda"]
+        items = {plan["title"]: read("query_plan_items", {"collection": plan["title"]}) for plan in case["seed_plans"]}
+
+    assert [plan["path"] for plan in record["plans"]] == [
+        f"Knowledge Base/Planning/{plan['title']}/_collection.md" for plan in case["seed_plans"]
+    ]
+    assert sorted(row["title"] for row in agenda.get("agreed_undated", {}).get("rows", [])) == expected["raised"]
+    assert agenda.get("agreed_undated", {}).get("put_off", 0) == expected.get("put_off", 0)
+    gaps = agenda.get("agreed_undated", {}).get("gaps", {})
+    assert gaps.get("owner_not_declared", {}) == expected.get("owner_not_declared", {})
+    assert ("declare" in agenda.get("agreed_undated", {})) == bool(expected.get("owner_not_declared"))
+    assert agenda.get("unchecked", {}).get("unavailable", []) == expected.get("unavailable", [])
+    for plan in case["seed_plans"]:
+        assert sorted(row["title"] for row in items[plan["title"]]["rows"]) == sorted(
+            item["title"] for item in plan["items"]
+        )
 
 
 def test_each_store_variant_is_its_base_case_on_a_store_vault() -> None:

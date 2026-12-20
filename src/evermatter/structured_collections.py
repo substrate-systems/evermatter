@@ -135,6 +135,10 @@ _DATED_DATE_TYPES = ("date", "datetime")
 # nosemgrep: ep-word-set -- the item schema's closed field type tokens whose value is one exact string.
 _DATED_STATE_TYPES = ("enum", "string")
 MAX_DATED_CLOSED_STATES = 32
+#: At most this many owner values in `follow_up.vault_owner`, as `closed_states` bounds its values.
+MAX_VAULT_OWNER_VALUES = 32
+#: At most this many characters in each of them: an owner value is a short label, bound into every recall's query.
+MAX_VAULT_OWNER_CHARS = 200
 #: The manifest key that names who acts on a row and until when the owner put it off (`parse_follow_up`).
 FOLLOW_UP_KEY = "follow_up"
 #: A reader serves the owner value as stored, so the owner role takes the same one-string types as `dated.state`.
@@ -583,12 +587,15 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
         },
         FOLLOW_UP_KEY: {
             "keys": list(_FOLLOW_UP_KEYS),
-            "required": ["owner"],
+            "required": ["owner, or vault_owner_default: true, or vault_owner: []"],
             "purpose": (
                 "who acts on a row and until when the owner put it off. owner names a declared string or enum "
                 "field; deferred_until names an optional declared date or datetime field; deferral_note names an "
                 "optional declared string field and needs deferred_until. The agenda census serves these values "
-                "with each row. No collection type supplies a default: each collection declares its own"
+                "with each row. No collection type supplies a default: each collection declares its own. A plan "
+                "may also declare vault_owner, the owner values that name the vault's owner, and "
+                "vault_owner_default: true, which makes a row with no owner value theirs; recall then lists "
+                "their agreed items that have no date. vault_owner: [] says no item of the plan is theirs"
             ),
         },
         SUBJECT_KEY: {
@@ -1095,19 +1102,33 @@ def _follow_up_json_schema() -> dict[str, Any]:
     name = {"type": "string", "minLength": 1, "maxLength": 128}
     return {
         "type": "object",
-        "properties": {"owner": name, "deferred_until": name, "deferral_note": name},
-        "required": ["owner"],
+        "properties": {
+            "owner": name, "deferred_until": name, "deferral_note": name,
+            "vault_owner": {"type": "array", "maxItems": MAX_VAULT_OWNER_VALUES, "uniqueItems": True,
+                            "items": {"type": "string", "minLength": 1, "maxLength": MAX_VAULT_OWNER_CHARS}},
+            "vault_owner_default": {"type": "boolean"},
+        },
+        "anyOf": [
+            {"required": ["owner"]},
+            {"required": ["vault_owner_default"], "properties": {"vault_owner_default": {"const": True}}},
+            {"required": ["vault_owner"], "properties": {"vault_owner": {"maxItems": 0}}},
+        ],
         "additionalProperties": False,
         "description": (
             "Declares who acts on a row and until when the owner put it off. owner names a declared string or "
             "enum field; deferred_until a declared date or datetime field; deferral_note a declared string field, "
-            "and it needs deferred_until."
+            "and it needs deferred_until. A plan alone may declare vault_owner, the owner values that name the "
+            "vault's owner (it needs owner, and [] says no item is theirs), and vault_owner_default: true, which "
+            "makes a row with no owner value theirs. Recall lists their agreed items that have no date. owner is "
+            "required unless vault_owner_default is true or vault_owner is []."
         ),
     }
 
 
 #: `follow_up` keys. The published schema holds them, so the parser and the schema cannot disagree.
 _FOLLOW_UP_KEYS = tuple(_follow_up_json_schema()["properties"])
+# nosemgrep: ep-word-set -- the follow_up keys the published schema fixes that a plan alone declares.
+_VAULT_OWNER_KEYS = ("vault_owner", "vault_owner_default")
 
 
 def _title_lookup_json_schema() -> dict[str, Any]:
@@ -1552,11 +1573,15 @@ class FollowUpDeclaration:
     """`follow_up`: which fields of a collection name who acts on a row and until when the owner put it off.
 
     `owner` names a string or enum field; `deferred_until` a date or datetime field; `deferral_note` a string field.
+    A plan's `vault_owner` lists the owner values that name the vault's owner (None: no list, `()`: none of its
+    items is the owner's), and `vault_owner_default` says that a row with no owner value is the owner's.
     """
 
-    owner: str
+    owner: str | None
     deferred_until: str | None = None
     deferral_note: str | None = None
+    vault_owner: tuple[str, ...] | None = None
+    vault_owner_default: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2818,7 +2843,8 @@ def _manifest_from_frontmatter(
         log.debug("collection %s: dated ignored: %s", collection_id, error.reason)
         dated, dated_refusal = None, error
     try:
-        follow_up, follow_up_refusal = parse_follow_up(frontmatter.get(FOLLOW_UP_KEY), schema, derived=derived), None
+        follow_up, follow_up_refusal = parse_follow_up(frontmatter.get(FOLLOW_UP_KEY), schema, derived=derived,
+                                                       profile=profile), None
     except CollectionError as error:
         # As `dated`: a stored invalid declaration keeps the collection readable with no owner values, and a
         # reader that reports coverage names it; only a create or a revise refuses it.
@@ -4426,7 +4452,8 @@ def _dated_field(value: object, key: str, schema: ItemSchema, kinds: tuple[str, 
     return value
 
 
-def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False) -> FollowUpDeclaration | None:
+def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False,
+                    profile: str = "records") -> FollowUpDeclaration | None:
     """Parse `follow_up` against the collection's own fields; every name it holds must be declared and of its kind.
 
     Nothing here knows a field name or a value: the declaration names the fields, and the schema types them.
@@ -4456,11 +4483,40 @@ def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False)
             {"field": FOLLOW_UP_KEY, "received": "derived: true", "expected": "a collection whose rows live in the store",
              "example": "remove the follow_up declaration"},
         )
+    refuse = functools.partial(_dated_error, example=example, declaration=FOLLOW_UP_KEY, code=code)
+    declared = [key for key in _VAULT_OWNER_KEYS if value.get(key) is not None]
+    if declared and profile != "planning":
+        raise refuse(declared[0], "is declared by a plan only: keep the owner's follow-up in a plan item, and "
+                     "remove it here", value[declared[0]], "semantic_profile: planning")
+    default = value.get("vault_owner_default", False)
+    if type(default) is not bool:
+        raise refuse("vault_owner_default", "must be true or false", default, "a boolean")
+    listed = value.get("vault_owner")
+    if listed is not None and (not isinstance(listed, list) or len(listed) > MAX_VAULT_OWNER_VALUES
+                               or not all(type(item) is str and 0 < len(item) <= MAX_VAULT_OWNER_CHARS
+                                          for item in listed)):
+        raise refuse("vault_owner", f"must be a list of at most {MAX_VAULT_OWNER_VALUES} owner values, each of 1 "
+                     f"to {MAX_VAULT_OWNER_CHARS} characters",
+                     listed, "a list of values of the owner field")
+    if listed == [] and default:
+        raise refuse("vault_owner_default", "contradicts vault_owner: []: one says no item is the owner's, the "
+                     "other that unowned items are; keep one", default, "vault_owner: [] or vault_owner_default")
     role = functools.partial(_dated_field, schema=schema, example=example, declaration=FOLLOW_UP_KEY, code=code)
-    if value.get("owner") is None:
-        raise _dated_error("owner", "is required: name the field that holds who acts on a row", None,
-                           "a declared string or enum field", example, declaration=FOLLOW_UP_KEY, code=code)
-    owner = role(value["owner"], "owner", kinds=_FOLLOW_UP_OWNER_TYPES)
+    if value.get("owner") is None and not default and listed != []:
+        raise refuse("owner", "is required: name the field that holds who acts on a row, or set "
+                     "vault_owner_default: true in a plan whose rows with no owner are the vault owner's", None,
+                     "a declared string or enum field, or vault_owner_default: true")
+    owner = role(value["owner"], "owner", kinds=_FOLLOW_UP_OWNER_TYPES) if value.get("owner") is not None else None
+    if listed and owner is None:
+        raise refuse("vault_owner", "needs follow_up.owner: name the field whose values it lists", listed,
+                     "follow_up.owner naming a declared string or enum field")
+    choices = schema.fields[owner].enum if owner is not None else ()
+    unknown_values = [item for item in listed or () if choices and item not in choices]
+    if unknown_values:
+        raise refuse("vault_owner", f"lists {unknown_values[0]}, which is not a choice of {owner}",
+                     unknown_values[0], f"values of {owner}: {', '.join(map(str, choices))}")
+    if listed is not None and len(set(listed)) != len(listed):
+        raise refuse("vault_owner", "names a value twice; list each value once", listed, "distinct values")
     until = (role(value["deferred_until"], "deferred_until", kinds=_DATED_DATE_TYPES)
              if value.get("deferred_until") is not None else None)
     note = (role(value["deferral_note"], "deferral_note", kinds=_FOLLOW_UP_NOTE_TYPES)
@@ -4469,7 +4525,7 @@ def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False)
         raise _dated_error("deferral_note", "needs follow_up.deferred_until: a note with no date says nothing about "
                            "when to come back", note, "follow_up.deferred_until naming a declared date or datetime "
                            "field", example, declaration=FOLLOW_UP_KEY, code=code)
-    return FollowUpDeclaration(owner, until, note)
+    return FollowUpDeclaration(owner, until, note, tuple(listed) if listed is not None else None, default)
 
 
 def parse_dated(value: object, schema: ItemSchema, *, derived: bool = False) -> DatedDeclaration | None:

@@ -56,7 +56,9 @@ TIMELINE_SCHEMA_VERSION = 22
 ID_CLAIMS_SCHEMA_VERSION = 23
 #: The schema that adds the dated-row index; its number lives only here, like the two above.
 DATE_INDEX_SCHEMA_VERSION = 24
-SCHEMA_VERSION = DATE_INDEX_SCHEMA_VERSION
+#: The schema that adds each plan row's commitment, owner and deferral to that index; its number lives only here too.
+FOLLOW_UP_INDEX_SCHEMA_VERSION = 25
+SCHEMA_VERSION = FOLLOW_UP_INDEX_SCHEMA_VERSION
 #: The first schema with the store-mode tables, ``VAULT_STORE_TABLES``.
 VAULT_STORE_SCHEMA_VERSION = 15
 #: The last schema that changed a table that a store-mode page read reads: 16 gave pages their mtime. A store
@@ -1546,6 +1548,23 @@ def _add_item_dates(conn: sqlite3.Connection) -> None:
     from . import date_index
 
     date_index.seed_missing(conn)
+
+
+def _add_follow_up_columns(conn: sqlite3.Connection) -> None:
+    """Add each plan row's commitment value, owner value and deferral to ``item_dates``, and warm every plan.
+
+    The agenda's agreed follow-ups part reads them; no index is added, because its statements walk the open rows
+    of each plan through ``item_dates_by_status``. ``ALTER TABLE`` cannot add the pair ``CHECK`` that the date
+    columns carry, so the index writer sets ``deferred`` and ``deferred_kind`` together. Every plan warms, so the
+    serving backfill fills the new columns from its rows; a Records row gains no value, so Records keep their state.
+    """
+    conn.execute("ALTER TABLE item_dates ADD COLUMN commitment TEXT")
+    conn.execute("ALTER TABLE item_dates ADD COLUMN follow_owner TEXT")
+    conn.execute("ALTER TABLE item_dates ADD COLUMN deferred TEXT")
+    conn.execute("ALTER TABLE item_dates ADD COLUMN deferred_kind TEXT CHECK(deferred_kind IN ('date','datetime'))")
+    from . import date_index
+
+    date_index.warm_plans(conn)
 
 
 def compatibility_ids(version: int | None = None) -> tuple[str, ...]:

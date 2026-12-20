@@ -149,7 +149,8 @@ def test_each_row_carries_its_fields_and_an_unknown_is_null(vault, monkeypatch, 
     invalid = entries(reply, "invalid_follow_up")
     assert [entry["collection_id"] for entry in invalid] == [CHORES] and "deferral_note" in invalid[0]["detail"]
     assert reply["complete"] is True, reply["unchecked"]
-    assert reply["counts"] == {"today": 2, "waiting": 0, "overdue": 0, "next_days": 2, "ended_open": 0, "open": 0}
+    assert reply["counts"] == {"today": 2, "waiting": 0, "overdue": 0, "next_days": 2, "ended_open": 0,
+                               "agreed_undated": 0, "open": 0}
     assert [part["part"] for part in reply["row_schema"]["parts"]] == list(agenda_census.PARTS)
     assert reply["as_of"] == NOW.isoformat() and reply["day"]["date"] == "2026-12-11"
     assert reply["day"]["time_zone"] == "UTC" and "UTC date" in reply["day"]["note"]
@@ -348,7 +349,7 @@ def past_the_cap(vault, monkeypatch):
     return root
 
 
-COUNTS = {"today": 2, "waiting": 0, "overdue": 1, "next_days": 1, "ended_open": 0, "open": 4}
+COUNTS = {"today": 2, "waiting": 0, "overdue": 1, "next_days": 1, "ended_open": 0, "agreed_undated": 0, "open": 4}
 
 
 def test_a_cut_at_the_cap_falls_on_the_undated_backlog_and_keeps_every_dated_row(past_the_cap):
@@ -364,7 +365,7 @@ def test_the_read_titles_one_row_past_the_cap_and_no_more(past_the_cap, monkeypa
     with request_scope(owner_principal(surface="rest")), runtime.read_session(
             past_the_cap, connection.store_path(past_the_cap), limits=runtime.QueryLimits(profile="census")) as session:
         reading = agenda.read(session, past_the_cap, agenda.local_day(past_the_cap, NOW), census_cap=5)
-    assert len(reading.rows) == 5 and [row.part for row in reading.rows][-1] == 6
+    assert len(reading.rows) == 5 and agenda.PART_NAMES[reading.rows[-1].part] == agenda.OPEN
 
 
 def arm_after_dated_rows(monkeypatch, dated: int):

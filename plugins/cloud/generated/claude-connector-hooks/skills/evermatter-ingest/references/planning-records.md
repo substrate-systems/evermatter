@@ -95,7 +95,7 @@ collection contract before you choose fields. A Records outcome alone never chan
 completion or a horizon change from elapsed time: a stated outcome is evidence, and the clock is not.
 
 **Dates the agenda reads.** `recall_context` carries the owner's agenda: what is dated today, what is waiting on
-someone, what is overdue, and what comes in the next seven days. A vault that keeps its plans and records in files
+someone, what is overdue, what comes in the next seven days, and up to three agreed follow-ups with no date. A vault that keeps its plans and records in files
 has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads three kinds of date field:
 
 - A plan's `window_start` and `window_end` (a single day sets both) and its deadline. A deadline goes in the plan's
@@ -110,12 +110,46 @@ has no agenda: read them with `query_plan_items` and `query_records`. The agenda
   a plan item in `waiting`, and it shows whatever its date.
 
 **Who follows up a row.** A plan or Records collection may declare `follow_up` in its manifest, beside `dated`.
-`owner` names the `string` or `enum` field that says who acts on a row; it is required. `deferred_until` names a
+`owner` names the `string` or `enum` field that says who acts on a row. `deferred_until` names a
 `date` or `datetime` field that says until when the row is put off. `deferral_note` names a `string` field that
 says why, and needs `deferred_until`. For example: `follow_up: {owner: assignee, deferred_until: snooze_until}`.
 A derived collection declares none, and no collection type supplies one. Add it with `plans.revise` or
 `records.revise`; the revise rewrites no row. A create or revise that names a missing field, a `link` field or a
 field of the wrong type is refused, naming what to change.
+
+**Agreed follow-ups.** The agenda part `agreed_undated` holds the owner's agreed plan items that have no date from
+today on and are not put off. A plan says whose items are the owner's with two `follow_up` keys:
+
+- `vault_owner` lists the owner values that name the vault owner, for example
+  `follow_up: {owner: assignee, vault_owner: [me]}`. Each value is a choice of the owner field.
+- `vault_owner_default: true` counts an item with no owner value as the owner's. It needs no `owner` field.
+- `vault_owner: []` says that the plan holds none of the owner's follow-ups. It needs no `owner` field either.
+
+A plan that declares none of these keys lists no follow-ups: the agenda counts its agreed items under
+`gaps.owner_not_declared`, and the part's `declare` line asks you to settle it. Ask the person once, never in a
+crisis turn or an autonomous or agent-only session, which of those plans hold their own items and which owner values
+mean them. Then revise each plan's `follow_up`: `vault_owner` for those values, `vault_owner_default: true` for items
+with no owner value, or `vault_owner: []` for a plan that holds none of theirs. Never decide it for them. Records collections take neither key. Keep a follow-up in a plan item, not in a Records
+row. When you save an agreed item in a plan that has an owner field, set the owner value, so that the plan's list
+or default can place the item. An owner value matches the plan's list exactly, so "Me" is not "me": prefer an
+`enum` owner field, and write the value as the list spells it.
+
+Raise the served follow-ups once in a conversation with the person, whatever the first topic is. Never raise them in
+a crisis turn, or in an autonomous or agent-only session. When the person says "not now" and names no date or period, stop the
+reminders for that conversation and write nothing. When the person asks you to stop the reminders, ask whether the
+item is done, dropped, or put off to a date or period. When they name neither, or it is unclear which they chose, write nothing,
+not even a far-off placeholder date, and say that the item may come up in a later conversation. Record what the
+person decides:
+
+- Done or dropped: set a status of the `done` or `dropped` class (shipped: `completed` or `cancelled`).
+- Put off to a date or a period: write the date, or the period's first day, to the plan's `deferred_until` field, and
+  the person's words to its `deferral_note` field when the plan declares one. "Next month" is the first of that month.
+- Put off, in a plan with no `deferred_until`: write the plan's start field alone. That is `dated.starts` when the
+  plan declares it, else `window_start` when the plan declares no `dated.ends`. Set no end, even for a single day:
+  with an end, the item would sit in `ended_open` after that day.
+- No start field, or the product refuses the write: tell the person, and write nothing.
+
+Never invent a date. A date or period comes from the person.
 
 Update the item or row in the turn where the person says they did, dropped or moved it. When the agenda lists
 overdue or ended items, ask once per conversation whether they happened. The date prompts the question and the
