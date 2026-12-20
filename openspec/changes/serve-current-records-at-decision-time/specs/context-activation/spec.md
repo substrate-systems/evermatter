@@ -44,7 +44,7 @@ A link to a collection that the caller may not read, or whose release cannot be 
 
 ### Requirement: Served Records rows say what was left out and carry an edit id only for the unrestricted owner
 
-The `records` block SHALL give a row an edit id, the id that `query_records` returns and `edit_record` accepts, only when the unrestricted owner reads it: the owner with RAW authority, on a connection that no connector boundary limits. That row SHALL be a store row that carries its age, or a row of a versioned file collection. Every other row SHALL carry no id: a row that another audience reads, a row that the owner reads through a limiting connector, a derived collection's row and a dataset row. An entry that leaves out rows SHALL lead with the count shown, the total or its absence, and the call to read by page.
+The `records` block SHALL give a row an edit id, the id that `query_records` returns and `edit_record` accepts, only when the unrestricted owner reads it: the owner with RAW authority, on a connection that no connector boundary limits. The row SHALL be a store row that carries its age or a versioned file row; every other row SHALL carry none. An entry that leaves out rows SHALL lead with the count shown, the total or its absence, and the call to read by page.
 
 #### Scenario: A truncated entry names its counts
 
