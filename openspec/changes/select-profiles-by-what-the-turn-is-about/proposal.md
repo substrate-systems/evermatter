@@ -6,10 +6,10 @@ Example: a turn about a sore back says it started "after a long drive". A travel
 
 ## What Changes
 
-- When the vector reading ran, it alone admits a turn-selected profile. The keyword score no longer admits a page on its own and no longer ranks pages. When only the keyword reading could run, it keeps today's rule and floor.
-- Selected pages rank by their vector score.
-- Each served profile entry carries `basis`: which reading or route put it there (`semantic`, `lexical`, `subject` or `ancestor`) and, for a reading, its score and the floor it cleared.
-- A turn-selected domain that `profile_domains_max` cuts is listed in `omitted` with `basis`, as a cut subject domain already is.
+- A profile page that the vector reading scored is selected only by its vector score. A page with no vector score, such as one edited since the last embedding pass or any page on a vault with no encoder, keeps today's keyword rule. The keyword query runs only when such a page exists.
+- Selected pages rank by their selecting score against its floor, not by the sum of both scores.
+- Each served or omitted profile entry carries `basis`: which reading or route put it there (`semantic`, `lexical`, `subject` or `ancestor`) and, for a reading, its score and the floor it cleared. `basis` stays out of the profile's generation.
+- A turn-selected domain that `profile_domains_max` cuts is listed in `omitted` with `basis`, as a cut subject domain already is, unless it is already served as an ancestor.
 
 ## Capabilities
 
@@ -23,4 +23,4 @@ None.
 
 ## Impact
 
-`domain_profile_selection.select` returns per-page scores beside the pages. `domain_profiles` copies them into each entry. `recall_summary` keeps `basis` in the compact reply. The keyword reading still runs, because the lexical-only mode needs it, and its score stays in the data for diagnosis. No convention value changes. A turn that the keyword reading alone reached will no longer receive that profile; the measurement in the design bounds that loss.
+`domain_profile_selection.select` returns per-page scores beside the pages. `domain_profiles` copies them into each entry. `recall_summary` keeps `basis` in the compact reply. The keyword query no longer runs on a fully embedded vault. No convention value changes. A turn that only the keyword reading reached will no longer receive that profile; the measurement in the design bounds that loss, and the recall latency gate measures the net cost.
