@@ -17,6 +17,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .vocabulary_delta import STAGE as VOCABULARY_NOTICE_STAGE
+
 # --------------------------------------------------------------------------- #
 # Product copy (design decision 3). Never add sentences; never read turn text.
 # --------------------------------------------------------------------------- #
@@ -149,7 +151,8 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "turn_slice": frozenset({"description", "items"}),
     "map": frozenset({"description", "items"}),
     "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items", "note"}),
-    "domain_profiles": frozenset({"about", "profiles", "items"}),
+    # A served line's `categories` stay on it, inside the kept `lines`; their meanings and the count left out stay too.
+    "domain_profiles": frozenset({"about", "profiles", "items", "category_definitions", "definitions_omitted"}),
     "domain_registers": frozenset({"registers", "omitted"}),
 }
 
@@ -320,10 +323,16 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         False,
     )
     abstained = bool(packet.get("abstained"))
+    budget = packet.get("request_budget")
+    search_cut = False
+    if isinstance(budget, Mapping):
+        stages = (*(budget.get("skipped") or ()), *(budget.get("truncated") or ()))
+        # Older blocks may report a cut without naming the affected stages.
+        search_cut = not stages or any(stage != VOCABULARY_NOTICE_STAGE for stage in stages)
     # `task_lookup_budget`'s producer is the request clock (a deadline refusal or an
     # unaffordable task-units reserve), never the reply's own ceiling.
     fired["out_of_time"] = (
-        isinstance(packet.get("request_budget"), Mapping)
+        search_cut
         or (abstained and "budget" in reasons)
         or "task_lookup_budget" in reasons
     )

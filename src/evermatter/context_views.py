@@ -1787,7 +1787,7 @@ def _activation_packet(
             with (
                 find_types.timing_span(timings, stage),
                 # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
-                # reserve here would stack on the task context's completion hold.
+                # reserve here would stack on the task context's completion hold, when that hold keeps any time.
                 request_budget.optional_read(stage) as run,
             ):
                 if run and not working_set.budget_exhausted(stage):
@@ -1813,7 +1813,7 @@ def _activation_packet(
             with (
                 find_types.timing_span(timings, stage),
                 # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
-                # reserve here would stack on the task context's completion hold.
+                # reserve here would stack on the task context's completion hold, when that hold keeps any time.
                 request_budget.optional_read(stage) as run,
             ):
                 if run:

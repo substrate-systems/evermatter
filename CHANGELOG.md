@@ -5,6 +5,45 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.252.2](https://github.com/substrate-systems/evermatter/compare/v0.252.1...v0.252.2) (2026-12-20)
+
+
+### What's new
+
+- **Request lookup help is clearer**
+
+  The help for looking up a request now points you to its request ID\.
+
+
+### Bug Fixes
+
+* **cli:** name the request ID in trace help ([#4298](https://github.com/substrate-systems/evermatter/issues/4298)) ([6f2ca6c](https://github.com/substrate-systems/evermatter/commit/6f2ca6ce5c760af59376a53170d56264dd41c7f1))
+
+Acceptance unavailable: it is turned off.
+
+
+## [0.252.1](https://github.com/substrate-systems/evermatter/compare/v0.252.0...v0.252.1) (2026-12-20)
+
+
+### What's new
+
+- **A quieter reminder to save**
+
+  In Claude Code\, the reminder to save what matters no longer looks like an error\, and it says where its rules come from\.
+
+- **Transcripts keep words they used to lose**
+
+  When the speech model stops early on a computer with an NVIDIA GPU\, the transcript now keeps the words that it used to lose\, or marks the time where words are missing\.
+
+
+### Bug Fixes
+
+* **hooks:** show the capture check as feedback and name where its rules come from ([#4287](https://github.com/substrate-systems/evermatter/issues/4287)) ([9f70dcf](https://github.com/substrate-systems/evermatter/commit/9f70dcf5f900916c2ea1cdf0e66ccf464c969a69))
+* **media:** read on where the speech model stops early on the GPU ([#4274](https://github.com/substrate-systems/evermatter/issues/4274)) ([6d1a948](https://github.com/substrate-systems/evermatter/commit/6d1a9482faadf2447363902ee55356b35952b852))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.252.0](https://github.com/substrate-systems/evermatter/compare/v0.251.0...v0.252.0) (2026-12-19)
 
 

@@ -1087,6 +1087,8 @@ _UNIT_FIELDS: frozenset[str] = frozenset(
         "category_raw",
         "category_key",
         "category",
+        # Every category of a unit with several. It is released at the level that releases `category`.
+        "categories",
         "kind",
         "content",
         "excerpt",

@@ -2669,7 +2669,7 @@ def _trace_main(argv: list[str]) -> int:
             "report."
         ),
     )
-    parser.add_argument("request_id", help="the x-exomem-request-id to trace")
+    parser.add_argument("request_id", help="the request ID to trace")
     parser.add_argument("--json", action="store_true", help="emit stable JSON")
     args = parser.parse_args(argv)
 

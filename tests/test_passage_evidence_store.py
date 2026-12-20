@@ -17,8 +17,17 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_write_cost import grow
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, embeddings, find_corpus, memory_refs, schema, semantic_contract
+from evermatter import (
+    commands,
+    embeddings,
+    find,
+    find_corpus,
+    memory_refs,
+    schema,
+    semantic_contract,
+)
 from evermatter import vault as vault_module
+from evermatter.governance import page_admission
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault_store import read, write
 
@@ -108,6 +117,43 @@ def test_keys_give_no_lexical_text_vector_or_score_signal_in_store_mode(served, 
     assert reply["hits"][0]["score"] == reply["hits"][1]["score"]
     lexical = commands.op_ask_memory(served, query="opaque:first", mode="keyword")
     assert lexical["hits"] == []
+
+
+@pytest.mark.parametrize(
+    ("filters", "answers_before"),
+    [
+        ({"projects": ["harbour"]}, True),
+        ({"filters": {"$not": {"page.project": {"$contains": "harbour"}}}}, False),
+    ],
+    ids=["project", "negated-project"],
+)
+def test_a_project_filtered_passage_search_refuses_while_stored_membership_is_stale(
+    served, writer, encoder, monkeypatch, filters, answers_before
+):
+    """Defect this guards: with a published passage index and project rows of an earlier
+    membership rule, a project filter and its negation answered wrongly and said nothing. Both
+    refuse as warming until the refresh ends."""
+    saved = commands.op_capture_source(
+        served, schema.load_source_schema(served), title="Harbour log", source_kind="session",
+        projects=["harbour"], passages=[{"key": "log/1", "text": "The lantern burns oil."}],
+    )
+    path = saved["source"]["path"]
+    catch_up(served)
+    semantic_contract.warm_corpus_context(served)
+
+    def ask():
+        return commands.op_ask_memory(
+            served, query="lantern", result_level="passage", limit=5, **filters
+        )
+
+    # The index is published, so the search answers before the rule changes.
+    assert bool(ask()["hits"]) is answers_before
+    # The stored rows still hold what the earlier rule derived: no project for the page.
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE pages SET projects_json = '[]' WHERE path = ?", (path,))
+    monkeypatch.setattr(page_admission, "FACTS_VERSION", page_admission.FACTS_VERSION + 1)
+    with pytest.raises(find.RetrievalIndexWarming):
+        ask()
 
 
 def test_bound_store_passages_read_only_the_selected_sources(
