@@ -72,7 +72,13 @@ The `records_query` move's `tool` and `args` SHALL hold the surface's full Recor
 #### Scenario: Rows cut by the block's bound give the query
 
 - **WHEN** a strongly reached collection's rows exceed the block's bound and the catalogue is listed on the same turn
-- **THEN** `next_action.state` is `records_query`, and its `args`, run as given, return the rows the entry would have shown, then the rows it left out, with the same columns
+- **THEN** `next_action.state` is `records_query`, and its `args`, run as given, return the rows the entry would have shown, then the rows it left out, with the same columns, subject to the query’s row size limit
+
+#### Scenario: A selected row exceeds the query limit
+
+- **WHEN** the first selected store row exceeds the page limit before recall shortens its values
+- **THEN** recall reports the read as unavailable and says to request fewer columns
+- **AND** a query that reaches an oversized row at the start of any page reports the size limit
 
 ### Requirement: A collection served whole is not called partly read
 

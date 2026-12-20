@@ -17,7 +17,7 @@ On the turn that lists catalogue items, `next_action` SHALL point to the catalog
 #### Scenario: A budget cut leaves no lead
 
 - **WHEN** a budget cut skips task context, positions or topic profiles and recall found no lead and kept nothing earlier
-- **THEN** `next_action.state` is `search_memory`
+- **THEN** `next_action.state` is `unfinished` and the tool points to `search_memory`
 
 #### Scenario: A cut Records read outranks the catalogue
 

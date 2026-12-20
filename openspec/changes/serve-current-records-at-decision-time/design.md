@@ -74,6 +74,11 @@ If recall cannot show ages and lacks a readable date order, serve a header with 
 A caller can still read released values without learning that a hidden field changed.
 Keep recall's existing scan limit. Prove the call against the served rows, including a continuation, a write between pages and a restricted reader.
 
+For either order, use the query engine's page reader with the same space reserved for age metadata.
+Size the original values before recall shortens them. A page that ends early keeps its continuation.
+If even one row cannot fit alone, the query reports its size limit. Recall reports an unavailable read when this happens on the first row.
+The caller can request fewer columns. Neither reply promises that pagination can split a single row.
+
 ### 4. A row page, a `latest` row and the records block carry `changed`
 
 The promise, of an age and of a date-passed note, covers a closed list: the records block's rows, each row under a `query_records` reply's `rows`, and the row of a `latest` aggregate. Two producers mark the query rows: `row_ages.mark_reply` for a flat reply and `row_ages.for_page` for a typed or reference page. A promise for every query path is an open set that no test can cover, so any reply outside the list promises neither, whatever rows it shows. Today these are:
@@ -122,7 +127,7 @@ The new closed tokens are protocol values that this change defines: the `records
 - **Agents may ignore the next step.** Prose that names a next step is easy for an agent to skip. The structured field with the full call is this change's answer. The base already passes both replay cases, so the replays guard against a loss and prove no gain. The offline comparison shows what changes: the rows and the date-passed note are served, where the base serves a cut header and no note.
 - **Packets grow on strong routes.** A strong route adds at most `records_max_chars` charged characters beyond `max_chars`, and more serialized bytes than that. Task 4.6 measures charged characters and serialized packet bytes per turn before and after.
 - **A held-back link costs the age of rows with no link too.** A held-back link reads like one never saved, so a caller from whom egress can hold back a link gets `changed: "withheld"` on every row that does not show a single link value in each field that can hold a link. The records block shows no link, so it withholds ages from such a caller for a collection with a link field.
-- **Old debt: write order leaks to field-limited readers.** The block's last-change order already shows the order of writes to a reader whose field plan withholds fields. Withholding `changed` does not hide that order. This change does not fix it.
+- **A restricted reader can lose a preview.** When a reader cannot see every edit, a header keeps the query available without revealing write order.
 
 ## Migration Plan
 
