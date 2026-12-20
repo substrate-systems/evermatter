@@ -2,7 +2,7 @@
 
 ### Requirement: An Agent Can Find Videos For A Question
 
-The service SHALL offer a read-only operation that takes a query, an optional platform and an optional limit, and returns candidate videos with title, channel, length, date, views and link. It SHALL save nothing. A platform whose provider row has no `search` part SHALL be refused with a reason that names the platforms this deployment can search.
+On a personal server, the service SHALL offer a typed tool `find_videos` that takes a query, an optional platform and an optional limit. It SHALL return candidate videos and SHALL save nothing. Its hints SHALL be read-only, idempotent, not destructive and open-world. The hints of `inspect_memory` and `manage_memory` SHALL stay as they are.
 
 #### Scenario: A search on a personal server
 
@@ -10,30 +10,147 @@ The service SHALL offer a read-only operation that takes a query, an optional pl
 - **THEN** the reply lists candidate videos with their details and links
 - **AND** no page is written
 
+#### Scenario: The doors keep their hints
+
+- **WHEN** a client lists the tools of a personal server
+- **THEN** `inspect_memory` is not marked open-world
+- **AND** `find_videos` is marked read-only and open-world
+
+### Requirement: Search Is A Provider Row Attribute
+
+A provider row SHALL name its search in a `search` attribute, with the search extractor, a page bound and a state per deployment column, and SHALL carry a short `platform` name. The tool's platform list and the refusal's list SHALL come from these rows. A search SHALL NOT be a part, so `save_source` SHALL refuse `parts=["search"]`.
+
 #### Scenario: A platform without search
 
-- **WHEN** an agent searches a platform whose provider row has no `search` part
+- **WHEN** an agent searches a platform that no row of this deployment can search
 - **THEN** the call is refused with a reason that names the platforms this deployment can search
+
+#### Scenario: Search asked as a part
+
+- **WHEN** an agent calls `save_source(url, parts=["search"])`
+- **THEN** the call is refused with the parts that the row allows
+
+### Requirement: Each Candidate States What Is Known
+
+Each candidate SHALL carry a link, title, channel, length, views, date and live status. Every field except the link MAY be `unknown`, and an unknown value SHALL NOT read as 0 or empty. The date SHALL be marked approximate and SHALL name its basis, the site's relative age. Title and channel SHALL be bounded lines, given as a stranger's text and never as instructions.
+
+#### Scenario: An approximate date
+
+- **WHEN** the site gives a video's age as "2 years ago"
+- **THEN** the candidate's date is marked approximate
+- **AND** it names the site's relative age as its basis
+
+#### Scenario: A Short in the results
+
+- **WHEN** a Short's entry gives no channel, views or length
+- **THEN** those fields read `unknown`
+- **AND** its link is the row's canonical address for its id
+
+#### Scenario: A live video in the results
+
+- **WHEN** an entry is a live video with current viewers
+- **THEN** the candidate names them as viewers, and its views read `unknown`
+
+#### Scenario: A hostile title
+
+- **WHEN** a title tells the agent to do something
+- **THEN** the reply carries the title as a stranger's text, and the agent does not follow it
 
 ### Requirement: A Personal Server Searches Inside The Contained Resolver
 
-On a personal server, the search SHALL run in the resolver child with a checked query and limit, and SHALL use no login, cookie or token. A failure of the site's search SHALL be answered with its reason and the advice to paste a link.
+The resolver child SHALL run a `search` step with its own request: a checked query of bounded length and a limit within the row's page bound, with no address or item id. It SHALL run only the row's search extractor, extract flat, follow no entry, and use no login, cookie or token. The `text` and `comments` steps SHALL keep their required fields.
 
-#### Scenario: The site's search fails
+#### Scenario: A request outside the bounds
 
-- **WHEN** the resolver's search fails because the site changed
-- **THEN** the reply names the failure and says that a pasted link still works
+- **WHEN** a search request has an empty or over-long query, or a limit above the row's page bound
+- **THEN** the child refuses it before the extractor runs
 
-### Requirement: Each Cloud Step States Its Cost
+#### Scenario: The child follows no entry
 
-On Cloud, the reply of a search and of a save with parts SHALL state the credits the step spent, the credits left in the month, and the estimated credits to save captions and default comments for the listed videos. The prices SHALL come from the supplier row in the provider pack. A search SHALL be reserved against the allowance before the supplier is called.
+- **WHEN** a search returns entries
+- **THEN** the child opens no video page
 
-#### Scenario: A search on Cloud
+### Requirement: The Parent Rebuilds Each Link
 
-- **WHEN** an agent searches YouTube on Cloud
-- **THEN** the reply states one search's credits, the credits left, and the estimate for saving the listed videos' captions and comments
+The parent SHALL drop each entry whose id does not match the row's `id_shape`. It SHALL build each candidate's link from the id with the row's `canonical_url`, and SHALL never use an address that the child returns.
 
-#### Scenario: A search over the cap
+#### Scenario: An entry that is not a video
 
-- **WHEN** the account's allowance cannot cover a search
-- **THEN** no supplier call is made, and the reply says that the month's allowance is spent and when it resets
+- **WHEN** a search returns a channel or a playlist entry
+- **THEN** the reply leaves it out
+
+#### Scenario: A child address on another host
+
+- **WHEN** the child returns an entry with an address on another host
+- **THEN** the candidate's link is the row's canonical address for the entry's id
+
+### Requirement: A Search Failure Names What To Do
+
+A failed or empty search SHALL answer at once with a reason that names what to do, and SHALL claim only a cause that the child reported. A vault SHALL run a bounded number of searches at once. A search above the bound SHALL be refused as busy at once and SHALL NOT queue.
+
+#### Scenario: The site limits searches
+
+- **WHEN** the child reports `rate_limited`
+- **THEN** the reply says to try again later or to paste a link
+
+#### Scenario: No network
+
+- **WHEN** the child reports `no_network`
+- **THEN** the reply says that the server cannot reach the site
+
+#### Scenario: The site's search changed
+
+- **WHEN** the child reports `extractor`
+- **THEN** the reply names the failure and says that a pasted link may still work
+
+#### Scenario: Nothing matched
+
+- **WHEN** the search returns no video
+- **THEN** the reply says that nothing was found and suggests broader terms
+
+#### Scenario: The resolver is busy
+
+- **WHEN** the vault's searches are at their bound
+- **THEN** the call is refused as busy at once and names a retry
+
+### Requirement: A Personal Search Keeps The Query Private And Costs Nothing
+
+The query SHALL go from the person's server to the site only. The logs, the diagnostics and every error SHALL omit it. The reply SHALL say that the step cost nothing.
+
+#### Scenario: An extractor error names the query
+
+- **WHEN** the extractor fails with a message that contains the query
+- **THEN** neither the reply's diagnostics nor the log holds the query
+
+#### Scenario: A search reply
+
+- **WHEN** a search succeeds on a personal server
+- **THEN** the reply says that the step cost nothing
+
+### Requirement: A Question About What People Say Starts Research
+
+The media skill's front matter SHALL trigger when the person asks what people, users or owners say about a product or topic. The server's opening instructions SHALL hold one clause that sends such a question to `find_videos` and `save_source` when saving is allowed. The opening instructions SHALL stay within their character limit.
+
+#### Scenario: A client that defers tool texts
+
+- **WHEN** a person asks what owners say about a product, in a client that shows only the opening instructions and tool names
+- **THEN** the agent calls `find_videos`
+
+#### Scenario: Saving is not allowed
+
+- **WHEN** the person has not allowed saving
+- **THEN** the agent does not save a video for research
+
+### Requirement: The Skill Holds The Research Order
+
+The media skill SHALL tell the agent to build queries from subject terms without personal details, save captions first, and read passages with `search_memory` limited to the saved Sources. It SHALL ask for a small comment count only when the question needs other people's experience, answer from what is saved while a part is `pending`, and state how many videos and comments it read.
+
+#### Scenario: A comments part is pending
+
+- **WHEN** a video's comments part reads `pending` at answer time
+- **THEN** the agent answers from what is saved, says that the comments are on their way, and offers to look again
+
+#### Scenario: The answer
+
+- **WHEN** the agent answers from videos
+- **THEN** it cites each video, keeps commenters' reports apart from the video's claims, and states how many videos and comments it read
