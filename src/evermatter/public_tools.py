@@ -69,6 +69,8 @@ class Route:
     when: Mapping[str, object] = field(default_factory=dict)
     #: Leaf field to wire field, for the fields that differ.
     inverse: Mapping[str, str] = field(default_factory=dict)
+    #: Leaf field to wire field for the fields that `reverse` spells; the refusal names them as the tool does.
+    spelled: Mapping[str, str] = field(default_factory=dict)
     #: Wire fields the route implies.
     add: Mapping[str, object] = field(default_factory=dict)
     #: The wire bag that holds the leaf fields that no wire field names.
@@ -105,6 +107,26 @@ class WireTool:
         most = max((len(route.add) for route in fits), default=-1)
         top = [route for route in fits if len(route.add) == most]
         return top[0] if len(top) == 1 else None
+
+    def wire_field(self, leaf: str) -> str:
+        """The name this tool gives a grouped command's field: its wire field, else its path in the bag, else its own name."""
+        for route in self.routes:
+            if leaf in route.inverse:
+                return route.inverse[leaf]
+            if leaf in route.spelled:
+                return route.spelled[leaf]
+        return leaf if leaf in self.model.model_fields else self.bag_path(leaf) or leaf
+
+    def bag_path(self, leaf: str) -> str | None:
+        """Where a caller puts a grouped command's field that no wire field names: in the tool's bag.
+
+        None where the tool has no bag, where `leaf` is no single field name, or where the call never carries
+        the field: the server derives it, a route implies it, or the tool's `unlinked_reason` stands for it.
+        """
+        bag = next((route.bag for route in self.routes if route.bag), None)
+        unsent = any(leaf in route.derived or leaf in route.when for route in self.routes) or (
+            "unlinked_reason" in self.model.model_fields and leaf in _RELATION_DECISION)
+        return f"{bag}.{leaf}" if bag and leaf.isidentifier() and not unsent else None
 
     def leaf_spelling(self, route: Route, call: Mapping[str, Any]) -> dict[str, Any]:
         """The leaf names of a call's fields under `route`, unvalidated, for reading a refused call's custody."""
@@ -743,6 +765,19 @@ _EDIT_ACTIONS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed opera
 }
 
 
+#: edit_memory's operation fields that edit_note names otherwise. One table: the spelling below reads it,
+#: and the route declares it, so a refusal names these fields as edit_note does.
+_EDIT_SPELLING = {
+    "old_string": "old_text", "new_string": "new_text", "section_position": "position",
+    "new_body": "body", "row_key": "row",
+}
+
+
+def _named(operation: Mapping[str, Any], *keys: str) -> dict[str, Any]:
+    """The given fields of an edit_memory operation, each under the name edit_note spells it."""
+    return _given({_EDIT_SPELLING.get(key, key): operation.get(key) for key in keys})
+
+
 def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     """The edit_note call of an edit_memory call, or None for a call that carries no nested operation."""
     operation = arguments.get("operation")
@@ -758,18 +793,13 @@ def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     if operation.get("relation_disposition") == "reviewed_none":
         wire["unlinked_reason"] = operation.get("relation_review_reason")
     if kind == "replace_string":
-        wire.update(_given({"old_text": operation.get("old_string"), "new_text": operation.get("new_string"),
-                            "replace_all": operation.get("replace_all")}))
+        wire.update(_named(operation, "old_string", "new_string", "replace_all"))
     elif kind == "batch_replace":
-        wire["edits"] = [
-            _given({"old_text": e.get("old_string"), "new_text": e.get("new_string"), "replace_all": e.get("replace_all")})
-            for e in operation.get("edits") or ()
-        ]
+        wire["edits"] = [_named(e, "old_string", "new_string", "replace_all") for e in operation.get("edits") or ()]
     elif kind == "edit_section":
-        wire.update(_given({"heading": operation.get("heading"), "new_text": operation.get("new_string"),
-                            "position": operation.get("section_position"), "create_missing": operation.get("create_missing")}))
+        wire.update(_named(operation, "heading", "new_string", "section_position", "create_missing"))
     elif kind == "replace_body":
-        wire.update(_given({"body": operation.get("new_body"), "tags": operation.get("tags")}))
+        wire.update(_named(operation, "new_body", "tags"))
     elif kind == "replace_tags":
         wire["tags"] = operation.get("tags")
     elif kind == "patch_frontmatter":
@@ -777,8 +807,7 @@ def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     elif kind == "revert":
         wire["revision"] = operation.get("revision")
     else:
-        wire.update(_given({"row": operation.get("row_key"), "take": operation.get("take"),
-                            "overwrite": operation.get("overwrite")}))
+        wire.update(_named(operation, "row_key", "take", "overwrite"))
     return wire
 
 
@@ -1537,7 +1566,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
     _tool("edit_note", "Edit note",
           "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span.",
           EditNote, "write", _edit_note,
-          [Route("edit_memory", reverse=_spell_edit),
+          [Route("edit_memory", reverse=_spell_edit, spelled=_EDIT_SPELLING),
            Route("observe_memory", when={"operation": "update"}, add={"action": "edit_observation"},
                  inverse=_OBSERVATION_EDIT_INVERSE,
                  derived=frozenset({"expected_hash"})),

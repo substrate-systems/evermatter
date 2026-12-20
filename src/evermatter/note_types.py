@@ -983,17 +983,18 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
     """
     if definition is not None and writable(definition):
         return None
+    field = capabilities.active_field("note_type")
     if definition is not None and agent_skill(definition):
         # This writer saves no skill; naming the type among the valid ones would invite this same call again.
         return (
-            f"note_type {value!r} saves a skill, which this call cannot write. Save the skill with create_note, "
+            f"{field} {value!r} saves a skill, which this call cannot write. Save the skill with create_note, "
             "or give this save a note type that is not a skill."
         )
     valid = list(basis.keys(lambda note_type: writable(note_type) or agent_skill(note_type)))
     if definition is not None and entity_role(definition):
         # The type list alone sent an agent to `profile`, the owner's own page, for a fact about another person.
         return (
-            f"note_type {value!r} is an entity page, which create_note does not write. Find the entity with "
+            f"{field} {value!r} is an entity page, which create_note does not write. Find the entity with "
             "inspect_memory operation=\"connections.resolve_entity\"; add the fact to it with "
             f"{capabilities.active_tools_text('observe_memory')}, or create it with manage_memory "
             "operation=\"connections.create_entity\" when no entity matches."
@@ -1002,12 +1003,12 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
         # A stated decision or constraint lands as a line on its subject's page (where recall's
         # standing-rules block reads it), not as a page; the type list alone sent agents to a note-only fallback.
         return (
-            f"note_type {value!r} is not a kind of page: it is the line category {category!r}. Add it with "
+            f"{field} {value!r} is not a kind of page: it is the line category {category!r}. Add it with "
             f"{capabilities.active_tools_text('observe_memory')} as a [{category}] line on the page of what it is "
             f"about; if that page does not exist yet, create it first as one of {valid}."
         )
     if definition is None or not compiled(definition):
-        return f"note_type {value!r} is not supported. Valid: {valid}."
+        return f"{field} {value!r} is not supported. Valid: {valid}."
     # The replacement first, else the parent; a replacement may itself be deprecated, and the
     # registry makes every replacement chain end in an active type.
     current, seen = definition, set()
@@ -1018,9 +1019,9 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
             break
         current = successor
     if current is definition or not writable(current):
-        return f"note_type {value!r} is deprecated. Write new pages as one of {valid}."
+        return f"{field} {value!r} is deprecated. Write new pages as one of {valid}."
     named = "its replacement" if definition.replaced_by else "its parent type"
-    return f"note_type {value!r} is deprecated. Write new pages as {current.key!r}, {named}."
+    return f"{field} {value!r} is deprecated. Write new pages as {current.key!r}, {named}."
 
 
 def _line_category(basis: Basis, value: object) -> str | None:

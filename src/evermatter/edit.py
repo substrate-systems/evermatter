@@ -1097,13 +1097,15 @@ def match_refusal(
     """
     where = f" in {rel_path}" if rel_path else ""
     which = f" (edit #{pair_index})" if pair_index is not None else ""
+    # A typed tool's caller reads the field as the tool spells it; the CLI keeps `old_string`.
+    field = capabilities.active_field("old_string")
     count = found.count
     if count == 0 or count == found.cuts:
         return EditError(
             code="STRING_NOT_FOUND",
             missing=["old_string"],
             reason=(
-                f"`old_string` not found{where}{which}. It must match the file "
+                f"`{field}` not found{where}{which}. It must match the file "
                 "exactly, including whitespace. Read the page (or the section) "
                 "first to copy the snippet verbatim."
                 + (
@@ -1118,7 +1120,7 @@ def match_refusal(
             code="AMBIGUOUS_MATCH",
             missing=["old_string"],
             reason=(
-                f"`old_string` occurs {count}×{where}{which}, {found.cuts} of them inside the title "
+                f"`{field}` occurs {count}×{where}{which}, {found.cuts} of them inside the title "
                 "of a link, which an edit cannot change; refusing to guess which. Add surrounding "
                 "text to select only the occurrence outside the link."
             ),
@@ -1128,7 +1130,7 @@ def match_refusal(
             code="AMBIGUOUS_MATCH",
             missing=["old_string"],
             reason=(
-                f"`old_string` occurs {count}×{where}{which}; refusing to guess "
+                f"`{field}` occurs {count}×{where}{which}; refusing to guess "
                 "which. Add surrounding context to make it unique, or pass "
                 "replace_all=True to replace every occurrence."
             ),
