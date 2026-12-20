@@ -14,6 +14,8 @@ import contextvars
 import dataclasses
 import json
 import shutil
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +26,7 @@ from test_context_catalogue import INSIGHTS, KB, _built, _page, _seed, _write
 from test_governance_egress import _external, _reset_caches, write_rule
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import commands
+from evermatter import commands, reserved_paths, working_set_runtime
 from evermatter import context_catalogue as cc
 from evermatter import context_views as cv
 from evermatter.activation_result import INDEX_WARMING
@@ -724,3 +726,49 @@ def test_each_view_pages_to_exhaustion_for_the_owner_and_for_a_restricted_caller
     for needle in (THREAD_W, "bbbbbbbb", "Berth recap two", SECRET, "secret-cluster", "Zebra codeword", cv.topic_ref("ledger"), cv.topic_ref("fleet")):
         assert needle not in everything, needle
     assert THREAD_W in json.dumps(owner)  # the control: the owner does receive it
+
+
+# --------------------------------------------------------------------------- #
+# Background catch-up
+# --------------------------------------------------------------------------- #
+
+
+def test_a_restricted_caller_gets_the_map_after_one_build_when_a_save_follows_a_recent_one(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restricted caller abstains while the catalogue is behind, so its catch-up must not wait out the gap.
+
+    Background builds coalesce: one that follows a recent build of its job waits out a gap first. The owner
+    is served stale meanwhile, but a restricted caller is told `index_warming` for as long as the build waits.
+    """
+    _world(vault, with_w=True)
+    _built(vault)
+    monkeypatch.setattr(working_set_runtime, "_managed", lambda: True)
+    monkeypatch.setattr(cc, "_managed", lambda: True)
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "60")
+    stop = threading.Event()
+    working_set_runtime.bind_shutdown(vault, stop)
+    reserved_paths.schedule_identity_catalogue_warm(vault)
+    assert reserved_paths.await_identity_catalogue_warm(vault, 30)
+
+    def guest_map(freshness_key: str) -> dict[str, Any]:
+        with principal.request_scope(_external()), principal.invocation_scope():
+            return cv.activation_packet(vault, 4000, generation={"freshness_key": freshness_key})
+
+    try:
+        # The background passes caught up with the vault just now, so the next build of each waits out its gap.
+        cc.ensure_unlisted(vault, freshness_stamp="before-the-save")
+        working_set_runtime.join_builds(vault)
+        assert "map" in guest_map("before-the-save")
+
+        _page(vault, "harbour-log", "topics: [harbour]\nupdated: 2026-10-02\n")
+        assert guest_map("after-the-save")["abstention"]["reason"] == INDEX_WARMING
+        # A quarter of the gap: the guest's catch-up must not wait it out.
+        deadline = time.monotonic() + 15
+        while "map" not in (packet := guest_map("after-the-save")) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert "map" in packet, packet.get("abstention")
+    finally:
+        working_set_runtime.stop_builds(vault)
+        working_set_runtime.join_builds(vault)
+        working_set_runtime.reset_caches_for_tests()
