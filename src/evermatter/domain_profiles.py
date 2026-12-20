@@ -71,7 +71,7 @@ DEFINITIONS_SEPARATOR = "; "
 
 
 def definition_text(item: Mapping[str, Any]) -> str:
-    """Qualify a definition by its lines when one label has several meanings."""
+    """Show which lines use a page-specific definition."""
     skill = f" (skill {item['skill']})" if item.get("skill") else ""
     refs = " ".join(f"[{ref}]" for ref in item.get("refs") or ())
     return " ".join(f"{item['category']}: {item['definition']}{skill} {refs}".split())
@@ -79,25 +79,26 @@ def definition_text(item: Mapping[str, Any]) -> str:
 
 def _define(block: dict[str, Any], room: int, meanings: list[tuple[str, dict[str, Any]]]) -> None:
     """Fit whole definitions after the lines. A bare key must never describe a different line."""
-    groups: dict[str, dict[tuple, list[str]]] = {}
+    groups: dict[tuple, list[str]] = {}
     for ref, item in meanings:
-        groups.setdefault(item["category"], {}).setdefault(tuple(item.items()), []).append(ref)
+        groups.setdefault(tuple(item.items()), []).append(ref)
+    shared = semantic_language_registry.core_registry().core_categories
     definitions: list[dict[str, Any]] = []
     cost = len(DEFINITIONS_FRAME) + 1
     omitted = 0
-    for senses in groups.values():
-        for fields, refs in senses.items():
-            item = dict(fields)
-            if not item["definition"]:
-                continue
-            if len(senses) > 1:
-                item["refs"] = refs
-            piece = len(definition_text(item)) + (len(DEFINITIONS_SEPARATOR) if definitions else 0)
-            if cost + piece > room:
-                omitted += 1
-                continue
-            definitions.append(item)
-            cost += piece
+    for fields, refs in groups.items():
+        item = dict(fields)
+        if not item["definition"]:
+            continue
+        # A client may still hold another page's meaning even if this turn refreshes only one profile.
+        if item["category"] not in shared:
+            item["refs"] = refs
+        piece = len(definition_text(item)) + (len(DEFINITIONS_SEPARATOR) if definitions else 0)
+        if cost + piece > room:
+            omitted += 1
+            continue
+        definitions.append(item)
+        cost += piece
     if groups:
         block["category_definitions"] = definitions
         block["definitions_omitted"] = omitted

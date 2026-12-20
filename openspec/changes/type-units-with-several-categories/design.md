@@ -99,11 +99,11 @@ When a parent index drives the read, each selected unit probes its own secondary
 
 Each served profile line that is a semantic unit carries `categories`. The block carries `category_definitions`: for each category its lines use, the `teach` line or else the `description`, and the `skill` when set.
 
-Profile lines are budgeted first. Definitions fill what is left of `budgets.profiles_max_chars`, and a definition that does not fit is counted in `definitions_omitted`, an integer, never in `omitted`. The compact reply keeps `definitions_omitted`, and the hook renders it as one line telling the agent to read the rest with `schema.inspect`. These readers change:
+Profile lines are budgeted first. Definitions fill what is left of `budgets.profiles_max_chars`, and a definition that does not fit is counted in `definitions_omitted`, an integer, never in `omitted`. The compact reply keeps `definitions_omitted`. The hook shows the count beside other omissions, even when the profile lines fill their budget. A reader uses `schema.inspect` only in the page's registry. An unknown scope leaves the meaning unresolved. These readers change:
 - `session_units.serve` adds `categories` to each `{ref, text}` line.
 - `domain_profiles.item_line` writes `[goal]` before the text, so the budget counts what the hook writes.
 - The retrieve-nudge hook renders the category prefix and one definitions line. `scripts/refresh-skill-contract.py` embeds the service formatters in `src/evermatter/_hooks`. Packaging copies that hook to the plugins.
-- Each line uses its page's admitted category registry. When one key has several meanings among served lines, each definition names the line references it covers. A changed meaning refreshes the profile even when the words on its page stay the same.
+- Each line uses its page's admitted category registry. Each vault definition names the served lines it covers. A client may still hold a different meaning from an earlier turn. Only shipped meanings apply across registries. A changed meaning refreshes the profile even when the words on its page stay the same.
 - `recall_summary` keeps `category_definitions` in the compact block, and `categories` on each item.
 
 ### D8. Writes

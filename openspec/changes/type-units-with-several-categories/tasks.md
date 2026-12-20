@@ -9,7 +9,7 @@
 
 - [x] 2.1 Add `unit_categories` to the shared catalogue DDL and `graph_unit_categories` to `epistemic_graph.create_row_schema` under D2. Emit their rows from `unit_rows.py` and the graph builder, and carry the list in `structure_json` and node metadata.
 - [x] 2.2 Raise `PARSER_VERSION`. Add owner version 15 for the new rows, keep `SERVING_OWNER_FLOOR` at 13, and move `SERVING_CHECKED_THROUGH` to 15 after checking each new reader under D9.
-- [ ] 2.3 Run the parser pass and re-embed once on a synthetic vault at realistic counts, after `harness resources admit`. Record the figure in the programme's private evidence.
+- [x] 2.3 Run the parser pass and re-embed once on a synthetic vault at realistic counts, after `harness resources admit`. Record the figure in the programme's private evidence.
 
 ## 3. Readers
 

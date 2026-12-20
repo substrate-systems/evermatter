@@ -3637,7 +3637,22 @@ def _format_domain_profiles_block(block: object) -> str:
         label = str(entry.get("label") or entry.get("domain") or "")
         for item in entry.get("lines") or ():
             lines.append(item_line(label, item))
-    lines.extend(_profile_definition_lines(block))
+    pieces = [
+        definition_text(item) for item in block.get("category_definitions") or ()
+        if isinstance(item, dict) and item.get("category") and item.get("definition")
+    ]
+    if pieces:
+        lines.append(DEFINITIONS_FRAME + DEFINITIONS_SEPARATOR.join(pieces))
+    # Omission notices have their own room even when profile lines fill the service budget.
+    dropped = block.get("definitions_omitted")
+    if type(dropped) is int and dropped > 0:
+        noun = "definition" if dropped == 1 else "definitions"
+        left_out.append(
+            f"- profile definitions: {dropped} category {noun} not shown. "
+            "Use inspect_memory with operation=schema.inspect. "
+            "In arguments, pass subject=categories and the page's registry_scope. "
+            "If the scope is unknown, leave the meaning unresolved."
+        )
     omitted = block.get("omitted")
     for entry in omitted if isinstance(omitted, list) else ():
         if isinstance(entry, dict) and entry.get("ref"):
@@ -3646,24 +3661,6 @@ def _format_domain_profiles_block(block: object) -> str:
     body = [*_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
     about = " ".join(str(block.get("about") or "").split())
     return "\n".join([f"- profiles: {about}" if about else "- profiles:", *body]) if body else ""
-
-
-def _profile_definition_lines(block: dict) -> list[str]:
-    """Show the meanings that fit and the route to read any others."""
-    pieces = [
-        definition_text(item) for item in block.get("category_definitions") or ()
-        if isinstance(item, dict) and item.get("category") and item.get("definition")
-    ]
-    lines = [DEFINITIONS_FRAME + DEFINITIONS_SEPARATOR.join(pieces)] if pieces else []
-    dropped = block.get("definitions_omitted")
-    if type(dropped) is int and dropped > 0:
-        args = json.dumps({"subject": "categories"})
-        noun = "definition" if dropped == 1 else "definitions"
-        lines.append(
-            f"- profile definitions: {dropped} category {noun} not shown. "
-            f'Read them with inspect_memory(operation="schema.inspect", arguments={args})'
-        )
-    return lines
 
 
 # BEGIN GENERATED DOMAIN REGISTER DISPLAY
@@ -3698,7 +3695,7 @@ def item_line(label: str, item: Mapping[str, Any]) -> str:
 
 
 def definition_text(item: Mapping[str, Any]) -> str:
-    """Qualify a definition by its lines when one label has several meanings."""
+    """Show which lines use a page-specific definition."""
     skill = f" (skill {item['skill']})" if item.get("skill") else ""
     refs = " ".join(f"[{ref}]" for ref in item.get("refs") or ())
     return " ".join(f"{item['category']}: {item['definition']}{skill} {refs}".split())

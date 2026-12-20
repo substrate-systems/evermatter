@@ -67,7 +67,7 @@ Changing only a unit's categories SHALL keep its provenance, evidence, `asserted
 ## MODIFIED Requirements
 
 ### Requirement: Compact Observation Grammar
-Outside fences, the parser SHALL accept `- [category] content #tags (context) ^anchor` anywhere and keep each raw label and the source span. Writers SHALL use `## Observations`. The bracket SHALL hold one to eight comma-separated categories in author order, primary first. The parser SHALL reject a repeated canonical key, empty element or ninth element and name the offending element. Writers SHALL separate labels with `, `.
+Outside fences, the parser SHALL accept `- [category] content #tags (context) ^anchor` anywhere and keep each raw label and the source span. Writers SHALL place new compact observations under `## Observations`. The bracket SHALL hold one to eight comma-separated categories in author order, primary first. The parser SHALL reject a repeated canonical key, empty element or ninth element and name the offending element. Writers SHALL separate labels with `, `.
 
 #### Scenario: Each label follows the same grammar
 - **WHEN** the parser reads one or several labels
@@ -153,7 +153,15 @@ The system SHALL normalize compact observations and recognized rich semantic blo
 - **THEN** its kind is `decision`, its categories are `constraint` then `requirement`, and its primary category is `constraint`
 
 ### Requirement: Semantic Unit Identity And Anchors
-A unit reference SHALL combine its parent identity with an anchor or an anonymous fingerprint. Only a stable `exomem_id` makes a rich `id` or compact Obsidian anchor durable. Anonymous signatures SHALL use authoring form, normalized authored primary category and explicit kind, content, tags, context and relation metadata. For multiple categories they SHALL also include all canonical keys in order. Identical signatures SHALL use source order to distinguish occurrences.
+A unit reference SHALL combine its parent identity with an anchor or an anonymous fingerprint. Only a stable `exomem_id` makes a rich `id` or compact Obsidian anchor durable. Anonymous signatures SHALL use form, the authored primary key, the trimmed NFKC-normalized raw primary label, kind, content, tags, context, metadata and relations. Multiple categories SHALL add all authored canonical keys in order. Identical signatures SHALL use source order.
+
+#### Scenario: An implicit rich category has no raw label
+- **WHEN** a rich unit omits `category`
+- **THEN** its primary category key also supplies the raw label for its signature
+
+#### Scenario: An explicit label retains its spelling
+- **WHEN** a primary label is explicit
+- **THEN** the signature includes both its authored canonical key and its trimmed, NFKC-normalized raw text
 
 #### Scenario: Anchored compact unit survives a move
 - **WHEN** a compact observation with `^session-ttl` belongs to a page with an `exomem_id` and that page moves

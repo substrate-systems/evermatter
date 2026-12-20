@@ -480,15 +480,19 @@ def test_profiles_serve_each_pages_meaning_when_the_same_key_names_different_rul
         known = {p["domain"]: p["generation"] for p in block["profiles"]}
         define(SCOPE, "Seconds per turn")
         refreshed = domain_profiles.compile_block(vault, caller, reading=reading, known_generations=known)
-        assert [d["definition"] for d in refreshed["category_definitions"]] == ["Seconds per turn"]
+        assert [(d["definition"], d["refs"]) for d in refreshed["category_definitions"]] == [
+            ("Seconds per turn", [lines["games"]["ref"]]),
+        ]
 
     with principal.request_scope(private_instances("limited")), principal.invocation_scope():
         public = domain_profiles.compile_block(vault, context_views.CallerView.current(vault), reading=reading)
         assert [p["domain"] for p in public["profiles"]] == ["media"]
-        assert public["category_definitions"] == [{"category": "pace", "definition": "Episodes per week"}]
+        assert public["category_definitions"] == [
+            {"category": "pace", "definition": "Episodes per week", "refs": [lines["media"]["ref"]]},
+        ]
 
 
-def test_a_definition_that_does_not_fit_is_counted_and_never_pushes_out_a_line(profiles_vault) -> None:
+def test_a_definition_that_does_not_fit_is_counted_and_never_pushes_out_a_line(profiles_vault, monkeypatch) -> None:
     _with_a_goal(profiles_vault)
     roomy = _activate(profiles_vault, GAMES_TURN)
     served = [entry["domain"] for entry in roomy["domain_profiles"]["profiles"]]
@@ -500,9 +504,12 @@ def test_a_definition_that_does_not_fit_is_counted_and_never_pushes_out_a_line(p
     assert tight["omitted"] == roomy["domain_profiles"]["omitted"]
     assert tight["category_definitions"] == []
     assert tight["definitions_omitted"] == 1
-    assert '1 category definition not shown. Read them with inspect_memory(operation="schema.inspect"' in (
-        hook._format_domain_profiles_block(tight)
-    )
+    # Give the hook exactly the room the served lines occupy, so the notice must survive a full block.
+    monkeypatch.setattr(hook, "_PROFILES_MAX_CHARS", _cost(roomy, *served))
+    rendered = hook._format_domain_profiles_block(tight)
+    assert GOAL in rendered
+    assert "1 category definition not shown" in rendered
+    assert "schema.inspect" in rendered and "registry_scope" in rendered
 
 
 def test_a_shared_ancestor_cannot_displace_a_directly_touched_profile(profiles_vault) -> None:
