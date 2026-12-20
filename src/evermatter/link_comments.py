@@ -25,6 +25,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,6 +34,7 @@ from . import acquisition_policy as policy
 from . import (
     capabilities,
     duplicates,
+    held_fs,
     link_discussion,
     link_providers,
     media_text,
@@ -250,12 +252,12 @@ class _Job:
 
         return principal_module.request_scope(principal_module.owner_principal(surface="library"))
 
-    def _lookup(self) -> dict[str, Mapping[str, Any]] | None:
+    def _lookup(self, *, require_complete: bool = False) -> dict[str, Mapping[str, Any]] | None:
         """The address's Sources as the owner sees them, or None while the index cannot answer."""
         with self._owner():
             found, available = duplicates.sources_by_url(
                 self.vault_root, self.canonical, limit=_MAX_SOURCES, include_protected=True)
-        if not available:
+        if not available or (require_complete and found is not None and found.count > len(found.sources)):
             return None
         return {hit.path: hit.payload.frontmatter for hit in found.sources} if found else {}
 
@@ -378,14 +380,17 @@ class _Job:
         from . import sensitivity_classes
         from .governance import raw_protection
 
+        latest = self._lookup(require_complete=True)
+        current = sources if latest is None else {**sources, **latest}
         sensitivity = sorted({
-            name for frontmatter in sources.values() for name in sensitivity_classes.classes_of(frontmatter)
+            name for frontmatter in current.values() for name in sensitivity_classes.classes_of(frontmatter)
         })
         protected = (
-            self.record.get("comments_public") is not True
+            latest is None or not all(path in latest for path in sources)
+            or self.record.get("comments_public") is not True
             or bool(self.record.get("protected"))
             or bool(sensitivity)
-            or any(raw_protection.marked(path) for path in sources)
+            or any(raw_protection.marked(path) for path in current)
         )
         return protected, sensitivity
 
@@ -403,12 +408,12 @@ class _Job:
     def _page(self, sources: Mapping[str, Mapping[str, Any]]) -> str:
         self._note(phase="page")
         deadline = self._deadline()
-        protected, sensitivity = self._access({**sources, **(self._lookup() or {})})
         while not self.record.get("page"):
             hold = self.record.get("hold")
             if hold is None or not base._still_held(hold):
                 if self.record.get("page_asked"):
                     # A call went out under the hold that expired: the page may exist, and only the vault says.
+                    protected, _ = self._access(sources)
                     found = self._existing_page(protected)
                     if found is None:
                         self._wait(deadline)  # the page cannot be read yet; the job asks again and holds no lane
@@ -420,7 +425,7 @@ class _Job:
                 hold = self._hold()
                 self._note(hold=hold, page_asked=False)
             self._note(page_asked=True)  # from here the page can exist, whatever becomes of this process
-            page = self._file(hold, protected, sensitivity)
+            page = self._file(hold, sources)
             if page:
                 self._note(page=page)
                 break
@@ -466,9 +471,9 @@ class _Job:
                 content_type="application/json", max_bytes=min(self.row.max_bytes, query_data.MAX_FILE_BYTES),
                 secret=secrets.token_urlsafe(32))
 
-    def _file(self, hold: Mapping[str, Any], protected: bool, sensitivity: list[str]) -> str | None:
+    def _file(self, hold: Mapping[str, Any], sources: Mapping[str, Mapping[str, Any]]) -> str | None:
         """File the held bytes as an Evidence page; the page's path, or None when the answer names none yet."""
-        from . import serving_vault, write_intake, write_intake_kept, writer_lease
+        from . import client_artifacts, serving_vault, write_intake, write_intake_kept, writer_lease
 
         command = write_intake.command_named("preserve_artifacts")
         descriptor = write_intake.restore_surface(self.record.get("surface"), command.name)
@@ -476,12 +481,20 @@ class _Job:
         # The hold's file id names this identity, so a restart under the same hold repeats the same call and asking
         # again never files twice.
         identity = f"link-comments:{self.record['id']}:{hold['file']['file_id']}"
+        protected = True
+
+        def resolve_access() -> tuple[bool, list[str]]:
+            nonlocal protected
+            protected, sensitivity = self._access(sources)
+            return protected, sensitivity
+
         try:
-            with serving_vault.admitted_work(), writer_lease.as_background_work():
+            with (serving_vault.admitted_work(), writer_lease.as_background_work(),
+                  client_artifacts.evidence_source_access(resolve_access)):
                 reply = write_intake.invoke_in_background(
                     self.principal, descriptor, command, self.vault_root, scope=settings["scope"],
                     category=settings["category"], files=[hold["file"]], description=f"The reduced comments of {self.canonical}",
-                    raw_protection=protected, sensitivity=sensitivity or None, idempotency_key=identity,
+                    idempotency_key=identity,
                     idempotency_principal_scope=self.principal.audience_id, mutation_request_id=str(uuid.uuid4()))
         except base.OpError as error:
             if error.code in write_intake.RETRY_REFUSALS:
@@ -614,10 +627,43 @@ _UNSEEN = {"state": NOT_FETCHED, "reason": "this sign-in can read none for this 
 
 
 def _dataset_present(vault_root: Path, page: str) -> bool:
-    """A discussion card alone cannot supply dataset rows."""
-    from . import originals
+    """Validate the readable dataset at its current file version, without fetching or restoring it."""
+    from . import originals, reserved_paths
 
-    return originals.original_state(vault_root, page.removesuffix(".md"), strict_companion=True).state != "missing"
+    relative = page.removesuffix(".md")
+    binding = originals.original_state(vault_root, relative, strict_companion=True)
+    if binding.state not in ("local", "cached") or not binding.binary_sha256:
+        return False
+    try:
+        with reserved_paths.open_generic_binary(vault_root, relative) as source:
+            valid = _dataset_valid(vault_root, relative, source.version, binding.binary_sha256)
+            source.require_current()
+            return valid
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code == "MISSING":
+            return False
+        raise
+
+
+@lru_cache(maxsize=128)
+def _dataset_valid(vault_root: Path, relative: str, version: held_fs.FileVersion, digest: str) -> bool:
+    """Cache a boolean for one file version so part replies reread no unchanged JSON."""
+    from . import reserved_paths
+
+    if version.size > query_data.MAX_FILE_BYTES:
+        return False
+    with reserved_paths.open_generic_binary(vault_root, relative) as source:
+        if source.version != version:
+            raise OSError("the discussion changed while being checked")
+        data = source.stream.read(query_data.MAX_FILE_BYTES + 1)
+        source.require_current()
+    if hashlib.sha256(data).hexdigest() != digest:
+        return False
+    try:
+        _, rows, _, _ = query_data.load_rows_bytes(data, Path(relative).suffix, "comments")
+    except query_data.QueryDataError:
+        return False
+    return bool(rows)
 
 
 def _comments_part(
@@ -701,15 +747,12 @@ def names_video(canonical: str) -> bool:
 
 
 def _captions_part(pages: Sequence[tuple[Mapping[str, Any], str]], filename: str) -> dict[str, Any] | None:
-    from . import document_forms, preserve
+    from . import preserve
 
     pending = False
     failed = False
     for frontmatter, text in pages:
-        if (
-            frontmatter.get("document_form") != document_forms.FULL_TEXT
-            or frontmatter.get("original_filename") != filename
-        ):
+        if frontmatter.get("original_filename") != filename:
             continue
         method = str(frontmatter.get("extracted_by") or "")
         if method == "pending":
@@ -728,6 +771,7 @@ def _captions_part(pages: Sequence[tuple[Mapping[str, Any], str]], filename: str
 
 def parts_for(vault_root: Path, canonical: str, pages: Sequence[tuple[Mapping[str, Any], str]]) -> dict[str, Any] | None:
     """Report the parts from Sources that the calling operation already read and authorised."""
+    from . import document_forms, originals
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
@@ -739,6 +783,9 @@ def parts_for(vault_root: Path, canonical: str, pages: Sequence[tuple[Mapping[st
     stored = _captions_part(pages, media_text.caption_filename(item.item_id))
     if stored is not None:
         captions = stored
+    elif owner and any(originals.bound_path(fields) or document_forms.holds_work_text(fields.get("document_form"))
+                       for fields, _ in pages):
+        captions = {"state": NOT_FETCHED, "reason": "the saved video content has no captions that can be read here"}
     elif record is not None and record.get("captions"):
         checked = record["captions"]
         captions = dict(checked) if checked.get("state") != PRESENT else {

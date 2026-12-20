@@ -42,6 +42,7 @@ from evermatter import (
     request_budget,
     sources_by_url,
     write_intake,
+    writer_lease,
 )
 from evermatter.governance import principal, raw_protection
 from evermatter.vault import parse_frontmatter
@@ -257,6 +258,36 @@ def test_discussion_keeps_the_sensitivity_of_its_source(saves):
     assert raw_protection.marked(discussion)
 
 
+def test_discussion_checks_current_source_restrictions_inside_the_write_guard(saves, monkeypatch):
+    invoke = write_intake.invoke_in_background
+    access = link_comments._Job._access
+    refused = False
+
+    def busy_then_retry(who, descriptor, command, *args, **kwargs):
+        nonlocal refused
+        if command.name == "preserve_artifacts" and not refused:
+            refused = True
+            (source,) = saves.sources()
+            text = source.read_text(encoding="utf-8")
+            source.write_text(preserve._set_frontmatter_field(text, "sensitivity", '["financial"]'),
+                              encoding="utf-8")
+            raise link_acquisition.OpError("MUTATION_BUSY", "the vault boundary is busy")
+        return invoke(who, descriptor, command, *args, **kwargs)
+
+    def check_guard(job, sources):
+        assert writer_lease.active_manager().holds_mutation_boundary(job.vault_root)
+        return access(job, sources)
+
+    monkeypatch.setattr(link_comments._Job, "_access", check_guard)
+    monkeypatch.setattr(write_intake, "invoke_in_background", busy_then_retry)
+    saves.save()
+    saves.discussion()
+
+    discussion = saves.parts()["comments"]["page"]
+    fields, _, _ = parse_frontmatter((saves.vault / discussion).read_text(encoding="utf-8"))
+    assert refused and raw_protection.marked(discussion) and "financial" in fields["sensitivity"]
+
+
 @pytest.mark.parametrize("availability", ["unlisted", None])
 def test_a_video_without_captions_that_is_not_public_files_nothing_that_another_caller_can_read(saves, video, availability):
     """A citation record is not owner-only, so the site's words stay out of it, and the comments go to an owner-only page."""
@@ -306,6 +337,18 @@ def test_a_video_without_captions_keeps_its_details_and_a_later_save_reads_the_c
     later = saves.save()
     assert later["outcome"] == "saved_text_only" and len(saves.sources()) == 2
     assert later["parts"]["captions"]["state"] == "present"
+
+
+def test_a_video_saved_as_other_content_does_not_offer_a_false_caption_retry(saves, video):
+    saved = saves.save(content="Previously saved video material.", source_kind="video", document_form="full-text")
+    assert saved["is_error"] is False
+    _until(lambda: saves.by_url()["state"] == "found")
+
+    reply = saves.save()
+
+    assert reply["outcome"] == "already_saved"
+    assert reply["parts"]["captions"]["state"] == "not_fetched"
+    assert "next_step" not in reply["parts"]["captions"] and len(saves.sources()) == 1
 
 
 def test_an_extractor_error_keeps_the_link_and_the_next_save_reads_the_video(saves, video):
@@ -658,12 +701,17 @@ def test_a_read_of_a_saved_video_says_how_to_read_its_comments(saves, video):
     assert "comment 2" in json.dumps(rows)
 
 
-def test_a_repeat_save_repairs_a_discussion_with_missing_rows(saves, video):
+@pytest.mark.parametrize("problem", ["missing", "truncated"])
+def test_a_repeat_save_repairs_an_unreadable_discussion(saves, video, problem):
     saves.save()
     saves.discussion()
     _until(lambda: (link_acquisition._read(saves.vault, link_comments.record_id(ADDRESS)) or {}).get("state") == "closed")
     before = saves.parts()["comments"]["page"]
-    (saves.vault / before.removesuffix(".md")).unlink()
+    original = saves.vault / before.removesuffix(".md")
+    if problem == "truncated":
+        original.write_bytes(original.read_bytes()[:9])
+    else:
+        original.unlink()
 
     assert saves.parts()["comments"]["state"] != "present"
     video.behave(answers={"text": text_answer(), "comments": comments_answer(5)})

@@ -34,7 +34,8 @@ from evermatter import (
     writer_lease,
 )
 from evermatter.cli_ops import OpError
-from evermatter.governance import principal
+from evermatter.governance import principal, raw_protection
+from evermatter.vault import parse_frontmatter, read_guarded_text
 from evermatter.vault_store import mode as store_mode
 
 pytestmark = pytest.mark.timeout(300)
@@ -180,6 +181,17 @@ def test_a_video_link_saves_its_captions_and_the_comments_follow_on_a_served_sto
     assert comments["page"].removesuffix(".md") in _discussion_of(served.read(reply["source"]["ref"]))
     assert "comment 0" in served.read(comments["page"].removesuffix(".md"))["body"]
     assert served.discussion_pages() == [comments["page"]] and served.steps() == ["text", "comments"]
+
+
+def test_discussion_restrictions_reach_the_evidence_guard_on_a_served_store_vault(served):
+    reply = served.call("save_source", {"url": ADDRESS, "title": TITLE, "sensitivity": ["financial"]})
+    assert reply["outcome"] == "saved_text_only"
+
+    comments = served.wait_for_comments()
+    text, _ = read_guarded_text(served.vault, served.vault / comments["page"])
+
+    assert raw_protection.marked(comments["page"])
+    assert "financial" in parse_frontmatter(text)[0]["sensitivity"]
 
 
 def test_a_repeat_save_after_failed_comments_attaches_them_to_the_same_source_on_a_served_store_vault(served):

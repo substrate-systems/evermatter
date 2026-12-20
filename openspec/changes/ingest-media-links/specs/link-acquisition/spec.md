@@ -231,9 +231,13 @@ After a `media-text` read that returned the video's details, the service SHALL r
 - **WHEN** the first read identified a public video but the comments read does not confirm public visibility
 - **THEN** the discussion is kept for the owner
 
+#### Scenario: The owner classifies the Source while filing waits
+- **WHEN** a discussion save must retry after the owner changed a Source's sensitivity
+- **THEN** the Evidence write checks the Source's current restrictions before filing
+
 ### Requirement: A comments job repeats no finished step
 
-The job SHALL keep the comments it read until it has filed them. A restart SHALL continue from the last completed step. One address SHALL have at most one open comments job. A repeat save SHALL reuse a readable discussion. It SHALL attach a replacement for a missing dataset it filed using the Source revision it checked. It SHALL preserve a newer owner edit.
+The job SHALL keep the comments it read until it has filed them. A restart SHALL continue from the last completed step. One address SHALL have at most one open comments job. A repeat save SHALL reuse a readable discussion. It SHALL attach a replacement for a missing or damaged dataset it filed using the Source revision it checked. It SHALL preserve a newer owner edit.
 
 #### Scenario: A restart after the read
 - **WHEN** the service restarts after the job read the comments and before it filed them
