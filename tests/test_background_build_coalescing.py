@@ -1,9 +1,9 @@
-"""A vault's background builds coalesce: a burst of saves and requests runs one build per window.
+"""A vault's background builds coalesce: a burst of saves and requests runs one build per job per gap.
 
 Every save and request may ask the vault's one background slot for a build. What only these checks
 catch: a burst that runs a build per trigger, a shutdown held up by a build that is only waiting, a
-waiting build that records the first trigger's freshness key so the next request finds the index
-stale again, and a cold index that waits out the window although its requests have nothing to serve.
+waiting build that records the first trigger's freshness key so the next request finds the index or
+catalogue stale again, and a cold index that waits out the gap although its requests have nothing to serve.
 """
 
 from __future__ import annotations
@@ -14,8 +14,9 @@ from itertools import pairwise
 from pathlib import Path
 
 import pytest
+from test_context_catalogue import _built, _page, _seed
 
-from evermatter import readiness, working_set_index, working_set_runtime
+from evermatter import context_catalogue, readiness, working_set_index, working_set_runtime
 
 #: Short enough to keep the burst test quick, long enough to tell apart from the scheduling noise.
 WINDOW = 0.5
@@ -65,11 +66,11 @@ def test_stopping_the_runtime_ends_a_build_that_waits_out_its_window(tmp_path: P
     def job() -> None:
         runs.append(time.monotonic())
 
-    working_set_runtime._schedule_build(tmp_path, job=job, label="first")
+    working_set_runtime._schedule_build(tmp_path, job=job, label="gap")
     working_set_runtime.join_builds(tmp_path)
-    working_set_runtime._schedule_build(tmp_path, job=job, label="waiting")
+    working_set_runtime._schedule_build(tmp_path, job=job, label="gap")
     time.sleep(0.1)
-    assert len(runs) == 1  # the second build is waiting out the window
+    assert len(runs) == 1  # the second build is waiting out its job's gap
 
     stopping = time.monotonic()
     working_set_runtime.stop_builds(tmp_path)
@@ -87,6 +88,30 @@ def test_a_waiting_index_build_records_the_newest_key_a_trigger_brought(vault: P
     working_set_runtime.join_builds(vault)
 
     assert working_set_index.WorkingSetIndex(vault).freshness_stamp() == "third-save"
+
+
+def test_a_trigger_while_its_jobs_build_runs_leaves_one_rerun(tmp_path: Path, builds) -> None:
+    """The running build may have read past the save that triggered it, so the save gets one more build."""
+    builds(0, tmp_path)
+    running, release = threading.Event(), threading.Event()
+    runs: list[str] = []
+
+    def job(stamp: str):
+        def run() -> None:
+            runs.append(stamp)
+            running.set()
+            release.wait(10)
+
+        return run
+
+    working_set_runtime._schedule_build(tmp_path, job=job("first"), label="fold")
+    assert running.wait(10)
+    for stamp in ("second", "third"):
+        working_set_runtime._schedule_build(tmp_path, job=job(stamp), label="fold")
+    release.set()
+    working_set_runtime.join_builds(tmp_path)
+
+    assert runs == ["first", "third"]
 
 
 def test_an_index_with_no_anchors_builds_without_waiting_out_the_window(
@@ -136,14 +161,13 @@ def test_a_stream_of_one_jobs_triggers_never_starves_a_sibling_in_the_slot(tmp_p
     working_set_runtime.join_builds(tmp_path)
 
     assert sibling, "the sibling's trigger was dropped while the stream held the slot"
-    # A cold sibling runs right after the build holding the slot, which waits at most one window.
-    # A warm one may also wait out its own window, which has not started: it never ran.
-    assert sibling[0] - asked < (1.5 if cold else 2.5) * WINDOW, sibling[0] - asked
+    # Cold or not, a sibling that never ran is ready at once: it waits for the stream's build, never its gap.
+    assert sibling[0] - asked < WINDOW, sibling[0] - asked
 
 
 def test_two_jobs_streaming_together_each_keep_their_window(tmp_path: Path, builds) -> None:
     builds(WINDOW, tmp_path)
-    BUILD = 0.1  # long enough that each job's triggers queue behind the other's build
+    BUILD = 0.1  # long enough that each job's triggers wait behind the other's build
     runs: dict[str, list[float]] = {"first": [], "second": []}
 
     def trigger(label: str, until: float) -> None:
@@ -164,5 +188,24 @@ def test_two_jobs_streaming_together_each_keep_their_window(tmp_path: Path, buil
     for label, times in runs.items():
         assert times, f"{label} never ran"
         gaps = [later - earlier for earlier, later in pairwise(times)]
-        # Without its own window a queued job runs right behind its sibling, and the two keep the slot busy.
+        # Without its own gap a pending job runs right behind its sibling, and the two keep the slot busy.
         assert not gaps or min(gaps) >= 0.9 * WINDOW, (label, gaps)
+
+
+def test_a_coalesced_catalogue_fold_records_the_newest_key_a_save_brought(vault: Path, builds) -> None:
+    """The fold reads the vault after its gap, so it must record the last save's key, not the first one's.
+
+    Recording an older key leaves the catalogue reading as behind the vault it just folded, and the next
+    request schedules another fold of nothing.
+    """
+    builds(1.0, vault)
+    _seed(vault)
+    _built(vault).close()
+    context_catalogue._schedule(vault, "before-the-burst", "burst")
+    working_set_runtime.join_builds(vault)
+    for stamp in ("first-save", "second-save", "third-save"):
+        _page(vault, stamp, "topics: [harbour]\n")
+        context_catalogue._schedule(vault, stamp, "burst")
+    working_set_runtime.join_builds(vault)
+
+    assert context_catalogue.ContextCatalogue(vault).freshness_stamp() == "third-save"

@@ -9908,7 +9908,8 @@ def _get_query_resolver(
     look, claim the build and publish its result, so a reader's fork and the
     store thread's commit hook never wait behind the whole vault. A build
     publishes only when no other write reached the cache since it began
-    (`_RESOLVER_GENERATIONS`). In store mode each concurrent miss also takes the
+    (`_RESOLVER_GENERATIONS`), then applies the saves the registry took in
+    meanwhile before its claim ends (`_patch_broad_resolver`). In store mode each concurrent miss also takes the
     resident corpus's copy of the maps, which needs no build. `yield_to_requests`
     lets a build in a bulk pass park between pages for a foreground request; a
     request's own build never parks. Once built,
@@ -9971,21 +9972,30 @@ def _get_query_resolver(
             # Its result may carry another key; the next look then claims a build of this one.
             _join_query_resolver_build(building, bound_wait=bound_wait)
         resolver = None
+        published = False
         try:
             resolver = WikilinkResolver(root, yield_to_requests=yield_to_requests)
+            with _RESOLVER_LOCK:
+                if _RESOLVER_GENERATIONS.get(root) == generation:
+                    _publish_query_resolver(root, freshness, resolver, checkpoint)
+                    published = True
+                else:
+                    # A newer write reached the cache during the build: keep it, and hand this caller that
+                    # resolver when it serves the same key, or else this build, which matches its snapshot.
+                    newer = _cached_query_resolver(root, freshness, checkpoint, certified=certified)
+                    if newer is not None:
+                        resolver = newer
+            if published and checkpoint is not None:
+                moved = freshness_module.generation(root, "vault")
+                if moved is not None and moved != checkpoint.generation:
+                    # The build published at the checkpoint it read before it walked, and the watcher patches only a
+                    # published resolver: a save it saw during the build is applied here, still under the claim, so
+                    # a caller at the newer key waits for this patch instead of building the whole vault again.
+                    _patch_broad_resolver(root, (freshness, resolver))
         finally:
-            # One hold ends the claim and publishes, so no waiter wakes to a claim released before the result.
+            # The claim ends only after the publish and its patch, so no waiter wakes to a claim released before the result.
             with _RESOLVER_LOCK:
                 _QUERY_RESOLVER_BUILDS.pop(root, None)
-                if resolver is not None:
-                    if _RESOLVER_GENERATIONS.get(root) == generation:
-                        _publish_query_resolver(root, freshness, resolver, checkpoint)
-                    else:
-                        # A newer write reached the cache during the build: keep it, and hand this caller that
-                        # resolver when it serves the same key, or else this build, which matches its snapshot.
-                        newer = _cached_query_resolver(root, freshness, checkpoint, certified=certified)
-                        if newer is not None:
-                            resolver = newer
             building.set()
         return resolver
 

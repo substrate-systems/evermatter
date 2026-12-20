@@ -477,7 +477,8 @@ class ContextCatalogue:
         if conn is None:
             return ()
         if not yielding or conn.in_transaction:
-            return _load(conn, kind=kind, yielding=yielding)
+            # No pause inside the caller's transaction: it may hold the write lock, and a pause holds it as long.
+            return _load(conn, kind=kind)
         # One read snapshot for all five tables: a writer that commits while the read pauses would otherwise
         # pair one entry's row with another moment's declarations. In WAL mode the snapshot blocks no writer.
         conn.execute("BEGIN")
@@ -1910,6 +1911,7 @@ def ensure_unlisted(
     visible: Callable[[str], bool] | None = None,
     registry_visible: bool = True,
     fold: str = FOLD_INLINE,
+    abstains_on_lag: bool = False,
 ) -> tuple[str, ContextCatalogue | None, bool]:
     """`ensure`, naming only the lag that has no list: `(state, catalogue, unlisted)`.
 
@@ -1930,6 +1932,10 @@ def ensure_unlisted(
     thread to bring them forward, passes `defer`: any movement of the vault
     then answers unlisted with no fold and no scheduling. The scheduled pass
     itself passes `background`.
+
+    `abstains_on_lag` says the reader answers warming while the catalogue is
+    behind by unlisted work, so a background build scheduled for that lag
+    starts without waiting out its gap.
     """
     if fold not in FOLD_MODES:
         raise ValueError(f"unknown fold mode: {fold!r}")
@@ -1938,7 +1944,8 @@ def ensure_unlisted(
     root = Path(vault_root)
     # Anchors are mirrored from the activation index, so it is built and current first.
     state, index, index_stale = working_set_runtime.ensure_index(
-        root, freshness_stamp=freshness_stamp, visible=visible, registry_visible=registry_visible
+        root, freshness_stamp=freshness_stamp, visible=visible, registry_visible=registry_visible,
+        abstains_on_lag=abstains_on_lag,
     )
     if state != READY or index is None:
         return state, None, False
@@ -1967,22 +1974,26 @@ def ensure_unlisted(
         with _inline_lock(root.absolute()):
             result = catalogue.update(freshness_stamp=freshness_stamp or None, fill_tags=True)
         return READY, catalogue, index_stale or bool(result.get("unavailable"))
-    unlisted = _advance(root, catalogue, index, freshness_stamp, fold)
+    unlisted = _advance(root, catalogue, index, freshness_stamp, fold, cold=abstains_on_lag)
     return READY, catalogue, unlisted or index_stale
 
 
 def _advance(
-    root: Path, catalogue: ContextCatalogue, index: working_set_index.WorkingSetIndex, freshness_stamp: str, fold: str
+    root: Path, catalogue: ContextCatalogue, index: working_set_index.WorkingSetIndex, freshness_stamp: str, fold: str,
+    *, cold: bool = False,
 ) -> bool:
-    """Fold the freshness delta of a warm catalogue; True when it may be behind by work `pending()` cannot list."""
+    """Fold the freshness delta of a warm catalogue; True when it may be behind by work `pending()` cannot list.
+
+    `cold` starts a pass scheduled for such work without its gap, for a reader that abstains until it lands.
+    """
     # A catalogue from before `entry_tags` serves its rows, marked stale, while one background fold stores the tags.
     if not catalogue.tags_filled():
         # The fill is a full fold, so it also brings in the freshness delta.
-        return _catch_up(root, freshness_stamp, fold, "tags_not_filled")
-    return _advance_delta(root, catalogue, index, freshness_stamp, fold)
+        return _catch_up(root, freshness_stamp, fold, "tags_not_filled", cold=cold)
+    return _advance_delta(root, catalogue, index, freshness_stamp, fold, cold=cold)
 
 
-def _catch_up(root: Path, freshness_stamp: str, fold: str, reason: str) -> bool:
+def _catch_up(root: Path, freshness_stamp: str, fold: str, reason: str, *, cold: bool = False) -> bool:
     """The full fold a catalogue owes: run it here for the scheduled pass, else leave it to that pass.
 
     `reason` names the trigger that the fold logs. True when the catalogue stays behind by work
@@ -1991,12 +2002,13 @@ def _catch_up(root: Path, freshness_stamp: str, fold: str, reason: str) -> bool:
     if fold == FOLD_BACKGROUND:
         return bool(_fold_all(root, freshness_stamp, reason).get("unavailable"))
     if fold == FOLD_INLINE:
-        _schedule(root, freshness_stamp, reason)
+        _schedule(root, freshness_stamp, reason, cold=cold)
     return True
 
 
 def _advance_delta(
-    root: Path, catalogue: ContextCatalogue, index: working_set_index.WorkingSetIndex, freshness_stamp: str, fold: str
+    root: Path, catalogue: ContextCatalogue, index: working_set_index.WorkingSetIndex, freshness_stamp: str, fold: str,
+    *, cold: bool = False,
 ) -> bool:
     """The freshness-delta half of `_advance`."""
     pending = catalogue.pending()
@@ -2010,15 +2022,16 @@ def _advance_delta(
         # Only the vault's one background job may write both the rows and their audit point.
         # An older request snapshot could otherwise publish its rows after a newer fold.
         if fold == FOLD_INLINE:
-            _schedule(root, freshness_stamp, None)
+            _schedule(root, freshness_stamp, None, cold=cold)
             return True
         return _advance_by_store_log(root, catalogue, freshness_stamp)
     checkpoint = _CHECKPOINTS.get(key)
     if checkpoint is None or not _kb_delta_bridges(root):
-        return _catch_up(root, freshness_stamp, fold, "no_checkpoint" if checkpoint is None else "kb_registry_not_live")
+        reason = "no_checkpoint" if checkpoint is None else "kb_registry_not_live"
+        return _catch_up(root, freshness_stamp, fold, reason, cold=cold)
     delta = freshness.delta_since(root, "kb", checkpoint)
     if not delta.complete:
-        return _catch_up(root, freshness_stamp, fold, "delta_incomplete")
+        return _catch_up(root, freshness_stamp, fold, "delta_incomplete", cold=cold)
     if delta.changed or delta.deleted or pending or not mirrored:
         if _fold_delta(
             root, catalogue, delta.changed, delta.deleted, dict(delta.target_signatures), freshness_stamp, fold
@@ -2160,8 +2173,9 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
     The activation index's scheduler owns the slot, the shutdown binding and the
     thread, so a vault never runs both passes at once and a stopping runtime
     waits for either one. `reason` names the trigger that the pass logs. `cold`
-    starts a pass for a catalogue that has no rows to serve without the
-    scheduler's coalescing wait.
+    starts the pass without its gap, for a catalogue that has no rows to serve
+    or a reader that answers warming until the pass lands. A later trigger
+    replaces a pending pass, so the pass that runs records its newer key.
     """
     def advance() -> None:
         if reason is not None:

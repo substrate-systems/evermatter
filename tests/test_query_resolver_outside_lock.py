@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from evermatter import find as find_module
-from evermatter import foreground_priority
+from evermatter import foreground_priority, freshness, vault
 
 WARM_THREAD = "exomem-query-resolver-warm"
 NOTES = "Knowledge Base/Notes/Insights"
@@ -116,3 +116,47 @@ def test_a_build_that_began_before_a_newer_publish_does_not_overwrite_it(
     served = find_module._get_query_resolver(root)
     assert served is newer
     assert served.titles["fresh"] == (f"{NOTES}/fresh",)
+
+
+def test_a_save_during_a_cold_build_reaches_the_resolver_that_build_publishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The watcher patches only a published resolver, and a cold build publishes after the save it missed.
+
+    That build published at the key it read before the save, so the next call found it behind and paid a
+    second whole-vault build: in a writer's `shared_resolver`, inline.
+    """
+    root = _seed(tmp_path, count=120)
+    freshness.seed(root, "vault", ((str(path), freshness.stat_signature(path)) for path in vault.walk_vault_md(root)))
+    listed, release = threading.Event(), threading.Event()
+    builds: list[object] = []
+    real_build = vault.WikilinkResolver._build
+
+    def build_then_hold(self) -> None:  # noqa: ANN001
+        real_build(self)  # the build has read every page before the save lands
+        builds.append(self)
+        listed.set()
+        release.wait(timeout=30)
+
+    monkeypatch.setattr(vault.WikilinkResolver, "_build", build_then_hold)
+    try:
+        cold = threading.Thread(target=find_module._get_query_resolver, args=(root,), daemon=True)
+        cold.start()
+        assert listed.wait(timeout=30), "the cold build never read the vault"
+        saved = f"{NOTES}/saved-meanwhile.md"
+        (root / saved).write_text(
+            "---\ntitle: Saved meanwhile\ntype: insight\nstatus: active\n---\n\nNew.\n", encoding="utf-8",
+        )
+        # The watcher's three calls for the batch, in its order.
+        freshness.on_files_changed(root, changed=[root / saved])
+        vault.on_inbound_files_changed(root, [saved], [])
+        find_module.on_resolver_files_changed(root, [saved], [])
+        release.set()
+        cold.join(timeout=30)
+
+        served = find_module._get_query_resolver(root)
+        assert len(builds) == 1, "the next call rebuilt the whole vault"
+        assert served.titles["saved meanwhile"] == (f"{NOTES}/saved-meanwhile",)
+    finally:
+        release.set()
+        freshness.clear()

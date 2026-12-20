@@ -727,6 +727,7 @@ def _prepare(
         state, catalogue, unlisted = context_catalogue.ensure_unlisted(
             root, freshness_stamp=freshness_stamp, visible=lag_visible,
             registry_visible=caller.projects_admitted, fold=fold,
+            abstains_on_lag=caller.restricted,  # `_usable` answers warming for it while the catalogue lags unlisted
         )
     return _Prepared(root, target, ref, key, registries, caller, state, catalogue, unlisted)
 
@@ -1264,9 +1265,9 @@ def _schedule_refresh(
 ) -> None:
     """Hand the owner map's catch-up to the vault's one background pass.
 
-    The catalogue fold and this rebuild are one job in the one slot the vault has for background builds, so
-    a second request while the slot is busy is dropped. That loses nothing: the next request that finds the
-    map out of date schedules it again. `cold` starts it without the slot's coalescing wait.
+    The catalogue fold and this rebuild are one job in the one slot the vault has for background builds. A
+    later request replaces a rebuild still pending, so the one that runs carries the newest request's key.
+    `cold` starts it without its gap.
     """
     if family is None:
         return
