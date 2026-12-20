@@ -113,7 +113,7 @@ a 192-dim ECAPA centroid, a per-profile threshold, a sample count, and an `is_se
 #### Scenario: Multi-sample enrollment averages the centroid
 
 - **WHEN** the same name is enrolled from an additional audio sample
-- **THEN** the stored centroid is the running average over all samples
+- **THEN** the stored centroid is the unit-length direction of the running average over all unit-length samples
 - **AND** the `samples` count reflects the number of samples enrolled
 
 ### Requirement: CLI Speaker Enrollment

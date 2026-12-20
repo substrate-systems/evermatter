@@ -87,3 +87,29 @@ def test_cloud_python_images_share_one_pinned_base() -> None:
     assert f'PYTHON_IMAGE = "{pinned.group(1)}"' in _read(
         "infra/cloud-rehearsal/src/cloud_rehearsal/build.py"
     )
+
+
+def test_torchaudio_is_never_built_for_another_cuda_version_than_torch() -> None:
+    # torchaudio refuses to import beside a torch built for another CUDA version, and speechbrain
+    # imports it, so the voice embedder failed and every recording lost its named speakers.
+    # PyPI's Linux torchaudio is a CUDA build whose version carries no `+cu` label, so a torchaudio
+    # beside a CUDA torch must come from a PyTorch index: a CPU build, or torch's own CUDA build.
+    packages = tomllib.loads(_read("uv.lock"))["package"]
+    torchaudio = [package for package in packages if package["name"] == "torchaudio"]
+    cuda_torch = [
+        package for package in packages
+        if package["name"] == "torch" and "+cu" in package["version"]
+    ]
+    assert cuda_torch and torchaudio
+
+    for torch in cuda_torch:
+        cuda_build = torch["version"].partition("+")[2]
+        for fork in torch["resolution-markers"]:
+            beside = [
+                package for package in torchaudio
+                if "resolution-markers" not in package or fork in package["resolution-markers"]
+            ]
+            assert [package["version"].partition("+")[2] for package in beside] in (["cpu"], [cuda_build]), (
+                f"torchaudio {[package['version'] for package in beside]} installs beside "
+                f"torch {torch['version']} where {fork}"
+            )

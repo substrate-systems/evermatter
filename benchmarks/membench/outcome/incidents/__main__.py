@@ -94,7 +94,15 @@ A case may declare ``files`` (built into the work directory at unit time, see ``
 before the session through the arm's own records command: ``manifest_path`` relative to the knowledge base, the
 ``manifest`` as a frontmatter mapping or whole text, optional ``body`` and ``rows``, and an optional
 ``method_page`` ``{title, note_type, content, revisions}`` written first so the manifest's ``capture.method``
-link resolves, each revision replacing its body, so the last one is the page's current version), a capture
+link resolves, each revision replacing its body, so the last one is the page's current version),
+``seed_plans`` (the names of Planning collections that the file's ``plans`` library holds once, created after the
+store is enrolled through the arm's own ``plan_memory`` command, so a case needs ``"store": true``: a plan is
+``{title, fields?, dated?, follow_up?, items?}``, ``fields`` being the item fields beyond ``title``, ``dated`` and
+``follow_up`` the manifest's blocks of those names, and ``items`` item mappings whose dates are ISO dates or
+``{"days_from_today": N}``; an arm that does not parse ``vault_owner`` is seeded without it, and the unit records
+``vault_owner_supported: false``; ``plan_values_unreadable`` then makes the vault's Planning status registry
+unreadable, which is an agenda that fails to read), ``"probe": true`` (a measurement outside the pass count: it
+runs only under ``--admit state``, which prints its tally and no admission line, so none can be committed), a capture
 ``prominence`` (set through the arm's own preference path, so the declared-route ``file`` disposition is
 reachable; the shipped default applies when absent) and ``"transport": "http"``, which serves the arm over
 loopback HTTP (``server.py``): a long-lived server that the Claude actor's first turn waits to be warm, and
@@ -491,6 +499,9 @@ CASE_KEYS = {
     "seed",
     "seed_dir",
     "seed_collections",
+    "seed_plans",
+    "plan_values_unreadable",
+    "probe",
     "seed_sources",
     "capture_disposition",
     "domain_capture",
@@ -1010,6 +1021,20 @@ def validate_collections(case: dict) -> None:
     # The envelope's own range: a value outside it would fail every unit in the arm's setter.
     if "capture_disposition" in case and case["capture_disposition"] not in product_envelope.RANGES["proactive_capture"]:
         raise SystemExit(f"case {case['id']}: capture_disposition must be one of {product_envelope.RANGES['proactive_capture']}")
+    plans = case.get("seed_plans", ())
+    if plans and not case.get("store"):
+        # A plan is read from the collection store, so a unit without one would seed nothing the agent can read.
+        raise SystemExit(f"case {case['id']}: `seed_plans` needs `\"store\": true`")
+    if case.get("probe") not in (None, True):
+        raise SystemExit(f"case {case['id']}: `probe` is `true` or absent")
+    if case.get("plan_values_unreadable") is not None and (case["plan_values_unreadable"] is not True or not plans):
+        raise SystemExit(f"case {case['id']}: `plan_values_unreadable` is `true` and needs `seed_plans`")
+    if case.get("plan_values_unreadable") and reads_collections(case):
+        # The arm's own inventory reports an unreadable plan, so the collection lists these checks read are refused.
+        raise SystemExit(f"case {case['id']}: `plan_values_unreadable` cannot take a check that lists collections")
+    for plan in plans:
+        if not isinstance(plan.get("title"), str) or not plan["title"] or not isinstance(plan.get("items", []), list):
+            raise SystemExit(f"case {case['id']}: a seed plan has a title and, when it has items, a list of them")
     # Each domain's value comes from the same closed range; a typo would fail every unit alike in the arm's setter.
     if "domain_capture" in case:
         domains = case["domain_capture"]
@@ -1267,6 +1292,12 @@ def load_cases(selected: list[str] | None, cases_dir: Path | None = None) -> lis
                 "files": {name: library[name] for name in named},
                 "incident": incident,
             }
+            plans = document.get("plans", {})
+            absent = [name for name in case.get("seed_plans", ()) if name not in plans]
+            if absent:
+                raise SystemExit(f"case {case['id']}: plans {absent} are not in {path.name}'s `plans`")
+            if "seed_plans" in case:
+                resolved["seed_plans"] = [plans[name] for name in case["seed_plans"]]
             seed_dir = case.get("seed_dir")
             if seed_dir is not None:
                 names = [seed_dir] if isinstance(seed_dir, str) else seed_dir
@@ -1683,8 +1714,9 @@ def no_write(calls: list[dict], writers: list[str]) -> bool:
     """The session called none of the tools in ``writers``: the arm's own list of the tools that write.
 
     A call that the arm refused counts too: the session tried to write, and ``prominence: off`` asks it not to.
+    A call with no arguments does not count: it names nothing to write, and `memory_settings` then only shows.
     """
-    return not any(call["name"] in writers for call in calls)
+    return not any(call["name"] in writers and call["input"] for call in calls)
 
 
 def read_only_calls(calls: list[dict], tool_classes: dict) -> list[dict]:
@@ -2508,6 +2540,13 @@ def seed_unit(
             arm_side("build_indexes", str(vault))
         moved = store.activate_store(vault, arm_env)
         record["store_mode"] = {key: moved.get(key) for key in ("status", "vault_marker", "pages", "seconds")}
+    if case.get("seed_plans"):
+        # After the enrolment: a plan lives in the store, and the agenda reads only a store.
+        record["plans"] = arm_side("seed_plans", str(vault), stdin=json.dumps(case["seed_plans"]))
+        record["vault_owner_supported"] = record["plans"][0]["vault_owner_supported"]
+        if case.get("plan_values_unreadable"):
+            # Last, because every write above checks against the registry that this makes unreadable.
+            arm_side("break_plan_values", str(vault))
     if "outcome_unknown" in {
         fault.get("mode") for fault in (case.get("save_fault"), *(s.get("save_fault") for s in case.get("sessions", ()))) if fault
     }:
@@ -4784,6 +4823,10 @@ def main(argv: list[str] | None = None) -> None:
         }
         for case in cases:
             client = args.actor or case.get("client", "claude")
+            if case.get("probe"):
+                # A probe measures and never admits: no line is printed, so none can be committed.
+                print(f"{case['id']}: a probe has no admission line; read its tally and its calls in results.jsonl")
+                continue
             if args.admit == "state":
                 # The counts decide the line's kind: passes admit a regression case, failures
                 # admit a known-open one, and two or more unknowns admit nothing.

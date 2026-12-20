@@ -220,6 +220,8 @@ class EngineDisabled(Exception):
 class _ResolvedSpeakerLabels:
     labels: dict[str, str]
     profile_matched: bool
+    #: Why no cluster could be compared with the enrolled profiles; None when the comparison ran.
+    unavailable: str | None = None
 
 
 # ---------------- public API ----------------
@@ -1011,14 +1013,16 @@ def get_transcriber() -> TranscriptionBackend:
     return FasterWhisperBackend()
 
 
-def log_diarization_readiness(vault_root: Path | None = None) -> None:
+def log_diarization_readiness(vault_root: Path | None = None, *, check_embedder: bool = False) -> None:
     """One boot-time log line saying whether diarization can actually run.
 
     Diarization soft-fails by design (a broken stack degrades to plain transcripts), so
     without this line a missing sidecar venv / HF token / profile store is invisible in
     the output. WARNING when the flag is on but a prerequisite is missing, else INFO.
-    Token presence is reported as a boolean — the value never enters the log. Never
-    raises (same contract as `prewarm`).
+    Token presence is reported as a boolean — the value never enters the log. With
+    `check_embedder` and profiles enrolled, it imports the voice embedder in a throwaway
+    interpreter (`voice_embed.import_failure`), which takes seconds. Never raises (same
+    contract as `prewarm`).
     """
     try:
         from . import voice_embed, voice_profiles
@@ -1035,20 +1039,29 @@ def log_diarization_readiness(vault_root: Path | None = None) -> None:
                 )
             )
         # The voice embedder is the `diarization` extra's `speechbrain`; without it every
-        # cluster stays anonymous even with voiceprints enrolled, and `voice_embed` only
-        # logs that once per call, so name the gap here at boot.
-        voice_embedder = voice_embed.installed()
+        # recording records attribution as unavailable even with voiceprints enrolled, so name
+        # the gap here at boot. Only an actual import proves it: an installed speechbrain whose
+        # torchaudio was built for another CUDA version than torch fails at import. The import
+        # check costs a throwaway interpreter, so it runs only when the embedder is needed.
+        embedder_failure: str | None = None
+        voice_embedder: bool | str
+        if enabled and names and (check_embedder or not voice_embed.installed()):
+            # Starts no interpreter when speechbrain is absent.
+            embedder_failure = voice_embed.import_failure()
+            voice_embedder = embedder_failure is None
+        else:
+            voice_embedder = "unchecked" if voice_embed.installed() else False
         line = (
             f"diarization readiness: enabled={enabled} sidecar_venv={sidecar_venv} "
             f"hf_token={hf_token} voice_embedder={voice_embedder} profiles={len(names)}"
         )
         if names:
             line += f" ({', '.join(names)})"
-        if enabled and names and not voice_embedder:
-            line += "; named attribution disabled: install the 'diarization' extra"
+        if embedder_failure is not None:
+            line += f"; named attribution disabled: the voice embedder does not import: {embedder_failure}"
         level = (
             logging.WARNING
-            if enabled and (not (sidecar_venv and hf_token) or (names and not voice_embedder))
+            if enabled and (not (sidecar_venv and hf_token) or embedder_failure is not None)
             else logging.INFO
         )
         log.log(level, "%s", line)
@@ -1610,12 +1623,14 @@ def _resolve_named_labels(
     """Resolve raw diarization labels → enrolled speaker names, or None to stay anonymous.
 
     Optional named-attribution layer over the anonymous turns (default-OFF, soft-fail). When
-    ≥1 voice profile is enrolled AND voice embedding is available, each raw cluster's spans are
-    ECAPA-embedded into a centroid and matched against the profiles by cosine
-    (`speaker_attribution.attribute_clusters`). Returns labels plus explicit match provenance:
-    a matched cluster gets the profile name and the rest get stable `Speaker A/B…` (by first
-    onset). Returns None — falling through to today's anonymous output — when there are no
-    profiles, the embedder is unavailable, or anything fails. Never raises.
+    ≥1 voice profile is enrolled, each raw cluster's spans are ECAPA-embedded into a centroid and
+    matched against the profiles by cosine (`speaker_attribution.attribute_clusters`). Returns
+    labels plus explicit match provenance: a matched cluster gets the profile name and the rest
+    get stable `Speaker A/B…` (by first onset). Returns None — today's anonymous output — when
+    there are no profiles or a cluster has no span long enough to embed. When the embedder
+    cannot load, read the audio or embed, or anything else fails, returns no labels with the
+    reason in `unavailable`: nothing was compared, so the result must not read as anonymous.
+    Never raises.
     """
     try:
         from . import vault, voice_embed, voice_profiles
@@ -1636,24 +1651,23 @@ def _resolve_named_labels(
             spans_by_label.setdefault(raw, []).append((t_start, t_end))
             first_onset[raw] = min(first_onset.get(raw, float("inf")), t_start)
 
-        # NOTE: embeds per cluster (each call decodes the file once). A load-once
-        # embed_clusters() is a tracked follow-up — acceptable here since diarization is
-        # opt-in and runs off the request path in the async media worker.
-        centroids: dict[str, object] = {}
-        for raw, spans in spans_by_label.items():
-            vec = voice_embed.embed_spans(path, spans)
-            if vec is None:
-                return None  # embed soft-fail → wholly anonymous (never partially name)
-            centroids[raw] = vec
+        try:
+            centroids = voice_embed.embed_clusters(path, spans_by_label)
+        except voice_embed.EmbedderUnavailable as exc:
+            log.warning("speaker attribution unavailable for %s: %s", path.name, exc, exc_info=True)
+            return _ResolvedSpeakerLabels(labels={}, profile_matched=False, unavailable=str(exc))
+        if any(vec is None for vec in centroids.values()):
+            return None  # a cluster too short to embed → wholly anonymous (never partially name)
 
         attributions = attribute_clusters(centroids, first_onset, profiles)
         return _ResolvedSpeakerLabels(
             labels={raw: attr.label for raw, attr in attributions.items()},
             profile_matched=any(attr.matched_profile is not None for attr in attributions.values()),
         )
-    except Exception:  # noqa: BLE001 — attribution must never break extraction
-        log.warning("named speaker attribution failed; using anonymous diarization", exc_info=True)
-        return None
+    except Exception as exc:  # noqa: BLE001 — attribution must never break extraction
+        # Nothing was compared, so anonymous would claim that no profile matched.
+        log.warning("speaker attribution unavailable for %s", path.name, exc_info=True)
+        return _ResolvedSpeakerLabels(labels={}, profile_matched=False, unavailable=type(exc).__name__)
 
 
 def _diarize(
@@ -1681,8 +1695,13 @@ def _diarize(
     # Optional named layer: raw cluster label → enrolled name (or None → stay anonymous).
     resolved = _resolve_named_labels(path, turns, vault_root=vault_root)
     if isinstance(resolved, _ResolvedSpeakerLabels):
-        resolved_labels = resolved.labels
-        verification = "profile-matched" if resolved.profile_matched else "anonymous"
+        # Unavailable keeps the anonymous labels in the text: the turns are still real.
+        resolved_labels = resolved.labels or None
+        verification = (
+            "unavailable"
+            if resolved.unavailable is not None
+            else "profile-matched" if resolved.profile_matched else "anonymous"
+        )
     else:
         # Compatibility for monkeypatched/private callers that return the historical
         # mapping. A non-empty resolver result explicitly means the named layer ran.

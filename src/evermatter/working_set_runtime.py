@@ -3173,7 +3173,7 @@ def serve(
     conversation: working_set_conversation.Conversation | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     trigger: str = "user_turn",
-    intent_resolution: dict[str, Any] | None = None,
+    intent_resolution: working_set.IntentResolution | None = None,
     lexical_admission=None,
     reader=None,
     leads_only: bool = False,
@@ -3251,7 +3251,7 @@ def serve(
             # evidence it read and the rows it compiles agree for it.
             return None
         if intent_resolution is not None:
-            intent_resolution["status"] = "unavailable"
+            intent_resolution.invalidate()
         return working_set.abstained_packet(
             reason=UNAVAILABLE,
             max_chars=limit,
@@ -3296,7 +3296,7 @@ def serve(
 
     def _abstain_unavailable() -> dict[str, Any]:
         if intent_resolution is not None:
-            intent_resolution["status"] = "unavailable"
+            intent_resolution.invalidate()
         return working_set.abstained_packet(
             reason=UNAVAILABLE,
             max_chars=limit,

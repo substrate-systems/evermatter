@@ -35,6 +35,10 @@ WORKSPACE_KEY_LABEL = "exomem-workspace-key-v1"
 WORKSPACE_KEY_HEX = 24
 #: A git config larger than this is not read: it only ever holds a handful of short lines.
 _GIT_CONFIG_MAX_BYTES = 262144
+#: A recall names at most this many touched repositories in `repositories`, each a remote URL or a key of at most this
+#: many characters. The hook embeds the first, so it names no more than the service accepts, and it sends keys, which are short.
+MAX_TOUCHED_REPOSITORIES = 4
+MAX_REPOSITORY_CHARS = 512
 
 
 def normalise_remote(url: str) -> str | None:
@@ -197,6 +201,28 @@ def repository_key_for(cwd: str) -> str | None:
     """The key of `cwd`'s repository, or None when it has no `origin` remote that names a network repository."""
     remote = origin_remote(cwd)
     return repository_key(remote) if remote else None
+
+
+def touched_repositories(values: object) -> tuple[str, ...]:
+    """The repositories a recall names, each once and in the order given, or a `ValueError` that names the limit.
+
+    Checked before any read, on every door: at most `MAX_TOUCHED_REPOSITORIES` strings of at most
+    `MAX_REPOSITORY_CHARS` characters each. A value that is no list of strings is refused the same way, because an
+    older service that took a list-typed `repository` would turn it into text and match nothing.
+    """
+    if values is None:
+        return ()
+    if (
+        not isinstance(values, (list, tuple))
+        or len(values) > MAX_TOUCHED_REPOSITORIES
+        or not all(isinstance(value, str) and len(value) <= MAX_REPOSITORY_CHARS for value in values)
+    ):
+        raise ValueError(
+            f"INVALID_REPOSITORIES: `repositories` takes at most {MAX_TOUCHED_REPOSITORIES} strings of at most "
+            f"{MAX_REPOSITORY_CHARS} characters each, the remote URLs of the repositories the task works in; "
+            "name fewer, most recently touched first"
+        )
+    return tuple(dict.fromkeys(values))
 
 
 def is_key(text: str) -> bool:
