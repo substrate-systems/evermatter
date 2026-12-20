@@ -120,10 +120,13 @@ def test_the_checkpoint_context_is_capped_at_two_kib():
 
 
 def test_the_short_capture_check_keeps_the_incident_rules_by_name():
+    from evermatter import memory_settings
+
     text = capture.REMINDER_SHORT
     assert text.startswith("[Evermatter capture check]")
     for rule in (
-        "capture setting",
+        memory_settings.DOMAIN_SETTING,
+        "memory_settings",
         "no chat transcripts",
         "supersede_note a contradicted conclusion",
         "intent->Planning",
@@ -272,6 +275,34 @@ def test_the_client_wide_cooldown_still_suppresses_a_second_tab(tmp_path):
 
     assert quiet == ""
     assert later == retrieve.REMINDER
+
+
+def test_retrieval_recovers_when_the_clock_moves_back(tmp_path):
+    event = {"prompt": PROMPT, "session_id": "clock-back"}
+    env = {"EVERMATTER_PROMINENCE": "balanced", "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": "60"}
+    script = "evermatter_retrieve_nudge.py"
+    assert _context(_run(script, event, tmp_path, **env)) == retrieve.REMINDER
+
+    directory = tmp_path / ".cache" / "exomem-nudge"
+    for name in ("retrieve_clock-back", "retrieve_global"):
+        stamp = directory / name
+        future = stamp.stat().st_mtime + 3600
+        os.utime(stamp, (future, future))
+
+    assert _context(_run(script, event, tmp_path, **env)) == retrieve.REMINDER
+
+
+def test_capture_recovers_when_the_clock_moves_back(tmp_path):
+    event = _landing_event(tmp_path, "clock-back")
+    env = {"EVERMATTER_PROMINENCE": "balanced", "EVERMATTER_EPISODE_ASK_TURNS": "0"}
+    script = "evermatter_capture_nudge.py"
+    assert capture.REMINDER_SHORT in _run(script, event, tmp_path, **env)
+
+    stamp = tmp_path / ".cache" / "exomem-nudge" / "clock-back"
+    future = stamp.stat().st_mtime + 3600
+    os.utime(stamp, (future, future))
+
+    assert capture.REMINDER_SHORT in _run(script, event, tmp_path, **env)
 
 
 def test_maximal_follows_the_full_reminder_with_a_pointer_on_every_prompt(tmp_path):

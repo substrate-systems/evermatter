@@ -362,6 +362,31 @@ class SaveNoticeMiddleware(Middleware):
         )
 
 
+class ReportingDetailMiddleware(Middleware):
+    """Attach the verified caller's current reporting choice to an agent-visible outcome."""
+
+    def __init__(self, vault_root: Path) -> None:
+        self.vault_root = vault_root
+
+    async def on_call_tool(self, context, call_next):
+        from . import reporting_detail
+        from .governance.authorization_transport import _rewrite_payload
+
+        result = await call_next(context)
+        payload = result.structured_content
+        if result.is_error or not isinstance(payload, dict):
+            return result
+        if (result.meta or {}).get("fastmcp", {}).get("wrap_result"):
+            payload = payload.get("result")
+        if not reporting_detail.is_outcome(payload):
+            return result
+        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+        if not _takes_another_key(tool.output_schema):
+            return result
+        wording = await to_thread.run_sync(reporting_detail.guidance, self.vault_root)
+        return _rewrite_payload(result, lambda body: reporting_detail.with_guidance(body, wording))
+
+
 def _takes_another_key(schema: Any) -> bool:
     """Does a reply under this output schema accept one more top-level key?"""
     from .command_surface import takes_another_key
@@ -1490,6 +1515,7 @@ def build_server(
     mcp.add_middleware(CallTraceMiddleware(
         hosted=cloud, vault_root=runtime.vault_root, surface_descriptor=surface_descriptor,
     ))
+    mcp.add_middleware(ReportingDetailMiddleware(runtime.vault_root))
     mcp.add_middleware(SaveNoticeMiddleware(runtime.vault_root))
     mcp.add_middleware(RenderedRefusalMiddleware(runtime.vault_root))
     mcp.add_middleware(ReadViewEchoMiddleware())

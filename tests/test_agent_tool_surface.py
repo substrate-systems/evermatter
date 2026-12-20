@@ -68,6 +68,32 @@ def test_a_local_server_lists_exactly_the_agent_tools(build) -> None:
     assert len(names) == len(LISTED)
 
 
+def test_a_direct_save_uses_the_reporting_choice_after_another_client_resets_it(build) -> None:
+    from evermatter import reporting_detail
+
+    mcp = build()
+
+    async def scenario(chat):
+        async with Client(mcp) as settings:
+            await _call(settings, "memory_settings", {"change": {"reporting_detail": "technical"}})
+            recalled = await _call(chat, "recall_context", {
+                "turn": "What did we decide about the depot?", "max_chars": 500,
+            })
+            assert recalled["reporting_detail"] == reporting_detail.CHOICES["technical"]
+            await _call(settings, "memory_settings", {"reset": ["reporting_detail"]})
+
+        saved = await _new_note(chat, "Depot access")
+        assert saved.get("user_summary") and "error" not in saved, saved
+        assert saved["reporting_detail"] == reporting_detail.CHOICES["plain"]
+        refused = await _call(chat, "add_observation", {
+            "note": "A note that does not exist", "category": "observation", "text": "The depot opened on Monday.",
+        })
+        assert refused["error"]
+        assert refused["reporting_detail"] == reporting_detail.CHOICES["plain"]
+
+    _session(mcp, scenario)
+
+
 def test_an_agent_restricts_a_search_to_images(build, vault) -> None:
     from evermatter import preserve
 

@@ -176,9 +176,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The seven tools that create an item carry rule 3 on 2026-12-18 (serving-vault-identity, "Each tool that creates an
 # item carries the ask"), 924 B: an agent that loads no skill saved into the memory it read last, and on a real-model
 # run it asked first only once the tool it called said so. The server instructions sit at their fixed cap. Each
-# ceiling and the total round up to the next 10 bytes; with skill-lifecycle the merged wire is 41,267 bytes.
+# ceiling and the total round up to the next 10 bytes.
 # `memory_settings.domain`, which resets one domain's saving value, and the `why` text that now covers a domain change
-# added 90 B on 2026-12-17 (scope-capture-to-the-subject); the merged wire is 41,357 bytes.
+# added 90 B on 2026-12-17 (scope-capture-to-the-subject).
 # `add_observation.category` and `edit_note.category` take one category or a list of them, primary first, and an
 # edit that omits it keeps the unit's categories (type-units-with-several-categories D8). Round the total and the
 # add_observation ceiling up to the next 10 bytes.

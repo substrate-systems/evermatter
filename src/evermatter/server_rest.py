@@ -473,6 +473,7 @@ def register_rest_facade(
             signed = False
             protected_delivery = False
             send_receipt = False
+            reporting_wording = None
             response_errors = (
                 authorization_request.AuthorizationContextUnavailable,
                 authorization_request.AuthorizationRouteUnclassified,
@@ -524,6 +525,11 @@ def register_rest_facade(
                 )
                 return observe_after_send(response, log_failure) if defer else response
 
+            def success_reply(data: Any) -> dict:
+                from . import reporting_detail
+
+                return reporting_detail.with_guidance(cli_ops.envelope(True, data=data), reporting_wording)
+
             try:
                 try:
                     from . import auth_sessions, write_intake, write_intake_access
@@ -555,6 +561,7 @@ def register_rest_facade(
                             )
 
                     def invoke_bound(bound, arguments) -> Any:
+                        nonlocal reporting_wording
                         # A caller can supply a request ID even when HTTP access logging is off.
                         access_id = request.scope.get(ACCESS_REQUEST_ID_SCOPE_KEY) if _cmd.name == "activate_context" else None
                         # Canonical audience at the REST boundary (design D5): a
@@ -576,7 +583,7 @@ def register_rest_facade(
                         ):
                             if check is not None:
                                 check()
-                            return invoke_command(
+                            result = invoke_command(
                                 _cmd,
                                 *injected,
                                 idempotency_key=request.headers.get("idempotency-key"),
@@ -590,6 +597,12 @@ def register_rest_facade(
                                 ),
                                 **arguments,
                             )
+                            if not exact_receipt and check is None:
+                                from . import reporting_detail
+
+                                if reporting_detail.is_outcome(result):
+                                    reporting_wording = reporting_detail.guidance(vault_root)
+                            return result
 
                     def verify_entry():
                         return authorization_request.verify_authorization_context(
@@ -758,7 +771,7 @@ def register_rest_facade(
                                 ):
                                     raise authorization_request.AuthorizationContextUnavailable
                             check()
-                            preview_response = RestJSONResponse(cli_ops.envelope(True, data=result))
+                            preview_response = RestJSONResponse(success_reply(result))
                             check()
                     except write_intake._ReceiptCountsUnavailable:
                         result = write_intake.withhold_receipt_counts(result)
@@ -782,7 +795,7 @@ def register_rest_facade(
 
                     outcome = "abstained" if isinstance(result, dict) and result.get("abstained") else "ok"
                     if status_unavailable:
-                        return observe_after_send(RestJSONResponse(cli_ops.envelope(True, data=result)), log_success)
+                        return observe_after_send(RestJSONResponse(success_reply(result)), log_success)
 
                     async def finalize():
                         def release(response):
@@ -791,7 +804,7 @@ def register_rest_facade(
                                     return response
                                 named = change(result)
                                 return response if named is result else RestJSONResponse(
-                                    cli_ops.envelope(True, data=named),
+                                    success_reply(named),
                                 )
 
                             with (capabilities.active_surface(surface_descriptor),
@@ -804,15 +817,13 @@ def register_rest_facade(
                         try:
                             response = preview_response
                             if response is None and receipt_refusal is None:
-                                response = await run_in_threadpool(RestJSONResponse, cli_ops.envelope(True, data=result))
+                                response = await run_in_threadpool(RestJSONResponse, success_reply(result))
                             await check_origin()
                             response = await run_in_threadpool(release, response)
                         except write_intake._ReceiptCountsUnavailable:
                             if receipt_refusal is not None:
                                 return await refuse(authorization_request.AuthorizationContextUnavailable(), "OP_ERROR")
-                            response = RestJSONResponse(cli_ops.envelope(
-                                True, data=write_intake.withhold_receipt_counts(result),
-                            ))
+                            response = RestJSONResponse(success_reply(write_intake.withhold_receipt_counts(result)))
                             return observe_after_send(response, log_success)
                         except request_budget.ReadBudgetExhausted:
                             if check is None:
@@ -832,7 +843,7 @@ def register_rest_facade(
                 await run_in_threadpool(
                     _log_rest_success, tool=_cmd.name, duration_ms=round((time.perf_counter() - t0) * 1000, 2),
                 )
-                response = preview_response if preview_response is not None else RestJSONResponse(cli_ops.envelope(True, data=result))
+                response = preview_response if preview_response is not None else RestJSONResponse(success_reply(result))
                 outcome = "abstained" if isinstance(result, dict) and result.get("abstained") else "ok"
                 return response
 

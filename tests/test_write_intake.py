@@ -6733,6 +6733,7 @@ def test_a_typed_mcp_edit_during_a_hold_is_queued_and_applied_after_it(
             assert result.structured_content is not None
             receipt = result.structured_content
             assert receipt["state"] == "queued", receipt
+            assert "plain language" in receipt["reporting_detail"]
             ref = receipt["queued_write"]["ref"]
             pending = [{"ref": ref, "status": "accepted"}]
             with_refs = {"pending_write_refs": [ref]}

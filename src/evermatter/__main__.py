@@ -5959,6 +5959,7 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
         if args.token_file or args.port:
             parser.error("--token-file and --port apply only to --operation cancel")
 
+    root = principal = None
     try:
         raw = _collect_raw_args(cmd, args, parser)
         if local_cancellation:
@@ -6014,7 +6015,12 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
     except (cli_ops.OpError, ValueError, TypeError, RuntimeError) as e:
         err = cli_ops.error_dict(e)
         if as_json:
-            print(json.dumps(cli_ops.envelope(False, error=err), default=str))
+            from . import reporting_detail
+
+            reply = cli_ops.envelope(False, error=err)
+            if root is not None and principal is not None:
+                reply = reporting_detail.with_guidance(reply, reporting_detail.guidance(root, caller=principal))
+            print(json.dumps(reply, default=str))
         else:
             print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
             if err.get("remediation"):
@@ -6026,7 +6032,12 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
         writer_lease.hand_back_after_command()
 
     if as_json:
-        print(json.dumps(cli_ops.envelope(True, data=result), ensure_ascii=False, default=str))
+        from . import reporting_detail
+
+        reply = cli_ops.envelope(True, data=result)
+        if reporting_detail.is_outcome(result):
+            reply = reporting_detail.with_guidance(reply, reporting_detail.guidance(root, caller=principal))
+        print(json.dumps(reply, ensure_ascii=False, default=str))
     else:
         _print_human(result, op=cmd.name)
     return 1 if isinstance(result, dict) and result.get("strict_failed") else 0

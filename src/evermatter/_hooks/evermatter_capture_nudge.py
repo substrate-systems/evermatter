@@ -177,10 +177,11 @@ _KB_WRITES = (
 #: A connected vault need not contain a readable copy of the shipped references.
 #: The hook is structural; it does not carry the doctrine.
 REMINDER_SHORT = (
-    "[Evermatter capture check] Your capture setting decides what to save. Rules from past save mistakes: "
+    "[Evermatter capture check] saving_without_asking in memory_settings governs unasked saves. "
+    "Rules from past save mistakes: "
     "no chat transcripts; supersede_note a contradicted conclusion, and now advice the user says failed; "
     "intent->Planning, outcome->Records; no transient code/test/CI. Nothing durable: end silently. "
-    "See memory_settings and read_instructions."
+    "See read_instructions."
 )
 
 #: The episode ask. `{key}` is the session's episode key.
@@ -1376,7 +1377,8 @@ def _cooldown_ok(session_id: str, cooldown: int) -> tuple[bool, Path]:
     key = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")[:128]
     stamp = state_dir / key
     try:
-        if stamp.exists() and (time.time() - stamp.stat().st_mtime) < cooldown:
+        # A clock set back ends the window instead of suppressing the reminder until it catches up.
+        if 0 <= time.time() - stamp.stat().st_mtime < cooldown:
             return False, stamp
     except OSError:
         pass
@@ -1486,6 +1488,13 @@ def _client_version(path: str | None, max_bytes: int = 262_144) -> tuple[int, ..
     return None
 
 
+def stop_output(reason: str, *, feedback: bool) -> dict:
+    """The Stop payload, also used by the context footprint report."""
+    if feedback:
+        return {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": reason}}
+    return {"decision": "block", "reason": reason}
+
+
 def _continue_turn(reason: str, transcript: str | None) -> None:
     """Send `reason` to the agent and keep the turn going.
 
@@ -1493,11 +1502,8 @@ def _continue_turn(reason: str, transcript: str | None) -> None:
     feedback. An older client may ignore the second without a sign, so an unknown version blocks.
     """
     version = _client_version(transcript) if _hook_client() == "claude" else None
-    if version is not None and version >= _STOP_FEEDBACK_VERSION:
-        out = {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": reason}}
-    else:
-        out = {"decision": "block", "reason": reason}
-    print(json.dumps(out))
+    feedback = version is not None and version >= _STOP_FEEDBACK_VERSION
+    print(json.dumps(stop_output(reason, feedback=feedback)))
 
 
 def main(argv: list[str] | None = None) -> int:

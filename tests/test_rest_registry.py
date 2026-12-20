@@ -616,7 +616,12 @@ def test_cf_access_principals_isolate_explicit_rest_idempotency(
 def test_remember_route_preserves_unicode_title_and_explicit_slug(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from evermatter import reporting_detail
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
     client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
+    with request_scope(local_owner_principal(surface="rest")):
+        reporting_detail.set_value(vault, "technical")
     response = client.post(
         "/api/remember",
         json={
@@ -628,7 +633,9 @@ def test_remember_route_preserves_unicode_title_and_explicit_slug(
         headers=_auth(),
     )
     assert response.status_code == 200, response.text
-    data = response.json()["data"]
+    payload = response.json()
+    assert payload["reporting_detail"] == reporting_detail.CHOICES["technical"]
+    data = payload["data"]
     assert data["path"].endswith("/sleep.md")
     text = (vault / data["path"]).read_text(encoding="utf-8")
     frontmatter = text.removeprefix("---\n").split("\n---\n", 1)[0]

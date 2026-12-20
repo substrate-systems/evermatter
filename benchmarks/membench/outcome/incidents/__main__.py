@@ -2550,17 +2550,20 @@ def play_claude(
     )
     plan = session_plan(case)
     turns, queued = plan[0], queued_turns(case)
-    # One turn runs unpersisted, as it always has. Several are one session that each turn resumes by its id,
-    # and so is a queued turn, whose transcript tells whether the message was taken mid-turn.
+    # Stop hooks need a transcript even for a single turn. The credits launcher owns persistence in its runs.
+    uses_launcher = billing.launches()
+    persist_hook_turn = record["hooks"] and not uses_launcher
     sessions = []
     for number, session_turns in enumerate(plan):
         # A later session is new on the same vault, from the hook's initial state: nothing of an earlier session's
         # cooldowns reaches it, as on a later day.
         home = None if not number else f"session-{number + 1}" if journey else "follow-up"
+        # A queued turn uses the transcript to prove the new message arrived before the turn ended.
+        needs_session = persist_hook_turn or len(session_turns) > 1 or (not number and bool(queued))
         sessions.append(
             (
                 session_turns,
-                str(uuid.uuid4()) if len(session_turns) > 1 or (not number and queued) else None,
+                str(uuid.uuid4()) if needs_session else None,
                 {**env, **hook_env(root, session=home)} if home else env,
             )
         )
@@ -2613,7 +2616,7 @@ def play_claude(
                     plugin_dir=plugin if surface == "full" else None,
                     settings_file=settings,
                 )
-                if billing.launches():
+                if uses_launcher:
                     # The launcher persists no session, so only a one-turn session can be played through it.
                     if len(plan) > 1 or len(turns) > 1 or queue:
                         raise RuntimeError("a launcher credit run plays one-turn cases only")

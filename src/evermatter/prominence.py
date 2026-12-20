@@ -515,7 +515,7 @@ CONTRACTS: dict[str, ProminenceContract] = {
         level="off",
         recall="Never search memory unless the user explicitly asks you to.",
         capture="Never write to memory unless the user explicitly asks you to.",
-        narration="Say nothing about memory unless asked.",
+        narration="Talk about memory when asked. Report failed, uncertain, or unfinished saves.",
         summary="Explicit invocation only.",
     ),
     "light": ProminenceContract(
@@ -530,8 +530,7 @@ CONTRACTS: dict[str, ProminenceContract] = {
             "judgment, however durable the conclusion looks."
         ),
         narration=(
-            "Never narrate memory activity. Fold retrieved facts into the answer "
-            "with a citation and nothing more."
+            "Skip routine memory commentary. Cite retrieved facts and report failed, uncertain, or unfinished saves."
         ),
         summary="Recall when asked or clearly on-topic; capture on request; silent.",
     ),
