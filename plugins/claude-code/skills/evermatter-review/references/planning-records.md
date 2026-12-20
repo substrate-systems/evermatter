@@ -45,7 +45,7 @@ Each row under a reply's `rows`, a `latest` row and each row of recall's `record
 row last changed, for a store collection. No other reply shows an age: not an exact-title match, `subject_records`, a
 SQL result or a timeline. When such a row has a `record_ref` or `ref`, query it by that key to see its age:
 `filters=[{"column": "record_id", "op": "eq", "value": <key>}]`. `changed_basis: "at_or_before"` marks
-an imported row whose time is only an upper bound. For a collection kept in files or filled only by imports, the
+an imported row whose time is only an upper bound. For a collection kept in files and for a derived collection, the
 reply's `row_ages` says once that ages are unknown. `date_passed` lists each date field whose value passed since the
 row last changed. It is a fact about the row, not an outcome: say the date passed and was not confirmed since, never
 that something renewed or ended. No write is needed to clear it; revise the row only when a newer note or the person
