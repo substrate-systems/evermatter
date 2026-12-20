@@ -798,8 +798,8 @@ The agent repeats only `abstention.reason`; the diagnostics are for the operator
   - `context_lane` is a profile lane that failed, so the turn answers warming instead of serving the omission.
   - `recall_registry` is a refusal by the recall registry. `site` names the gate that refused.
 - `build` is that warm-up's state in this process:
-  - `state`: `building`, `failed`, `not_started` or `ready`.
-  - `seconds` is how long a running build has run. `job` names the work in a shared slot.
+  - `state`: `building`, `waiting`, `failed`, `not_started` or `ready`. `waiting` is a scheduled build that holds back so that one build folds a burst of saves.
+  - `seconds` is how long a running build has run, or a waiting one has waited. `job` names the work in a shared slot.
   - `last_failure` holds the exception class, `seconds_ago` and `failures`, the consecutive failures since the last success. It never holds the message, because a message can name a private path.
 
 A warm-up that fails on every retry shows `failures` growing. A hung build shows `building` with `seconds` growing.

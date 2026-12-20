@@ -28,7 +28,7 @@ import logging
 import secrets
 import sqlite3
 import threading
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,6 +107,9 @@ NAMED_FOLD_BODY_BATCH_BYTES = 8 * 1024 * 1024
 
 #: Names bound in one SQL statement, below SQLite's lowest default limit of 999.
 SQL_VARIABLE_CHUNK = 500
+
+#: Rows a whole-table read of a background fold takes between two yields to a request in flight.
+READ_BATCH_ROWS = 500
 
 #: Most pages an inline update folds before leaving the rest to the background
 #: pass. A resource bound: a request thread folds a burst, not a vault.
@@ -586,10 +589,25 @@ class ContextCatalogue:
             return b""
         return (self._meta("continuation_secret") or "").encode("ascii")
 
-    def entries(self, kind: str | None = None) -> tuple[Entry, ...]:
-        """Every entry with its raw declarations, ordered by id."""
+    def entries(self, kind: str | None = None, *, yielding: bool = False) -> tuple[Entry, ...]:
+        """Every entry with its raw declarations, ordered by id.
+
+        `yielding` lets a background pass that holds no lock a request waits on pause the read for a request
+        in flight (`foreground_priority.yield_in_bulk`).
+        """
         conn = self._connect()
-        return () if conn is None else _load(conn, kind=kind)
+        if conn is None:
+            return ()
+        if not yielding or conn.in_transaction:
+            # No pause inside the caller's transaction: it may hold the write lock, and a pause holds it as long.
+            return _load(conn, kind=kind)
+        # One read snapshot for all five tables: a writer that commits while the read pauses would otherwise
+        # pair one entry's row with another moment's declarations. In WAL mode the snapshot blocks no writer.
+        conn.execute("BEGIN")
+        try:
+            return _load(conn, kind=kind, yielding=True)
+        finally:
+            conn.rollback()
 
     def task_entries(self) -> tuple[TaskEntry, ...]:
         """Read admission fields without loading every entry's declarations."""
@@ -1083,12 +1101,12 @@ _ENTRY_COLUMNS = (
 
 
 def _grouped(
-    conn: sqlite3.Connection, table: str, column: str, ids: list[str] | None = None
+    conn: sqlite3.Connection, table: str, column: str, ids: list[str] | None = None, *, yielding: bool = False
 ) -> dict[str, tuple[str, ...]]:
     out: dict[str, list[str]] = {}
     if ids is None:
-        rows: Iterable[tuple[str, str]] = conn.execute(
-            f"SELECT entry_id, {column} FROM {table} ORDER BY entry_id, {column}"
+        rows: Iterable[tuple[str, str]] = _scanned(
+            conn.execute(f"SELECT entry_id, {column} FROM {table} ORDER BY entry_id, {column}"), yielding
         )
     else:
         rows = (
@@ -1106,31 +1124,38 @@ def _grouped(
 
 
 def _load(
-    conn: sqlite3.Connection, *, kind: str | None = None, ids: list[str] | None = None
+    conn: sqlite3.Connection, *, kind: str | None = None, ids: list[str] | None = None, yielding: bool = False
 ) -> tuple[Entry, ...]:
-    """Rows with their declarations: all of them, one kind, or the named ids."""
+    """Rows with their declarations: all of them, one kind, or the named ids.
+
+    `yielding` pauses a read of whole tables for a request in flight (`_scanned`).
+    """
     columns = _ENTRY_COLUMNS
     declared = {
-        table: _grouped(conn, table, column, ids)
+        table: _grouped(conn, table, column, ids, yielding=yielding)
         for table, column in (
             ("declared_topics_raw", "raw"), ("entry_projects", "project_key"), ("source_refs", "ref"),
             ("entry_tags", "tag"),
         )
     }
+    rows: Iterable[tuple[Any, ...]]
     if ids is None:
         sql = f"SELECT {', '.join(columns)} FROM entries" + ("" if kind is None else " WHERE kind = ?")
-        rows = list(conn.execute(sql + " ORDER BY entry_id", () if kind is None else (kind,)))
+        # Streamed, so a pause between batches also covers the entries built from the rows before it.
+        rows = _scanned(conn.execute(sql + " ORDER BY entry_id", () if kind is None else (kind,)), yielding)
     else:
-        rows = [
-            row
-            for start in range(0, len(ids), SQL_VARIABLE_CHUNK)
-            for row in conn.execute(
-                f"SELECT {', '.join(columns)} FROM entries WHERE entry_id IN "
-                f"({', '.join('?' * len(ids[start : start + SQL_VARIABLE_CHUNK]))})",
-                ids[start : start + SQL_VARIABLE_CHUNK],
-            )
-        ]
-        rows.sort(key=lambda row: row[0])
+        rows = sorted(
+            (
+                row
+                for start in range(0, len(ids), SQL_VARIABLE_CHUNK)
+                for row in conn.execute(
+                    f"SELECT {', '.join(columns)} FROM entries WHERE entry_id IN "
+                    f"({', '.join('?' * len(ids[start : start + SQL_VARIABLE_CHUNK]))})",
+                    ids[start : start + SQL_VARIABLE_CHUNK],
+                )
+            ),
+            key=lambda row: row[0],
+        )
     out = []
     for row in rows:
         values = dict(zip(columns, row, strict=True))
@@ -1153,9 +1178,12 @@ def _load(
 class _Fold:
     """One update's decisions: what to fold, what to remove, what stays pending.
 
-    Built outside any write transaction from the vault and the stored rows;
-    `commit` then applies it inside one `BEGIN IMMEDIATE`, diffing against the
-    rows as they are at that moment so a concurrent writer is never overwritten.
+    Built outside any write transaction from the vault and the stored rows, where
+    a fold of the vault pauses for a request in flight; `commit` then applies it
+    inside one `BEGIN IMMEDIATE`, diffing the digests of the rows the fold touched
+    and the pending set against the rows as they are at that moment. The edge diff
+    is decided in the read phase (`_diff_edges`); the token check in `_write` makes
+    a concurrent writer send the fold back to decide again, so none is overwritten.
     """
 
     def __init__(
@@ -1201,8 +1229,14 @@ class _Fold:
             path: kind for anchor_id, path, kind in anchor_rows if anchor_id == path and kind != KIND_COLLECTION
         }
         self.thread_folders = recap_folder.recap_folders(vault_root)
-        self.stored = {row.entry_id: row for row in _stored(conn, self.only)}
-        self.stored_pending = {str(path) for (path,) in _selected(conn, "SELECT path FROM pending", "path", self.only)}
+        #: Whether this fold's read phase may pause for a request in flight. A named fold runs inside the
+        #: store's derivation transaction and holds its writer, which requests wait on, so it never pauses.
+        self.paced = self.only is None
+        self.conn = conn
+        self.stored = {row.entry_id: row for row in _stored(conn, self.only, yielding=self.paced)}
+        self.stored_pending = {
+            str(path) for (path,) in _selected(conn, "SELECT path FROM pending", "path", self.only, yielding=self.paced)
+        }
         self.meta = {str(key): str(value) for key, value in conn.execute("SELECT key, value FROM catalogue_meta")}
         self.new: dict[str, Entry] = {}
         self.removed: set[str] = set()
@@ -1216,6 +1250,10 @@ class _Fold:
         self.graph_token = ""
         self.expected: dict[str, freshness.FileSignature] = {}
         self.edges: list[tuple[str, str]] = []
+        #: The entry ids a commit compares digests for; None compares every stored row.
+        self.touched: list[str] | None = None
+        #: The edge rows the commit deletes and inserts, decided in the read phase (`_diff_edges`).
+        self.edge_changes: tuple[list[tuple[str, str]], list[tuple[str, str]]] = ([], [])
         self._kinds: dict[str, tuple[str, str] | None] = {}
 
     # -- deciding ----------------------------------------------------------- #
@@ -1278,7 +1316,11 @@ class _Fold:
             )
         self.removed.difference_update(self.new)
         self._read_edges()
+        self._diff_edges()
         self.entry_count = len((set(self.stored) - self.removed) | set(self.new))
+        # The commit consults the digests of these rows alone. A full fold touches nearly every row,
+        # so it reads the table at once instead of naming every id.
+        self.touched = None if self.full else sorted(set(self.new) | self.removed)
 
     def decide_named(self) -> bool:
         """Fold the named paths alone; False, deciding nothing, while the catalogue owes a full fold.
@@ -1340,6 +1382,30 @@ class _Fold:
         self.edges_read = True
         self.graph_token = token if self.edge_state == EDGES_AVAILABLE else ""
 
+    def _diff_edges(self) -> None:
+        """Compare the pulled edges with every stored edge, as the commit will leave the entries.
+
+        It runs in the read phase, where it may pause, and not under the commit's write lock, which a named fold
+        waits on. It is exact: every commit to the sidecar bumps its generation, so when the fold's token check
+        passes, the rows read here are the rows its commit writes over.
+        """
+        if not self.edges_read or self.edge_state != EDGES_AVAILABLE:
+            return  # a graph miss, or a graph that has not moved, leaves the stored edges as they were
+        # A removed entry's edges go with its row; a replaced entry keeps its edges for this compare.
+        dropped = self.removed & self.stored.keys()
+        paths = {entry_id: row.path for entry_id, row in self.stored.items() if entry_id not in dropped}
+        paths.update((entry_id, entry.path) for entry_id, entry in self.new.items())
+        sources = {entry_id for entry_id, path in paths.items() if entry_id == path}
+        desired = {(src, dst) for src, dst in self.edges if src in sources}
+        stored = {
+            (str(src), str(dst))
+            for src, dst in _selected(
+                self.conn, "SELECT entry_id, target_path FROM membership_edges", "entry_id", None, yielding=self.paced
+            )
+            if str(src) not in dropped
+        }
+        self.edge_changes = (sorted(stored - desired), sorted(desired - stored))
+
     def _basis_state(self) -> str:
         """Whether the status registry the stored classes came from still holds."""
         raw = self.meta.get("status_dependency")
@@ -1367,10 +1433,14 @@ class _Fold:
             self._kinds[rel] = self._kind_of(rel)
         return self._kinds[rel]
 
+    def _paced(self, items: Iterable[str]) -> Iterable[str]:
+        """`items`, with a pause for a request in flight before each one when this fold may pause."""
+        return foreground_priority.yielding_in_bulk(items) if self.paced else items
+
     def _diff_candidates(self, walked: dict[str, Path]) -> set[str]:
         """Pages whose signature, kind or pending state says their row is behind."""
         out = set(self.stored_pending)
-        for rel in (*walked, *(rel for rel in self.collections if rel not in walked)):
+        for rel in self._paced((*walked, *(rel for rel in self.collections if rel not in walked))):
             kind = self._kind(rel)
             if kind is None:
                 continue
@@ -1397,7 +1467,8 @@ class _Fold:
                 out.add(rel)
         if self.meta.get("activation_token") != json.dumps(list(self.activation_token)):
             # Anchors moved, so a stored page may have become or stopped being one.
-            for entry_id, row in self.stored.items():
+            for entry_id in self._paced(self.stored):
+                row = self.stored[entry_id]
                 if entry_id == row.path and self._kind(row.path) != (row.kind, row.anchor_kind):
                     out.add(row.path)
         return out
@@ -1405,7 +1476,7 @@ class _Fold:
     def _eligible(self, candidates: set[str], walked: dict[str, Path] | None) -> set[str]:
         """The candidates that are entries; a candidate that is not one loses any row it had."""
         wanted: set[str] = set()
-        for rel in candidates:
+        for rel in self._paced(candidates):
             reachable = (rel in walked) if walked is not None else self.in_walk(rel)
             if (reachable or rel in self.collections) and self._kind(rel) is not None and self._holds(rel):
                 wanted.add(rel)
@@ -1592,7 +1663,12 @@ class _Fold:
         moved = False
         digests = {
             str(entry_id): str(digest)
-            for entry_id, digest in _selected(conn, "SELECT entry_id, entry_digest FROM entries", "entry_id", self.only)
+            for entry_id, digest in _selected(
+                conn,
+                "SELECT entry_id, entry_digest FROM entries",
+                "entry_id",
+                self.only if self.only is not None else self.touched,
+            )
         }
         for entry_id in sorted(self.removed & set(digests)):
             _delete_entry(conn, entry_id)
@@ -1630,15 +1706,11 @@ class _Fold:
         return True
 
     def _commit_edges(self, conn: sqlite3.Connection) -> bool:
-        if not self.edges_read or self.edge_state != EDGES_AVAILABLE:
-            return False  # a graph miss, or a graph that has not moved, leaves the stored edges as they were
-        sources = {str(entry_id) for (entry_id,) in conn.execute("SELECT entry_id FROM entries WHERE entry_id = path")}
-        desired = {(src, dst) for src, dst in self.edges if src in sources}
-        stored = {(str(src), str(dst)) for src, dst in conn.execute("SELECT entry_id, target_path FROM membership_edges")}
-        if desired == stored:
+        deleted, inserted = self.edge_changes
+        if not deleted and not inserted:
             return False
-        conn.executemany("DELETE FROM membership_edges WHERE entry_id = ? AND target_path = ?", sorted(stored - desired))
-        conn.executemany("INSERT INTO membership_edges (entry_id, target_path) VALUES (?, ?)", sorted(desired - stored))
+        conn.executemany("DELETE FROM membership_edges WHERE entry_id = ? AND target_path = ?", deleted)
+        conn.executemany("INSERT INTO membership_edges (entry_id, target_path) VALUES (?, ?)", inserted)
         return True
 
     def _meta_updates(self, freshness_stamp: str | None) -> dict[str, str]:
@@ -1810,15 +1882,20 @@ def _membership_edges(vault_root: Path, prove: bool | str = True) -> tuple[str, 
     return result.status, list(result.edges)
 
 
-def _stored(conn: sqlite3.Connection, ids: list[str] | None = None) -> list[_Stored]:
+def _stored(conn: sqlite3.Connection, ids: list[str] | None = None, *, yielding: bool = False) -> list[_Stored]:
     sql = "SELECT entry_id, kind, anchor_kind, path, status, lifecycle_class, source_signature, collection_profile FROM entries"
-    return [_Stored(*row) for row in _selected(conn, sql, "entry_id", ids)]
+    return [_Stored(*row) for row in _selected(conn, sql, "entry_id", ids, yielding=yielding)]
 
 
-def _selected(conn: sqlite3.Connection, sql: str, column: str, keys: list[str] | None) -> Iterable[tuple[Any, ...]]:
-    """The rows of `sql`, a query with no WHERE clause; only those whose `column` is in `keys` when given."""
+def _selected(
+    conn: sqlite3.Connection, sql: str, column: str, keys: list[str] | None, *, yielding: bool = False
+) -> Iterable[tuple[Any, ...]]:
+    """The rows of `sql`, a query with no WHERE clause; only those whose `column` is in `keys` when given.
+
+    `yielding` pauses a read of the whole table for a request in flight (`_scanned`).
+    """
     if keys is None:
-        return conn.execute(sql)
+        return _scanned(conn.execute(sql), yielding)
     return [
         row
         for start in range(0, len(keys), SQL_VARIABLE_CHUNK)
@@ -1827,6 +1904,23 @@ def _selected(conn: sqlite3.Connection, sql: str, column: str, keys: list[str] |
             keys[start : start + SQL_VARIABLE_CHUNK],
         )
     ]
+
+
+def _scanned(cursor: sqlite3.Cursor, yielding: bool) -> Iterable[tuple[Any, ...]]:
+    """The cursor's rows; with `yielding`, `READ_BATCH_ROWS` at a time, with a yield to a request in flight between.
+
+    Only a read outside any write transaction passes `yielding`: a scan paused there holds a WAL read
+    snapshot, which no writer waits on. The yield acts only inside a `foreground_priority.bulk` pass.
+    """
+    if not yielding:
+        return cursor
+    return _batched(cursor)
+
+
+def _batched(cursor: sqlite3.Cursor) -> Iterator[tuple[Any, ...]]:
+    while batch := cursor.fetchmany(READ_BATCH_ROWS):
+        yield from batch
+        foreground_priority.yield_in_bulk()
 
 
 def _delete_entry(conn: sqlite3.Connection, entry_id: str, *, keep_edges: bool = False) -> None:
@@ -1939,6 +2033,7 @@ def ensure_unlisted(
     visible: Callable[[str], bool] | None = None,
     registry_visible: bool = True,
     fold: str = FOLD_INLINE,
+    abstains_on_lag: bool = False,
 ) -> tuple[str, ContextCatalogue | None, bool]:
     """`ensure`, naming only the lag that has no list: `(state, catalogue, unlisted)`.
 
@@ -1959,6 +2054,10 @@ def ensure_unlisted(
     thread to bring them forward, passes `defer`: any movement of the vault
     then answers unlisted with no fold and no scheduling. The scheduled pass
     itself passes `background`.
+
+    `abstains_on_lag` says the reader answers warming while the catalogue is
+    behind by unlisted work, so a background build scheduled for that lag
+    starts without waiting out its gap.
     """
     if fold not in FOLD_MODES:
         raise ValueError(f"unknown fold mode: {fold!r}")
@@ -1967,7 +2066,8 @@ def ensure_unlisted(
     root = Path(vault_root)
     # Anchors are mirrored from the activation index, so it is built and current first.
     state, index, index_stale = working_set_runtime.ensure_index(
-        root, freshness_stamp=freshness_stamp, visible=visible, registry_visible=registry_visible
+        root, freshness_stamp=freshness_stamp, visible=visible, registry_visible=registry_visible,
+        abstains_on_lag=abstains_on_lag,
     )
     if state != READY or index is None:
         return state, None, False
@@ -1976,7 +2076,7 @@ def ensure_unlisted(
         return UNAVAILABLE, None, False
     if not catalogue.built():
         if _managed() and fold != FOLD_BACKGROUND:
-            _schedule(root, freshness_stamp, "not_built")
+            _schedule(root, freshness_stamp, "not_built", cold=True)
             build_record.note_warming(
                 build_record.WAITING_ON_CONTEXT_CATALOGUE, working_set_runtime.background_build_state(root)
             )
@@ -1996,22 +2096,26 @@ def ensure_unlisted(
         with _inline_lock(root.absolute()):
             result = catalogue.update(freshness_stamp=freshness_stamp or None, fill_tags=True)
         return READY, catalogue, index_stale or bool(result.get("unavailable"))
-    unlisted = _advance(root, catalogue, index, freshness_stamp, fold)
+    unlisted = _advance(root, catalogue, index, freshness_stamp, fold, cold=abstains_on_lag)
     return READY, catalogue, unlisted or index_stale
 
 
 def _advance(
-    root: Path, catalogue: ContextCatalogue, index: working_set_index.WorkingSetIndex, freshness_stamp: str, fold: str
+    root: Path, catalogue: ContextCatalogue, index: working_set_index.WorkingSetIndex, freshness_stamp: str, fold: str,
+    *, cold: bool = False,
 ) -> bool:
-    """Fold the freshness delta of a warm catalogue; True when it may be behind by work `pending()` cannot list."""
+    """Fold the freshness delta of a warm catalogue; True when it may be behind by work `pending()` cannot list.
+
+    `cold` starts a pass scheduled for such work without its gap, for a reader that abstains until it lands.
+    """
     # A catalogue from before `entry_tags` serves its rows, marked stale, while one background fold stores the tags.
     if not catalogue.tags_filled():
         # The fill is a full fold, so it also brings in the freshness delta.
-        return _catch_up(root, freshness_stamp, fold, "tags_not_filled")
-    return _advance_delta(root, catalogue, index, freshness_stamp, fold)
+        return _catch_up(root, freshness_stamp, fold, "tags_not_filled", cold=cold)
+    return _advance_delta(root, catalogue, index, freshness_stamp, fold, cold=cold)
 
 
-def _catch_up(root: Path, freshness_stamp: str, fold: str, reason: str) -> bool:
+def _catch_up(root: Path, freshness_stamp: str, fold: str, reason: str, *, cold: bool = False) -> bool:
     """The full fold a catalogue owes: run it here for the scheduled pass, else leave it to that pass.
 
     `reason` names the trigger that the fold logs. True when the catalogue stays behind by work
@@ -2020,12 +2124,13 @@ def _catch_up(root: Path, freshness_stamp: str, fold: str, reason: str) -> bool:
     if fold == FOLD_BACKGROUND:
         return bool(_fold_all(root, freshness_stamp, reason).get("unavailable"))
     if fold == FOLD_INLINE:
-        _schedule(root, freshness_stamp, reason)
+        _schedule(root, freshness_stamp, reason, cold=cold)
     return True
 
 
 def _advance_delta(
-    root: Path, catalogue: ContextCatalogue, index: working_set_index.WorkingSetIndex, freshness_stamp: str, fold: str
+    root: Path, catalogue: ContextCatalogue, index: working_set_index.WorkingSetIndex, freshness_stamp: str, fold: str,
+    *, cold: bool = False,
 ) -> bool:
     """The freshness-delta half of `_advance`."""
     pending = catalogue.pending()
@@ -2039,15 +2144,16 @@ def _advance_delta(
         # Only the vault's one background job may write both the rows and their audit point.
         # An older request snapshot could otherwise publish its rows after a newer fold.
         if fold == FOLD_INLINE:
-            _schedule(root, freshness_stamp, None)
+            _schedule(root, freshness_stamp, None, cold=cold)
             return True
         return _advance_by_store_log(root, catalogue, freshness_stamp)
     checkpoint = _CHECKPOINTS.get(key)
     if checkpoint is None or not _kb_delta_bridges(root):
-        return _catch_up(root, freshness_stamp, fold, "no_checkpoint" if checkpoint is None else "kb_registry_not_live")
+        reason = "no_checkpoint" if checkpoint is None else "kb_registry_not_live"
+        return _catch_up(root, freshness_stamp, fold, reason, cold=cold)
     delta = freshness.delta_since(root, "kb", checkpoint)
     if not delta.complete:
-        return _catch_up(root, freshness_stamp, fold, "delta_incomplete")
+        return _catch_up(root, freshness_stamp, fold, "delta_incomplete", cold=cold)
     if delta.changed or delta.deleted or pending or not mirrored:
         if _fold_delta(
             root, catalogue, delta.changed, delta.deleted, dict(delta.target_signatures), freshness_stamp, fold
@@ -2183,12 +2289,15 @@ def _inline_lock(root: Path) -> threading.Lock:
         return _INLINE_LOCKS.setdefault(root, threading.Lock())
 
 
-def _schedule(root: Path, freshness_stamp: str, reason: str | None) -> None:
+def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: bool = False) -> None:
     """Schedule a whole-vault pass for a named reason, otherwise advance by the store log.
 
     The activation index's scheduler owns the slot, the shutdown binding and the
     thread, so a vault never runs both passes at once and a stopping runtime
-    waits for either one. `reason` names the trigger that the pass logs.
+    waits for either one. `reason` names the trigger that the pass logs. `cold`
+    starts the pass without its gap, for a catalogue that has no rows to serve
+    or a reader that answers warming until the pass lands. A later trigger
+    replaces a pending pass, so the pass that runs records its newer key.
     """
     def advance() -> None:
         if reason is not None:
@@ -2202,6 +2311,7 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None) -> None:
         freshness_stamp=freshness_stamp,
         job=advance,
         label="context catalogue",
+        cold=cold,
     )
 
 
