@@ -1,8 +1,8 @@
 ## 1. Measurement first
 
-- [ ] 1.1 Build the synthetic fixture, the 60 turns and their keys in separate lanes, as the design's Measurement section says, and freeze them before any run.
-- [ ] 1.3 Time the `working_set.profiles` span through `recall_context` on the fixture before the change.
-- [ ] 1.2 Run the old rule on the fixture through `recall_context` at the MCP door and record per-turn served domains.
+- [x] 1.1 Build the synthetic fixture, the 60 turns and their keys in separate lanes, as the design's Measurement section says, and freeze them before any run.
+- [x] 1.3 Time the `working_set.profiles` span through `recall_context` on the fixture before the change.
+- [x] 1.2 Run the old rule on the fixture through `recall_context` at the MCP door and record per-turn served domains.
 
 ## 2. Selection
 
@@ -15,7 +15,7 @@
 
 ## 3. Proof
 
-- [ ] 3.1 Run the D1 arm on the frozen fixture, judge it against 1.2 as the design's bar says, and record the run in the eval-runs collection.
-- [ ] 3.2 Time the same span after the change and record both results.
-- [ ] 3.3 Add a user note.
+- [x] 3.1 Run the D1 arm on the frozen fixture, judge it against 1.2 as the design's bar says, and record the run in the eval-runs collection.
+- [x] 3.2 Time the same span after the change and record both results.
+- [x] 3.3 Add a user note.
 - [ ] 3.4 Sync the delta into the canonical specs and archive the change with `openspec archive`, with the strict gate before and after.

@@ -79,10 +79,10 @@ Selection is deterministic for a fixed encoder and fixture, so one draw answers 
 
 ## Latency
 
-The profile selection stage already has a timing span in `context_views` (`working_set.profiles`). The proof times that span through `recall_context` on the measurement fixture, with a resident encoder, for all 60 turns, before and after the change on the same machine. It reports the median and the 95th percentile of the warm run. D1 skips the keyword query on a fully embedded vault and D4 admits cut domains, so the expected net change is small. The general recall latency gate does not exercise profile selection, so it is not this change's instrument.
+The profile selection stage already has a timing span in `context_views` (`working_set.profiles`). The proof times that span through `recall_context` on the measurement fixture, with a resident encoder, for all 60 turns, before and after the change on the same machine. The stage's cost is dominated by serving a profile, not by selecting one: a turn that serves a profile costs far more than one that serves none, and the keyword query is a small part of either. So the proof reports the stage time separately for turns that serve a profile and turns that serve none, and a median over all turns is not read as a speed-up. The general recall latency gate does not exercise profile selection, so it is not this change's instrument. The cost of serving a profile is existing debt, outside this change.
 
 ## Risks / Trade-offs
 
-- A turn that names a subject only by a rare word that the encoder does not place near the profile loses that profile. The measurement's 36 on-subject turns bound this loss.
+- A turn whose subject the encoder places just under the floor loses that profile when only the keyword reading had reached it. On the fixture this cost recall on both halves and lowered mean F1, while the bar held on test. Restoring those subjects without reopening the vault-size defect needs a floor or chunking change backed by larger-vault data, which is a later change. A keyword route gated on a lower cosine was tried and rejected: its band holds many pages on unrelated subjects whose keyword scores grow with the vault.
 - The lexical-only mode keeps the scale defect. It serves vaults without a resident encoder, which are rare, and `selection` already says `lexical` there. A scale-free keyword score is a later change if that mode matters.
 - `basis` adds about 60 characters per served profile to the block, outside the request's `max_chars`, as profile lines already are.
