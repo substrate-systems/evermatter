@@ -1277,7 +1277,7 @@
         },
         "known_at": {
           "type": "string",
-          "description": "This page by UTC day or second. Omit part."
+          "description": "Page text by day or second. Omit part."
         },
         "part": {
           "enum": [

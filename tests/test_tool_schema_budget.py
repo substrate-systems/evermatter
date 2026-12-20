@@ -227,7 +227,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # 2026-11-25 (legacy arguments on a derived collection).
     "query_records": 1380,
     "read_instructions": 780,
-    "read_page": 1020,
+    "read_page": 1010,
     "recall_context": 3050,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs

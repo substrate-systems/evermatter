@@ -401,7 +401,7 @@ class ReadPage(Wire):
     # The tool description names what `page` takes; a second copy here would cost the ceiling twice.
     page: str
     valid_at: str | None = Field(default=None, description="Current evidence for this date. Omit part.")
-    known_at: str | None = Field(default=None, description="This page by UTC day or second. Omit part.")
+    known_at: str | None = Field(default=None, description="Page text by day or second. Omit part.")
     part: Literal["text", "history", "units", "about", "brief", "trajectory"] | None = Field(
         default=None, description="Use units for edit IDs, about for observations concerning this page.",
     )
