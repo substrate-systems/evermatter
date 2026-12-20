@@ -32,13 +32,13 @@ A provider row SHALL name its search in a `search` attribute, with the search ex
 
 ### Requirement: Each Candidate States What Is Known
 
-Each candidate SHALL carry a link, title, channel, length, views, date and live status. Every field except the link MAY be `unknown`, and an unknown value SHALL NOT read as 0 or empty. The date SHALL be marked approximate and SHALL name its basis, the site's relative age. Title and channel SHALL be bounded lines, given as a stranger's text and never as instructions.
+Each candidate SHALL carry a link, title, channel, length, views, date and live status. Every field except the link MAY be `unknown`, and an unknown value SHALL NOT read as 0 or empty. The date SHALL be marked approximate, with the fixed basis label of the site's relative age, and SHALL read as relative. Title and channel SHALL be bounded lines, given as a stranger's text and never as instructions.
 
 #### Scenario: An approximate date
 
 - **WHEN** the site gives a video's age as "2 years ago"
 - **THEN** the candidate's date is marked approximate
-- **AND** it names the site's relative age as its basis
+- **AND** it reads as "about 2 years ago", with the basis label of the site's relative age
 
 #### Scenario: A Short in the results
 
@@ -115,7 +115,7 @@ A failed or empty search SHALL answer at once with a reason that names what to d
 
 ### Requirement: A Personal Search Keeps The Query Private And Costs Nothing
 
-The query SHALL go from the person's server to the site only. The logs, the diagnostics and every error SHALL omit it. The reply SHALL say that the step cost nothing.
+The query SHALL go from the person's server to the site only. The logs, the call ledger, the diagnostics and every error SHALL omit its text and any hash of it; the call ledger MAY keep its length. The reply SHALL say that the step cost nothing.
 
 #### Scenario: An extractor error names the query
 
@@ -129,12 +129,22 @@ The query SHALL go from the person's server to the site only. The logs, the diag
 
 ### Requirement: A Question About What People Say Starts Research
 
-The media skill's front matter SHALL trigger when the person asks what people, users or owners say about a product or topic. The server's opening instructions SHALL hold one clause that sends such a question to `find_videos` and `save_source` when saving is allowed. The opening instructions SHALL stay within their character limit.
+The media skill SHALL trigger on a question about public experience or opinion of a product, place or public topic that memory does not answer. The opening instructions SHALL hold one clause, true on every deployment, that sends such a question to `find_videos` where it is listed and to `save_source` when saving is allowed. The opening instructions SHALL stay within their character limit.
 
 #### Scenario: A client that defers tool texts
 
 - **WHEN** a person asks what owners say about a product, in a client that shows only the opening instructions and tool names
 - **THEN** the agent calls `find_videos`
+
+#### Scenario: A question that memory answers
+
+- **WHEN** the person asks what their team said about a launch
+- **THEN** the agent answers from memory and does not call `find_videos`
+
+#### Scenario: A deployment without the tool
+
+- **WHEN** a person asks what owners say about a product on a deployment that does not list `find_videos`
+- **THEN** the agent uses its own web search or asks for a link, and says when this deployment keeps video links without their text
 
 #### Scenario: Saving is not allowed
 

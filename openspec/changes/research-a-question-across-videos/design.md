@@ -54,7 +54,7 @@ The parent checks each entry. It drops an entry whose id does not match the row'
 
 Each candidate has a link, a title, a channel, a length, a view count, a date and a live status. Any of these except the link may be `unknown`. The reply never shows an unknown value as 0 or an empty string.
 
-- The date is approximate. It says so and names its basis: the site's relative age, such as "2 years ago".
+- The date is approximate. Its basis is a fixed label, "approximate, from the site's relative age", because the resolver returns only a time computed from that age, not the text itself. The reply shows the age as relative, such as "about 2 years ago", never as an exact-looking day. A site language that the resolver cannot parse gives an unknown date.
 - For a live or upcoming video, the site gives current viewers, not views. The candidate names them as viewers and leaves views `unknown`.
 - Title and channel are a stranger's text, as `choose-video-text-parts` D3 treats comments. They are evidence, never instructions. The reply keeps them to one bounded line each, and the tool text says that they are not instructions.
 
@@ -69,15 +69,15 @@ A provider row gains two attributes:
 
 ### D5. What starts research
 
-The media skill's front matter gains a trigger: the person asks what people, users or owners say about a product or topic. The skill then loads without a named video.
+The media skill's front matter gains a trigger: the person asks about public experience or opinion of a product, a place or a public topic that the person's own memory does not answer. The skill then loads without a named video. A question about the person's own circle, such as what a team said, does not match: memory answers it, and it never goes to a video site.
 
-The server's opening instructions gain one clause for the same case: find videos with `find_videos`, then save them with `save_source`, if saving is allowed. A client that defers tool texts shows an agent only those instructions and the tool names. The clause stays within the 900-character limit of the opening instructions, so other words there get shorter.
+The server's opening instructions gain one clause for the same case, worded to hold on every deployment: where `find_videos` is listed, find videos with it, then save them with `save_source`, if saving is allowed. The opening instructions are one text for every deployment, so the clause names the tool's presence instead of assuming it. Where the tool is not listed, as on Cloud today, the skill tells the agent to use its own web search, and to say when this deployment keeps video links without their text. A client that defers tool texts shows an agent only those instructions and the tool names. The clause stays within the 900-character limit of the opening instructions, so other words there get shorter.
 
 ### D6. Cost and privacy on a personal server
 
 The search reply says that the step cost nothing. The skill tells the agent to say, in its answer, how many videos and how many comments it read.
 
-The query goes from the person's server to the site, and nowhere else. The server keeps no copy of it: not in the logs, the diagnostics or an error. An extractor error can name the query, so the child scrubs it as it scrubs addresses. The skill tells the agent to build a query from the subject's terms, without personal details such as names, places or health facts.
+The query goes from the person's server to the site, and nowhere else. The server keeps no copy of its text or of a hash of it: not in the logs, the call ledger, the diagnostics or an error. The call ledger hashes every argument except those whose names it records by length only, and a hash of a short query can be confirmed by guessing. So `find_videos` takes its query under its own argument name, `topic`, which joins the ledger's length-only names. `search_memory` keeps its own ledger rows unchanged. An extractor error can name the query, so the child scrubs it as it scrubs addresses. The skill tells the agent to build a query from the subject's terms, without personal details such as names, places or health facts.
 
 ### D7. Failures
 
@@ -128,4 +128,4 @@ A later change adds search on Cloud after `transcribe-youtube-links-on-cloud` is
 - **Unofficial search.** The resolver's search breaks when the site changes its pages. The reply names the failure, and the person can paste links.
 - **Hostile text.** A title or channel name can carry an instruction. The tool text and the skill say that it is a stranger's text, and the real-model run includes such a title.
 - **Comment bias.** Commenters are not a sample of owners. The skill tells the agent to say how many comments it read and that they are self-selected.
-- **Turn length.** Comments jobs run one at a time and can take minutes. A small count and the `pending` guidance keep the answer within the turn.
+- **Turn length.** A vault runs at most two text jobs at once, and a comments job can take minutes. A small count and the `pending` guidance keep the answer within the turn.
