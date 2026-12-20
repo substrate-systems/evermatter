@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Iterable
@@ -43,9 +44,14 @@ def require_same_run(path: Path, stored: dict, now: dict, keys: Iterable[str]) -
 def checkout_state(repo: Path = REPO_ROOT, *, require_checkout: bool = False) -> dict:
     """The product checkout under test: its commit, the tags on that commit, and whether it has changes."""
 
+    # Git's repository, index and config overrides can redirect even a command with an explicit -C.
+    env = None
+    if require_checkout:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
     def git(*args: str) -> str:
         done = subprocess.run(  # noqa: S603 - fixed argv
-            ["git", "-C", str(repo), *args], capture_output=True, text=True
+            ["git", "-C", str(repo), *args], capture_output=True, text=True, env=env
         )
         if require_checkout and done.returncode:
             raise SystemExit(f"cannot verify the product checkout with git {args[0]} in {repo}")
@@ -57,10 +63,19 @@ def checkout_state(repo: Path = REPO_ROOT, *, require_checkout: bool = False) ->
     revision = git("rev-parse", "--verify", "HEAD")
     if require_checkout and not revision:
         raise SystemExit(f"cannot verify the product revision in {repo}")
+    # A local status.showUntrackedFiles or submodule policy must not hide a different product.
+    flags = ("--untracked-files=all", "--ignore-submodules=none") if require_checkout else ()
+    dirty = bool(git("status", "--porcelain", *flags))
+    if require_checkout and not dirty:
+        # Status also hides files that only .git/info/exclude or core.excludesFile ignore,
+        # and edits to entries flagged assume-unchanged or skip-worktree (any tag but H).
+        dirty = bool(git("ls-files", "--others", "--exclude-per-directory=.gitignore")) or any(
+            not line.startswith("H ") for line in git("ls-files", "-v").splitlines()
+        )
     return {
         "product_revision": revision,
         "product_tags": git("tag", "--points-at", "HEAD").split(),
-        "product_dirty": bool(git("status", "--porcelain")),
+        "product_dirty": dirty,
     }
 
 

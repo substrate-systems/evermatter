@@ -45,6 +45,7 @@ def extract(transcript: Path, result_chars: int | None = RESULT_CHARS) -> dict:
         "steps": steps,
         "answer": None,
         "result_subtypes": [],
+        "init_sources": [],
         "results": [],
         "hooks": [],
         "launcher": [],
@@ -61,7 +62,9 @@ def extract(transcript: Path, result_chars: int | None = RESULT_CHARS) -> dict:
         if not isinstance(event, dict):
             continue
         kind = event.get("type")
-        if kind == "assistant":
+        if kind == "system" and event.get("subtype") == "init":
+            out["init_sources"].append(event.get("apiKeySource"))
+        elif kind == "assistant":
             for block in (event.get("message") or {}).get("content") or []:
                 if block.get("type") == "text" and block.get("text", "").strip():
                     steps.append({"kind": "text", "text": block["text"]})

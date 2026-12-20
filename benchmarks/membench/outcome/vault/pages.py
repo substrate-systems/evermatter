@@ -313,6 +313,10 @@ def saved_pages(steps: list[dict]) -> list[str]:
     return paths
 
 
+# Documented terminal result subtypes whose total_cost_usd the CLI keeps; any other result keeps the full reservation.
+SETTLED_SUBTYPES = frozenset({"success", "error_max_turns", run.BUDGET_STOP})
+
+
 def _pass_record(
     build_dir: Path,
     config: dict,
@@ -421,7 +425,15 @@ def _pass_record(
     results = traced.get("results", [])
     if len(results) != 1:
         failure = failure or "session needs exactly one terminal result to verify spend"
-    elif not log.init or billing.of_key_source(log.init.get("apiKeySource")) != "subscription":
+    elif results[0]["subtype"] not in SETTLED_SUBTYPES:
+        # A crash result (error_during_execution) can reset the CLI's counters to zero; an unknown one is not trusted.
+        failure = failure or "execution failed with incomplete cost counters"
+    elif (
+        not log.init
+        or billing.of_key_source(log.init.get("apiKeySource")) != "subscription"
+        # A builder sends exactly one turn. The session log retains only the first init.
+        or traced["init_sources"] != [log.init["apiKeySource"]]
+    ):
         failure = failure or "session did not verify its launch and billing context"
     else:
         amount = results[0]["total_cost_usd"]

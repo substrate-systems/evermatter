@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -128,12 +129,15 @@ def _build_harness(monkeypatch, *, over_cap=1, mutate=None, create=True):
             self.prompt = prompt
             log.results = 1
             log.init = {"apiKeySource": "none"}
+            init = {"type": "system", "subtype": "init", **log.init}
             if len(sessions) == 1:
                 _transcript(
                     self.transcript,
                     [
+                        init,
                         {
                             "type": "result",
+                            "subtype": "success",
                             "total_cost_usd": 0.1,
                             "structured_output": {"page_type": "insight", "subjects": SUBJECTS},
                         },
@@ -143,7 +147,7 @@ def _build_harness(monkeypatch, *, over_cap=1, mutate=None, create=True):
             vault = self.cwd.parent / "work" / "vault"
             if mutate:
                 _write(vault / mutate, "Changed serving input")
-            events = []
+            events = [init]
             for n in range(4):
                 path = f"Pages/sample-{n}.md"
                 body = "additional detail " * 80 if n < over_cap else "short"
@@ -160,7 +164,10 @@ def _build_harness(monkeypatch, *, over_cap=1, mutate=None, create=True):
                         id_=str(n),
                     )
                 )
-            _transcript(self.transcript, events + [{"type": "result", "total_cost_usd": 0.1}])
+            _transcript(
+                self.transcript,
+                events + [{"type": "result", "subtype": "success", "total_cost_usd": 0.1}],
+            )
             return "Saved subjects"
 
         def close(self):
@@ -817,6 +824,9 @@ def test_overrun_keeps_the_actual_cost_without_publishing(
         ({"total_cost_usd": float("inf")}, 0, "finite nonnegative cost"),
         ({"total_cost_usd": "0"}, 0, "finite nonnegative cost"),
         ({"total_cost_usd": 0.60}, 7, "exited with status 7"),
+        ({"total_cost_usd": 0, "subtype": "error_during_execution"}, 0, "incomplete cost"),
+        ({"total_cost_usd": 0, "subtype": "error_during_execution"}, 7, "incomplete cost"),
+        ({"total_cost_usd": 0, "subtype": "error_from_a_newer_cli"}, 0, "incomplete cost"),
     ],
 )
 def test_builder_refuses_unaccounted_spend_and_keeps_failed_pass(
@@ -832,13 +842,13 @@ def test_builder_refuses_unaccounted_spend_and_keeps_failed_pass(
     class UnverifiedSession(run.ClaudeSession):
         def send(self, prompt, log, timeout):
             result = super().send(prompt, log, timeout)
-            terminal = json.loads(self.transcript.read_text())
+            init, terminal = map(json.loads, self.transcript.read_text().splitlines())
             terminal.pop("total_cost_usd")
             if cost_fields is None:
                 log.results = 0
                 _transcript(self.transcript, [])
             else:
-                _transcript(self.transcript, [{**terminal, **cost_fields}])
+                _transcript(self.transcript, [init, {**terminal, **cost_fields}])
             return result
 
         def close(self):
@@ -858,7 +868,7 @@ def test_builder_refuses_unaccounted_spend_and_keeps_failed_pass(
     assert len(sessions) == 1
     (staged,) = (tmp_path / "out" / "pages").iterdir()
     refusal = json.loads((staged / "build-refused.json").read_text())
-    expected_cost = 0.60 if status == 7 else None
+    expected_cost = 0.60 if cost_fields == {"total_cost_usd": 0.60} else None
     debit = 0.5 if expected_cost is None else expected_cost
     assert refusal["budget_committed_usd"] == debit
     (failed,) = refusal["sessions"]
@@ -867,6 +877,35 @@ def test_builder_refuses_unaccounted_spend_and_keeps_failed_pass(
     assert failed["spend_verified"] is (expected_cost is not None)
     assert failed["budget_debit_usd"] == debit
     assert json.loads((staged / "sessions" / "pass-1" / "session.json").read_text()) == failed
+
+
+def test_changed_billing_source_keeps_the_full_reservation(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "out")
+    sessions, _ = _build_harness(monkeypatch)
+
+    class ChangedBilling(run.ClaudeSession):
+        def send(self, prompt, log, timeout):
+            reply = super().send(prompt, log, timeout)
+            init, terminal = map(json.loads, self.transcript.read_text().splitlines())
+            _transcript(
+                self.transcript, [init, {**init, "apiKeySource": "ANTHROPIC_API_KEY"}, terminal]
+            )
+            return reply
+
+    monkeypatch.setattr(run, "ClaudeSession", ChangedBilling)
+    with pytest.raises(pages.BuildError, match="billing context"):
+        pages.build_pages(
+            _inputs(tmp_path),
+            ARM_ENV,
+            pages.BuildSettings(4, 4, 0.5),
+            model="builder",
+            effort="high",
+            total_budget_usd=1,
+        )
+    (session,) = sessions
+    receipt = json.loads((session.cwd.parent / "build-refused.json").read_text())
+    assert receipt["budget_committed_usd"] == 0.5
+    assert receipt["sessions"][0]["cost_usd"] is None
 
 
 def test_interrupted_builder_keeps_the_exact_prelaunch_reservation(tmp_path, monkeypatch):
@@ -907,6 +946,55 @@ def test_source_archive_cannot_inherit_a_clean_product_revision(tmp_path):
         run.record.checkout_state(tmp_path, require_checkout=True)
 
 
+def _hide_exclude(repo, home):
+    _write(repo / "module.py", "value = 1")
+    _write(repo / ".git" / "info" / "exclude", "module.py\n")
+
+
+def _hide_global_exclude(repo, home):
+    _write(repo / "module.py", "value = 1")
+    _write(home / "ignore", "module.py\n")
+    subprocess.run(
+        ["git", "config", "core.excludesFile", str(home / "ignore")], cwd=repo, check=True
+    )
+
+
+def _hide_untracked_setting(repo, home):
+    subprocess.run(["git", "config", "status.showUntrackedFiles", "no"], cwd=repo, check=True)
+    _write(repo / "module.py", "value = 1")
+
+
+def _hide_assume_unchanged(repo, home):
+    _write(repo / "tracked.py", "value = 2")
+    subprocess.run(
+        ["git", "update-index", "--assume-unchanged", "tracked.py"], cwd=repo, check=True
+    )
+
+
+@pytest.mark.parametrize(
+    "hide", [_hide_exclude, _hide_global_exclude, _hide_untracked_setting, _hide_assume_unchanged]
+)
+def test_locally_hidden_product_change_invalidates_the_comparison(tmp_path, monkeypatch, hide):
+    repo, home = tmp_path / "product", tmp_path / "home"
+    home.mkdir()
+    _write(repo / "tracked.py", "value = 1")
+    _write(repo / ".gitignore", "build/\n")
+    for args in (
+        ["init", "--quiet"],
+        ["add", "."],
+        ["-c", "user.name=Sample", "-c", "user.email=sample@example.invalid"]
+        + ["-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture"],
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    _write(repo / "build" / "generated.py", "value = 3")
+    assert not run.record.checkout_state(repo, require_checkout=True)["product_dirty"]
+    hide(repo, home)
+    assert run.record.checkout_state(repo, require_checkout=True)["product_dirty"]
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "nonexistent"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
+    assert run.record.checkout_state(repo, require_checkout=True)["product_dirty"]
+
+
 @pytest.mark.parametrize(("cost", "total"), [(0, 0.5), (0.13454, 0.63451)])
 def test_builder_debits_verified_cost_at_full_precision(tmp_path, monkeypatch, cost, total):
     monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "out")
@@ -916,8 +1004,8 @@ def test_builder_debits_verified_cost_at_full_precision(tmp_path, monkeypatch, c
         def send(self, prompt, log, timeout):
             result = super().send(prompt, log, timeout)
             if len(sessions) == 1:
-                terminal = json.loads(self.transcript.read_text())
-                _transcript(self.transcript, [{**terminal, "total_cost_usd": cost}])
+                init, terminal = map(json.loads, self.transcript.read_text().splitlines())
+                _transcript(self.transcript, [init, {**terminal, "total_cost_usd": cost}])
             return result
 
     monkeypatch.setattr(run, "ClaudeSession", ReportedCostSession)
