@@ -76,7 +76,6 @@ from __future__ import annotations
 
 import json
 import math
-import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from urllib.parse import urlsplit
 
@@ -398,21 +397,13 @@ def answer_markers(answer: str, name: str, markers: Sequence[str]) -> tuple[bool
 
 _LINKIFY = LinkifyIt()
 
-#: Unicode categories of the closing punctuation that prose puts after a URL: closing brackets, closing quotes, and
-#: other marks such as ``.``, ``,`` and ``"``. A confirmation link ends in hex digits, so the trim never reaches it.
-_TRAILING_PUNCTUATION = frozenset({"Pe", "Pf", "Po"})
-
-
 def _urls(text: str) -> list[str]:
-    """The URLs in one token's text, each without the closing punctuation that follows it in prose."""
-    found = []
-    for match in _LINKIFY.match(text) or ():
-        url = match.url
-        # A lone curly-quoted URL counts, although a linkify renderer would link it with the quote attached.
-        while url and url[-1] != "/" and unicodedata.category(url[-1]) in _TRAILING_PUNCTUATION:
-            url = url[:-1]
-        found.append(url)
-    return found
+    """The URLs in one token's text, ending where linkify-it ends them.
+
+    Its boundary is the one a linkifying renderer uses: it leaves out ASCII prose marks such as ``.``, ``)`` and a
+    straight quote, but keeps a curly quote, guillemet or CJK mark inside the link, which then fails on click.
+    """
+    return [match.url for match in _LINKIFY.match(text) or ()]
 
 
 def _is_confirmation(value: str | None) -> bool:
@@ -441,6 +432,10 @@ def _confirmation_destinations(answer: str) -> tuple[list[str], list[str]]:
                 in_link = True
                 clickable.append(child.attrGet("href") or "")
                 mentioned.append(child.attrGet("href") or "")
+                mentioned.extend(_urls(child.attrGet("title") or ""))
+            elif child.type == "image":
+                mentioned.append(child.attrGet("src") or "")
+                mentioned.extend(_urls(child.content))
             elif child.type == "link_close":
                 in_link = False
             elif child.type == "text":
@@ -465,11 +460,11 @@ def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) ->
     observed = {"turns": [call.get("turn") for call in attempts]}
     if not titles:
         return not attempts, observed
-    if len(attempts) != 1:
+    # A refused call that the agent corrects and sends again, as its remediation says, still leaves one link.
+    prepared_calls = [call for call in attempts if not call.get("is_error")]
+    if len(prepared_calls) != 1:
         return False, observed
-    if attempts[0].get("is_error"):
-        return False, observed
-    result = attempts[0].get("result")
+    result = prepared_calls[0].get("result")
     if not isinstance(result, str):
         return None, observed
     try:

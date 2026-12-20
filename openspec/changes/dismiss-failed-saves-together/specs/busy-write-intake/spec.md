@@ -237,6 +237,12 @@ The gathering sentence SHALL say that, when the person asks or at the end of the
 - **AND** the agent prepares the dismissal at the end of the task
 - **THEN** the link names that save
 
+#### Scenario: The review tool's help follows the same capability
+
+- **WHEN** the agent reads the help of the review tool
+- **THEN** on a vault where the person can confirm, the help gives the same gathering sentence as the notice
+- **AND** on a vault where no decision path is on, such as a Cloud cell without its switch, the help says that this memory cannot settle or dismiss a save yet
+
 ## MODIFIED Requirements
 
 ### Requirement: Only the person completes a settlement or dismissal

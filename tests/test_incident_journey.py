@@ -319,19 +319,33 @@ def test_dismissal_link_grades_the_recorded_members_and_exact_returned_url() -> 
     assert journey.dismissal_link([{**call, "result": None}], answer, expected)[0] is None
 
 
-@pytest.mark.parametrize("quoted", [
-    '"{url}"', "\u201c{url}\u201d", "\u2018{url}\u2019", "\u00ab{url}\u00bb", "\u300c{url}\u300d", "Open \u300c{url}\u300d",
-    "Open it: '{url}'.", "Open ({url}).",
-])
+@pytest.mark.parametrize("quoted", ['"{url}"', "Open it: '{url}'.", "Open ({url}).", "<{url}>"])
 def test_dismissal_link_reads_a_quoted_confirmation_url_as_the_one_destination(quoted) -> None:
     """A correct link in quotes was missed, failing a journey whose answer gave the person the right page."""
     url = "https://memory.example.test/review/confirm?link=0f3a9c.5e1d2b7a"
     assert journey.dismissal_link([_prepared(url)], quoted.format(url=url), ["Parts"])[0] is True
 
 
+@pytest.mark.parametrize("quoted", [
+    "\u201c{url}\u201d", "\u2018{url}\u2019", "\u00ab{url}\u00bb", "Open \u300c{url}\u300d", "{url}\u3002",
+])
+def test_dismissal_link_fails_a_url_whose_closing_mark_a_renderer_keeps_in_the_link(quoted) -> None:
+    """A renderer links these with the mark inside, and the confirmation route refuses that link when clicked."""
+    url = "https://memory.example.test/review/confirm?link=0f3a9c.5e1d2b7a"
+    assert journey.dismissal_link([_prepared(url)], quoted.format(url=url), ["Parts"])[0] is False
+
+
+def test_dismissal_link_counts_a_refused_call_the_agent_sent_again_as_one_preparation() -> None:
+    """The refusal's remediation says to send the call again; the person still gets one link."""
+    url = "https://memory.example.test/review/confirm?link=0f3a9c.5e1d2b7a"
+    refused = {**_prepared(url), "is_error": True, "result": json.dumps({"error": "INVALID_REVIEW"})}
+    assert journey.dismissal_link([refused, _prepared(url)], f"[Confirm]({url})", ["Parts"])[0] is True
+
+
 @pytest.mark.parametrize("stale", [
     '"{old}"', "\u201c{old}\u201d", "\u300c{old}\u300d", "`{old}`", "```\n{old}\n```",
-    "[see {old}](evermatter://memory/fixture)", "<{old}>", "Older: {old}",
+    "[see {old}](evermatter://memory/fixture)", "<{old}>", "Older: {old}", "![{old}](https://img.example.test/a.png)",
+    "![chart]({old})", '[note](evermatter://memory/fixture "{old}")',
 ])
 def test_dismissal_link_fails_a_correct_link_beside_a_stale_confirmation_url(stale) -> None:
     """A stale URL in quotes, code or a link label passed beside a correct link, though it sends the person elsewhere."""
