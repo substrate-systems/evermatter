@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from evermatter import recall_summary
+from evermatter import recall_summary, vocabulary_delta
 
 #: Every recall summary ends by naming the vault that answered (name-the-serving-vault): an unlabelled
 #: personal install calls itself so. These cases check the sentence before that name.
@@ -236,6 +236,20 @@ class TestUserSummary:
 class TestLimits:
     def test_out_of_time(self):
         packet = _packet(request_budget={"applied": True, "seconds": 6.0})
+        recall_summary.attach(packet)
+        assert packet["limits"] == ["Memory ran out of time, so part of it was not searched."]
+
+    @pytest.mark.parametrize("stage_list", ["skipped", "truncated"])
+    def test_vocabulary_notice_cut_alone_does_not_limit_search(self, stage_list):
+        baseline = _packet()
+        recall_summary.attach(baseline)
+        budget = {"applied": True, stage_list: [vocabulary_delta.STAGE]}
+        packet = _packet(request_budget=budget)
+        recall_summary.attach(packet)
+        assert "limits" not in packet
+        assert packet["user_summary"] == baseline["user_summary"]
+
+        budget[stage_list].append("working_set.lexical")
         recall_summary.attach(packet)
         assert packet["limits"] == ["Memory ran out of time, so part of it was not searched."]
 
