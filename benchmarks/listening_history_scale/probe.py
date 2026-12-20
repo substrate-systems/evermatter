@@ -429,8 +429,11 @@ def test_listening_history_at_scale(service, origin, silent, monkeypatch):
         last = [newest]
         report["quiet_cycles"] = cycles(root, origin, collection, last, len(plays), new_listen=False)
         report["one_listen_cycles"] = cycles(root, origin, collection, last, len(plays) + CYCLES, new_listen=True)
-        report["marked"] = call(root, "record_memory", action="query", collection=collection, limit=1, filters=[
-            {"column": "play_counted", "op": "eq", "value": False}])["total_matched"]
+        # Counted through the week rollup: a filter on play_counted has no index and walks every row.
+        weeks, _, _ = grouped(root, collection, {
+            "version": 1, "group_by": [{"field": "listened_at", "bucket": "week"}, {"field": "artist"},
+                                       {"field": "play_counted"}], "aggregates": {"plays": {"op": "count"}}})
+        report["marked"] = sum(group["plays"] for group in weeks if group.get("play_counted") is False)
         report["config"]["duplicates"] = sum(play[4] for play in plays)
         mixed_release(root, collection)
         report["mixed"] = {name: timed(question) for name, question in asked.items()}
