@@ -334,12 +334,22 @@
     }
   },
   "decide_review_item": {
-    "description": "Record the person's review decision.",
+    "description": "Decide a review item.",
     "inputSchema": {
       "properties": {
         "review_item": {
-          "description": "A list_review_items id, advisory ref or kept-save ref.",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "Review id, advisory ref or kept-save ref. Dismiss takes a list of kept-save refs."
         },
         "decision": {
           "enum": [
@@ -363,22 +373,21 @@
         },
         "until": {
           "type": "string",
-          "description": "Date the snooze ends."
+          "description": "Snooze end date."
         },
         "why": {
           "type": "string"
         },
         "relation": {
           "type": "string",
-          "description": "For accept, choose if several are offered."
+          "description": "For accept, choose an offered relation."
         },
         "vocabulary_ref": {
           "type": "string",
-          "description": "The new relation's decision ref."
+          "description": "New relation decision ref."
         },
         "vocabulary_fingerprint": {
-          "type": "string",
-          "description": "Fingerprint of that decision."
+          "type": "string"
         },
         "detail": {
           "enum": [

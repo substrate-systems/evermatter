@@ -827,6 +827,7 @@ def test_a_corrected_update_that_lands_leaves_the_failed_update_named_for_the_pe
     assert failed["error"]["code"] == "STALE_ITEM"
     assert notice is not None and _counts(notice) == "1 save failed; see review."
     assert write_intake_settle.DISMISSAL_OFFER in notice
+    assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
 
 
 def test_an_unrelated_edit_to_the_same_note_does_not_clear_a_failed_edit(
@@ -874,6 +875,7 @@ def test_an_unrelated_observation_on_the_same_note_does_not_clear_a_failed_obser
     assert _counts(notice) == "1 save failed; see review."
     named = next(line for line in notice.splitlines() if line.startswith("Earlier, "))
     assert write_intake_settle.DISMISSAL_OFFER in named
+    assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
 
 
 _OTHER_PAGE = "Knowledge Base/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
@@ -1003,6 +1005,7 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     said = {line.split('"')[1]: line for line in notice if line.startswith(("Earlier, ", "Not confirmed"))}
     assert "Correct it and send it again" in said["Refused note"]
     assert write_intake_settle.DISMISSAL_OFFER in said["Refused note"]
+    assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
     # An unmarked unknown row reads as read-first: the agent sends nothing until the person has heard what it holds.
     assert "you sent this save in this conversation" in said["Unconfirmed note"]
     assert "Correct it" not in said["Unconfirmed note"]

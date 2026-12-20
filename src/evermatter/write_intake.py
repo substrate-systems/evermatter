@@ -4471,7 +4471,7 @@ def _later_save_next_step(count: int) -> str:
             "only what is missing again.")
 
 
-def _unsettled_sentence(names: list[str], own: int, own_failed: int,
+def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
                         later_names: Sequence[str] = (), later: int = 0) -> str:
     """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics."""
@@ -4507,11 +4507,10 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int,
         each = _plural(kept, "it", "each one")
         sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
                          f"named, then redeem {each} with the call in its entry.")
-    if own_failed and not cloud:
-        # The agent prepares a dismissal and only the person confirms it; the local command is in the diagnostics.
-        from .write_intake_settle import DISMISSAL_OFFER
+    if can_gather and not cloud:
+        from .write_intake_settle import DISMISSAL_GATHER
 
-        sentences.append(DISMISSAL_OFFER)
+        sentences.append(DISMISSAL_GATHER)
     return " ".join(sentences)
 
 
@@ -4690,8 +4689,14 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     rows = (sorted(failed_rows, key=lambda row: -row["seq"])
             + sorted(kept_rows, key=lambda row: -row["seq"])
             + sorted(queued_rows, key=lambda row: row["seq"]))
+    from .write_intake_settle import shared_dismissal_allowed
+
     saves = []
+    can_gather = False
     for row in rows[:_UNSETTLED_LIMIT]:
+        can_gather |= row["state"] in (FAILED, KEPT) and shared_dismissal_allowed(
+            row["error_code"], row["commit_reached"],
+        )
         save = {"ref": ref_for(row["id"]), "state": row["state"],
                 **({"title": row["title"]} if isinstance(row["title"], str) and row["title"].strip()
                    else {"command": _listed_tool(row["command"])})}
@@ -4724,7 +4729,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     summary = _unsettled_sentence(
         [names[save["ref"]] for save in saves
          if save["state"] != KEPT and not (later and save.get("later_save"))],
-        own - later, own_failed,
+        own - later, can_gather,
         [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
         later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
     )

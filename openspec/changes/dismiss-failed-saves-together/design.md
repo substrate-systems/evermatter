@@ -224,7 +224,7 @@ Reasons:
 - One command per job: `triage_memory` decides one review item; `dismiss_saves` prepares one shared dismissal.
 - A new wire argument costs a full property with its own description, and the agent must learn two ways to name a save.
 
-The listed surface grows by the bytes of the list form and the added words, expected under 100 B but not yet measured. The implementation measures it with `scripts/measure-tool-schema-bytes.py`. It then raises the `decide_review_item` ceiling and `TOTAL_BUDGET` by the measured growth, rounded up to 10 B, with a comment line that names this change, as the test's header asks. The other text of `decide_review_item` carries read-first wording that a real-model run proved, so this change does not trim it.
+The list form fits the existing tool and catalogue limits. Measure both with `scripts/measure-tool-schema-bytes.py`. Keep the instructions about reading the target before settling a save.
 
 ### 12. Cloud cells
 

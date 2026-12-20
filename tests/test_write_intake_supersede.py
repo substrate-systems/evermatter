@@ -718,3 +718,4 @@ def test_the_save_notice_carries_the_later_save_step_for_a_marked_failure(
         assert "send only what is missing" in named
         assert "send it again" not in named
         assert write_intake_settle.DISMISSAL_OFFER in named
+        assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1

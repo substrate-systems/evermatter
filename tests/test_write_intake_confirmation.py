@@ -16,10 +16,17 @@ from test_session_oauth import _proxy
 from test_write_intake import _send
 from test_write_intake_files import _OWNER, _after_the_grace
 from test_write_intake_redeem import _kept_remember
-from test_write_intake_settle import _prepare, _row, _unknown_remember
+from test_write_intake_settle import (
+    _failed_saves,
+    _intake_rows,
+    _prepare,
+    _prepare_dismissals,
+    _row,
+    _unknown_remember,
+)
 from test_write_no_loss import _command
 
-from evermatter import write_intake, write_intake_settle, write_intake_sweep
+from evermatter import write_intake, write_intake_access, write_intake_settle, write_intake_sweep
 from evermatter.cli_ops import OpError
 
 BASE_URL = "https://memory.example"
@@ -234,3 +241,67 @@ def test_a_stale_expiry_marker_without_a_file_link_leaves_confirmation_valid(vau
 
     assert browser.post(CONFIRM_PATH, data=form.fields).status_code == 200
     assert _row(vault) is None
+
+
+def test_shared_form_bounds_and_escapes_contents_and_requires_the_owner(vault, browser):
+    first, follow_up, last = _failed_saves(vault, 3)
+    title = "<script>title()</script>"
+    why = "<script>why()</script>"
+    argument = "<script>input()</script>" + "é" * (512 * 1024) + "beyond cut"
+    with write_intake._write(vault) as conn:
+        intake_id = first.removeprefix(write_intake.REF_PREFIX)
+        conn.execute("UPDATE intake_titles SET title = ? WHERE seq = (SELECT seq FROM intake WHERE id = ?)",
+                     (title, intake_id))
+        conn.execute("UPDATE intake SET arguments = ? WHERE id = ?",
+                     (json.dumps({"content": argument}, ensure_ascii=False), intake_id))
+        conn.execute("UPDATE intake SET error_code = ?, commit_reached = 1, error = ? WHERE id = ?",
+                     (write_intake_access.CONFIRMED_CLEANUP, json.dumps({"message": "Follow-up detail."}),
+                      follow_up.removeprefix(write_intake.REF_PREFIX)))
+        conn.execute("UPDATE intake SET arguments = NULL WHERE id = ?",
+                     (last.removeprefix(write_intake.REF_PREFIX),))
+    prepared = _prepare_dismissals(vault, [first, follow_up, last], why=why)
+
+    state = _begin(browser, prepared)
+    login = _preview(browser, state)
+    form = _Form()
+    form.feed(login.text)
+
+    assert "Remove 3 saves" in login.text
+    assert "1 of them saved, but a follow-up step failed." in prepared["for_the_person"]
+    assert login.text.index("Saved; a follow-up step failed.") < login.text.index("Follow-up detail.")
+    assert "Input shortened. Ask your assistant to prepare this save alone to see all of it." in login.text
+    assert "Input not kept" in login.text
+    assert "beyond cut" not in login.text
+    assert 4000 < login.text.count("é") * 2 <= 4096
+    assert "script" not in form.tags
+    for value in ("title", "why", "input"):
+        assert f"&lt;script&gt;{value}()&lt;/script&gt;" in login.text
+    before = _intake_rows(vault)
+    with TestClient(browser.app, base_url=BASE_URL) as other:
+        for headers in ({}, {"Authorization": "Bearer mcp-session"}, {"Authorization": "Bearer rest-key"}):
+            assert other.post(CONFIRM_PATH, data=form.fields, headers=headers).status_code == 403
+            assert _intake_rows(vault) == before
+
+    completed = browser.post(CONFIRM_PATH, data=form.fields)
+
+    assert completed.status_code == 200 and "Removed 3 saves." in completed.text
+    assert _intake_rows(vault) == {}
+    assert browser.post(CONFIRM_PATH, data=form.fields).status_code == 403
+
+
+def test_a_save_that_changes_after_the_shared_preview_is_named_on_the_result_page(vault, browser):
+    first, second = _failed_saves(vault, 2)
+    prepared = _prepare_dismissals(vault, [first, second])
+    form = _Form()
+    form.feed(_preview(browser, _begin(browser, prepared)).text)
+    with write_intake._write(vault) as conn:
+        conn.execute("UPDATE intake SET later_save_at = 1, updated_at = updated_at + 1 WHERE id = ?",
+                     (first.removeprefix(write_intake.REF_PREFIX),))
+
+    completed = browser.post(CONFIRM_PATH, data=form.fields)
+
+    assert completed.status_code == 200
+    assert "Removed 1 save." in completed.text
+    assert "Sample save 1. Changed after this link was made." in completed.text
+    assert "Ask your assistant for a new link" in completed.text
+    assert list(_intake_rows(vault)) == [first]

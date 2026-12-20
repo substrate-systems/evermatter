@@ -1206,7 +1206,7 @@ def test_unsettled_saves_stay_on_every_reply_until_they_settle(vault: Path, mana
     assert later["unsettled_writes"]["failed"] == 1
     assert "1 save from earlier is not confirmed" in later["user_summary"]
     assert "before you tell the user it is saved." in later["user_summary"]
-    assert write_intake_settle.DISMISSAL_OFFER in later["user_summary"]
+    assert later["unsettled_writes"]["summary"].count(write_intake_settle.DISMISSAL_GATHER) == 1
     assert "evermatter" not in later["user_summary"].split("before you tell the user it is saved.")[1]
     assert later["unsettled_writes"]["diagnostics"]["dismiss_command"] == "evermatter intake dismiss <ref>"
     recalled = _send(_command("activate_context"), vault, {"turn": "What changed in the rollout plan?"}, scope=None)

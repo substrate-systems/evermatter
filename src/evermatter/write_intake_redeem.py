@@ -401,9 +401,14 @@ def reaches(conn: Any, intake_id: str, caller: Access, *, include_registration: 
 
     A caller redeems or prepares the same set it reads, so the notice never offers an act that the product refuses.
     """
+    binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
+    return reaches_binding(conn, binding, caller, include_registration=include_registration)
+
+
+def reaches_binding(conn: Any, binding: Any, caller: Access, *, include_registration: bool = True) -> bool:
+    """Apply the same reach check to a binding that the caller already read."""
     from . import write_intake_access
 
-    binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
     return (write_intake_access.exact_lookup_matches(conn, binding, caller.current, caller.scopes)
             or (include_registration and write_intake_access.in_range(binding, caller.reach)))
 

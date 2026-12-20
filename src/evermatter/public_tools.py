@@ -1399,19 +1399,20 @@ _TRIAGE_DECISIONS = tuple(decision for decision in get_args(Decision) if decisio
 
 
 class DecideReviewItem(Wire):
-    review_item: str = Field(description="A list_review_items id, advisory ref or kept-save ref.")
+    review_item: str | list[str] = Field(
+        description="Review id, advisory ref or kept-save ref. Dismiss takes a list of kept-save refs."
+    )
     decision: Decision
     outcome: Literal["landed", "not_landed", "superseded"] | None = Field(
         default=None, description=("For settle, the earlier save's outcome. Use superseded for a read-first save "
                                    "only when a new message asks for the change again or says to drop it, after you "
                                    "have told the person what the target holds."))
-    until: str | None = Field(default=None, description="Date the snooze ends.")
+    until: str | None = Field(default=None, description="Snooze end date.")
     why: str | None = None
     relation: str | None = Field(
-        default=None, description="For accept, choose if several are offered.")
-    vocabulary_ref: str | None = Field(default=None, description="The new relation's decision ref.")
-    vocabulary_fingerprint: str | None = Field(
-        default=None, description="Fingerprint of that decision.")
+        default=None, description="For accept, choose an offered relation.")
+    vocabulary_ref: str | None = Field(default=None, description="New relation decision ref.")
+    vocabulary_fingerprint: str | None = None
     detail: Detail | None = _DETAIL
 
 
@@ -1426,6 +1427,12 @@ def _spell_decision(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def _decide_review_item(wire: dict[str, Any], ctx: Context) -> Translated:
     detail = _given({"response_detail": wire.get("detail")})
+    refs = wire["review_item"]
+    if isinstance(refs, list) and wire["decision"] != "dismiss":
+        from .cli_ops import OpError
+
+        # No leaf owns this call, so the refusal must not keep it as a failed relation save.
+        raise OpError("INVALID_ARGUMENT", "decide_review_item: A list of saves takes dismiss only.")
     if wire["decision"] == "accept":
         return "connect_memory", {"operation": "accept-relation", "item_id": wire["review_item"],
                                   **_given({"why": wire.get("why"), "requested_relation": wire.get("relation"),
@@ -1433,6 +1440,12 @@ def _decide_review_item(wire: dict[str, Any], ctx: Context) -> Translated:
                                             "vocabulary_fingerprint": wire.get("vocabulary_fingerprint")}), **detail}
     if any(wire.get(key) is not None for key in ("relation", "vocabulary_ref", "vocabulary_fingerprint")):
         raise Refusal("INVALID_ARGUMENT", "relation and the vocabulary decision apply to accept only.")
+    if isinstance(refs, list):
+        if wire.get("until") is not None:
+            raise Refusal("INVALID_ARGUMENT", "A dismissal takes save refs and why. Remove until.")
+        return "dismiss_saves", {"refs": refs,
+                                 **_given({"outcome": wire.get("outcome"), "why": wire.get("why")}),
+                                 **detail}
     return "triage_memory", {"action": wire["decision"], "item_id": wire["review_item"],
                              **_given({"outcome": wire.get("outcome"), "until": wire.get("until"),
                                        "why": wire.get("why")}), **detail}
@@ -1676,14 +1689,17 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("review_memory", reverse=_spell_review_queue)], idempotent=True,
           claims=(("review_memory", "attention"), ("review_memory", "activation"), ("review_memory", "stale"), ("review_memory", "contradiction"), ("review_memory", "unprocessed-sources"), ("review_memory", "relation-debt"), ("review_memory", "relation-queue"), ("review_memory", "adoption"), ("review_memory", "upkeep"), ("review_memory", "plan-progress"), ("review_memory", "vocabulary"), ("review_memory", "procedure_approvals"),)),
     _tool("decide_review_item", "Decide review item",
-          "Record the person's review decision.",
+          "Decide a review item.",
           DecideReviewItem, "write", _decide_review_item,
           [Route("triage_memory", reverse=_spell_decision),
+           Route("dismiss_saves", inverse={"refs": "review_item", "response_detail": "detail"},
+                 add={"decision": "dismiss"}),
            Route("connect_memory", when={"operation": "accept-relation"},
                  inverse={"item_id": "review_item", "requested_relation": "relation", "response_detail": "detail"},
                  add={"decision": "accept"})],
           destructive=False, example={"review_item": "r5t2k7w.2pxa", "decision": "accept", "relation": "refines"},
-          claims=(("triage_memory", "decision"), ("connect_memory", "accept-relation")),
+          claims=(("triage_memory", "decision"), ("dismiss_saves", "dismiss"),
+                  ("connect_memory", "accept-relation")),
           # An accepted relation is a saved write; the capture hook counts this call only for `decision` accept.
           captures=True),
     _tool("memory_settings", "Memory settings",

@@ -13804,6 +13804,18 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
     return {**arguments, "item_id": None, **bound}
 
 
+def op_dismiss_saves(
+    vault_root: Path,
+    refs: list[str],
+    why: str | None = None,
+    outcome: str | None = None,
+) -> dict:
+    """Prepare a dismissal of named saves for the person to confirm."""
+    from . import write_intake_settle
+
+    return write_intake_settle.prepare_dismissals(vault_root, refs, why, outcome=outcome)
+
+
 def op_triage_memory(
     vault_root: Path,
     ref: str | None = None,
@@ -19876,6 +19888,17 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         _MCRC,
         ("review_item_context",),
         {"public_title": "Read a review item's context", "surface": "primary", "actions": ("review", "ask"), "first_run_safe": True},
+    ),
+    (
+        "dismiss_saves",
+        op_dismiss_saves,
+        1,
+        True,
+        False,
+        None,
+        _MCRC,
+        (),
+        {"public_title": "Prepare dismissal of named saves", "surface": "primary", "actions": ("review", "update"), "first_run_safe": False},
     ),
     (
         "triage_memory",
