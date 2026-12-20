@@ -2,7 +2,7 @@
 
 ### Requirement: The capture skill teaches how to record a change
 
-The capture skill SHALL teach agents to add a changed fact and close its predecessor with `until` only when its last day is known. A correction SHALL supersede the old unit and keep what was believed. A plan SHALL retire nothing. On a requested capture, uncertain reports SHALL stay open. The skill SHALL grant no authority to save and prescribe no fixed reply.
+The capture skill SHALL teach agents to add a changed fact and close its predecessor with `until` only when its last day is known. If a confirmed change has no known last day, the new unit SHALL supersede the predecessor without supplying an end date. A correction SHALL supersede the old unit and keep what was believed. A plan SHALL retire nothing. On a requested capture, uncertain reports SHALL stay open. The skill SHALL grant no authority to save and prescribe no fixed reply.
 
 #### Scenario: A change in the world closes the old unit
 
@@ -13,7 +13,8 @@ The capture skill SHALL teach agents to add a changed fact and close its predece
 #### Scenario: An unknown end date stays unknown
 
 - **WHEN** a requested capture establishes that the old workshop closed but gives no date
-- **THEN** the agent records the closure and leaves `until` unset
+- **THEN** the agent records the closure as a successor and leaves `until` unset
+- **AND** the old unit becomes history and retains its original start
 
 #### Scenario: A correction keeps what was believed
 

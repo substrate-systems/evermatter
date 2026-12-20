@@ -16,12 +16,12 @@
 ## 3. Time, phase 1
 
 - [ ] 3.1 Carry effective status and history through full and compact `task_context` and the budgeted hook without a date. Name no withheld successor (D9).
-- [ ] 3.2 Teach the three capture outcomes in the capture skill text (D10). Support a date-only `until` edit in preview and commit. Verify preservation and date precision on both read paths.
+- [ ] 3.2 Teach the three capture outcomes in the capture skill text (D10). Support a date-only `until` edit in preview and commit. Check both read paths for preservation, precision and a linked change with no known last day.
 - [ ] 3.3 Verify compiler negative controls, continuity and paired hosted p95 before archiving `add-activation-temporal-currency` (D12).
 
 ## 4. Migration and measurement
 
-- [ ] 4.1 Take owner version 16 and graph `SCHEMA_VERSION` 19. Check the serving floor and advance `SERVING_CHECKED_THROUGH`. Prove pending reads before and during the rebuild in both modes (D11).
+- [ ] 4.1 Take owner version 16 and graph `SCHEMA_VERSION` 20. Check the serving floor and advance `SERVING_CHECKED_THROUGH`. Prove pending reads before and during the rebuild in both modes (D11).
 - [ ] 4.2 Measure the rebuild once on a synthetic vault. Keep the timing in private evidence (D11).
 - [ ] 4.3 Measure `read_page(part="about")` at the store target and on the shared-Entity fixture in the hosted latency suite (D13). Cite the `latency-measurements.yml` run ids after release.
 

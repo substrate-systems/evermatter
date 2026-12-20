@@ -261,7 +261,10 @@ Publish the effective page status on each page candidate. A successor pointer ta
 
 The capture skill, in `_scaffold/_Schema`, teaches three outcomes:
 
-- **A change in the world.** Add the new unit. Close the old unit with `until` when the evidence establishes its last day. Leave unknown dates open.
+- **A change in the world.** When the last day is known, close the old unit with `until` and add the new unit.
+  If the change is confirmed but its date is unknown, record the change with `edit_note(action="supersede_observation")`. Use the old unit's returned identifier.
+  This links the successor and retires the old assertion without inventing an end date. The new text records what changed.
+  A supersession link alone cannot prove that the old assertion was wrong.
 - **A correction.** Supersede, and keep what was believed.
 - **A plan.** Record it as planned, and retire nothing.
 
@@ -277,7 +280,7 @@ Both `read_page` parts `units` and `about` expose the dates with their precision
 
 - **Mechanism.** Store mode rebuilds graph rows on `OWNER_SCHEMA_VERSION`; it reads `epistemic_graph.SCHEMA_VERSION` only while migrating.
   - Version 15 belongs to `type-units-with-several-categories`.
-  - This change takes owner version 16 and bumps `epistemic_graph.SCHEMA_VERSION` from 18 to 19 for file mode.
+  - This change takes owner version 16 and bumps `epistemic_graph.SCHEMA_VERSION` from 19 to 20 for file mode.
   - It merges after that change.
 - **Serving.** Advance `SERVING_CHECKED_THROUGH` only with the owner reader checks. Keep the existing serving floor. Prove older reads still work with absent or partial subject tables.
 - **What does not rebuild.** Units are not re-embedded, and `PARSER_VERSION` stays.
