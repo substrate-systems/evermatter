@@ -936,7 +936,6 @@
     "too-long spec/cloud-vault-import :: The CLI files each landed window",
     "too-long spec/cloud-vault-import :: The Cloud CLI needs no endpoint setup and reports its phases",
     "too-long spec/cognition-layer :: Adoption supports explicit safe modes",
-    "too-long spec/collection-row-references :: A collection field declares a reference to one target collection",
     "too-long spec/collection-row-references :: A row query expands references, filters through them and totals honestly",
     "too-long spec/collection-row-references :: Each reference read is resolved, unresolved or none",
     "too-long spec/command-surface :: A Search Hit And A Page Read Carry The Page's Short Id",

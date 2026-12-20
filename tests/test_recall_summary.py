@@ -156,11 +156,15 @@ class TestUserSummary:
         packet = _packet(
             task_context={"state": "empty", "candidates": [], "methods": {"items": []}},
             turn_slice={"state": "empty", "items": []},
-            positions={"state": "unavailable", "items": []},
+            positions={"state": "empty", "items": []},
+            generation={"index_stale": True},
         )
         recall_summary.attach(packet)
-        assert packet["user_summary"].endswith("Memory could not search everything; see limits." + VAULT)
-        assert packet["limits"] == ["Part of memory could not be read this time (recorded positions)."]
+        assert packet["user_summary"] == (
+            "Nothing in the part of memory that was searched matches this message. "
+            "Memory could not search everything; see limits." + VAULT
+        )
+        assert packet["limits"] == ["Recent changes may not be searchable yet."]
 
     @pytest.mark.parametrize(
         ("reason", "expected"),
@@ -234,6 +238,17 @@ class TestLimits:
         packet = _packet(request_budget={"applied": True, "seconds": 6.0})
         recall_summary.attach(packet)
         assert packet["limits"] == ["Memory ran out of time, so part of it was not searched."]
+
+    def test_no_page_leads_do_not_displace_a_query_for_the_missing_rows(self):
+        query = {"state": "records_query", "tool": "query_records", "args": {"collection": "Depot stock"}}
+        packet = _packet(
+            task_context={}, turn_slice={}, positions={}, request_budget={"applied": True, "seconds": 6.0},
+            next_action=dict(query, say="Query the rest of the stock."),
+        )
+        recall_summary.attach(packet)
+        assert "search_memory" in packet["user_summary"]
+        assert packet["next_action"]["tool"] == "query_records"
+        assert packet["next_action"]["args"] == query["args"]
 
     def test_did_not_fit(self):
         packet = _packet(missing=[{"role": "anchors", "reason": "lane_truncated"}])

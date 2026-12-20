@@ -582,15 +582,22 @@ def test_validate_preserves_state_and_returns_guards_for_a_revision(paired, prof
 
 
 @pytest.mark.parametrize("profile", ["records", "planning"])
-def test_validate_refuses_an_identity_change_in_both_storage_modes(paired, profile):
+@pytest.mark.parametrize(("before", "after", "named"), [
+    (CID, OTHER, "cannot change id."),
+    # An author who adds a field tends to raise the version with it, and must learn that from the reply.
+    ("schema_version: 1", "schema_version: 2", "cannot change schema_version; schema_version stays 1"),
+])
+def test_validate_names_the_property_a_revision_cannot_change_in_both_storage_modes(paired, profile, before, after, named):
     """Preflight must not approve a representation change that a guarded revision refuses."""
     invoke, _roots, _handle = paired
     paired_create(paired, profile)
-    proposed = manifest_text(profile).replace(CID, OTHER)
+    current = manifest_text(profile)
+    assert before in current
     for mode in (0, 1):
         with pytest.raises(OpError) as caught:
-            invoke(mode, profile, "validate", collection=manifest_path(profile), manifest_text=proposed)
+            invoke(mode, profile, "validate", collection=manifest_path(profile), manifest_text=current.replace(before, after))
         assert caught.value.code == "IMMUTABLE_COLLECTION_REPRESENTATION"
+        assert named in caught.value.message
 
 
 @pytest.mark.parametrize("profile", ["records", "planning"])

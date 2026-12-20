@@ -33,6 +33,7 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         # packet already says which blocks the budget cut. The MCP door's `say` names both (`_follow_up`).
         "task_refresh": f"Recall ran out of time before it finished its context. Call {activate} again with the same turn and `trigger` set to `task_refresh`.",
         "refresh_cut": f"Recall ran out of time again. Use {search} for what you need instead of recalling again.",
+        "unfinished": f"Recall did not finish searching and found no lead. Use {search} with the names or key words in the message as the query before you say what memory holds.",
         "related": f"Related pages (not loaded). Use {read} to read a relevant ref before relying on it.",
         "search_miss": "Empty recall means not found in that query/scope. Try related terms or scope='vault'. Raw Records/Planning remain excluded; inspect/query collections.",
     }
@@ -210,6 +211,7 @@ def _cut_blocks(packet: Mapping[str, Any]) -> list[str]:
             stage.startswith(DISCOVERY_STAGE_PREFIX) and stage != f"{DISCOVERY_STAGE_PREFIX}_links" for stage in stages
         ),
         "positions": "working_set.positions" in stages,
+        "rules in force": "working_set.standing_rules" in stages,
         "topic profiles": "working_set.profiles" in stages,
     }
     return [block for block, was_cut in cut.items() if was_cut]
@@ -299,7 +301,7 @@ def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | Non
     if any(item.get("selection") == METHOD_FIT for item in (task.get("methods") or {}).get("items", ())):
         return "method_selected"
     catalogue = packet.get("skills") or {}
-    if catalogue.get("state") == "ready" and catalogue.get("items"):
+    if catalogue.get("state") in ("ready", "behind") and catalogue.get("items"):
         # The catalogue is served once per conversation; on that turn the agent checks it before reading leads.
         return "skill_check"
     if task.get("candidates") or (task.get("methods") or {}).get("items"):
@@ -322,7 +324,11 @@ def move(
     if selected == RECORDS_QUERY:
         tool, spelled = _records_call(records)
         return {"state": selected, "say": _records_say(records[0].title, tool), "tool": tool, "args": spelled}
-    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory"}.get(selected)
+    return _move_for(selected, packet, turn)
+
+
+def _move_for(selected: str, packet: Mapping[str, Any], turn: str) -> dict[str, Any] | None:
+    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory", "unfinished": "search_memory"}.get(selected)
     if command is not None and not _callable(command):
         return None
     if selected == "media_view":
@@ -466,5 +472,33 @@ def settle_records(packet: dict[str, Any], cuts: Sequence[Any], held: int, *, tr
         if budget is not None:
             chosen = packet.get("next_action")
             budget["used_chars"] = budget.get("used_chars", 0) - held + (len(chosen["say"]) if chosen else 0)
+    except Exception:  # noqa: BLE001 - an optional move never fails the read
+        packet.setdefault("diagnostics", []).append("next_action_unavailable")
+
+
+#: The moves that an unfinished recall does not replace.
+_KEPT_WHEN_UNFINISHED = frozenset({"method_reset", "review_due", RECORDS_QUERY, "method_selected", "skill_check"})
+
+
+def attach_unfinished(packet: dict[str, Any]) -> None:
+    """Point a recall that did not finish and found no lead at search, in place of the move its blocks chose.
+
+    The recall reply calls this on its final packet: a block can be cut or refused after `attach` ran. A move that
+    asks for something other than leads stays, because it may not come again and `user_summary` asks for the search.
+    """
+    earlier = packet.get("next_action") or {}
+    if earlier.get("state") in _KEPT_WHEN_UNFINISHED:
+        return
+    try:
+        action = _move_for("unfinished", packet, "")
+        if action is None:
+            return
+        budget = packet.get("budget")
+        if budget is not None:
+            used = budget.get("used_chars", 0) + len(action["say"]) - len(earlier.get("say", ""))
+            if used > budget["limit_chars"]:
+                raise ValueError("no room for the move of an unfinished recall")
+            packet["budget"] = {**budget, "used_chars": used}
+        packet["next_action"] = action
     except Exception:  # noqa: BLE001 - an optional move never fails the read
         packet.setdefault("diagnostics", []).append("next_action_unavailable")

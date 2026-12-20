@@ -40,7 +40,8 @@ _REPAIRS = {
     "QUERY_BUSY": ("query", store_connection.READ_REMEDIES["QUERY_BUSY"], True),
     "QUERY_RELEASE_CHANGED": (
         "query", store_connection.READ_REMEDIES["QUERY_RELEASE_CHANGED"], True),
-    "QUERY_TIMEOUT": ("query", "Lower page.limit or narrow the local-day window. "
+    "QUERY_TIMEOUT": ("query", "Lower page.limit or narrow the local-day window. Where SQL is on, a filter through "
+                      "a link to thousands of rows can run as sql, which joins the link's __ref column to item_key. "
                       "Aggregates can use execution_profile analytics.", True),
     "QUERY_COST_LIMIT": ("query", "Lower page.limit or narrow the local-day window. "
                          "Aggregates can coarsen the bucket or use analytics.", False),

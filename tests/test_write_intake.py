@@ -211,13 +211,22 @@ def _wait_for_state(vault: Path, ref: str, state: str) -> dict:
     raise AssertionError(f"{ref} never reached {state}: last read {view}")
 
 
-def _failed_and_drained(vault: Path, ref: str) -> dict:
-    """Wait for `ref` to fail and for the drainer to count it done: a save sent sooner would queue behind it."""
-    view = _wait_for_state(vault, ref, "failed")
-    deadline = time.monotonic() + _LAND_SECONDS
-    while write_intake.drainer_for(vault).has_backlog():
-        assert time.monotonic() < deadline, f"the drainer never counted {ref} done"
+def _wait_for_drainer_recount(vault: Path, *, deadline: float | None = None) -> None:
+    """A resend queues behind a failed save until the drainer recounts its open saves."""
+    deadline = time.monotonic() + _LAND_SECONDS if deadline is None else deadline
+    while True:
+        drainer = write_intake.drainer_for(vault)
+        assert drainer is not None, "the running drainer disappeared before the recount"
+        if not drainer.has_backlog():
+            return
+        assert time.monotonic() < deadline, "the drainer still counted an open save"
         time.sleep(0.05)
+
+
+def _failed_and_drained(vault: Path, ref: str) -> dict:
+    """Wait for the failed state and the drainer's recount before sending another save."""
+    view = _wait_for_state(vault, ref, "failed")
+    _wait_for_drainer_recount(vault)
     return view
 
 
@@ -2002,7 +2011,7 @@ def test_a_status_save_whose_record_changed_after_it_holds_its_identical_call_an
     (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
     assert row["status"] == "blocked"
     step = _next_step_of(_send(_command("remember"), vault, _remember_kwargs(vault, 990)), ref)
-    assert "Wait for their next message" in step and "send the same call again" not in step
+    assert "you sent this save in this conversation" in step and "send the same call again" not in step
 
     wall = time.time
     monkeypatch.setattr(time, "time", lambda: wall() + 700)
@@ -2110,7 +2119,7 @@ def test_an_observation_edit_by_unit_reference_that_ended_unknown_is_read_first(
 
     step = _next_step_of(_send(_command("remember"), vault, _remember_kwargs(vault, 991)), ref)
 
-    assert "Wait for their next message" in step and "send the same call again" not in step
+    assert "you sent this save in this conversation" in step and "send the same call again" not in step
 
 
 def test_an_observation_edit_by_versioned_unit_id_that_ended_unknown_keeps_its_resend_step(
@@ -2179,6 +2188,8 @@ def test_a_replace_that_ended_unknown_and_could_not_be_kept_is_not_sent_again_on
     step = write_intake_settle.unknown_step("Revised filter note", read_first=True, kept=False)
     assert step in reply["message"] + reply.get("remediation", ""), reply
     assert "settle" not in text and "same call again" not in text and "Retry" not in text
+    # A later "send the change" line read as leave to resend at once.
+    assert "send the change" not in text.lower(), text
 
 
 def test_a_resent_give_up_queues_behind_a_save_accepted_after_it(
@@ -2435,6 +2446,25 @@ def test_a_note_of_an_unsupported_type_behind_the_queue_is_refused_at_once_and_n
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
+
+
+def test_a_skill_sent_behind_the_queue_is_queued_and_saved(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a skill save refused as an unsupported note type only while another save waited, as the commit writes it."""
+    _writer, holder = managers
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        ref = _send(_command("remember"), vault, {
+            "content": "Water the fern when the top of the soil is dry.\n",
+            "title": "fern-watering", "note_type": "skill", "summary": "Use when watering a fern.",
+            "suggestions": False,
+        }, scope="principal:session-b")["queued_write"]["ref"]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    _wait_for_state(vault, ref, "applied")
+    assert (vault / "Knowledge Base" / "Skills" / "fern-watering" / "SKILL.md").is_file()
 
 
 _HUB = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout"
@@ -2793,6 +2823,8 @@ _ADD_TO_THE_FLAG_PAGE = {
     "path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint", "content": "Keep each step small",
 }
 _NOTE = {"content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout", "suggestions": False}
+_SKILL = {"content": "Water the fern when the top of the soil is dry.\n", "title": "fern-watering", "note_type": "skill",
+          "suggestions": False}
 _SUCCESSOR = {"old_path": _FLAG_PAGE, "content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout"}
 _A_RECORD_UUID = "6f1c3d52-8f0a-4b8e-9d57-2a0c6a1e4b11"
 
@@ -2847,7 +2879,10 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
     ("remember", {**_NOTE, "note_type": "entity"}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "note_type": "experiment"}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "note_type": "profile", "status": "draft", "topics": ["games"]}, "PROFILE_PREVIEW_REQUIRED"),
+    ("remember", _SKILL, "INVALID_NOTE"),
+    ("remember", {**_SKILL, "summary": "Use when watering a fern.", "tags": ["plants"]}, "INVALID_NOTE"),
     ("replace_memory", {**_SUCCESSOR, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("replace_memory", {**_SUCCESSOR, "note_type": "skill"}, "INVALID_NOTE"),
     ("replace_memory", {**_SUCCESSOR, "note_type": "profile", "status": "draft"}, "PROFILE_SUPERSESSION_REFUSED"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "assess", "verdict": "confirmed"}, "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
@@ -2876,7 +2911,8 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
     "note-with-an-overlong-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
-    "experiment-without-its-fields", "profile-without-its-preview", "successor-experiment-without-its-fields",
+    "experiment-without-its-fields", "profile-without-its-preview", "skill-without-its-description",
+    "skill-with-an-argument-a-skill-does-not-take", "successor-experiment-without-its-fields", "successor-of-a-skill-type",
     "profile-successor", "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
     "observation-of-blank-text", "observation-across-two-lines", "observation-split-by-a-line-separator",
@@ -4196,6 +4232,63 @@ def test_the_unsettled_block_reads_no_stored_arguments_and_no_more_behind_a_long
     marked_long, marked_long_steps = block_read()
     assert "30 earlier saves failed, and a later save wrote the same target" in marked_long["summary"]
     assert marked_long_steps == marked_short_steps
+
+
+def test_a_first_keep_that_ran_out_of_time_leaves_no_store_that_every_later_reply_calls_unchecked(vault: Path) -> None:
+    """The store kept the schema and lost its index, so each reply said earlier saves could not be checked."""
+    class OutOfTime(Exception):
+        pass
+
+    with pytest.raises(OutOfTime), write_intake_kept._transaction(vault, time.monotonic() + 5, prepare=True):
+        raise OutOfTime
+    with write_intake_kept._transaction(vault, time.monotonic() + 5, prepare=True) as conn:
+        assert write_intake_access.indexed(conn)
+
+
+def test_a_reply_that_finds_the_intake_store_unindexed_gets_it_indexed(
+    vault: Path, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a queued save asked for the index, so without one every reply until a restart said unknown."""
+    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.05)
+    with write_intake._write(vault, create=True):
+        pass
+    scopes = write_intake._unsettled_scopes(local_owner_principal(surface="mcp"))
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        # A slow read answers unknown before it can ask, so each turn asks again, as replies do.
+        write_intake._pending_unsettled(vault, scopes)
+        with write_intake._store(vault, mode="read") as conn:
+            if write_intake_access.indexed(conn):
+                return
+        time.sleep(0.05)
+    pytest.fail("no reply asked for the index")
+
+
+def test_an_index_request_that_lands_during_a_drain_pass_is_not_slept_through(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pass has already looked for a request, and the idle wait after it lasts minutes."""
+    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.05)
+    drain_one, asked = write_intake.Drainer._drain_one, threading.Event()
+
+    def drain_then_ask(self):
+        due_in = drain_one(self)
+        if not asked.is_set():
+            with write_intake._write(vault, create=True):
+                pass
+            self.mark_scope_index_needed()
+            asked.set()
+        return due_in
+
+    monkeypatch.setattr(write_intake.Drainer, "_drain_one", drain_then_ask)
+    drainer = write_intake.start(vault)
+    try:
+        assert asked.wait(5)
+        with drainer._condition:
+            assert drainer._condition.wait_for(lambda: not drainer._scope_index_needed, timeout=10)
+    finally:
+        write_intake.stop(vault)
 
 
 def test_unsettled_kept_saves_read_no_more_with_superseded_history(vault: Path, monkeypatch) -> None:
@@ -6405,7 +6498,9 @@ def test_another_login_sees_only_a_count_of_failed_saves(
         claim = real_claim(vault)
         write_intake._finish_failed(vault, claim, "MUTATION_OUTCOME_UNKNOWN",
                                    {"code": "MUTATION_OUTCOME_UNKNOWN", "committed": None})
-    write_intake.stop(vault)
+        # Stopped before the real builder returns: this drainer polls the index, and one batch of its own would
+        # leave the restored one a pass short.
+        write_intake.stop(vault)
     monkeypatch.setattr(write_intake, "_claim_head", real_claim)
     with write_intake._store(vault, mode="read") as database:
         assert not write_intake.write_intake_access.indexed(database)

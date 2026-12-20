@@ -12,7 +12,7 @@ The request latency contract SHALL hold per-span CPU budgets for the hot read sp
 
 ### Requirement: The store thread does not wait for a resolver build
 
-A store-thread commit hook SHALL wait for the resolver lock only up to a short bound, then leave the recall resolver for its next reader. Time spent acquiring a lock through the request budget's audited lock acquisition SHALL NOT count toward the derivation's cost per page. Other time off the store thread's CPU SHALL count.
+A store-thread commit hook SHALL wait for the resolver lock only up to a short bound, then leave the recall resolver for its next reader.
 
 #### Scenario: A resolver rebuild holds the lock when a save commits
 
@@ -25,6 +25,28 @@ A store-thread commit hook SHALL wait for the resolver lock only up to a short b
 - **WHEN** a save commits while a reader holds the resolver lock for less than the bound
 - **THEN** the store thread's commit hook moves the resident resolver
 - **AND** the next reader gets a resolver that holds the saved page without a whole-vault rebuild
+
+### Requirement: A commit hook does not wait for the corpus lock
+
+A commit hook SHALL NOT wait for the corpus lock. With the write worker on, nor SHALL any advance of the resident corpus on the store thread. When another thread replaces the corpus while a hook derives, the hook SHALL derive again from the newer corpus, up to a fixed number of attempts. A reader SHALL NOT replace the corpus with one at an older store point, or answer from one that another thread put in its place without proving it.
+
+#### Scenario: Another thread holds the corpus lock when a save commits
+
+- **GIVEN** a resident corpus that a page delta can advance
+- **WHEN** a save commits while another thread holds the corpus lock
+- **THEN** the commit hook returns without waiting for that thread
+- **AND** a consumer that only borrows the resident corpus gets the saved page
+
+#### Scenario: Another thread replaces the corpus while a hook derives
+
+- **WHEN** another thread publishes a corpus while a commit's hook derives its pages
+- **THEN** the resident corpus holds the commit's pages and the refreshed files that the store does not own
+
+#### Scenario: A save commits while the first corpus is built
+
+- **GIVEN** the write worker is on
+- **WHEN** a save commits while a build that found no resident corpus runs
+- **THEN** the corpus that the build publishes advances to hold the saved page
 
 ### Requirement: A save lets the writer reuse current resolver maps
 

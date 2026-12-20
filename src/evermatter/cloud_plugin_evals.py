@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 SURFACES = ("claude-chat", "claude-cowork", "claude-code", "chatgpt", "codex")
-IDENTITY_KEYS = ("version", "skill_contract", "corpus_digest", "profile", "resource")
+IDENTITY_KEYS = ("version", "skills_digest", "corpus_digest", "profile", "resource")
 
 
 def _json(value: object) -> str:
@@ -345,7 +345,7 @@ def evaluate_trace(trace: dict, case: dict, identity: dict) -> dict:
                     issues.append("proactive_engagement_not_permitted")
             if not case.get("compact_fallback") and (
                 boot["arguments"].get("profile") != "session"
-                or boot["arguments"].get("skill_contract") != identity["skill_contract"]
+                or boot["arguments"].get("skill_contract") != identity["version"]
                 or result.get("profile") != "session"
             ):
                 issues.append("bootstrap_contract_mismatch")
@@ -364,7 +364,7 @@ def evaluate_trace(trace: dict, case: dict, identity: dict) -> dict:
     if case.get("compact_fallback") and not (
         boots
         and boots[0]["arguments"].get("profile") == "session"
-        and boots[0]["arguments"].get("skill_contract") != identity["skill_contract"]
+        and boots[0]["arguments"].get("skill_contract") != identity["version"]
         and any(b["result"].get("profile") == "compact" for b in boots)
         and any(
             b["result"].get("session_profile_unavailable") == "skill_contract_mismatch"

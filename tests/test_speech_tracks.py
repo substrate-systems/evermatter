@@ -118,6 +118,20 @@ def test_words_that_bleed_into_another_microphone_are_held_once_in_the_loudest_t
     ]
 
 
+def test_the_count_of_unread_stretches_is_the_count_of_marks_that_the_transcript_holds(recording, hear) -> None:
+    # Each microphone also reports the other speaker's turn as unread; only the mark in the speaker's own track stays.
+    mark = extract.UNREAD_SPEECH
+    hear(
+        {"Host": [Said("Welcome.", 0.0, 2.0), Said(mark, 3.0, 5.0)], "Guest": [Said(mark, 0.0, 2.0), Said(mark, 3.0, 5.0)]},
+        {"Host": level(8, (0, 2, 0.5), (3, 5, 0.05)), "Guest": level(8, (0, 2, 0.05), (3, 5, 0.5))},
+    )
+
+    result = run(recording, [HOST, GUEST])
+
+    assert result.text.splitlines() == ["[0:00] [Host]: Welcome.", f"[0:03] [Guest]: {mark}"]
+    assert result.asr.unread_stretches == 1
+
+
 def test_two_voices_speaking_at_once_keep_both_segments_in_their_own_tracks(recording, hear) -> None:
     # Over seconds 4 to 6 the guest speaks about 2 dB below the host: close enough to count as overlap.
     hear(

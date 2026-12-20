@@ -578,6 +578,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "failed to verify per-volume 8.3 alias creation"
           }
+      - name: Personal crop links on Windows
+        if: needs.scope.outputs.full == 'true' || contains(needs.scope.outputs.changed_tests, 'tests/test_derivative_links.py')
+        run: >-
+          uv run --frozen --python 3.13 --extra image-codecs python -m pytest -q -m frame_codecs
+          tests/test_derivative_links.py::test_a_box_link_returns_the_exact_pixels_of_its_box
+          tests/test_derivative_links.py::test_a_box_link_deadline_releases_capacity
       - name: Native held-filesystem gate
         env:
           EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
@@ -703,6 +709,13 @@ jobs:
       - name: Save a link end to end against a local site
         # The lean matrix has no `link` extra, so the link modules skip there; this job opts in.
         run: uv run --frozen --extra link python -m pytest tests/test_link_save.py tests/test_link_save_file.py -q
+      - name: Batched speech decode on the locked engine, with planted answers
+        # No other pull request job installs the speech engine, so this module skips there. It runs in this job
+        # because the engine shares PyAV with the link extra. The CUDA wheels stay out: they are over 1 GB, and
+        # the test loads no model.
+        run: |
+          uv sync --frozen --extra media --no-install-package nvidia-cublas-cu12 --no-install-package nvidia-cudnn-cu12 --no-install-package nvidia-cuda-nvrtc-cu12
+          uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py -q
 
   product-e2e:
     needs: scope
@@ -785,7 +798,7 @@ jobs:
           uv run --frozen --extra frame-codecs python -m pytest -q -n 4 --dist worksteal
           -o faulthandler_timeout=100
           tests/test_cloud_video_frames.py tests/test_video_frames.py tests/test_audio_read.py tests/test_audio_excerpt.py
-          tests/test_cloud_image_view.py tests/test_image_view.py
+          tests/test_cloud_image_view.py tests/test_image_view.py tests/test_derivative_links.py
           tests/test_media_previews.py tests/test_camera_raw.py
           tests/test_media_preview_recovery.py tests/test_capture_metadata.py
           tests/test_capture_backfill.py tests/test_capture_backfill_store.py tests/test_capture_recovery.py tests/test_capture_match.py

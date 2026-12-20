@@ -422,14 +422,15 @@ _STANDING_SOURCE_KINDS: tuple[str, ...] = ("server_instructions", "bootstrap", "
 def product_prompt_templates() -> tuple[str, ...]:
     """The fixed and templated prompt texts this checkout ships: the MCP
     server instructions, the Stop hook's capture reminder and episode ask,
-    the activation packet's episode_due sentence and the scaffold skill."""
+    the activation packet's episode_due sentence and the packaged skill."""
 
     from importlib.resources import files
 
-    from evermatter import episode_nudge, server
+    from evermatter import episode_nudge, package_skills, server
     from evermatter._hooks import evermatter_capture_nudge as nudge
 
-    skill = files("evermatter._scaffold").joinpath("_Schema").joinpath("SKILL.md").read_text(encoding="utf-8")
+    source = files("evermatter._scaffold").joinpath("_Schema").joinpath("SKILL.md").read_text(encoding="utf-8")
+    skill = package_skills.render_shipped_markdown(source)
     return (server.SERVER_INSTRUCTIONS, nudge.REMINDER_SHORT, nudge.EPISODE_ASK, episode_nudge.EPISODE_RULE, skill)
 
 

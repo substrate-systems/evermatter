@@ -50,6 +50,16 @@ def _ready(vault: Path) -> None:
     lexstore.ensure_fresh(vault)
 
 
+def _withhold_beside(vault: Path, page: str) -> None:
+    """Withhold `page` from the guest in a scope of its own, beside the one that `_withhold` writes."""
+    scope, governance = "01ARZ3NDEKTSV4RRFFQ69G5FC0", "Knowledge Base/_Governance"
+    _write(vault, f"{governance}/scopes/beside.yaml", f'governance_version: 1\nid: {scope}\nname: Beside\npaths: ["{page}"]\n')
+    _write(
+        vault, f"{governance}/rules/beside.yaml",
+        f'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC1\nscope_ids: ["{scope}"]\naudience: external\nceiling: 0\n',
+    )
+
+
 def test_a_position_late_on_a_linked_long_page_reaches_the_agent(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The position sat in the last fifth of a page the lead linked to; the agent never read that far, so it was never weighed."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
@@ -760,6 +770,45 @@ def test_a_count_of_units_left_out_of_a_page_the_policy_then_withholds_is_not_se
     assert len(long_view) > egress.PAGE_EXCERPT_MAX
     assert packet["positions"]["state"] == "unavailable"
     assert packet["positions"]["omitted"] == 0
+
+
+def test_a_count_of_a_position_hidden_after_compile_is_not_served(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`omitted` still counted a position that links a page the policy had hidden since, so it told that one exists."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    shelf = _page(vault, "shelf-plan", body="Shelf plan.\n")
+    long_view = "I attribute the crazing on the spring batch to the faster cool, not to the glaze recipe. " * 8
+    _lead, page = _lead_linking_to_a_long_page(vault, f"- [preference] {long_view}See [[shelf-plan]] ^crazing\n")
+    _withhold(vault, page, ceiling=egress.LEVEL_EXCERPT)
+    _ready(vault)
+    _reach_page_as_a_served_leads_link_would(monkeypatch, page)
+
+    def block() -> dict:
+        return _activate(vault, _external(), turn=TURN, max_chars=8000)["positions"]
+
+    released = block()
+    _reach_page_as_a_served_leads_link_would(monkeypatch, page, after_compile=lambda: _withhold_beside(vault, shelf))
+    hidden_after_compile = block()
+
+    assert released["omitted"] == 1
+    assert (hidden_after_compile["state"], hidden_after_compile["omitted"]) == ("unavailable", 0)
+
+
+def test_a_unit_that_replaces_one_on_a_missing_page_costs_no_position(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One finding whose `supersedes` names a page that is not there made every position of the turn unavailable."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, (
+        "- [preference] I prefer a slow cool below 600 degrees for celadon ^slow-cool\n\n"
+        "## Finding\n- id: sitter-log\n- relations: supersedes: [[shelf-plan#^slow-cool]]\n\nThe sitter log moved.\n"
+    ))
+    _ready(vault)
+
+    block = _activate(vault, turn=TURN, max_chars=8000)["positions"]
+
+    assert (block["state"], [item["text"] for item in block["items"]]) == (
+        "ready", ["I prefer a slow cool below 600 degrees for celadon"],
+    )
 
 
 def test_the_positions_block_leads_the_maps_response_and_opens_with_its_framing(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
