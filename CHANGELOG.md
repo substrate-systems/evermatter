@@ -5,51 +5,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.254.0](https://github.com/substrate-systems/evermatter/compare/v0.253.2...v0.254.0) (2026-12-20)
-
-
-### What's new
-
-- **Speaker labels kept when labelling fails**
-
-  Speaker labelling works again on more computers with a graphics card\, and if it fails\, a recording keeps the speaker labels it already had and you see why\.
-
-- **Tracked lists answer with current rows**
-
-  Answers about your tracked lists now use the current rows and say when a date has passed since a row last changed\.
-
-- **Goals follow the work to every project**
-
-  When your assistant moves from one code project to another in the same session\, it can now get the goals of each project\, not only the one it is in at that moment\.
-
-- **Goals you mention are offered as profile lines**
-
-  Your assistant gets a reminder to offer a profile line for a goal you mention and keep it for review if you move on without answering and allow saving\.
-
-- **Agreed follow\-ups come back up**
-
-  Your assistant now brings up things you agreed to do that have no date\, once per conversation\, after it asks you once which of your plans hold your own items\. You can say done\, dropped or later\.
-
-
-### Features
-
-* **agenda:** bring agreed follow-ups with no date back up in recall ([#4187](https://github.com/substrate-systems/evermatter/issues/4187)) ([98ebe5c](https://github.com/substrate-systems/evermatter/commit/98ebe5cf625c71d5fc243d941f88c2d3c9aec966))
-* **profiles:** serve the goals of every repository the work touches, and keep goals stated in chat ([#4252](https://github.com/substrate-systems/evermatter/issues/4252)) ([8975f0a](https://github.com/substrate-systems/evermatter/commit/8975f0a05d1990162ab64a6abd108a435320f9d9))
-* **records:** keep answers from Records current at decision time ([#4121](https://github.com/substrate-systems/evermatter/issues/4121)) ([0e6c8db](https://github.com/substrate-systems/evermatter/commit/0e6c8dbd76204726fa781eeff7b1406f7e576e01))
-
-
-### Bug Fixes
-
-* **media:** let speaker labelling run on a GPU and keep labels it cannot redo ([#4331](https://github.com/substrate-systems/evermatter/issues/4331)) ([a73ad6f](https://github.com/substrate-systems/evermatter/commit/a73ad6f66172f3b6acba1ca76f905fd4eafa07b7))
-
-
-### Performance
-
-* **store:** background passes give way per owner, with more yields and a bounded import and derived turn ([#4328](https://github.com/substrate-systems/evermatter/issues/4328)) ([a1c8cf3](https://github.com/substrate-systems/evermatter/commit/a1c8cf35b56f7310ec48866728614fb5e579ae3a))
-
-Acceptance unavailable: it is turned off.
-
-
 ## [0.253.2](https://github.com/substrate-systems/evermatter/compare/v0.253.1...v0.253.2) (2026-12-20)
 
 
