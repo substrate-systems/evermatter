@@ -1044,6 +1044,59 @@ evermatter_write_owned_managed_manifest() {
         "$python" "$service_version" "$service_profile" "$service_target" "$vault_root"
 }
 
+# After the installer verifies a service, keep the manifest's vault_root on the vault that service now
+# serves. `evermatter intake` opens that vault, and a CLI writer reads the service's read-only mode for
+# it. A rebind that failed once and was resumed has already rewritten service.env, so the move keys on
+# the vault the manifest names, not on whether this run changed service.env. Only a manifest whose target
+# is this service moves, so the manifest never names one service's address beside another's vault; one
+# that names another target (a second service, or this one before a port change) waits for upgrade.sh,
+# which writes the whole manifest. Only the vault moves, an absent or unreadable manifest is upgrade.sh's
+# to write, and a relative vault would leave the manifest naming no vault.
+evermatter_sync_managed_manifest_vault() {
+    local python="$1" vault="$2" target="$3" path outcome
+    path="$(evermatter_managed_manifest_path)"
+    [[ -f "$path" ]] || return 0
+    outcome="$("$python" - "$path" "$vault" "$target" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+path, vault, target = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+try:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+except (OSError, UnicodeError, ValueError):
+    payload = None
+if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+    # Only the version that evermatter_write_managed_manifest writes; install_info refuses any other.
+    print("unreadable")
+    raise SystemExit(0)
+if payload.get("service_target") != target:
+    print("other")
+    raise SystemExit(0)
+if not os.path.isabs(vault):
+    print("relative")
+    raise SystemExit(0)
+current = payload.get("vault_root")
+if isinstance(current, str) and (current == vault or os.path.realpath(current) == os.path.realpath(vault)):
+    print("same")
+    raise SystemExit(0)
+payload["vault_root"] = vault
+temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+os.chmod(temporary, 0o600)
+os.replace(temporary, path)
+print("moved")
+PY
+)" || return 1
+    case "$outcome" in
+        moved) echo "Managed install manifest now names the vault $vault: $path" ;;
+        other) echo "Managed install manifest left as is: it names another service address; the next upgrade rewrites it." ;;
+        relative) echo "warning: managed install manifest left as is: the vault path $vault is relative" >&2 ;;
+        unreadable) echo "Managed install manifest left as is: it is unreadable or another version; the next upgrade rewrites it." ;;
+    esac
+}
+
 # Verify each PATH-visible console script, not just the first shim.  A stale
 # shadowed command is a split install waiting to reappear after PATH changes.
 evermatter_verify_visible_clis() {
@@ -1112,7 +1165,7 @@ evermatter_assert_cgroup_empty() {
         echo "invalid service cgroup '$group'; maintenance refused." >&2
         return 1
     fi
-    "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" assert-cgroup-empty "/sys/fs/cgroup$group"
+    "${2:-$VENV_PYTHON}" -I "$EXOMEM_MANAGED_STOP_TOOL" assert-cgroup-empty "/sys/fs/cgroup$group"
 }
 
 # The report of the latest unattended install, in the managed runtime directory. `evermatter doctor`
@@ -1209,9 +1262,22 @@ evermatter_release_lock_probe() {
         && "$scratch/lock-probe/bin/python" -I "$EXOMEM_INSTALL_INFO_TOOL" "$profile"
 }
 
+# Install a release, then the lock its artifact carries ($3; empty for a release without locks).
+# A release without locks installs once with the caller's flags, so `--upgrade` still refreshes its dependencies.
+evermatter_install_release() {
+    local python="$1" requirement="$2" lock="$3"
+    shift 3
+    if [[ -z "$lock" ]]; then
+        uv pip install "$@" --python "$python" "$requirement" --compile-bytecode
+        return
+    fi
+    uv pip install "$@" --python "$python" --no-deps "$requirement" --compile-bytecode || return 1
+    evermatter_install_lock "$python" "$lock"
+}
+
 # Install a release with the lock its own artifact carries. The lock is read before the target changes.
 evermatter_install_managed() {
-    local python="$1" profile="$2" requirement="$3" scratch lock status
+    local python="$1" profile="$2" requirement="$3" scratch lock status=0
     shift 3
     scratch="$(mktemp -d)" || return 1
     if ! lock="$(evermatter_release_lock_probe "$python" "$profile" "$requirement" "$scratch")"; then
@@ -1219,13 +1285,8 @@ evermatter_install_managed() {
         rm -rf -- "$scratch"
         return 1
     fi
-    uv pip install "$@" --python "$python" --no-deps "$requirement" --compile-bytecode \
-        && if [[ -n "$lock" ]]; then
-            evermatter_install_lock "$python" "$lock"
-        else
-            uv pip install --python "$python" "$requirement" --compile-bytecode
-        fi
-    status=$?
+    # `|| status=$?` keeps a caller's errexit from leaving the scratch venv behind.
+    evermatter_install_release "$python" "$requirement" "$lock" "$@" || status=$?
     rm -rf -- "$scratch"
     return "$status"
 }

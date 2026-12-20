@@ -43,6 +43,7 @@ from . import (
     note_types,
     obsidian_links,
     page_fields,
+    project_membership,
     relation_endpoints,
     relation_options,
     relation_registry,
@@ -51,6 +52,7 @@ from . import (
     semantic_language_registry,
     semantic_units,
     vault,
+    vault_skills,
 )
 from . import find as find_module
 from .cli_ops import OpError, relation_review_stable_id_remediation
@@ -1552,19 +1554,6 @@ def _normalize_path(vault_root: Path, path: Path | str) -> str:
     return value
 
 
-def _page_projects(frontmatter: Mapping[Any, Any]) -> tuple[str, ...]:
-    projects: set[str] = set()
-    project = frontmatter.get("project")
-    if project:
-        projects.add(str(project))
-    attached = frontmatter.get("projects")
-    if isinstance(attached, (list, tuple)):
-        projects.update(str(value) for value in attached if str(value))
-    elif attached:
-        projects.add(str(attached))
-    return tuple(sorted(projects))
-
-
 def build_page_state(
     vault_root: Path,
     path: Path | str,
@@ -1850,6 +1839,17 @@ def enrich_page_state(
         classification.require()
     # An unavailable class is never "not live": the flag below keeps it unknown.
     live = needed and not unavailable_status and classification.live
+    # A link to a method is a connection. Kept apart from `needed`: a status class on the skill page itself would put
+    # the skill's own saves under the relation barrier and the status refusal, which a skill does not owe.
+    linkable_skill = (
+        state.structurally_placed_connectable
+        and vault_skills.recognise(state.path, state.frontmatter) is not None
+        and not vault_skills.switched_off(
+            status_basis.classify(
+                state.frontmatter.get("status"), path=state.path, frontmatter=state.frontmatter
+            ).lifecycle_class
+        )
+    )
     return replace(
         state,
         document=document,
@@ -1860,7 +1860,7 @@ def enrich_page_state(
         definitions_unavailable=unavailable,
         eligible_governed=governed and live,
         eligible_compiled=compiled and live,
-        connectable_target=connectable and live,
+        connectable_target=(connectable and live) or linkable_skill,
         collection_target=manifest and live,
         status_class=classification.lifecycle_class,
         status_unregistered=classification.unregistered,
@@ -1918,10 +1918,12 @@ def _parse_page_state(
     source_body_start = len(logical_source) - len(body)
     page_type_value = frontmatter.get("type")
     page_type = str(page_type_value) if page_type_value else None
-    projects = _page_projects(frontmatter)
+    projects = project_membership.page_projects(frontmatter)
     normalized_id = read_identity(frontmatter).id
     registry = relation_registry or globals()["relation_registry"].core_registry()
     language = language_registry or semantic_language_registry.core_registry()
+    # Both the resident resolver and a full build need the original body. Blanking prose first can change the title.
+    title = vault.resolve_display_title(frontmatter, body, rel_path)
     body, prose_carriers = authored_body(body, rel_path)
     candidates = semantic_units.scan_semantic_units(body, path=rel_path)
     document = semantic_units.parse_semantic_units(
@@ -1937,7 +1939,6 @@ def _parse_page_state(
         project=None,
         page_type=page_type,
     )
-    title = vault.resolve_display_title(frontmatter, body, rel_path)
     # Collected here, where the body is already in scope, so fact derivation
     # never re-reads the file. Deduped by normalized target and capped, because
     # a pathological page would otherwise inflate the corpus fact graph.
@@ -2086,6 +2087,9 @@ _ENRICHED_CONTEXT_MEMO: dict[tuple[tuple[str, str], bool], _EnrichedMemo] = {}
 _PREPARED_ENRICHMENT: dict[tuple[tuple[str, str], bool], dict[tuple, _EnrichedMemo]] = {}
 _CORPUS_CONTEXT_UPDATE_LOCK = threading.RLock()
 _CORPUS_CONTEXT_CACHE_MAX_VAULTS = 2
+#: How often one advance derives again after another thread replaced the entry that it read, and how
+#: many lookups a reconcile makes when the vault keeps changing under it before it builds instead.
+_CORPUS_SWAP_ATTEMPTS = 3
 
 #: Bounds populate-on-miss (#539). Both halves exist because that build is
 #: paid by a WRITER: without them, a state that keeps the cache cold -- a
@@ -2275,6 +2279,13 @@ def current_reference_identity_snapshot(
             on_decline(reason)
 
     root = Path(vault_root)
+    if find_corpus.store_serves(root):
+        # This authority is captioned at the file registry's checkpoint, which names no store
+        # revision, and a store-mode watcher seeds no registry (D9). Checked first so a store-mode
+        # decline names its own reason: file_events_serve is also false there.
+        return decline("store_mode")
+    if not find_corpus.file_events_serve(root, "vault"):
+        return decline("events_not_live")
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         if not tolerate_external_pending and freshness.external_pending(root):
             return decline("external_pending")
@@ -2319,6 +2330,8 @@ def reference_identity_snapshot_is_current(
     :func:`current_reference_identity_snapshot`.
     """
     root = Path(vault_root)
+    if not find_corpus.file_events_serve(root, "vault"):
+        return False
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         if (
             not tolerate_external_pending and freshness.external_pending(root)
@@ -2450,6 +2463,8 @@ def current_writer_resolver_entries(
     except Exception:  # noqa: BLE001 - an unkeyable root has no authority
         return decline("unkeyable")
 
+    if not find_corpus.file_events_serve(root, "vault"):
+        return decline("events_not_live")
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         if freshness.external_pending(root):
             return decline("external_pending")
@@ -2821,29 +2836,57 @@ def _store_resident_entry(
     share = _WRITER_CENSUS.get() if writer_resolver else None
     if _store_census_owns(root) is None:
         return None
-    resident = _resident_corpus_entry(root, cache_key, registry, language)
-    if resident is None:
-        return None
-    entry = resident[0]
-    # The entry and its configuration still match the resolver's proof. The first
-    # eligible preflight consumes it. Creation revalidation and ordinary readers
-    # take their own census.
-    if writer_proof is not None and writer_proof[0] == root and writer_proof[1] is entry:
-        return entry
-    disk = _disk_page_census(root)
-    if disk is None:
-        log.info("semantic corpus advance declined reason=%s", "census_unsafe")
-        return None
-    if disk != frozenset(item for item in entry[0] if item[1] == "f"):
-        entry = _advance_unowned_files(root, cache_key, entry, disk, registry, language)
-        if entry is None:
+    for _ in range(_CORPUS_SWAP_ATTEMPTS):
+        resident = _resident_corpus_entry(root, cache_key, registry, language)
+        if resident is None:
             return None
+        entry = resident[0]
+        # The entry and its configuration still match the resolver's proof. The first
+        # eligible preflight consumes it. Creation revalidation and ordinary readers
+        # take their own census.
+        if writer_proof is not None and writer_proof[0] == root and writer_proof[1] is entry:
+            return entry
+        disk = _disk_page_census(root)
+        if disk is None:
+            # DEBUG, as the census logs its cause: a tree that holds an alias declines every lookup until it goes.
+            log.debug("semantic corpus advance declined reason=%s", "census_unsafe")
+            return None
+        if disk != frozenset(item for item in entry[0] if item[1] == "f"):
+            advanced = _advance_unowned_files(root, cache_key, entry, disk, registry, language)
+            if advanced is None:
+                with _CORPUS_CONTEXT_CACHE_LOCK:
+                    replaced = _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry
+                if replaced:
+                    continue
+                return None
+            entry = advanced
+        break
+    else:
+        return None
     if share is not None:
         from .collection_store.preview import bound_writer
 
         if bound_writer(root) is not None:
             share.proof = (root, entry)
     return entry
+
+
+@contextmanager
+def _corpus_update_turn(root: Path, *, hook: bool = False) -> Iterator[None]:
+    """The corpus update lock for an advance, except in a commit's ``hook`` or on the store thread.
+
+    A wait on the store thread holds the save and every save behind it. The lock keeps readers from
+    deriving one delta twice; it does not make a store-mode advance correct. An advance derives from
+    an immutable entry and replaces it only while it is still the cached one, so a thread that loses
+    derives again from the newer entry (``_CORPUS_SWAP_ATTEMPTS``).
+    """
+    from .collection_store import runtime
+
+    if hook or runtime.on_store_thread(root):
+        yield
+        return
+    with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
+        yield
 
 
 def _advance_unowned_files(
@@ -2878,7 +2921,7 @@ def _advance_unowned_files(
         return declined("unowned_change_not_a_page_delta")
     if len(changed) > _PAGE_DELTA_LIMIT:
         return declined("too_many_pages_named")
-    with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
+    with _corpus_update_turn(root):
         with _CORPUS_CONTEXT_CACHE_LOCK:
             if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
                 return declined("census_moved")
@@ -3139,10 +3182,12 @@ def link_corpus_coming(vault_root: Path, declined: str | None) -> bool:
     found the corpus absent, behind the vault's event checkpoint, or its lock held, this process
     keeps corpora in its cache, and the vault's change events are live. A lock holder may only be
     reading, so a held lock gets the warm too. Without the cache a warm keeps nothing, and without
-    live events no published corpus can be borrowed.
+    live events no published corpus can be borrowed. A store-mode vault gets no warm here: an
+    ordinary store-mode worker never had one, and a promoted worker, whose registry a rebaseline
+    left live, now matches it.
     """
     root = Path(vault_root)
-    if not corpus_context_cache_enabled() or not freshness.is_live(root, "vault"):
+    if not corpus_context_cache_enabled() or not find_corpus.file_events_serve(root, "vault"):
         return False
     if declined not in (CORPUS_ABSENT, CHECKPOINT_DIFFERS, LOCK_BUSY):
         return False
@@ -3430,9 +3475,11 @@ def _disk_page_census(root: Path) -> frozenset[_FileEntry] | None:
             # census must refuse to vouch for that tree rather than mask it.
             if not stat.S_ISDIR(kb_info.st_mode) or vault._is_reparse(kb_info):
                 raise _CensusUnsafe
-            # The managed root's own path is "." in a `root` vault, and the strict entries have always been spelled from it.
+            # In a `root` vault this path is ".". As a prefix it would spell a page "./x", which no reader of the
+            # census asks for and the ownership test takes for a dot folder, so each stored page counted as unowned.
+            prefix = kb.relative_to(root).as_posix()
             rule = find_corpus.EntryRule(strict_name, strict_kind, listed=strict_listed)
-            walk(kb, kb.relative_to(root).as_posix(), rule, refuse, strict=True)
+            walk(kb, "" if prefix == "." else prefix, rule, refuse, strict=True)
         rule = find_corpus.EntryRule(loose_name, loose_kind, listed=loose_listed)
         walk(root, "", rule, loose_stat_error, strict=False)
     except _CensusUnsafe:
@@ -4069,9 +4116,9 @@ def _identity_guarded_delta_source(root: Path, rel_path: str) -> str | None:
             and access.access_tier(root, rel_path) == access.TIER_READ_WRITE
         )
         code = (
-            "ACTIVATION_MANIFEST_PAGE_UNREADABLE"
+            activation_manifest.MANIFEST_PAGE_UNREADABLE
             if governed_writable
-            else "IDENTITY_CENSUS_PAGE_UNREADABLE"
+            else activation_manifest.CENSUS_PAGE_UNREADABLE
         )
         raise activation_manifest.ActivationManifestError(
             code,
@@ -4561,6 +4608,30 @@ def _store_census_point(census: tuple) -> int | None:
     return None
 
 
+def _store_census_behind(census: tuple, resident: tuple) -> bool:
+    """Whether ``census`` stands at an older store point than the ``resident`` entry's census."""
+    points = {entry[:2]: entry[2] for entry in resident if entry[0] == _STORE_CENSUS_MARKER}
+    return any(
+        entry[2] < points.get(entry[:2], entry[2])  # points of two store lineages do not compare
+        for entry in census if entry[0] == _STORE_CENSUS_MARKER
+    )
+
+
+def _catch_up_published_corpus(root: Path, census: tuple) -> None:
+    """Advance a corpus just published from ``census`` by what committed while it was built.
+
+    A commit's hook that found no entry to move has returned, and no later hook names its files.
+    Like a hook, this takes no corpus lock and reads the latest store point. With the write worker
+    off, the next reader's census walk reconciles instead. The build has its answer already, so a
+    failure here, a spent read budget included, leaves the corpus to the next hook or reader.
+    """
+    try:
+        if _worker_writes() and _store_census_owns(root) is not None:
+            advance_corpus_to_audit_point(root, named=_moved_unowned_pages(root, census) or ())
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the publication stands.
+        log.info("semantic corpus left at its build's point", exc_info=True)
+
+
 def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
     """Publish the background build at its proved point, unless another publisher won."""
     root = Path(vault_root)
@@ -4604,6 +4675,7 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
                 _CORPUS_CONTEXT_LANGUAGE_HASHES[key] = built.language_hash
                 _drop_corpus_caption_locked(key)
                 _trim_corpus_cache_locked(key)
+        _catch_up_published_corpus(root, built.census)
         log.info(
             "semantic store corpus published pages=%d build_ms=%.1f",
             len(built.context.pages),
@@ -4880,8 +4952,9 @@ def advance_corpus_for_store_commit(
     Any other state leaves the entry as it is, and the next reader's census walk reconciles or
     rebuilds it as before: a context at another revision, a changed registry, overlay or policy
     input, more than ``_PAGE_DELTA_LIMIT`` pages (a bulk change is cheaper derived once, by its
-    reader), a delta whose locality is not provable, or a store that moved again. The advance drops
-    the event caption, so the next reader proves the files that the store does not own by a walk.
+    reader), a delta whose locality is not provable, or a store that moved again. It takes no corpus
+    lock (``_corpus_update_turn``). The advance drops the event caption, so the next reader proves the
+    files that the store does not own by a walk.
     """
     if not corpus_context_cache_enabled():
         return False
@@ -4890,7 +4963,7 @@ def advance_corpus_for_store_commit(
     if len(changed) > _PAGE_DELTA_LIMIT:
         return False
     cache_key = _corpus_cache_key(root)
-    with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
+    for _ in range(_CORPUS_SWAP_ATTEMPTS):
         with _CORPUS_CONTEXT_CACHE_LOCK:
             entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
             language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
@@ -4936,13 +5009,14 @@ def advance_corpus_for_store_commit(
         census = tuple(sorted((*(item for item in patched if _is_page_entry(item)), *config)))
         with _CORPUS_CONTEXT_CACHE_LOCK:
             if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
-                return False
+                continue
             _CORPUS_CONTEXT_CACHE[cache_key] = (census, context)
             # A store-mode vault's registry never sees a file event (the watcher seeds none), so a
             # kept caption always matches and every build would be an event hit that never proves the
             # files the store does not own. The next reader proves them (`_store_resident_entry`).
             _drop_corpus_caption_locked(cache_key)
-    return True
+            return True
+    return False
 
 
 def advance_corpus_to_audit_point(
@@ -4959,7 +5033,8 @@ def advance_corpus_to_audit_point(
     (task 2.4). The log names a commit by any writer of this store, this release or another. Any
     other change is left to the builder: more than ``_PAGE_DELTA_LIMIT`` Markdown pages, a log that
     cannot name them (``read.StoreSnapshot.pages_changed_since``), or a changed registry, overlay,
-    policy or store lineage.
+    policy or store lineage. An advance that loses the entry to another thread derives again from the
+    newer one; only a reader off the store thread takes the corpus lock (``_corpus_update_turn``).
     """
     from .vault_store import read
 
@@ -4971,80 +5046,83 @@ def advance_corpus_to_audit_point(
         return declined("cache_disabled")
     root = Path(vault_root)
     cache_key = _corpus_cache_key(root)
-    moved = tuple(rel for rel in named if PurePosixPath(rel).suffix.casefold() == ".md")
-    if for_reader:
-        # The walk runs before the update lock, so that a commit's hook never waits for it.
-        with _CORPUS_CONTEXT_CACHE_LOCK:
-            walked = _CORPUS_CONTEXT_CACHE.get(cache_key)
-        if walked is None:
-            # Nothing resident to advance is the routine decline: on threads that cannot build
-            # it fires on every read until a build lands, so it stays out of the INFO log.
-            return False
-        if (found := _moved_unowned_pages(root, walked[0])) is None:
-            return declined("census_moved")
-        moved = (*moved, *found)
-    with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
-        with _CORPUS_CONTEXT_CACHE_LOCK:
-            entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
-            language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
-        if entry is None or (point := _store_census_point(entry[0])) is None:
-            return declined("entry_gone")
-        if for_reader and entry is not walked:
-            return declined("census_moved")
-        relation_definitions = relation_registry.core_registry()
-        language = semantic_language_registry.core_registry()
-        if language_hash != f"{language.schema_version}:{language.content_hash}" or (
-            entry[1].registry.core_version, entry[1].registry.extension_hash,
-        ) != (relation_definitions.core_version, relation_definitions.extension_hash):
-            return declined("registries_changed")
-        # A commit's hook reads past its caller's preflight pin, which can predate the commit.
-        with read.snapshot(root, join_request=for_reader) as view, read.pinned(root, view):
-            named = view.pages_changed_since(point)
-            config = _config_census(root)
-            if (
-                named is None or config is None
-                or _without_commit_point(config)
-                != _without_commit_point(_stored_config_census(entry[0]))
-            ):
-                return declined("too_many_audit_rows" if named is None else "census_moved")
-            delta = set(named[1])
-            delta.update(moved)
-            if len(delta) > _PAGE_DELTA_LIMIT:
-                return declined("too_many_pages_named")
-            changed = tuple(sorted(delta))
-            if changed:
-                context = _reconcile_markdown_delta(
-                    root, entry[1], changed,
-                    relation_definitions=relation_definitions, language=language, patch_only=True,
-                )
-            else:
-                # Derivation changes the inventory's raw revision witness while its inputs stay
-                # the same.
-                context = entry[1]
-                inventory = context.capture_inventory
-                if (inventory is not None and inventory.store_identity is not None
-                        and inventory.store_identity[2] != view.revision):
-                    context = replace(
-                        context, capture_inventory=_inventory_at_store_snapshot(root, inventory)
-                    )
-                if context is entry[1] and config == _stored_config_census(entry[0]):
-                    return True
-            if context is None:
-                return declined("delta_not_local")
-            patched = _patch_markdown_census(
-                root, entry[0], changed_paths=changed, deleted_paths=()
-            )
-        census = tuple(sorted((*(item for item in patched if _is_page_entry(item)), *config)))
-        with _CORPUS_CONTEXT_CACHE_LOCK:
-            if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
+    committed = tuple(rel for rel in named if PurePosixPath(rel).suffix.casefold() == ".md")
+    for _ in range(_CORPUS_SWAP_ATTEMPTS):
+        moved = committed
+        if for_reader:
+            # The walk runs before the update lock, so that no other reader waits for it.
+            with _CORPUS_CONTEXT_CACHE_LOCK:
+                walked = _CORPUS_CONTEXT_CACHE.get(cache_key)
+            if walked is None:
+                # Nothing resident to advance is the routine decline: on threads that cannot build
+                # it fires on every read until a build lands, so it stays out of the INFO log.
+                return False
+            if (found := _moved_unowned_pages(root, walked[0])) is None:
                 return declined("census_moved")
-            _CORPUS_CONTEXT_CACHE[cache_key] = (census, context)
-            # A store-mode vault's registry never sees a file event (the watcher seeds none), so a
-            # kept caption always matches and every build would be an event hit that never proves
-            # the files the store does not own. The next reader proves them
-            # (`_store_resident_entry`).
-            _drop_corpus_caption_locked(cache_key)
-    return True
+            moved = (*committed, *found)
+        with _corpus_update_turn(root, hook=not for_reader):
+            with _CORPUS_CONTEXT_CACHE_LOCK:
+                entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
+                language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
+            if entry is None or (point := _store_census_point(entry[0])) is None:
+                return declined("entry_gone")
+            if for_reader and entry is not walked:
+                continue
+            relation_definitions = relation_registry.core_registry()
+            language = semantic_language_registry.core_registry()
+            if language_hash != f"{language.schema_version}:{language.content_hash}" or (
+                entry[1].registry.core_version, entry[1].registry.extension_hash,
+            ) != (relation_definitions.core_version, relation_definitions.extension_hash):
+                return declined("registries_changed")
+            # A commit's hook reads past its caller's preflight pin, which can predate the commit.
+            with read.snapshot(root, join_request=for_reader) as view, read.pinned(root, view):
+                named = view.pages_changed_since(point)
+                config = _config_census(root)
+                if (
+                    named is None or config is None
+                    or _without_commit_point(config)
+                    != _without_commit_point(_stored_config_census(entry[0]))
+                ):
+                    return declined("too_many_audit_rows" if named is None else "census_moved")
+                delta = set(named[1])
+                delta.update(moved)
+                if len(delta) > _PAGE_DELTA_LIMIT:
+                    return declined("too_many_pages_named")
+                changed = tuple(sorted(delta))
+                if changed:
+                    context = _reconcile_markdown_delta(
+                        root, entry[1], changed,
+                        relation_definitions=relation_definitions, language=language, patch_only=True,
+                    )
+                else:
+                    # Derivation changes the inventory's raw revision witness while its inputs stay
+                    # the same.
+                    context = entry[1]
+                    inventory = context.capture_inventory
+                    if (inventory is not None and inventory.store_identity is not None
+                            and inventory.store_identity[2] != view.revision):
+                        context = replace(
+                            context, capture_inventory=_inventory_at_store_snapshot(root, inventory)
+                        )
+                    if context is entry[1] and config == _stored_config_census(entry[0]):
+                        return True
+                if context is None:
+                    return declined("delta_not_local")
+                patched = _patch_markdown_census(
+                    root, entry[0], changed_paths=changed, deleted_paths=()
+                )
+            census = tuple(sorted((*(item for item in patched if _is_page_entry(item)), *config)))
+            with _CORPUS_CONTEXT_CACHE_LOCK:
+                if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
+                    continue
+                _CORPUS_CONTEXT_CACHE[cache_key] = (census, context)
+                # A store-mode vault's registry never sees a file event (the watcher seeds none), so a
+                # kept caption always matches and every build would be an event hit that never proves
+                # the files the store does not own. The next reader proves them
+                # (`_store_resident_entry`).
+                _drop_corpus_caption_locked(cache_key)
+            return True
+    return declined("census_moved")
 
 
 def _moved_unowned_pages(root: Path, census: tuple) -> tuple[str, ...] | None:
@@ -5474,6 +5552,7 @@ def build_corpus_context_with_census(
     enriches the pages it may see and keeps nothing.
     """
     from .governance import egress
+    from .governance.principal import effective_principal
 
     root = Path(vault_root)
     basis = status_basis or lifecycle_statuses.Basis(root)
@@ -5532,7 +5611,16 @@ def build_corpus_context_with_census(
         )
 
     with egress.disclosure_boundary(root, "semantic_corpus_admission", sink=True):
-        visible = egress.restricted_release_filter(root)
+        # `restricted_release_filter` hands a bound store's owner a filter too, to keep collection views
+        # current, which costs a store-thread write minutes and also withheld tombstoned pages and views whose
+        # bytes are not the current render. The owner gets the corpus that file mode gives, built off the
+        # store thread. The explicit principal keeps a caller that no surface bound restricted:
+        # `caller_restricted(root)` reads that caller as unrestricted wherever no connector boundary is armed.
+        visible = (
+            egress.restricted_release_filter(root)
+            if egress.caller_restricted(root, principal=effective_principal())
+            else None
+        )
         restricted = visible is not None or writer_visibility is not None
         report["restricted"] = int(restricted)
         memo = prepared = None
@@ -5587,14 +5675,15 @@ def build_corpus_context_with_census(
         if cache is not None:
             # Which saves still decide collection views again, and why, as the desktop reads it.
             log.info(
-                "semantic corpus admission views_decided=%d kept_hits=%d last_drop=%s kept_key=%s",
-                cache.view_decisions - decided[0], cache.view_hits - decided[1], cache.last_drop, cache.kept_key_digest,
+                "semantic corpus admission views_decided=%d kept_hits=%d last_drop=%s last_whole_drop=%s kept_key=%s",
+                cache.view_decisions - decided[0], cache.view_hits - decided[1], cache.last_drop,
+                cache.last_whole_drop, cache.kept_key_digest,
             )
         withheld = frozenset() if admitted is None else frozenset(context.pages) - admitted
         report["withheld"] = len(withheld)
         report["admit_ms"] = (time.perf_counter() - admit_started) * 1000.0
-        # A kind or label save keeps most pages' parse. A bound store filters the owner too, so the
-        # test is whether this caller sees every page; any other caller re-parses its own.
+        # A kind or label save keeps most pages' parse. A page this caller is withheld, or a writer
+        # whose links resolve over fewer pages, re-parses its own.
         reuse = (
             _HeadingReuse.between(stale, definitions, selection)
             if stale is not None and not withheld and writer_visibility is None
@@ -5699,6 +5788,7 @@ def build_corpus_context_with_census(
                 writer_visibility=view,
                 resolver_source=context,
                 activation_census=context.activation_census,
+                withheld=withheld,
             )
             if patched is not None:
                 return patched
@@ -5861,8 +5951,12 @@ def _build_corpus_context_with_census(
     warm: bool = False,
     join_deadline: float | None = None,
     writer_proof: tuple[Path, tuple[tuple, SemanticCorpusContext]] | None = None,
+    lookups: int = _CORPUS_SWAP_ATTEMPTS,
 ) -> tuple[SemanticCorpusContext, tuple | None]:
     """``build_corpus_context`` plus the exact census that validated it.
+
+    ``lookups`` bounds how often it starts again because the vault moved while it reconciled the
+    resident entry; then it builds.
 
     Identical corpus/cache mechanics to ``build_corpus_context`` (that
     function is a thin wrapper over this one) — the only difference is a
@@ -5987,7 +6081,11 @@ def _build_corpus_context_with_census(
                             confirmed = _deferred_corpus_census(root, walk_log, "census")
                             with _CORPUS_CONTEXT_CACHE_LOCK:
                                 current = _CORPUS_CONTEXT_CACHE.get(cache_key)
-                                if confirmed == census and current is entry:
+                                if (
+                                    confirmed == census
+                                    and current is entry
+                                    and not _store_census_behind(census, entry[0])
+                                ):
                                     _CORPUS_CONTEXT_CACHE[cache_key] = (census, context)
                                     _CORPUS_CONTEXT_LANGUAGE_HASHES[cache_key] = (
                                         f"{language.schema_version}:{language.content_hash}"
@@ -6010,9 +6108,23 @@ def _build_corpus_context_with_census(
                                     )
                                     walk[1] = "patch"
                                     return context, census
-                                if current is not None and current is not entry:
-                                    walk[1] = "hit"
-                                    return current[1], current[0]
+                        if current is not None and confirmed == census:
+                            # Another thread's entry stays, such as one that a commit's hook
+                            # advanced. It is no proof of the files that this walk saw.
+                            walk[1] = "patch"
+                            return context, census
+                        if current is not None and lookups > 1:
+                            # The vault moved, perhaps by a commit whose hook has yet to advance the
+                            # entry. Another lookup reparses a few pages; a build parses them all.
+                            walk[1] = "patch"
+                            return _build_corpus_context_with_census(
+                                root,
+                                registry=registry,
+                                language_registry=language_registry,
+                                warm=warm,
+                                join_deadline=join_deadline,
+                                lookups=lookups - 1,
+                            )
             else:
                 census = None
 
@@ -6147,10 +6259,18 @@ def _build_corpus_context_with_census(
                 # build runs. Once publication begins, serialize with event
                 # freshness+cache updates, absorb exact deltas, then stamp the same
                 # state atomically so a newer event context cannot be overwritten.
+                # A store commit's hook takes no update lock. When it replaced the entry
+                # during a census, the next census absorbs its commit too.
                 for _ in range(3):
                     request_budget.checkpoint()
+                    with _CORPUS_CONTEXT_CACHE_LOCK:
+                        seen = _CORPUS_CONTEXT_CACHE.get(cache_key)
                     confirmed = _deferred_corpus_census(root, publish_log, "census")
                     if confirmed == stable_census:
+                        with _CORPUS_CONTEXT_CACHE_LOCK:
+                            replaced = _CORPUS_CONTEXT_CACHE.get(cache_key) is not seen
+                        if replaced:
+                            continue
                         break
                     if confirmed is None:
                         stable_census = None
@@ -6174,14 +6294,21 @@ def _build_corpus_context_with_census(
                 if confirmed == stable_census and stable_census is not None:
                     census = stable_census
                     with _CORPUS_CONTEXT_CACHE_LOCK:
-                        _CORPUS_CONTEXT_CACHE[cache_key] = (census, context)
-                        _CORPUS_CONTEXT_LANGUAGE_HASHES[cache_key] = (
-                            f"{language.schema_version}:{language.content_hash}"
-                        )
-                        current_checkpoint = freshness.consumer_checkpoint(root, "vault")
-                        _caption_corpus_context_locked(cache_key, current_checkpoint)
-                        _trim_corpus_cache_locked(cache_key)
-                    stored = True
+                        # A store commit's hook takes no update lock. An entry that it advanced
+                        # after the last census, or past this request's pinned snapshot, is newer
+                        # than this build, so it stays.
+                        current = _CORPUS_CONTEXT_CACHE.get(cache_key)
+                        if current is None or (
+                            current is seen and not _store_census_behind(census, current[0])
+                        ):
+                            _CORPUS_CONTEXT_CACHE[cache_key] = (census, context)
+                            _CORPUS_CONTEXT_LANGUAGE_HASHES[cache_key] = (
+                                f"{language.schema_version}:{language.content_hash}"
+                            )
+                            current_checkpoint = freshness.consumer_checkpoint(root, "vault")
+                            _caption_corpus_context_locked(cache_key, current_checkpoint)
+                            _trim_corpus_cache_locked(cache_key)
+                            stored = True
                 elif stable_census is not None:
                     # Writes outran every confirmation. The context matches its
                     # last census for each page that census still describes, and
@@ -6191,14 +6318,19 @@ def _build_corpus_context_with_census(
                     # without a walk. Dropping it made that reader, or a promoted
                     # standby, pay the whole cold build again.
                     with _CORPUS_CONTEXT_CACHE_LOCK:
-                        _CORPUS_CONTEXT_CACHE[cache_key] = (stable_census, context)
-                        _CORPUS_CONTEXT_LANGUAGE_HASHES[cache_key] = (
-                            f"{language.schema_version}:{language.content_hash}"
-                        )
-                        _drop_corpus_caption_locked(cache_key)
-                        _trim_corpus_cache_locked(cache_key)
-                    log.info("semantic corpus context kept unconfirmed: writes outran the census")
-                    kept_unconfirmed = True
+                        current = _CORPUS_CONTEXT_CACHE.get(cache_key)
+                        if current is None or (
+                            current is seen and not _store_census_behind(stable_census, current[0])
+                        ):
+                            _CORPUS_CONTEXT_CACHE[cache_key] = (stable_census, context)
+                            _CORPUS_CONTEXT_LANGUAGE_HASHES[cache_key] = (
+                                f"{language.schema_version}:{language.content_hash}"
+                            )
+                            _drop_corpus_caption_locked(cache_key)
+                            _trim_corpus_cache_locked(cache_key)
+                            kept_unconfirmed = True
+                    if kept_unconfirmed:
+                        log.info("semantic corpus context kept unconfirmed: writes outran the census")
         log.info(
             "semantic corpus context built pages=%d build_ms=%.1f cached=%s event_miss=%s",
             len(context.pages),
@@ -6217,6 +6349,8 @@ def _build_corpus_context_with_census(
     if flight is not None:
         flight.result = context
         _finish_corpus_context_flight(cache_key, flight)
+    if stored or kept_unconfirmed:
+        _catch_up_published_corpus(root, stable_census)
     return context, (census if stored else None)
 
 
@@ -6340,7 +6474,7 @@ def _read_loose_page(root: Path, rel_path: str, disk_path: Path) -> str | None:
             and access.access_tier(root, rel_path) == access.TIER_READ_WRITE
         ):
             raise activation_manifest.ActivationManifestError(
-                "ACTIVATION_MANIFEST_PAGE_UNREADABLE",
+                activation_manifest.MANIFEST_PAGE_UNREADABLE,
                 f"could not read governed semantic page {disk_path}: {error}",
             ) from error
         return None
@@ -6352,15 +6486,20 @@ def _read_corpus_source(root: Path, path: Path) -> str:
     return vault.read_guarded_text(root, path)[0]
 
 
+UNREADABLE_PAGE_CODES = frozenset(
+    {activation_manifest.MANIFEST_PAGE_UNREADABLE, activation_manifest.CENSUS_PAGE_UNREADABLE}
+)
+
+
 def _unreadable_identity_page(
     root: Path, rel: str, path: Path
 ) -> activation_manifest.ActivationManifestError:
     """The refusal for a page that the identity census admits and cannot read."""
     code = (
-        "ACTIVATION_MANIFEST_PAGE_UNREADABLE"
+        activation_manifest.MANIFEST_PAGE_UNREADABLE
         if activation.is_managed_governed_path(root, path)
         and access.access_tier(root, rel) == access.TIER_READ_WRITE
-        else "IDENTITY_CENSUS_PAGE_UNREADABLE"
+        else activation_manifest.CENSUS_PAGE_UNREADABLE
     )
     return activation_manifest.ActivationManifestError(
         code,
@@ -6369,17 +6508,27 @@ def _unreadable_identity_page(
 
 
 def _strict_page_identity(rel: str, source: str) -> str | None:
-    """The stable identity that the identity census reads from a page's text, by its strict parse:
-    frontmatter that the parse refuses refuses the census."""
+    """The stable identity that the identity census reads from a page's text, by its strict parse.
+
+    Frontmatter that the strict parse refuses holds no identity when the lenient parse, which every
+    read uses, finds no identity key either: reads resolve no reference to such a page, so it cannot
+    take part in uniqueness, and one broken page never blocks writes to the others. The audit names
+    it (`frontmatter_compliance`). A refused page whose lenient parse still finds an identity key,
+    such as a duplicated key that the lenient parse resolves to its last value, refuses the census:
+    leaving it out would let a second page take its identity unseen.
+    """
     # Newlines as `_parse_page_state` and the reference scan read them:
     # on raw bytes a CR-only page shows no frontmatter, so no identity.
     logical_source = source.replace("\r\n", "\n").replace("\r", "\n")
     try:
         frontmatter, _, _ = vault.parse_frontmatter(logical_source, strict=True)
     except vault.FrontmatterError as error:
+        lenient, _, _ = vault.parse_frontmatter(logical_source)
+        if not read_identity(lenient).present:
+            return None
         raise activation_manifest.ActivationManifestError(
             error.code,
-            f"could not safely inspect stable identity at {rel}",
+            f"could not safely inspect stable identity at {rel}: {error.reason}",
         ) from error
     return read_identity(frontmatter).id
 
@@ -6683,29 +6832,38 @@ def _context_with_page_delta(
     resolver_source: SemanticCorpusContext | None = None,
     activation_census: activation_manifest.ActivationCensus | None = None,
     prior_claims: Any = None,
+    withheld: frozenset[str] = frozenset(),
 ) -> SemanticCorpusContext | None:
     """The corpus of `pages` from `base` by re-deriving only what `delta` reaches.
 
     `delta` lists the paths whose state was added, replaced or removed.
     `resolver_source` is a context that already holds the resolver of `pages`;
     without it the resolver is patched from `base`. `prior_claims`, when given,
-    are the claims the links of `pages` resolve prior paths by. Returns None, and
-    the caller derives the whole corpus, whenever locality is not provable.
+    are the claims the links of `pages` resolve prior paths by. `withheld` names the
+    paths that `pages` holds as raw states, which a restricted caller's build keeps
+    for pages it may not see. Returns None, and the caller derives the whole corpus,
+    whenever locality is not provable; the reason goes to the debug log.
     """
     old = base.pages
     delta = tuple(path for path in delta if old.get(path) is not pages.get(path))
     if len(delta) > _PAGE_DELTA_LIMIT:
+        log.debug("page delta declined: %d changed pages exceed the limit", len(delta))
         return None
     if (registry.core_version, registry.extension_hash) != (
         base.registry.core_version, base.registry.extension_hash,
     ):
+        log.debug("page delta declined: the registry differs from the base's")
         return None
     for path in delta:
         before, after = old.get(path), pages.get(path)
-        if before is not None and after is not None and (
+        # A withheld page's raw state carries the structural parse's registry hashes, never the selection's that
+        # its enriched state has. The delta re-derives the page and every fact that targets it with `registry`
+        # below, so the hash difference cannot make a stale fact survive.
+        if path not in withheld and before is not None and after is not None and (
             before.relation_registry_hash != after.relation_registry_hash
             or before.language_registry_hash != after.language_registry_hash
         ):
+            log.debug("page delta declined: a changed page was parsed under other registries")
             return None
 
     ordered = pages if all(path in old for path in delta) and all(
@@ -6807,6 +6965,7 @@ def _context_with_page_delta(
                 affected.add(page.path)
                 stale_authors.add(page.path)
     if len(affected) > max(_PAGE_DELTA_LIMIT, len(pages) // 2):
+        log.debug("page delta declined: %d re-derived pages exceed the limit", len(affected))
         return None
     candidate_facts = _derive_relation_facts(
         base.vault_root,

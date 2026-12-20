@@ -48,6 +48,8 @@ class SkipReason(StrEnum):
     NOT_REGULAR = "not-regular"
     HARD_LINKED = "hard-linked"
     UNREADABLE = "unreadable"
+    #: A name that the vault's path rules refuse, such as a literal colon or a trailing dot: no door opens it.
+    UNSAFE_NAME = "unsafe-name"
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +115,14 @@ def _claimed(rel: str, managed: Managed | None = None) -> Ownership | None:
     if reserved.blocked:
         return Ownership.PAGE if reserved.descriptor_id in _STORE_FAMILIES else Ownership.NONE
     return None
+
+
+def _refused_name(rel: str, managed: Managed | None) -> bool:
+    """Whether the path rules refuse ``rel`` itself, below the managed root: no door opens such a file or folder."""
+    return (
+        _split(rel, managed) is not None
+        and reserved_paths.classify_logical(rel).disposition is reserved_paths.PathDisposition.INVALID
+    )
 
 
 def is_markdown(rel: str) -> bool:
@@ -214,10 +224,15 @@ def classify_many(rels: Iterable[str], managed: Managed | None = None) -> dict[s
 
 def relation_source(rel: str, managed: Managed | None = None) -> str | None:
     """Which managed Markdown page owns this reserved artifact, if any."""
+    key = _ownership_key(managed)
+    return _relation_source(rel, lambda source: _classified(source, *key))
+
+
+def _relation_source(rel: str, classified: Callable[[str], Ownership]) -> str | None:
     from . import relationship_files
 
     source = relationship_files.source_path(rel)
-    if source is not None and classify(source, managed) is Ownership.PAGE:
+    if source is not None and classified(source) is Ownership.PAGE:
         return source
     return None
 
@@ -266,6 +281,8 @@ def iter_owned(
     """
     report = on_skip or (lambda _skipped: None)
     chosen = _of(managed)
+    # The walk classifies every entry by one reading of the layout, the folder name, the profiles and the registry.
+    key = _ownership_key(chosen)
     in_root = chosen.layout is Layout.ROOT
     top = managed_root(Path(vault_root), layout=chosen.layout)
     before = None
@@ -280,6 +297,7 @@ def iter_owned(
         report,
         include_relations,
         chosen,
+        lambda rel: _classified(rel, *key),
         on_listing,
         before,
         anchor=True,
@@ -300,7 +318,8 @@ def _walk(
     rel_dir: str,
     report: Callable[[Skipped], None],
     include_relations: bool,
-    managed: Managed | None,
+    managed: Managed,
+    classified: Callable[[str], Ownership],
     on_listing: Callable[..., None] | None = None,
     before: os.stat_result | None = None,
     *,
@@ -318,21 +337,27 @@ def _walk(
         if _is_dot_name(entry.name):
             continue
         rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
-        relation_file = include_relations and relation_source(rel, managed) is not None
+        relation_file = include_relations and _relation_source(rel, classified) is not None
         try:
             # The directory entry's own stat has no link count on Windows, so the entry is stat'ed here.
             info = os.lstat(entry.path)
         except OSError:
-            if relation_file or classify(rel, managed) is not Ownership.NONE:
+            if relation_file or classified(rel) is not Ownership.NONE:
                 report(Skipped(rel, SkipReason.UNREADABLE))
             continue
         kind = entry_kind(info)
         if kind is EntryKind.DIRECTORY:
             if _split(rel, managed) is not None and _claimed(rel, managed) is not Ownership.NONE:
-                yield from _walk(Path(entry.path), rel, report, include_relations, managed, on_listing, info)
+                yield from _walk(
+                    Path(entry.path), rel, report, include_relations, managed, classified, on_listing, info
+                )
+            elif _refused_name(rel, managed):
+                report(Skipped(rel, SkipReason.UNSAFE_NAME))
             continue
-        owner = Ownership.RELATIONS if relation_file else classify(rel, managed)
+        owner = Ownership.RELATIONS if relation_file else classified(rel)
         if owner is Ownership.NONE:
+            if _refused_name(rel, managed):
+                report(Skipped(rel, SkipReason.UNSAFE_NAME))
             continue
         if kind is EntryKind.REGULAR:
             yield OwnedFile(rel, owner, info)

@@ -1,4 +1,4 @@
 ---
-title: Vault root move clears the Notes folder
+title: Vault root move clears the old Notes index location
 ---
-If you run Evermatter on your own computer, moving your files to the vault root now also removes the leftover Notes folder, and moving them back restores it.
+Moving a local vault to the root retires the old Notes index or keeps it at the root if the vault uses sensitivity class scopes.

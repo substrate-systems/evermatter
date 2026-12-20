@@ -289,6 +289,34 @@ def test_markdown_change_reconciles_without_full_rebuild(
     assert second.pages[_PAGE_REL].title == "One"
 
 
+def test_a_change_during_a_reconcile_costs_no_full_rebuild(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect that this guards: a page that changed while a reader took in an earlier change made that reader
+    parse every page of the vault again."""
+    _shared_context(vault)
+    (vault / _PAGE_REL).write_text(_page(title="One, edited"), encoding="utf-8")
+    second = "Knowledge Base/Notes/Insights/two.md"
+    reconcile, reconciles = semantic_contract._reconcile_markdown_delta, []
+
+    def overlapped(*args, **kwargs):
+        context = reconcile(*args, **kwargs)
+        if not reconciles:
+            (vault / second).write_text(_page(title="Two, edited meanwhile"), encoding="utf-8")
+        reconciles.append(context)
+        return context
+
+    def fail_full_rebuild(*args, **kwargs):
+        raise AssertionError("a change during a reconcile must not rebuild the whole corpus")
+
+    monkeypatch.setattr(semantic_contract, "_reconcile_markdown_delta", overlapped)
+    monkeypatch.setattr(semantic_contract, "_build_corpus_context_uncached", fail_full_rebuild)
+    answer = _shared_context(vault)
+
+    assert answer.pages[_PAGE_REL].title == "One, edited"
+    assert answer.pages[second].title == "Two, edited meanwhile"
+
+
 def test_markdown_delete_reconciles_without_full_rebuild(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1756,3 +1784,46 @@ def test_an_owner_with_an_invalid_overlay_refuses_after_an_unbound_call(vault: P
         semantic_contract.canonical_compiled_destination(
             semantic_contract.build_corpus_context(vault).pages[_MEETING_REL]
         )
+
+
+def test_a_restricted_build_cuts_its_corpus_from_the_owners_memo_by_the_delta(vault: Path) -> None:
+    """A restricted caller keeps each page it may not see at its raw state, whose registry hashes are the
+    structural parse's, while the owner's memo holds that page enriched under the vault's overlay. A delta that
+    declines a page with another hash derives the caller's whole corpus on every save.
+
+    With a relation overlay saved, the delta from the memo to a corpus holding one page raw takes that page as
+    withheld, and its corpus holds the pages and facts that a build of the same states gives.
+    """
+    from evermatter import commands
+    from evermatter.governance.principal import library_scope
+
+    (vault / _PAGE_REL).write_text(
+        _page(title="One", body="- vault.hosts [[Knowledge Base/Notes/Insights/two]]\n"), encoding="utf-8"
+    )
+    with library_scope():
+        inspected = commands.op_schema_memory(vault, subject="relations", operation="inspect")
+        commands.op_schema_memory(
+            vault, subject="relations", operation="save",
+            proposal={"upsert": {"vault.hosts": {"parent": "relates_to", "description": "A venue hosts an event."}}},
+            expected_hash=inspected["content_hash"], why="a vault relation",
+        )
+        owners = semantic_contract.build_corpus_context_with_census(vault)[0]
+    raw = _shared_context(vault).pages[_PAGE_REL]
+    assert raw.relation_registry_hash != owners.pages[_PAGE_REL].relation_registry_hash, "the overlay moves the hash"
+    pages = {**owners.pages, _PAGE_REL: raw}
+    census = owners.identity_census
+
+    def delta(withheld: frozenset[str]):
+        return semantic_contract._context_with_page_delta(
+            owners, pages, (_PAGE_REL,), registry=owners.registry, identity_census=census,
+            writer_visibility=owners.writer_visibility, withheld=withheld,
+        )
+
+    assert delta(frozenset()) is None, "a page with another hash is a delta that cannot be proven local"
+    patched = delta(frozenset({_PAGE_REL}))
+    assert patched is not None
+    built = semantic_contract._context_from_state_map(
+        vault, pages, owners.registry, census, writer_visibility=owners.writer_visibility
+    )
+    assert patched.relation_facts == built.relation_facts
+    assert patched.as_dict() == built.as_dict()

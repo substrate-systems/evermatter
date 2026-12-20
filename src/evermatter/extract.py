@@ -47,6 +47,7 @@ from . import (
     asr_runtime,
     capture_metadata,
     diarizer_sidecar,
+    language_runs,
     runtime_resources,
     speech_tracks,
 )
@@ -135,6 +136,9 @@ class ExtractResult:
     # What an image or video states about its own capture. None for every other media type and
     # for a file that states nothing; the sidecar then records no capture fields.
     capture: CaptureFacts | None = None
+    # True when the speech engine heard no speech at all: there was nothing to label, so the missing
+    # `+diarized` marker does not say that diarization is unavailable.
+    no_speech: bool = False
 
     @property
     def sidecar_text(self) -> str:
@@ -253,8 +257,9 @@ def extract_text(
     store to match against; without it attribution falls back to env resolution
     (`EVERMATTER_VAULT_PATH`), which the CLI does not populate from `--vault`.
 
-    `language` is a code the caller asks the speech engine to use, and `multilingual` asks it to
-    detect the language per decoding window instead; only audio and video read either, and a
+    `language` is a code the caller asks the speech engine to use, or a declared set's codes separated by
+    commas as a job stores them (each long stretch is then read in its own language), and `multilingual`
+    asks it to detect the language per decoding window instead; only audio and video read either, and a
     caller gives at most one.
 
     `diarize` requests or skips speaker labeling for this audio or video item. An omitted
@@ -457,9 +462,6 @@ def asr_prewarm_enabled() -> bool:
     override = os.environ.get("EVERMATTER_ASR_PREWARM")
     if override is not None:
         return _env_flag("EVERMATTER_ASR_PREWARM")
-    legacy_enable = os.environ.get("EVERMATTER_ENABLE_ASR_PREWARM")
-    if legacy_enable is not None:
-        return _env_flag("EVERMATTER_ENABLE_ASR_PREWARM")
     return False
 
 
@@ -526,6 +528,7 @@ class TranscriptionBackend(Protocol):
         vault_root: Path | None = None,
         language: str | None = None,
         multilingual: bool = False,
+        languages: tuple[str, ...] = (),
         report: AsrFacts | None = None,
         track: Track | None = None,
     ) -> tuple[Iterable[TranscriptionSegment], str]:
@@ -535,6 +538,8 @@ class TranscriptionBackend(Protocol):
         the vault's state directory; other backends ignore it. ``language`` is a code
         to force instead of detecting one. ``multilingual`` detects the language per
         decoding window, and a backend that cannot raises `MultilingualUnsupported`.
+        ``languages`` is a declared set of two or more codes that limits that detection to
+        its own languages; it always comes with ``multilingual``, and the same refusal applies.
         ``report`` receives what the engine decided once the segments have been read.
         ``track`` reads that audio stream or channel alone; only a recording with declared tracks
         passes it, and without it the backend reads the first audio stream as one mix.
@@ -584,7 +589,15 @@ def _primed(segments: Iterable):
     return itertools.chain((first,), iterator)
 
 
-def _start_decoding(model, policy: dict, audio, *, language: str | None, multilingual: bool):
+def _start_decoding(
+    model,
+    policy: dict,
+    audio,
+    *,
+    language: str | None,
+    multilingual: bool,
+    clips: list[tuple[float, float]] | None = None,
+):
     """Begin one decode under the policy: `(segments, info, decoding path)`.
 
     The path is batched windows on CUDA and one window after another on CPU. A GPU too small for
@@ -593,18 +606,24 @@ def _start_decoding(model, policy: dict, audio, *, language: str | None, multili
 
     The batched pipeline ignores `condition_on_previous_text` and `hallucination_silence_threshold`,
     so its options (`batched` in media_models.json) leave both out.
+
+    `clips` are stretches of speech, in seconds, that are decoded alone with voice-activity detection off,
+    because they are speech already; the segments keep their place in the whole recording.
     """
     if _runs_on_cuda(model):
         from faster_whisper import BatchedInferencePipeline
 
         batched = policy["batched"]
+        options = dict(batched["options"])
+        if clips is not None:
+            options.update(vad_filter=False, clip_timestamps=[{"start": start, "end": end} for start, end in clips])
         try:
             segments, info = BatchedInferencePipeline(model).transcribe(
                 audio,
                 language=language,
                 multilingual=multilingual,
                 batch_size=batched["batch_size"],
-                **batched["options"],
+                **options,
             )
             return _primed(segments), info, DECODING_BATCHED
         except Exception as error:  # noqa: BLE001 - only a CUDA out-of-memory error falls back; the rest re-raises
@@ -618,8 +637,131 @@ def _start_decoding(model, policy: dict, audio, *, language: str | None, multili
     # The library needs word timestamps to apply the hallucination guard, so the two go together.
     if options.get("hallucination_silence_threshold") is not None:
         options["word_timestamps"] = True
+    if clips is not None:  # the sequential decoder takes the clips as one flat list of starts and ends
+        options.update(vad_filter=False, clip_timestamps=[second for clip in clips for second in clip])
     segments, info = model.transcribe(audio, language=language, multilingual=multilingual, **options)
     return segments, info, DECODING_SEQUENTIAL
+
+
+def _speech_windows(audio, rate: int, window_seconds: float) -> list[tuple[int, int]]:
+    """The speech of `audio` as sample ranges of at most `window_seconds`, in time order.
+
+    The library's voice-activity detection finds the speech and splits a stretch longer than a window at
+    its last pause of over 100 ms, so a run that ends on a window's edge ends between words, as the batched
+    decode's own chunks do. A window holds one voice's turn more often than the engine's 30 seconds do.
+    """
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    size = int(window_seconds * rate)
+    windows: list[tuple[int, int]] = []
+    for speech in get_speech_timestamps(audio, VadOptions(max_speech_duration_s=window_seconds)):
+        # The library cuts at a fixed point only when a stretch has no pause; this loop is the bound for that case.
+        start = speech["start"]
+        while start < speech["end"]:
+            end = min(speech["end"], start + size)
+            windows.append((start, end))
+            start = end
+    return windows
+
+
+def _window_probabilities(
+    model, audio, windows: list[tuple[int, int]], languages: tuple[str, ...], batch_size: int
+) -> list[dict[str, float]]:
+    """The model's own probability of each language of the set for each window.
+
+    Each window is padded to the engine's window, encoded in a batch and scored in one call per batch.
+    The model scores every language it knows and the probabilities are not rescaled: the window keeps what
+    the model gave the set's languages, so a window of noise gives them all a low share.
+    A batch that runs out of GPU memory is read again one window at a time.
+    """
+    import numpy as np
+
+    extractor = model.feature_extractor
+
+    def read(part: list[tuple[int, int]]) -> list[dict[str, float]]:
+        features = np.stack(
+            [extractor(np.pad(audio[a:b], (0, extractor.n_samples - (b - a))))[..., : extractor.nb_max_frames] for a, b in part]
+        )
+        scored = model.model.detect_language(model.encode(features))
+        # The library names a language token `<|et|>`; the codes are what is between the markers.
+        return [
+            {token[2:-2]: probability for token, probability in scores if token[2:-2] in languages} for scores in scored
+        ]
+
+    probabilities: list[dict[str, float]] = []
+    for first in range(0, len(windows), batch_size):
+        part = windows[first : first + batch_size]
+        try:
+            probabilities += read(part)
+        except Exception as error:  # noqa: BLE001 - only a CUDA out-of-memory error falls back; the rest re-raises
+            if not asr_runtime.is_cuda_out_of_memory(error):
+                raise
+            log.warning("language detection ran out of GPU memory at %s windows; detecting them one at a time", len(part))
+            probabilities += [read([window])[0] for window in part]
+    return probabilities
+
+
+@dataclass(frozen=True)
+class _SetDecoding:
+    """What reading a recording under a declared set decided; `segments` are in time order."""
+
+    segments: Iterable
+    language: str | None
+    #: Seconds of speech decoded in each language; None where the engine did not say how much it decoded.
+    languages: dict[str, float] | None
+    speech_seconds: float | None
+    duration_seconds: float | None
+    decoding: str
+    #: The rule that chose the opening language (`language_runs.RULES`) and how many windows voted.
+    rule: str = language_runs.RULE_NONE
+    voting_windows: int = 0
+
+
+def _decode_in_set(model, policy: dict, audio, languages: tuple[str, ...]) -> _SetDecoding:
+    """Read a recording that declares two or more languages, decoding each long stretch in its own.
+
+    Detection runs on short windows, limited to the set (`language_runs.assign` decides). Only windows
+    long enough to vote are detected; when none is, every window is, and the recording takes the set's
+    most likely language. A recording that never switches decodes whole on today's path, forced to its
+    language. A recording that switches decodes per run: each language's runs go in as clips with that
+    language forced. The seconds per language come from the windows on both paths.
+    """
+    from . import media_models
+
+    rule = policy["declared_set"]
+    rate = media_models.model_spec("speech")["sample_rate"]
+    duration = len(audio) / rate
+    spans = _speech_windows(audio, rate, rule["window_seconds"])
+    batch = rule["detection_batch"] if _runs_on_cuda(model) else rule["detection_batch_cpu"]
+    voting = [span for span in spans if (span[1] - span[0]) / rate >= rule["min_vote_seconds"]]
+    # A window too short to vote is never read, so it costs no detection; with no voting window, all are read.
+    detected = voting or spans
+    found = dict(zip(detected, _window_probabilities(model, audio, detected, languages, batch), strict=True))
+    windows = [language_runs.Window(start / rate, end / rate, found.get((start, end), {})) for start, end in spans]
+    assignment = language_runs.assign(windows, languages, language_runs.Thresholds.from_policy(rule))
+    seconds = dict(assignment.speech_seconds)  # every language of the set is a key, 0 where none spoke
+    speech = sum(seconds.values())
+    decided = {"rule": assignment.rule, "voting_windows": assignment.voting_windows}
+    if assignment.switched:
+        lines: list = []
+        paths: set[str] = set()
+        for language in assignment.languages:
+            clips = [(run.start, run.end) for run in assignment.runs if run.language == language]
+            segments, _info, path = _start_decoding(
+                model, policy, audio, language=language, multilingual=False, clips=clips
+            )
+            lines.extend(segments)
+            paths.add(path)
+        lines.sort(key=lambda segment: (segment.start, segment.end))
+        return _SetDecoding(
+            lines, max(seconds, key=lambda code: seconds[code]), seconds, speech, duration,
+            DECODING_BATCHED if paths == {DECODING_BATCHED} else DECODING_SEQUENTIAL, **decided,
+        )
+    # One language: today's decode, forced to it. With no speech window at all, the set's first language is
+    # forced, so the engine never reads the file as a language outside the set.
+    language = assignment.language or languages[0]
+    segments, _info, path = _start_decoding(model, policy, audio, language=language, multilingual=False)
+    return _SetDecoding(segments, language, seconds, speech, duration, path, **decided)
 
 
 class FasterWhisperBackend:
@@ -633,6 +775,7 @@ class FasterWhisperBackend:
         vault_root: Path | None = None,
         language: str | None = None,
         multilingual: bool = False,
+        languages: tuple[str, ...] = (),
         report: AsrFacts | None = None,
         track: Track | None = None,
     ) -> tuple[Iterable[TranscriptionSegment], str]:
@@ -646,21 +789,29 @@ class FasterWhisperBackend:
 
                     policy = media_models.model_spec("speech")["faster_whisper"]
                     model = _get_whisper()
-                    if language is not None and language not in (supported := model.supported_languages):
-                        raise UnsupportedLanguage(language, supported)
-                    segments, info, decoding = _start_decoding(
-                        model,
-                        policy,
-                        _decode_audio_float32(path) if track is None else _decode_audio_float32(path, track),
-                        language=language,
-                        multilingual=multilingual,
-                    )
+                    for code in (language, *languages):
+                        if code is not None and code not in (supported := model.supported_languages):
+                            raise UnsupportedLanguage(code, supported)
+                    audio = _decode_audio_float32(path) if track is None else _decode_audio_float32(path, track)
+                    if languages:
+                        decoded = _decode_in_set(model, policy, audio, languages)
+                        segments = decoded.segments
+                        if report is not None:
+                            report.language, report.languages = decoded.language, decoded.languages
+                            report.speech_seconds, report.duration_seconds = decoded.speech_seconds, decoded.duration_seconds
+                            report.decoding = decoded.decoding
+                            report.language_rule, report.voting_windows = decoded.rule, decoded.voting_windows
+                    else:
+                        segments, info, decoding = _start_decoding(
+                            model, policy, audio, language=language, multilingual=multilingual
+                        )
+                        if report is not None:
+                            report.language = getattr(info, "language", None)
+                            report.language_probability = _seconds(getattr(info, "language_probability", None))
+                            report.speech_seconds = _seconds(getattr(info, "duration_after_vad", None))
+                            report.duration_seconds = _seconds(getattr(info, "duration", None))
+                            report.decoding = decoding
                     if report is not None:
-                        report.language = getattr(info, "language", None)
-                        report.language_probability = _seconds(getattr(info, "language_probability", None))
-                        report.speech_seconds = _seconds(getattr(info, "duration_after_vad", None))
-                        report.duration_seconds = _seconds(getattr(info, "duration", None))
-                        report.decoding = decoding
                         report.policy = policy["revision"]
                     yield from segments
                 except Exception as exc:
@@ -718,11 +869,12 @@ class MlxWhisperBackend:
         vault_root: Path | None = None,
         language: str | None = None,
         multilingual: bool = False,
+        languages: tuple[str, ...] = (),
         report: AsrFacts | None = None,
         track: Track | None = None,
     ) -> tuple[Iterable[TranscriptionSegment], str]:
-        if multilingual:
-            raise MultilingualUnsupported("mlx-whisper")
+        if multilingual or languages:
+            raise MultilingualUnsupported(ENGINE_MLX)
         mlx_whisper = self._require_mlx()
         # mlx-whisper rejects a code it does not know; with none it detects the language.
         options = {"language": language} if language is not None else {}
@@ -756,27 +908,45 @@ def _mlx_available() -> bool:
     return importlib.util.find_spec("mlx_whisper") is not None
 
 
-def get_transcriber() -> TranscriptionBackend:
-    """The active ASR backend: mlx-whisper on Apple Silicon (Metal GPU) when available,
-    else faster-whisper (CUDA/CPU). Force the choice with
-    ``EVERMATTER_ASR_BACKEND=mlx|faster-whisper``."""
+# The engines this module can run, by the name their refusals give.
+ENGINE_ONNX = "onnx-asr"
+ENGINE_MLX = "mlx-whisper"
+ENGINE_FASTER_WHISPER = "faster-whisper"
+
+
+def configured_engine() -> str:
+    """The speech engine this host runs, chosen without loading a model: ``EVERMATTER_ASR_BACKEND`` when set,
+    else mlx-whisper on Apple Silicon, else faster-whisper, else onnx-asr when only it is installed."""
     pref = (os.environ.get("EVERMATTER_ASR_BACKEND") or "auto").strip().lower()
     if pref == "onnx":
-        from .onnx_asr_runtime import get_backend
-
-        return get_backend()
+        return ENGINE_ONNX
     if pref == "mlx":
-        return MlxWhisperBackend()
+        return ENGINE_MLX
     if pref in ("faster-whisper", "faster_whisper", "ctranslate2"):
-        return FasterWhisperBackend()
+        return ENGINE_FASTER_WHISPER
     if _mlx_available():  # auto
-        return MlxWhisperBackend()
+        return ENGINE_MLX
     from importlib.util import find_spec
 
     if find_spec("faster_whisper") is None and find_spec("onnx_asr") is not None:
+        return ENGINE_ONNX
+    return ENGINE_FASTER_WHISPER
+
+
+def reads_language_sets() -> bool:
+    """True when the configured engine can read a declared set of languages; only faster-whisper detects per window."""
+    return configured_engine() == ENGINE_FASTER_WHISPER
+
+
+def get_transcriber() -> TranscriptionBackend:
+    """The active ASR backend, as `configured_engine` chooses it."""
+    engine = configured_engine()
+    if engine == ENGINE_ONNX:
         from .onnx_asr_runtime import get_backend
 
         return get_backend()
+    if engine == ENGINE_MLX:
+        return MlxWhisperBackend()
     return FasterWhisperBackend()
 
 
@@ -827,26 +997,67 @@ def log_diarization_readiness(vault_root: Path | None = None) -> None:
 
 ASR_LANGUAGE_ENV = "EVERMATTER_ASR_LANGUAGE"
 
+#: Separates the codes of a declared set in a job's stored language and a sidecar's pin; callers declare a set with `languages`.
+LANGUAGE_SET_SEPARATOR = ","
+
 
 def language_code(value: str | None) -> str | None:
     """A language code as the speech models publish it: trimmed, lower case; blank means none."""
     return (value or "").strip().lower() or None
 
 
-def _resolve_language(requested: str | None, multilingual: bool) -> tuple[str | None, str]:
-    """The language to force and where it came from; `(None, detected)` leaves it to the engine.
+def language_codes(value: str | Iterable[str] | None) -> tuple[str, ...]:
+    """The codes of a declaration, in order and without repeats: one code, several separated by commas, or a list of codes."""
+    parts = [value] if isinstance(value, str) else list(value or ())
+    codes = (language_code(code) for part in parts for code in part.split(LANGUAGE_SET_SEPARATOR))
+    return tuple(dict.fromkeys(code for code in codes if code))
 
-    A caller's request (or the pin an earlier request left on the sidecar) beats the
-    deployment's `EVERMATTER_ASR_LANGUAGE`; with neither, the engine detects on speech. The
-    multilingual mode is a request too: it forces no language, and the engine detects per window.
+
+@dataclass(frozen=True)
+class LanguageChoice:
+    """What decides the speech language of one recording, and where that came from."""
+
+    #: The one code the engine decodes with; None where it detects, or reads a set.
+    forced: str | None
+    #: A declared set of two or more codes, which limits the engine's detection to its own languages.
+    languages: tuple[str, ...]
+    #: The engine detects per window, bare or within a set; the sidecar's `asr_language_mode` is `multilingual`.
+    multilingual: bool
+    source: str
+    #: The request's own declaration, which the sidecar pins so a later run asks for the same; None for any other source.
+    pin: str | None
+
+    def engine_arguments(self) -> dict[str, object]:
+        """What the backend's `transcribe` is told; a backend that reads one language per file never sees `languages`."""
+        arguments: dict[str, object] = {"language": self.forced, "multilingual": self.multilingual}
+        if self.languages:
+            arguments["languages"] = self.languages
+        return arguments
+
+
+def _declared(codes: tuple[str, ...], source: str) -> LanguageChoice:
+    """A declaration of one code is a language; of two or more, a set."""
+    pin = LANGUAGE_SET_SEPARATOR.join(codes) if source == LANGUAGE_REQUESTED else None
+    if len(codes) == 1:
+        return LanguageChoice(codes[0], (), False, source, pin)
+    return LanguageChoice(None, codes, True, source, pin)
+
+
+def _resolve_language(requested: str | None, multilingual: bool) -> LanguageChoice:
+    """The language or set to decode with and where it came from; no code and no set leaves detection to the engine.
+
+    Only a caller's request (or the pin an earlier request left on the sidecar) declares a set. It beats
+    the deployment's `EVERMATTER_ASR_LANGUAGE`, which holds one code; with neither, the engine detects on
+    speech. The bare multilingual mode is a request too: it forces no language, and the engine detects per window.
     """
+    if codes := language_codes(requested):
+        return _declared(codes, LANGUAGE_REQUESTED)
     if multilingual:
-        return None, LANGUAGE_REQUESTED
-    if requested := language_code(requested):
-        return requested, LANGUAGE_REQUESTED
+        return LanguageChoice(None, (), True, LANGUAGE_REQUESTED, None)
+    # The deployment's value is one code; a value holding a separator reaches the engine as written, which refuses it.
     if configured := language_code(os.environ.get(ASR_LANGUAGE_ENV)):
-        return configured, LANGUAGE_CONFIGURED
-    return None, LANGUAGE_DETECTED
+        return LanguageChoice(configured, (), False, LANGUAGE_CONFIGURED, None)
+    return LanguageChoice(None, (), False, LANGUAGE_DETECTED, None)
 
 
 def _transcribe(
@@ -865,13 +1076,12 @@ def _transcribe(
     # per-keyframe CLIP (embeddings.embed_video_frames). A video IS a sequence of images.
     if media_type == "video" and not _has_audio_stream(path):
         return ExtractResult(text="", media_type=media_type, engine="no-audio")
-    forced, source = _resolve_language(language, multilingual)
+    choice = _resolve_language(language, multilingual)
     declared = speech_tracks.resolve(path, tracks).tracks
     skipped: list[str] = []
     if declared:
         result = _transcribe_tracks(
-            path, media_type, declared, vault_root=vault_root, timestamps=timestamps, forced=forced,
-            source=source, multilingual=multilingual,
+            path, media_type, declared, vault_root=vault_root, timestamps=timestamps, choice=choice,
             diarize=_diarize_enabled() if diarize is None else diarize, skipped=skipped,
         )
         if result is not None:
@@ -879,10 +1089,10 @@ def _transcribe(
         log.warning("no declared track of %s is in the file; reading its first audio stream", path.name)
     report = AsrFacts(tracks_skipped="; ".join(skipped) or None)
     segments, engine = get_transcriber().transcribe(
-        path, vault_root=vault_root, language=forced, multilingual=multilingual, report=report
+        path, vault_root=vault_root, report=report, **choice.engine_arguments()
     )
     seg_list = list(segments)  # materialize once: diarization needs per-segment timing
-    asr = _asr_facts(report, forced, source, multilingual)
+    asr = _asr_facts(report, choice)
     diarize = _diarize_enabled() if diarize is None else diarize
 
     # The deterministic clustering model adds labels such as `[Speaker A]: …`.
@@ -945,6 +1155,7 @@ def _transcribe(
                 engine=f"{engine}+timed",
                 speaker_verification="unavailable" if diarize else None,
                 asr=asr,
+                no_speech=True,
             )
         try:
             semantic_segments = _semantic_segments_module()
@@ -987,6 +1198,7 @@ def _transcribe(
         engine=engine,
         speaker_verification="unavailable" if diarize else None,
         asr=asr,
+        no_speech=not seg_list,
     )
 
 
@@ -1024,9 +1236,7 @@ def _transcribe_tracks(
     *,
     vault_root: Path | None,
     timestamps: bool,
-    forced: str | None,
-    source: str,
-    multilingual: bool,
+    choice: LanguageChoice,
     diarize: bool,
     skipped: list[str],
 ) -> ExtractResult | None:
@@ -1056,7 +1266,7 @@ def _transcribe_tracks(
         report = AsrFacts()
         try:
             segments, engine = backend.transcribe(
-                path, vault_root=vault_root, language=forced, multilingual=multilingual, report=report, track=track
+                path, vault_root=vault_root, report=report, track=track, **choice.engine_arguments()
             )
             heard[track.key] = [_Heard(seg.text, float(seg.start), float(seg.end), track.name) for seg in segments]
         except speech_tracks.TrackUnavailable as missing:
@@ -1098,7 +1308,7 @@ def _transcribe_tracks(
     facts = _merged_facts(reports)
     facts.tracks_policy = data["revision"]
     facts.tracks_skipped = "; ".join(skipped) or None
-    asr = _asr_facts(facts, forced, source, multilingual)
+    asr = _asr_facts(facts, choice)
     engine_label = f"{engine}+tracks"
     labelled = label_transcript(
         merged, turns, timed=timestamps or _semantic_segments_enabled(), require_timed=timestamps, description=path.name
@@ -1108,7 +1318,7 @@ def _transcribe_tracks(
         text = "[0:00] (no speech detected)" if timestamps else ""
         return ExtractResult(
             text=text, media_type=media_type, engine=f"{engine_label}+timed" if timestamps else engine_label,
-            speaker_verification=verification, asr=asr,
+            speaker_verification=verification, asr=asr, no_speech=True,
         )
     text, speakers = labelled
     timed = _is_timed_text(text)
@@ -1121,7 +1331,10 @@ def _transcribe_tracks(
 
 
 def _merged_facts(reports: list[AsrFacts]) -> AsrFacts:
-    """One engine report for the recording: the first track's decisions, with its speech and length counted over all tracks."""
+    """One engine report for the recording: the first track's decisions, with its speech and length counted over all tracks.
+
+    Under a declared set the seconds per language add up across tracks, and the recording's language is the one with the most.
+    """
     facts = AsrFacts(**reports[0].as_payload())
     for other in reports[1:]:
         if facts.language is None and other.language is not None:
@@ -1130,21 +1343,31 @@ def _merged_facts(reports: list[AsrFacts]) -> AsrFacts:
             facts.speech_seconds = (facts.speech_seconds or 0.0) + other.speech_seconds
         if other.duration_seconds is not None:
             facts.duration_seconds = max(facts.duration_seconds or 0.0, other.duration_seconds)
+        if other.languages is not None:
+            held = dict(facts.languages or {})
+            for code, seconds in other.languages.items():
+                held[code] = held.get(code, 0.0) + seconds
+            facts.languages = held
+        if other.voting_windows is not None:
+            facts.voting_windows = (facts.voting_windows or 0) + other.voting_windows
+        # Each track decides its own opening, so the recording keeps every rule that decided, in track order.
+        if other.language_rule is not None and other.language_rule not in (facts.language_rule or "").split(","):
+            facts.language_rule = f"{facts.language_rule},{other.language_rule}" if facts.language_rule else other.language_rule
+    if facts.languages:
+        facts.language = max(facts.languages, key=lambda code: facts.languages[code])
     return facts
 
 
-def _asr_facts(
-    report: AsrFacts, forced: str | None, source: str, multilingual: bool
-) -> AsrFacts | None:
+def _asr_facts(report: AsrFacts, choice: LanguageChoice) -> AsrFacts | None:
     """The engine's report plus where the language came from; None when the engine reported nothing."""
     if not report.reported:
         return None
-    report.language_source = source
-    report.language_requested = forced if source == LANGUAGE_REQUESTED else None
-    report.language_mode = LANGUAGE_MODE_MULTILINGUAL if multilingual else LANGUAGE_MODE_SINGLE
-    if source != LANGUAGE_DETECTED:
+    report.language_source = choice.source
+    report.language_requested = choice.pin
+    report.language_mode = LANGUAGE_MODE_MULTILINGUAL if choice.multilingual else LANGUAGE_MODE_SINGLE
+    if choice.source != LANGUAGE_DETECTED:
         report.language_probability = None  # a language that was asked for was not measured
-        report.language = report.language or forced
+        report.language = report.language or choice.forced
     return report
 
 

@@ -1,4 +1,4 @@
-"""A download grant that names a region, rotation or tile is checked, and no whole-file route serves it."""
+"""A download grant that names a region, rotation or tile is checked, and no route sends its whole file."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ def _check(token: str, *, delivery: str = upload_tokens.ARTIFACT_HTTPS):
     ({}, {}),
     ({"region": [0, 0.25, 0.5, 0.75]}, {"region": [0.0, 0.25, 0.5, 0.75]}),
     ({"rotation": 270}, {"rotation": 270}),
+    ({"range": [0, 10]}, {"range": [0.0, 10.0]}),
     ({"tile": {"side": 512, "col": 3, "row": 0}, "rotation": 90},
      {"tile": {"side": 512, "col": 3, "row": 0}, "rotation": 90}),
 ])
@@ -49,7 +50,6 @@ def test_checker_accepts_each_validated_key(extra, derivative):
     {"region": [0, 0, 0.5, 0.5], "range": [0, 10]},
     # An unknown key, including one a later change may add.
     {"page": 2},
-    {"range": [0, 10]},
     # Values each key refuses.
     {"rotation": 45}, {"rotation": 360}, {"rotation": True}, {"rotation": "90"},
     {"region": [0.5, 0, 0.75, 1]}, {"region": ["0", 0, 1, 1]}, {"region": [0, 0, 1]},
@@ -62,7 +62,7 @@ def test_checker_refuses_conflicts_unknown_keys_and_bad_values(extra):
 
 
 @pytest.mark.parametrize("extra", [{"region": [0, 0, 0.5, 0.5]}, {"rotation": 90},
-                                   {"tile": {"side": 512, "col": 0, "row": 0}}])
+                                   {"tile": {"side": 512, "col": 0, "row": 0}}, {"range": [0, 10]}])
 def test_checker_refuses_any_optional_key_on_a_native_claim(extra):
     native = upload_tokens.ARTIFACT_NATIVE
     assert _check(_grant({}, delivery=native), delivery=native) is not None
@@ -87,7 +87,9 @@ def _stored_original(vault, monkeypatch):
     return client, original, handoff
 
 
-def test_whole_file_https_route_sends_no_bytes_for_a_region_claim(vault, monkeypatch):
+def test_https_route_never_sends_the_whole_file_for_a_region_claim(vault, monkeypatch):
+    """A region claim names a cut of the original; a route that fell back to the whole file would hand a link
+    for one box the entire original. Here the original does not decode, so there is no box to send either."""
     from evermatter.governance.principal import owner_principal
 
     client, original, handoff = _stored_original(vault, monkeypatch)
@@ -100,7 +102,7 @@ def test_whole_file_https_route_sends_no_bytes_for_a_region_claim(vault, monkeyp
     served = client.get("/download", params={"grant": whole})
     assert served.status_code == 200 and served.content == original
     refused = client.get("/download", params={"grant": region})
-    assert refused.status_code == 404
+    assert refused.status_code in (404, 422)
     assert original not in refused.content
     assert "content-disposition" not in refused.headers
 

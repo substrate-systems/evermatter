@@ -95,6 +95,38 @@ def test_catalogue_reproves_a_targeted_repair_deferred_by_a_managed_stop(
     assert not rebuilds
 
 
+def test_a_stop_waiting_for_background_work_does_not_lose_the_shutdown_repair_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue,
+) -> None:
+    """A stop that waits for background work refuses new claims. Fails when the shutdown's record of a queued
+    repair is refused too, so the repair is lost when the worker stops."""
+    from evermatter import managed_stop
+
+    _, changed, _ = live_catalogue
+    runtime = tmp_path.with_name(f"{tmp_path.name}-managed")
+    runtime.mkdir(mode=0o700)
+    worker = managed_stop.register_worker(
+        runtime / managed_stop.WORKER_SOCKET_NAME, repair_key=managed_stop._lexical_repair_key(tmp_path),
+    )
+    monkeypatch.setattr(managed_stop, "_worker_reservation", managed_stop.WorkerReservation(
+        runtime, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
+    ))
+    key = tmp_path.resolve()
+    lexstore.request_repair(tmp_path, deferred_paths=[changed])
+    drain = managed_stop.StopDrain(runtime, worker, seconds=5)
+    drain.begin()
+    try:
+        assert managed_stop.claim_work() is None, "the stop holds new background work back"
+        lexstore.preserve_pending_managed_repair(key)
+    finally:
+        drain.withdraw()
+        with lexstore._REPAIRS_LOCK:
+            lexstore._DEFERRED_UPSERTS.pop(key, None)
+
+    record = managed_stop.read_record(lexstore._managed_repair_record(key))
+    assert record is not None and record["lag_only"] is True
+
+
 def test_managed_recovery_defers_the_stop_repair_until_the_backend_is_enabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue,
 ) -> None:

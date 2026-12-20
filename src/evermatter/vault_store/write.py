@@ -1092,6 +1092,14 @@ def commit(
         audit = _Trail(tx, revision, change, now)
         entities = name_mention_pass.entity_paths(change.page_paths)
         prior_names = name_mention_pass.canonical_name_spellings(tx, writer.root, entities)
+        if change.deletes:
+            from . import sensitivity_lineage
+
+            # Deleting a page supersedes its pending save. Retain its class evidence before the bytes disappear.
+            # A put or move of the same change lands after this call, so the delete cannot read it as stored yet.
+            sensitivity_lineage.keep_deleted_inputs(
+                tx, writer.root, (page.rel for page in change.deletes), saving=bool(change.puts or change.moves),
+            )
         for put in change.puts:
             expected = change.expect.get(put.rel) if change.relationship_change is not None else None
             _put_page(
@@ -1105,6 +1113,12 @@ def commit(
                        prepared=prepared.get(move.dst))
         for record in change.binaries:
             _record_binary(tx, record, revision, audit)
+        removed_binaries = [*(binary.rel for binary in change.binary_deletes), *(move.src for move in change.binary_moves)]
+        if removed_binaries:
+            from . import sensitivity_lineage
+
+            # A removed file's owners may still wait for indexing. Retain its class evidence before its record goes.
+            sensitivity_lineage.keep_removed_binaries(tx, writer.root, removed_binaries)
         for binary in change.binary_deletes:
             _delete_binary(tx, binary, audit)
         for binary_move in change.binary_moves:

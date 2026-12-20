@@ -34,7 +34,7 @@ The system SHALL keep the public HTTP listener and existing accepted connections
 
 #### Scenario: A stream survives promotion
 - **WHEN** a long-lived client stream is detached for cutover and the first reattachment attempt fails while the standby is being promoted
-- **THEN** the ingress retries within the cutover budget and the client's stream resumes on the promoted worker
+- **THEN** the ingress retries within its reattach budget and the client's stream resumes on the promoted worker
 
 ### Requirement: Upgrades retain operation ownership
 The system SHALL let forwarded finite requests finish before stopping their worker. It SHALL NOT automatically replay a request that was forwarded or treat a client disconnect as proof that an operation stopped.

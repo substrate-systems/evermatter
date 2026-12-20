@@ -62,6 +62,19 @@ def _absent_for_caller(decision: egress.Decision | None, *, store_mode: bool) ->
     )
 
 
+def _sensitivity(vault_root: Path, rel_path: str) -> dict[str, Any]:
+    """Why a page holds each sensitivity class, for the owner: lineage names an item, which a scope withholds."""
+    from ..vault_store import sensitivity_lineage
+
+    if not rel_path.lower().endswith(".md"):
+        classes = sensitivity_lineage.file_classes(vault_root, rel_path)
+        return {
+            "classes": None if classes is None else list(classes),
+            "why": "a file holds the classes of the pages it belongs to and the pages that link it",
+        }
+    return sensitivity_lineage.explain(vault_root, rel_path)
+
+
 def inspect_operation(
     vault_root: Path, operation: str, **kwargs: Any
 ) -> dict[str, Any]:
@@ -184,6 +197,11 @@ def inspect_operation(
             **(
                 {"release_reason": decision.release_reason}
                 if decision is not None and decision.release_reason
+                else {}
+            ),
+            **(
+                {"sensitivity": _sensitivity(vault_root, rel_path)}
+                if owner and pol.class_scope_ids
                 else {}
             ),
         }

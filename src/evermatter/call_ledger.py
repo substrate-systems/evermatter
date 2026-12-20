@@ -315,10 +315,13 @@ _FACTS_TTL_SECONDS = 300.0
 
 
 def _sweep_facts_locked(now: float) -> None:
+    from . import call_spans
+
+    # A call still running keeps its facts however long it has run, as its spans are kept.
     for token in [
         token
         for token, entry in _call_facts.items()
-        if now - float(entry["at"]) > _FACTS_TTL_SECONDS
+        if now - float(entry["at"]) > _FACTS_TTL_SECONDS and not call_spans.is_in_flight(token)
     ]:
         _call_facts.pop(token, None)
 
@@ -678,8 +681,8 @@ def _clip_span_fields(fields: object) -> dict[str, int]:
         return {}
     shaped: dict[str, int] = {}
     for key in sorted(str(name) for name in fields):
-        measurements = len(shaped.keys() - call_spans.CPU_FIELDS)
-        if key not in call_spans.CPU_FIELDS and measurements >= _MAX_SPAN_FIELDS:
+        measurements = len(shaped.keys() - call_spans.METADATA_FIELDS)
+        if key not in call_spans.METADATA_FIELDS and measurements >= _MAX_SPAN_FIELDS:
             continue
         if not _SPAN_FIELD_KEY.match(key):
             continue

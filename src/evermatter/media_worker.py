@@ -72,6 +72,7 @@ from .backfill import iter_kb_files
 from .capture_metadata import CaptureFacts
 from .cli_ops import OpError
 from .governance import projected_retrieval
+from .governance.principal import owner_local_thread
 from .kbdir import managed_root
 from .media_jobs import (
     BLOCKED,
@@ -764,7 +765,7 @@ class MediaWorker:
                 target = self._run
                 name = "exomem-media-inline"
             self._thread = threading.Thread(
-                target=target, name=name, daemon=True
+                target=owner_local_thread(target), name=name, daemon=True
             )
             self._thread.start()
             log.info("media extraction %s runtime started", self._execution_mode)
@@ -1167,9 +1168,11 @@ class MediaWorker:
         if completed and not reprocessing:
             return _ProcessOutcome(_COMPLETE)
         replaces = prior_extraction.extraction_digest(claimed_content) if reprocessing else None
-        # A request names the language or the multilingual mode; failing that, the sidecar keeps the last request's.
+        # A request names the language, the set of languages or the multilingual mode; failing that, the sidecar keeps
+        # the last request's. A set rides in `language` as its codes, with the mode; only the bare mode has no language.
         if job.language is not None or job.language_mode == LANGUAGE_MODE_MULTILINGUAL:
-            language, multilingual = job.language, job.language_mode == LANGUAGE_MODE_MULTILINGUAL
+            language = job.language
+            multilingual = job.language is None and job.language_mode == LANGUAGE_MODE_MULTILINGUAL
         else:
             language, multilingual = preserve.asr_language_pin(claimed_content)
         diarize = job.diarize if job.diarize is not None else preserve.diarize_pin(claimed_content)
@@ -1192,21 +1195,9 @@ class MediaWorker:
                 committed, BLOCKED, self._asr_runtime_failure
             )
         if job.tracks_unreadable is not None:
-            # The stored row is wrong, not the media: every retry reads the same row,
-            # so only a new declaration repairs it. The error names that remedy as well,
-            # because a reprocess over a complete transcript keeps only the error, on the job row.
-            unreadable = f"{job.tracks_unreadable}; {_TRACKS_ACTION}"
-            committed = self._commit_processing_failure(
-                job,
-                expected_sidecar=expected_sidecar,
-                expected_evidence_version=expected_evidence_version,
-                expected_binary=expected_binary,
-                state=FAILED,
-                error=unreadable,
-                next_action=_TRACKS_ACTION,
-                retryable=False,
+            return self._fail_unreadable_tracks(
+                job, job.tracks_unreadable, expected_sidecar, expected_evidence_version, expected_binary
             )
-            return self._publication_outcome(committed, FAILED, unreadable)
         try:
             if job.diarize is not None and not media_engines.stage_enabled(job.media_type):
                 raise extract.EngineDisabled(media_engines.SPEECH, "the speech engine is switched off")
@@ -1284,6 +1275,12 @@ class MediaWorker:
                 presented_pending=True,
             )
             return self._publication_outcome(committed, BLOCKED, error)
+        except speech_tracks.TrackDeclarationError as e:
+            # The sidecar's own declaration (a hand edit) names the mistake when the extraction reads it.
+            log.warning("unreadable declaration of tracks for %s: %s", job.binary_path.name, e)
+            return self._fail_unreadable_tracks(
+                job, f"{type(e).__name__}: {e}", expected_sidecar, expected_evidence_version, expected_binary
+            )
         except (extract.UnsupportedLanguage, extract.MultilingualUnsupported) as e:
             error = f"{type(e).__name__}: {e}"
             log.warning("unsupported language for %s: %s", job.binary_path.name, e)
@@ -1438,6 +1435,33 @@ class MediaWorker:
             "extracted %s via %s (%d chars)", job.binary_path.name, result.engine, len(result.text)
         )
         return self._publication_outcome(committed, _COMPLETE, None)
+
+    def _fail_unreadable_tracks(
+        self,
+        job: _Job,
+        reason: str,
+        expected_sidecar: str,
+        expected_evidence_version: str | None,
+        expected_binary: tuple[tuple[int, int, int, int, int], str | None],
+    ) -> _ProcessOutcome:
+        """Fail a job whose declaration of tracks cannot be read, whether the job row or the sidecar holds it.
+
+        The declaration is wrong, not the media: every retry reads the same one, so only a new declaration
+        repairs it. The error names that remedy as well, because a reprocess over a complete transcript
+        keeps only the error, on the job row.
+        """
+        error = f"{reason}; {_TRACKS_ACTION}"
+        committed = self._commit_processing_failure(
+            job,
+            expected_sidecar=expected_sidecar,
+            expected_evidence_version=expected_evidence_version,
+            expected_binary=expected_binary,
+            state=FAILED,
+            error=error,
+            next_action=_TRACKS_ACTION,
+            retryable=False,
+        )
+        return self._publication_outcome(committed, FAILED, error)
 
     def _publication_outcome(
         self, committed: bool, state: str, error: str | None
@@ -3867,6 +3891,11 @@ class MediaWorker:
         wasted work. The deliberate `evermatter backfill-media` pass writes their sidecars
         (+ OCR + CLIP) — this incremental scan only tops up already-sidecar'd images.
         """
+        from . import serving_vault
+
+        # A missing vector is fresh work, unlike a sidecar that already requests OCR.
+        if serving_vault.frozen(self._vault_root):
+            return 0
         kb = managed_root(self._vault_root)
         if not kb.is_dir():
             return 0

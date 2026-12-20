@@ -22,6 +22,7 @@ def test_the_instructions_ask_for_the_request_not_the_users_words() -> None:
     text = server.SERVER_INSTRUCTIONS
     assert "with their request as turn" in text
     assert "skip it if a hook injected this turn's context" in text
+    assert "lasting facts or commitments" in text[:512]
     assert "`next_action`" in text
 
 
@@ -62,7 +63,7 @@ def test_the_instructions_point_at_the_tool_and_stay_within_the_length_bound() -
 def test_the_instructions_still_say_what_the_server_is() -> None:
     """Ruling L1 on #1463: the identity sentence survives the compression."""
     text = server.SERVER_INSTRUCTIONS
-    assert text.startswith("This server is the user's long-term memory;")
+    assert text.startswith("This server is the user's memory and knowledge;")
     assert len(text) <= 900, len(text)
 
 

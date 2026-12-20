@@ -391,6 +391,17 @@ class GovernanceStoreBusy(request_budget.ReadBudgetExhausted):
     """A bounded read or receipt that the lock of another write on the governance store kept out."""
 
 
+class LineageUnsettled(GovernanceStoreBusy):
+    """A filtering read under a class policy while the store cannot prove sensitivity lineage for the vault.
+
+    It takes the retry outcome of `GovernanceStoreBusy`, so no route serves a partial answer in its place.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class _BoundedReadConnection(sqlite3.Connection):
     """A read connection whose lock waits together end at the read's deadline.
 
@@ -1504,14 +1515,15 @@ def _guard_generation_observation(
             "generation": f"unsupported:{version}",
             "event_ids": (),
         }
-    table_rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    if require_clear:
-        # The shipped legacy schema has a fixed, small set of tables.
-        tables = {str(row[0]) for row in table_rows.fetchmany(65)}
-        if len(tables) > 64:
-            return {"state": "blocked", "generation": "structurally-unknown", "event_ids": ()}
-    else:
-        tables = {str(row[0]) for row in table_rows}
+    # One step, not one per row: sqlite3 releases the GIL around every step, and each release convoys behind busy
+    # threads. A read that requires clear reads at most 65 names: the shipped legacy schema has a fixed, small set.
+    (names,) = conn.execute(
+        "SELECT json_group_array(name) FROM (SELECT name FROM sqlite_master WHERE type='table' LIMIT ?)",
+        (65 if require_clear else -1,),
+    ).fetchone()
+    tables = set(json.loads(names))
+    if require_clear and len(tables) > 64:
+        return {"state": "blocked", "generation": "structurally-unknown", "event_ids": ()}
     required_tables = (
         _V4_GUARD_TABLES
         if version == 4

@@ -306,7 +306,8 @@ def preload_reranker(mode_name: str | None = None) -> bool:
     Off macOS the reranker runs on torch, and loading it imports torch and its CUDA libraries
     into the serving worker even when no request uses it.
     So preload leaves it to its first use unless `EVERMATTER_PRELOAD_RERANKER` asks for it. On
-    macOS it keeps today's preload: there auto-rerank runs on the Metal GPU.
+    macOS it keeps today's preload: there auto-rerank runs on the Metal GPU. Kept out of `resolved()`:
+    bootstrap serves that whole dict, and no agent acts on this value.
     """
     if not preload_models(mode_name):
         return False
@@ -441,7 +442,6 @@ def resolved() -> dict:
         "resource_profile_source": "environment" if os.environ.get(cloud_cell.RESOURCE_POLICY_ENV, "").strip() else "default",
         "mode": m,
         "preload_models": preload_models(),
-        "preload_reranker": preload_reranker(),
         "preload_cpu_caches": preload_cpu_caches(),
         "retain_cpu_caches": retain_cpu_caches(),
         "defer_expensive_indexes": defer_expensive_indexes(),

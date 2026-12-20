@@ -458,20 +458,49 @@ class _Publisher:
         self.steps = None
         self.step = None
         self.patience = 0.0
+        # ``(first, longest)`` once the swap holds a finished copy: a busy step is then tried again (`enter_store_step`).
+        self.swap_retry = None
         self.verifications = {}
         self.locations = {}
         # The token whose stage a committed ready intent owns. Before that, the stage's own context retires it.
         self.claimed = None
 
     def enter_step(self, *, advance_identity=True):
-        writer, self.authority_check = self.steps.enter_context(
-            self.step(self.patience, self.cancelled)
-        )
+        writer, self.authority_check = self.enter_store_step()
         self.writer = writer
         if advance_identity:
             self.enter_identity_step()
         else:
             self.steps.enter_context(state_paths.resolution_scope())
+
+    def enter_store_step(self):
+        """Enter the next boundary step; during a swap, keep the finished copy while the store is too busy for it.
+
+        A refused step has no effect, and the copy took long to make. So the swap's first step, and each step
+        that resumes it after a hash or fsync outside the boundary (`outside`), is tried again in this call.
+        Between ticks an orderly publication could settle and retire the stage under the open copy. The
+        swap rechecks metadata, topology and versions before any effect, so a copy gone stale fails there.
+        """
+        pause = None
+        while True:
+            try:
+                return self.steps.enter_context(self.step(self.patience, self.cancelled))
+            except connection.CollectionStoreError as error:
+                if self.swap_retry is None or error.code != "COLLECTION_STORE_BUSY":
+                    raise
+                first, longest = self.swap_retry
+                # Every arrival waited at the gate of a step that held it, so the next one comes after the pause
+                # the publisher takes after such a step; a step that gated nobody tries again sooner.
+                pause = longest if getattr(error, "gate_held", False) else (
+                    first if pause is None else min(pause * 2, longest))
+                if time.monotonic() + pause >= self.deadline:
+                    raise
+                refused = error
+            resume = time.monotonic() + pause
+            while (left := resume - time.monotonic()) > 0:
+                if self.cancelled is not None and self.cancelled():
+                    raise refused
+                time.sleep(min(0.05, left))
 
     def enter_identity_step(self, *, required=True):
         # An advancing name operation can try the gate while holding write
@@ -1677,12 +1706,12 @@ def _publisher(root, writer, authority_check, deadline, cancelled):
 
 
 def publish_replica_concurrently(
-    vault_root, *, step, deadline, cancelled=None, lease=None, patience=5.0, stage_new=True,
+    vault_root, *, step, deadline, cancelled=None, lease=None, patience=5.0, stage_new=True, swap_retry=None,
 ) -> PublicationResult:
     """Coalesced publication (A9) with witnessed, optimistic boundary steps.
 
     ``step(patience, cancelled)`` is the caller's context manager for one brief
-    boundary step: at an idle instant it holds the boundary, rechecks lease and
+    boundary step: within ``patience`` seconds it holds the boundary, rechecks lease and
     custody, and yields this vault's writer with its authority check, which must
     validate the fencing token with the lease coordinator (A3). Copying,
     byte verification and file fsync run outside canonical and identity exclusion.
@@ -1691,6 +1720,10 @@ def publish_replica_concurrently(
 
     With stage_new disabled, settle the recorded replica and verify filenames without building another copy.
     ``lease`` asks the coordinator and raises once the lease is lost; an unclaimed stage is retired only after it passes.
+    ``swap_retry`` is ``(first, longest)``: once the copy is finished, a step refused as busy, the swap's
+    first or one that resumes it after a hash or fsync, is tried again with the copy kept, until the
+    deadline or a stop. It pauses ``longest`` seconds after a step that held the gate, else ``first``
+    seconds, doubling up to ``longest``. None tries each step once.
 
     The result can carry a head older than the live one: the next window or orderly
     boundary publishes the newer head. Orderly publication in this process stops the
@@ -1701,13 +1734,16 @@ def publish_replica_concurrently(
     if not serial.lock.acquire(blocking=False):
         return PublicationResult("retry_pending", reason="another replica publication is running")
     publisher = None
+    unwatched = ExitStack()
     try:
         def stop():
             return serial.waiters > 0 or (cancelled is not None and cancelled())
 
+        unwatched.enter_context(_unwatched(serial, deadline, stop))
+
         with reserved_paths._subsystem_authority_scope(_OWNER):
             with ExitStack() as steps:
-                writer, authority_check = steps.enter_context(step(0.0, stop))
+                writer, authority_check = steps.enter_context(step(patience, stop))
                 publisher = _publisher(root, writer, authority_check, deadline, stop)
                 del writer, authority_check
                 publisher.steps, publisher.step, publisher.patience = steps, step, patience
@@ -1730,7 +1766,7 @@ def publish_replica_concurrently(
                     lease=lease,
                 ))
                 with ExitStack() as steps:
-                    publisher.steps = steps
+                    publisher.steps, publisher.swap_retry = steps, swap_retry
                     publisher.enter_step()
                     return _outcome(None, lambda: publisher.swap(pending, artifact, staging.close),
                                     metadata=lambda: publisher.metadata)
@@ -1743,7 +1779,7 @@ def publish_replica_concurrently(
             raise
         return PublicationResult("retry_pending", reason=error.code, stopped=_stopped(error))
     except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
-        return PublicationResult("retry_pending", reason=str(error), stopped=_stopped(error))
+        return PublicationResult("retry_pending", reason=_reason(error), stopped=_stopped(error))
     except OpError as error:
         # Either step's authority check: the lease manager fenced this token or could not
         # reach the coordinator. The copy is abandoned like a lost lease; the next window retries.
@@ -1751,6 +1787,7 @@ def publish_replica_concurrently(
     finally:
         if publisher is not None:
             publisher.writer = publisher.authority_check = None
+        unwatched.close()
         serial.lock.release()
 
 
@@ -1760,6 +1797,8 @@ class _Serial:
     def __init__(self):
         self.lock = threading.Lock()
         self.waiters = 0
+        #: Held by a publication for its whole run, and by the replica watch while it hashes the replica.
+        self.watch_gate = threading.Lock()
 
 
 _SERIAL_GUARD = threading.Lock()
@@ -1772,6 +1811,16 @@ def _serial(root):
         if serial is None:
             serial = _SERIALS[root] = _Serial()
         return serial
+
+
+def _reason(error):
+    """The error's text, with the system error number of a held refusal's cause when it has one.
+
+    A refusal's text names no path; the number tells a sharing violation from a denied access.
+    """
+    cause = getattr(error, "cause", None) if isinstance(error, held_fs.HeldFsError) else None
+    code = getattr(cause, "winerror", None) or getattr(cause, "errno", None)
+    return f"{error} (system error {code})" if code else str(error)
 
 
 @contextmanager
@@ -1788,9 +1837,51 @@ def _alone(root, deadline):
     if not acquired:
         raise _Retry("a concurrent replica copy did not stop")
     try:
-        yield
+        with _unwatched(serial, deadline):
+            yield
     finally:
         serial.lock.release()
+
+
+#: How often a publication waiting out the watch's hash checks its deadline and its stop.
+_GATE_POLL_SECONDS = 0.05
+
+
+@contextmanager
+def _unwatched(serial, deadline, stopped=None):
+    """Keep the replica watch's hash out of one publication, waiting out a hash already running.
+
+    On Windows the hash's open has no share-delete, so a publication's delete-access open of the
+    replica is refused while it runs. The publication waits instead of skipping its window: the
+    watch takes this gate without blocking, so it never makes a publication give up. The wait ends
+    at the deadline or when ``stopped`` says so, such as an orderly publication waiting.
+    """
+    while not serial.watch_gate.acquire(
+            timeout=min(_GATE_POLL_SECONDS, max(0.0, deadline - time.monotonic()))):
+        if time.monotonic() >= deadline or (stopped is not None and stopped()):
+            raise _Retry("the replica watch did not finish its hash")
+    try:
+        yield
+    finally:
+        serial.watch_gate.release()
+
+
+@contextmanager
+def watch_turn(root):
+    """Yield whether the replica watch may hash ``root``'s replica now, holding the gate if so.
+
+    True holds the gate that every publication of this vault holds for its run; False means one
+    is running. The gate's owner stays referenced here while it is held: ``_SERIALS`` keeps an
+    owner only while someone references it, and a freed owner gives the next publication a new gate.
+    """
+    serial = _serial(Path(root).resolve())
+    if not serial.watch_gate.acquire(blocking=False):
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        serial.watch_gate.release()
 
 
 def _run(root, writer, authority_check, deadline, cancelled, *, stage_new, force=False):
@@ -1825,4 +1916,4 @@ def _outcome(writer, attempt, *, metadata=None):
     except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
         if schema.META_REPLICA_DIVERGENCE in (metadata() if metadata else _metadata(writer)):
             return PublicationResult("diverged", reason=f"foreign preservation pending: {error}")
-        return PublicationResult("retry_pending", reason=str(error), stopped=_stopped(error))
+        return PublicationResult("retry_pending", reason=_reason(error), stopped=_stopped(error))

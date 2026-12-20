@@ -13,10 +13,11 @@ Before each batch, and again inside the batch transaction, it re-resolves that
 principal's authority from a fresh snapshot; a loss rolls the batch back and
 pauses the job as ``partial``/``authority_lost``. The bound login stays valid
 past its first access token (openspec ``import-job-login-grant``): only the end
-of the login ends the job, and a session store that cannot be read pauses it as
-``store_unavailable``, never as a loss. The deadlines are a governance
-authorization session's expiry and, where the service cannot recheck a login
-without a live request, a one-hour window; each pauses the job as ``time_cap``.
+of the login ends the job, and a session store that cannot be read, or collection
+rows that wait for their lineage proof, pause it as ``store_unavailable``, never as
+a loss. The deadlines are a governance authorization session's expiry and, where
+the service cannot recheck a login without a live request, a one-hour window; each
+pauses the job as ``time_cap``.
 Ambient service or owner authority never imports for a job, another principal
 never inherits a job, and a deadline is renewed only by the bound principal's
 explicit continuation. A batch is
@@ -48,6 +49,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 import zlib
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -140,10 +142,13 @@ _BOM = b"\xef\xbb\xbf"
 _START = {"row": 0, "byte": 0, "state": {}}
 _RESUMABLE = ("authority_lost", "time_cap")
 _SESSION_STORE = "IMPORT_SESSION_STORE_UNAVAILABLE"
+_LINEAGE_PENDING = "IMPORT_LINEAGE_PENDING"
+#: A batch's outcome, and a fresh check's verdict, when rows of the job's collection have unknown classes.
+_UNASSESSED = "rows_unassessed"
 _INVALID_VALUE = "IMPORT_VALUE_INVALID"
 # Fixed writer/store protocol refusals a later tick outlives; other batch errors fail the job.
 STORE_STATE = writer_lease.TRANSIENT_WRITER_CODES | frozenset(
-    {takeover.BUSY, takeover.SYNC_PENDING, takeover.DIVERGED, takeover.CUSTODY_LOST, _SESSION_STORE}
+    {takeover.BUSY, takeover.SYNC_PENDING, takeover.DIVERGED, takeover.CUSTODY_LOST, _SESSION_STORE, _LINEAGE_PENDING}
 )
 
 
@@ -217,7 +222,8 @@ def contract() -> dict[str, Any]:
                     "$value the row"
                 ),
                 "time": (
-                    "optional {from: 1 to 4 ordered bases, instant?, offset?, local_date, "
+                    "optional {from: 1 to 4 ordered bases, instant?, offset?, local_date (optional when every basis "
+                    "is a unix time), "
                     "local_datetime?}: the first basis present gives the UTC instant, its offset "
                     "and the source-local day; a day is never guessed. local_datetime names a "
                     "declared string field that receives the source-local wall clock, "
@@ -225,6 +231,8 @@ def contract() -> dict[str, Any]:
                     "is {date} or {instant}, then zone (IANA name), offset (path to ±HH:MM), "
                     "offset_minutes (path) or floating: true, then seconds, milliseconds or "
                     "duration (a path), or index: $index with every {s or ms: number or path}. "
+                    "An instant base may instead take unix: seconds or milliseconds, which reads a number as UTC "
+                    "time since 1970-01-01T00:00:00Z and takes no zone, offset, increment or floating. "
                     "duration is ISO 8601: an optional -, P, weeks and days, then T with hours, "
                     "minutes and seconds, a fraction on the last unit only; years and months are "
                     "refused TIME_BASIS_INVALID. A time written to the minute, 2024-03-01T07:45, "
@@ -253,7 +261,8 @@ def contract() -> dict[str, Any]:
         },
         "saved": (
             "preview and start may pass mapping as a name: imports.<name> in the manifest holds "
-            "{format, mapping, members?}, checked at every revise; preview's mapping.absent counts "
+            "{format, mapping, members?, connection?}, checked at every revise; connection {provider, account} "
+            "names the connected source that record_memory refresh_source fetches for this import; preview's mapping.absent counts "
             "the sampled rows without each mapped path. A refresh through it rewrites every field the mapping "
             "names, even one a person edited, and keeps the rest"
         ),
@@ -455,6 +464,14 @@ class _Lost(Exception):
     """Authority, source release or lineage no longer holds; the batch must not commit."""
 
 
+class _RowsUnassessed(_Lost):
+    """Rows of the job's collection have unknown classes, so the bound principal cannot write there until the owner
+    repairs or retracts them; the batch must not commit (derive-sensitivity-lineage D4).
+
+    A durable pause, as for any lost authority, since no tick lifts it; the job records the cause and its repair.
+    """
+
+
 class _Unreadable(Exception):
     """The session store could not be read, so the bound login is unverified; the batch must not commit.
 
@@ -463,6 +480,16 @@ class _Unreadable(Exception):
     """
 
     code = _SESSION_STORE
+
+
+class _LineagePending(Exception):
+    """Rows of the job's collection wait for their sensitivity lineage proof; the batch must not commit.
+
+    Like `_Unreadable`, it pauses the job host-locally as ``store_unavailable``, and a later tick retries: the store
+    thread's row tick proves the rows, and nothing shows that the access ended (derive-sensitivity-lineage D4).
+    """
+
+    code = _LINEAGE_PENDING
 
 
 # Request envelope
@@ -592,6 +619,32 @@ def _selector(raw: Any, at: str = "import_request.members") -> str | tuple[str, 
     )
 
 
+# nosemgrep: ep-word-set -- The saved-import grammar fixes these keys.
+_SAVED_IMPORT_KEYS = ("format", "mapping", "members", "connection")
+#: The longest provider key or account name a saved import's connection holds.
+MAX_CONNECTION_NAME_BYTES = 256
+
+
+def connection_name_valid(value: Any) -> bool:
+    """A connection's provider or account: a non-empty one-line string with no outer space, within the byte bound."""
+    # Control characters (Cc) and lone surrogates (Cs) are closed Unicode categories: neither is part of a name, and a
+    # surrogate cannot be encoded to measure it.
+    return (type(value) is str and value.strip() == value and bool(value)
+            and not any(unicodedata.category(char) in {"Cc", "Cs"} for char in value)
+            and len(value.encode()) <= MAX_CONNECTION_NAME_BYTES)
+
+
+def _saved_connection(raw: Any, at: str) -> None:
+    """A connection names the provider a refresh fetches from and its account: two short strings, nothing else.
+
+    What the names mean is the refresh's business (`source_refresh`); the importer only keeps their shape.
+    """
+    if not isinstance(raw, Mapping) or set(raw) != {"provider", "account"} or not all(
+        connection_name_valid(value) for value in raw.values()
+    ):
+        _mapping_invalid(at, "a connection is {provider, account}, two non-empty one-line names", expected="object")
+
+
 def saved_imports(manifest: collections.CollectionManifest, data: Mapping[str, Any]) -> dict[str, Any]:
     """The manifest's saved imports, each proved to compile against this manifest.
 
@@ -616,9 +669,11 @@ def saved_imports(manifest: collections.CollectionManifest, data: Mapping[str, A
             type(name) is not str or not name or len(name.encode()) > _PATH_BYTES
             or not isinstance(spec, Mapping) or len(encoded.encode()) > MAX_REQUEST_BYTES
         ):
-            _mapping_invalid(at, "a saved import is a bounded {format, mapping, members?}", expected="object")
-        for key in sorted(set(spec) - {"format", "mapping", "members"}):
-            _mapping_invalid(f"{at}.{key}", "unknown saved import key", allowed=["format", "mapping", "members"])
+            _mapping_invalid(at, "a saved import is a bounded {format, mapping, members?, connection?}", expected="object")
+        for key in sorted(set(spec) - set(_SAVED_IMPORT_KEYS)):
+            _mapping_invalid(f"{at}.{key}", "unknown saved import key", allowed=list(_SAVED_IMPORT_KEYS))
+        if "connection" in spec:
+            _saved_connection(spec["connection"], f"{at}.connection")
         if spec.get("format") not in FORMATS:
             _mapping_invalid(f"{at}.format", "unsupported format", allowed=list(FORMATS))
         if "members" in spec:
@@ -1687,12 +1742,16 @@ _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # nosemgrep: ep-word-set -- The time-basis grammar fixes these keys.
 _BASIS_KEYS = (
     "date", "instant", "zone", "offset", "offset_minutes", "floating", "seconds", "milliseconds", "duration",
-    "index", "every", "clock", "fold",
+    "index", "every", "clock", "fold", "unix",
 )
 # nosemgrep: ep-word-set -- The time-basis grammar fixes these increment keys; a basis declares at most one.
 _INCREMENTS = ("seconds", "milliseconds", "duration", "index")
 # nosemgrep: ep-word-set -- The grammar's interval units, keyed to their timedelta argument.
 _UNITS = {"s": "seconds", "ms": "milliseconds"}
+#: The units of a unix-time instant, keyed to their timedelta argument.
+# nosemgrep: ep-word-set -- The time-basis grammar fixes these unix-time units.
+_UNIX_UNITS = {"seconds": "seconds", "milliseconds": "milliseconds"}
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 # nosemgrep: ep-word-set -- The grammar's clock and fold rules.
 _CLOCKS, _FOLDS = ("elapsed", "wall"), ("order", "earlier", "later")
 # json-document's reserved path forms: the row's index, the row itself, an enclosing scope, the document.
@@ -1776,6 +1835,8 @@ class _Basis:
     fold: str | None = None
     floating: bool = False
     label: str = ""
+    #: The unit of a unix-time instant base (`seconds` or `milliseconds`), or None for a text instant.
+    unix: str | None = None
 
     @property
     def moves(self) -> bool:
@@ -1799,6 +1860,15 @@ class _Basis:
         raw = (self.date or self.instant).read(value)
         if raw is _ABSENT or raw is None:
             return None
+        if self.unix is not None:
+            # A unix time is an instant already: the compiler refuses a zone, offset, increment or floating with it.
+            if not _finite(raw):
+                return "TIME_BASIS_INVALID", f"{at}.instant"
+            try:
+                utc = _EPOCH + dt.timedelta(**{self.unix: raw})
+            except OverflowError:
+                return "TIME_BASIS_INVALID", f"{at}.instant"
+            return utc, 0, utc.date().isoformat(), utc.replace(tzinfo=None)
         place = "offset" if self.offset is not None else "offset_minutes"
         placed = self.offset is not None or self.offset_minutes is not None
         given = (self.offset or self.offset_minutes).read(value) if placed else None
@@ -1987,7 +2057,7 @@ class Plan:
             if len(found) == 2:
                 return {}, found, basis, None
             utc, minutes, day, wall = found
-            out = {self.local_date: day}
+            out = {self.local_date: day} if self.local_date is not None else {}
             if utc is not None and self.instant is not None:
                 out[self.instant] = _clock(utc) + "Z"
             if minutes is not None and self.offset is not None:
@@ -2271,6 +2341,15 @@ def _basis(index: int, raw: Any, fmt: str, rows: _Rows | None) -> tuple[_Basis, 
                     f"{at}.{key}", "a floating basis places a row by its wall clock alone: it takes no zone, offset, clock or fold",
                     expected=None,
                 )
+    if "unix" in raw:
+        # A list or mapping cannot be looked up in the unit set, so check the type first and refuse it at the key.
+        if not isinstance(raw["unix"], str) or raw["unix"] not in _UNIX_UNITS:
+            _mapping_invalid(f"{at}.unix", "unix names the unit of the number", allowed=sorted(_UNIX_UNITS))
+        if bases != ["instant"] or places or increments or floating or "every" in raw:
+            _mapping_invalid(
+                f"{at}.unix", "a unix time is an instant already: it takes an instant base and no zone, offset, "
+                "increment or floating", expected=None,
+            )
     if ("every" in raw) != ("index" in raw):
         _mapping_invalid(f"{at}.every", "index and every go together", allowed=["index", "every"])
     if increments and bases == ["date"] and not places and not floating:
@@ -2319,6 +2398,8 @@ def _basis(index: int, raw: Any, fmt: str, rows: _Rows | None) -> tuple[_Basis, 
             canonical[key] = raw[key]
     if floating:
         canonical["floating"] = True
+    if "unix" in raw:
+        canonical["unix"] = raw["unix"]
     label = "+".join(
         # nosemgrep: ep-word-set -- The time-basis grammar fixes these keys; the label orders them as written.
         key for key in ("date", "instant", *places, "floating", *increments) if key in raw
@@ -2326,7 +2407,7 @@ def _basis(index: int, raw: Any, fmt: str, rows: _Rows | None) -> tuple[_Basis, 
     basis = _Basis(
         index, paths.get("date"), paths.get("instant"), where, paths.get("offset"), paths.get("offset_minutes"),
         paths.get("seconds"), paths.get("milliseconds"), paths.get("duration"), paths.get("index"), every, unit,
-        raw.get("clock"), raw.get("fold"), floating, label,
+        raw.get("clock"), raw.get("fold"), floating, label, _UNIX_UNITS.get(raw.get("unix")),
     )
     return basis, canonical
 
@@ -2387,13 +2468,18 @@ def compile_mapping(raw: Any, manifest: collections.CollectionManifest, fmt: str
                 "unknown time key",
                 allowed=sorted({"from", *import_time.TIME_TARGETS}),
             )
-        if "local_date" not in time_raw:
+        alternatives = time_raw.get("from")
+        unix_only = isinstance(alternatives, list) and bool(alternatives) and all(
+            isinstance(basis, Mapping) and "unix" in basis for basis in alternatives)
+        # A unix time has no source-local day to keep: it is an instant and nothing else.
+        if "local_date" not in time_raw and not unix_only:
             _mapping_invalid(
                 "mapping.time.local_date",
                 "a time mapping names the field for the source-local day",
                 expected="declared date field",
             )
-        local_date = _target(time_raw["local_date"], "mapping.time.local_date", declared, used)
+        if "local_date" in time_raw:
+            local_date = _target(time_raw["local_date"], "mapping.time.local_date", declared, used)
         if time_raw.get("instant") is not None:
             instant = _target(time_raw["instant"], "mapping.time.instant", declared, used)
         if time_raw.get("offset") is not None:
@@ -2406,7 +2492,6 @@ def compile_mapping(raw: Any, manifest: collections.CollectionManifest, fmt: str
                     "local_datetime receives the wall clock as text, so it is a declared string field",
                     expected="declared string field",
                 )
-        alternatives = time_raw.get("from")
         if not isinstance(alternatives, list) or not 1 <= len(alternatives) <= 4:
             _mapping_invalid(
                 "mapping.time.from", "from lists 1 to 4 time bases in order", expected="array"
@@ -2682,14 +2767,28 @@ def _iso(timestamp: int) -> str:
 _WINDOW, _SESSION = "window", "authorization_session"
 
 
-def _message(state: str, reason: str | None, deadline: tuple[int, str] | None) -> str | None:
-    """What an agent repeats to the person: a running job without a deadline, and each pause the job's own limits cause."""
+def _message(
+    state: str, reason: str | None, deadline: tuple[int, str] | None, code: str | None = None
+) -> str | None:
+    """What an agent repeats to the person: a running job without a deadline, and each pause the job's own limits cause.
+
+    `code` is the code of the pause's recorded error, if any.
+    """
     if state == "running" and deadline is None:
         return "This import runs until it finishes, while the login that started it stays valid."
+    if reason == "authority_lost" and code == governance.RowsUnassessed.CODE:
+        return (f"Rows already in this collection have unknown sensitivity classes, so this login cannot add rows "
+                f"there. To resume, {governance.RowsUnassessed.REPAIR}; then a continuation resumes it from the same "
+                "row.")
     if reason == "authority_lost":
         return (
             "The login or access that started this import ended. A continuation from a current login "
             "resumes it from the same row."
+        )
+    if reason == "store_unavailable" and code == _LINEAGE_PENDING:
+        return (
+            "The store is still deciding which rows of this collection inherit a sensitivity class. "
+            "The import resumes on its own once it has."
         )
     if reason == "store_unavailable":
         return "The store could not be reached just now. The import resumes on its own once it can."
@@ -2756,9 +2855,12 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
     elif state == "running" and _deadline_passed(job):
         state, reason = "partial", "time_cap"
     elif state == "running":
-        checked["authority"] = _verdict(writer, job)
-        if checked["authority"] == "lost":
+        verdict = _verdict(writer, job)
+        checked["authority"] = "lost" if verdict == _UNASSESSED else verdict
+        if verdict == "lost":
             state, reason = "partial", "authority_lost"
+        elif verdict == _UNASSESSED:
+            state, reason, error = "partial", "authority_lost", _unassessed(checkpoint)
     bound = job.binding["source"]
     position = {"row": checkpoint["row"], "byte": checkpoint["byte"]}
     exported = {}
@@ -2766,7 +2868,7 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
         position.update(member=checkpoint["member"], member_row=checkpoint["member_row"])
     if "members" in bound:
         exported["members"] = {"selected": len(bound["members"]["sha256"]), **progress["members"]}
-    message = _message(state, reason, deadline)
+    message = _message(state, reason, deadline, (error or {}).get("code"))
     total = bound["members"]["bytes"] if "members" in bound else bound["bytes"]
     if deadline:
         limit = {"expires_at": _iso(deadline[0])}
@@ -2875,8 +2977,10 @@ def _grant(writer, job: _Job, operation) -> None:
     expiry does not count), a live (never extended) authorization session, the
     collection's complete-state mutation rule, the bound store and declaration
     (``_holds``) and release of the exact bound source digest. A session store that
-    cannot be read raises ``_Unreadable``, but only after every other check, so a
-    definite loss is never reported as an unreadable store.
+    cannot be read raises ``_Unreadable``, and collection rows that wait for their
+    lineage proof raise ``_LineagePending``, each only after every other check, so a
+    definite loss is never reported as a wait. Rows with unknown classes raise
+    ``_RowsUnassessed`` after the other losses, which name the more basic repair.
     """
     bound = job.binding
     login = auth_sessions.origin_login_state_sync(job.principal())
@@ -2891,8 +2995,13 @@ def _grant(writer, job: _Job, operation) -> None:
         raise _Lost
     if not _owns(operation.who, job):
         raise _Lost
+    pending = unassessed = False
     try:
         operation.require_collection(job.collection_id, complete=True)
+    except governance.RowsUnproven:
+        pending = True
+    except governance.RowsUnassessed:
+        unassessed = True
     except collections.CollectionError as error:
         raise _Lost from error
     if operation.failed or not _holds(
@@ -2902,8 +3011,19 @@ def _grant(writer, job: _Job, operation) -> None:
     source = bound["source"]
     if not operation.allows_file(source["ref"], content_sha256=_content_proof(source)):
         raise _Lost
+    if unassessed:
+        raise _RowsUnassessed
     if login is auth_sessions.OriginLogin.UNREADABLE:
         raise _Unreadable
+    if pending:
+        raise _LineagePending
+
+
+def _require_identity(writer, operation, cid: str, source: Source) -> None:
+    """Refuse rows read from a file with no memory identity where this caller may not hold their unknown classes."""
+    # A derived collection's rows keep no Sources, so its import leaves no row whose classes are unknown.
+    if not derived_rows.is_derived(writer.connection, cid):
+        operation.require_identified_sources((source,))
 
 
 def _authorize(writer, job: _Job, *, prove: bool) -> Source:
@@ -2920,6 +3040,8 @@ def _authorize(writer, job: _Job, *, prove: bool) -> Source:
             if not prove:
                 raise _Lost
             proof = _prove(writer, job, operation)
+        # The start refused this already; a continuation or batch meets it when the caller became restricted since.
+        _require_identity(writer, operation, job.collection_id, proof)
         proof.guard.recheck(writer.root)
         return proof
     except vault.PathGuardError as error:
@@ -2929,7 +3051,7 @@ def _authorize(writer, job: _Job, *, prove: bool) -> Source:
 
 
 def _verdict(writer, job: _Job) -> str:
-    """What a fresh check finds for a durably running job: current, unverified or lost.
+    """What a fresh check finds for a durably running job: current, unverified, lost, or ``_UNASSESSED``.
 
     A restarted host knows only the durable row; status reports this instead, so
     it never shows a bare running that the first tick turns into a pause.
@@ -2947,9 +3069,11 @@ def _verdict(writer, job: _Job) -> str:
         if proof is None:
             return "unverified"
         proof.guard.recheck(writer.root)
+    except _RowsUnassessed:
+        return _UNASSESSED
     except (_Lost, vault.PathGuardError):
         return "lost"
-    except _Unreadable:
+    except (_Unreadable, _LineagePending):
         return "unverified"
     except Exception:  # noqa: BLE001 - an unreadable check is reported, not guessed
         log.warning("import job authority check failed", exc_info=True)
@@ -3596,7 +3720,7 @@ _TRACED_JOBS = 64
 _traced: dict[str, None] = {}
 
 
-def _pause(root: Path, writer, job: _Job, reason: str) -> str:
+def _pause(root: Path, writer, job: _Job, reason: str, error: dict | None = None) -> str:
     """Record ``_step``'s pause, or defer it to the next tick when the record fails.
 
     A pause that could not be written is not a failed job: the job stays running,
@@ -3606,7 +3730,7 @@ def _pause(root: Path, writer, job: _Job, reason: str) -> str:
     traceback, and later ticks stay one line.
     """
     try:
-        return _settle(root, writer, job, "partial", reason)
+        return _settle(root, writer, job, "partial", reason, error)
     except Exception as error:  # noqa: BLE001 - never escalated to a job failure
         code = getattr(error, "code", None)
         # Any refusal that carries a code is an expected state, the store's BUSY OpError included.
@@ -3623,13 +3747,22 @@ def _pause(root: Path, writer, job: _Job, reason: str) -> str:
         return "deferred"
 
 
-def _authorized_now(writer, job: _Job) -> bool:
+def _lost_now(writer, job: _Job) -> str | None:
+    """The batch outcome when the job's authority no longer holds, else None."""
     try:
         with _snapshot(writer):
             _authorize(writer, job, prove=False)
-        return True
+        return None
+    except _RowsUnassessed:
+        return _UNASSESSED
     except _Lost:
-        return False
+        return "authority_lost"
+
+
+def _unassessed(checkpoint: dict) -> dict[str, Any]:
+    """The error that a pause for rows with unknown classes records: the status names its repair by the code."""
+    return {"code": governance.RowsUnassessed.CODE, "at": "collection", "row": checkpoint["row"],
+            "byte": checkpoint["byte"]}
 
 
 @dataclass(frozen=True, slots=True)
@@ -3786,6 +3919,8 @@ def _step(root: Path, writer, job_id: str) -> str:
             outcome = _batch(root, writer, job)
         finally:
             _between(writer, job.id)
+    if outcome == _UNASSESSED:
+        return _pause(root, writer, job, "authority_lost", _unassessed(job.checkpoint))
     if outcome == "authority_lost":
         # An expired authorization session is the only deadline that also fails a batch's grant
         # check; a run window that closed mid-batch keeps the reason at the authority actually lost.
@@ -3806,7 +3941,7 @@ def _step(root: Path, writer, job_id: str) -> str:
 
 
 def _batch(root: Path, writer, job: _Job) -> str:
-    """One batch as the bound principal: ``batch``, ``paused`` (a stop) or ``authority_lost``."""
+    """One batch as the bound principal: ``batch``, ``paused`` (a stop), ``authority_lost`` or ``_UNASSESSED``."""
     from .preview import _mutate
 
     _phase(writer, job, "reading")
@@ -3839,6 +3974,8 @@ def _batch(root: Path, writer, job: _Job) -> str:
                 batch = _next_batch(
                     reader, plan, [], order, deadline=time.monotonic() + BATCH_SECONDS, cells=cells)
         batch.columns = None if cells is None else cells.report()
+    except _RowsUnassessed:
+        return _UNASSESSED
     except (_Lost, OSError, vault.PathGuardError):
         return "authority_lost"
     sequence = job.checkpoint["batch"]
@@ -3870,11 +4007,13 @@ def _batch(root: Path, writer, job: _Job) -> str:
         )
         _timed(writer, job.id, batch, held, mutation_lock.last_mutation_timing(boundary))
         return "batch"
+    except _RowsUnassessed:
+        return _UNASSESSED
     except _Lost:
         return "authority_lost"
     except (collections.CollectionError, vault.PathGuardError):
-        if not _authorized_now(writer, job):
-            return "authority_lost"
+        if (lost := _lost_now(writer, job)) is not None:
+            return lost
         raise
 
 
@@ -4334,8 +4473,10 @@ def _start(root: Path, writer, collection: str, request: _Request) -> dict[str, 
     with _snapshot(writer):
         operation = writer._fresh_authorization()
         try:
-            operation.require_collection(cid, complete=True)
+            with governance.row_refusal_outcomes():
+                operation.require_collection(cid, complete=True)
             source, sha256, size = resolve_source(root, operation, request.source_ref)
+            _require_identity(writer, operation, cid, source)
             if request.members is not None:
                 members = _export(root, source.ref, sha256, request.members)
                 source = dataclasses.replace(source, members=members)
@@ -4444,7 +4585,7 @@ def _continue(root: Path, writer, collection: str, request: _Request) -> dict[st
     """
     with writer.read_snapshot():
         job = _visible(writer, collection, request.job_id)
-        lapsed = job.state == "running" and (_deadline_passed(job) or _verdict(writer, job) == "lost")
+        lapsed = job.state == "running" and (_deadline_passed(job) or _verdict(writer, job) in ("lost", _UNASSESSED))
     if job.state == "running" and not lapsed:
         return _status(writer, job, "start")
     if not (lapsed or (job.state == "partial" and job.reason in _RESUMABLE)):
@@ -4463,6 +4604,9 @@ def _continue(root: Path, writer, collection: str, request: _Request) -> dict[st
     try:
         with _snapshot(writer):
             _authorize(writer, job, prove=True)
+    except _RowsUnassessed:
+        unassessed = governance.RowsUnassessed
+        _refuse(unassessed.CODE, unassessed.REASON, at="import_request.continuation", repair=unassessed.REPAIR)
     except _Lost:
         _refuse(
             "IMPORT_AUTHORITY_UNAVAILABLE",
@@ -4479,10 +4623,20 @@ def _continue(root: Path, writer, collection: str, request: _Request) -> dict[st
             repair="send the continuation again shortly",
             retryable=True,
         )
+    except _LineagePending:
+        _refuse(
+            _LINEAGE_PENDING,
+            "the store is still deciding which rows of this collection inherit a sensitivity class",
+            at="import_request.continuation",
+            repair="send the continuation again in a moment",
+            retryable=True,
+        )
     with writer._mutation():
         now = _now()
         cursor = writer._execute(
+            # A resumed job keeps no error from its pause (`_unassessed`).
             "UPDATE import_jobs SET binding_json=?,state='running',reason=NULL,window_started=?,window_expires=?,"
+            "progress_json=json_set(progress_json,'$.error',json('null')),"
             "updated_at=? WHERE job_id=? AND state IN ('partial','running')",
             (_json(job.binding), now, now + JOB_WINDOW_SECONDS, _stamp(), job.id),
         )

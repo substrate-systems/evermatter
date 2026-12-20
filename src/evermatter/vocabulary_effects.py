@@ -577,14 +577,24 @@ def _result(
 ) -> AdditiveEffectClassification:
     ordered_effects = tuple(sorted(effects, key=lambda item: (item.action, item.path, item.key or "")))
     ordered_reasons = tuple(sorted(reasons, key=lambda item: (item.code, item.path, item.detail)))
-    payload = {
+    images = tuple(images)
+    from .vocabulary_auxiliaries import REGISTRY_HISTORY, REGISTRY_SAVE_AUDIT_ROLES
+
+    registry_save = any(item.role == REGISTRY_HISTORY for item in images)
+    audit = [item.role for item in images if registry_save and item.role in REGISTRY_SAVE_AUDIT_ROLES]
+    payload: dict[str, Any] = {
         "state": state,
         "images": [
             {"path": item.path, "before_sha256": item.before_sha256, "after_sha256": item.after_sha256, "role": item.role}
             for item in sorted(images, key=lambda item: item.path)
+            if not (registry_save and item.role in REGISTRY_SAVE_AUDIT_ROLES)
         ],
         "effects": [item.as_dict() for item in ordered_effects],
         "reasons": [item.as_dict() for item in ordered_reasons],
     }
+    if audit:
+        # A registry save's audit trail carries its save moment, so its bytes and paths stay outside the digest
+        # that an exact approval binds. The key is new: a digest stored under the byte binding never matches.
+        payload["audit_roles"] = sorted(audit)
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
     return AdditiveEffectClassification(state, ordered_effects, ordered_reasons, digest)

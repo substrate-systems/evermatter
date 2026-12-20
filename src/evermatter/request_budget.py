@@ -107,6 +107,22 @@ def task_context_reserve() -> float:
     return min(TASK_PROJECTION_RESERVE_SECONDS, budget.seconds * TASK_PROJECTION_RESERVE_SHARE)
 
 
+#: The share of a request's own budget, and its ceiling in seconds, that the standing-rules block may spend inside the
+#: turn slice's hold. The block runs before task discovery, so its cap comes out of time discovery would otherwise
+#: have; the 6 s activation door gives it 0.6 s.
+STANDING_RULES_SHARE = 0.1
+STANDING_RULES_MAX_SECONDS = 1.0
+
+
+def standing_rules_seconds() -> float:
+    """Seconds the standing-rules block may spend: a share of the request's own budget, not of a hold's shorter
+    child, so a hold that is already short does not shrink the cap twice; the ceiling when no budget is bound."""
+    budget = current()
+    if budget is None:
+        return STANDING_RULES_MAX_SECONDS
+    return min(STANDING_RULES_MAX_SECONDS, budget.request.seconds * STANDING_RULES_SHARE)
+
+
 def task_projection_reserve(leads: int) -> float:
     """Seconds the task method search leaves for projecting `leads` found leads; none when there are none."""
     return task_context_reserve() if leads > 0 else 0.0
@@ -295,6 +311,13 @@ def current() -> RequestBudget | None:
     return _BUDGET.get()
 
 
+def delivery_deadline() -> float:
+    """The monotonic time a media read must finish by: the call's deadline (else a fresh budget) less the delivery reserve."""
+    budget = current()
+    deadline = budget.deadline if budget is not None else time.monotonic() + budget_seconds()
+    return deadline - DELIVERY_RESERVE_SECONDS
+
+
 def set_current(budget: RequestBudget | None):
     """Bind a budget for the current context; returns the reset token."""
     return _BUDGET.set(budget)
@@ -323,15 +346,10 @@ def _past_deadline() -> RequestBudget | None:
     return budget if budget is not None and budget.remaining() <= 0 else None
 
 
-def skipped_at_deadline(stage: str) -> bool:
-    """Whether the call's deadline has passed, so `stage` must not start; records it as skipped when so.
-
-    For a stage whose cost is reads that can each wait on a cold disk: once the client has stopped
-    listening, starting one serves nobody. With time left, or no budget bound, it answers False and
-    records nothing, so a call inside its budget runs every stage it ran before.
-    """
-    budget = _past_deadline()
-    if budget is None:
+def skipped_at_deadline(stage: str, *, reserve: float = 0.0) -> bool:
+    """Record a skip if the stage cannot start before the deadline and leave its reserve."""
+    budget = current()
+    if budget is None or budget.remaining() > reserve:
         return False
     budget.note_skipped(stage)
     return True
@@ -635,6 +653,20 @@ def current_checkpoint() -> ReadCheckpoint | None:
     return _READ_CHECKPOINT.get()
 
 
+def nearest_checkpoint() -> ReadCheckpoint | None:
+    """The read checkpoint for the nearest deadline in force, or None when no budget is bound.
+
+    The bound checkpoint when it ends no later than the current budget; otherwise one for that budget,
+    child of the bound one so it keeps that one's store and disclosure bounds. A checkpoint bound
+    outside `leaving` or `bound_to` would let reads run into the reserve the inner budget keeps.
+    """
+    check = current_checkpoint()
+    budget = current()
+    if budget is None or (check is not None and check.budget.deadline <= budget.deadline):
+        return check
+    return ReadCheckpoint(budget, parent=check)
+
+
 def checkpoint_for_queue() -> ReadCheckpoint | None:
     """The current allowance in the form that a read carries onto the store thread's queue (``ReadCheckpoint.for_queue``).
 
@@ -668,6 +700,36 @@ def checking(check: ReadCheckpoint | None) -> Iterator[None]:
         yield
     finally:
         _READ_CHECKPOINT.reset(token)
+
+
+@contextmanager
+def optional_read(stage: str, *, reserve: float = 0.0) -> Iterator[bool]:
+    """Keep the caller's reserve through an optional read, including its store waits.
+
+    `reserve` is held back for the caller after the read. A caller that already holds its time back,
+    such as an activation stage inside the task context's hold, passes none. Start with the unavailable
+    result and replace it only after the read succeeds.
+    """
+    if skipped_at_deadline(stage, reserve=reserve):
+        yield False
+        return
+    with leaving(reserve):
+        budget = current()
+        check = current_checkpoint()
+        if budget is not None:
+            # A store reader opens with a brief lock wait, which `_budgeted_reader` bounds by this
+            # checkpoint's remaining time (the reserve already taken): a lock held a moment must not
+            # turn the optional block unavailable while time is left.
+            check = ReadCheckpoint(
+                budget, parent=check, bound_store_reads=True, waits_for_store_locks=True,
+            )
+        with checking(check):
+            try:
+                yield True
+            except ReadBudgetExhausted:
+                if budget is None:
+                    raise
+                budget.note_truncated(stage)
 
 
 @contextmanager

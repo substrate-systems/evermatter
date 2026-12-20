@@ -57,6 +57,7 @@ from . import (
     referrer_review,
     relationships,
     resident_catalogue,
+    sensitivity_lineage,
     unit_anchors,
 )
 
@@ -324,16 +325,26 @@ def derive_paths(
 
 def rederive_pages(
     tx: Connection, root: Path, rels: list[str], *, include_relationships: bool = True,
-) -> None:
+    before: tuple | None = None,
+    catalogue: tuple[dict[str, str | None], vault.WikilinkResolver] | None = None,
+) -> ResolverDelta:
     """Derive the rows of the stored pages at ``rels`` again from their own bytes.
 
     The registry job calls it once the registries and the access policy that the builders read have
     changed. Every page counts as one that the store already held, so a page whose title is the same
     re-resolves only the links that name one of its units, as an edit of its bytes would.
+
+    ``before`` is the vault triple that the batch starts at. A caller that gives it derives from the
+    catalogue resolver that the last batch or commit left, instead of building one over every page,
+    and carries the new one out in the returned delta (``resident_catalogue.remember``).
+
+    ``catalogue`` is the delta's catalogue of an earlier derivation in the same transaction and at the
+    same ``before``. A batch that derives its pages in pieces gives each piece the one the piece before
+    it left, which the resident catalogue cannot hold before the batch commits.
     """
-    _Derivation(
+    return _Derivation(
         tx, Path(root), written=[], removed=[], refreshed=list(rels), existing=frozenset(rels),
-        include_relationships=include_relationships,
+        include_relationships=include_relationships, before=before, catalogue=catalogue,
     ).run()
 
 
@@ -371,6 +382,7 @@ class _Derivation:
         refreshed: list[str],
         existing: frozenset[str],
         before: tuple | None = None,
+        catalogue: tuple[dict[str, str | None], vault.WikilinkResolver] | None = None,
         prepared_lexical: Mapping[str, _LexicalPage] | None = None,
         reserve_graph: ReserveGraph | None = None,
         metered: frozenset[str] = frozenset(),
@@ -382,6 +394,7 @@ class _Derivation:
     ) -> None:
         self.tx, self.root, self.existing = tx, root, existing
         self.before_triple = before
+        self.carried_catalogue = catalogue
         self.prepared_lexical = dict(prepared_lexical or {})
         self.reserve_graph = reserve_graph
         self.metered = metered if reserve_graph is not None else frozenset()
@@ -419,6 +432,7 @@ class _Derivation:
         self.scope_sets = self.admission and set(scope_sets.TABLES) <= self.projections
         self._scope_basis: scope_sets.Basis | None = None
         self._scope_basis_read = False
+        self._scope_rows: list[tuple[str, bytes | None, ParsedPage | None]] = []
         # Likewise the prior-path index: the registry pass creates it and derives every page's rows.
         self.priors = tx.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prior_paths'"
@@ -435,10 +449,30 @@ class _Derivation:
         self.fragment_landing = _FragmentLanding(tx, root, self.page_bytes, indexed_names=self.unit_names)
 
     def _replace_scope_set(self, rel: str, raw: bytes | None, page: ParsedPage | None) -> None:
-        """Replace the page's stored scope set, reading the policy and the epoch once for this derivation."""
-        if raw is not None and not self._scope_basis_read:
+        """Hold the page's scope-set row until the lineage step has derived the classes the row reads."""
+        self._scope_rows.append((rel, raw, page))
+
+    def _write_scope_sets(self) -> None:
+        """Replace each held page's stored scope set, reading the policy and the epoch once for this derivation."""
+        rows, self._scope_rows = self._scope_rows, []
+        if any(raw is not None for _, raw, _ in rows) and not self._scope_basis_read:
             self._scope_basis, self._scope_basis_read = scope_sets.current_basis(self.root), True
-        scope_sets.replace_row(self.tx, self.root, rel, raw, page, self._scope_basis)
+        # The row reads the page's effective classes as this transaction has just derived them.
+        with sensitivity_lineage.reading(self.tx):
+            for rel, raw, page in rows:
+                scope_sets.replace_row(self.tx, self.root, rel, raw, page, self._scope_basis)
+
+    def _write_lineage(self) -> None:
+        """The page step: each page's lineage, after the graph rows whose relations it reads."""
+        paths = [*self.written, *self.refreshed, *self.removed]
+        if not paths:
+            return
+
+        def source(rel: str) -> bytes | None:
+            found = self.source(rel)
+            return None if found is None else found[0]
+
+        sensitivity_lineage.derive_pages(self.tx, self.root, paths, source)
 
     def relayout(self) -> object:
         """The relayout record as this transaction sees it, read once per commit."""
@@ -515,7 +549,9 @@ class _Derivation:
     # ------------------------------------------------------------------ run
 
     def run(self) -> ResolverDelta:
-        held = resident_catalogue.held(self.root, self.before_triple)
+        held = self.carried_catalogue
+        if held is None:
+            held = resident_catalogue.held(self.root, self.before_triple)
         # The rows and resolver that the catalogue held before this commit: kept ones are read here, never edited.
         before, before_resolver = held if held is not None else (self._resolver_entries(), None)
         derived = self._write_lexical_and_identity()
@@ -530,15 +566,24 @@ class _Derivation:
         )
         if before_resolver is None:
             before_resolver = vault.WikilinkResolver.from_entries(self.root, before.items())
-        resolver = before_resolver.fork()
-        resolver.on_entries_changed(delta.entries, delta.deleted)
-        if self.before_triple is not None:
-            after_rows = {**before, **dict(delta.entries)}
-            for rel in delta.deleted:
-                after_rows.pop(rel, None)
-            # A fork, so that the claims bound below stay with this transaction's graph and not the resident.
-            delta = replace(delta, catalogue=(after_rows, resolver))
-            resolver = resolver.fork()
+        if (
+            self.before_triple is not None and not self.written and not self.removed
+            and all(rel in before and before[rel] == title for rel, title in delta.entries)
+            and not any(rel in before for rel in delta.deleted)
+        ):
+            # A refresh with unchanged names can share the maps. Only the transaction's bound claims differ.
+            delta = replace(delta, catalogue=(before, before_resolver))
+            resolver = copy(before_resolver)
+        else:
+            resolver = before_resolver.fork()
+            resolver.on_entries_changed(delta.entries, delta.deleted)
+            if self.before_triple is not None:
+                after_rows = {**before, **dict(delta.entries)}
+                for rel in delta.deleted:
+                    after_rows.pop(rel, None)
+                # The transaction's graph must not bind claims on the resident resolver.
+                delta = replace(delta, catalogue=(after_rows, resolver))
+                resolver = resolver.fork()
         if self.priors:
             from .. import prior_claims
 
@@ -564,6 +609,8 @@ class _Derivation:
         self._write_graph_batch(dependents, graph, charge=linking, require_live=True)
         if self.stamp_unit_links:
             epistemic_graph.stamp_unit_links_generation(self.tx)
+        self._write_lineage()
+        self._write_scope_sets()
         return replace(delta, pending_dependencies=frozenset(self.pending_dependencies),
                        name_lookup_work=self.name_lookup_work)
 

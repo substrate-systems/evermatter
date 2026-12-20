@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -111,6 +112,26 @@ def test_stop_proves_a_worker_process_group_has_exited(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def _stop_escalation(kill_after: str, timeout: str) -> dict:
+    completed = subprocess.run(
+        [sys.executable, str(Path(__file__).parent / "fixtures/stop_escalation.py"), kill_after, timeout],
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    return json.loads(completed.stdout.splitlines()[-1])
+
+
+def test_the_opt_in_stop_kills_a_tree_that_ignores_sigterm_and_forks_during_the_sweep():
+    """Fails when the escalation misses a descendant outside the group or one forked after the kill."""
+    assert _stop_escalation("0.3", "10") == {"outcome": "stopped", "left": 0, "returncode": -9}
+
+
+def test_a_stop_without_the_opt_in_never_sends_sigkill():
+    """Fails when an ordinary stop escalates, which only the upgrade's stopping step may do."""
+    held = _stop_escalation("none", "1")
+    assert held["outcome"] == "timed out"
+    assert held["left"] > 0
+
+
 class _Ingress:
     def __init__(self):
         self.events = []
@@ -149,6 +170,8 @@ class _Ingress:
 class _Runtime:
     def __init__(self):
         self.events = []
+        # Each stop's budget and whether it may escalate to SIGKILL.
+        self.stops = []
         self.pid = 100
         self.failure = None
 
@@ -158,8 +181,9 @@ class _Runtime:
             raise ValueError("target is not compatible")
         return target
 
-    async def stop(self, timeout):
+    async def stop(self, timeout, kill_after=None):
         self.events.append("stop")
+        self.stops.append({"timeout": timeout, "kill_after": kill_after})
         self.pid = 0
 
     async def migrate(self, target, timeout):
@@ -628,8 +652,9 @@ class _ExitedRuntime(_Runtime):
         self.returncode = -11
         self.replacement_fails = replacement_fails
 
-    async def stop(self, timeout):
+    async def stop(self, timeout, kill_after=None):
         self.events.append("stop")
+        self.stops.append({"timeout": timeout, "kill_after": kill_after})
         self.returncode = None
 
     async def start(self, target, timeout):
@@ -1673,6 +1698,7 @@ def test_managed_background_work_keeps_the_serving_worker_attached(tmp_path):
         runtime.pid = worker.pid
         target["stop_reservation_protocol"] = stop.PROTOCOL
         manager.records.accept(target)
+        manager.stop_drain_timeout = 0.3
         work = stop.try_lock(directory, worker.lock, exclusive=False)
         assert work is not None
         try:
@@ -1681,9 +1707,194 @@ def test_managed_background_work_keeps_the_serving_worker_attached(tmp_path):
             os.close(work)
 
         assert not result["ok"] and "background work" in result["error"]
-        assert runtime.events == ["inspect"] and "detach" not in ingress.events
-        assert manager.phase == "ready" and ingress.events[-1] == ("resume", None)
+        assert 0.3 <= result["handoff"]["background_work"]["waited_s"] < 5
+        assert runtime.events == ["inspect"] and "pause" not in ingress.events
+        assert manager.phase == "ready"
         assert manager.records.pending() is None and stop.read_intent(directory) is None
+        assert not (directory / stop.STOP_WANTED_NAME).exists()
+
+    asyncio.run(scenario())
+
+
+def test_a_handoff_wins_the_stop_while_background_work_claims_without_a_break(tmp_path):
+    """Units that overlap keep a shared claim on the stop lock at every instant. Fails when the handoff needs
+    one moment with no claim at all, which a busy vault never gives, and so refuses every install."""
+    stop = _manager().managed_stop
+    finished = threading.Event()
+    units = []
+
+    def background_work(reservation):
+        # Each unit claims the next before it releases its own, as concurrent jobs do.
+        held = None
+        while not finished.is_set():
+            permit = reservation.claim()
+            if held is not None:
+                held.close()
+                units.append(1)
+            held = permit
+            time.sleep(0.02)
+        if held is not None:
+            held.close()
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        directory = manager.records.directory
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key="")
+        runtime.pid = worker.pid
+        target["stop_reservation_protocol"] = stop.PROTOCOL
+        manager.records.accept(target)
+        manager.stop_drain_timeout = 10
+        reservation = stop.WorkerReservation(directory, worker, stop.boot_identity(), stop.control_group(worker.pid))
+        jobs = [threading.Thread(target=background_work, args=(reservation,)) for _ in range(2)]
+        for job in jobs:
+            job.start()
+        try:
+            while len(units) < 4:
+                await asyncio.sleep(0.01)
+            started = time.monotonic()
+            result = await manager.upgrade(target)
+            waited = time.monotonic() - started
+        finally:
+            finished.set()
+            for job in jobs:
+                job.join()
+
+        assert result["ok"], result
+        assert runtime.events.count("stop") == 1
+        assert waited < manager.stop_drain_timeout
+        assert not (directory / stop.STOP_WANTED_NAME).exists()
+
+    asyncio.run(scenario())
+
+
+class _BusyThenQuietIngress(_Ingress):
+    """One old request until `quiet_at`, then none; `on_wait` runs on each check while it is old."""
+
+    def __init__(self, quiet_at, on_wait=lambda: None):
+        super().__init__()
+        self.quiet_at, self.on_wait = quiet_at, on_wait
+
+    def oldest_age(self):
+        if time.monotonic() < self.quiet_at:
+            self.on_wait()
+            return 3600.0
+        return None
+
+
+def _serving_stop_supervisor(tmp_path, stop):
+    manager, ingress, runtime, target = _supervisor(tmp_path)
+    directory = manager.records.directory
+    worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key="")
+    runtime.pid = worker.pid
+    target["stop_reservation_protocol"] = stop.PROTOCOL
+    manager.records.accept(target)
+    return manager, runtime, target, worker
+
+
+def test_a_long_ingress_wait_leaves_background_work_its_whole_budget(tmp_path):
+    """Fails when time spent waiting for quiet ingress counts against the background-work budget: the stop then
+    gives a running unit one poll, refuses, and blames background work for a wait that ingress caused."""
+    stop = _manager().managed_stop
+
+    async def scenario():
+        manager, runtime, target, worker = _serving_stop_supervisor(tmp_path, stop)
+        manager.stop_drain_timeout = 1.0
+        started = time.monotonic()
+        manager.ingress = _BusyThenQuietIngress(started + 1.5)
+        unit = stop.try_lock(manager.records.directory, worker.lock, exclusive=False)
+        assert unit is not None
+        # The unit ends after ingress goes quiet, well inside its own budget.
+        threading.Timer(1.8, os.close, [unit]).start()
+        result = await manager.upgrade(target)
+
+        assert result["ok"], result
+        assert runtime.events.count("stop") == 1
+
+    asyncio.run(scenario())
+
+
+def test_background_work_claims_while_the_handoff_waits_for_quiet_ingress(tmp_path):
+    """Fails when the stop holds background work out for the whole wait for quiet ingress, which can last the
+    patience window, rather than only from the pause to the stop."""
+    stop = _manager().managed_stop
+    claims = {"waiting": [], "paused": []}
+
+    async def scenario():
+        manager, runtime, target, worker = _serving_stop_supervisor(tmp_path, stop)
+        reservation = stop.WorkerReservation(
+            manager.records.directory, worker, stop.boot_identity(), stop.control_group(worker.pid),
+        )
+
+        def claim(phase):
+            permit = reservation.claim()
+            claims[phase].append(permit is not None)
+            if permit is not None:
+                permit.close()
+
+        ingress = _BusyThenQuietIngress(time.monotonic() + 0.3, on_wait=lambda: claim("waiting"))
+        pause = ingress.pause
+
+        def pause_and_claim():
+            pause()
+            claim("paused")
+
+        ingress.pause = pause_and_claim
+        manager.ingress = ingress
+        result = await manager.upgrade(target)
+
+        assert result["ok"], result
+        assert claims["waiting"] and all(claims["waiting"]), "background work runs while ingress is busy"
+        assert claims["paused"] == [False], "the stop holds background work out from the pause"
+
+    asyncio.run(scenario())
+
+
+def test_a_reservation_that_fails_after_taking_the_drained_lock_closes_it_once(tmp_path, monkeypatch):
+    """The reservation owns the lock that the drain hands it and closes it when it fails. Fails when the supervisor
+    closes the same descriptor again, which raises EBADF over the real error or closes another thread's file."""
+    stop = _manager().managed_stop
+    drained, closes = [], []
+    poll, real_close = stop.StopDrain.poll, os.close
+
+    def recording_poll(self):
+        descriptor = poll(self)
+        if descriptor is not None:
+            drained.append(descriptor)
+        return descriptor
+
+    def recording_close(descriptor):
+        closes.append(descriptor)
+        real_close(descriptor)
+
+    def worker_changed(*_args, **_kwargs):
+        raise ValueError("the serving worker changed before stop reservation")
+
+    monkeypatch.setattr(stop.StopDrain, "poll", recording_poll)
+    monkeypatch.setattr(stop, "_prepare_stop", worker_changed)
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        directory = manager.records.directory
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key="")
+        runtime.pid = worker.pid
+        target["stop_reservation_protocol"] = stop.PROTOCOL
+        manager.records.accept(target)
+        reserve = manager._reserve_serving_stop
+
+        def recording_reserve(*args, **kwargs):
+            monkeypatch.setattr(os, "close", recording_close)
+            try:
+                return reserve(*args, **kwargs)
+            finally:
+                monkeypatch.setattr(os, "close", real_close)
+
+        monkeypatch.setattr(manager, "_reserve_serving_stop", recording_reserve)
+        result = await manager.upgrade(target)
+
+        assert not result["ok"] and manager.phase == "ready"
+        assert ingress.events[-1] == ("resume", None)
+        assert drained and closes.count(drained[-1]) == 1
+        assert stop.read_intent(directory) is None
 
     asyncio.run(scenario())
 
@@ -2643,7 +2854,7 @@ def test_upgrade_keeps_a_ready_standby_while_a_slow_worker_stops(tmp_path):
     async def scenario():
         manager, ingress, runtime, target = _standby_supervisor(tmp_path)
 
-        async def stop(timeout):
+        async def stop(timeout, kill_after=None):
             runtime.events.append("stop")
             # Model the old worker finishing a native load after the restart allowance.
             if runtime.pid and timeout < 18:
@@ -2670,7 +2881,7 @@ def test_an_owned_forward_over_the_stop_allowance_blocks_migration_and_promotion
         worker = threading.Thread(target=lambda: release.wait(5), daemon=True)
         worker.start()
 
-        async def stop(timeout):
+        async def stop(timeout, kill_after=None):
             runtime.events.append("stop")
             await asyncio.wait_for(asyncio.to_thread(worker.join), min(timeout, 0.02))
             runtime.pid = 0
@@ -4358,3 +4569,148 @@ def test_restarting_an_older_active_worker_omits_a_newer_targets_lifecycle_argum
             asyncio.run(runtime.start(target, timeout=1))
     assert "--lifecycle-state-compatibility" not in commands[0]
     assert commands[1][commands[1].index("--lifecycle-state-compatibility") + 1] == cancellation
+
+
+def _clear_upgrade_budget_settings(monkeypatch, module):
+    for variable in (
+        module.STANDBY_WARM_ENV, module.COLD_START_ENV,
+        module.UPGRADE_STOP_GRACE_ENV, module.UPGRADE_STOP_PROOF_ENV,
+    ):
+        monkeypatch.delenv(variable, raising=False)
+
+
+def test_a_long_drain_leaves_the_stop_and_the_migrator_their_own_budgets(tmp_path, monkeypatch):
+    """Fails when the stop or the migrator only gets what the drain left of the cutover."""
+    module = _manager()
+    _clear_upgrade_budget_settings(monkeypatch, module)
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        manager.transition_timeout = 1.0
+        migrations = []
+
+        async def long_drain(timeout):
+            ingress.events.append("drain")
+            await asyncio.sleep(0.8)  # most of the cutover, as a drain of its whole attempt
+            return True
+
+        async def migrate(target, timeout):
+            migrations.append(timeout)
+            await _Runtime.migrate(runtime, target, timeout)
+
+        ingress.drain = long_drain
+        runtime.migrate = migrate
+        result = await manager.upgrade(target)
+        assert result["ok"] is True, result
+        [stop] = runtime.stops
+        assert stop["kill_after"] == module.DEFAULT_UPGRADE_STOP_GRACE_SECONDS
+        assert stop["timeout"] == stop["kill_after"] + module.DEFAULT_UPGRADE_STOP_PROOF_SECONDS
+        assert migrations == [module.MIGRATION_SECONDS]
+        # Ingress stays paused through the stop's proof window, never refused.
+        assert ingress.events == ["pause", "drain", "detach", ("resume", "new-upstream")]
+
+    asyncio.run(scenario())
+
+
+def test_only_the_upgrades_stopping_step_may_escalate(tmp_path):
+    """Fails when a stop sized against the unit's stop timeout, or a failure path's, sends SIGKILL."""
+    module = _manager()
+
+    def escalating(runtime):
+        return [stop["kill_after"] is not None for stop in runtime.stops]
+
+    async def scenario():
+        for name in ("store", "failed", "restart"):
+            (tmp_path / name).mkdir(mode=0o700)
+        # The stop before a store-default migration.
+        manager, _, runtime, target = _store_default_supervisor(tmp_path / "store")
+        assert (await manager.upgrade(target))["ok"] is True
+        assert escalating(runtime) == [True, False]
+        # The failure path's second attempt after a replacement fails.
+        manager, _, runtime, target = _supervisor(tmp_path / "failed")
+        runtime.failure = "start"
+        assert (await manager.upgrade(target))["ok"] is False
+        assert escalating(runtime) == [True, False]
+        # The in-place restart of a worker that exited on its own.
+        runtime = _ExitedRuntime()
+        manager, _ = _restarting_supervisor(tmp_path / "restart", runtime, lambda: 0.0)
+        assert await manager.restart_worker() is None
+        assert escalating(runtime) == [False]
+        assert runtime.stops[0]["timeout"] == module.STOP_ALLOWANCE_SECONDS
+
+    asyncio.run(scenario())
+
+
+def test_an_out_of_range_stop_setting_warns_once_and_uses_its_default(tmp_path, monkeypatch, caplog):
+    """Fails when a typo in the unit's environment file stops the supervisor or is silently honoured."""
+    module = _manager()
+    monkeypatch.setenv(module.UPGRADE_STOP_GRACE_ENV, "1")
+    monkeypatch.setenv(module.UPGRADE_STOP_PROOF_ENV, "forever")
+    with caplog.at_level(logging.WARNING, logger=module.__name__):
+        manager, *_ = _supervisor(tmp_path)
+    warnings = [record.getMessage() for record in caplog.records if record.name == module.__name__]
+    assert len(warnings) == 2, warnings
+    grace = next(warning for warning in warnings if module.UPGRADE_STOP_GRACE_ENV in warning)
+    proof = next(warning for warning in warnings if module.UPGRADE_STOP_PROOF_ENV in warning)
+    assert "5" in grace and "120" in grace
+    assert "10" in proof and "600" in proof
+    budgets = manager.status()["budgets"]
+    assert budgets["stop_grace_floor_seconds"] == 10.0
+    assert budgets["stop_proof_seconds"] == 60.0
+    monkeypatch.setenv(module.UPGRADE_STOP_GRACE_ENV, "30")
+    monkeypatch.setenv(module.UPGRADE_STOP_PROOF_ENV, "600")
+    assert module.upgrade_stop_grace_floor() == 30.0
+    assert module.upgrade_stop_proof_window() == 600.0
+
+
+def test_the_polling_client_waits_out_a_proof_window_the_unit_raised(tmp_path, monkeypatch):
+    """Fails when the operator reports failure while the supervisor still waits inside its budgets."""
+    from evermatter import service_upgrade
+
+    module = _manager()
+    _clear_upgrade_budget_settings(monkeypatch, module)
+    manager = module.Supervisor(
+        module.private_directory(tmp_path / "managed"),
+        initial_target={"python": sys.executable, "version": "1.2.3"},
+        ingress=_Ingress(),
+        runtime=_Runtime(),
+        identity={"unit": "sample.service", "invocation": "abc", "boot": "boot"},
+        stop_proof=600.0,
+    )
+    stopping = {**manager.status(), "phase": "upgrading", "transition": "raised"}
+    # What this client would allow on its own, as it does for an older supervisor.
+    own = service_upgrade._transition_budget({"phase": "upgrading"})
+    target = {"python": sys.executable, "version": "1.2.4"}
+    now = [1_000.0]
+    monkeypatch.setattr(service_upgrade.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(service_upgrade.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    ready_at = now[0] + own + 300  # inside the raised proof window's extra 540 s
+
+    def control(_runtime_dir, _request):
+        if now[0] < ready_at:
+            return stopping
+        return {
+            "phase": "ready",
+            "active": dict(target),
+            "last_transition": {"transition": "raised", "ok": True},
+        }
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+    result = service_upgrade._wait_for_target(
+        tmp_path, target, {"accepted": True, "transition": "raised"}, interval=5.0
+    )
+    assert result["phase"] == "ready"
+
+
+def test_the_polling_client_computes_the_budgets_an_older_supervisor_does_not_report(tmp_path, monkeypatch):
+    """Fails when a status without budgets shortens the deadline or ignores this client's own settings."""
+    from evermatter import service_upgrade
+
+    module = _manager()
+    _clear_upgrade_budget_settings(monkeypatch, module)
+    manager, *_ = _supervisor(tmp_path)
+    older = {"phase": "upgrading"}
+    assert service_upgrade._transition_budget(older) == service_upgrade._transition_budget(manager.status())
+    default = service_upgrade._transition_budget(older)
+    monkeypatch.setenv(module.UPGRADE_STOP_PROOF_ENV, "600")
+    assert service_upgrade._transition_budget(older) == default + 540

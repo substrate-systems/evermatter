@@ -128,8 +128,8 @@ def correction_route(root: Path, rel_path: str) -> str | None:
         return (
             "To fix this recording's transcript, call manage_memory(operation=\"media.reprocess\", "
             f'arguments={{"path": "{recording}", "language": "<the code of the language it is spoken in>"}}); '
-            'for a recording in several languages pass "multilingual": true instead of language, and for separate '
-            'microphones pass "tracks". Reprocess replaces the transcript and keeps the old one on a linked prior page. '
+            'for a recording in several named languages pass "languages": ["<code>", "<code>"] instead of language, '
+            'for languages you cannot name pass "multilingual": true, and for separate microphones pass "tracks". Reprocess replaces the transcript and keeps the old one on a linked prior page. '
             "To correct its title, kind or url instead, call save_source with no files, the corrected title, kind and "
             f"url, and {correction}"
         )

@@ -129,9 +129,13 @@ def vault(tmp_path, monkeypatch, coordinator_url, capsys, request):  # noqa: F81
     stop_writer()
 
 
-def build_indexes(root):
-    """The owners' cold lexical, graph and reference sidecars, as a service's first start leaves them."""
-    graph_sync.await_active_rebuild(root)  # a write above starts one on its own thread
+def build_indexes(root, *, join_active=True):
+    """The owners' cold lexical, graph and reference sidecars, as a service's first start leaves them.
+
+    `join_active=False` is for a caller whose earlier rebuild has already ended, maybe pending.
+    """
+    if join_active:
+        graph_sync.await_active_rebuild(root)  # a write above starts one on its own thread
     lexstore.search_bm25(root, "lighthouse", 3, scope="kb", repair=True)
     epistemic_graph.EpistemicGraphIndex(root).rebuild_all()
     memory_refs.ReferenceIndex(root).rebuild_all()
@@ -1738,6 +1742,64 @@ def test_a_page_with_a_non_text_frontmatter_key_migrates(vault, capsys):
             "SELECT frontmatter_json FROM store_pages WHERE path = ?", (page,)
         ).fetchone()
     assert json.loads(frontmatter) == {"2024": "the year of the flood", "title": "Year"}
+
+
+def test_a_page_named_with_a_fullwidth_colon_migrates_reads_and_takes_a_safe_name_in_store_mode(vault, capsys):
+    """An older release saved `Plan：notes.md`; the migration left the page out, so the store never served it.
+
+    The migration counts each refused entry once, including a folder with multiple pages.
+    """
+    from evermatter import append_to_file, commands, move_file
+    from evermatter.collection_store import preview
+
+    page, safe = "Knowledge Base/Notes/Plan：notes.md", "Knowledge Base/Notes/Plan notes.md"
+    body = (
+        "---\ntitle: Plan：notes\ntype: note\nevermatter_id: 5f0c2a7e-3b1d-4c8e-9a6f-1d2e3c4b5a69\n---\n"
+        "# Plan：notes\n\nThe quokka rollout waits for review.\n"
+    )
+    (vault / page).write_text(body, encoding="utf-8")
+    (vault / "Knowledge Base/Notes/Ratio:draft.md").write_text("# Ratio\n\nA draft.\n", encoding="utf-8")
+    refused = vault / "Knowledge Base/Notes/Drafts:old"
+    refused.mkdir()
+    for name in ("First", "Second"):
+        (refused / f"{name}.md").write_text(f"# {name}\n", encoding="utf-8")
+    build_indexes(vault)
+    capsys.readouterr()
+
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    assert printed(capsys)["skipped"].get("unsafe-name") == 2
+    assert mode.store_mode_active(vault)
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+        assert store.execute("SELECT body FROM store_pages WHERE path = ?", (page,)).fetchone() == (body.encode(),)
+    read = commands.op_read_memory(vault, path=page)
+    assert read["body"].startswith("# Plan：notes")
+    listed = commands.op_list_directory(vault, path="Knowledge Base/Notes")
+    assert "Plan：notes.md" in [entry["name"] for entry in listed["entries"]], listed
+    # The store holds the page under its name as written, so a file move that no store commit routes is refused,
+    # even to another name of the same kind, which the store does not hold.
+    from evermatter import reserved_paths
+    from evermatter.cli_ops import OpError
+    from evermatter.vault_store import availability
+
+    with pytest.raises(OpError) as unrouted:
+        reserved_paths.move_generic_path(vault, page, "Knowledge Base/Notes/Plan：other.md", source_kind="file", physical=True)
+    assert unrouted.value.code == availability.WRITER_UNROUTED
+    assert not (vault / "Knowledge Base/Notes/Plan：other.md").exists()
+
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        token = preview._BOUND.set((vault.resolve(), CollectionWriter(vault, handle), False))
+        try:
+            # The store keeps the name as written, so an append lands where a file vault refuses it.
+            append_to_file.append_to_file(vault, path=page, content="The review is booked for May.\n")
+            with pytest.raises(move_file.MoveFileError, match=r"use Plan notes\.md"):
+                move_file.move_file(vault, old_path=page, new_path="Knowledge Base/Plan：notes.md", update_wikilinks=False)
+            moved = move_file.move_file(vault, old_path=page, new_path=page, update_wikilinks=False)
+        finally:
+            preview._BOUND.reset(token)
+    assert (moved.old_path, moved.new_path) == (page, safe)
+    after = commands.op_read_memory(vault, path=safe)
+    assert after["body"].startswith(read["body"].rstrip("\n")) and after["ref"] == read["ref"]
+    assert after["body"].rstrip("\n").endswith("The review is booked for May.")
 
 
 def test_an_interrupted_rollback_shows_as_its_own_state_and_the_command_finishes_it(

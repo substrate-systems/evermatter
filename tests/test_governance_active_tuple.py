@@ -6836,6 +6836,8 @@ ORCHARD = "Knowledge Base/Evidence/garden/orchard"
         ("", f"[[{LOGS}/rain]]", f"{LOGS}/rain.md", False, None),
         # A kept relation link to the note's old path resolves through the note's lineage.
         (f'related: "[[{LOGS}/rain-notes]]"\n', "", f"{LOGS}/rain-notes.md", False, f"{ORCHARD}/rain-notes.md"),
+        # A kept relation link to the original's own old path resolves to its note, which claims that path.
+        (f'related: "[[{LOGS}/rain]]"\n', "", f"{LOGS}/rain.md", False, f"{ORCHARD}/rain-notes.md"),
     ],
 )
 def test_v4_move_publishes_a_markdown_original_with_its_note(
@@ -6904,22 +6906,10 @@ def test_v4_move_publishes_a_markdown_original_with_its_note(
     assert (vault / new_original).read_text(encoding="utf-8") == original
     assert not (vault / old_original).exists() and not (vault / old_note).exists()
     custody = authorization_custody.load_authorization_custody(vault, now=now + 1)
-    connection = store.open_authorization_session_connection(vault)
-    try:
-        active = schema_v4.load_active_policy(
-            connection,
-            expected_logical_vault_id=LOGICAL_VAULT_ID,
-            expected_activation_store_id=ACTIVATION_STORE_ID,
-            expected_activation_epoch=custody.control.activation_epoch,
-            expected_activation_state_digest=custody.control.activation_state_digest or "",
-        )
-    finally:
-        connection.close()
-    evidence = projection_store.namespace_evidence_from_snapshot(active)
-    manifest, items = projection_store.load_projection_catalog(
+    active, manifest, items = _load_active_projection_items(
         vault,
-        key=evidence.manifest.namespace_key,
-        expected_rows_digest=evidence.manifest.rows_digest,
+        activation_epoch=custody.control.activation_epoch,
+        activation_state_digest=custody.control.activation_state_digest or "",
     )
     published = {item.item_identity: item.content_hash for item in items}
     assert published[new_original] == vault_module.content_hash(original)
@@ -6927,22 +6917,7 @@ def test_v4_move_publishes_a_markdown_original_with_its_note(
         (vault / new_note).read_text(encoding="utf-8")
     )
     assert old_original not in published and old_note not in published
-    graph_root = next(
-        root for root in evidence.required_measurement_roots if root.lane == "graph"
-    )
-    _graph_manifest, graph_rows = projection_measurement_store.load_measurement_store(
-        vault,
-        namespace=projection_store.bind_active_projection_namespace(
-            active, manifest=manifest, items=items
-        ),
-        family=projection_measurement_store.MeasurementFamilyKey(
-            namespace_key=evidence.manifest.namespace_key,
-            lane=graph_root.lane,
-            extractor_version=graph_root.extractor_version,
-            model_version=graph_root.model_version,
-        ),
-        expected_rows_digest=graph_root.rows_digest,
-    )
+    graph_rows = _load_active_graph_rows(vault, active=active, manifest=manifest, items=items)
     edges = {(edge.source_item_identity, edge.target_item_identity) for row in graph_rows for edge in row.edges}
     assert (new_original, target_page) in edges
     assert diary_target is None or (diary, diary_target) in edges

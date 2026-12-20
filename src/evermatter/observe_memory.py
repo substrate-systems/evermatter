@@ -25,6 +25,7 @@ from . import (
     note_types,
     origin_bindings,
     page_ids,
+    project_membership,
     provenance,
     relation_registry,
     request_budget,
@@ -38,10 +39,11 @@ from . import (
     semantic_writes,
     temporal,
     unit_edges,
+    unit_references,
     vault,
     working_set_currency,
 )
-from .cli_ops import OpError
+from .cli_ops import OpError, find_or_create_note_steps
 from .governance import egress
 from .kbdir import managed_form
 from .mutation_timings import MutationTimings, write_timings_enabled
@@ -77,14 +79,41 @@ _REQUEST_ARGUMENTS = (
     "category", "content", "kind", "tags", "context", "relations",
     "verdict", "check_by", "as_of", "until", "id",
 )
-#: The operations that relocate a unit and edit none: they take a destination and the home unit.
+#: The operations that relocate a unit and edit none:
+#: they take a destination and the home unit.
 # nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
 _RELOCATION_OPERATIONS = frozenset({"embed", "move"})
+#: The operations that preview with `validate_only`;
+#: an add or an update previews as `operation="validate"`.
+# nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
+_CLAIM_OPERATIONS = frozenset({"supersede", "assess"})
+#: The operations that preview as `operation="validate"`.
+# nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
+_VALIDATE_PREVIEWED = frozenset({"add", "update"})
+
+
+def previews_as_validate(operation: Any) -> bool:
+    """Whether an `operation` of this name previews as `operation="validate"`: an add or update."""
+    return str(operation or "").strip().lower() in _VALIDATE_PREVIEWED
+
+
+def profile_preview_step(op: str) -> str:
+    """The preview step that a profile page's `op` takes.
+
+    `semantic_writes.require_profile_preview` names it in its refusal.
+    """
+    if op in _RELOCATION_OPERATIONS:
+        return "relocate"
+    if op in _CLAIM_OPERATIONS:
+        return "observe_claim"
+    return "observe" if op in _VALIDATE_PREVIEWED else "observe_other"
+
+
 #: The arguments that a relocation refuses.
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
 _RELOCATION_FORBIDDEN = (
     *_REQUEST_ARGUMENTS, "relation_disposition", "relation_review_hash", "relation_review_reason",
-    "transition_token", "target_fingerprints",
+    "target_fingerprints",
 )
 
 #: Metadata rows this module renders from its own arguments. Every *other*
@@ -113,6 +142,8 @@ class ObserveMemoryError(ValueError):
     reason: str
     remediation: str | None = None
     resolution: dict[str, Any] | None = None
+    #: The refusal read the kind of a target unit, which an observation queued ahead can change.
+    reads_target_unit: bool = False
 
     def __post_init__(self) -> None:
         ValueError.__init__(self, f"{self.code}: {self.reason}")
@@ -131,7 +162,11 @@ def page_refusal(error: edit.EditError) -> ObserveMemoryError:
     An example is a page under Sources/.
     """
     code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
-    return ObserveMemoryError(code, error.reason)
+    # An observation never creates its page, so a missing page has to be found or created first.
+    remediation = None
+    if code == "NOT_FOUND":
+        remediation = f"No note has that title or path. {find_or_create_note_steps()}"
+    return ObserveMemoryError(code, error.reason, remediation)
 
 
 def _legacy_routing_remediation(resolution: dict[str, Any]) -> str:
@@ -176,8 +211,8 @@ def observe_memory(
 ) -> dict[str, Any]:
     """Validate or atomically mutate one semantic unit in a compiled or entity page.
 
-    `validate_only` previews a supersede or assess, as `validate` previews an add or update:
-    the reply carries the transition token that the same call then commits with.
+    `validate_only` previews a supersede, assess, embed or move, as `validate` previews an add or
+    update: the reply carries the transition token that the same call then commits with.
     """
     op = str(operation or "").strip().lower()
     _require_operation(op)
@@ -186,12 +221,13 @@ def observe_memory(
 
         _require_relocation_request(op, {
             "unit_ref": unit_ref, "unit": unit, "span": span, "validate_only": validate_only,
+            "transition_token": transition_token,
             "category": category, "content": content, "kind": kind, "tags": tags,
             "context": context, "relations": relations, "verdict": verdict, "check_by": check_by,
             "as_of": as_of, "until": until, "id": id, "relation_disposition": relation_disposition,
             "relation_review_hash": relation_review_hash,
             "relation_review_reason": relation_review_reason,
-            "transition_token": transition_token, "target_fingerprints": target_fingerprints,
+            "target_fingerprints": target_fingerprints,
         })
         relocate = unit_embeds.embed if op == "embed" else unit_moves.move
         return relocate(
@@ -202,6 +238,8 @@ def observe_memory(
             expected_revision=expected_revision,
             expected_fingerprint=expected_fingerprint,
             reason=reason,
+            validate_only=bool(validate_only),
+            transition_token=transition_token,
         )
     previewing = op == "validate" or bool(validate_only)
     store_edges = store_mode.store_mode_for_reads(vault_root)
@@ -380,7 +418,7 @@ def observe_memory(
         )
         removed_unit = current_unit
     elif op in {"supersede", "assess"}:
-        page_projects = _page_projects(frontmatter)
+        page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
         existing_anchors: set[str | None] = {
             unit.anchor
@@ -589,7 +627,7 @@ def observe_memory(
                 removed_unit = resolved.unit
     else:
         assert content is not None
-        page_projects = _page_projects(frontmatter)
+        page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
         selected_kind = _select_kind(
             language,
@@ -958,6 +996,7 @@ def observe_memory(
                     path=editable.rel_path,
                     after_source=after_source,
                     operation="observe",
+                    profile_step=profile_preview_step(op),
                     # The semantic seam is keyed on the newline-normalized logical
                     # source, so hand it that hash instead of forwarding the
                     # caller's `expected_hash`, which is over the file's raw bytes.
@@ -1151,6 +1190,16 @@ def observe_memory(
                 },
             )
 
+        # Read before the commit, while links to the line still resolve. A deliberate remove stays
+        # allowed (deleting a wrong line is common); a refusal would cost each such delete a call.
+        broken_links: tuple[list[dict[str, str]], int] | None = (
+            unit_references.visible_referrers(
+                vault_root, editable.rel_path, current.document, (removed_unit,),
+                after_text=after_source, limit=unit_references.MAX_BROKEN_LINK_PAGES,
+            )
+            if op == "remove" and removed_unit is not None
+            else ([], 0)
+        )
         try:
             relation_intent = f"\0{relationship_plan.digest}" if relationship_plan else ""
             log_plan = vault.plan_log_writes(
@@ -1221,6 +1270,7 @@ def observe_memory(
             placement_outcome=placement_outcome,
             suffix_read=suffix_read,
             suffix_outcome=suffix_outcome,
+            broken_links=broken_links,
             timings=(
                 timings.as_dict() if timings is not None and write_timings_enabled() else None
             ),
@@ -1260,6 +1310,16 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
     path = page.get("path")
     if not isinstance(path, str) or not path.endswith(".md"):
         return []
+    from .vault_store import read as store_read
+
+    if store_read.parser_holds_units(vault_root, path):
+        return {
+            "status": "unavailable",
+            "reason": (
+                "Evermatter is re-reading stored pages after an update "
+                "and has not reached this page's units yet"
+            ),
+        }
     selected = semantic_index.selected_parent_index_state(vault_root, path)
     if selected.definitions_unavailable:
         return {
@@ -1773,13 +1833,15 @@ def _plan_stored_relationships(
             if fragment is not None and unit is None:
                 raise _relationship_end_missing()
             definition = semantic_contract._registry_resolution(
-                registry, kind, projects=_page_projects(current.frontmatter),
+                registry, kind, projects=project_membership.page_projects(current.frontmatter),
                 page_type=_page_type(current.frontmatter), source_kind=selected_kind,
                 target_kind=unit.kind if unit is not None else None, origin="semantic_relation",
             )
             if definition.canonical is None or definition.status == "scope_violation":
                 raise ObserveMemoryError(
                     "INVALID_SEMANTIC_RELATION", "the relation type is unavailable for these ends",
+                    # A relation the registry does not know is unavailable whatever its target is.
+                    reads_target_unit=unit is not None and definition.canonical is not None,
                 )
             target_anchor = page.anchor(unit, before=target_before) if unit is not None else None
             targets.append((
@@ -1930,6 +1992,11 @@ def _names_compact_kind(kind: str | None) -> bool:
     )
 
 
+def names_a_rich_kind(kind: Any) -> bool:
+    """Whether a call's `kind` asks for a governed rich kind, which the registry may refuse."""
+    return isinstance(kind, str) and not _names_compact_kind(kind)
+
+
 def _select_kind(
     language: semantic_language_registry.SemanticLanguageRegistry,
     *,
@@ -1954,6 +2021,8 @@ def _select_kind(
     )
     refusal = _kind_refusal(registry, raw, resolution, keeps_its_kind=keeps_its_kind)
     if refusal is not None:
+        # A unit that is updated is read for its kind, which an observation queued ahead can change.
+        refusal.reads_target_unit = current_unit is not None
         raise refusal
     return str(resolution.resolved)
 
@@ -2099,12 +2168,11 @@ def _require_operation(op: str) -> None:
 
 
 def _require_relocation_request(op: str, arguments: Mapping[str, Any]) -> None:
-    """Refuse an embed or move that carries more than the destination and the exact home unit."""
+    """Refuse an embed or move that carries more than its destination, home unit and token."""
     if (
         not arguments.get("unit_ref")
         or arguments.get("unit")
         or arguments.get("span")
-        or arguments.get("validate_only")
         or any(arguments.get(name) is not None for name in _RELOCATION_FORBIDDEN)
     ):
         raise ObserveMemoryError(
@@ -2144,7 +2212,8 @@ def _require_edit_request(
     if validate_only and op not in {"supersede", "assess"}:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
-            f"validate_only previews a supersede or assess; preview {op} as operation validate",
+            f"validate_only previews a supersede, assess, embed or move; "
+            f"preview {op} as operation validate",
         )
     # Unlike the drift guards below, the vault mode gates no later check of an insert, so a call
     # that cannot read the mode still checks the rest of its arguments. A file-mode vault refuses
@@ -2558,7 +2627,7 @@ def _page_kinds_remediation(vault_root: Path, rel_path: str, category: str) -> s
     return _rich_kind_remediation(
         _page_language(current),
         category=normalized_category,
-        projects=_page_projects(frontmatter),
+        projects=project_membership.page_projects(frontmatter),
         page_type=_page_type(frontmatter),
     )
 
@@ -2594,19 +2663,6 @@ def _page_language(current: Any) -> semantic_language_registry.SemanticLanguageR
         if current.definitions is not None
         else semantic_language_registry.core_registry()
     )
-
-
-def _page_projects(frontmatter: dict[Any, Any]) -> tuple[str, ...]:
-    projects: set[str] = set()
-    project = frontmatter.get("project")
-    if project:
-        projects.add(str(project))
-    attached = frontmatter.get("projects")
-    if isinstance(attached, (list, tuple)):
-        projects.update(str(value) for value in attached if str(value))
-    elif attached:
-        projects.add(str(attached))
-    return tuple(sorted(projects))
 
 
 def _canonical_tags(values: list[str]) -> tuple[str, ...]:
@@ -2861,9 +2917,12 @@ def _canonical_check_by(value: str) -> str:
 def _canonical_date(value: str, key: str) -> str:
     candidate = semantic_units.calendar_date(value)
     if candidate is None:
+        message = f"{key} must be one exact ISO calendar date spelled YYYY-MM-DD"
+        if key == "as_of":
+            message += ". If you only know the month or year, omit as_of and put it in the text"
         raise ObserveMemoryError(
             f"INVALID_SEMANTIC_{key.upper()}",
-            f"{key} must be one exact ISO calendar date spelled YYYY-MM-DD",
+            message,
         )
     return candidate
 
@@ -3486,6 +3545,7 @@ def _result(
     placement_outcome: str | None = None,
     suffix_read: Mapping[str, Any] | None = None,
     suffix_outcome: str | None = None,
+    broken_links: tuple[list[dict[str, str]], int] | None = ([], 0),
     timings: dict[str, Any] | None = None,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -3516,6 +3576,11 @@ def _result(
         value["suffix_read"] = dict(suffix_read)
         outcome = value.get("outcome")
         value["outcome"] = f"{outcome} {suffix_outcome}" if outcome else suffix_outcome
+    if (broken := unit_references.broken_links_report(broken_links)) is not None:
+        sentence = broken.pop("outcome")
+        value.update(broken)
+        outcome = value.get("outcome")
+        value["outcome"] = f"{outcome} {sentence}" if outcome else sentence
     if timings is not None:
         value["timings"] = timings
     if warnings:

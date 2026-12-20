@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import shutil
+import traceback
 import unicodedata
 from pathlib import Path
 
@@ -423,6 +424,8 @@ def test_a_span_edited_after_the_move_keeps_its_edit_when_the_revert_relinks_the
     assert relinked("A line added later.\n" + moved.decode()) == "A line added later.\n" + text
     both_edited = moved.decode().replace("First read the hub", "First read my own words")
     assert relinked(both_edited) == both_edited.replace("see the hub again", f"see {link} again")
+    nearby_edit = moved.decode().replace("before the trip", "after the trip")
+    assert recorded.relinks(nearby_edit.encode(), nearby_edit)[1]
     # Two copies of the same surroundings cannot say which span was the unlinked one, so the revert names the page.
     doubled = moved.decode() * 2
     assert recorded.relinks(doubled.encode(), doubled)[1] != ()
@@ -563,7 +566,7 @@ def test_a_frontmatter_value_that_raises_a_key_error_names_its_page_instead_of_c
     code, out, err = run(capsys, vault)
 
     assert (code, out) == (1, "")
-    assert "RELAYOUT_FRONTMATTER" in err and page in err and "KeyError" in err
+    assert "RELAYOUT_FRONTMATTER" in err and page in err and "its YAML type cannot hold" in err
 
 
 def test_one_refusal_names_every_page_whose_frontmatter_does_not_read_inside_and_outside_the_managed_folder(vault, capsys):
@@ -596,7 +599,18 @@ def test_the_frontmatter_refusal_lists_a_bounded_number_of_pages_and_counts_the_
 
     assert code == 1
     assert f"({total})" in err and "and 5 more" in err
-    assert err.count("KeyError") == SAMPLE_LIMIT
+    assert err.count("its YAML type cannot hold") == SAMPLE_LIMIT
+
+
+def test_a_refused_value_is_not_quoted_in_the_plan_error():
+    """A constructor error quotes the value it refused, and a tagged value can be a credential."""
+    from evermatter.relayout import facts
+
+    page = b"---\ntitle: Scan\napi_key: !!int sk-example-not-a-number\n---\n\nBody.\n"
+    with pytest.raises(facts.FrontmatterUnread) as refused:
+        facts.read_fact("Notes/scan.md", page)
+    # A logged traceback prints every chained cause, so the refusal must not carry the quoting error either.
+    assert "sk-example" not in "".join(traceback.format_exception(refused.value))
 
 
 def test_a_quoted_link_is_resolved_by_what_it_reads_as(vault):

@@ -100,6 +100,7 @@ def read_semantic_unit(
     lifecycle_disposition: bool = True,
     status_basis: lifecycle_statuses.Basis | None = None,
     resolve: Callable[[semantic_units.SemanticUnitDocument], semantic_units.SemanticUnitResolution] | None = None,
+    parser_pending: bool = False,
 ) -> SemanticUnitReadResponse:
     """Resolve one current unit exactly; never substitute a nearby unit.
 
@@ -111,6 +112,15 @@ def read_semantic_unit(
     Prior-binding disclosure disables lifecycle disposition: `found` then means
     the exact retained unit resolves, not that its parent is currently live.
     """
+    from .vault_store import read as store_read
+
+    stored = store_read.owned_meta(vault_root, page.path)
+    revision = stored.revision if stored is not None and stored.sha256 == page.content_hash else None
+    if parser_pending:
+        # The stored page can be cited, but its parser has not qualified any unit in it.
+        parent = _parent_citation(page, None, frontmatter=dict(frontmatter or {}), revision=revision)
+        return SemanticUnitReadResponse(status="unavailable", unit_ref=unit_ref, parent=parent)
+
     state = semantic_index.selected_parent_index_state(
         vault_root,
         page.path,
@@ -118,14 +128,11 @@ def read_semantic_unit(
     )
     parsed_frontmatter, body, _ = vault.parse_frontmatter(page.content)
     resolution = state.document.resolve_unit(unit_ref) if resolve is None else resolve(state.document)
-    from .vault_store import read as store_read
-
-    stored = store_read.owned_meta(vault_root, page.path)
     parent = _parent_citation(
         page,
         state.document.parent_ref,
         frontmatter=dict(frontmatter) if frontmatter is not None else parsed_frontmatter,
-        revision=stored.revision if stored is not None and stored.sha256 == page.content_hash else None,
+        revision=revision,
     )
     if resolution.unit is not None and any(
         start < resolution.unit.span.end_offset and resolution.unit.span.start_offset < end

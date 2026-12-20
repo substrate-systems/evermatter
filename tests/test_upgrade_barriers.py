@@ -61,6 +61,13 @@ def test_the_barrier_file_passes_its_check() -> None:
     assert barrier_errors(_document()) == []
 
 
+def test_the_cell_package_copy_equals_the_barrier_file() -> None:
+    # Catches an entry added to the source file alone, which cell discovery would never report.
+    from evermatter import cell_identity
+
+    assert cell_identity.UPGRADE_BARRIERS.read_bytes() == BARRIERS.read_bytes()
+
+
 def test_an_entry_whose_runbook_section_does_not_exist_fails() -> None:
     # Catches a barrier with no step that a person can follow.
     document = copy.deepcopy(_document())

@@ -78,3 +78,19 @@ def test_more_comments_than_the_maximum_keep_the_first_ones_in_order_and_state_t
     assert [c["id"] for c in document["comments"]] == [f"c{n}" for n in range(500)]
     assert (document["comment_count"], document["comments_in_metadata"], document["comments_kept"]) == (1500, 1200, 500)
     assert (reduced.kept, reduced.held, reduced.stated) == (500, 1200, 1500)
+
+
+def test_long_comments_stop_at_the_bytes_a_query_reads_and_say_so() -> None:
+    """A file kept but too large for dataset.query to read, or a byte cut that the counts do not show."""
+    comments = [{"id": f"c{n}", "text": "x" * 400} for n in range(100)]
+    bound = 8_000
+
+    reduced = link_discussion.reduce(
+        {"comment_count": 100, "comments": comments}, max_comments=10_000, now=NOW, max_bytes=bound, **POST
+    )
+    document = json.loads(reduced.to_bytes())
+
+    assert len(reduced.to_bytes()) <= bound
+    assert reduced.bounded and 0 < reduced.kept < 100
+    assert [c["id"] for c in document["comments"]] == [f"c{n}" for n in range(reduced.kept)]
+    assert document["comments_kept"] == reduced.kept and document["stopped_by_size"] is True

@@ -148,8 +148,8 @@ def install_skill(
     references/, project-keys.yaml, and the workflow-skill definitions — to
     ``target`` (default ``~/.claude/skills/evermatter``). The named workflow skills
     are also installed as sibling Claude Code skills beside the core `evermatter`
-    skill so clients can discover them directly. A copy of one of our skills that the
-    rename left under its old `exomem` name is moved to a backup folder once the new ones are
+    skill so clients can discover them directly. A copy of one of our skills that a
+    rename left under an earlier name is moved to a backup folder once the new ones are
     in place (see ``retire_renamed_skill``); nothing is deleted.
 
     Args:
@@ -220,11 +220,12 @@ def install_skill(
 
     retired = []
     for item in targets:
-        moved = retire_renamed_skill(item["target"].parent, item["name"])
-        if moved is not None:
-            retired.append(moved)
-            if on_moved is not None:
-                on_moved(moved)
+        for old in workflow_skills.earlier_skill_names(item["name"]):
+            moved = retire_renamed_skill(item["target"].parent, old)
+            if moved is not None:
+                retired.append(moved)
+                if on_moved is not None:
+                    on_moved(moved)
     modes = {r["mode"] for r in records}
     return {
         "target": str(target),
@@ -352,22 +353,20 @@ def skill_name(skill_md: Path) -> str | None:
     return name if isinstance(name, str) else None
 
 
-def retire_renamed_skill(skills_dir: Path, name: str) -> dict | None:
-    """Move the copy of our skill ``name`` that the rename left under its old name to a backup.
+def retire_renamed_skill(skills_dir: Path, old: str) -> dict | None:
+    """Move the copy of one of our skills that a rename left under its name ``old`` to a backup.
 
-    The core skill and the workflow skills moved from ``exomem`` and ``exomem-<x>`` to
-    ``evermatter`` and ``evermatter-<x>``; left in ``skills_dir`` after an upgrade the old copy
-    loads as a stale duplicate. It moves only when the ``name`` in its SKILL.md frontmatter is
-    that old name, so a user's own folder that merely shares the folder name stays. The move goes
-    to ``RETIRED_SKILLS_DIR`` beside ``skills_dir``, never into a deletion, so a user's edits to
-    the old copy are kept. A ``--link`` symlink to the renamed scaffold names the new skill, so
-    it is left for the user to clear.
+    ``workflow_skills.earlier_skill_names`` lists those names. Left in ``skills_dir`` after an
+    upgrade the old copy loads as a stale duplicate. It moves only when the ``name`` in its
+    SKILL.md frontmatter is that old name, so a user's own folder that merely shares the folder
+    name stays. The move goes to ``RETIRED_SKILLS_DIR`` beside ``skills_dir``, never into a
+    deletion, so a user's edits to the old copy are kept. A ``--link`` symlink to the packaged
+    skill names the new skill or dangles, so it is left for the user to clear.
 
     Returns ``{"skill", "from", "backup"}`` for the move, or ``None`` if there was nothing of
     ours to move.
     """
     skills_dir = Path(skills_dir)
-    old = workflow_skills.legacy_skill_name(name)
     path = skills_dir / old
     if skill_name(path / "SKILL.md") != old:
         return None

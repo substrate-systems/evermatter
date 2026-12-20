@@ -1136,17 +1136,9 @@ def _validate(
         missing.append("status")
         reasons.append(f"{note_type} status must be one of {list(definition.statuses)}, got {status!r}")
 
-    # The closed partition kinds fix which identity a type's filing needs. A project partition
-    # files by the one `project`, so a `projects` list does not stand in for it.
-    if definition.partition == "project" and not project and "project" not in missing:
-        missing.append("project")
-        reasons.append(f"project is required for {note_type}")
-    elif definition.partition == "domain" and not domain and "domain" not in missing:
-        missing.append("domain")
-        reasons.append(f"domain is required for {note_type} (becomes the subfolder)")
-    elif definition.partition == "medium" and not medium and "medium" not in missing:
-        missing.append("medium")
-        reasons.append(f"medium is required for {note_type} (becomes the subfolder)")
+    _partition_needs(
+        note_type, definition, project=project, domain=domain, medium=medium, missing=missing, reasons=reasons
+    )
 
     registry = project_registry or _load_keys(vault_root)
     valid_keys = registry.project_to_folder
@@ -1192,14 +1184,99 @@ def _validate(
                     ),
                 )
 
-    # A type's typed fields: each value is checked against the type's own accepted list,
-    # a start date is an ISO date, and a required field must be named.
-    given = {
+    invalid = _typed_field_needs(
+        note_type, definition, started=started, duration=duration, severity=severity, pattern_type=pattern_type,
+        missing=missing, reasons=reasons,
+    )
+    if invalid is not None:
+        return invalid
+
+    if missing:
+        return _Err(
+            code="INVALID_NOTE",
+            missing=missing,
+            reason="; ".join(reasons),
+        )
+    if adjust is not None and reasons:
+        adjust["warnings"] = reasons
+    return None
+
+
+def type_field_refusal(
+    note_type: str,
+    definition: note_types.NoteType,
+    *,
+    project: str | None,
+    domain: str | None,
+    medium: str | None,
+    started: str | None,
+    duration: str | None,
+    severity: str | None,
+    pattern_type: str | None,
+) -> NoteError | None:
+    """The refusal that a note type's own field requirements give a new note, or None.
+
+    The same checks as the commit's `_validate`: the field the type files by, each typed value against the
+    type's accepted list, and each required field. A save that is about to queue asks here first.
+    """
+    missing: list[str] = []
+    reasons: list[str] = []
+    _partition_needs(
+        note_type, definition, project=project, domain=domain, medium=medium, missing=missing, reasons=reasons
+    )
+    invalid = _typed_field_needs(
+        note_type, definition, started=started, duration=duration, severity=severity, pattern_type=pattern_type,
+        missing=missing, reasons=reasons,
+    )
+    if invalid is not None:
+        return NoteError(invalid.code, invalid.missing, invalid.reason)
+    return NoteError("INVALID_NOTE", missing, "; ".join(reasons)) if missing else None
+
+
+def _partition_needs(
+    note_type: str,
+    definition: note_types.NoteType,
+    *,
+    project: str | None,
+    domain: str | None,
+    medium: str | None,
+    missing: list[str],
+    reasons: list[str],
+) -> None:
+    # The closed partition kinds fix which identity a type's filing needs. A project partition
+    # files by the one `project`, so a `projects` list does not stand in for it.
+    if definition.partition == "project" and not project and "project" not in missing:
+        missing.append("project")
+        reasons.append(f"project is required for {note_type}")
+    elif definition.partition == "domain" and not domain and "domain" not in missing:
+        missing.append("domain")
+        reasons.append(f"domain is required for {note_type} (becomes the subfolder)")
+    elif definition.partition == "medium" and not medium and "medium" not in missing:
+        missing.append("medium")
+        reasons.append(f"medium is required for {note_type} (becomes the subfolder)")
+
+
+def _typed_field_needs(
+    note_type: str,
+    definition: note_types.NoteType,
+    *,
+    started: str | None,
+    duration: str | None,
+    severity: str | None,
+    pattern_type: str | None,
+    missing: list[str],
+    reasons: list[str],
+) -> _Err | None:
+    """Add each required typed field that the note lacks; an invalid value refuses at once."""
+    # The typed fields this writer implements, by the names a note type's `fields` declares.
+    given = {  # nosemgrep: ep-word-dict -- the writer's own typed arguments, keyed by their field names.
         "started": started,
         "duration": duration,
         "severity": severity,
         "pattern_type": pattern_type,
     }
+    # A type's typed fields: each value is checked against the type's own accepted list,
+    # a start date is an ISO date, and a required field must be named.
     for field_name in definition.fields:
         value = given.get(field_name)
         allowed = definition.values_of(field_name)
@@ -1223,15 +1300,6 @@ def _validate(
     if definition.stem == "started" and not started and "started" not in missing:
         missing.append("started")
         reasons.append("started (YYYY-MM-DD) is required (the type names by start month)")
-
-    if missing:
-        return _Err(
-            code="INVALID_NOTE",
-            missing=missing,
-            reason="; ".join(reasons),
-        )
-    if adjust is not None and reasons:
-        adjust["warnings"] = reasons
     return None
 
 
@@ -1446,6 +1514,7 @@ def _resolve_path(
     topics: Sequence[str] = (),
     predecessor: str | None = None,
     title_check: title_occupancy.TitleCheck | None = None,
+    view_tag: str | None = None,
 ) -> Path:
     placement = _place(
         vault_root=vault_root,
@@ -1465,6 +1534,10 @@ def _resolve_path(
         vault_root, placement.folder.relative_to(vault_root).as_posix(), leaf_is_folder=True
     )
     stem = placement.stem
+    if view_tag is not None:
+        # Under a read view the name carries its draft's tag and is never numbered (read views design D6).
+        fitted = fit_filename(stem, extension=view_tag + ".md")
+        stem = f"{fitted[0] if fitted else stem}{view_tag}"
     from .governance import connector_boundary
 
     try:
@@ -1481,6 +1554,8 @@ def _resolve_path(
     if create_parents:
         # The held creator refuses a folder that would sit beside a variant spelling of itself.
         _create_parent_dirs_held(vault_root, folder, [])
+    if view_tag is not None:
+        return folder / f"{stem}.md"
     if title_check is None:
         return unique_path(folder, stem, vault_root=vault_root)
     return title_check.unique_page_path(
@@ -2236,6 +2311,12 @@ def note(
             raise NoteError(error.code, ["domain"], error.reason, error.details) from error
 
     identity = draft_id or memory_refs.new_id()
+    from .governance import connector_boundary, read_view
+
+    try:
+        view_tag = connector_boundary.view_name_tag(identity)
+    except ValueError as error:
+        raise NoteError("DRAFT_IDENTITY_MISMATCH", ["draft_id"], "draft identity must be a UUID") from error
     registrations = tuple(
         semantic_writes.DraftRegistration(item.key, item.category, item.folder)
         for item in key_plan.introductions
@@ -2279,6 +2360,7 @@ def note(
             topics=topics or (),
             predecessor=_predecessor_path,
             title_check=title_check,
+            view_tag=view_tag,
         )
         # Re-spell the destination to the real on-disk casing *before* it is
         # bound into the draft token: creating into an existing but
@@ -2405,7 +2487,7 @@ def note(
         )
     try:
         if not validate_only:
-            semantic_writes.require_profile_preview(root, note_type, previewed=draft_hash is not None)
+            semantic_writes.require_profile_preview(root, note_type, previewed=draft_hash is not None, step="create")
         preflight = semantic_writes.preflight_creation(
             root,
             path=destination,
@@ -2439,7 +2521,9 @@ def note(
         title,
         slug,
         planned=name_prefix + filename_slug,
-        final=note_path.stem,
+        # A view's tag is no adjustment of the title's name, also on a commit without the view of its preview;
+        # a cut that made room for it still is.
+        final=note_path.stem.removesuffix(read_view.name_tag(identity) or ""),
         vault_root=vault_root,
         date_prefix=name_prefix,
     )

@@ -34,7 +34,7 @@ from . import (
 )
 from . import structured_collections as collections
 from .collection_profiles import profile_for
-from .collection_store import link_declarations
+from .collection_store import link_declarations, reference_declarations
 from .kbdir import managed_join
 
 log = logging.getLogger(__name__)
@@ -115,7 +115,10 @@ _CANDIDATE_CONTENT_CODES = frozenset(
 #: Refusals that only the declaration and the names a save supplies decide: an undeclared field and
 #: a missing required one. A check before the save runs gives them once no open save can change the
 #: declaration.
-DECLARATION_FIELD_CODES = frozenset({"SCHEMA_UNKNOWN_FIELD", "SCHEMA_REQUIRED_FIELD"})
+#: An undeclared field needs no row. A required field that an update omits is the row's to supply,
+#: so a stored row that lacks it stays the replay's to refuse.
+DECLARED_NAME_CODES = frozenset({"SCHEMA_UNKNOWN_FIELD"})
+DECLARATION_FIELD_CODES = DECLARED_NAME_CODES | {"SCHEMA_REQUIRED_FIELD"}
 HELD_FATE = "Nothing was added to the collection; the refused candidate is kept as a held candidate."
 _HOLD_FAILED_WARNING = (
     "HELD_CANDIDATE_NOT_WRITTEN: the refused candidate could not be preserved; "
@@ -280,22 +283,25 @@ def validate_new_row(
 
 def _registered_classes(
     root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any],
-    stored: Mapping[str, Any] | None = None,
+    stored: Mapping[str, Any] | None = None, *, deleted: bool = False,
 ) -> Mapping[str, Any]:
     """The row with its own `sensitivity` classes in canonical form, or a refusal naming the registered keys.
 
     Every collection, file or store, takes the same check that a page capture applies, so a row never keeps a
     class that a policy would read as unclassified. An update passes the `stored` row, so the row keeps a
-    deprecated class it already carries and cannot add one.
+    deprecated class it already carries and cannot add one. `deleted` says that the update deletes the field.
     """
     from . import sensitivity_classes
     from .collection_store import governance
 
     own = governance._own_classes(manifest.schema, values)
-    if not own:
-        return values
     try:
         carried = governance._own_classes(manifest.schema, stored) if stored is not None else ()
+        if carried and (deleted or governance.SENSITIVITY in values):
+            # An update that names or deletes the field replaces it; one that leaves it out keeps the stored classes.
+            sensitivity_classes.require_owner_removal(root, carried, own, item="this record")
+        if not own:
+            return values
         canonical = sensitivity_classes.validated(root, own, carried)
     except sensitivity_classes.SensitivityError as error:
         issue = {"field": governance.SENSITIVITY, "code": error.code, "reason": error.reason}
@@ -1981,7 +1987,10 @@ def _file_update_target(
     if len(matches) != 1 or matches[0].ambiguous:
         raise collections.CollectionError("AMBIGUOUS_RECORD", "record key is ambiguous")
     record = matches[0]
-    changes = _registered_classes(root, manifest, changes, record.values)
+    from . import sensitivity_classes
+
+    changes = _registered_classes(
+        root, manifest, changes, record.values, deleted=sensitivity_classes.FIELD in delete_fields)
     final_values = dict(record.values)
     for name in delete_fields:
         final_values.pop(name, None)
@@ -3230,37 +3239,16 @@ def _validate_revision_manifest(
     proposed = collections.parse_manifest_bytes(
         root, root / current.path, manifest_text.encode("utf-8")
     )
-    _refuse_excluded_manifest_fields(proposed)
-    collections.require_valid_subject(proposed)
-    collections.require_valid_dated(proposed)
-    collections.require_valid_follow_up(proposed)
-    if proposed.view_diagnostics:
-        diagnostic = proposed.view_diagnostics[0]
-        raise collections.CollectionError(diagnostic.code, diagnostic.reason)
+    require_valid_manifest(root, proposed, current=current)
     _refuse_store_only_features(proposed)
-    if proposed.semantic_profile != semantic_profile or (
-        proposed.collection_id != current.collection_id
-        or proposed.semantic_profile != current.semantic_profile
-        or proposed.storage.strategy != current.storage.strategy
-        or proposed.storage.source != current.storage.source
-        or proposed.storage.format_version != current.storage.format_version
-        or dict(proposed.storage.descriptor) != dict(current.storage.descriptor)
-        or proposed.schema.version != current.schema.version
-        or proposed.schema.natural_key != current.schema.natural_key
-    ):
-        raise collections.CollectionError(
-            "IMMUTABLE_COLLECTION_REPRESENTATION",
-            "revision cannot migrate collection representation",
-        )
+    collections.require_same_representation(current, proposed)
     proposed_audit = _manifest_audit_mapping(manifest_text, semantic_profile)
     current_audit = _manifest_audit_mapping(current_text, semantic_profile)
     if proposed_audit is not None and proposed_audit != current_audit:
         raise collections.CollectionError(
             "INVALID_RECORD_AUDIT", "proposed audit state must match current state"
         )
-    record_formats.validate_storage_contract(proposed)
     record_governance.require_proposed_manifest_visibility(root, proposed)
-    link_declarations.require_relations(root, proposed, current)
     newly_required = _newly_required(current, proposed)
     for record in snapshot.records:
         _validate_values(proposed, record.values, written=newly_required)
@@ -3677,11 +3665,13 @@ def _require_creatable_source(root: Path, path: Path, manifest: collections.Coll
 
 def require_valid_manifest(
     root: Path, manifest: collections.CollectionManifest, *, relations: relation_registry.RelationRegistry | None = None,
+    current: collections.CollectionManifest | None = None,
 ) -> None:
-    """The manifest checks a create runs on the parsed text, apart from where the collection would live.
+    """The manifest checks that create and revise both run on the parsed text, apart from where the collection would live.
 
     ``relations`` is the relation registry a ``link`` field is checked against, the vault's own when None. A pack
     preview passes the registry with the pack's own additions applied, so it refuses what create would refuse.
+    ``current`` is the manifest a revise replaces: a relation it already holds is not checked again.
     """
     _refuse_excluded_manifest_fields(manifest)
     collections.require_valid_subject(manifest)
@@ -3691,13 +3681,17 @@ def require_valid_manifest(
         diagnostic = manifest.view_diagnostics[0]
         raise collections.CollectionError(diagnostic.code, diagnostic.reason)
     record_formats.validate_storage_contract(manifest)
-    link_declarations.require_relations(root, manifest, registry=relations)
+    reference_declarations.require_sources(manifest)
+    link_declarations.require_relations(root, manifest, current, registry=relations)
 
 
 def _normalized_manifest_contract(
     manifest: collections.CollectionManifest,
 ) -> dict[str, Any]:
-    references = {item.dotted: item.collection for item in collections.declared_references(manifest.schema)}
+    declared = collections.declared_references(manifest.schema)
+    references = {item.dotted: item.collection for item in declared}
+    # Beside the target, so an agent can check what it mapped; absent for every single-field reference.
+    reference_keys = {item.dotted: dict(item.mapping) for item in declared if item.key}
     return {
         "collection_id": manifest.collection_id,
         "title": manifest.title,
@@ -3712,6 +3706,7 @@ def _normalized_manifest_contract(
         },
         "natural_key": list(manifest.schema.natural_key),
         **({"references": references} if references else {}),
+        **({"reference_keys": reference_keys} if reference_keys else {}),
         "fields": {
             name: {
                 "type": spec.type,

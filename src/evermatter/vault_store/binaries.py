@@ -235,7 +235,8 @@ def _finish(
             refresh.extend((entry.src, entry.dst))
     try:
         if finished:
-            with writer.handle.transaction() as tx:
+            # The body deletes only vault-store projection-queue rows, which no collection release reads.
+            with writer.handle.transaction(collection_free=True) as tx:
                 for move in finished:
                     projector.drop_binary_move(tx, move.dst, move.src)
         if refresh:

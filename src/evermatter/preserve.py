@@ -2612,6 +2612,34 @@ def asr_language_pin(content: str) -> tuple[str | None, bool]:
     return None, fields.get(_ASR_MODE_FIELD) == LANGUAGE_MODE_MULTILINGUAL
 
 
+def _set_asr_language_pin(content: str, language: str | None, multilingual: bool) -> str:
+    """Record a language pin in the form `asr_language_pin` reads: the language, else the multilingual mode."""
+    if language is not None:
+        return _set_frontmatter_field(content, _ASR_PIN_FIELD, yaml_scalar(language))
+    if multilingual:
+        return _set_frontmatter_field(content, _ASR_MODE_FIELD, yaml_scalar(LANGUAGE_MODE_MULTILINGUAL))
+    return content
+
+
+def set_asr_language_pin(content: str, language: str | None, multilingual: bool) -> str:
+    """`content` pinned to `language`, else to the multilingual mode, in place of any earlier pin."""
+    content = _remove_frontmatter_fields(content, lambda key: key in (_ASR_PIN_FIELD, _ASR_MODE_FIELD))
+    return _set_asr_language_pin(content, language, multilingual)
+
+
+def keep_speech_pins(content: str, page: str) -> str:
+    """`content` with the choices that `page` records for how its recording is read: the speaker-label choice,
+    the declared tracks and the pinned language.
+
+    They are requests, not facts of an extraction, so new bytes and a correction of the Source keep them,
+    although `is_extraction_field` names the label choice and the language among the fields a new extraction
+    replaces. The tracks stay as written (`keep_speech_tracks_pin`).
+    """
+    content = set_diarize_pin(content, diarize_pin(page))
+    content = keep_speech_tracks_pin(content, page)
+    return _set_asr_language_pin(content, *asr_language_pin(page))
+
+
 def _set_ocr_confidence(content: str, ocr: OcrFacts | None) -> str:
     """Record the mean OCR word confidence or remove the measurement from the earlier extraction."""
     if ocr is None or ocr.confidence is None:
@@ -2632,9 +2660,7 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         lambda key: key.startswith(_ASR_FIELD_PREFIX) and (asr is not None or key != _ASR_PIN_FIELD),
     )
     if asr is None:
-        if pinned_multilingual:
-            content = _set_frontmatter_field(content, _ASR_MODE_FIELD, yaml_scalar(LANGUAGE_MODE_MULTILINGUAL))
-        return content
+        return _set_asr_language_pin(content, None, pinned_multilingual)
 
     def number(value: float | None, places: int) -> str:
         return "null" if value is None else repr(round(float(value), places))
@@ -2642,11 +2668,23 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
     def text(value: str | None) -> str:
         return "null" if value is None else yaml_scalar(value)
 
+    # A set's seconds per language, as a flow mapping with quoted keys: an unquoted `no` (Norwegian) reads as a boolean.
+    languages = (
+        []
+        if asr.languages is None
+        else [("asr_languages", json.dumps({code: round(seconds, 2) for code, seconds in asr.languages.items()}, ensure_ascii=False))]
+    )
+    # Under a set, what decided the opening language and how many windows voted, so a wrong language is diagnosable.
+    if asr.language_rule is not None:
+        languages.append(("asr_language_rule", text(asr.language_rule)))
+    if asr.voting_windows is not None:
+        languages.append(("asr_voting_windows", str(asr.voting_windows)))
     fields = [
         ("asr_language", text(asr.language)),
         ("asr_language_probability", number(asr.language_probability, 4)),
         ("asr_language_source", text(asr.language_source)),
         (_ASR_MODE_FIELD, text(asr.language_mode)),
+        *languages,
         ("asr_decoding", text(asr.decoding)),
         ("asr_speech_seconds", number(asr.speech_seconds, 2)),
         ("asr_duration_seconds", number(asr.duration_seconds, 2)),

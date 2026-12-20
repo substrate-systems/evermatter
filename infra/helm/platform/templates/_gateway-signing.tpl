@@ -6,7 +6,18 @@ two templates cannot disagree on who signs. Argument: the chart root. Renders "t
 nothing.
 */}}
 {{- define "exomem.gatewaySigns" -}}
-{{- if or .Values.cloudGateway.artifactTransportEnabled .Values.cloudGateway.uploadCellIds -}}
+{{- if or .Values.cloudGateway.artifactTransportEnabled (include "exomem.uploadCells" .) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether any cell is selected for uploads: a non-empty cloudGateway.uploadCellIds, or
+cloudGateway.uploadAllCells for every cell. One helper, so the gateway, cellctl and ingress
+templates cannot disagree. Argument: the chart root. Renders "true" or nothing.
+*/}}
+{{- define "exomem.uploadCells" -}}
+{{- if or .Values.cloudGateway.uploadCellIds .Values.cloudGateway.uploadAllCells -}}
 true
 {{- end -}}
 {{- end -}}

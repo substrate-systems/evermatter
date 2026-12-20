@@ -44,6 +44,8 @@ class Discussion:
     held: int
     #: The comment count that the site states, or None when the metadata has none.
     stated: int | None
+    #: True when the byte bound, not the comment limit, stopped the file: more comments would make it unreadable.
+    bounded: bool = False
 
     def to_bytes(self) -> bytes:
         return json.dumps(self.document, ensure_ascii=False, indent=1).encode("utf-8") + b"\n"
@@ -57,30 +59,82 @@ def reduce(
     page_url: str,
     max_comments: int,
     now: dt.datetime,
+    max_bytes: int | None = None,
 ) -> Discussion:
     """The discussion file for `metadata`: the first `max_comments` comments in the order the file lists them.
 
     No sort and no filter: a reply follows its parent in the downloader's order, so a kept reply keeps its parent.
+    With `max_bytes`, the file keeps the longest such prefix whose bytes fit, because a comment's text has no length
+    bound and a file above the bound that reads it could be kept but never read.
     """
     listed = metadata.get("comments")
     comments = [c for c in listed if isinstance(c, Mapping)] if isinstance(listed, list) else []
     kept = [_reduce_comment(comment) for comment in comments[:max_comments]]
-    held_keys = {key for comment in kept for key in comment}
     stated = _count(metadata.get("comment_count"))
     captured, captured_from = _captured(metadata.get("epoch"), now)
-    document = {
+
+    def build(count: int) -> Discussion:
+        chosen = kept[:count]
+        held_keys = {key for comment in chosen for key in comment}
+        return Discussion(
+            document=_document(provider, provider_id, page_url, captured, captured_from, stated, len(comments), chosen,
+                               held_keys),
+            kept=count, held=len(comments), stated=stated,
+        )
+
+    if max_bytes is None:
+        return build(len(kept))
+    # Sum each comment's encoded size instead of encoding growing prefixes: a long thread of long comments would
+    # otherwise encode the whole file many times over. The final encode corrects the estimate by a few comments.
+    budget = max_bytes - len(build(0).to_bytes())
+    count = 0
+    for comment in kept:
+        budget -= _encoded_size(comment)
+        if budget < 0:
+            break
+        count += 1
+    result = build(count)
+    while count and len(result.to_bytes()) > max_bytes:
+        count -= 1
+        result = build(count)
+    while count < len(kept) and len((larger := build(count + 1)).to_bytes()) <= max_bytes:
+        count, result = count + 1, larger
+    if count == len(kept):
+        return result
+    return Discussion(
+        document={**result.document, "stopped_by_size": True}, kept=count, held=result.held, stated=stated, bounded=True
+    )
+
+
+def stated_count(metadata: Mapping[str, Any]) -> int | None:
+    """The comment count that the metadata says the site states, or None when it states none."""
+    return _count(metadata.get("comment_count"))
+
+
+def _encoded_size(comment: dict[str, Any]) -> int:
+    """About the bytes one comment adds to the file: its indented lines at list depth, and the separator."""
+    text = json.dumps(comment, ensure_ascii=False, indent=1)
+    return len(text.encode("utf-8")) + 2 * (text.count("\n") + 1) + 2
+
+
+def _document(
+    provider: str, provider_id: str | None, page_url: str, captured: str, captured_from: str, stated: int | None,
+    in_metadata: int, kept: list[dict[str, Any]], held_keys: set[str],
+) -> dict[str, Any]:
+    return {
         "provider": provider,
         "provider_id": provider_id,
         "page_url": page_url,
         "captured": captured,
         "captured_from": captured_from,
         "comment_count": UNKNOWN if stated is None else stated,
-        "comments_in_metadata": len(comments),
+        "comments_in_metadata": in_metadata,
         "comments_kept": len(kept),
         "absent_keys": [key for key in ALLOWED_KEYS if key not in held_keys],
         "comments": kept,
+        # True when the bytes one query reads, not the comment maximum, stopped the file; a rerun reports it from here.
+        "stopped_by_size": False,
     }
-    return Discussion(document=document, kept=len(kept), held=len(comments), stated=stated)
 
 
 def _reduce_comment(comment: Mapping[str, Any]) -> dict[str, Any]:

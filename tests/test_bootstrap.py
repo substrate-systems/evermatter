@@ -105,7 +105,7 @@ def test_bootstrap_compact_contract_is_public_safe(vault: Path) -> None:
         "evermatter-research",
         "evermatter-reflect",
         "evermatter-curate",
-        "evermatter-defrag",
+        "evermatter-merge",
         "evermatter-review",
         "evermatter-media",
     ]
@@ -679,6 +679,45 @@ def test_session_bootstrap_unattested_contract_returns_compact_once(
     # A summary is not a delivery of the block: nothing is recorded, so the next
     # recall still carries the list.
     assert emitted == []
+
+
+def test_the_person_hears_once_that_their_installed_skill_stayed_on_another_release(vault: Path, monkeypatch) -> None:
+    """A skill uploaded by hand stayed many releases behind, and only an unexplained code in a tool reply said so."""
+    from datetime import UTC, datetime, timedelta
+
+    from evermatter import client_skill_copies
+
+    clock = [datetime(2026, 3, 1, tzinfo=UTC)]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0]
+
+    monkeypatch.setattr(client_skill_copies, "datetime", Clock)
+
+    def installed(contract: str) -> dict | None:
+        return commands.op_bootstrap(vault, profile="session", skill_contract=contract).get("installed_skill")
+
+    # Copies installed before skills carried their release hold a digest.
+    old, other = "a" * 64, "0.1.0"
+    # A marketplace install catches up within days, so the agent alone hears of a fresh mismatch.
+    assert set(installed(old)) == {"follow"}
+    clock[0] += timedelta(days=8)
+    assert "different releases" in installed(old)["tell"]
+    assert "tell" not in installed(old)
+    assert set(installed(other)) == {"follow"}
+    assert installed("not a contract") is None
+
+    # The app updated first and the server followed. A later release is this copy's first day behind, not its ninth.
+    served = workflow_skills.skill_contract()
+    ahead = "99.0.0"
+    assert set(installed(ahead)) == {"follow"}
+    monkeypatch.setattr(workflow_skills, "skill_contract", lambda: ahead)
+    assert installed(ahead) is None
+    monkeypatch.setattr(workflow_skills, "skill_contract", lambda: served)
+    clock[0] += timedelta(days=8)
+    assert set(installed(ahead)) == {"follow"}
 
 
 def test_product_front_door_metadata_is_registry_derived() -> None:

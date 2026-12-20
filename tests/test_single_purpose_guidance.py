@@ -371,7 +371,10 @@ def test_the_hook_stamps_exactly_the_write_selectors_of_the_surface() -> None:
 
 
 def _hook_sees_a_write(tool: str, arguments: dict) -> bool:
-    return capture_hook._successful_kb_write({"name": f"mcp__exomem__{tool}", "input": arguments})
+    # A refresh needs the confirmation from its result as well as a matching selector.
+    return capture_hook._successful_kb_write({
+        "name": f"mcp__exomem__{tool}", "input": arguments, "saved_to_vault": True,
+    })
 
 
 def test_the_hook_counts_every_capture_write_and_no_read_of_the_surface() -> None:
@@ -388,6 +391,11 @@ def test_the_hook_counts_every_capture_write_and_no_read_of_the_surface() -> Non
 
     reads = [op for op in door_operations if op.effect == "read"]
     assert reads and not any(_hook_sees_a_write(op.door, {"operation": op.name}) for op in reads)
+
+
+def test_sending_a_list_does_not_satisfy_the_memory_capture_check() -> None:
+    assert _hook_sees_a_write("manage_memory", {"operation": "records.refresh_source"})
+    assert not _hook_sees_a_write("manage_memory", {"operation": "records.deliver_list"})
 
 
 def test_the_hook_ignores_a_failed_or_malformed_collection_write() -> None:

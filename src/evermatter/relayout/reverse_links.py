@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..cli_ops import OpError
@@ -109,7 +109,7 @@ class RecordedLinks:
         unresolved = []
         contexts = {}
         offsets = sorted(live)
-        frame_offsets = _unique_frames(text, self.frames)
+        frame_offsets = _unique_contexts(text, (anchor for pair in self.frames.values() for anchor in pair))
         for start, (edit, left, right) in self.links.items():
             first = last = None
             if frame := self.frames.get(start):
@@ -163,6 +163,9 @@ class RecordedLinks:
         found = []
         lost = []
         unchanged = hashlib.sha256(data).hexdigest() == self.digest
+        positions = {} if unchanged else _unique_contexts(
+            text, (anchor for _, left, right in self.unlinked.values() for anchor in (left, right) if anchor),
+        )
         for start, (edit, left, right) in self.unlinked.items():
             if unchanged:
                 if text[start:start + len(edit.old)] == edit.old:
@@ -170,23 +173,34 @@ class RecordedLinks:
                 else:
                     lost.append(start)
                 continue
-            needle = left + edit.old + right
-            first = text.find(needle)
-            if first < 0:
-                continue
-            if text.find(needle, first + 1) >= 0:
+            left_at = positions.get(left)
+            right_at = positions.get(right)
+            if right and right_at is None:
                 lost.append(start)
+                continue
+            if left_at is None:
+                if left or right_at is None:
+                    lost.append(start)
+                    continue
+                first = right_at - len(edit.old)
             else:
-                found.append(repoint.TextEdit(first + len(left), edit.old, edit.new))
+                first = left_at + len(left)
+            last = right_at if right_at is not None else first + len(edit.old)
+            if not (0 <= first <= last <= len(text)) or last - first > len(edit.old) + 2 * _CONTEXT:
+                lost.append(start)
+            elif text[first:last] == edit.old:
+                found.append(repoint.TextEdit(first, edit.old, edit.new))
+            elif not (left and right):
+                # With only one boundary there is no evidence for where the changed span ends.
+                lost.append(start)
         return found, tuple(lost)
 
 
-def _unique_frames(text: str, frames: Mapping[int, tuple[str, str]]) -> dict[str, int | None]:
-    """Index frame strings by length so an edited page is scanned once per frame width."""
+def _unique_contexts(text: str, contexts: Iterable[str]) -> dict[str, int | None]:
+    """Scan an edited page once per context width, regardless of the number of spans."""
     by_width: dict[int, set[str]] = defaultdict(set)
-    for pair in frames.values():
-        for anchor in pair:
-            by_width[len(anchor)].add(anchor)
+    for anchor in contexts:
+        by_width[len(anchor)].add(anchor)
     seen: dict[str, int | None] = {}
     for width, anchors in by_width.items():
         for offset in range(len(text) - width + 1):

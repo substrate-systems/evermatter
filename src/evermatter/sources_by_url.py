@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from . import document_forms, duplicates, originals, preserve, upload_sessions
+from . import document_forms, duplicates, originals, preserve, query_data, upload_sessions
 from .governance import raw_protection
 from .governance.principal import effective_principal
 
@@ -29,10 +29,12 @@ LIMIT = 5
 MAX_COMMENTS_ENV = "EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS"
 SCOPE_ENV = "EVERMATTER_LINK_DISCUSSION_SCOPE"
 CATEGORY_ENV = "EVERMATTER_LINK_DISCUSSION_CATEGORY"
-DEFAULT_MAX_COMMENTS = 500
 #: The most comments an owner may set. A comment's text has no length bound, so the count needs a ceiling that a typo
 #: such as an extra zero cannot lift.
-MAX_COMMENTS_CEILING = 10_000
+#: It equals the rows dataset.query parses, so every kept comment stays readable.
+MAX_COMMENTS_CEILING = query_data.MAX_PARSED_ROWS
+#: Keep a post's whole discussion by default; the ceiling still guards a typo in an owner's setting.
+DEFAULT_MAX_COMMENTS = MAX_COMMENTS_CEILING
 DEFAULT_SCOPE = "links"
 DEFAULT_CATEGORY = "discussions"
 

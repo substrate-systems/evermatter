@@ -38,11 +38,12 @@
 
 ## 5. Proof
 
-- [ ] 5.1 Extend the Cloud rehearsal import scenario on a local-storage cell with a fixed volume below twice the data. Use a generated tree of about 70,000 files: small Markdown files with links, one flat folder of more than 5,000 attachments, files over 100 MiB, a `.git` folder and hidden files. Run, through the MCP client: CLI import, every adoption page to `finish`, discard and the index build. Then import a second, media-heavy folder into the same cell. Verify:
+- [ ] 5.1 Extend the Cloud rehearsal import scenario on a local-storage cell with a fixed volume below twice the data. Use a generated tree of about 21,000 files, more than four pages: small Markdown files with links, one flat folder of more than 5,000 attachments, files over 100 MiB, a `.git` folder and hidden files. Run, through the MCP client: CLI import, every adoption page to `finish`, discard and the index build. Then import a second, media-heavy folder into the same cell. Verify:
   - the run recorded the stage's manifest proof;
   - every eligible file in the generator's manifest has a Source whose hash matches;
   - the residual equals the expected set;
   - no write fails for lack of space;
+  - the index queues empty, and a search for one filed note's own words returns its Source page;
   - the report gives the peak volume use as a lower bound, the cell's peak memory during the index build, and the time per call of `read_import_index` at the final Source count.
   - [ ] 5.1.1 Add the on-demand `raw-import` mode of the Cloud rehearsal for messy, unstructured input. It sends the collection that `benchmarks/collection_ingest/generate.py --profile raw-standard --seed 7` makes to a new vault and to a vault that first adopted `--profile small --seed 8`. It files each through the CLI and the cell's MCP tools with the journey of `drive.py`, and scores the finished vault copy with `score.py`, whose server runs no media engine. Run the same journey locally with `drive.py --profile personal`. Verify:
     - a key item that the local run kept and the Cloud run did not is a loss, and any loss fails the mode. A raw item counts as kept when it was filed, or refused where the key allows a refusal;

@@ -542,9 +542,8 @@ def _scan(
             view = None
             names: Sequence[str] = ()
             if stored:
-                budget = scope.enter_context(request_budget.bound_to(None))
-                check = request_budget.current_checkpoint() or request_budget.ReadCheckpoint(budget)
-                scope.enter_context(request_budget.checking(check))
+                scope.enter_context(request_budget.bound_to(None))
+                scope.enter_context(request_budget.checking(request_budget.nearest_checkpoint()))
                 view = scope.enter_context(store_read.snapshot(root))
             else:
                 names = registry_history.kept_names(root, directory, suffix=".json") or []
@@ -671,6 +670,31 @@ def read(
         if marker is not None:
             result["lookup"] = marker
     return result
+
+
+def revision(root: Path, *, path: str, version: str) -> dict[str, Any] | None:
+    """The admitted revision `version` of a page, as `read` lists it, or None when the page keeps none by that name.
+
+    The version is checked against the kept-name format before it names a file, so a crafted one reads nothing
+    outside the page's own history.
+    """
+    from . import commands
+
+    if not isinstance(version, str) or registry_history.VERSION_RE.fullmatch(version) is None:
+        return None
+    with store_read.request_snapshot(root, holder="compiled_history"):
+        current = commands.read_memory_stored(root, path=path)
+        if not isinstance(current.get("content_hash"), str):
+            return None
+        identity = memory_refs.read_identity(current["frontmatter"]).id
+        if identity is None:
+            return None  # A page without an id records no history (`plan_entry`).
+        parent_ref = memory_refs.memory_ref(identity)
+        text = _read_kept(root, history_dir(parent_ref), f"{version}.json")
+        entry = _admitted_entry(
+            root, text, path=current["path"], parent_ref=parent_ref, head_episode=current["frontmatter"].get("episode"),
+        )
+    return None if entry is None else {**entry, "version": version}
 
 
 def _lookup_marker(root: Path, scan_start: Any, scan_end: Any) -> str | None:

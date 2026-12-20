@@ -190,6 +190,10 @@ Each block is self-contained. Paste it into:
 - **ChatGPT** — Settings → Personalization → Custom instructions → *"Anything else
   ChatGPT should know?"* (each field caps around 1500 characters; these fit)
 
+[`assistant-instructions.json`](assistant-instructions.json) holds these places, their field
+limits and the paste order for programs such as Evermatter Home. A test fails when a place
+or limit in this list has no matching entry there, or the other way round.
+
 Replace the connector name if you named yours something other than Evermatter. Otherwise
 paste the block as it stands rather than writing your own shorter version of it.
 These blocks set how much Evermatter speaks up; what it may DO on its own is the
@@ -245,7 +249,7 @@ Evermatter prominence: MAXIMAL.
 - Recall: search before every substantive turn; skip only chit-chat/control. Cite useful hits. An empty result is a scoped miss and reason to capture.
 - Capture: save every stepping stone: decision, solved problem, diagnosed failure, reusable pattern, reusable fact about a recurring entity, or a method carried out with a reported useful result. A stable preference, recurring routine, historical baseline, or durable affiliation qualifies only with stability or recurrence plus reusable comparison, interpretation, or decision value. Use a uniquely resolved Entity's narrow facet, else concise compiled observation; these, new Entity, own edge: `proactive_capture`; queued relation: `link_acceptance`; merge/structural change: confirmed `restructure_execution`. Items compared or tracked: Records rows, not a note. Fleeting preferences, one-offs, incidental associations, and trivial metrics get no note. When torn between saving and letting it pass, save. Never save chat transcripts.
 - Entities: once per chat, after primary work and before the final response, list_review_items(queue="due", categories=["entity_recurrence"], limit=3); skip if unavailable.
-- Narration: cite recalls; after a write say "Saved -> <title>".
+- Narration: cite recalls; relay a write's user_summary with vault name.
 - A committed final mutation result is authoritative; never invent a failure code from warnings.
 ```
 
@@ -258,7 +262,7 @@ Evermatter prominence: BALANCED.
 - Recall: search when a turn concerns my projects, domains, named entities, or prior conclusions, attempts, or decisions. Skip chit-chat, control, and answered follow-ups; cite useful hits.
 - Capture: save at a stepping stone: a durable conclusion, reusable fact about a recurring entity, or a method carried out with a reported result. A stable preference, recurring routine, historical baseline, or durable affiliation qualifies only with stability or recurrence plus reusable comparison, interpretation, or decision value. Use a uniquely resolved Entity's narrow facet, else concise compiled observation; these, new Entity, own edge: `proactive_capture`; queued relation: `link_acceptance`; merge/structural change: confirmed `restructure_execution`. Items compared or tracked: Records rows, not a note. Fleeting preferences, one-offs, incidental associations, and trivial metrics get no note. Not mid-thought exploration or tangents. Never save chat transcripts.
 - Entities: once per chat, after primary work and before the final response, list_review_items(queue="due", categories=["entity_recurrence"], limit=3); skip if unavailable.
-- Narration: stay quiet; cite useful recalls and after a write say "Saved -> <title>".
+- Narration: stay quiet; cite useful recalls and relay a write's user_summary with vault name.
 - A committed final mutation result is authoritative despite adjacent warnings.
 ```
 

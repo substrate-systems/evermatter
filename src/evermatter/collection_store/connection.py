@@ -51,8 +51,9 @@ UNSUPPORTED_WRITERS = (
 )
 
 
-# Only shipped caller names belong in the log. This module carries the call rather than opening it.
-_TRANSACTION_PLUMBING = frozenset({__name__})
+# Only shipped caller names belong in the log. This module carries the call rather than opening it, and the
+# runtime's borrowed-writer proxy (`_Borrowed.__enter__`) stands between every borrowed transaction and its caller.
+_TRANSACTION_PLUMBING = frozenset({__name__, f"{__package__}.runtime"})
 
 
 def _transaction_owner() -> str | None:
@@ -390,6 +391,8 @@ class WriterConnection:
         self._inspection_identity = self.writer_identity = object()
         # A checkout wraps this handle anew on each access, so a cache keyed by the wrapper loses every sample.
         self.derivation_page_seconds: float | None = None
+        # The registry pass's own cost per page (``rederive``): its pages re-derive whole, not from intents.
+        self.registry_page_seconds: float | None = None
         self._write_scope, self._owns_transaction = None, False
         # Host-local import job facts (``importer``), keyed by job id: this handle's
         # proofs of bound source bytes, the store refusal blocking a running job, and

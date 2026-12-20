@@ -299,7 +299,13 @@ def committed(writer: CollectionWriter, before: tuple, after: tuple, paths: tupl
         from ..collection_store import runtime
 
         if runtime.on_store_thread(root):
-            return
+            from ..governance import egress, policy
+
+            if not egress.caller_restricted(root) or not policy.load(root).class_scope_ids:
+                return
+            # A filtered reply needs the stored classes for the bytes it just committed. Give its rows one
+            # derivation slice outside the mutation boundary, before egress decides whether it may name them.
+            own = _Own(after[1])
 
     def follow() -> list[object]:
         try:
@@ -383,7 +389,8 @@ def started(root: Path, writer: CollectionWriter) -> None:
     A failed intent runs alone. A restart measures the new writer independently of the previous one.
     """
     writer.handle.derivation_page_seconds = None
-    with writer.handle.transaction() as tx:
+    # The retry marks of the derivation queue and the name walks are the vault store's own tables.
+    with writer.handle.transaction(collection_free=True) as tx:
         tx.execute("UPDATE store_derivation_queue SET retry_at = NULL WHERE retry_at IS NOT NULL")
         waiting = tx.execute("SELECT 1 FROM store_derivation_queue LIMIT 1").fetchone() is not None
         # A start retries each failed name walk too.
@@ -408,9 +415,19 @@ def _advance(root: Path, writer: CollectionWriter) -> None:
     if not contiguous or revision is None or revision[0] != commits[-1][1][1]:
         return
     paths = tuple(dict.fromkeys(rel for _before, _after, named in commits for rel in named))
+    _advance_caches(root, commits[0][0], commits[-1][1], paths=paths)
+
+
+def _advance_caches(
+    root: Path, before: tuple, after: tuple, entries: tuple = (), deleted: tuple = (),
+    paths: tuple[str, ...] = (),
+) -> None:
+    """Move the resolver and corpus contexts across a commit (``find.on_store_commit``)."""
     began = time.monotonic()
-    find.on_store_commit(root, commits[0][0], commits[-1][1], (), (), paths)
-    _note_long("cache advance", len(paths), "pages", time.monotonic() - began)
+    find.on_store_commit(root, before, after, entries, deleted, paths)
+    _note_long(
+        "cache advance", len(paths) + len(entries) + len(deleted), "pages", time.monotonic() - began
+    )
 
 
 _DUE = "(retry_at IS NULL OR retry_at <= ?)"
@@ -421,6 +438,21 @@ def due(conn: Connection) -> bool:
     return conn.execute(
         f"SELECT 1 FROM store_derivation_queue WHERE {_DUE} LIMIT 1", (_stamp(_now()),)
     ).fetchone() is not None
+
+
+def queued(conn: Connection, besides: Iterable[str] = ()) -> bool:
+    """Whether an intent other than those of ``besides`` waits in the queue, due or waiting for its retry."""
+    rows = _queue_rows(
+        conn, "SELECT 1 FROM store_derivation_queue WHERE path NOT IN (SELECT value FROM json_each(?)) LIMIT 1",
+        (json.dumps(list(besides)),),
+    )
+    return bool(rows)
+
+
+def queued_paths(conn: Connection, limit: int) -> list[str]:
+    """At most ``limit`` paths that wait in the queue, due or waiting for their retry, in path order."""
+    rows = _queue_rows(conn, "SELECT path FROM store_derivation_queue ORDER BY path LIMIT ?", (limit,))
+    return [path for (path,) in rows or ()]
 
 
 def pending_paths(conn: Connection, paths: list[str]) -> set[str]:
@@ -514,6 +546,22 @@ def holds_back(conn: Connection, revision: int) -> bool:
     return bool(rows)
 
 
+def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
+    """Whether an intent at or below ``revision`` for a page named ``file_name`` is still pending, failed or not.
+
+    A failed one counts: its page's rows are as missing as a waiting one's. The queue is scanned, which a reader
+    pays only after it stopped waiting for derivation (``read.request_held_back_file``); a request that waited for
+    nothing never runs it, so a failed derivation alone leaves the listing ``ready`` until its retry folds the page.
+    """
+    suffix = "/" + file_name
+    rows = _queue_rows(
+        conn,
+        "SELECT 1 FROM store_derivation_queue WHERE revision <= ? AND (path = ? OR substr(path, -?) = ?) LIMIT 1",
+        (revision, file_name, len(suffix), suffix),
+    )
+    return bool(rows)
+
+
 def caught_up(still_held_back: Callable[[], bool], seconds: float, *, may_progress: Callable[[], bool]) -> bool:
     """Wait while ``may_progress()`` allows and for at most ``seconds``. Return whether the rows caught up.
 
@@ -540,20 +588,25 @@ def caught_up(still_held_back: Callable[[], bool], seconds: float, *, may_progre
             pause = min(pause * 2, _LOOK_MOST_SECONDS)
 
 
+def over_cap(conn: Connection, *, include_failed: bool = False) -> bool:
+    """Lineage bounds every parsed page. Ordinary link checks must still let an owner repair failed pages."""
+    remaining = "" if include_failed else " AND attempts < ?"
+    waiting = _queue_rows(
+        conn,
+        f"SELECT path FROM store_derivation_queue WHERE operation = ?{remaining} LIMIT ?",
+        (DERIVE, UNDERIVED_CAP + 1) if include_failed else (DERIVE, ATTEMPTS, UNDERIVED_CAP + 1),
+    )
+    return waiting is not None and len(waiting) > UNDERIVED_CAP
+
+
 def _pending_paths(conn: Connection, paths: Iterable[str] | None, *, failed_only: bool) -> dict[str, int]:
     """The ``derive`` intents that ``underived_parsed`` reads, each path with its ``attempts``, or
     the refusal that it makes."""
     wanted = None if paths is None else list(dict.fromkeys(paths))
     failed = " AND failed_code IS NOT NULL" if failed_only else ""
     if wanted is None or len(wanted) > UNDERIVED_CAP:
-        if not failed_only:
-            waiting = _queue_rows(
-                conn,
-                "SELECT path FROM store_derivation_queue WHERE operation = ? AND attempts < ? LIMIT ?",
-                (DERIVE, ATTEMPTS, UNDERIVED_CAP + 1),
-            )
-            if waiting is not None and len(waiting) > UNDERIVED_CAP:
-                raise read.backlog_too_large()
+        if not failed_only and over_cap(conn):
+            raise read.backlog_too_large()
         rows = _queue_rows(
             conn, f"SELECT path, attempts FROM store_derivation_queue WHERE operation = ?{failed}", (DERIVE,)
         )
@@ -714,7 +767,8 @@ def figures(conn: Connection) -> dict:
 class Drained:
     """What one drain call did: the batches it committed, the intents that reached ``ATTEMPTS`` in it,
     whether it stopped with intents still due (a refusal, or a failure it could not record), and
-    whether its deadline ended it while intents were still due (``cut``)."""
+    whether its deadline ended it while intents were still due (``cut``). ``catalogue_seconds`` is the
+    time its batches spent folding skill pages into the context catalogue."""
 
     batches: int = 0
     failed: int = 0
@@ -722,6 +776,7 @@ class Drained:
     cut: bool = False
     dependency_batches: int = 0
     name_lookup_work: bool = False
+    catalogue_seconds: float = 0.0
 
 
 def drain(
@@ -797,8 +852,7 @@ def drain(
                         yielded = True
                         break
                     continue
-                completed = _derive(root, writer, batch, result)
-                _measured(writer, len(batch), time.monotonic() - began, deadline)
+                completed = _derive_measured(root, writer, batch, result, began, deadline)
                 taken = True
                 if deadline is not None and result.name_lookup_work:
                     # The next name batch may have more expensive pages than this one.
@@ -810,9 +864,7 @@ def drain(
                 for intent in batch:
                     if result.stopped or not _batch_limit(writer, deadline):
                         break
-                    began = time.monotonic()
-                    _derive(root, writer, [intent], result)
-                    _measured(writer, 1, time.monotonic() - began, deadline)
+                    _derive_measured(root, writer, [intent], result, time.monotonic(), deadline)
             except connection.CollectionStoreError:
                 result.stopped = True
     due_now = _owe_remaining(root, writer, stopped=result.stopped)
@@ -839,6 +891,22 @@ def _estimated_pages(writer: CollectionWriter, seconds: float) -> int:
     if page is None:
         return 1
     return min(BATCH_PAGES, int(seconds / page)) if page else BATCH_PAGES
+
+
+def _derive_measured(
+    root: Path,
+    writer: CollectionWriter,
+    batch: list[_Intent],
+    result: Drained,
+    began: float,
+    deadline: float | None,
+) -> bool:
+    """``_derive``, measured from ``began``, less its catalogue fold, whose cost tracks the vault's size and not
+    the batch's pages."""
+    folding = result.catalogue_seconds
+    completed = _derive(root, writer, batch, result)
+    _measured(writer, len(batch), time.monotonic() - began - (result.catalogue_seconds - folding), deadline)
+    return completed
 
 
 def _measured(writer: CollectionWriter, pages: int, seconds: float, deadline: float | None) -> None:
@@ -1010,6 +1078,7 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
             )
             settle()
             completed = [intent.path for intent in batch if intent.path not in delta.pending_dependencies]
+            _fold_skills(root, (*written, *removed, *refreshed), result)
             dependency_pass.discard(tx, completed)
             tx.executemany(
                 "DELETE FROM store_derivation_queue WHERE path = ?", [(path,) for path in completed]
@@ -1029,9 +1098,29 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
     _forget([intent.path for intent in batch])
     # After the transaction: a reader that meets the advanced catalogue must see this revision.
     resident_catalogue.remember(root, after, delta.catalogue)
-    find.on_store_commit(root, before, after, delta.entries, delta.deleted, ())
+    _advance_caches(root, before, after, delta.entries, delta.deleted)
     _signal()
     return True
+
+
+def _fold_skills(root: Path, paths: Iterable[str], result: Drained) -> None:
+    """Fold the batch's skill pages into the context catalogue before the batch commits.
+
+    A recall answers from the catalogue and only schedules its whole fold, so a skill would otherwise
+    reach the recall after next. A failed fold raises: the batch fails, and the queue retries it.
+    """
+    from .. import context_catalogue, vault_skills
+
+    skills = [rel for rel in paths if vault_skills.is_skill_file(rel)]
+    if not skills:
+        return
+    began = time.monotonic()
+    try:
+        context_catalogue.fold_paths(root, skills)
+    finally:
+        seconds = time.monotonic() - began
+        result.catalogue_seconds += seconds
+        _note_long("catalogue fold", len(skills), "pages", seconds)
 
 
 def _derive_dependency_pass(
@@ -1075,7 +1164,7 @@ def _derive_dependency_pass(
         return False
     result.batches += 1
     resident_catalogue.advance(root, before, after)
-    find.on_store_commit(root, before, after, (), (), ())
+    _advance_caches(root, before, after)
     result.dependency_batches += 1
     _signal()
     return True
@@ -1123,7 +1212,8 @@ def _step_name_walks(root: Path, writer: CollectionWriter, result: Drained, keys
             raise
         log.warning("an Entity name walk failed (%s)", type(error).__name__, exc_info=not isinstance(error, OpError))
         try:
-            with writer.handle.transaction() as tx:
+            # The name-walk record is the vault store's own table, so the kept view decisions hold.
+            with writer.handle.transaction(collection_free=True) as tx:
                 if len(keys) > 1:
                     name_mention_pass.isolate(tx, keys, _stamp(_now()))
                 else:
@@ -1134,7 +1224,7 @@ def _step_name_walks(root: Path, writer: CollectionWriter, result: Drained, keys
         return True
     result.batches += 1
     resident_catalogue.advance(root, before, after)
-    find.on_store_commit(root, before, after, (), (), ())
+    _advance_caches(root, before, after)
     _signal()
     return True
 
@@ -1174,7 +1264,8 @@ def _record_failure(writer: CollectionWriter, batch: list[_Intent], error: Excep
     if len(batch) > 1:
         log.info("a derivation batch failed (%s); deriving its paths one by one", type(error).__name__)
         try:
-            with writer.handle.transaction() as tx:
+            # The queue is the vault store's own table, so the kept view decisions hold.
+            with writer.handle.transaction(collection_free=True) as tx:
                 # Only the intents that failed: a newer write to a path reset its row meanwhile.
                 tx.executemany(
                     "UPDATE store_derivation_queue SET attempts = 1 "
@@ -1192,7 +1283,8 @@ def _record_failure(writer: CollectionWriter, batch: list[_Intent], error: Excep
     log.warning("a store page's derivation failed (%s, attempt %d)", type(error).__name__, attempts,
                 exc_info=not isinstance(error, OpError))
     try:
-        with writer.handle.transaction() as tx:
+        # The queue is the vault store's own table, so the kept view decisions hold.
+        with writer.handle.transaction(collection_free=True) as tx:
             # Only the intent that failed: a newer write to the path reset its row meanwhile.
             tx.execute(
                 "UPDATE store_derivation_queue SET attempts = ?, retry_at = ?, failed_code = ? "

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -27,6 +27,15 @@ class _OperationContext:
     uses: list[dict[str, Any]] = field(default_factory=list)
     batch: int = 0
     memory_id_ordinal: int = 0
+    exact_required: _ExactRequirement | None = None
+
+
+@dataclass(frozen=True)
+class _ExactRequirement:
+    """The next batch must write these bytes under the owner's exact approval; `refusal` takes its request id."""
+
+    content_sha256: str
+    refusal: Callable[[str | None], Exception]
 
 
 _OPERATION: ContextVar[_OperationContext | None] = ContextVar(
@@ -123,8 +132,27 @@ def deterministic_memory_id() -> str | None:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, encoded))
 
 
+def require_exact_approval(
+    vault_root: Path, content: str, refusal: Callable[[str | None], Exception]
+) -> None:
+    """Admit the batch that writes `content` only when the owner's exact approval binds its complete bytes.
+
+    An activated v2 writer then reserves exact approvals alone for that batch and spends them as any exact
+    approval is spent; a grant never covers it. Without an operation that could carry one, raise `refusal` now.
+    `refusal` receives the pending request id that the owner can approve, when the gate recorded one.
+    """
+    root = Path(vault_root).resolve()
+    context = _OPERATION.get()
+    if (
+        context is None or context.vault_root != root or context.key_digest is None or context.receipt_id is None
+        or vocabulary_authority.VocabularyAuthority(root).runtime_status().mode != "v2"
+    ):
+        raise refusal(None)
+    context.exact_required = _ExactRequirement(hashlib.sha256(content.encode("utf-8")).hexdigest(), refusal)
+
+
 class _BatchAuthority:
-    def __init__(self, authority, reservation, operation, context, guard, evidence, *, preparation=False):
+    def __init__(self, authority, reservation, operation, context, guard, evidence, *, preparation=False, exact_only=False):
         self.authority = authority
         self.reservation = reservation
         self.operation = operation
@@ -134,6 +162,7 @@ class _BatchAuthority:
         self.closed = False
         self.committed = False
         self.preparation = preparation
+        self.exact_only = exact_only
 
     def commit(self) -> None:
         if self.preparation:
@@ -160,7 +189,9 @@ class _BatchAuthority:
 
     def before_publication(self) -> None:
         self.evidence.recheck(phase="before")
-        if self.preparation and self.authority.check_eligible(self.operation, principal=self.context.principal) != "eligible":
+        if self.preparation and self.authority.check_eligible(
+            self.operation, principal=self.context.principal, exact_only=self.exact_only,
+        ) != "eligible":
             raise vocabulary_authority.VocabularyAuthorityConflict("committed operation requires native recovery")
 
     def effect_paths(self) -> frozenset[str]:
@@ -232,6 +263,30 @@ def begin_batch(vault_root: Path | None, staged, snapshots, *, auxiliary_manifes
     """Acquire authority before the first canonical destination replacement."""
     if vault_root is None:
         return None
+    context = _OPERATION.get()
+    required = None
+    if context is not None and context.vault_root == Path(vault_root).resolve():
+        required, context.exact_required = context.exact_required, None
+    if required is None:
+        return _begin_batch(vault_root, staged, snapshots, auxiliary_manifest=auxiliary_manifest)
+    # Fail closed: the batch that carries the guarded bytes is the one that must spend the exact approval.
+    if not any(artifact.content_hash == required.content_sha256 for _final, _workspace, artifact in staged):
+        raise required.refusal(None)
+    try:
+        batch = _begin_batch(
+            vault_root, staged, snapshots, auxiliary_manifest=auxiliary_manifest, exact_only=True,
+        )
+    except vocabulary_authority.VocabularyAuthorityDenied as error:
+        raise required.refusal(error.details.get("vocabulary_request_id")) from error
+    if batch is None:
+        # No structural effect to approve, so no exact approval can bind these bytes.
+        raise required.refusal(None)
+    return batch
+
+
+def _begin_batch(
+    vault_root: Path, staged, snapshots, *, auxiliary_manifest=None, exact_only: bool = False,
+) -> _BatchAuthority | None:
     root = Path(vault_root).resolve()
     authority = vocabulary_authority.VocabularyAuthority(root)
     status = authority.runtime_status()
@@ -358,11 +413,13 @@ def begin_batch(vault_root: Path | None, staged, snapshots, *, auxiliary_manifes
         )
         context.batch += 1
         if vocabulary_authority._preparing(root):  # noqa: SLF001
-            if authority.check_eligible(operation, principal=context.principal) != "eligible":
+            if authority.check_eligible(operation, principal=context.principal, exact_only=exact_only) != "eligible":
                 raise vocabulary_authority.VocabularyAuthorityConflict("committed operation requires native recovery")
-            return _BatchAuthority(authority, None, operation, context, nullcontext(), evidence, preparation=True)
+            return _BatchAuthority(
+                authority, None, operation, context, nullcontext(), evidence, preparation=True, exact_only=exact_only,
+            )
         try:
-            reservation = authority.reserve(operation, principal=context.principal)
+            reservation = authority.reserve(operation, principal=context.principal, exact_only=exact_only)
         except vocabulary_authority.VocabularyAuthorityDenied as exc:
             pending = authority.request(
                 operation, principal=context.principal, expires_at=current + 900,

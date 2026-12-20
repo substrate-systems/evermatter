@@ -56,6 +56,7 @@ from .vault import (
     in_append_only_tree,
     in_curated_tree,
     kb_root,
+    kept_name_refusal,
     parse_frontmatter,
     plan_log_entry,
     resolve_under_vault,
@@ -308,6 +309,14 @@ def _delete_file_local(
             "FOLD_UNSUPPORTED",
             f"{rel_path} is a shared original: duplicate folding cannot trash it yet. Keep both filings.",
         )
+
+    # The Trash name is the path's NFKC form, which no file may hold for such a page. This runs after the refusals
+    # that no caller can override and before the ones a caller can, so a rename never leads to a hard refusal and
+    # an override never leads to a refusal that only a rename resolves.
+    if (kept := kept_name_refusal(binary_rel, action="deleted")) is not None and reserved_paths.classify_logical(
+        planned_trash_path(vault_root, binary_rel, now or dt.datetime.now())
+    ).disposition is reserved_paths.PathDisposition.INVALID:
+        raise DeleteFileError("UNSAFE_PATH", kept)
 
     curated = in_curated_tree(rel_path)
     if curated and not allow_curated:

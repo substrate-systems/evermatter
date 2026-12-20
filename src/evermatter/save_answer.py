@@ -82,6 +82,14 @@ class InFlight:
     declares: bool
     #: The target it names (collection, row), as the operation entry's custody reads it; empty when unknown.
     row: tuple[Any, ...]
+    #: Whether it may make a page appear (`Command.creates_no_page` unset); True when that was not decided.
+    creates_page: bool = True
+    #: The title and any `slug` that it gives the page it adds (`page_names.given_names`), where its command titles
+    #: that page by its own `title` argument (`operation_entries.titles_the_page_it_creates`); None where it does
+    #: not, or the save carries no title.
+    named: tuple[str, ...] | None = None
+    #: The collection titles that it may bring into being (`write_intake.collection_titles_given`); None where any.
+    titles: frozenset[str] | None = None
 
 
 @dataclass(eq=False)
@@ -183,7 +191,7 @@ def entry_for(command: Any, leaf: Mapping[str, Any]) -> InFlight | None:
     """The in-flight entry of a call of `command` with the `leaf` arguments; None where it is no
     covered save. Reading the custody and the declaration fields costs no lookup outside the
     registry."""
-    from . import write_intake
+    from . import operation_entries, page_names, write_intake
     from .commands import save_custody
 
     try:
@@ -191,7 +199,12 @@ def entry_for(command: Any, leaf: Mapping[str, Any]) -> InFlight | None:
         if custody is None:
             return None
         declares = write_intake.may_change_declaration(command, leaf)
-        return InFlight(declares, custody.target_values(leaf))
+        by_title = operation_entries.titles_the_page_it_creates(command.name)
+        named = page_names.given_names(leaf.get("title"), leaf.get("slug")) if by_title else None
+        return InFlight(
+            declares, custody.target_values(leaf), not command.creates_no_page, named,
+            write_intake.collection_titles_given(command, leaf) if declares else frozenset(),
+        )
     except Exception:  # noqa: BLE001 - unreadable arguments may change anything
         return InFlight(True, ())
 

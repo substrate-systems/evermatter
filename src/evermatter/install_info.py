@@ -328,8 +328,17 @@ def release_lock(profile: str, uv: str = "uv") -> Path | None:
     # its own index serves. The hashed export carries no index, so it suits only an
     # operator's mirror, and only one that actually serves every pin.
     hashed = found.get("txt")
-    if hashed is not None and _reads_beyond_pypi(uv) and _resolves(uv, hashed):
-        return hashed
+    if hashed is not None and _reads_beyond_pypi(uv):
+        if _resolves(uv, hashed):
+            return hashed
+        # uv's own message can carry an index URL with credentials, and the lock lives in a scratch venv
+        # that is gone by the time anyone reads this, so name what to change, not a command to run.
+        print(
+            "the release's hashed lock does not resolve through the configured package sources; installing"
+            " with direct download URLs. To install from the hashed lock, make those sources serve every"
+            " file that the release pins.",
+            file=sys.stderr,
+        )
     return found.get("toml")
 
 

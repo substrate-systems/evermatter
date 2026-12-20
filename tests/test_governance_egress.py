@@ -80,6 +80,18 @@ def write_scope(
     )
 
 
+def write_neutral_class_scope(vault: Path) -> None:
+    scope_id = "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+    target = _gov_dir(vault) / "scopes" / "classification.yaml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        f"governance_version: 1\nid: {scope_id}\nname: Classification\n"
+        "sensitivity: [health]\ndefault_deny: false\n",
+        encoding="utf-8",
+    )
+    assert scope_id in policy.load(vault).class_scope_ids
+
+
 def write_rule(
     vault: Path,
     *,
@@ -1421,6 +1433,8 @@ def test_personal_and_delegated_overlap_meets_across_every_product_family(
         path = str(kwargs["path"])
         fingerprint = str(kwargs["fingerprint"])
         scope_ids = tuple(kwargs["scope_ids"])
+        if not scope_ids:  # the search also judges the other pages that it ranked, and they are in neither scope
+            return (), "session-grants-overlap"
         assert scope_ids == tuple(sorted((SCOPE_ID, delegated_scope)))
         session_grant_paths.append(path)
         return (
@@ -3319,6 +3333,8 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
     assert commands.invocation_is_read_only(
         product["observe_memory"], {"operation": "supersede", "validate_only": True}
     )
+    # A relocation's preview writes nothing, so a busy store must not queue it as a write.
+    assert commands.invocation_is_read_only(product["observe_memory"], {"operation": "move", "validate_only": True})
 
     assert registry[("schema_memory", "operation")] == {
         "infer": "save-conditional",
@@ -3327,7 +3343,7 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
         "inventory": "structure",
         "inspect": "structure",
         "resolve": "structure",
-        "preview": "structure",
+        "preview": "structure-preview",
         "propose": "structure",
         "save": "mutation",
         "refresh": "mutation",
@@ -6034,8 +6050,9 @@ def test_owner_explain_labels_purpose_branches_before_conservative_meet(
     assert result["scope_contributions"][1]["option_values"] == {}
 
 
+@pytest.mark.parametrize("surface", ["listing", "units"])
 def test_each_pass_reads_the_tombstone_set_once_and_sees_a_new_deletion(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch, surface: str
 ) -> None:
     """A long listing rescanned the tombstone tree for every path; a pass now reads it once."""
     from evermatter.governance import lifecycle
@@ -6054,18 +6071,26 @@ def test_each_pass_reads_the_tombstone_set_once_and_sees_a_new_deletion(
         return real(vault_root)
 
     monkeypatch.setattr(lifecycle, "tombstoned_paths", counted)
-    payload = {"items": [{"path": page}, {"path": OPEN_PATH}]}
+    paths = [page, OPEN_PATH]
+
+    def visible():
+        if surface == "listing":
+            payload = {"items": [{"path": path} for path in paths]}
+            return [item["path"] for item in egress.filter_withheld_entries(vault, payload)["items"]]
+        units = [{"ref": path, "provenance": {"path": path}} for path in paths]
+        verdicts = egress.classify_units(vault, units)
+        return [path for path, verdict in zip(paths, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
 
     with request_scope(_external()):
-        before = egress.filter_withheld_entries(vault, payload)
+        before = visible()
     first_pass_sweeps = len(sweeps)
     lifecycle.begin_deletion(vault, source_rel=page, trash_rel="Knowledge Base/_trash/deleted.md")
     sweeps.clear()
     with request_scope(_external()):
-        after = egress.filter_withheld_entries(vault, payload)
+        after = visible()
 
-    assert before["items"] == [{"path": page}, {"path": OPEN_PATH}]
-    assert after["items"] == [{"path": OPEN_PATH}]
+    assert before == paths
+    assert after == [OPEN_PATH]
     # One sweep per pass, however many paths it decides.
     assert (first_pass_sweeps, len(sweeps)) == (1, 1)
 
@@ -6333,7 +6358,9 @@ def test_a_connector_ceiling_denying_a_held_scope_withholds_the_row(
         from evermatter.governance.principal import effective_principal
 
         held = _held_row(vault, rel, raw, effective_principal())
-        denied_all = SimpleNamespace(denied_scopes=lambda who: frozenset().union(*held.scopes))
+        denied_all = egress.connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset().union(*held.scopes), clients=(), capture_paths=(),
+        )
         monkeypatch.setattr(
             egress.connector_boundary, "snapshot", lambda root, *a, **k: denied_all,
         )

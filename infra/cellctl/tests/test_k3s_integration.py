@@ -4938,8 +4938,14 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
                             archive_bytes=64, archive_sha256="a" * 64, archive_version_id="example-version")
     registration_workload = render_statefulset(registration_spec)
     session_workload = render_statefulset(session_spec)
+    # name-the-serving-vault D4: a cell's label, primary vault and read-only switch, all four names at once.
+    serving_vault_workload = render_statefulset(replace(
+        ordinary_spec, operator_read_only=True,
+        serving_vault=(("EXOMEM_VAULT_LABEL", "Old memory"), ("EXOMEM_PRIMARY_VAULT_LABEL", "Home"),
+                       ("EXOMEM_PRIMARY_VAULT_ADDRESS", "https://memory.example/mcp"),
+                       ("EXOMEM_PRIMARY_VAULT_ID", "cccccccccccccccc"))))
     operations = [render_statefulset(spec), render_statefulset(ordinary_spec), registration_workload, registration_egress,
-                  session_workload,
+                  session_workload, serving_vault_workload,
                   render_prepare_job(spec, node=k3s.name, image=image),
                   render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore_point, restore,
                   clone_restore,

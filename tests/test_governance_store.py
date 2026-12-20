@@ -699,3 +699,43 @@ def test_write_snapshot_refuses_blocked_policy(vault: Path) -> None:
     with pytest.raises(ValueError):
         governance_compile.write_snapshot(vault, pol)
     assert not store.sidecar_path(vault).exists()
+
+
+def _legacy_guard_store(*tables: str) -> sqlite3.Connection:
+    """A v3 store's tables, as the guard reads them: the journal with its phase index, and each table in `tables`."""
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE governance_operation_journals(event_id TEXT, operation TEXT, prior_digest TEXT, "
+        "prepared_digest TEXT, final_digest TEXT, affected_ids TEXT, required_child_intents TEXT, "
+        "required_child_terminals TEXT, marker_required INTEGER, updated_at TEXT, phase TEXT)"
+    )
+    conn.execute("CREATE INDEX governance_journals_phase ON governance_operation_journals(phase)")
+    for table in tables:
+        quoted = table.replace('"', '""')
+        conn.execute(f'CREATE TABLE "{quoted}"(x)')
+    return conn
+
+
+def test_the_guard_reads_each_table_name_whole_and_bounds_a_clear_read_to_64_tables() -> None:
+    """Defect: a one-step read of the store's tables that splits a name at a separator, or that drops the bound of
+    64 tables on a read that requires clear."""
+    missing, *present = sorted(store._V3_GUARD_TABLES - {"governance_operation_journals"})
+    # Each name holds a separator, a quote or a backslash; the first one ends in the missing table's name.
+    odd = [f"x,{missing}", 'café "quoted" \\ name']
+
+    def observe(conn: sqlite3.Connection, require_clear: bool) -> dict[str, object]:
+        return store._guard_generation_observation(conn, store.SCHEMA_USER_VERSION, require_clear=require_clear)
+
+    with closing(_legacy_guard_store(*present, *odd)) as conn:
+        for require_clear in (False, True):
+            assert observe(conn, require_clear)["generation"] == "structurally-unknown"
+        conn.execute(f'CREATE TABLE "{missing}"(x)')
+        for require_clear in (False, True):
+            assert observe(conn, require_clear)["state"] == "clear"
+        (count,) = conn.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table'").fetchone()
+        for index in range(64 - count):
+            conn.execute(f'CREATE TABLE "filler {index}"(x)')
+        assert observe(conn, True)["state"] == "clear"
+        conn.execute('CREATE TABLE "the sixty-fifth"(x)')
+        assert observe(conn, True)["generation"] == "structurally-unknown"
+        assert observe(conn, False)["state"] == "clear"

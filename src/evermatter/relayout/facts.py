@@ -106,10 +106,10 @@ def read_fact(path: str, data: bytes | None) -> PageFact:
     # A text-mode read translates newlines before it parses; the bytes path parses the same text.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     try:
-        frontmatter, body, block = vault.parse_frontmatter(text)
-    except vault.MALFORMED_FRONTMATTER_ERRORS as error:
-        # YAML reads an impossible date as a ValueError and `!!bool maybe` as a KeyError; the type name tells them apart.
-        raise FrontmatterUnread(path, f"{type(error).__name__}: {error}") from error
+        frontmatter, body, block = vault.parse_frontmatter(text, reject_invalid_values=True)
+    except vault.FrontmatterError as error:
+        # The reader's reason excludes the rejected value, which can contain a secret.
+        raise FrontmatterUnread(path, str(error)) from None
     pointers: list[tuple[str, str]] = []
     for key in originals.SCALAR_POINTERS:
         value = frontmatter.get(key)

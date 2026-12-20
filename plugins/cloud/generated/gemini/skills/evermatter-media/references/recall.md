@@ -9,8 +9,11 @@ recall, for a packet that leaves the turn open, and for retrieval diagnostics.
 fused into one ranking. A natural-language query reaches pages that do not contain its words.
 
 - **Exact lookups.** For a name, a code identifier or an exact phrase, use
-  `search_memory(query="<term>", options={"mode": "keyword"})`. It returns no hit rather than a fuzzy one.
-  The `vector` mode is a diagnostic aid.
+  `search_memory(query="<term>", options={"mode": "keyword"})`. Quote a phrase of two or more words:
+  a single word or a quoted phrase returns no hit rather than a fuzzy one, and unquoted words can match in part.
+  A quoted phrase that a page breaks over two lines does not match, so try without the quotes before you call it absent.
+  A hit without the literal query carries `match`: `partial`, or `successor` with the superseded page it
+  replaces in `of`. The `vector` mode is a diagnostic aid.
 - **Scope.** Search covers the managed root. `options={"scope": "vault"}` covers the whole vault,
   and `options={"widen_outside_kb": true}` keeps some places for pages outside it. Neither overrides
   governance.
@@ -59,8 +62,10 @@ A hit on a recording, image or document names the original file. Treat the file 
 the matched transcript or text as the reason. A purely visual hit matched the picture, not text. A
 video hit names the time of the matching frame. To see it, call
 `inspect_memory(operation="media.video", arguments={"path": "<video>", "start_sec": 0, "end_sec": 30})`
-around that time, after one overview call. To see an image, use `media.image`. To give the person
-the original, see [tools](tools.md#recover-a-stored-original).
+around that time, after one overview call, or pass `"at_sec"` for the one frame on screen then. A recording
+hit names the matched moment in `transcript_match_at`; `media.audio` measures the seconds around it and returns
+a link that downloads them as a file the person can play. To see an image, use `media.image`. To give the person the original, see
+[tools](tools.md#recover-a-stored-original).
 
 ## Read what the packet leaves open
 
@@ -112,6 +117,11 @@ after activation, use `search_memory` and then `read_page` on selected refs.
 - **Recorded positions.** A `positions` block holds the person's own recorded positions on the pages
   in reach. When the turn bears on one, follow the block's `about` passage. An empty or unavailable
   block does not mean that the person holds no position.
+- **Rules in force.** A `standing_rules` block holds the decisions, constraints and other rules recorded
+  on the pages the turn's leads reached, each with its page and, when it replaced an earlier entry there,
+  that entry as `replaced`. Follow the block's `about` passage. Apply a rule that settles the turn and
+  name its title and date; do not ask the question again. When `supersession` is `unchecked`, a later
+  change may not be shown. A `partial` or `unavailable` block means rules may exist that are not shown.
 - **Recent context.** `recent_context` leads every packet, abstained ones too. It is chosen by
   recency, not by the turn. Its date marks the last contact, not the event. A recap entry carries its
   `episode` key; open it with `read_page`. Pass `session` or `workspace` so that this conversation's

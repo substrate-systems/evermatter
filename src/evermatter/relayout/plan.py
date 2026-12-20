@@ -32,7 +32,7 @@ import posixpath
 import time
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 from .. import (
@@ -50,10 +50,10 @@ from .. import (
 from ..cli_ops import OpError
 from ..held_fs import vault_name_key
 from ..vault_store import read
-from . import alternatives, collection_move, part_move, repoint, reverse, reverse_links
-from .disclosure import Disclosure
+from . import alternatives, collection_move, journal, part_move, repoint, reverse, reverse_links
+from .disclosure import Disclosure, read_policy
 from .disclosure import build as build_disclosure
-from .facts import PageFact
+from .facts import FrontmatterUnread, PageFact, read_fact
 from .inventory import Inventory, open_inventory
 from .links import LinkRewriter, LinkScan
 from .pointers import PointerEdit, PointerNote, PointerPlan, plan_pointers
@@ -133,7 +133,7 @@ class RelayoutPlan:
     registry: layout.Registry
     unmappable: tuple[layout.Unmappable, ...]
     unregistered_folders: tuple[tuple[str, int], ...]
-    #: Generated navigation pages directly in `Notes/` that keep that folder in `root`, such as the nested hub.
+    #: Other generated navigation pages directly in `Notes/`, which keep that folder in `root`.
     kept_in_notes: tuple[str, ...]
     #: Pages directly in `Notes/` that move to the vault root, where `root` has no `Notes/` level.
     moved_from_notes: tuple[str, ...]
@@ -149,6 +149,7 @@ class RelayoutPlan:
     restored_from: Mapping[str, str] = field(default_factory=dict)
     retired: tuple[str, ...] = ()
     restored: tuple[str, ...] = ()
+    restored_facts: Mapping[str, PageFact] = field(default_factory=dict)
     collection_links: LinkScan = field(default_factory=LinkScan)
     collection_pointers: tuple[PointerEdit, ...] = ()
     preview_digest: str | None = None
@@ -393,11 +394,20 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
         restorations = {}
         retired: tuple[str, ...] = ()
         restored: tuple[str, ...] = ()
+        restored_bytes: dict[str, bytes] = {}
+        restored_facts: dict[str, PageFact] = {}
+        policy_read = read_policy(root)
         if wanted is layout.Layout.NESTED:
             reverts, rows, audit = inventory.prior_layout_move()
             recorded = reverse.restored_paths(rows, inventory.managed, facts)
             restorations = reverse_links.recorded_pages(audit, recorded)
             restored = tuple(sorted(audit.get("retired", {})))
+            restored_bytes = journal.kept_pages(audit, restored)
+            for path, body in restored_bytes.items():
+                try:
+                    restored_facts[path] = read_fact(path, body)
+                except FrontmatterUnread as error:
+                    raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the audited frontmatter for {path}.") from error
             projects = project_keys.load_project_registry(root)
             placements = [
                 reverse.placement(root, item, facts.get(item.path), recorded.get(item.path), registry, projects)
@@ -405,8 +415,17 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
             ]
         else:
             placements = _place_all(inventory, facts, registry)
-            retired = tuple(sorted(placement.current_path for placement in placements if _is_hub(placement)))
-            placements = [placement for placement in placements if placement.current_path not in retired]
+            hubs = tuple(placement.current_path for placement in placements if _is_hub(placement))
+            policy = policy_read[1]
+            if hubs and policy is not None and policy.class_scope_ids:
+                # The stored lineage follows a move. An absent hub has no live class proof when it is restored.
+                placements = [
+                    replace(placement, new_dir="", stem=note_types.ROOT_NOTES_HUB_STEM)
+                    if placement.current_path in hubs else placement for placement in placements
+                ]
+            else:
+                retired = tuple(sorted(hubs))
+                placements = [placement for placement in placements if placement.current_path not in retired]
         allocations = layout.allocate(placements)
         moved = layout.final_paths(placements, allocations)
         path_conflicts = _restored_conflicts(moved, restored)
@@ -585,8 +604,9 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
             restored_from=recorded,
             retired=retired,
             restored=restored,
+            restored_facts=restored_facts,
         )
-        result.disclosure = build_disclosure(result, root)
+        result.disclosure = build_disclosure(result, root, policy_read=policy_read, restored_bytes=restored_bytes)
         marks["disclosure"] = time.monotonic()
         stages = list(marks.items())
         timings = {

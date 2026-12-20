@@ -11,7 +11,7 @@ import math
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import mcp.types
@@ -22,6 +22,7 @@ from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Re
 
 from . import runtime_readiness as runtime_readiness_module
 from . import tool_surface as tool_surface_module
+from .service_ingress import READINESS_PATH, local_probe
 from .session_oauth import OAUTH_AUTHORIZATION_SCOPES, OAUTH_RESOURCE_SCOPES
 
 log = logging.getLogger(__name__)
@@ -104,8 +105,6 @@ HEALTH_SNAPSHOT_TTL_SECONDS = 60.0
 # A refresh in flight longer than this means a read is wedged (a hung
 # filesystem): /health then answers 503 instead of serving a stale 200.
 HEALTH_REFRESH_WEDGED_SECONDS = 120.0
-# The readiness route. A Cloud cell also serves it on its health-only port (`cloud_health`).
-READINESS_PATH = "/health/ready"
 # How long a ready proof answers `/health/ready` before a probe proves again.
 # A not-ready proof is never reused. The kubelet probes every 5 s, and each
 # proof costs a coordination thread, a catalogue open and a log-directory write.
@@ -115,6 +114,8 @@ READINESS_SUCCESS_TTL_SECONDS = 30.0
 # shared with every synchronous tool call, so slow calls would queue readiness
 # behind them and make a busy cell look NotReady.
 _READINESS_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="exomem-readiness")
+# Cell readiness has a two-second poll deadline. Parser diagnostics share only the first 100 ms of the proof.
+_PARSER_PROBE_SECONDS = 0.1
 
 
 def _read_install_provenance() -> dict[str, object] | None:
@@ -237,6 +238,28 @@ def register_health_routes(
     # measurement began, and the payload. Only a ready proof is kept, and only while no
     # transition this process made could have outdated it.
     ready_proofs: dict[object, tuple[tuple[int, int], float, dict]] = {}
+    parser_flight: Future[dict | None] | None = None
+    parser_waiter: asyncio.Future[dict | None] | None = None
+
+    def _parser_probe(vault: Path) -> asyncio.Future[dict | None]:
+        nonlocal parser_flight, parser_waiter
+        if parser_flight is None or parser_flight.done():
+            probe: Future[dict | None] = Future()
+
+            def measure() -> None:
+                probe.set_result(runtime_readiness_module.measure_parser_pass(vault))
+
+            # A stalled store read neither queues more work nor holds the service open on exit.
+            parser_flight = probe
+            parser_waiter = None
+            try:
+                threading.Thread(target=measure, name="exomem-parser-probe", daemon=True).start()
+            except RuntimeError:
+                probe.set_result(runtime_readiness_module.public_parser_pass(None))
+        if parser_waiter is None or parser_waiter.get_loop() is not asyncio.get_running_loop():
+            # Share the bridge as well as the read so timed-out polls leave no callbacks behind.
+            parser_waiter = asyncio.wrap_future(parser_flight)
+        return parser_waiter
 
     def _reusable(snapshot: object) -> bool:
         if not isinstance(snapshot, dict) or snapshot.get("status") != "ready":
@@ -360,13 +383,16 @@ def register_health_routes(
         )
 
     @mcp_app.custom_route(READINESS_PATH, methods=["GET"])
-    async def _runtime_ready(request: Request) -> JSONResponse:  # noqa: ARG001
+    async def _runtime_ready(request: Request) -> JSONResponse:
         """Content-free admission probe; liveness remains the separate /health route.
 
         A ready proof answers later probes for up to
         `READINESS_SUCCESS_TTL_SECONDS`, and `proof_age_seconds` says how old the
         answer is. A not-ready proof, or one reporting a catalogue lag, is never
         reused."""
+        parser_deadline = time.monotonic() + _PARSER_PROBE_SECONDS
+        configured_vault = runtime_readiness_module.configured_vault_path()
+        parser = _parser_probe(configured_vault) if configured_vault is not None else None
         traffic = _record_health_probe()
         digest = getattr(mcp_app, "_evermatter_tool_surface_sha256", None)
         if digest is None:
@@ -393,6 +419,16 @@ def register_health_routes(
             # this handler has already answered.
             _keep_if_reusable(digest, token, started, snapshot)
         payload = dict(snapshot)
+        retrieval = payload.get("retrieval")
+        if isinstance(retrieval, dict) and parser is not None:
+            remaining = parser_deadline - time.monotonic()
+            if remaining > 0 and not parser.done():
+                await asyncio.wait({parser}, timeout=remaining)
+            progress = parser.result() if parser.done() else runtime_readiness_module.public_parser_pass(None)
+            if progress is not None:
+                # The shared proof excludes parser diagnostics. Only a proven local peer gets the figures.
+                visible = progress if local_probe(request.scope) else {"state": progress["state"]}
+                payload["retrieval"] = {**retrieval, "parser_pass": visible}
         # This probe's own counters, whichever proof answers it.
         if "traffic" in payload:
             payload["traffic"] = dict(traffic)

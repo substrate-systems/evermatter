@@ -22,9 +22,12 @@ import yaml
 
 from .. import (
     archive_members,
+    collection_profiles,
+    collection_refs,
     knowledge_packs,
     memory_refs,
     page_lineage,
+    record_formats,
     reserved_paths,
     vault,
     vault_skills,
@@ -64,13 +67,17 @@ KINDS = (KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY)  # nosemgrep: ep-word-set
 #: The one verb a vocabulary part holds; the registry's delta grammar fixes the name.
 UPSERT = "upsert"
 
-# Keys the system writes into a page or a manifest: identity (both spellings `memory_refs` reads), the store's view
-# stamp, timestamps and the audit heads. A pack never carries them, because the target vault assigns them.
-SYSTEM_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, *page_lineage.FIELDS, "exomem_view", "created", "updated", "record_audit", "plan_audit"})  # nosemgrep: ep-word-set -- system keys fixed by the page and manifest formats.
+# Keys the system writes into a page or a manifest: identity (both spellings `memory_refs` reads), page lineage, the
+# created and updated times, each profile's audit head and the view stamp, all read from their owners. A pack never
+# carries them, because the target vault assigns them.
+SYSTEM_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, *page_lineage.FIELDS, vault.CREATED_FIELD, vault.UPDATED_FIELD,
+                         *(profile.manifest_audit_property for profile in collection_profiles.PROFILES.values()),
+                         record_formats.VIEW_STAMP_FIELD})
 #: The key a collection manifest uses for storage: the target vault decides it, so a pack never declares it.
 STORAGE_KEY = "storage"
 #: Keys only a stored row carries, so a part file that holds one is a row and no manifest. The record format fixes them.
-ROW_KEYS = frozenset({"record_id", "collection_id", "item_version"})  # nosemgrep: ep-word-set -- row keys fixed by the record format.
+ROW_KEYS = frozenset({collection_profiles.RECORDS_PROFILE.item_id_property, collection_refs.ITEM_VERSION_COLUMN,
+                      record_formats.COLLECTION_ID_FIELD})
 SKILL_FILE_NAME = vault_skills.SKILL_FILE
 STATUS_KEY = "status"
 
@@ -377,6 +384,11 @@ def _managed_path(part_id: str, value: object) -> str:
             or any(piece.casefold() in skipped or not find_corpus.walk_name_admits(piece, directory=True) for piece in pieces)
             or reserved_paths.classify_logical(kbdir.managed_join(path)).blocked):
         raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the path {path!r}, which is a protected place.", fix, part=part_id, path=path)
+    # The classifier above answers that a name only an existing file may hold is ordinary; an install creates the
+    # part's folder, so the new-name rule refuses it here.
+    if reserved_paths.kept_as_written(path):
+        raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the path {path!r}, which holds a character, such as a "
+                        "full-width colon, that a new folder name may not hold.", fix, part=part_id, path=path)
     return path
 
 

@@ -57,16 +57,29 @@ NEXT_STEP = (
     ("If it holds this save, settle it as landed with {call}.", True),
     ("If it does not, send the same call again, unchanged.", False),
 )
-#: Read-first replies require a new message after the person hears what the target holds.
+#: The last step of a kept save that a redeem left unknown. Redeem refuses that row until the person confirms it as not
+#: landed (decision 12), so "send the same call again" would be refused.
+REDEEM_STEP = (
+    "If it does not, prepare its settlement as not landed with {call} for the person to confirm, "
+    "then redeem the kept save once.",
+    True,
+)
+#: Read-first replies separate a save the agent sent in this conversation from one an earlier conversation left. Its
+#: own save waits for the person's next message, because the first write may still land late and a resend in the same
+#: reply could apply it twice. An earlier conversation's save is decided by the person's current request, which the
+#: agent can see; worded around what the person "has heard", an agent in a later conversation paused even when asked.
 READ_FIRST_PAUSE = (
-    "If the change is absent, tell the person only what the target says now and end your reply. "
-    "Leave any kept copy of this change for review. Wait for their next message."
+    "If the change is absent and you sent this save in this conversation, tell the person only what the target says "
+    "now and end your reply. Leave any kept copy of this change for review."
 )
 READ_FIRST_CONFIRMATION = (
     (READ_FIRST_PAUSE, False),
-    ("If that new message asks for the change again or says to drop it, first settle the earlier save as superseded "
-     "with {call}.", True),
-    ("Send the change once only if that new message asks for it again.", False),
+    ("If the person then asks for the change again or says to drop it, or this save came from an earlier "
+     "conversation and the person's current request asks for this change or says to drop it, first settle the "
+     "earlier save as superseded with {call}.", True),
+    # Part of the settling sequence: a save that no row keeps has no earlier save to settle, and this line after
+    # "end your reply" would read as leave to resend in the same reply, where nothing holds the call.
+    ("Then send the change once, only if that request asks for it.", True),
 )
 #: The line of a read-first save, whose target may have changed after it (decision 3): the person decides.
 READ_FIRST_READ = "Read {title} and tell the person what it holds now."
@@ -96,12 +109,15 @@ def _worded(sentences: Any, title: Any) -> str:
     return " ".join(text[:1].upper() + text[1:] for text in filled)
 
 
-def unknown_step(title: Any, *, read_first: bool, kept: bool = True) -> str:
+def unknown_step(title: Any, *, read_first: bool, kept: bool = True, redeemed: bool = False) -> str:
     """The step of a save whose outcome is not known: `READ_FIRST_STEP` or `NEXT_STEP`.
 
-    `kept` is false where no row holds the save, so it names no settlement.
+    `kept` is false where no row holds the save, so it names no settlement. `redeemed` is true for a kept save that
+    a redeem left unknown: a second redeem is refused until the row is settled, so its last step is `REDEEM_STEP`.
     """
     steps = READ_FIRST_STEP if read_first else NEXT_STEP
+    if redeemed and not read_first:
+        steps = (*NEXT_STEP[:-1], REDEEM_STEP)
     return _worded((text for text, settles in steps if kept or not settles), title)
 
 
@@ -433,8 +449,9 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
     if outcome == LANDED:
         summary = "Settled: the save landed, so its entry is closed."
     else:
-        summary = ("Settled as superseded: the earlier save leaves the open saves. Send the change once only if the "
-                   "person asked for it again after you told them what the target holds.")
+        summary = ("Settled as superseded: the earlier save leaves the open saves. Send the change once now, only "
+                   "if the person asked for it after hearing what the target holds, or if the save came from an "
+                   "earlier conversation and the person's current request asks for it.")
     return {"user_summary": summary, "settled": {"ref": ref, "outcome": outcome}}
 
 

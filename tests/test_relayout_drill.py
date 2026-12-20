@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import resource
 import time
 import tracemalloc
 from pathlib import Path
@@ -81,6 +80,9 @@ def generate(root: Path, pages: int) -> tuple[int, int, int]:
 def test_the_plan_of_a_large_vault_costs_at_most_twice_a_cold_lexical_build(tmp_path, monkeypatch):
     if not PAGES:
         pytest.skip("Explicit drill: set EVERMATTER_RELAYOUT_DRILL_PAGES to the page count")
+    # resource is POSIX-only; importing it here keeps the module collectable on Windows.
+    import resource
+
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     vault_root = tmp_path / "vault"
     generated_files, generated_links, body_bytes = generate(vault_root, PAGES)

@@ -27,12 +27,14 @@ from typing import Any
 from . import (
     access,
     indexes,
+    lifecycle_statuses,
     memory_refs,
     note_types,
     relation_review,
     semantic_contract,
     semantic_writes,
     temporal,
+    vault_skills,
 )
 from . import vault as vault_module
 from .reserved_paths import ReservedPathLeafError, inspect_generic_path
@@ -47,6 +49,7 @@ from .vault import (
     in_append_only_tree,
     in_curated_tree,
     kb_root,
+    kept_name_refusal,
     normalize_body_wikilinks,
     plan_log_writes,
     read_guarded_text,
@@ -130,12 +133,16 @@ def create_file(
     except ValueError as error:
         raise CreateFileError(code="WRITE_REFUSED", reason="target is unavailable") from error
 
+    kept: str | None = None
     try:
         inspect_generic_path(vault_root, rel_path)
     except ReservedPathLeafError as error:
         if error.code != "MISSING":
             code = "RESERVED_PATH" if error.code == "RESERVED_PATH" else "UNSAFE_PATH"
-            raise CreateFileError(code=code, reason="generic destination is unavailable") from error
+            # Whether a page already holds the name is not probed: one text serves a new file and an existing page.
+            kept = kept_name_refusal(rel_path, action=None) if code == "UNSAFE_PATH" else None
+            if kept is None:
+                raise CreateFileError(code=code, reason="generic destination is unavailable") from error
 
     append_only = in_append_only_tree(rel_path)
     if append_only:
@@ -153,6 +160,9 @@ def create_file(
     access_reason = access.writable_reason(vault_root, rel_path)
     if access_reason is not None:
         raise CreateFileError(code="READONLY_PROTECTED", reason=access_reason)
+    # After the refusals no caller can override, so the rename it names never meets one; before curated's override.
+    if kept is not None:
+        raise CreateFileError(code="UNSAFE_PATH", reason=kept)
 
     curated = in_curated_tree(rel_path)
     if curated and not allow_curated:
@@ -279,8 +289,8 @@ def create_file(
 
     if frontmatter is not None:
         fm = dict(frontmatter)
-        fm.setdefault("created", stamp_iso)
-        fm.setdefault("updated", stamp_iso)
+        fm.setdefault(vault_module.CREATED_FIELD, stamp_iso)
+        fm.setdefault(vault_module.UPDATED_FIELD, stamp_iso)
         fm_block = serialize_frontmatter(fm)
         body = content if content.endswith("\n") else content + "\n"
         full_text = f"---\n{fm_block}\n---\n{body}"
@@ -300,6 +310,18 @@ def create_file(
             _field, reason = excluded
             raise CreateFileError(code=EXCLUDED_FIELD_CODE, reason=reason)
 
+    if is_markdown and vault_skills.is_skill_file(rel_path):
+        stored_frontmatter = vault_module.parse_frontmatter(existing_text)[0] if existing_text is not None else None
+        written_frontmatter = vault_module.parse_frontmatter(full_text)[0]
+        refusal = vault_skills.policy_refusal(written_frontmatter, stored_frontmatter)
+        if refusal is not None:
+            raise CreateFileError(code="INVALID_SKILL_KEYS", reason=refusal)
+        refusal = vault_skills.status_refusal(
+            lifecycle_statuses.Basis(vault_root), rel_path, written_frontmatter, stored_frontmatter
+        )
+        if refusal is not None:
+            raise CreateFileError(code="INVALID_SKILL_STATUS", reason=refusal)
+
     if existing_file and overwrite and is_markdown and existing_text is not None:
         _guard_tier2_stable_identity(existing_text, full_text, note_types.Basis(vault_root))
 
@@ -316,8 +338,12 @@ def create_file(
             .resolve(semantic_contract.normalized_compiled_type(fm.get("type")))
             .require()
         )
-        # A pack tracks a created skill through moves even when the skill has no compiled note type.
-        if _assign_identity or (definition is not None and note_types.compiled(definition)):
+        # A pack tracks a created skill through moves even when the skill has no compiled note type. Any skill page
+        # and any Markdown in a skill's folder carries an id too, so its history records each change for a revert.
+        skill_page = vault_skills.tracked_page(vault_root, rel_path, fm)
+        if skill_page:
+            full_text = vault_skills.with_frontmatter(full_text)
+        if _assign_identity or skill_page or (definition is not None and note_types.compiled(definition)):
             try:
                 full_text, identity = memory_refs.add_id_to_markdown(
                     full_text, identity or _assign_identity or memory_refs.new_id()
@@ -366,7 +392,7 @@ def create_file(
         token = creation_token
         try:
             if not validate_only:
-                semantic_writes.require_profile_preview(vault_root, fm.get("type"), previewed=draft_hash is not None)
+                semantic_writes.require_profile_preview(vault_root, fm.get("type"), previewed=draft_hash is not None, step="create")
             preflight = semantic_writes.preflight_creation(
                 vault_root,
                 path=rel_path,

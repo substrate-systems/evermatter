@@ -1861,7 +1861,8 @@ the new one. A restricted caller never gets the owner's map: its packet is built
 The `budget` block has two sizes. `used_chars` is the prose the packet charges against `max_chars`.
 `serialized_chars` is the length of the packet as the cell builds it, in compact JSON, without the
 `serialized_chars` field itself. A Cloud cell adds its `service_notice` and `update_notice` fields to
-the reply after that count, so the count excludes both. A map item omits `topics` when it has none, and omits
+the reply after that count, and every MCP reply adds its `store` block after it, so the count
+excludes all three. A map item omits `topics` when it has none, and omits
 `lifecycle_class` and `state` when they are unset.
 
 A client that holds the current map can send its `continuity` token back. When the map that the
@@ -2156,9 +2157,43 @@ A client then points at `http://127.0.0.1:8764/mcp` with
   the key it lifts from `service.env` when the local request fails.
 - `evermatter agenda` prints the owner's whole agenda as one JSON object, for
   a script: every open item by part, exact counts, and what the service could
-  not check. It reads `EVERMATTER_LOCAL_TOKEN_FILE`, and `EVERMATTER_LOCAL_PORT`
-  from its environment or `service.env`. It opens no vault. `--deadline SECONDS`
-  ends the call sooner; the default and the maximum is 18 seconds.
+  not check. It reads `EVERMATTER_LOCAL_PORT` from its environment or
+  `service.env`. It opens no vault. `--deadline SECONDS` ends the call sooner;
+  the default and the maximum is 18 seconds.
+  - With `EVERMATTER_LOCAL_TOKEN_FILE` set, the command sends that token.
+  - Without it, a script needs no token file. The command opens its own local
+    session for the one call, labelled `agenda-read`, through the same
+    authority as `evermatter auth issue-local`. The session expires 15 seconds
+    after the call's deadline. The command ends it after the answer, and keeps
+    its token in memory only.
+  - The command reads the session settings (`EVERMATTER_JWT_SIGNING_KEY`,
+    `EVERMATTER_GITHUB_USER_ID`, `EVERMATTER_GITHUB_USERNAME` and any shared
+    session storage) from its environment, else from `service.env`. So it runs
+    as the service's user: unless `service.env` names shared session storage,
+    another user keeps its own session store, so the service refuses its
+    session even when that user can read `service.env`.
+  - The signing key can forge any owner session. Use the command's own
+    session only for a script that runs as the service's user. Give a script
+    under another user, or in a sandbox, a token file instead, never the key.
+  - When the command cannot open its session, it answers
+    `LOCAL_SESSION_UNAVAILABLE`, names what failed, and tells you to set a
+    token file or run it as the service's user. When it
+    cannot end the session, it keeps the answer and adds
+    `diagnostics.local_session` with the session id; the session still
+    expires by itself.
+  - When the service refuses the command's own session, it answers
+    `LOCAL_SERVICE_REFUSED` with cause `session_settings_differ`. Unset any
+    session setting your environment exports, since it overrides
+    `service.env`; restart the service if `service.env` changed after it
+    started; or run the command as the service's user.
+  - Each call revokes and deletes its session after the answer, and removes
+    up to three ended sessions that killed runs left. So repeated calls
+    leave no records behind.
+  - The whole call, the session's setup and cleanup included, ends by the
+    deadline while the session store answers. A session store that stops
+    answering, such as one on a hung mount, holds the command, and nothing
+    prints until it answers. Any unexpected failure prints one JSON error envelope with
+    `AGENDA_READ_FAILED`, never a traceback.
 - `evermatter attach <file> --scope <scope> --category <category>` sends a file's
   bytes to the local `/upload` and prints the handle the service returns. It
   reads `EVERMATTER_LOCAL_TOKEN_FILE` and `EVERMATTER_LOCAL_PORT`, or `--token-file` and

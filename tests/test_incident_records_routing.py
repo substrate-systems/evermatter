@@ -606,6 +606,26 @@ def test_light_and_off_hold_for_review(
     assert "record_memory" not in delivered and "question" not in delivered
 
 
+@pytest.mark.parametrize(("value", "expected"), [("off", "hold"), ("advisory", "ask")])
+def test_a_quieted_domain_caps_what_the_maximal_level_does_with_a_strong_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, expected: str
+) -> None:
+    """A failure note in a domain the owner quieted must not be filed on its own, however high the involvement level is."""
+    from test_capture_scopes import write_domains
+
+    _write_incidents(tmp_path)
+    due_state.reconcile(tmp_path, now=NOW)
+    write_domains(tmp_path, health={"label": "Health", "proactive_capture": value})
+    state = _routed_state(tmp_path)
+    state.frontmatter = {**state.frontmatter, "topics": ["health"]}
+
+    delivered = _deliver(tmp_path, monkeypatch, "maximal", state=state)
+
+    assert delivered is not None and delivered["disposition"] == expected
+    assert "record_memory" not in delivered or expected == "ask"
+    assert ("question" in delivered) is (expected == "ask")
+
+
 def test_a_recurrence_appends_an_occurrence_to_the_existing_item(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1956,7 +1976,7 @@ def test_a_switched_off_skill_is_no_capture_method_until_its_status_is_live(vaul
 
     _write_skill_method(vault)
     assert capture_method.resolve(vault, SKILL_METHOD) == capture_method.CaptureMethod(
-        path=SKILL_METHOD, ref=SKILL_METHOD_REF, title="Dock capture"
+        path=SKILL_METHOD, ref=SKILL_METHOD_REF, title="dock-capture"
     )
 
     _write_skill_method(vault, status=lifecycle_statuses.pack_status_for_class("retired"))

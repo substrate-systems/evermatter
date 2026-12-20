@@ -411,24 +411,6 @@ def _session_metadata(
 _LOCAL_CLIENT_LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}", re.ASCII)
 
 
-def _local_owner_identity():
-    """The owner identity a local session is issued for.
-
-    The configured sign-in account, so the allowed-account recheck applies to
-    local sessions exactly as it does to remote ones.
-    """
-    from .auth_sessions import SessionIdentity
-
-    raw_id = os.environ.get("EVERMATTER_GITHUB_USER_ID", "").strip()
-    login = os.environ.get("EVERMATTER_GITHUB_USERNAME", "").strip()
-    if not raw_id.isascii() or not raw_id.isdigit() or not login:
-        raise ValueError(
-            "issue-local needs EVERMATTER_GITHUB_USER_ID and EVERMATTER_GITHUB_USERNAME "
-            "(the owner identity)"
-        )
-    return SessionIdentity(github_user_id=int(raw_id), github_login=login)
-
-
 def _write_private_token(path: Path, bearer: str) -> None:
     """Create `path` exclusively, owner-only, and write the bearer to it."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -464,8 +446,9 @@ def _issue_local_main(args: argparse.Namespace) -> int:
     env_compat.promote_legacy()
     try:
         from .server_auth import build_local_session_authority
+        from .session_settings import local_owner_identity
 
-        identity = _local_owner_identity()
+        identity = local_owner_identity()
         authority = build_local_session_authority()
     except (SessionStoreUnavailable, OSError):
         print(
@@ -1258,6 +1241,8 @@ def _send_upload_session(
     except (OSError, ValueError, KeyError, TypeError):
         session = None
     if session is not None:
+        # The upload secret stays on one spelling: the Cloud gateway rewrites that header into a capsule-bound
+        # value, so a second spelling could carry a different value, and a reader refuses a conflicting pair.
         held = client.head(url, headers={**tus, upload_sessions.SECRET_HEADER: secret})
         if delegated and held.status_code == 410:
             # HEAD also returns 410 for a retained failed record. GET can still give its exact failure.
@@ -1611,11 +1596,11 @@ def _backfill_media_main(argv: list[str]) -> int:
 
     # Ordinary CLI entry is a read-only placement gate. Legacy state must be
     # moved by the explicit offline maintenance command before stores open.
-    state_migration.require_vault_state_ready(Path(args.vault).expanduser())
-    cli_fence.require("backfill-media", Path(args.vault).expanduser())
+    state_migration.require_vault_state_ready(Path(args.vault).expanduser().resolve())
+    cli_fence.require("backfill-media", Path(args.vault).expanduser().resolve())
 
     backfill.backfill_media(
-        Path(args.vault).expanduser(),
+        Path(args.vault).expanduser().resolve(),
         do_ocr=not args.no_ocr,
         do_clip=not args.no_clip,
         rediarize=args.rediarize,
@@ -1685,10 +1670,10 @@ def _index_main(argv: list[str]) -> int:
 
     # Placement must resolve before even the graph-owner probe reads its
     # coordination state.
-    state_migration.require_vault_state_ready(Path(args.vault).expanduser())
-    cli_fence.require("index", Path(args.vault).expanduser())
+    state_migration.require_vault_state_ready(Path(args.vault).expanduser().resolve())
+    cli_fence.require("index", Path(args.vault).expanduser().resolve())
 
-    owner = _graph_sync.live_graph_owner(Path(args.vault).expanduser())
+    owner = _graph_sync.live_graph_owner(Path(args.vault).expanduser().resolve())
     if owner is not None:
         print(
             "index: refusing to start — a live service currently owns graph work "
@@ -1739,7 +1724,7 @@ def _index_main(argv: list[str]) -> int:
             )
             return 1
 
-    vault_root = Path(args.vault).expanduser()
+    vault_root = Path(args.vault).expanduser().resolve()
     stats = embeddings.index_incremental(
         vault_root,
         batch_size=max(1, args.batch_size),
@@ -1878,6 +1863,7 @@ def _mode_main(argv: list[str]) -> int:
         )
         policy = mode_mod.resolved()
         policy["idle_cpu_cache_release"] = mode_mod.idle_cpu_cache_release()
+        policy["preload_reranker"] = mode_mod.preload_reranker()
         policy["source"] = source
         policy["config_path"] = str(mode_mod.config_path())
         if args.json:
@@ -1885,6 +1871,7 @@ def _mode_main(argv: list[str]) -> int:
         else:
             print(f"mode: {policy['mode']}  (source: {source})")
             print(f"  preload_models:          {policy['preload_models']}")
+            print(f"  preload_reranker:        {policy['preload_reranker']}")
             print(f"  preload_cpu_caches:      {policy['preload_cpu_caches']}")
             print(f"  retain_cpu_caches:       {policy['retain_cpu_caches']}")
             print(f"  idle_cpu_cache_release:  {policy['idle_cpu_cache_release']}")
@@ -1958,7 +1945,7 @@ def _dreamer_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     if args.action == "status":
-        vault_root = Path(args.vault).expanduser() if args.vault else None
+        vault_root = Path(args.vault).expanduser().resolve() if args.vault else None
         status = dreamer.status(vault_root)
         if args.json:
             print(json.dumps(status))
@@ -2022,7 +2009,7 @@ def _status_main(argv: list[str]) -> int:
 
     from . import layout_report, resource_status, state_migration
 
-    vault_root = Path(args.vault).expanduser() if args.vault else None
+    vault_root = Path(args.vault).expanduser().resolve() if args.vault else None
     if vault_root is not None:
         state_migration.require_vault_state_ready(vault_root)
     status = resource_status.collect(vault_root)
@@ -2283,7 +2270,7 @@ def _relations_main(argv: list[str]) -> int:
                     "VAULT_REQUIRED: no managed service answered; pass --vault or set "
                     "EVERMATTER_VAULT_PATH"
                 )
-            vault_root = Path(vault).expanduser()
+            vault_root = Path(vault).expanduser().resolve()
             served_by = "local-snapshot"
             from .vault_store import cli_fence
 
@@ -2409,7 +2396,7 @@ def _warm_main(argv: list[str]) -> int:
 
     from . import embedding_backend, embeddings
 
-    vault_root = Path(args.vault).expanduser() if args.vault else None
+    vault_root = Path(args.vault).expanduser().resolve() if args.vault else None
     if vault_root is not None:
         from . import state_migration
         from .vault_store import cli_fence
@@ -2509,7 +2496,7 @@ def _speaker_vault(args) -> Path:
     from . import state_migration
     from .vault import resolve_vault
 
-    root = Path(args.vault).expanduser() if args.vault else resolve_vault()
+    root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
     state_migration.require_vault_state_ready(root)
     return root
 
@@ -4051,11 +4038,11 @@ def _init_main(argv: list[str]) -> int:
     from .governance.principal import library_scope
     from .vault_store import cli_fence
 
-    vault = args.vault or os.environ.get("EVERMATTER_VAULT_PATH") or "."
-    cli_fence.require("init", Path(vault))
+    vault = Path(args.vault or os.environ.get("EVERMATTER_VAULT_PATH") or ".").resolve()
+    cli_fence.require("init", vault)
     try:
         with library_scope():
-            report = init_module.init_vault(Path(vault), force=args.force, vault_layout=args.layout)
+            report = init_module.init_vault(vault, force=args.force, vault_layout=args.layout)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
         return 1
@@ -4230,6 +4217,8 @@ def _package_skills_main(argv: list[str]) -> int:
     print("Upload these in the client's settings:")
     print("  claude.ai  -> Settings > Capabilities > Skills > upload")
     print("  ChatGPT    -> Settings > Skills > upload")
+    if report["former_names"]:
+        print(f"If you uploaded a skill under an earlier name, remove it there: {', '.join(report['former_names'])}")
     print("Claude Code and Codex do not need these - run `evermatter install-skill`.")
     return 0
 
@@ -4542,7 +4531,7 @@ def _faces_on_main(argv: list[str]) -> int:
     )
     parser.add_argument("--vault", default=None, help="vault root (default: $EVERMATTER_VAULT_PATH)")
     args = parser.parse_args(argv)
-    root = Path(args.vault).expanduser() if args.vault else resolve_vault()
+    root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
     refusal = face_store.deployment_refusal()
     if refusal is not None:
         error = face_search.faces_unavailable(refusal)
@@ -5190,7 +5179,7 @@ def _simple_adopt_main(argv: list[str]) -> int:
 def _offline_vault_root(vault: str | None) -> Path:
     from .vault import resolve_vault
 
-    return Path(vault).expanduser() if vault is not None else resolve_vault()
+    return Path(vault).expanduser().resolve() if vault is not None else resolve_vault()
 
 
 def _run_offline_state_migration(
@@ -6090,7 +6079,7 @@ def _project_main(argv: list[str]) -> int:
         # The current directory is the repository, never the vault, so there is no default to fall back on.
         print("Error [VAULT_NOT_FOUND]: pass `--vault <path>` or set EVERMATTER_VAULT_PATH to your vault.", file=sys.stderr)
         return 1
-    vault = Path(vault_path).expanduser()
+    vault = Path(vault_path).expanduser().resolve()
     cli_fence.require(f"project {args.action}", vault)
     # A repository with a network `origin` binds by its remote, so every clone is served; anything else binds by folder.
     remote = repository_identity.origin_remote(os.getcwd())
@@ -6186,7 +6175,7 @@ def _media_replicas_main(argv: list[str]) -> int:
     from . import held_fs, media_replicas, media_store, personal_eviction, state_migration
     from .vault_store import cli_fence
 
-    vault = Path(args.vault).expanduser()
+    vault = Path(args.vault).expanduser().resolve()
     state_migration.require_vault_state_ready(vault)
     cli_fence.require("media-replicas", vault)
     try:

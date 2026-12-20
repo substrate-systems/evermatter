@@ -231,6 +231,11 @@ class _Publisher:
                 if failure[1] == replica.HELD_CODE:
                     # Saves continue into the live store; only the vault copy waits for the owner.
                     self.report_held(error.reason)
+                elif getattr(error, "gate_held", False):
+                    # A busy store, or a stop or orderly publication that cancelled the step: expected, and the
+                    # cause names it, so no traceback. The pause above keeps the next gate off the store meanwhile.
+                    (logger.debug if repeated else logger.info)(
+                        "collection store replica publication waits: %s", error.reason)
                 elif repeated:
                     logger.debug("collection store replica publication remains pending", exc_info=True)
                 else:
@@ -307,12 +312,20 @@ class _Publisher:
             self.dirty = None if self.dirty == dirty else (now, self.dirty[1])
 
     def watch(self):
+        from . import replica
         from .takeover import replica_watch_signature
 
-        signature = replica_watch_signature(self.runtime.root)
-        if signature == self.signature:
-            return
-        state = self.runtime.replica_state(signature)
+        # Hashing the replica holds it open, and on Windows that open has no share-delete, so a
+        # publication's delete-access open of the same file is refused (IO_REFUSED). Hash only while
+        # no publication runs; a busy tick keeps the old signature and rechecks. The watch never takes
+        # the publication's serial lock: a coalesced publication that finds it taken skips its window.
+        with replica.watch_turn(self.runtime.root) as free:
+            if not free:
+                return
+            signature = replica_watch_signature(self.runtime.root)
+            if signature == self.signature:
+                return
+            state = self.runtime.replica_state(signature)
         self.signature = signature
         with self.condition:
             self.adopted = state == "adopted"
@@ -1073,10 +1086,17 @@ class CollectionStoreRuntime:
                                     schema_guard=lambda version: self._record_schema(token, version, progress=True)) as writer:
             yield writer
 
+    def _store_thread_server(self):
+        """The store server whose thread serves this runtime, unless the caller is that thread, else None."""
+        with _SERVERS_LOCK:
+            server = next((server for server in _SERVERS.values() if server.runtime is self), None)
+        return None if server is None or server.thread is threading.current_thread() else server
+
     def publish(self, token, *, deadline, stage_new=True):
         """Coalesced publication (A9): verify outside exclusion and revalidate before effects.
 
-        Each boundary step is brief and taken at an idle instant. Each resumed step first
+        Each boundary step is brief and runs between two turns of the store thread, which it
+        holds meanwhile (`StoreServer.publication_turn`). Each resumed step first
         renews the lease with the coordinator, so a host that lost it while copying
         abandons the swap. Returns the published head (possibly older than the live one),
         or None when the store is busy or a verification-only attempt needs a retry.
@@ -1085,30 +1105,43 @@ class CollectionStoreRuntime:
         from ..writer_lease import CollectionStoreHead
 
         manager = self.manager
+        resumed = False
 
         @contextmanager
         def step(patience, cancelled):
-            if patience:
+            nonlocal resumed
+            # Not on the first step, which the tick has just authorised: renewing there would cost one coordinator
+            # round trip and head read per tick attempt.
+            if resumed:
                 try:
                     manager._renew_collection_store(token)
                 except OpError as error:
                     raise connection.CollectionStoreError(
                         "COLLECTION_STORE_LEASE_REQUIRED", "the writer lease was lost during the copy"
                     ) from error
-            with manager._store_publication_window(token, patience=patience, cancelled=cancelled):
-                with self._publication_writer(token, borrow_cached=True) as writer:
-                    yield writer, lambda: self._authority(token, progress=True)
+            resumed = True
+            server = self._store_thread_server()
+            with (nullcontext() if server is None
+                  else server.publication_turn(until=deadline, cancelled=cancelled or (lambda: False))):
+                with manager._store_publication_window(
+                        token, patience=patience, cancelled=cancelled,
+                        waits_on_store=None if server is None else server.waits_for_thread):
+                    with self._publication_writer(token, borrow_cached=True) as writer:
+                        yield writer, lambda: self._authority(token, progress=True)
 
         try:
             result = replica.publish_replica_concurrently(
                 self.root, step=step, deadline=deadline, patience=manager._mutation_timeout_seconds,
-                cancelled=lambda: manager._fencing_token != token or manager._store_closed,
+                cancelled=lambda: (manager._fencing_token != token or manager._store_closed
+                                   or manager._store_release_waiting > 0),
                 # Asks the coordinator, so this copy never removes its stage after the lease is lost.
                 lease=lambda: manager.validate_fencing_token(token),
                 stage_new=stage_new,
+                swap_retry=(WATCH_SECONDS, PUBLISH_INTERVAL_SECONDS),
             )
         except connection.CollectionStoreError as error:
-            if error.code == "COLLECTION_STORE_BUSY":
+            # A step that held the gate and could not drain raises on, so the publisher backs off before gating again.
+            if error.code == "COLLECTION_STORE_BUSY" and not getattr(error, "gate_held", False):
                 return None
             raise
         if not stage_new and result.status == "retry_pending":
@@ -1961,8 +1994,8 @@ def request_corpus_warm(vault_root) -> bool:
 def drains(vault_root) -> bool:
     """Whether a store thread in this process derives ``vault_root``'s rows soon: it runs, its
     store is open, its lease is not idle-released, and it is deriving, between turns that derive
-    first, or running a request, after which its next turn derives. While it runs a unit or a tick,
-    or serves the queue ahead of a cut slice's next one, the rows cannot arrive within a read's wait
+    first, or running a request, after which its next turn derives. While it runs a unit, a publication
+    step or a tick, or serves the queue ahead of a cut slice's next one, the rows cannot arrive within a read's wait
     (``StoreServer.derives_soon``). A read waits for them only when the thread derives soon
     (``vault_store.read.request_snapshot``); otherwise it answers at once from its snapshot and says
     what lags. It takes no lock but the queue's."""
@@ -2232,7 +2265,7 @@ class StoreServer:
         # When each maintenance tick is next due; between two requests the most overdue one runs.
         self._ticks = {
             "create": 0.0, "import": 0.0, "backfill": 0.0, "views": 0.0, "derived": 0.0,
-            "registry": 0.0, "anchors": 0.0, "scopes": 0.0,
+            "registry": 0.0, "anchors": 0.0, "scopes": 0.0, "lineage": 0.0,
         }
         self._scope_retry = None  # when the scope-set pass next tries its unresolved rows, made at its first tick
         self._served_at = 0.0  # when the store thread last finished a request
@@ -2336,6 +2369,46 @@ class StoreServer:
     def call_store_unit(self, work, *, wake_maintenance=True):
         """Return one unit's result, failure and commit observation after checkout cleanup finishes."""
         return self.call(work, wake_maintenance=wake_maintenance, _execution="unit")
+
+    @contextmanager
+    def publication_turn(self, *, until, cancelled):
+        """Hold this thread between two of its turns while one replica publication step runs on the caller.
+
+        The thread borrows the store for each whole request, so under back-to-back requests a step that
+        waits for no borrower never starts. Queued here, the step waits for the turns queued before it,
+        and the requests queued after it wait for the step. The step's work stays on its caller: it
+        leaves the boundary to hash and fsync the copy (`replica._Publisher.outside`), which must not
+        hold this thread. Raises COLLECTION_STORE_BUSY when ``until`` passes, ``cancelled`` fires or the
+        store closes before this thread takes the step; it then never runs.
+        """
+        released = threading.Event()
+        request = _Call(released.wait, wake_maintenance=False, read_only=True, execution="publication",
+                        site="replica_publication")
+        request.checkpoint = None  # no read budget: the step's own patience bounds it
+        with self._condition:
+            request.queued_at = time.monotonic()
+            self._requests.append(request)
+            self._condition.notify_all()
+            # The wait has no shorter bound: the step starts after the turn before it however long that runs.
+            while not request.taken and not self._closed:
+                if cancelled() or (remaining := until - time.monotonic()) <= 0:
+                    self._requests.remove(request)
+                    break
+                self._condition.wait(min(0.05, remaining))
+            # `_close` marks the requests it refuses taken.
+            started = request.taken and not request.done.is_set()
+        if not started:
+            raise connection.CollectionStoreError(
+                "COLLECTION_STORE_BUSY", "the store thread did not reach the publication step")
+        try:
+            yield
+        finally:
+            released.set()
+
+    def waits_for_thread(self, threads):
+        """Whether a request from one of ``threads`` waits in this thread's queue now."""
+        with self._condition:
+            return any(request.thread in threads for request in self._requests)
 
     def read_write_terminal(self, work):
         """Release a write over a snapshot of its store, or queue the same work before it starts."""
@@ -2862,6 +2935,10 @@ class StoreServer:
                 fields["refused"] = 1
                 from ..governance import store as governance_store
 
+                if isinstance(error, governance_store.LineageUnsettled):
+                    raise connection.readers_busy(
+                        "the store is still deciding which items inherit a sensitivity class "
+                        f"({error.reason}); send the same read again in a moment") from None
                 if isinstance(error, governance_store.GovernanceStoreBusy):
                     raise connection.governance_store_busy() from None
                 if sql_profile:
@@ -3647,14 +3724,14 @@ class StoreServer:
 
         True while it derives (`_derive_owed`), between turns, and while it runs a request: a turn
         derives first and takes the queue after, and the next turn starts when the request ends.
-        False while it runs a unit or a tick, which can outlast the read's wait, and between two
-        turns that serve the queue first (`_serves_queue_first`): the derivation then comes after
-        the queued requests, which a read cannot outwait.
+        False while it runs a unit, a publication step or a tick, which can outlast the read's wait,
+        and between two turns that serve the queue first (`_serves_queue_first`): the derivation then
+        comes after the queued requests, which a read cannot outwait.
         """
         with self._condition:
             if self._deriving:
                 return True
-            unit = self._running is not None and self._running.execution == "unit"
+            unit = self._running is not None and self._running.execution in ("unit", "publication")
             return not (unit or self._maintenance_running or self._serves_queue_first())
 
     def _serves_queue_first(self):
@@ -3810,6 +3887,9 @@ class StoreServer:
                     with _store_thread_occupancy(self, request.execution, request.site, request_id, command):
                         if request.execution == "record":
                             self._start_record_request(request)
+                            continue
+                        if request.execution == "publication":
+                            self._hold_for_publication(request)
                             continue
                         self._serve(request)
                     served = self._served_at = time.monotonic()
@@ -4025,6 +4105,16 @@ class StoreServer:
         elif request.attempt is not None and request.attempt.abandoned:
             keep_abandoned_request(request.attempt, request.error)
 
+    def _hold_for_publication(self, request):
+        """Wait, borrowing nothing, until the publication step that queued ``request`` ends (`publication_turn`)."""
+        try:
+            request.work()
+        finally:
+            with self._condition:
+                self._running = None
+                request.done.set()
+                self._condition.notify_all()
+
     def _start_record_request(self, request):
         """Accepted execution owns its slot and inputs after a caller's acknowledgement deadline."""
         from .source_dependencies import request_execution
@@ -4113,12 +4203,22 @@ class StoreServer:
         then sends a store request waits for this thread, while this thread waits for the command's
         boundary, and only the boundary timeout would end either wait. In this scope, a tick that
         has not starved stops waiting when any request is queued. A starved tick, whose turn is due
-        even beside requests, stops only for a request from the boundary's holder. The tick then
-        ends with its due time unchanged, so it runs again after the request.
+        even beside requests, stops only for a request from the boundary's holder. A tick that waits
+        while it checks out the store, starved or not, also stops once something drains the store's
+        borrowers: a publication step, a handoff, or a retire, such as the boundary holder's. The tick
+        then ends with its due time unchanged, so it runs again after the request or the drain.
         """
         starved = self._starved(name, time.monotonic())
+        manager, thread = self.manager, threading.get_ident()
 
         def waited_on(holder):
+            # Without this, the drain waits for this checkout and the checkout waits for the boundary: only the
+            # boundary timeout ends both. Read without the manager's lock, as `_aside` does: this runs inside a
+            # boundary wait, and a thread under the manager's lock asks for boundary state.
+            if thread in manager._store_borrowers and (
+                    manager._store_publishing or manager._store_handoff
+                    or (self.runtime is not None and self.runtime._retire_drain_until is not None)):
+                return True
             with self._condition:
                 return any(not starved or request.thread == holder for request in self._requests)
 
@@ -4906,7 +5006,10 @@ class StoreServer:
         """Derive a store-mode vault's pages again after a commit changed its registries or policy.
 
         The job is ``vault_store.rederive``: one bounded transaction per tick, resumed from the
-        store's own cursor after a restart. A plain read decides first, as the import and derived
+        store's own cursor after a restart. A batch holds the thread for about one derivation slice
+        (``derivation.SLICE_SECONDS``) and ends sooner between its pieces when a request waits
+        (``_aside``), so a save sent during a batch waits for one piece, not the whole batch. A
+        plain read decides first, as the import and derived
         ticks do: a file-mode vault costs one stat of the manifest, and a store-mode vault whose
         rows already reflect the overlay, or that waits for the projector, costs one read. Only a
         batch that can run takes the store checkout, under the derived-row authority that a drain
@@ -4935,7 +5038,10 @@ class StoreServer:
                 with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
                       derivation.scope(self.root)):
-                    outcome = rederive.settle(self.root, writer)
+                    # The drain's slice, below the intake wait (`write_intake.intake_wait_seconds`) that a save
+                    # waits for this thread: a longer batch makes a save sent during it queue.
+                    outcome = rederive.settle(self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS,
+                                              stop=self._aside)
                 self._registry_yield_since = None
         except Exception:  # noqa: BLE001 - a refused batch leaves the rows behind the store, and a later tick retries
             logger.warning(
@@ -4988,6 +5094,39 @@ class StoreServer:
         # Rows that stayed unresolved wait for their own delay, which may fall due before the next look at the epoch.
         retry = self._scope_retry
         return min(SCOPES_IDLE_SECONDS, retry.wait(time.monotonic())) if retry.due else SCOPES_IDLE_SECONDS
+
+    def _lineage_tick(self):
+        """Derive the sensitivity lineage that commits left owed: page debt, Records rows and rechecks.
+
+        The job is ``vault_store.sensitivity_lineage``: one bounded transaction per tick, never while an intent is
+        due, so a saved page's own derivation writes its lineage first. A plain read decides first, so a tick with
+        nothing to do opens no writer.
+        """
+        from ..governance import policy, principal
+        from ..vault_store import derivation, rederive, sensitivity_lineage
+        from ..vault_store import mode as store_mode
+        from .preview import preview_store
+
+        if self.runtime is None or self._idle_released():
+            return SCOPES_IDLE_SECONDS
+        try:
+            if not store_mode.store_mode_for_reads(self.root):
+                return IMPORT_RETRY_SECONDS
+            with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                outcome = sensitivity_lineage.pending(reader, self.root)
+                if outcome == rederive.READY and derivation.due(reader):
+                    # Committed pages derive first, and their derivation writes their lineage.
+                    outcome = rederive.WAITING
+            if outcome == rederive.READY:
+                # Derived rows only, so the batch holds no vault boundary, as a drain does.
+                with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                      state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
+                      derivation.scope(self.root)):
+                    outcome = sensitivity_lineage.settle(self.root, writer)
+        except Exception:  # noqa: BLE001 - a refused batch leaves the debt rows, and a later tick retries
+            logger.warning("the sensitivity lineage of the vault store could not advance; retrying later", exc_info=True)
+            return IMPORT_RETRY_SECONDS
+        return {rederive.ADVANCED: 0.0, rederive.WAITING: DERIVED_RETRY_SECONDS}.get(outcome, SCOPES_IDLE_SECONDS)
 
     def _aside(self):
         """Whether background work ends after its current batch or window, which only frees the store sooner.

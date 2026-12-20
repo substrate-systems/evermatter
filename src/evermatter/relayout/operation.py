@@ -114,7 +114,6 @@ def verify_route(root: Path, backup: Path) -> dict:
     # The fresh derivation is a copy of the vault's derived rows: it stays in the vault's private state folder,
     # like the store migration's, and not in a shared temp folder that may be RAM-backed.
     work = state_paths.ensure_vault_state_dir(root)
-    verify.remove_stale_derivations(work)
     derived = verify.compare_derivation(
         root, move, work, expected_revision=summary["store_revision"], expected_collection_head=collection_head,
     )

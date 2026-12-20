@@ -168,6 +168,8 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending) -> Non
         audit = journal.read_audit(view, pending)
         collection = audit.get("collection_authority")
         destinations = [row.new_path for row in journal.placed_rows(view, pending)]
+        if reverted := audit.get("reverts"):
+            destinations.extend(journal.committed_audit(view, reverted).get("retired", {}))
     if disk_entries.capture(root, pending.target, pending.source, names=pending.disk.keys()) != pending.disk:
         raise OpError("RELAYOUT_DISK_CHANGED", "Restore the recorded disk entries before deriving the relayout.")
     with layout.relayout_recovery(root):

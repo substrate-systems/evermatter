@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -159,26 +159,34 @@ class Inventory:
     def read_facts(self) -> Facts:
         """The planner's first pass over every Markdown page, managed or outside; store-owned bytes come from this snapshot.
 
-        A page whose frontmatter does not read is collected, and one refusal names them all, so the
-        owner fixes them in one pass.
+        One refusal counts unreadable frontmatter and names a bounded sample.
         """
-        unread: list[FrontmatterUnread] = []
-        managed, unreadable = self._facts_of([item.path for item in self.managed if item.markdown], unread)
+        total = 0
+        sample: list[str] = []
+
+        def malformed(fault: FrontmatterUnread) -> None:
+            nonlocal total
+            total += 1
+            if len(sample) < SAMPLE_LIMIT:
+                # Keep only this diagnostic. The exception holds the page bytes through its traceback.
+                sample.append(f"{fault.path} ({fault.reason})")
+
+        managed, unreadable = self._facts_of([item.path for item in self.managed if item.markdown], malformed)
         outside, unreadable_outside = self._facts_of(
-            [path for entry in self.outside.values() for path in entry.markdown], unread,
+            [path for entry in self.outside.values() for path in entry.markdown], malformed,
         )
-        if unread:
-            shown = "; ".join(f"{fault.path} ({fault.reason})" for fault in unread[:SAMPLE_LIMIT])
-            more = f"; and {len(unread) - SAMPLE_LIMIT} more" if len(unread) > SAMPLE_LIMIT else ""
+        if total:
+            shown = "; ".join(sample)
+            more = f"; and {total - len(sample)} more" if total > len(sample) else ""
             raise OpError(
                 "RELAYOUT_FRONTMATTER",
-                f"Pages whose frontmatter does not read ({len(unread)}): {shown}{more}."
+                f"Pages whose frontmatter does not read ({total}): {shown}{more}."
                 " Fix each, then run relayout --plan again.",
             )
         return Facts(managed, outside, unreadable, unreadable_outside)
 
     def _facts_of(
-        self, paths: list[str], unread: list[FrontmatterUnread],
+        self, paths: list[str], malformed: Callable[[FrontmatterUnread], None],
     ) -> tuple[dict[str, PageFact], list[str]]:
         facts: dict[str, PageFact] = {}
         unreadable = []
@@ -188,7 +196,7 @@ class Inventory:
             try:
                 facts[path] = read_fact(path, data)
             except FrontmatterUnread as fault:
-                unread.append(fault)
+                malformed(fault)
         return facts, unreadable
 
     def outside_files(self) -> tuple[str, ...]:

@@ -13,13 +13,13 @@ from urllib.parse import unquote
 
 from . import (
     capabilities,
-    cloud_cell,
     context_refs,
     document_identity,
     memory_refs,
     operation_entries,
     page_ids,
     relation_registry,
+    serving_vault,
     source_result_attribution,
     write_advice,
 )
@@ -199,8 +199,8 @@ MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
 #: `canonical_loop` and by the shipped SKILL.md; `tests/test_plain_write_outcomes.py`
 #: keeps both copies equal to this one.
 NARRATION_RULE = (
-    "Tell the user the user_summary. Give codes, ids, hashes, retries and sync state "
-    "only if asked. State a blocker plainly."
+    "Relay user_summary with the vault name. Give codes, ids, hashes, retries and sync state "
+    "only if asked. Name blockers."
 )
 
 #: Keys a client may branch on. Everything else in a response is advisory.
@@ -279,6 +279,8 @@ _OPERATIONAL_KEYS = frozenset(
         "vocabulary_sync",
         # The paths of the append-only pages a move repointed; the reply names them by title.
         "pointer_repointed_paths",
+        # The pages whose links a remove left pointing nowhere; the reply names them by title.
+        "links_broken_paths",
         # Whether the page files have caught up with the store: sync state, read at render.
         "projection",
     }
@@ -1682,8 +1684,41 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
         projected = [_undeclared_referent(item) for item in names]
         if any(item is None for item in projected):
             continue
-        guidance = referents_guidance()
+        # A name found in a lowered domain keeps that value: the vault-wide one may be higher than the page's.
+        guidance = referents_guidance(value.get("disposition"))
         return None if guidance is None else {"names": projected, "guidance": guidance}
+    return None
+
+
+def _capture_scope_projection(leaf: Any) -> dict[str, Any] | None:
+    """Lift the `capture_scope` line out of a write leaf for the compact reply.
+
+    The leaf keeps it for `diagnostics`; the compact reply carries it too, so the agent hears at the
+    default detail that a lowered saving setting applies. A malformed line is dropped, not widened. The
+    wire bounds are the producer's (`capture_scopes`), so the two cannot drift apart.
+    """
+    from . import envelope
+    from .capture_scopes import MAX_NAMED_DOMAINS, SAY_MAX_CHARS
+
+    if not isinstance(leaf, Mapping):
+        return None
+    for container_key in ("creation", "semantic", "source", None):
+        container = leaf if container_key is None else leaf.get(container_key)
+        if not isinstance(container, Mapping):
+            continue
+        value = container.get("capture_scope")
+        if not isinstance(value, Mapping):
+            continue
+        domains, say = value.get("domains"), value.get("say")
+        if (
+            value.get("value") in envelope.RANGES["proactive_capture"]
+            and isinstance(domains, (list, tuple))
+            and len(domains) <= MAX_NAMED_DOMAINS
+            and all(isinstance(item, str) and 0 < len(item) <= 64 for item in domains)
+            and isinstance(say, str)
+            and 0 < len(say) <= SAY_MAX_CHARS
+        ):
+            return {"value": value["value"], "domains": list(domains), "say": say}
     return None
 
 
@@ -2798,7 +2833,9 @@ def _is_adoption_leaf(leaf: Any) -> bool:
 #: Leaf operations whose reply is one sentence for the owner. `project_binding` lists or removes a repository
 #: or a working folder on a project, which names no page for the generic "Saved" lead to cite. `manage_packs`
 #: installs, upgrades or switches parts whose pages the reply lists itself, so its own sentence leads.
-_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding", "manage_packs"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
+#: `saving_without_asking` is a domain's saving value, which `memory_settings` writes to the domain registry.
+#: `create_skill` (`skill_notes.OPERATION`) says that the page is a skill and how to add its reference files.
+_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding", "manage_packs", "create_skill", "saving_without_asking"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
 
 
 def _stated_outcome(leaf: Any) -> str | None:
@@ -2824,12 +2861,13 @@ def is_canonical_terminal(result: Any) -> bool:
 
 def project_terminal(
     result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None,
-    vault_root: Path | None = None,
+    vault_root: Path | None = None, leaf_reply: bool = False,
 ) -> Any:
     """Project a canonical terminal, preserving unversioned legacy results.
 
     With `vault_root`, a committed write in a store-mode vault reads its `projection` now
-    (`projection_report`); without it, the reply carries none.
+    (`projection_report`); without it, the reply carries none. A `leaf_reply` command's legacy reply is
+    exactly its leaf's fields (`Command.leaf_reply`), so it carries no advice state.
     """
     if not isinstance(detail, str) or detail not in _RESPONSE_DETAILS:
         raise ValueError("response_detail must be one of: compact, full, legacy")
@@ -2839,6 +2877,7 @@ def project_terminal(
     raw_leaf = write_advice.fill(result["leaf_result"], {})
     capture_sweep = _capture_sweep_projection(raw_leaf)
     undeclared_referents = _undeclared_referents_projection(raw_leaf)
+    capture_scope = _capture_scope_projection(raw_leaf)
     relation_advisory = (
         _relation_advisory_projection(raw_leaf)
         if result.get("state") == "committed"
@@ -2859,7 +2898,7 @@ def project_terminal(
         else None
     )
     if detail == "legacy":
-        if advice_sync is not None and isinstance(leaf, Mapping):
+        if advice_sync is not None and isinstance(leaf, Mapping) and not leaf_reply:
             return source_result_attribution.carry(leaf, {**leaf, "sync": advice_sync})
         return leaf
     compact: dict[str, Any] = {}
@@ -2902,11 +2941,10 @@ def project_terminal(
         user_summary = left_out
     records_routing = _records_routing_projection(leaf)
     if user_summary is not None:
-        # Named at render time from the deployment, so a replay of the stored terminal reads the
-        # same. Two connectors can present one display name; the sentence says which store it was.
+        # Named at render time from the deployment, so a replay of the stored terminal shows the current
+        # label. Two connectors can present one display name; the sentence says which vault it was.
         compact["user_summary"] = (
-            f"{user_summary}{_unfiled_record_clause(records_routing)} "
-            f"({cloud_cell.store_identity()['name']})"
+            f"{user_summary}{_unfiled_record_clause(records_routing)} {serving_vault.summary_suffix()}"
         )
         # An update that dropped relations, a compact observation whose source link went to the page,
         # a dated observation, an entity saved without a refused edge or with an affiliation kept as
@@ -2924,10 +2962,22 @@ def project_terminal(
                 or leaf.get("kind_defaulted")
                 or leaf.get("observation_at_end")
                 or leaf.get("suffix_read")
+                or leaf.get("links_broken")
+                or leaf.get("links_unchecked")
             )
             and isinstance(leaf.get("outcome"), str)
         ):
             compact["user_summary"] += f". {leaf['outcome']}"
+        if isinstance(leaf, Mapping) and isinstance(broken := leaf.get("links_broken"), list):
+            # A remove left these readable pages linking to nothing; the agent tells the person.
+            compact["links_broken"] = [title for title in broken if isinstance(title, str)]
+            compact["links_broken_paths"] = [
+                path for path in leaf.get("links_broken_paths") or () if isinstance(path, str)
+            ]
+            if isinstance(count := leaf.get("links_broken_count"), int):
+                compact["links_broken_count"] = count
+        if isinstance(leaf, Mapping) and leaf.get("links_unchecked") is True:
+            compact["links_unchecked"] = True
         if added := _plan_fields_added(leaf):
             # The person hears of the schema change that the write made to their plan, not only the agent.
             # Plain words, since the agent repeats this to the person; Planning fixes the two window fields.
@@ -3208,6 +3258,8 @@ def project_terminal(
         compact["entity_candidate"] = entity_candidate
     if undeclared_referents is not None:
         compact["undeclared_referents"] = undeclared_referents
+    if capture_scope is not None:
+        compact["capture_scope"] = capture_scope
     # The capture-sweep block carries no admission step here. Its governor is its own
     # quiet-interval ledger, which already ran at the seam where the write it measures happened
     # (see `capture_sweep`'s module docstring on why it records writes, not deliveries).

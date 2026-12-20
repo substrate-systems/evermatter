@@ -19,6 +19,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -698,8 +699,8 @@ class MediaJob:
     blocked_reason: str | None = None
     blocked_context: str | None = None
     # An explicit request to extract again over a completed transcript. `language` is the
-    # speech language the requester asked for and `language_mode` is `single` or `multilingual`;
-    # all three belong to the extraction stage.
+    # speech language the requester asked for, or its set of languages as codes separated by commas,
+    # and `language_mode` is `single` or `multilingual`; all three belong to the extraction stage.
     reprocess: bool = False
     language: str | None = None
     language_mode: str | None = None
@@ -971,6 +972,8 @@ def index_media_cache(conn: sqlite3.Connection, *, table: str = "media_cache",
                       index: str = "media_cache_candidates") -> None:
     """Index a table shaped as `media_cache` for eviction's candidate scan."""
     conn.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table}(evicted, size)")
+    # Draining yields after any owner read, including one between two candidates.
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {index}_read ON {table}(owner_read)")
 
 
 # Each ledger file whose full schema this process already set up: its file identity and SQLite schema cookie
@@ -1905,16 +1908,18 @@ class MediaJobStore:
         """Bind a current claim to its first acquired bytes, retaining that key across slices."""
         if job.id is None:
             return True  # In-memory jobs have no durable claim to narrow.
-        conn = self._connect()
-        try:
-            with conn:
-                return conn.execute(
-                    "UPDATE jobs SET object_key = ? WHERE id = ? AND claim_revision = ? "
-                    "AND state = 'running' AND pinned = 1 AND (object_key IS NULL OR object_key = ?)",
-                    (object_key, job.id, job.claim_revision, object_key),
-                ).rowcount == 1
-        finally:
-            conn.close()
+        with closing(self._connect()) as conn, conn:
+            return self.bind_claim(conn, job, object_key)
+
+    @staticmethod
+    def bind_claim(conn: sqlite3.Connection, job: MediaJob, object_key: str, *, claimed_path: str | None = None) -> bool:
+        """Keep claim validation and the first custody marker in one ledger transaction."""
+        return conn.execute(
+            "UPDATE jobs SET object_key = ? WHERE id = ? AND claim_revision = ? "
+            "AND state = 'running' AND pinned = 1 AND (object_key IS NULL OR object_key = ?) "
+            "AND (? IS NULL OR binary_rel = ?)",
+            (object_key, job.id, job.claim_revision, object_key, claimed_path, claimed_path),
+        ).rowcount == 1
 
     def complete(self, job: MediaJob) -> None:
         """Clear stages this claim processed, preserving stages added mid-flight."""

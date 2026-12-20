@@ -32,6 +32,7 @@ from . import (
     lifecycle_statuses,
     memory_refs,
     obsidian_links,
+    page_ids,
     relation_review,
     reserved_paths,
     semantic_writes,
@@ -40,6 +41,7 @@ from . import (
     vocabulary_resolution,
 )
 from . import note as note_module
+from .cli_ops import OpError
 from .kbdir import (
     holds_managed_path,
     kb_page_target,
@@ -52,6 +54,8 @@ from .kbdir import (
 )
 from .vault import _FM_PATTERN as _VAULT_FM_PATTERN
 from .vault import (
+    PATH_GUARD_CHANGED,
+    PATH_GUARD_CONTENT,
     ContentHashMismatchError,
     PathGuard,
     PathGuardError,
@@ -60,9 +64,11 @@ from .vault import (
     admit_write_target,
     append_frontmatter_list_item,
     batch_atomic_write,
+    content_hash,
     document_newline,
     find_body_wikilinks,
     kb_root,
+    kept_name_refusal,
     parse_frontmatter,
     plan_log_writes,
     render_frontmatter_document,
@@ -103,6 +109,10 @@ def _read_replace_source(
                 missing=["old_path"],
                 reason=f"file does not exist: {relative}",
             ) from None
+        # Supersession rewrites the old page, and a write opens a path as the writers do, so a kept
+        # name is refused here with the move that renames the page, not as a reserved path.
+        if error.code == "UNSAFE_PATH" and (kept := kept_name_refusal(relative, action="superseded")) is not None:
+            raise ReplaceError(code="UNSAFE_PATH", missing=["old_path"], reason=kept) from None
         if error.code in {
             "CAPABILITY_UNAVAILABLE",
             "IDENTITY_CHANGED",
@@ -138,6 +148,9 @@ class ReplaceResult:
     old_ref: str | None = None
     new_ref: str | None = None
     creation: dict | None = None
+    #: On a replay of a committed draft, the hash of the page that the draft wrote. A service reply reports it;
+    #: `as_dict` leaves it out, so the typed tool's reply does not change.
+    committed_content_hash: str | None = None
 
     def as_dict(self) -> dict:
         value = {
@@ -492,6 +505,70 @@ def _prepend_replace_log_entry(
     return text[:insertion_point] + "\n" + new_entry + "\n" + text[insertion_point:]
 
 
+def _stale_predecessor(rel_old_with_ext: str) -> ReplaceError:
+    return ReplaceError(
+        "STALE_EDIT",
+        ["expected_hash"],
+        f"{rel_old_with_ext} changed since you read it (expected_hash mismatch); read it again and retry",
+    )
+
+
+def _refuse_moved_predecessor(
+    root: Path, rel_old_with_ext: str, expected_hash: str | None, known: tuple[str, str], error: Exception
+) -> None:
+    """Refuse a refused commit as `STALE_EDIT` when the predecessor now holds a version the caller never held.
+
+    `known` is the version the caller held and the version this commit would write. A predecessor in either
+    one is no proof of another writer, so the commit's own refusal stands.
+    """
+    if expected_hash is None:
+        return
+    try:
+        current = hashlib.sha256(reserved_paths.read_generic_bytes(root, rel_old_with_ext).data).hexdigest()
+    except (reserved_paths.ReservedPathLeafError, OSError):
+        return
+    if current not in known:
+        raise _stale_predecessor(rel_old_with_ext) from error
+
+
+def _load_predecessor(root: Path, old_path: str) -> tuple[Path, str, bytes, str, Any]:
+    """The page a supersession replaces, as `replace` reads it: its file, path, bytes, text and parsed page.
+
+    Refuses a missing, append-only or unreadable page, so the call and the commit refuse the same predecessor.
+    """
+    old_resolved, rel_old_with_ext = _resolve_kb_path(root, old_path)
+    if "/Sources/" in "/" + rel_old_with_ext or "/Evidence/" in "/" + rel_old_with_ext:
+        raise ReplaceError(
+            "INVALID_REPLACE",
+            ["old_path"],
+            f"{rel_old_with_ext} is in an append-only tree",
+        )
+    old_bytes, old_text, old_mtime = _read_replace_source(root, rel_old_with_ext)
+    old_parsed = find_module._parse_page(
+        old_resolved,
+        old_mtime,
+        root,
+        content=old_bytes,
+        resolved_relative=rel_old_with_ext,
+    )
+    if old_parsed is None:
+        raise ReplaceError("UNREADABLE", ["old_path"], "old page is unreadable")
+    return old_resolved, rel_old_with_ext, old_bytes, old_text, old_parsed
+
+
+def require_predecessor_page(vault_root: Path, old_path: str) -> None:
+    """Raise the `ReplaceError` that `replace` gives a predecessor that the vault does not hold (`OLD_NOT_FOUND`)."""
+    _resolve_kb_path(Path(vault_root), old_path)
+
+
+def predecessor_type(vault_root: Path, old_path: str) -> object | None:
+    """The `type` of the page that `replace` would supersede, or None where `replace` refuses that page first."""
+    try:
+        return _load_predecessor(Path(vault_root), old_path)[4].frontmatter.get("type")
+    except ReplaceError:
+        return None
+
+
 def replace(
     vault_root: Path,
     *,
@@ -540,30 +617,17 @@ def replace(
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
     vocabulary_decision: dict[str, Any] | None = None,
+    expected_hash: str | None = None,
 ) -> ReplaceResult | semantic_writes.CreationPreflight | vocabulary_resolution.VocabularyPreparation:
-    """Supersede through one successor-last semantic creation batch."""
+    """Supersede through one successor-last semantic creation batch.
+
+    `expected_hash` is the predecessor version the caller holds: its content hash or short id. When it
+    is set, any other predecessor version refuses with `STALE_EDIT`, before the draft and at the commit.
+    A draft replay that the predecessor's backlink proves is not refused.
+    """
     root = Path(vault_root)
-    old_resolved, rel_old_with_ext = _resolve_kb_path(root, old_path)
+    old_resolved, rel_old_with_ext, old_bytes, old_text, old_parsed = _load_predecessor(root, old_path)
     rel_old_no_ext = rel_old_with_ext.removesuffix(".md")
-    if "/Sources/" in "/" + rel_old_with_ext or "/Evidence/" in "/" + rel_old_with_ext:
-        raise ReplaceError(
-            "INVALID_REPLACE",
-            ["old_path"],
-            f"{rel_old_with_ext} is in an append-only tree",
-        )
-    old_bytes, old_text, old_mtime = _read_replace_source(
-        root,
-        rel_old_with_ext,
-    )
-    old_parsed = find_module._parse_page(
-        old_resolved,
-        old_mtime,
-        root,
-        content=old_bytes,
-        resolved_relative=rel_old_with_ext,
-    )
-    if old_parsed is None:
-        raise ReplaceError("UNREADABLE", ["old_path"], "old page is unreadable")
     held = set(sensitivity_classes.held_keys(root))
     carried_classes = list(dict.fromkeys(
         key for key in map(registry.token, sensitivity_classes.classes_of(old_parsed.frontmatter))
@@ -592,7 +656,10 @@ def replace(
             expected_content_size=len(old_bytes),
         )
     except PathGuardError as error:
+        if expected_hash is not None and error.code in (PATH_GUARD_CHANGED, PATH_GUARD_CONTENT):
+            raise _stale_predecessor(rel_old_with_ext) from error
         raise ReplaceError(error.code, ["old_path"], error.reason) from error
+    exact_backlink = False
     if predecessor_class == "superseded":
         if draft_id is not None and draft_token is not None:
             try:
@@ -616,14 +683,15 @@ def replace(
             )
             if exact_backlink:
                 predecessor_hash = recovery_receipt.predecessor_content_hash or predecessor_hash
-            else:
-                raise ReplaceError(
-                    "ALREADY_SUPERSEDED", ["old_path"], "old page is already superseded"
-                )
-        else:
-            raise ReplaceError(
-                "ALREADY_SUPERSEDED", ["old_path"], "old page is already superseded"
-            )
+    # A replay of this draft is the caller's own landed write, so it is never stale.
+    if (
+        not exact_backlink
+        and expected_hash is not None
+        and not page_ids.guard_matches(expected_hash, predecessor_hash)
+    ):
+        raise _stale_predecessor(rel_old_with_ext)
+    if predecessor_class == "superseded" and not exact_backlink:
+        raise ReplaceError("ALREADY_SUPERSEDED", ["old_path"], "old page is already superseded")
 
     old_link_target = render_wikilink_target(rel_old_no_ext, root)
     try:
@@ -679,6 +747,7 @@ def replace(
     except note_module.NoteError as error:
         if error.code == "DRAFT_ALREADY_COMMITTED" and recovery_receipt is not None:
             destination = semantic_writes.DraftToken.decode(draft_token).destination
+            committed = relation_review.committed_output(error)
             return ReplaceResult(
                 rel_old_with_ext,
                 destination,
@@ -686,6 +755,7 @@ def replace(
                 memory_refs.ReferenceIndex(root).ref_for_path(rel_old_with_ext),
                 memory_refs.memory_ref(draft_id),
                 {"applicability": "full", "mutated": False, "already_committed": True},
+                committed_content_hash=committed[1] if committed is not None else None,
             )
         raise
     if isinstance(prepared, vocabulary_resolution.VocabularyPreparation):
@@ -753,6 +823,7 @@ def replace(
         ) from error
     auxiliary.extend(log_plan.writes)
     auxiliary.append(PlannedWrite(old_resolved, old_updated, guard=predecessor_guard))
+    held_and_planned = (predecessor_hash, content_hash(old_updated))
     try:
         committed = semantic_writes.commit_creation(
             root,
@@ -769,7 +840,13 @@ def replace(
         relation_review.RelationReviewError,
         semantic_writes.SemanticWriteError,
     ) as error:
+        _refuse_moved_predecessor(root, rel_old_with_ext, expected_hash, held_and_planned, error)
         raise ReplaceError(error.code, list(error.missing), error.reason) from error
+    except OpError as error:
+        # A predecessor that another writer changed during the batch refuses as a moved planned write.
+        if error.code == "MUTATION_BUSY":
+            _refuse_moved_predecessor(root, rel_old_with_ext, expected_hash, held_and_planned, error)
+        raise
     if prepared.topic_plan is not None:
         prepared.topic_plan.record_promotions(root)
     return ReplaceResult(

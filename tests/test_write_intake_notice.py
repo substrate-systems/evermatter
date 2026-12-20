@@ -6,6 +6,7 @@ intake drainer (the `drainer` fixture); stdio and the CLI run none.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -84,6 +85,48 @@ def test_a_read_carries_the_notice_once_a_kept_saves_grace_ends(
 
     assert "save_notice" not in inside_grace
     assert _counts(after_grace["save_notice"]) == "1 save failed; see review."
+
+
+def test_a_call_under_a_read_view_carries_no_save_notice(vault: Path, managers, drainer, monkeypatch) -> None:
+    """Defect: a reply under a read view named a failed save whose page the view does not hold."""
+    from fastmcp import Client
+    from test_read_views import VIEW, _declare
+
+    from evermatter.governance import read_view
+
+    _declare(vault)
+    mcp = _mcp(monkeypatch)
+    _refuse_plan_item(mcp, "Ship the beta")
+    _end_every_grace(vault)
+
+    async def search(meta):
+        async with Client(mcp) as client:
+            result = await client.call_tool("search_memory", {"query": "north meadow"}, raise_on_error=False,
+                                            meta=meta)
+        return result.structured_content["result"], dict(result.meta or {})
+
+    full, _ = asyncio.run(search(None))
+    viewed, echo = asyncio.run(search({read_view.META_KEY: VIEW}))
+
+    assert _counts(full["save_notice"]) == "1 save failed; see review."
+    assert echo.get(read_view.META_KEY) == VIEW, echo
+    assert "save_notice" not in viewed, viewed
+
+
+def test_a_reply_under_a_read_view_lists_no_unsettled_save(vault: Path, managers, drainer, signed_logins) -> None:
+    """Defect: a reply under a read view listed the caller's unsettled saves, whose pages the view may not hold."""
+    sender = _login("login-a")
+    young = _keep_as(vault, sender, "Young notes")
+    _end_every_grace(vault)
+    reply = {"success": True, "user_summary": "Saved the note."}
+
+    with request_scope(sender):
+        full = write_intake.with_unsettled_writes(vault, dict(reply))
+    with request_scope(sender.with_read_view("owner_memory")):
+        viewed = write_intake.with_unsettled_writes(vault, dict(reply))
+
+    assert [save["ref"] for save in full["unsettled_writes"]["saves"]] == [young]
+    assert viewed == reply
 
 
 def test_saves_not_confirmed_are_counted_apart_from_failed_ones(
@@ -883,7 +926,7 @@ def test_a_queued_save_whose_outcome_is_not_known_names_the_read_first_and_its_d
     with request_scope(sender):
         prepared = write_intake_settle.prepare(vault, failed["ref"], "dismiss", None, "the save landed")
 
-    assert "Wait for their next message" in named and "settle the earlier save as superseded" in named
+    assert "you sent this save in this conversation" in named and "settle the earlier save as superseded" in named
     assert "settle it in review" not in named
     assert "whose outcome is not known" in prepared["for_the_person"]
     assert "did not save" not in prepared["for_the_person"]
@@ -948,7 +991,7 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     assert "Correct it and send it again" in said["Refused note"]
     assert write_intake_settle.DISMISSAL_OFFER in said["Refused note"]
     # An unmarked unknown row reads as read-first: the agent sends nothing until the person has heard what it holds.
-    assert "Wait for their next message" in said["Unconfirmed note"]
+    assert "you sent this save in this conversation" in said["Unconfirmed note"]
     assert "Correct it" not in said["Unconfirmed note"]
     assert not any(word in line for line in said.values() for word in ("SCHEMA_ENUM", "remember", refused, unconfirmed))
     for ref in (refused, unconfirmed):

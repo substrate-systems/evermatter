@@ -11,6 +11,7 @@ from __future__ import annotations
 import builtins
 import contextlib
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -53,6 +54,7 @@ from evermatter import (
     epistemic_graph,
     find,
     foreground_priority,
+    freshness,
     graph_read_publication,
     graph_sync,
     held_fs,
@@ -64,6 +66,7 @@ from evermatter import (
     semantic_units,
     warmup,
     working_set,
+    working_set_runtime,
     writer_lease,
 )
 from evermatter import vault as vaults
@@ -219,6 +222,43 @@ def comparable_graph(root, value):
     return compare(value)
 
 
+#: The freshness module's functions that only fold a number, reading neither the registry nor the disk, so a
+#: store-mode read that calls one consults no file-mode witness.
+FRESHNESS_ARITHMETIC = frozenset({"stored_file_number"})
+
+#: The seams through which a reader asks for a file-mode repair, lexical or graph, beyond the
+#: `machinery` seams that `record_store_reads` stubs; each still runs into those stubs.
+REPAIR_REQUESTS = (
+    (lexstore, "request_repair"),
+    (lexstore, "request_lag_repair"),
+    (lexstore, "_schedule_runtime_catalog_repair"),
+    (lexstore, "ensure_fresh"),
+    (epistemic_graph, "_record_graph_repair_demand"),
+    (working_set_runtime, "_defer_lexical_repair"),
+)
+
+#: The package's source folder; code objects name their file by this absolute path.
+_SOURCE = os.path.dirname(find.__file__) + os.sep
+
+
+def census_call(sink, name, function):
+    """`function`, recording each call from outside its own module with the nearest source frame."""
+    own = function.__code__.co_filename
+
+    def recorded(*arguments, **keywords):
+        frame = sys._getframe(1)
+        if frame.f_code.co_filename != own:
+            while frame is not None and not frame.f_code.co_filename.startswith(_SOURCE):
+                frame = frame.f_back
+            where = "tests" if frame is None else (
+                f"{frame.f_code.co_filename[len(_SOURCE):]}:{frame.f_lineno} {frame.f_code.co_name}"
+            )
+            sink.append((name, where, threading.get_ident()))
+        return function(*arguments, **keywords)
+
+    return recorded
+
+
 class _ReadListing:
     """A folder listing that the recorder read whole to count it: it iterates, and closes as a
     context manager, as the iterator of `os.scandir` does."""
@@ -262,7 +302,7 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
     """
     events = {name: [] for name in (
         "page_io", "sidecars", "snapshots", "snapshot_threads", "request_threads", "machinery",
-        "checkpoints", "protected_reads", "listings", "entries", "stats",
+        "checkpoints", "protected_reads", "listings", "entries", "stats", "witnesses", "repairs",
     )}
 
     bases = (Path(root), Path(root).resolve())
@@ -438,6 +478,18 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
             )
         for owner_module, name in watched_calls:
             patch.setattr(owner_module, name, watching(getattr(owner_module, name), name))
+        # Every entry into the file-mode freshness witnesses, and every repair request, with the
+        # source frame that asked; each still answers (3.2).
+        for name, function in vars(freshness).items():
+            if name in FRESHNESS_ARITHMETIC:
+                continue
+            if inspect.isfunction(function) and function.__module__ == freshness.__name__:
+                patch.setattr(freshness, name, census_call(events["witnesses"], name, function))
+        for owner_module, name in REPAIR_REQUESTS:
+            patch.setattr(
+                owner_module, name,
+                census_call(events["repairs"], name, getattr(owner_module, name)),
+            )
         patch.setattr(filesystem_type, "parent", held_parent(filesystem_type.parent))
         patch.setattr(filesystem_type, "file", held_file(filesystem_type.file))
         patch.setattr(filesystem_type, "children", held_listing("children", filesystem_type.children))
@@ -942,11 +994,40 @@ def linked_page(index, *, pages=None):
     )
 
 
-def commit_linked(writer, pages, *, hub_links=None, sweep_degrees=(), link_cycle_pages=None):  # noqa: F811
+#: The class layouts of the store-load drill, by caller: each caller's scope selects its class alone, so lineage
+#: decides everything that it withholds. "class hub" withholds the pages that cite one labelled hub; "class dense"
+#: withholds a labelled quarter of the pages and the quarter that cites them.
+CLASS_CALLERS = {"class hub": "health", "class dense": "financial"}
+CLASS_HUB = "Knowledge Base/Notes/Keeper Health Log.md"
+CLASS_HUB_PAGE = b"---\ntitle: Keeper Health Log\ntype: note\nsensitivity: [health]\n---\n# Keeper Health Log\n"
+
+
+def with_class_layouts(index, body, *, pages, hub_links):
+    """Generated page `index` with the class layouts' labels and three inheriting `sources` claims.
+
+    By index modulo 4: 0 holds `financial` and cites pages of residue 3, 1 cites pages of residue 0 and so
+    inherits it, 2 cites residue 3 and 3 cites residue 2. Half the pages stay released for the dense caller,
+    so its answers are not empty. A page past the hub's links also cites the class hub.
+    """
+    cited = {0: 3, 1: 0, 2: 3, 3: 2}[index % 4]
+    quarter = max(pages // 4, 1)
+    targets = [f"[[Page-{((index // 4 + step * 97) % quarter) * 4 + cited:04d}]]" for step in (1, 2, 3)]
+    if hub_links is not None and index >= hub_links:
+        targets.append("[[Keeper Health Log]]")
+    body = body.replace(b"sources: []", f"sources: {json.dumps(targets)}".encode())
+    if index % 4 == 0:
+        body = body.replace(b"status: active\n", b"status: active\nsensitivity: [financial]\n")
+    return body
+
+
+def commit_linked(writer, pages, *, hub_links=None, sweep_degrees=(), link_cycle_pages=None,  # noqa: F811
+                  class_layouts=False):
     for start in range(0, pages, 200):
         puts = []
         for index in range(start, min(pages, start + 200)):
             rel, body = linked_page(index, pages=link_cycle_pages)
+            if class_layouts:
+                body = with_class_layouts(index, body, pages=pages, hub_links=hub_links)
             if hub_links is not None and index >= hub_links:
                 body = body.replace(b"[[Lantern Claim]]", b"the keeper")
             body += b"".join(f"\nAlso [[Sweep {degree}]].\n".encode() for degree in sweep_degrees if index < degree)
@@ -2686,6 +2767,24 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
             "cpu_pressure_avg10": cpu_pressure()}
 
 
+def assert_class_cell(root, sample, cell):
+    """A class cell speaks for lineage only when the store proves it and the answer holds a released page."""
+    # Imported here: the workflow runs this module on main's code too, where no class caller is declared.
+    from evermatter.vault_store import sensitivity_lineage
+
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
+        reason = sensitivity_lineage.unsettled(reader, None)
+    assert reason is None, f"{cell}: {reason}"
+    assert sample["result_count"] > 0, f"{cell}: an empty answer measures no lineage read"
+
+
+def settle_class_lineage(root, writer):  # noqa: F811
+    from evermatter.vault_store import rederive, sensitivity_lineage
+
+    while sensitivity_lineage.settle(root, writer) == rederive.ADVANCED:
+        pass
+
+
 def declared_store_load_cells(contract):
     """Every caller, operation and state a store-load bar declares, as the report's `caller/operation/state` names.
 
@@ -3762,9 +3861,13 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     for degree, anchor in anchors.items():
         if anchor != CLAIM:
             write.commit(writer, put(anchor, f"---\ntitle: Sweep {degree}\ntype: insight\n---\n# Sweep\n".encode()))
-    commit_linked(writer, GENERATED, hub_links=links,
+    write.commit(writer, put(CLASS_HUB, CLASS_HUB_PAGE))
+    # Every caller reads the corpus with the class layouts, so a class caller's cells compare with the others'.
+    commit_linked(writer, GENERATED, hub_links=links, class_layouts=True,
                   sweep_degrees=tuple(degree for degree, anchor in anchors.items() if anchor != CLAIM))
     restrict_external(stored, 'tags: ["cohort-0"]')
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    head = scope.read_text().split("tags:")[0]
     report = {"pages": GENERATED, "hub_links": links, "host": host_identity(),
               "units_per_page": int(os.environ.get("EVERMATTER_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
     report_path = Path(os.environ["EVERMATTER_ADMISSION_DRILL_REPORT"])
@@ -3774,12 +3877,22 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     callers = os.environ.get("EVERMATTER_ADMISSION_DRILL_CALLERS", ",".join(dict.fromkeys(caller for caller, _, _ in declared))).split(",")
     operations = os.environ.get("EVERMATTER_ADMISSION_DRILL_OPERATIONS", "participants,find").split(",")
     states = os.environ.get("EVERMATTER_ADMISSION_DRILL_STATES", ",".join(dict.fromkeys(state for _, _, state in declared))).split(",")
+    # A class change labels a page that released pages cite, so the change withholds them; a removal releases them.
+    changed = []
+    for index in range(repeats):
+        rel, body = linked_page(index * 4 + 3)
+        changed.append((rel, with_class_layouts(index * 4 + 3, body, pages=GENERATED, hub_links=links)))
+    tag_scope = head + 'tags: ["cohort-0"]\n'
     for caller in callers:
-        scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
         selector = '["cohort-0"]' if caller != "most withheld" else (
             '[' + ', '.join(f'"cohort-{i}"' for i in range(9)) + ']'
         )
-        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {selector}\n")
+        selected = f"tags: {selector}\n"
+        if caller in CLASS_CALLERS:
+            selected = f'sensitivity: ["{CLASS_CALLERS[caller]}"]\n'
+        else:
+            tag_scope = head + selected
+        scope.write_text(head + selected)
         if caller == "homonym":
             write.commit(writer, put("Knowledge Base/Notes/Hidden/Page-0001.md", (
                 b"---\ntitle: Page 1\ntype: note\ntags: [cohort-0]\n---\n# Hidden twin\n"
@@ -3805,12 +3918,25 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                             str(stored), caller, operation, state.split()[1],
                         ], check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env())
                         samples.append(json.loads(result.stdout.splitlines()[-1]))
+                        if caller in CLASS_CALLERS:
+                            assert_class_cell(stored, samples[-1], f"{caller}/{operation}/{state}")
                         continue
                     if state == "first after commit":
                         write.commit(writer, put(EVIDENCE, PAGES[EVIDENCE].encode() + f"\n{repeat}\n".encode()))
+                    elif state == "first after policy change" and caller in CLASS_CALLERS:
+                        # A class scope stands alone, so the edit renames it: the policy fingerprint reads the
+                        # document's bytes, so this is a new caller view that names the same pages.
+                        scope.write_text(head.replace("name: Secret", f"name: Secret {repeat}") + selected)
                     elif state == "first after policy change":
                         # An edit that names the same pages: a new caller view, so no scope set is memoised for it.
-                        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {selector[:-1]}, \"edit-{repeat}\"]\n")
+                        scope.write_text(head + f"tags: {selector[:-1]}, \"edit-{repeat}\"]\n")
+                    elif state in ("first after a class change", "first after a class removal"):
+                        rel, body = changed[repeat]
+                        label = f"sensitivity: [{CLASS_CALLERS.get(caller, 'health')}]\n".encode()
+                        write.commit(writer, put(rel, body.replace(b"status: active\n", b"status: active\n" + label)))
+                        if state == "first after a class removal":
+                            admission_sample(stored, caller, operation)
+                            write.commit(writer, put(rel, body))
                     elif state == "registry pass":
                         if repeat == 0:
                             with writer.handle.transaction() as tx:
@@ -3820,13 +3946,23 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                         admission_sample(stored, caller, operation)
                     membership.clear_memo()
                     samples.append(admission_sample(stored, caller, operation))
+                    if caller in CLASS_CALLERS:
+                        assert_class_cell(stored, samples[-1], f"{caller}/{operation}/{state}")
                     if state == "first after policy change":
-                        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {selector}\n")
+                        scope.write_text(head + selected)
+                    elif state in ("first after a class change", "first after a class removal"):
+                        if state == "first after a class change":
+                            write.commit(writer, put(rel, body))
+                        # The store thread's recheck releases the citers, so the next repeat starts from the same lineage.
+                        settle_class_lineage(stored, writer)
                 report["samples"][f"{caller}/{operation}/{state}"] = samples
                 report_path.write_text(json.dumps(report, indent=2))
+    # The passes and the selector census below measure the last tag caller's policy, as they did before the class
+    # callers: the census evaluates stored subjects, which carry no lineage classes.
+    scope.write_text(tag_scope)
     report["sweep"] = {}
     for caller in callers if degrees else ():
-        scope.write_text(scope.read_text().split("tags:")[0] + "tags: " + (
+        scope.write_text(head + "tags: " + (
             '["cohort-0"]' if caller != "most withheld" else
             '[' + ', '.join(f'"cohort-{i}"' for i in range(9)) + ']'
         ) + "\n")

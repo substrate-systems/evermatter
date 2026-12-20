@@ -30,7 +30,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from ..workspace import RUN_ROOT, head_of, pin, require_pinned_checkout, sha256_of
+from ..workspace import RUN_ROOT, admit_disk, head_of, pin, require_pinned_checkout, sha256_of
 
 UPSTREAM = pin("lab").checkout()
 UPSTREAM_COMMIT = pin("lab").commit
@@ -238,6 +238,7 @@ def convert(run_id: str, task_ids: list[str]) -> Path:
     prepared = RUN_ROOT / "runs" / run_id
     if prepared.exists():
         raise SystemExit(f"{prepared} exists; choose a new --run-id")
+    admit_disk()
     # The documents come from this checkout: record the commit it is at, after it is checked against the pin.
     observed = head_of(require_pinned_checkout("lab"))
     scratch = prepared / "parser-scratch"

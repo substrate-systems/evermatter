@@ -32,6 +32,7 @@ from . import (
     source_result_attribution,
     table_calls,
 )
+from .asr_facts import LANGUAGE_MODE_MULTILINGUAL
 from .cli_ops import OpError
 from .mutation_terminal import as_reused, unapplied_parts
 from .preserve import (
@@ -2257,6 +2258,7 @@ def _commit_staged_sources(
     from . import add as add_module
     from . import (
         document_identity,
+        image_lineage,
         media_jobs,
         source_capture,
         source_corrections,
@@ -2299,6 +2301,13 @@ def _commit_staged_sources(
                 ):
                     raise SafeFetchError("INVALID_IMPORT_IDENTITY", "Use the held Source's import ID in a single-file capture.")
                 key = import_key or held_key
+                derivative = source_fields.get("derivative")
+                if derivative is not None:
+                    if key is not None:
+                        raise SafeFetchError("INVALID_DERIVATIVE", "Use a new attachment without an import ID.")
+                    key = source_imports.derivative_key(
+                        artifact, item_title, dict(source_fields), (transcripts or {}).get(index),
+                    )
                 if key is not None:
                     source_imports.require_single_original(add_module.source_artifact_name(artifact.filename))
                 import_capture = (
@@ -2334,7 +2343,8 @@ def _commit_staged_sources(
                             continue
                     # Looked up and committed under this one acquisition, so two identical hand-overs
                     # cannot both find nothing.
-                    if source_fields.get("correction") is not None or resumed is not None:
+                    # A second recipe for the same PNG needs its own filing. Only its receipt proves a retry.
+                    if derivative is not None or source_fields.get("correction") is not None or resumed is not None:
                         duplicate, available = None, True
                     else:
                         duplicate, available = _earlier_source(
@@ -2342,7 +2352,7 @@ def _commit_staged_sources(
                         )
                     if duplicate is None:
                         transcript, transcript_warnings = _redacted_transcript(transcripts, index)
-                        diarize, tracks = artifact.diarize, artifact.tracks
+                        diarize, tracks, language_pin = artifact.diarize, artifact.tracks, None
                         if (
                             correction_speech_original is not None
                             and media_jobs.job_store_path(vault_root).is_file()
@@ -2354,18 +2364,18 @@ def _commit_staged_sources(
                                 diarize = pending.diarize
                             if pending is not None and pending.do_ocr and pending.tracks is not None:
                                 tracks = pending.tracks
-                        result = add_module.add(
-                            vault_root,
-                            source_schema,
-                            content="",
-                            title=item_title,
-                            artifact=add_module.SourceArtifact(
+                            multilingual = pending is not None and pending.language_mode == LANGUAGE_MODE_MULTILINGUAL
+                            if pending is not None and pending.do_ocr and (pending.language is not None or multilingual):
+                                language_pin = (pending.language, multilingual)
+                        capture = dict(
+                            content="", title=item_title, artifact=add_module.SourceArtifact(
                                 staged_path=artifact.path,
                                 filename=artifact.filename,
                                 content_type=artifact.content_type,
                                 diarize=diarize,
                                 tracks=tracks,
-                                tracks_page=(
+                                language_pin=language_pin,
+                                reused_page=(
                                     source_fields["correction"].old_source if correction_speech_original is not None else None
                                 ),
                             ),
@@ -2375,6 +2385,10 @@ def _commit_staged_sources(
                             transcript=transcript,
                             **source_fields,
                         )
+                        try:
+                            result = add_module.add(vault_root, source_schema, **capture)
+                        except image_lineage.ParentChanged:
+                            result = add_module.add(vault_root, source_schema, _derivative_declared_only=True, **capture)
                     elif import_capture is not None:
                         admitted = duplicates.named_duplicate(
                             vault_root, duplicate.sidecar_path, sha256=artifact.sha256,

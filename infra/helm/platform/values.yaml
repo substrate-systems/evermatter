@@ -191,6 +191,14 @@ cellctl:
   # cells whose rendered setting changes. The runtime rejects an unknown column or route.
   linkAcquisitionFleetDefault: {}
   linkAcquisitionCellSettings: {}
+  # The serving-vault settings (name-the-serving-vault): a cell ID maps to an object with the
+  # optional keys "label" (1 to 40 characters), "primaryLabel", "primaryAddress" (an absolute
+  # http or https URL) and "primaryVaultId" (a UUID or a cell ID), and "readOnly" (a boolean).
+  # The three primary keys come together or not at all. "readOnly": true keeps the cell
+  # read-only whatever its desired_state says, for a move to another vault. cellctl status
+  # does not show it; every result's store.read_only does. A change restarts only that cell.
+  # The platform operator sets the entries in its private deployment values; this file keeps the map empty.
+  servingVaultCellSettings: {}
   # Identity system -> the cells whose owner enabled captured-Source erasure for it
   # (erase-captured-source), e.g. {"<identity system>": ["<cell id>"]}. Add a cell
   # only when its owner enables erasure. A change restarts only the cells it names.
@@ -538,9 +546,9 @@ artifactBroker:
   cellIds: []
   allCells: false
   # The public half of the gateway's artifact signing pair. The broker verifies grants with it.
-  # cellctl holds it whenever the gateway signs (cloudGateway.artifactTransportEnabled or a
-  # non-empty cloudGateway.uploadCellIds), gives every cell it as the proof key, and gives the
-  # cells cloudGateway.uploadCellIds selects it as the upload key too.
+  # cellctl holds it whenever the gateway signs (cloudGateway.artifactTransportEnabled, a
+  # non-empty cloudGateway.uploadCellIds or cloudGateway.uploadAllCells), gives every cell it as the proof
+  # key, and gives the cells cloudGateway.uploadCellIds selects, or every cell under uploadAllCells, the upload key too.
   publicKeySecretName: exomem-artifact-broker-public-key
   publicKeySecretKey: public-key
   # acquire-sources-from-links D11: the link-fetch pools, apart from attachment fetches, and the table of
@@ -647,14 +655,20 @@ cloudGateway:
   # cellctl, which gives exactly these cells the public half of the signing pair
   # (artifactBroker.publicKeySecretName) as their upload key, so the two selections cannot
   # differ. Every cell gets that public half as its proof key, whenever the gateway holds
-  # the private half: with this list or with artifactTransportEnabled. The gateway has no
-  # all-cells switch for uploads, and an empty list selects no cell for them.
+  # the private half: with this list, uploadAllCells or artifactTransportEnabled. An empty list
+  # with uploadAllCells off selects no cell for uploads.
   # A non-empty list needs cloudGateway.enabled, cellctl.enabled, the signing key
   # Secret above, and traefik.ports.websecure.transport.respondingTimeouts.readTimeout
   # of at least 900s: Traefik reads a whole request body within that time, 60s by default.
   # The chart checks the timeout only when cloudIngress.enabled; it never checks the Secrets,
   # and cellctl does not start without the public-key Secret whenever the gateway signs.
   uploadCellIds: []
+  # Selects every cell for uploads and downloads, as the list would if it named each cell, and
+  # for cells enrolled later. The list is then ignored. Same prerequisites as the list. Each
+  # cell that the list did not already name restarts once when the switch goes on, and once when it goes off.
+  # Turn it on after the gateway reads EVERMATTER_CLOUD_UPLOAD_ALL_CELLS and the canary has
+  # run a full upload and download. Resumable sessions stay per cell (uploadSessions.cellIds).
+  uploadAllCells: false
   # add-cloud-upload-sessions: the upload cells in cellIds also serve resumable upload sessions
   # behind the gateway. maxGiB is the largest file one session commits, rendered on the cell as
   # EVERMATTER_UPLOAD_SESSION_MAX_BYTES. It is only a ceiling: a file needs about three times its

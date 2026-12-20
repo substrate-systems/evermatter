@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
+import os
 import sqlite3
 import threading
 import time
@@ -21,8 +23,10 @@ from ..governance.principal import effective_principal
 from .errors import QueryError, RecordVisitLimit
 from .wire import wire_bytes  # noqa: F401  (re-exported: callers import it from here)
 
-#: Analytics sessions per store. Each holds a reader slot of the store's gate for up to two
-#: seconds, so at most one runs at a time and an interactive reader always remains.
+_log = logging.getLogger(__name__)
+
+#: Analytics sessions per store. Each holds a reader slot of the store's gate for up to the wall
+#: backstop (`wall_backstop_ms`), so at most one runs at a time and an interactive reader always remains.
 _ANALYTICS_GUARD = threading.Lock()
 _ANALYTICS: dict[Path, int] = {}
 _SQL_WORKERS: set[Path] = set()
@@ -55,10 +59,41 @@ PROFILES = {
     "census": {"timeout_ms": 5000, "max_row_visits": 100_000, "max_temp_bytes": 64 * _MIB,
                "max_groups": 1000, "max_state_bytes": 8 * _MIB},
 }
-#: The wall-clock bound on any query deadline. The budget counts the request thread's CPU, so time
-#: spent waiting for the GIL behind in-process background threads is not the query's cost; this
-#: still bounds the waits that burn none of it, such as a lock held elsewhere.
-WALL_BACKSTOP_MS = 2000
+#: The default wall-clock bound on any query deadline (`wall_backstop_ms`). The budget counts the request
+#: thread's CPU, so time spent waiting for the GIL behind in-process background threads is not the query's
+#: cost; this still bounds the waits that burn none of it, such as a lock held elsewhere. A served query
+#: that waits behind background threads needs more wall time than CPU, so this is five times the Records CPU.
+WALL_BACKSTOP_MS = 5000
+#: The operator's override of `WALL_BACKSTOP_MS`, in whole milliseconds.
+WALL_BACKSTOP_ENV = "EVERMATTER_QUERY_WALL_BACKSTOP_MS"
+#: The longest override honoured. A store read holds its reader slot this long at most, and the edge's own
+#: tool-call timeout is a minute, so a longer bound only keeps a slot after the caller has gone.
+WALL_BACKSTOP_CEILING_MS = 60_000
+#: The last raw override read and what it resolved to (None: refused), so a bad value warns once.
+_WALL_RESOLVED: tuple[str, int | None] | None = None
+
+
+def wall_backstop_ms() -> int:
+    """The wall-clock bound on a query deadline: `WALL_BACKSTOP_ENV` when it is valid, else the default.
+
+    The variable is read per call, as the request budget is. A value that is not a whole number of
+    milliseconds between 1 and `WALL_BACKSTOP_CEILING_MS` logs one warning and leaves the default.
+    """
+    global _WALL_RESOLVED
+    raw = os.environ.get(WALL_BACKSTOP_ENV)
+    if raw is None or not raw.strip():
+        return WALL_BACKSTOP_MS
+    cached = _WALL_RESOLVED
+    if cached is None or cached[0] != raw:
+        text = raw.strip()
+        value = int(text) if text.isascii() and text.isdigit() else None
+        if value is None or not 1 <= value <= WALL_BACKSTOP_CEILING_MS:
+            value = None
+            _log.warning("%s=%r is not a whole number of milliseconds from 1 to %d; using the %d ms default",
+                         WALL_BACKSTOP_ENV, raw, WALL_BACKSTOP_CEILING_MS, WALL_BACKSTOP_MS)
+        cached = _WALL_RESOLVED = (raw, value)
+    return WALL_BACKSTOP_MS if cached[1] is None else cached[1]
+
 #: VM instructions between deadline checks inside one statement: about a millisecond of SQLite work.
 #: Every check re-takes the GIL, which beside a busy thread costs milliseconds of its own.
 _PROGRESS_PERIOD = 200_000
@@ -68,7 +103,7 @@ _DEADLINE: ContextVar[Deadline | None] = ContextVar("collection_query_deadline",
 class Deadline:
     """One request's query time: the CPU its own thread spends, with a wall-clock backstop.
 
-    The backstop is `WALL_BACKSTOP_MS`, or the CPU budget when that is longer, cut to what remains
+    The backstop is `wall_backstop_ms()`, or the CPU budget when that is longer, cut to what remains
     of the store request's checkpoint: a query never outlives the request that runs it.
     """
 
@@ -77,7 +112,7 @@ class Deadline:
     def __init__(self, cpu_ms: int) -> None:
         from .. import request_budget
 
-        wall_ms = max(WALL_BACKSTOP_MS, cpu_ms)
+        wall_ms = max(wall_backstop_ms(), cpu_ms)
         checkpoint = request_budget.current_checkpoint()
         if checkpoint is not None:
             wall_ms = min(wall_ms, int(checkpoint.remaining() * 1000))
@@ -646,8 +681,7 @@ class ReadSession:
     def _manifest(self, collection_id, *, visit_rows=True):
         operation = self._authorization
         try:
-            with closing(governance.iter_subjects(self.connection, collection_id,
-                         operation.logical_vault_id, include_held=False, query_order=True,
+            with closing(operation.iter_subjects(collection_id, include_held=False, query_order=True,
                          batch_size=min(self.limits.fetch_size, 16))) as subjects:
                 subject = next(subjects)
                 operation._load_grants()

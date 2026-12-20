@@ -80,6 +80,7 @@ Write each step's test first where the step changes logic that branches.
       Still needed: a run in which a copy publishes, with the cutover's hold split into its parts (fence read, replica hash, manifest discovery, projection scan).
 - [ ] 5.2 Change the ceiling if the copy did not finish well within it. If a hold did not stay below the mutation timeout, open the follow-up that the design's Risks section names.
       Verify: the ceiling's value and basis are in the code comment, and any follow-up exists.
+      Follow-up: the replica's boundary steps, the swap included, now run between two store-thread turns. Each step holds the store thread, closes the gate to new store checkouts, drains the borrowers and mutations in flight within half of one mutation timeout, then takes the boundary. A refused swap step, the first or one after a hash outside the boundary, keeps the finished copy and tries again. Tests: `test_the_replica_publishes_while_the_store_thread_is_never_idle`, `test_a_refused_swap_keeps_its_copy_and_publishes_it_once_the_store_drains` (`tests/test_collection_store_service.py`).
 
 ## 6. Record the deferred work
 

@@ -193,12 +193,24 @@ def service_env_value(name: str, path: Path | None) -> str:
     The file's EXOMEM_ and KB_MCP_ names fill an unset EVERMATTER_ name. When the file sets
     EXOMEM_X and EVERMATTER_X to different values it returns nothing: it never picks one.
     """
+    status, value = service_env_lookup(name, path)
+    return value if status == "set" else ""
+
+
+def service_env_lookup(name: str, path: Path | None) -> tuple[str, str]:
+    """`service_env_value` with its outcome: `set`, `absent`, `unreadable` or `conflict`, and the value when set.
+
+    A caller that must fail closed tells an unreadable file and disagreeing spellings apart from
+    an absent value; `service_env_value` folds all three into "" for the hooks, which fail softly.
+    """
     if path is None:
-        return ""
+        return "absent", ""
     try:
         text = path.read_text(encoding="utf-8").lstrip("\ufeff")
-    except Exception:  # noqa: BLE001 — hooks must fail softly
-        return ""
+    except FileNotFoundError:
+        return "absent", ""
+    except Exception:  # noqa: BLE001 — hooks must fail softly; the caller decides what unreadable means
+        return "unreadable", ""
     found: dict[str, str] = {}
     for candidate in (
         name,
@@ -215,8 +227,8 @@ def service_env_value(name: str, path: Path | None) -> str:
                 value = value[1:-1]
             found[candidate] = value.strip()
     if _rename_aliases(found):
-        return ""
-    return found.get(name, "")
+        return "conflict", ""
+    return ("set", found[name]) if name in found else ("absent", "")
 
 
 def rest_key() -> tuple[str, str]:
@@ -266,11 +278,19 @@ def local_listener() -> tuple[Lane | None, LocalMiss | None]:
     if not token or any(character.isspace() for character in token):
         return None, LocalMiss("token_empty", "the file that EVERMATTER_LOCAL_TOKEN_FILE names holds no "
                                "token; issue one with `evermatter auth issue-local`")
+    origin, miss = listener_origin()
+    if origin is None:
+        return None, miss
+    return Lane("local", origin, token), None
+
+
+def listener_origin() -> tuple[str | None, LocalMiss | None]:
+    """The local listener's base URL, or None and the `no_port` miss."""
     port = local_port()
     if port is None:
         return None, LocalMiss("no_port", "no local listener port is set; set EVERMATTER_LOCAL_PORT, or "
                                "EVERMATTER_LOCAL_PORT in the service's service.env")
-    return Lane("local", f"http://127.0.0.1:{port}", token), None
+    return f"http://127.0.0.1:{port}", None
 
 
 def local_lane() -> Lane | None:

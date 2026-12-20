@@ -5,7 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from domain_pack_support import edited, files_of, in_store, settled, write_folder  # noqa: F401
+from domain_pack_support import (  # noqa: F401
+    edited,
+    files_of,
+    in_store,
+    settled,
+    wait_for_files_at_rest,
+    write_folder,
+)
 from test_collection_store_service import service as service  # noqa: F401
 
 from evermatter import kbdir, record_memory, writer_lease
@@ -30,6 +37,7 @@ def parts_by_id(result: dict) -> dict[str, dict]:
 
 def test_a_fresh_vault_preview_lists_the_whole_install_and_writes_nothing(service, tmp_path):  # noqa: F811
     source = write_folder(tmp_path, files_of("v1"))
+    wait_for_files_at_rest(service)
     before = tree(service.root)
 
     result = preview_in_store(service, source)
@@ -40,6 +48,10 @@ def test_a_fresh_vault_preview_lists_the_whole_install_and_writes_nothing(servic
     assert parts["relations"]["adds"] == ["vault.reading_note"]
     assert result["vocabulary"][0]["entries"]["vault.reading_note"]["parent"] == "supports"
     assert result["skills"][0]["text"].startswith("---\nname: reading")
+    # The owner approves the collections' fields and views as they approve a skill's text, so the preview carries each manifest.
+    shown = {item["part"]: item for item in result["collections"]}
+    assert sorted(shown) == ["books", "opinions", "sessions"]
+    assert "book_key" in shown["books"]["text"] and shown["books"]["frontmatter"]["item_schema"]["natural_key"] == ["book_key"]
     assert result["capabilities"][0]["without_it"].startswith("Reading sessions come only")
     assert result["plan_id"] and result["preconditions"] == [] and result["needs"] == []
 
@@ -47,6 +59,7 @@ def test_a_fresh_vault_preview_lists_the_whole_install_and_writes_nothing(servic
 def test_a_skill_the_page_writer_refuses_fails_at_preview_before_install_can_start(service, tmp_path):  # noqa: F811
     files = edited(files_of("v1"), "skills/reading/SKILL.md", "description:", "confidence: high\ndescription:")
     source = write_folder(tmp_path, files)
+    wait_for_files_at_rest(service)
     before = tree(service.root)
 
     with pytest.raises(PackError) as refused:
@@ -54,6 +67,20 @@ def test_a_skill_the_page_writer_refuses_fails_at_preview_before_install_can_sta
 
     assert refused.value.code == "PACK_SKILL_REFUSED" and "reading" in str(refused.value)
     assert tree(service.root) == before
+
+
+def test_a_skill_path_that_the_vault_would_file_under_a_look_alike_folder_is_stopped_at_preview(vault, tmp_path):
+    from test_domain_packs_switch import NOTES_PACK
+
+    (vault / "Knowledge Base/Skills/_trash").mkdir(parents=True)
+    source = write_folder(tmp_path, edited(NOTES_PACK, "pack.yaml", "path: Skills/note-keeper}", "path: Skills/_tra-sh/note-keeper}"))
+    before = tree(vault)
+
+    result = pack_plan.preview(vault, source, surface="local")
+
+    keeper = parts_by_id(result)["keeper"]
+    assert keeper["action"] == "collision" and "Skills/_trash/note-keeper/SKILL.md" in keeper["collision"]["why"]
+    assert result["plan_id"] is None and "keeper" in result["needs"][0]["problem"] and tree(vault) == before
 
 
 def test_a_skill_written_on_disk_is_a_collision_found_by_its_path(service, tmp_path):  # noqa: F811
@@ -97,19 +124,32 @@ def test_skill_only_preview_finds_a_live_name_elsewhere_without_a_collection_cen
     assert result["diagnostics"]["skill_name_check"] == "checked" and NAME_CHECK_INCOMPLETE not in result["outcome"]
 
 
-def test_preview_tells_the_owner_when_the_catalogue_could_not_check_skill_names(vault, tmp_path):
-    files = {
-        "pack.yaml": (
-            b"pack_format: 1\nid: reading\nversion: 1.0.0\ntitle: Reading\ndescription: Helps with a reading log.\n"
-            b"parts:\n  - {id: reading, kind: skill, file: SKILL.md, path: Skills/reading-list}\n"
-        ),
-        "SKILL.md": b"---\nname: reading\ndescription: Help log reading.\n---\n\nLog a session.\n",
-    }
+READING_SKILL_PACK = {
+    "pack.yaml": (
+        b"pack_format: 1\nid: reading\nversion: 1.0.0\ntitle: Reading\ndescription: Helps with a reading log.\n"
+        b"parts:\n  - {id: reading, kind: skill, file: SKILL.md, path: Skills/reading-list}\n"
+    ),
+    "SKILL.md": b"---\nname: reading\ndescription: Help log reading.\n---\n\nLog a session.\n",
+}
 
-    result = pack_plan.preview(vault, write_folder(tmp_path, files), surface="local")
+
+def test_preview_tells_the_owner_when_the_catalogue_could_not_check_skill_names(vault, tmp_path):
+    # Another skill page exists and no catalogue was built, so nothing proves that its name differs.
+    other = vault / "Knowledge Base/Skills/another-reading/SKILL.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("---\nname: another-reading\ndescription: Help with another log.\n---\n\nLog it.\n")
+
+    result = pack_plan.preview(vault, write_folder(tmp_path, READING_SKILL_PACK), surface="local")
 
     assert result["diagnostics"]["skill_name_check"] == "not checked"
     assert NAME_CHECK_INCOMPLETE in result["outcome"]
+
+
+def test_preview_on_a_vault_with_no_skill_page_says_nothing_about_an_unbuilt_catalogue(vault, tmp_path):
+    result = pack_plan.preview(vault, write_folder(tmp_path, READING_SKILL_PACK), surface="local")
+
+    assert result["diagnostics"]["skill_name_check"] == "checked" and NAME_CHECK_INCOMPLETE not in result["outcome"]
+    assert result["plan_id"]
 
 
 def test_a_mapped_or_skipped_skill_resolves_its_collision(service, tmp_path):  # noqa: F811
@@ -181,6 +221,37 @@ def test_a_reference_to_a_target_with_a_two_field_natural_key_is_refused_with_cr
 
     assert refusal.value.code == "UNSUPPORTED_REFERENCE_TARGET"
     assert refusal.value.details["target"] == "books"
+
+
+def composite_pack(key: str) -> dict[str, bytes]:
+    """The reading-list pack whose Books are keyed by two fields, and whose sessions map them with ``key``."""
+    files = edited(files_of("v1"), "collections/books.md", "natural_key: [book_key]", "natural_key: [book_key, title]")
+    for part in ("sessions", "opinions"):
+        files = edited(files, f"collections/{part}.md", "references: {collection: '@books'}}",
+                       f"references: {{collection: '@books', key: {key}}}}}\n    book_title: {{type: string}}")
+    return files
+
+
+def test_a_reference_that_maps_every_key_field_of_a_two_field_target_previews(service, tmp_path):  # noqa: F811
+    source = write_folder(tmp_path, composite_pack("{book_key: book, title: book_title}"))
+
+    assert preview_in_store(service, source)["plan_id"]
+
+
+@pytest.mark.parametrize(("key", "code", "named"), [
+    ("{book_key: book}", "UNSUPPORTED_REFERENCE_TARGET", "title"),
+    ("{book_key: book, title: book_title, author: book_title}", "UNSUPPORTED_REFERENCE_TARGET", "author"),
+    ("{book_key: book, title: not_a_field}", "INVALID_FIELD_REFERENCE", "not_a_field"),
+])
+def test_a_reference_whose_key_cannot_work_is_refused_at_preview_with_create_s_code(  # noqa: F811
+        service, tmp_path, key, code, named):
+    source = write_folder(tmp_path, composite_pack(key))
+
+    with pytest.raises(PackError) as refusal:
+        preview_in_store(service, source)
+
+    assert refusal.value.code == code and refusal.value.details["part"] in ("sessions", "opinions")
+    assert named in str(refusal.value) or named in str(refusal.value.details)
 
 
 def test_a_link_relation_that_only_the_pack_adds_is_accepted(service, tmp_path):  # noqa: F811
@@ -271,6 +342,7 @@ def test_a_skill_that_only_the_commit_refuses_fails_at_preview_too(service, tmp_
     # `type: procedure` passes the writer's dry run and is refused at commit, which left an install that could never finish.
     files = edited(files_of("v1"), "skills/reading/SKILL.md", "description:", "type: procedure\ndescription:")
     source = write_folder(tmp_path, files)
+    wait_for_files_at_rest(service)
     before = tree(service.root)
 
     with pytest.raises(PackError) as refused:
@@ -286,6 +358,7 @@ def test_a_manifest_path_that_create_refuses_as_a_case_variant_fails_at_preview(
     variant = service.root / kbdir.managed_join("Records/Reading/BOOKS/_collection.md")
     variant.parent.mkdir(parents=True)
     variant.write_text("---\ntitle: Other\n---\n")
+    wait_for_files_at_rest(service)
     before = tree(service.root)
 
     with pytest.raises(PackError) as refused:

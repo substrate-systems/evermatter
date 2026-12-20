@@ -369,7 +369,7 @@ def search_fields(page: find_corpus.ParsedPage) -> dict[str, str]:
         # The OCR words a media sidecar withheld from search, and its readings' history, stay out of the projected body too.
         ("body", find_types.searched_media_body(page.body, page.frontmatter)),
         ("status", page.frontmatter.get("status")),
-        ("type", page.page_type),
+        ("type", page.listed_type),
         ("updated", page.updated),
         ("media_type", page.frontmatter.get("media_type")),
         ("parent_media", page.frontmatter.get("parent_media")),
@@ -1466,7 +1466,8 @@ def prepare_policy_projection(
                 raise CatalogPublicationError(
                     "the catalog item has no canonical projection field owner"
                 )
-            held = reserved_paths.read_generic_bytes(root, item.item_identity)
+            # An item's identity is the spelling a walk or a write found on disk, so open exactly it.
+            held = reserved_paths.read_generic_bytes(root, item.item_identity, physical=True)
             if not hmac.compare_digest(hashlib.sha256(held.data).hexdigest(), item.content_hash):
                 raise CatalogPublicationError(
                     "the canonical corpus no longer matches the active catalog"
@@ -1611,6 +1612,7 @@ def prepare_policy_projection(
         projection_measurement_store.MeasurementStoreError,
         projections.ProjectionError,
         schema_v4.SchemaV4Error,
+        reserved_paths.ReservedPathLeafError,
         OSError,
         sqlite3.Error,
         RuntimeError,
@@ -1842,7 +1844,7 @@ def _prepare_markdown_batch(
         if predecessor is None:
             continue
         try:
-            held = reserved_paths.read_generic_bytes(root, relative)
+            held = reserved_paths.read_generic_bytes(root, relative, physical=True)
         except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
             continue
         # A Source that changed since the catalog last published it waits for its own write.

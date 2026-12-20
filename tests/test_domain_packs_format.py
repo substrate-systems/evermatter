@@ -173,6 +173,13 @@ def test_a_path_must_stay_inside_the_managed_root_and_outside_protected_places(p
     assert error.code == "PACK_PART_INVALID" and "managed root" in error.fix
 
 
+def test_a_part_folder_cannot_take_a_name_that_a_new_folder_may_not_hold():
+    """An install that created a folder named with a full-width colon, which every other writer refuses as a new name."""
+    error = refused(edited(files_of(), "pack.yaml", "path: Records/Reading/Books", "path: Records/Plan：books"))
+
+    assert error.code == "PACK_PART_INVALID" and "new folder name may not hold" in error.reason
+
+
 def test_two_parts_cannot_share_an_id():
     error = refused(edited(files_of(), "pack.yaml", "id: sessions, kind", "id: books, kind"))
 

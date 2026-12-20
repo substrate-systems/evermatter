@@ -373,6 +373,9 @@ def build_cluster_config() -> ClusterConfig:
     upload_cell_ids = json.loads(os.environ.get("CELLCTL_UPLOAD_CELL_IDS", "[]"))
     if not isinstance(upload_cell_ids, list):
         raise ValueError("upload cell IDs must be a JSON array")
+    upload_all_cells = json.loads(os.environ.get("CELLCTL_UPLOAD_ALL_CELLS", "false"))
+    if not isinstance(upload_all_cells, bool):
+        raise ValueError("upload all-cells switch must be a JSON boolean")
     upload_session_cell_ids = json.loads(os.environ.get("CELLCTL_UPLOAD_SESSION_CELL_IDS", "[]"))
     if not isinstance(upload_session_cell_ids, list):
         raise ValueError("upload session cell IDs must be a JSON array")
@@ -396,6 +399,9 @@ def build_cluster_config() -> ClusterConfig:
     link_cells = json.loads(os.environ.get("CELLCTL_LINK_ACQUISITION_CELL_SETTINGS", "{}"))
     if not isinstance(link_default, dict) or not isinstance(link_cells, dict):
         raise ValueError("link acquisition settings must be JSON objects")
+    serving_vault_cells = json.loads(os.environ.get("CELLCTL_SERVING_VAULT_CELL_SETTINGS", "{}"))
+    if not isinstance(serving_vault_cells, dict):
+        raise ValueError("serving vault cell settings must be a JSON object")
     erasure_raw = json.loads(os.environ.get("CELLCTL_SOURCE_ERASURE_CELL_IDS", "{}"))
     if not isinstance(erasure_raw, dict) or not all(isinstance(ids, list) for ids in erasure_raw.values()):
         raise ValueError("Source erasure cell IDs must be a JSON object of identity system to cell ID array")
@@ -458,6 +464,7 @@ def build_cluster_config() -> ClusterConfig:
         media_slot_cell_ids=tuple(media_slot_cell_ids),
         media_slot_all_cells=media_slot_all_cells,
         upload_cell_ids=tuple(upload_cell_ids),
+        upload_all_cells=upload_all_cells,
         upload_session_cell_ids=tuple(upload_session_cell_ids),
         upload_session_max_bytes=upload_session_max_bytes,
         upload_public_key=os.environ.get("CELLCTL_UPLOAD_PUBLIC_KEY", ""),
@@ -474,6 +481,7 @@ def build_cluster_config() -> ClusterConfig:
         artifact_broker_metrics_namespace=os.environ.get("CELLCTL_ARTIFACT_BROKER_METRICS_NAMESPACE", ""),
         link_acquisition_fleet_default=link_default,
         link_acquisition_cell_settings=link_cells,
+        serving_vault_cell_settings=serving_vault_cells,
         source_erasure_cell_ids={system: tuple(ids) for system, ids in erasure_raw.items()},
         faces_hosted_cell_ids=tuple(faces_raw),
         store_migration_cell_ids=tuple(store_migration_raw),

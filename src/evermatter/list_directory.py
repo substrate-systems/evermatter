@@ -76,6 +76,8 @@ class ListDirectoryResult:
     #: A read failed for an entry the listing can report without giving its name.
     unnamed_failure: bool = False
     unnamed_unsafe_name: bool = False
+    #: Entries whose names the vault's path rules refuse, such as a literal colon: counted, never named.
+    refused_names: int = 0
     #: False when the caller deferred the owner's terminal egress pass (`release_pass=False`) and owes it on `entries`.
     released: bool = True
     resume_after: tuple[int, str, str] | None = None
@@ -85,20 +87,31 @@ class ListDirectoryResult:
             "path": self.path,
             "entries": [e.as_dict() for e in self.entries],
         }
+        sentences: list[str] = []
         if self.unnamed_failure or self.skipped:
             count = len(self.skipped)
             if self.unnamed_failure:
-                outcome = "This listing is partial. Some entries could not be opened."
+                sentences.append("This listing is partial. Some entries could not be opened.")
             else:
-                outcome = (
+                sentences.append(
                     f"This listing is partial: {count} {'entry' if count == 1 else 'entries'} "
                     f"could not be opened, so {'it is' if count == 1 else 'they are'} missing from it."
                 )
             if self.unnamed_unsafe_name or any(entry.code == "UNSAFE_NAME" for entry in self.skipped):
-                outcome += " Rename files with unsafe names on disk before opening them."
-            payload = {"outcome": outcome, **payload}
-            if self.skipped:
-                payload["diagnostics"] = {"skipped_entries": [entry.as_dict() for entry in self.skipped]}
+                sentences.append("Rename files with unsafe names on disk before opening them.")
+        if self.refused_names:
+            count = self.refused_names
+            them = "it" if count == 1 else "them"
+            sentences.append(
+                f"This listing leaves out {count} {'entry' if count == 1 else 'entries'} whose "
+                f"{'name breaks' if count == 1 else 'names break'} the vault's file-name rules, such as a colon "
+                f"or a trailing dot or space. Rename {them} on disk to open {them}."
+            )
+        if sentences:
+            # One outcome holds every omission; the key comes first so an agent reads it before the entries.
+            payload = {"outcome": " ".join(sentences), **payload}
+        if self.skipped:
+            payload["diagnostics"] = {"skipped_entries": [entry.as_dict() for entry in self.skipped]}
         return payload
 
 
@@ -247,6 +260,8 @@ def _list_directory(
     omission_visibility = egress.browse_omission_visibility(vault_root)
     # Keep one sort key for each kind of omission so lookahead does not report it on the wrong page.
     first_omissions: dict[bool, tuple[int, str, str]] = {}
+    # A refused name may spell an alias of a protected path, so it is counted and never named.
+    refused_names: set[tuple[int, str, str]] = set()
 
     def eligible(relative_path: str) -> bool:
         parts = relative_path.split("/")
@@ -269,11 +284,23 @@ def _list_directory(
         if (first is None or key < first) and omission_visibility(path)[0]:
             first_omissions[unsafe_name] = key
 
+    def remember_refused_name(relative: str, kind: str) -> None:
+        path = child_path(relative)
+        key = entry_sort_key(kind, path)
+        # An entry at or before the cursor was counted on the page that reached it.
+        if (after is None or key > after) and omission_visibility(path)[0]:
+            refused_names.add(key)
+
     def listed(relative_path: str, is_dir: bool) -> bool:
         if not eligible(relative_path):
             return False
         child_rel = child_path(relative_path)
-        if reserved_paths.classify_logical(child_rel).invalid_code == "UNSAFE_NAME":
+        classified = reserved_paths.classify_logical(child_rel)
+        if classified.disposition is reserved_paths.PathDisposition.INVALID and classified.invalid_code is None:
+            if reserved_paths.omission_code(child_rel) == reserved_paths.REFUSED_NAME:
+                remember_refused_name(relative_path, "directory" if is_dir else "file")
+            return False
+        if classified.invalid_code == "UNSAFE_NAME":
             _report, name_allowed = omission_visibility(child_rel)
             if not name_allowed:
                 remember_omission(relative_path, "directory" if is_dir else "file")
@@ -345,6 +372,10 @@ def _list_directory(
     def unreadable(relative_path: str, kind: str, code: str) -> None:
         # A withheld or hidden entry is never named: `listed` hides it from `entries` the same way.
         # The name is the entry's own path, not its content, so an unreadable page still shows it.
+        if code == reserved_paths.REFUSED_NAME:
+            if eligible(relative_path):
+                remember_refused_name(relative_path, kind)
+            return
         if listed(relative_path, kind == "directory"):
             path = child_path(relative_path)
             skipped.append(SkippedEntry(relative_path.rsplit("/", 1)[-1], path, code))
@@ -400,20 +431,25 @@ def _list_directory(
              if child_path(relative) in visible),
             None,
         )
-        if resume_after is None and selected and refill:
-            # The entire cut lost release. Seek past it within this request, without publishing its path.
-            relative, kind = selected[-1]
-            later = _list_directory(
-                vault_root, path=path, recursive=recursive, include_hidden=include_hidden, limit=limit,
-                after=entry_sort_key(kind, child_path(relative)), exclude=exclude, release_pass=release_pass,
-                refill=False,
-            )
-            later.unnamed_failure |= bool(omissions_here)
-            later.unnamed_unsafe_name |= True in omissions_here
-            return later
+    # The next page starts after its cursor, or after the cut that the refill below seeks past, and counts from there.
+    counted_through = resume_after if resume_after is not None else last_selected
+    refused_here = sum(1 for key in refused_names
+                       if not truncated or (counted_through is not None and key <= counted_through))
+    if truncated and resume_after is None and selected and refill:
+        # The entire cut lost release. Seek past it within this request, without publishing its path.
+        relative, kind = selected[-1]
+        later = _list_directory(
+            vault_root, path=path, recursive=recursive, include_hidden=include_hidden, limit=limit,
+            after=entry_sort_key(kind, child_path(relative)), exclude=exclude, release_pass=release_pass,
+            refill=False,
+        )
+        later.unnamed_failure |= bool(omissions_here)
+        later.unnamed_unsafe_name |= True in omissions_here
+        later.refused_names += refused_here
+        return later
     return ListDirectoryResult(
         path=rel_path, entries=entries, truncated=truncated, skipped=skipped,
-        unnamed_failure=bool(omissions_here), unnamed_unsafe_name=True in omissions_here,
+        unnamed_failure=bool(omissions_here), unnamed_unsafe_name=True in omissions_here, refused_names=refused_here,
         released=release_pass or keep is not None or limit is None, resume_after=resume_after,
     )
 

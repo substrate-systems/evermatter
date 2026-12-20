@@ -60,6 +60,22 @@ you must operate on the primary.
   then `git worktree remove ../exomem-<topic>`.
 
 
+## Merging main into a task branch
+
+Two branches that edit the same lines of a skill conflict in its source and in each generated copy. Taking one side's whole source file silently drops the other side's skill text, and every generator check and CI test still passes.
+
+1. Take main's side of the ZIPs and `release.json` at the top of `plugins/cloud/generated/`: only a release writes them. Resolve any other wholly generated file (a bundle zip, anything under `plugins/cloud/generated/` or `plugins/claude-code/`) to either side.
+2. Resolve every hand-authored file hunk by hunk, never by taking one side's whole file.
+3. Run every generator: `scripts/refresh-skill-contract.py`, `scripts/dump-tool-schemas.py`, `scripts/cloud-plugin.py build`, `evermatter package-skills --plugin-root plugins/claude-code` and `scripts/generate-capabilities.py`.
+4. Stage every file the generators changed, then commit the merge.
+5. With `git status --porcelain` empty, run the generator checks and `tests/test_connector_guardrails.py`.
+6. Run `git show --remerge-diff HEAD -- . ':!plugins/cloud/generated' ':!plugins/claude-code' ':!*.zip'`, and confirm that each removed line was meant to go.
+
+Step 5 needs a clean tree because a check reads the working tree, not the commit. Step 6 is the only check that sees text dropped outside a conflict.
+
+Bring such a branch up to date with a merge, not a rebase: a rebase leaves no merge commit for step 6 to read.
+
+
 ## Merging through the merge queue
 
 Once main requires the `merge queue` status, every pull request into main lands

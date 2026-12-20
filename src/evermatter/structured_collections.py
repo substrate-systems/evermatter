@@ -348,12 +348,27 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             "references": {
                 "type": "object",
                 "required": ["collection"],
-                "properties": {"collection": {"type": "string", "format": "uuid"}},
+                "properties": {
+                    "collection": {"type": "string", "format": "uuid"},
+                    "key": {
+                        "type": "object",
+                        "minProperties": 1,
+                        "additionalProperties": {"type": "string"},
+                        "description": (
+                            "Only for a target whose natural key has several fields: maps every natural-key "
+                            "field of the target to a top-level, single-valued field of this collection, as "
+                            "{<target key field>: <this field>}. The field that declares the reference must be "
+                            "one of them. Refused when the target's natural key is one field."
+                        ),
+                    },
+                },
                 "additionalProperties": False,
                 "description": (
                     "Declares that the field's values name rows of the collection with this evermatter_id, "
-                    "matched on that collection's single natural-key field. Allowed on a string field, an "
-                    "array of strings, or a string property of the objects in an array."
+                    "matched on that collection's natural key. With a one-field key, allowed on a string "
+                    "field, an array of strings, or a string property of the objects in an array. With a "
+                    "several-field key, allowed only on a top-level, single-valued string field, and "
+                    "`key` maps each key field of the target to a field of this collection."
                 ),
             },
         },
@@ -1254,6 +1269,8 @@ class FieldReference:
 
     #: The target's stable collection id, whichever spelling the manifest used.
     collection: str
+    #: A composite target's mapping as written: ``(target key field, field of this row)``, sorted by the target's field.
+    key: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1279,6 +1296,45 @@ class FieldSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class KeyPart:
+    """One entry of a composite reference's mapping: a key field of the target and the field of the row that supplies it."""
+
+    key: str
+    source: str
+    #: The source field's type in this schema, so a changed type is a changed declaration. None when it has no field.
+    type: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceValue:
+    """What one row names through a composite reference: the declaring field's text and each key part it holds.
+
+    A plain ``str`` would compare by text alone, and one shelfmark held in two libraries would collapse
+    in every dict, set and counter that resolution and reports key by value. A single-field reference,
+    and a canonical row ref, stay plain text.
+    """
+
+    text: str
+    #: ``(target key field, the row's text for it or None when it holds none)``, in the declaration's order.
+    parts: tuple[tuple[str, str | None], ...]
+
+    def __str__(self) -> str:
+        return self.text
+
+
+def reference_text(value: str | ReferenceValue) -> str:
+    """The declaring field's text of a reference value, which is what a person typed."""
+    return value.text if isinstance(value, ReferenceValue) else value
+
+
+def reference_sort_key(value: str | ReferenceValue) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """An order for reference values that tells two parts lists apart, since a dataclass has none."""
+    if isinstance(value, ReferenceValue):
+        return value.text, tuple((name, text or "") for name, text in value.parts)
+    return value, ()
+
+
+@dataclass(frozen=True, slots=True)
 class ReferenceDeclaration:
     """One declared reference: where a row holds its values, which collection they name, and how many a row holds."""
 
@@ -1286,6 +1342,8 @@ class ReferenceDeclaration:
     path: tuple[str, ...]
     collection: str
     many: bool
+    #: A composite target's mapping, by target key field; empty for a one-field key.
+    key: tuple[KeyPart, ...] = ()
 
     @property
     def dotted(self) -> str:
@@ -1297,11 +1355,32 @@ class ReferenceDeclaration:
         name, *member = self.path
         return f"item_schema.fields.{name}" + (f".items.properties.{member[0]}" if member else "")
 
-    def values(self, row: Mapping[str, Any]) -> tuple[str, ...]:
-        """The distinct, non-empty text values one row's values hold here, in order of appearance.
+    @property
+    def sources(self) -> tuple[str, ...]:
+        """Every top-level field of a row that a read of this reference depends on, the declaring field first."""
+        return tuple(dict.fromkeys((self.path[0], *(part.source for part in self.key))))
+
+    @property
+    def mapping(self) -> tuple[tuple[str, str], ...]:
+        """Which field of the row supplies each key field, without the types that a revise checks separately."""
+        return tuple((part.key, part.source) for part in self.key)
+
+    def values(self, row: Mapping[str, Any]) -> tuple[str | ReferenceValue, ...]:
+        """The distinct, non-empty values one row's values hold here, in order of appearance.
 
         A null, absent or empty value names no row, and a value repeated in one array counts once.
+        A composite reference gives a `ReferenceValue` that carries every mapped part, or plain
+        text when the declaring field holds a canonical row ref, which names its row by itself.
         """
+        if self.key:
+            head = row.get(self.path[0])
+            if type(head) is not str or not head:
+                return ()
+            if parse_row_ref(head) is not None:
+                return (head,)
+            return (ReferenceValue(head, tuple(
+                (part.key, text if type(text := row.get(part.source)) is str and text else None)
+                for part in self.key)),)
         head = row.get(self.path[0])
         if len(self.path) == 2:
             found = [member.get(self.path[1]) for member in (head if isinstance(head, list) else [])
@@ -1326,6 +1405,9 @@ class LinkDeclaration:
     path: tuple[str, ...]
     relation: str | None = None
     collection: str = LINK_TARGET
+
+    #: A link names pages and maps no key; the index compares this beside a reference's mapping.
+    mapping: tuple[tuple[str, str], ...] = ()
 
     @property
     def dotted(self) -> str:
@@ -1813,6 +1895,7 @@ def discover_collections_with_errors(
     ownership_proof=None,
     semantic_profile: str | None = None,
     listing: VaultListing | None = None,
+    title: str | None = None,
 ) -> tuple[tuple[CollectionManifest, ...], tuple[UnreadableManifest, ...]]:
     """Discover releasable manifests AND the ones this sweep could not read.
 
@@ -1831,6 +1914,11 @@ def discover_collections_with_errors(
     ``semantic_profile`` limits the store's own collections to that profile, for a caller that
     discards the others. Files are still swept whole, and a duplicate identity still refuses
     when it involves a releasable store collection of any profile.
+
+    ``title`` limits the store's own collections to those that carry that title, for a caller
+    that discards the others and checks no duplicates: the store's title index names them, so
+    no other collection's visibility is decided or its manifest read. Where the index cannot
+    answer, the store is read whole. Files are still swept whole, and the unserved rows are the same.
     """
     if (
         type(max_candidates) is not int
@@ -1850,19 +1938,47 @@ def discover_collections_with_errors(
         )
     root = Path(vault_root)
     from .collection_store import ownership
-    from .collection_store.preview import UNSERVED, bound_writer, production_bound, store_notice
+    from .collection_store.preview import bound_writer, production_bound
 
     writer = bound_writer(root)
     proof = ownership_proof
     if proof is None:
         proof = ownership.current(root, conn=None if writer is None else writer.connection,
                                   private=writer is not None and not production_bound(root))
-    stored, store_errors = (), ()
+    stored, store_errors, titled = (), (), None
     if writer is not None:
         with call_spans.span("records.inventory_store_discovery"):
-            stored, store_errors = writer.discover_collections(
-                authorize_path=authorize_path, max_candidates=max_candidates, max_raw_candidates=max_raw_candidates,
-                semantic_profile=semantic_profile)
+            if title is not None and not reject_duplicates:
+                titled = writer.discover_titled(
+                    title, authorize_path=authorize_path, max_candidates=max_candidates,
+                    max_raw_candidates=max_raw_candidates, semantic_profile=semantic_profile)
+            if titled is None:
+                stored, store_errors = writer.discover_collections(
+                    authorize_path=authorize_path, max_candidates=max_candidates,
+                    max_raw_candidates=max_raw_candidates, semantic_profile=semantic_profile)
+            else:
+                stored = titled[0]
+    try:
+        return _with_file_manifests(root, writer, proof, stored, store_errors, authorize_path, listing,
+                                    max_candidates=max_candidates, max_raw_candidates=max_raw_candidates,
+                                    reject_duplicates=reject_duplicates, semantic_profile=semantic_profile,
+                                    store_count=len(stored) if titled is None else titled[1])
+    except CollectionError as error:
+        if titled is None or error.code != "COLLECTION_DISCOVERY_LIMIT":
+            raise
+        # The title pass bounds the sweep by every admitted collection, a count that only the whole store
+        # pass can confirm, so that pass decides whether the sweep is over its bound.
+        return discover_collections_with_errors(
+            root, authorize_path=authorize_path, max_candidates=max_candidates,
+            max_raw_candidates=max_raw_candidates, reject_duplicates=reject_duplicates,
+            ownership_proof=ownership_proof, semantic_profile=semantic_profile, listing=listing)
+
+
+def _with_file_manifests(root, writer, proof, stored, store_errors, authorize_path, listing, *, max_candidates,
+                         max_raw_candidates, reject_duplicates, semantic_profile, store_count):
+    """Discovery's file half and its unserved rows, after the store pass found ``stored`` of ``store_count``."""
+    from .collection_store.preview import UNSERVED, store_notice
+
     kb = vault.kb_root(root)
     if not kb.is_dir():
         return stored, store_errors
@@ -1880,11 +1996,11 @@ def discover_collections_with_errors(
         if notice(entry["manifest_path"]):
             unreadable.append(UnreadableManifest(entry["manifest_path"], STORE_UNAVAILABLE,
                                                  UNSERVED, entry["semantic_profile"]))
-    if len(stored) + len(unreadable) > max_raw_candidates:
+    if store_count + len(unreadable) > max_raw_candidates:
         raise CollectionError("COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect")
     manifests.extend(discover_file_manifests(
         root, proof, authorize, unreadable, listing=listing,
-        max_raw_candidates=max_raw_candidates - len(stored), max_candidates=max_candidates - len(stored)))
+        max_raw_candidates=max_raw_candidates - store_count, max_candidates=max_candidates - store_count))
     if reject_duplicates:
         identities = [manifest.collection_id for manifest in manifests]
         if writer is not None and semantic_profile is not None:
@@ -2240,19 +2356,71 @@ def inferred_item_key(collection_id: str, serialized_natural_key: str) -> str:
     return str(uuid.uuid5(uuid.UUID(normalized), serialized_natural_key))
 
 
-def manifest_natural_key(manifest: CollectionManifest, values: Mapping[str, Any]) -> str:
-    """Serialise `values` under the manifest's own declared natural key.
+def schema_natural_key(schema: ItemSchema, values: Mapping[str, Any]) -> str:
+    """Serialise `values` under a schema's declared natural key.
 
     The read and write paths must agree on identity to the byte, so the
     schema-version / field-order / field-type triple is assembled here once
     instead of at each call site.
     """
     return natural_key_serialization(
-        manifest.schema.version,
-        manifest.schema.natural_key,
+        schema.version,
+        schema.natural_key,
         values,
-        field_types={name: spec.type for name, spec in manifest.schema.fields.items()},
+        field_types={name: spec.type for name, spec in schema.fields.items()},
     )
+
+
+def require_same_representation(current: CollectionManifest, proposed: CollectionManifest) -> None:
+    """Refuse a revision that changes what a collection can never change in place, naming each such property."""
+    changed = [name for name, before, after in (
+        ("id", current.collection_id, proposed.collection_id),
+        ("semantic_profile", current.semantic_profile, proposed.semantic_profile),
+        ("storage", current.storage, proposed.storage),
+        ("schema_version", current.schema.version, proposed.schema.version),
+        ("natural_key", current.schema.natural_key, proposed.schema.natural_key),
+    ) if before != after]
+    if not changed:
+        return
+    # An author who adds a field tends to raise the version too, so the reply gives the number to send back.
+    version = (f"; schema_version stays {current.schema.version} when fields or references change"
+               if "schema_version" in changed else "")
+    raise CollectionError(
+        "IMMUTABLE_COLLECTION_REPRESENTATION",
+        f"a revision cannot change {', '.join(changed)}{version}. Send the same manifest with the current value, "
+        "or create a new collection",
+        {"unchangeable": changed},
+    )
+
+
+def manifest_natural_key(manifest: CollectionManifest, values: Mapping[str, Any]) -> str:
+    """Serialise `values` under the manifest's own declared natural key."""
+    return schema_natural_key(manifest.schema, values)
+
+
+def reference_natural_key(schema: ItemSchema, value: str | ReferenceValue) -> str | None:
+    """The natural-key text that a reference value names in a target with this schema, or None when it can name no row.
+
+    Forward resolution and the inverse index both read it, so the two cannot disagree on which row a
+    value names. A plain value needs a one-field key, a composite value needs a value for every key
+    field, and every key field must be of a type that one text can match. A canonical row ref is no
+    natural key; each caller reads it before it comes here.
+    """
+    key = schema.natural_key
+    if isinstance(value, ReferenceValue):
+        parts = dict(value.parts)
+        if set(parts) != set(key) or None in parts.values():
+            return None
+    elif len(key) == 1:
+        parts = {key[0]: value}
+    else:
+        return None
+    if any((spec := schema.fields.get(name)) is None or spec.type not in REFERENCE_KEY_TYPES for name in key):
+        return None
+    try:
+        return schema_natural_key(schema, parts)
+    except (ValueError, CollectionError):
+        return None
 
 
 def _natural_key_incomplete(manifest: CollectionManifest, values: Mapping[str, Any]) -> bool:
@@ -3957,24 +4125,37 @@ def _parse_field_spec(value: object, depth: int = 0, at: str = "item_schema.fiel
 
 
 def _parse_field_reference(value: object, at: str) -> FieldReference | None:
-    """Read ``references: {collection: <id>}``; the target is named by its stable id, never by a path."""
+    """Read ``references: {collection: <id>, key: {...}}``; the target is named by its stable id, never by a path.
+
+    ``key`` only has its shape fixed here, so a stored manifest stays readable whatever its target holds;
+    create and revise check it against the target.
+    """
     if value is None:
         return None
     target = None
-    if isinstance(value, Mapping) and set(value) == {"collection"} and type(value["collection"]) is str:
-        target = memory_refs.parse_memory_ref(value["collection"]) or memory_refs.normalize_id(value["collection"])
-    if target is None:
+    key: tuple[tuple[str, str], ...] | None = ()
+    if isinstance(value, Mapping) and "collection" in value and set(value) <= {"collection", "key"}:
+        if type(value["collection"]) is str:
+            target = memory_refs.parse_memory_ref(value["collection"]) or memory_refs.normalize_id(value["collection"])
+        if "key" in value:
+            raw = value["key"]
+            key = tuple(sorted(raw.items())) if isinstance(raw, Mapping) and raw and all(
+                type(name) is str and name and type(source) is str and source
+                for name, source in raw.items()) else None
+    if target is None or key is None:
         raise CollectionError(
             "INVALID_FIELD_REFERENCE",
-            "references must be a mapping with exactly one key, collection, holding the target collection's evermatter_id",
+            "references must be a mapping with the key collection, holding the target collection's evermatter_id, "
+            "and optionally the key key, mapping each key field of the target to a field of this collection",
             {
                 "field": f"{at}.references",
                 "received": value,
-                "expected": "{collection: <evermatter_id of the target collection>}",
+                "expected": "{collection: <evermatter_id of the target collection>} or, for a target whose natural "
+                            "key has several fields, {collection: <evermatter_id>, key: {<target key field>: <field>}}",
                 "example": "references: {collection: 15dd81cd-9ae2-488c-bd9e-14771d86343e}",
             },
         )
-    return FieldReference(target)
+    return FieldReference(target, key)
 
 
 #: The natural-key field types whose values one text value can match, which fixes what a reference may target.
@@ -4002,7 +4183,9 @@ def _reference_slots(name: str, spec: FieldSpec) -> Iterable[tuple[tuple[str, ..
 def declared_references(schema: ItemSchema) -> tuple[ReferenceDeclaration, ...]:
     """Every reference a schema declares, in field order."""
     return tuple(
-        ReferenceDeclaration(path, carrier.references.collection, many)
+        ReferenceDeclaration(path, carrier.references.collection, many, tuple(
+            KeyPart(target, source, schema.fields[source].type if source in schema.fields else None)
+            for target, source in carrier.references.key))
         for name, spec in schema.fields.items()
         for path, carrier, many in _reference_slots(name, spec)
         if carrier.references is not None
@@ -4045,6 +4228,20 @@ def _require_reference_positions(name: str, spec: FieldSpec) -> None:
     def visit(node: FieldSpec, at: str) -> None:
         if node.references is not None:
             path = slots.get(id(node))
+            if node.references.key and (path is None or len(path) != 1 or node.type != "string"):
+                raise CollectionError(
+                    "INVALID_FIELD_REFERENCE",
+                    "a reference with a key goes on a top-level string field that holds one value; an array, "
+                    "or a property of the objects in an array, cannot map several fields of one row",
+                    {
+                        "field": f"{at}.references.key",
+                        "received": node.type if path is None else f"the name {'.'.join(path)!r}",
+                        "expected": "a top-level string field",
+                        "example": "item_mark: {type: string, references: {collection: "
+                                   "15dd81cd-9ae2-488c-bd9e-14771d86343e, key: {library: lending_library, "
+                                   "shelfmark: item_mark}}}",
+                    },
+                )
             if path is None or any("." in part for part in path):
                 raise CollectionError(
                     "INVALID_FIELD_REFERENCE",

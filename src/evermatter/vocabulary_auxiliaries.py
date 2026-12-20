@@ -30,6 +30,12 @@ _ROLES = frozenset(  # nosemgrep: ep-word-set -- The sealed vocabulary writer ma
 PRIMARY_BOUND_ROLES = frozenset(  # nosemgrep: ep-word-set -- Two of the sealed manifest's own code-owned roles.
     {"lifecycle-review", "compiled-history"}
 )
+# A registry save's history snapshot and log entry record the save moment, so a retry never reproduces their bytes.
+# `vocabulary_effects` binds them by role alone, so an exact approval binds the rendered registry document.
+REGISTRY_HISTORY = "registry-history"
+REGISTRY_SAVE_AUDIT_ROLES = frozenset(  # nosemgrep: ep-word-set -- Two of the sealed manifest's own code-owned roles.
+    {REGISTRY_HISTORY, "operation-log"}
+)
 _SEAL = object()
 
 
@@ -410,21 +416,35 @@ def primary_admission(
             projects=tuple(value.lower() for value in find_corpus.all_projects(page.frontmatter)),
             tags=tuple(page.tags), types=(page.page_type.lower(),) if page.page_type is not None else (),
             classes=tuple(str(value).lower() for value in classes) if isinstance(classes, list) else (),
+            sensitivity=(),  # Proposed bytes have no stored lineage. The current primary is bound below.
         ))
+    before_hash = _hash(current_source)
     proposed_hash = _hash(proposed_source)
 
-    def check_primary() -> tuple[policy.Policy, frozenset[str]]:
+    def check_primary() -> tuple[policy.Policy, connector_boundary.Ceiling, tuple[membership.MetadataSubject, ...]]:
         if effective_principal() != who:
             raise target_unavailable()
         # Current and proposed admission must precede a content-staleness result.
-        if access.writable_reason(root, primary_path) is not None:
-            raise target_unavailable()
+        if (protected := access.writable_reason(root, primary_path)) is not None:
+            raise protected_target_refusal(root, primary_path, protected)
         connector_boundary.require_write(root, primary_path, content=proposed_source.encode("utf-8"))
         compiled = policy.load(root)
-        boundary = connector_boundary.snapshot(root, compiled)
-        denied = boundary.denied_scopes(who) if boundary is not None else frozenset()
-        if any(denied.intersection(membership.evaluate_metadata(subject, compiled)) for subject in subjects):
-            raise target_unavailable()
+        # A write admission: the caller's ceiling without its read view. The view's own write check decides
+        # the primary page in the semantic preflight; a bound auxiliary lies outside a view scope's selectors.
+        bound = connector_boundary.ceiling(root, who, compiled, view=False)
+        admitted_subjects = tuple(subjects)
+        if bound.denied & compiled.class_scope_ids:
+            classes = membership.effective_classes(root, primary_path, compiled, before_hash)
+            admitted_subjects = replace(subjects[0], sensitivity=classes), subjects[1]
+        # With nothing withheld, unproven classes cannot affect the primary's admission.
+        if bound.restricts:
+            try:
+                blocked = not all(bound.admits(membership.evaluate_metadata(subject, compiled))
+                                  for subject in admitted_subjects)
+            except membership.ClassesUnproven:
+                blocked = True
+            if blocked:
+                raise target_unavailable()
         current, _ = vault.read_guarded_text(root, root / primary_path)
         current_hash = _hash(current)
         if current_hash == primary_guard.expected_content_hash:
@@ -432,27 +452,47 @@ def primary_admission(
         elif current_hash != proposed_hash:
             primary_guard.recheck(root)
             raise target_unavailable()
-        return compiled, denied
+        return compiled, bound, admitted_subjects
 
     def prepare() -> Callable[[str], bool]:
         # A census reuses one live Access decision and one primary proof for all its children.
         with state_paths.resolution_scope():
-            compiled, denied = check_primary()
+            compiled, bound, admitted_subjects = check_primary()
             _, indexable = access.indexable_filter(root)
 
         def admit(path: str) -> bool:
             # The auxiliary adds its own path selectors to the primary's admitted metadata.
             return (
                 (indexable is None or indexable(path))
-                and (not denied or all(
-                    not denied.intersection(membership.evaluate_metadata_selectors(replace(subject, path=path), compiled))
-                    for subject in subjects
+                and (not bound.restricts or all(
+                    bound.admits(membership.evaluate_metadata_selectors(replace(subject, path=path), compiled))
+                    for subject in admitted_subjects
                 ))
             )
 
         return admit
 
     return PrimaryAdmission(prepare)
+
+
+def protected_target_refusal(root: Path, path: str, reason: str) -> Exception:
+    """The refusal of a primary page in a tree that `_access.yaml` protects from ordinary writes.
+
+    The owner hears the reason and what to change. A restricted caller keeps the answer that every other
+    refusal gives it: one message for a target that is withheld, absent or write-protected, so it never
+    learns which.
+    """
+    from . import access
+    from .cli_ops import LeafRefusal, target_unavailable
+    from .governance import egress
+
+    if egress.caller_restricted(root):
+        return target_unavailable()
+    return LeafRefusal(
+        "WRITE_REFUSED", f"{path}: {reason}",
+        f"Edit the page in the vault directly, or change this tree's entry in {access.ACCESS_FILENAME}, "
+        "then send the save again.",
+    )
 
 
 def lifecycle_admission(

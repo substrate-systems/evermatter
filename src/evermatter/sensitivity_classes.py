@@ -24,6 +24,12 @@ PACK = "sensitivity-classes.yaml"
 #: The `sensitivity` frontmatter field, which the `page-fields` pack declares a classify-only pointer.
 FIELD = "sensitivity"
 UNKNOWN_CODE = "SENSITIVITY_CLASS_UNKNOWN"
+#: The refusal of a write by a caller other than the owner that removes a class label under a class policy.
+REMOVAL_CODE = "SENSITIVITY_REMOVAL_OWNER_ONLY"
+#: The class that stands for "this item's classes cannot be read": its own `sensitivity` field does not
+#: parse, holds no list of strings or names an unregistered key. No registry token can equal it, because a
+#: token holds only lowercase letters, digits and hyphens (`registry.token`).
+UNKNOWN = "?unknown"
 #: How a result says where a page's classes came from.
 # nosemgrep: ep-word-set -- The closed `basis` values of the capture result schema, not vocabulary.
 BASIS_DECLARED, BASIS_KIND_DEFAULT, BASIS_COLLECTION_FLOOR, BASIS_NONE = (
@@ -71,6 +77,20 @@ def active_keys(vault_root: Path | None) -> tuple[str, ...]:
 def held_keys(vault_root: Path | None) -> tuple[str, ...]:
     """Every key the registry holds, active or deprecated: the classes a page or row may still carry."""
     return tuple(registry.load(SPEC, vault_root).entries)
+
+
+def policy_keys(vault_root: Path) -> tuple[str, ...]:
+    """The public instance's class keys as an input to compiling its vault policy."""
+    from .collection_store import preview
+    from .governance.principal import owner_local_producer
+    from .vocabulary import instances
+
+    # Registry delivery uses the compiled policy. Read its owned definition as a compiler input instead.
+    with preview.unbound(), owner_local_producer(vault_root, "compile_sensitivity_scopes"):
+        selected = instances.select(vault_root, SPEC)
+        compiled = registry._load_selected(selected, vault_root)
+        instances.recheck_binding(vault_root, selected)
+        return tuple(compiled.entries)
 
 
 def validated(
@@ -148,7 +168,7 @@ def report(vault_root: Path, classification: Classification, *, rel_path: str | 
     out: dict[str, Any] = {
         "classes": list(classification.classes),
         "basis": classification.basis,
-        "disclosure": disclosure(vault_root, rel_path),
+        "disclosure": disclosure(vault_root, rel_path, declared=classification.classes),
     }
     if classification.skipped:
         out["skipped_defaults"] = {
@@ -159,26 +179,43 @@ def report(vault_root: Path, classification: Classification, *, rel_path: str | 
     return out
 
 
-def disclosure(vault_root: Path, rel_path: str | None) -> dict[str, Any]:
-    """What governs who reads a page now, read from the live governance state.
+def disclosure(
+    vault_root: Path, rel_path: str | None, *, declared: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    """Report the caller's ceiling and the class scopes that apply. Only the owner sees scope identities."""
+    from .governance import egress, membership, policy, raw_protection
 
-    Nothing in governance reads a page's class yet, so this never claims a restriction: with no
-    policy every client signed in as the owner reads the page, and with a policy the caller's own
-    ceiling for the page is the policy's answer, whatever the class.
-    """
-    from .governance import egress, policy
-
-    if policy.load(Path(vault_root)).empty:
+    root = Path(vault_root)
+    loaded = policy.load(root)
+    if loaded.empty:
         return {
             "governance": "off",
             "statement": "Governance is off, so every client signed in as the owner reads this page.",
         }
-    level = None if rel_path is None else egress.release_level_for(Path(vault_root), rel_path, record=False)
+    level = None if rel_path is None else egress.release_level_for(root, rel_path, record=False, policy=loaded)
+    result: dict[str, Any] = {"governance": "on", "your_ceiling": "unknown" if level is None else level}
+    if not loaded.class_scope_ids and not loaded.blocked:
+        return {**result, "classes_restrict": False,
+                "statement": "Governance is on. No policy scope selects a sensitivity class."}
+    basis = egress.release_basis(root)
+    effective = membership.effective_classes(root, rel_path, loaded) if rel_path else None
+    try:
+        scopes = membership.class_scopes(loaded, declared if rel_path is None else effective)
+    except membership.ClassesUnproven:
+        scopes = None
+    if not loaded.blocked and not basis.withheld and raw_protection.is_owner(basis.who) and scopes is not None:
+        result["matching_class_scopes"] = sorted(scopes)
+    if loaded.blocked or basis.withheld or level is None or effective is None or scopes is None:
+        return {**result, "classes_restrict": None,
+                "statement": "Governance is on. The effect of sensitivity classes on your access is still unknown."}
+    restricted = bool(scopes) and level < policy.DISCLOSURE_MAX and (
+        egress.scope_set_level(basis, scopes) < policy.DISCLOSURE_MAX
+    )
     return {
-        "governance": "on",
-        "your_ceiling": "unknown" if level is None else level,
-        "statement": "Governance is on. The ceiling is yours alone, from the current policy; "
-                     "no rule reads a sensitivity class yet, so the class restricts nothing by itself.",
+        **result,
+        "classes_restrict": restricted,
+        "statement": ("A sensitivity class limits your access to this page." if restricted else
+                      "The current sensitivity rules do not limit your access to this page."),
     }
 
 
@@ -203,3 +240,39 @@ def stored_report(
             return None
     classes = classes_of(frontmatter)
     return report(vault_root, Classification(classes, BASIS_DECLARED if classes else BASIS_NONE), rel_path=rel_path)
+
+
+def owner_must_make(vault_root: Path) -> bool:
+    """Whether a change that can lift a class is the owner's alone here: the policy holds a class scope, and the
+    current caller is not the unrestricted owner (question 2).
+
+    An owner connector whose deny list withholds a class is restricted (`egress.caller_restricted`): a removal or a
+    claim-rule change could release items that its deny list withholds from it. An assessment of a retired name
+    asks the same question (`sensitivity_lineage.assess_retired`)."""
+    from .governance import egress, policy
+
+    return bool(policy.load(Path(vault_root)).class_scope_ids) and egress.caller_restricted(Path(vault_root))
+
+
+def require_owner_removal(
+    vault_root: Path, before: Iterable[object], after: Iterable[object], *, item: str,
+) -> None:
+    """Refuse a write that removes a class label, under a class policy, by any caller but the unrestricted owner
+    (question 2).
+
+    `before` holds the classes that the stored item names itself and `after` those that the write proposes. A
+    removal lifts a restriction from the item and its citers, so only the unrestricted owner may make it
+    (`owner_must_make`); any caller may still add a label. With no class scope in the policy, any writer may remove
+    one.
+    """
+    removed = sorted(
+        {registry.token(key) for key in before if isinstance(key, str)}
+        - {registry.token(key) for key in after if isinstance(key, str)} - {""}
+    )
+    if not removed or not owner_must_make(vault_root):
+        return
+    raise SensitivityError(
+        REMOVAL_CODE,
+        f"this write removes the sensitivity class {', '.join(removed)} from {item}. Under the current policy only "
+        "the vault owner may remove a class label; keep the label, or ask the owner to remove it",
+    )

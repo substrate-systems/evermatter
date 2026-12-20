@@ -78,12 +78,14 @@ def _committed(call, tool: str, arguments: dict, review_hash: str) -> dict:
     return written
 
 
-def _note(call, title: str, *names: str, full: bool = False) -> dict:
+def _note(call, title: str, *names: str, full: bool = False, topics: tuple[str, ...] = ()) -> dict:
     """Commit one note that links these names, through the validate-then-commit door.
 
     `full` asks for the full-detail reply, the one that still names the page's vault path.
     """
     arguments = {"title": title, "note_type": "insight", "content": _body(title, *names)}
+    if topics:
+        arguments["topics"] = list(topics)
     draft = call("remember", {**arguments, "validate_only": True})
     return _committed(call, "remember", {
         **arguments, "draft_id": draft["draft_id"], "draft_hash": draft["draft_hash"],
@@ -167,6 +169,48 @@ def test_an_advisory_capture_setting_offers_the_save_in_the_compact_receipt(
     guidance = written["undeclared_referents"]["guidance"]
     assert "offer the save in one line and stop" in guidance
     assert "create" not in guidance
+
+
+def test_a_page_in_a_domain_the_owner_quieted_asks_before_it_offers_a_save_and_says_so_in_its_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page about a quieted subject must not be offered a save as freely as a page elsewhere, and its save reply must say why at the default detail."""
+    _vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    prominence.write_prominence("maximal")
+    envelope.set_disposition("proactive_capture", "silent")
+    changed = call("memory_settings", {"change": {"saving_without_asking": {"value": "advisory", "domain": "health"}}})
+    assert "error" not in changed, changed
+
+    compact = _note(call, "Clinic review", "Kestrel", topics=("health",))
+    full = _note(call, "Clinic follow-up", "Kestrel", full=True, topics=("health",))
+    elsewhere = _note(call, "Pier review", "Salt Ledger", full=True, topics=("travel",))
+
+    assert "offer the save in one line and stop" in compact["undeclared_referents"]["guidance"]
+    assert "offer the save in one line and stop" not in elsewhere["undeclared_referents"]["guidance"]
+    assert compact["capture_scope"]["domains"] == ["health"] and compact["capture_scope"]["value"] == "advisory"
+    assert "diagnostics" not in compact, "the compact reply carries the line itself, not a diagnostics part"
+    assert full["capture_scope"] == compact["capture_scope"]
+    assert full["diagnostics"]["creation"]["capture_scope"] == compact["capture_scope"]
+    assert "capture_scope" not in json.dumps(elsewhere)
+
+
+def test_an_edit_of_a_page_in_a_quieted_domain_says_so_in_its_compact_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edit goes through its own commit path: the line must not exist for a new page only."""
+    _vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    changed = call("memory_settings", {"change": {"saving_without_asking": {"value": "off", "domain": "health"}}})
+    assert "error" not in changed, changed
+    elsewhere = _note(call, "Pier review", "Kestrel", full=True, topics=("travel",))
+    quiet = _note(call, "Clinic review", "Kestrel", full=True, topics=("health",))
+
+    edited = _edit(call, _page_path(quiet), "[[Kestrel]]", "[[Kestrel]] and [[Salt Ledger]]")
+    other = _edit(call, _page_path(elsewhere), "[[Kestrel]]", "[[Kestrel]] and [[Quiet Ferry]]")
+
+    assert edited["capture_scope"]["domains"] == ["health"] and edited["capture_scope"]["value"] == "off"
+    assert "capture_scope" not in other
 
 
 def test_an_edit_lists_only_the_name_it_adds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -540,3 +584,22 @@ def test_a_restricted_writer_reads_a_folder_of_withheld_pages_like_a_folder_that
 
     assert seen["Saltmarsh"] == ("<folder>/roadmap", ["<folder>/roadmap"])
     assert seen["Harbourworks"] == seen["Saltmarsh"]
+
+
+def test_the_offered_route_without_a_type_asks_for_one_and_lists_the_active_types(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The block's route names no entity type, so following it as offered must say which argument to add."""
+    _vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+
+    refused = call("manage_memory", {
+        "operation": "connections.create_entity",
+        "arguments": {"name": "Kestrel", "summary": "A synthetic concept named Kestrel."},
+    })
+
+    error = refused["error"]
+    assert error["code"] == "MISSING_ARGUMENT"
+    assert "requires entity_type" in error["message"]
+    assert "concept" in error["message"], "the refusal lists the types the registry accepts"
+    assert "--help" not in error["message"], "an MCP caller has no command line to run"

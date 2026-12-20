@@ -16,11 +16,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-import yaml
-
 from . import freshness, install_names, privacy_log, request_budget
 from .find_types import ParsedPage
 from .kbdir import managed_root, managed_split, outside_managed_root
+from .project_membership import all_projects as all_projects
 from .vault import _FM_PATTERN as FRONTMATTER_PATTERN
 from .vault import (
     CORPUS_EXCLUDED_DIR_NAMES,
@@ -377,11 +376,16 @@ def stored_relative(path: Path, vault_root: Path) -> str | None:
 
     if not store_serves(vault_root):
         return None
+    rel = _vault_relative(path, vault_root)
+    return rel if rel is not None and read.owned_as_page(vault_root, rel) else None
+
+
+def _vault_relative(path: Path, vault_root: Path) -> str | None:
+    """The vault-relative spelling of ``path``, or None when it lies outside the vault."""
     try:
-        rel = path.absolute().relative_to(vault_root.absolute()).as_posix()
+        return path.absolute().relative_to(vault_root.absolute()).as_posix()
     except ValueError:
         return None
-    return rel if read.owned_as_page(vault_root, rel) else None
 
 
 CACHE = FrontmatterCache()
@@ -539,6 +543,16 @@ def store_serves(vault_root: Path) -> bool:
     return mode.store_mode_for_reads(vault_root)
 
 
+def file_events_serve(vault_root: Path, scope: str) -> bool:
+    """Whether ``scope``'s registry of file events names every change to this vault's pages.
+
+    Never in store mode: the importer settles writes there and nothing maintains the registry, yet a
+    worker promoted from standby rebaselines it live, so ``freshness.is_live`` alone says yes for ever.
+    Every check of "do file events prove this" asks here, not ``is_live``.
+    """
+    return not store_serves(vault_root) and freshness.is_live(vault_root, scope)
+
+
 def corpus_paths(
     vault_root: Path,
     scope: str,
@@ -558,22 +572,32 @@ def corpus_paths(
     whose walk admits pages by another rule: it takes a stored page's vault-relative path. Give it
     the path form of that walk's own rule, so a stored page is listed as its file would be.
     """
-    from .vault_store import ownership, read
+    from .vault_store import read
 
     if not store_serves(vault_root):
         return disk_walk()
     with read.snapshot(vault_root) as view:
-        # Only a path the store owns: the walk lists a stored page's file whenever the store does
-        # not own its path, so listing both would count the page twice.
-        members = tuple(
-            meta
-            for meta in view.pages()
-            if (member(meta.path) if member is not None else read.corpus_member(meta.path, scope))
-            and ownership.classify(meta.path) is ownership.Ownership.PAGE
-        )
+        listed = stored_page_lister(scope, member)
+        members = tuple(meta for meta in view.pages() if listed(meta.path))
     return StoreCorpus(
         vault_root=Path(vault_root), revision=view.revision, pages=members, disk=disk_walk
     )
+
+
+def stored_page_lister(scope: str, member: Callable[[str], bool] | None = None) -> Callable[[str], bool]:
+    """The test of whether the store-mode corpus of ``scope`` lists the stored page at a
+    vault-relative path (``corpus_paths``)."""
+    from .vault_store import ownership, read
+
+    admitted = member if member is not None else (lambda rel: read.corpus_member(rel, scope))
+    page = ownership.Ownership.PAGE
+
+    def listed(rel: str) -> bool:
+        # Only a path the store owns: the walk lists a stored page's file whenever the store does
+        # not own its path, so listing both would count the page twice.
+        return admitted(rel) and ownership.classify(rel) is page
+
+    return listed
 
 
 def _corpus_read_ran(vault_root: Path) -> None:
@@ -1210,6 +1234,44 @@ def page_stat(path: Path, vault_root: Path) -> PageStat:
     return PageStat(found.st_mtime, found.st_mtime_ns, found.st_size)
 
 
+def page_stats(paths: Iterable[Path], vault_root: Path) -> dict[Path, PageStat]:
+    """``page_stat`` of each of ``paths``, read together: the pages the store serves share one mode read and one
+    batched metadata read in one snapshot, and every other page keeps its own ``page_stat``.
+
+    A path whose ``page_stat`` raises ``OSError`` is absent from the answer, as it is skipped wherever that error is
+    caught; any other error still raises. A store that cannot be read leaves every stored page absent.
+    ``tests/test_held_verdict_readability.py`` keeps each answer equal to ``page_stat``'s.
+    """
+    from .vault_store import read
+
+    wanted = list(dict.fromkeys(paths))
+    stored: dict[Path, str] = {}
+    if store_serves(vault_root):
+        relative = {path: rel for path in wanted if (rel := _vault_relative(path, vault_root)) is not None}
+        served = read.serves_many(vault_root, relative.values())
+        stored = {path: rel for path, rel in relative.items() if served[rel]}
+    found: dict[Path, PageStat] = {}
+    if stored:
+        try:
+            with read.snapshot(vault_root) as view:
+                metas = view.page_metas(stored.values())
+        except OSError:
+            metas = {}
+        for path, rel in stored.items():
+            # A page that the store serves but holds no row for is a missing file: it stays absent, as
+            # ``page_stat`` raises for it, and is never answered from the file.
+            if (meta := metas.get(rel)) is not None:
+                found[path] = PageStat(meta.mtime, meta.mtime_ns, meta.size)
+    for path in wanted:
+        if path in stored:
+            continue
+        try:
+            found[path] = page_stat(path, vault_root)
+        except OSError:
+            continue
+    return found
+
+
 def stored_page_signature(path: Path, vault_root: Path) -> freshness.FileSignature | None:
     """The store's change signature for the page at ``path``, or None when a file answers for it.
 
@@ -1287,23 +1349,25 @@ def _parse_page_after_checkpoint(
 
     fm_match = FRONTMATTER_PATTERN.match(text)
     frontmatter_valid = True
+    frontmatter_limit_hit = False
     if fm_match:
-        try:
-            # Hot path: every page-cache miss parses here (warm-up walks the
-            # whole vault through it). libyaml loader via the vault seam.
-            from .vault import yaml_safe_load
+        # Hot path: every page-cache miss parses here (warm-up walks the
+        # whole vault through it). libyaml loader via the vault seam.
+        from .vault import FRONTMATTER_PARSE_ERRORS, FrontmatterWorkLimit, yaml_safe_load
 
+        try:
             frontmatter = yaml_safe_load(fm_match.group(1)) or {}
             if not isinstance(frontmatter, dict):
                 frontmatter = {}
                 frontmatter_valid = False
-        except yaml.YAMLError as e:
+        except FRONTMATTER_PARSE_ERRORS as e:
             if privacy_log.content_private_logging_enabled():
                 log.warning("hosted content parse failed code=HOSTED_CONTENT_PARSE_FAILED")
             else:
                 log.warning("YAML parse error in %s: %s", path, e)
             frontmatter = {}
             frontmatter_valid = False
+            frontmatter_limit_hit = isinstance(e, FrontmatterWorkLimit)
         body = fm_match.group(2)
         # The FRONTMATTER_PATTERN consumes the closing `\n---\n` but not the
         # blank line that conventionally follows. Strip a single leading `\n`
@@ -1336,8 +1400,9 @@ def _parse_page_after_checkpoint(
         display_title = provenance.withheld_prose(str(authored_title), owner_path=rel_path)
         if display_title != str(authored_title):
             display_frontmatter = {**frontmatter, "title": display_title}
+    # The vault-relative path, so a skill's name titles it only where `vault_skills.recognise` admits the path.
     title = resolve_display_title(
-        display_frontmatter, provenance.withheld_prose(body, owner_path=rel_path), path
+        display_frontmatter, provenance.withheld_prose(body, owner_path=rel_path), rel_path
     )
 
     return ParsedPage(
@@ -1349,6 +1414,7 @@ def _parse_page_after_checkpoint(
         mtime=mtime,
         snapshot_hash=hashlib.sha256(content).hexdigest(),
         frontmatter_valid=frontmatter_valid,
+        frontmatter_limit_hit=frontmatter_limit_hit,
         vault_root=vault_root,
     )
 
@@ -1373,7 +1439,7 @@ def passes_filters(
 
         if not access.is_indexable(vault_root, page.rel_path):
             return False
-    if types and page.page_type not in types:
+    if types and page.listed_type not in types:
         return False
     if projects:
         page_projects = all_projects(page.frontmatter)
@@ -1400,15 +1466,3 @@ def passes_filters(
         if exclude_file_types and kind in {ft.lower() for ft in exclude_file_types}:
             return False
     return True
-
-
-def all_projects(fm: dict) -> set[str]:
-    out: set[str] = set()
-    if p := fm.get("project"):
-        out.add(str(p))
-    if ps := fm.get("projects"):
-        if isinstance(ps, list):
-            out.update(str(x) for x in ps)
-        else:
-            out.add(str(ps))
-    return out

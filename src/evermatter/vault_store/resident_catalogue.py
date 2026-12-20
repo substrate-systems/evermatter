@@ -1,8 +1,9 @@
 """The resolver over the catalogue's vault pages that the last store commit left, kept for the next one.
 
-It is keyed by vault and stands at one vault triple. The next commit derives from it instead of building
-the resolver over every catalogue row again. A commit that starts at another triple (a write that bypassed
-the commit, a lexical sync, another process) finds none and builds from the rows. Rebuildable memory, so
+It is keyed by vault and stands at one vault triple. The next commit, or the next batch of a registry
+pass, derives from it instead of building the resolver over every catalogue row again. A commit that
+starts at another triple (a write that bypassed the commit, a lexical sync, another process) finds none
+and builds from the rows. Rebuildable memory, so
 every owner of a lifetime that ends it (the store closing, a rollback, the mode leaving store, an idle
 process) releases it here.
 """
@@ -12,6 +13,7 @@ from __future__ import annotations
 import threading
 from collections import OrderedDict
 from pathlib import Path
+from sqlite3 import Connection
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -40,6 +42,20 @@ def remember(
         _HELD.move_to_end(key)
         while len(_HELD) > _MAX_VAULTS:
             _HELD.popitem(last=False)
+
+
+def batch_start(root: Path, conn: Connection, revision: int) -> tuple[int, int, str]:
+    """Recount the vault only on a cold start or a change outside the resident catalogue."""
+    from . import read
+
+    with _LOCK:
+        found = _HELD.get(Path(root))
+    if found is not None and found[0][1] == revision:
+        # A lexical sync can change the catalogue without moving the store revision.
+        current = read.vault_triple(conn, revision, indexed_pages=len(found[1]))
+        if current == found[0]:
+            return current
+    return read.vault_triple(conn, revision)
 
 
 def advance(root: Path, before: tuple, after: tuple) -> None:

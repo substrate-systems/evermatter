@@ -33,6 +33,7 @@ from . import (
     document_forms,
     document_identity,
     duplicates,
+    image_lineage,
     indexes,
     lexstore,
     link_record,
@@ -225,8 +226,12 @@ class SourceArtifact:
     diarize: bool | None = None
     #: A declaration of the recording's separate microphones, read by `speech_tracks.declaration`.
     tracks: tuple[Track, ...] | None = None
-    #: The page of the recording that a correction reuses: its declaration stays as written unless `tracks` gives one.
-    tracks_page: str | None = None
+    #: The page of the recording that a correction reuses: its speech choices (`preserve.keep_speech_pins`) stay as
+    #: written unless `diarize` or `tracks` give them.
+    reused_page: str | None = None
+    #: The language a queued request of the reused recording asks for, as `preserve.asr_language_pin` reads it:
+    #: newer than the reused page's own pin, so it replaces that pin.
+    language_pin: tuple[str | None, bool] | None = None
 
 
 def source_artifact_name(filename: str) -> str:
@@ -551,12 +556,14 @@ def add(
     sensitivity: Sequence[str] | None = None,
     link: Mapping[str, str] | None = None,
     discussion: str | None = None,
+    derivative: dict | None = None,
     transcript: str | None = None,
     _allocation: Mapping[str, str | None] | None = None,
     _prepare: Callable[[dict], None] | None = None,
     _validate_inputs: Callable[[], None] | None = None,
     import_capture: source_imports.ImportCapture | None = None,
     _import_resume: tuple[source_imports.Receipt, PathGuard] | None = None,
+    _derivative_declared_only: bool = False,
 ) -> AddResult:
     """Capture a raw source into the KB and update indexes/log atomically.
 
@@ -918,6 +925,15 @@ def add(
 
     sidecar_shaped = bool(transcript and artifact is not None)
     capture_content = content
+    citation = lineage = None
+    lineage_check = None
+    if derivative is not None:
+        assert artifact_digest is not None and import_capture is not None
+        if _derivative_declared_only or _import_resume is not None:
+            lineage = image_lineage.declared(derivative)
+        else:
+            lineage_check = image_lineage.LineageCheck(vault_root, derivative)
+            citation, lineage = lineage_check.plan(artifact_digest)
     source_md = _render_source(
         title=title,
         source_type=kind.key,
@@ -953,6 +969,8 @@ def add(
             ).items()
         ), *(
             (f"{link_record.DISCUSSION_FIELD}: {yaml_scalar(discussion)}",) if discussion else ()
+        ), *(
+            (f"sources: [{yaml_scalar(citation)}]",) if citation else ()
         )),
         document_form=form_plan.key,
         identity_check=identity_check,
@@ -976,11 +994,18 @@ def add(
             + f"\n\n{SIDECAR_PRESERVED_NOTES_SENTINEL}\n## Preserved notes\n\n{capture_content.strip()}\n"
         )
     if artifact is not None:
-        from .preserve import keep_speech_tracks_pin, set_diarize_pin, set_speech_tracks_pin
+        from .preserve import (
+            keep_speech_pins,
+            set_asr_language_pin,
+            set_diarize_pin,
+            set_speech_tracks_pin,
+        )
 
+        if artifact.reused_page is not None:
+            source_md = keep_speech_pins(source_md, artifact.reused_page)
+        if artifact.language_pin is not None:
+            source_md = set_asr_language_pin(source_md, *artifact.language_pin)
         source_md = set_diarize_pin(source_md, artifact.diarize)
-        if artifact.tracks_page is not None:
-            source_md = keep_speech_tracks_pin(source_md, artifact.tracks_page)
         source_md = set_speech_tracks_pin(source_md, artifact.tracks)
     if raw_protection:
         source_md = raw_guard.protect(
@@ -1174,13 +1199,15 @@ def add(
             receipt = import_capture.receipt(
                 source_path.relative_to(vault_root).as_posix(), source_reference,
                 artifact_path.relative_to(vault_root).as_posix(), content_hash(writes[0].content),
-                captured=stamp_iso,
+                captured=stamp_iso, derivative=lineage,
             )
             receipt_write = import_capture.planned_write(vault_root, receipt)
             if _import_resume is None:
                 import_capture.prepare(vault_root, receipt)
             if isinstance(import_capture, source_imports.ResumableCapture):
                 file_commit_witness = import_capture.file_commit_witness(receipt)
+            elif derivative is not None and _import_resume is None:
+                file_commit_witness = import_capture.derivative_commit_witness(vault_root, receipt)
             writes.append(receipt_write)
             bound_receipts.append((vocabulary_auxiliaries.SOURCE_IMPORT_RECEIPT, receipt_write))
             from . import reserved_paths
@@ -1208,6 +1235,8 @@ def add(
             if correction_plan is not None:
                 correction_plan.require_authority(vault_root)
             source_custody.require_publishable(vault_root, source_reference)
+            if lineage_check is not None:
+                lineage_check.require_current()
 
         def prepare_final(planned: list[PlannedWrite]) -> None:
             _prepare({"allocation": allocation, "ref": memory_refs.memory_ref(exomem_id),
@@ -1252,6 +1281,11 @@ def add(
                                _file_commit_witness=file_commit_witness,
                                **({"_payload_custody": payload_custody} if payload_custody is not None else {}))
     except _NativePrepared:
+        raise
+    except image_lineage.ParentChanged:
+        # Only the unwrapped validator error proves there was no publication or that rollback succeeded.
+        assert import_capture is not None and _import_resume is None
+        import_capture.retire_intent(vault_root, receipt)
         raise
     except source_capture.SourceCaptureError:
         raise
