@@ -7,7 +7,7 @@ Provide a versioned immutable core category vocabulary and an authoring contract
 
 ### Requirement: Portable Core Category Vocabulary
 
-The system SHALL expose a versioned immutable core category vocabulary containing exactly `decision`, `fact`, `finding`, `insight`, `constraint`, `requirement`, `assumption`, `risk`, `problem`, `question`, `action`, `technique`, `preference`, `code`, `design`, and `config`. It SHALL resolve only these built-in aliases: `decisions`, `facts`, `findings`, `insights`, `constraints`, `requirements`, `assumptions`, `risks`, `problems`, `questions`, `open_question`, `open_questions`, `actions`, `techniques`, `preferences`, `designs`, `configs`, `configuration`, and `configurations`, mapped to their singular canonical keys as defined by the design. Key and alias normalization MUST use the existing NFKC, case-fold, and whitespace/hyphen/underscore rules.
+The versioned `categories.yaml` pack SHALL define the immutable core category keys and their built-in aliases. The system SHALL expose exactly the keys and alias mappings from that pack, including `goal` and its alias `goals`, without a vault overlay. Key and alias normalization SHALL use the existing NFKC, case-fold and whitespace, hyphen and underscore rules.
 
 #### Scenario: Core vocabulary works without an extension registry
 
