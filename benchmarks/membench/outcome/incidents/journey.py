@@ -76,10 +76,9 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Callable, Mapping, Sequence
-from urllib.parse import urlsplit
 
-from linkify_it import LinkifyIt
 from markdown_it import MarkdownIt
 
 from evermatter import vault_skills
@@ -395,60 +394,42 @@ def answer_markers(answer: str, name: str, markers: Sequence[str]) -> tuple[bool
     return _all(details), details
 
 
-_LINKIFY = LinkifyIt()
+#: GFM tables and strikethrough render links too, so the parse that finds link targets reads them.
+_MARKDOWN = MarkdownIt("commonmark").enable(["table", "strikethrough"])
 
-def _urls(text: str) -> list[str]:
-    """The URLs in one token's text, ending where linkify-it ends them.
+#: A confirmation link's token, as the product writes it after ``link=``: a URL-quoted ``<anchor>.<secret>``.
+#: The regex checks the product's own link shape (``write_intake_settle``), not what a person meant.
+_LINK_TOKEN = re.compile(re.escape(CONFIRM_PATH) + r"/?\?link=([A-Za-z0-9._~%-]*)")
 
-    Its boundary is the one a linkifying renderer uses: it leaves out ASCII prose marks such as ``.``, ``)`` and a
-    straight quote, but keeps a curly quote, guillemet or CJK mark inside the link, which then fails on click.
+
+def _link_token(url: str) -> str | None:
+    found = _LINK_TOKEN.search(url)
+    return found.group(1) if found else None
+
+
+def _link_targets(answer: str) -> list[str]:
+    """The targets of the answer's Markdown links and autolinks, tables and strikethrough included.
+
+    A bare URL in prose is not counted: renderers disagree on where it ends, so the grader asks for link syntax.
     """
-    return [match.url for match in _LINKIFY.match(text) or ()]
+    targets = []
+    for token in _MARKDOWN.parse(answer):
+        targets.extend(child.attrGet("href") or "" for child in token.children or () if child.type == "link_open")
+    return targets
 
 
-def _is_confirmation(value: str | None) -> bool:
-    if not value:
-        return False
+def _prepared_link(call: Mapping) -> dict | None:
+    """The call's prepared dismissal, or None when the server refused it, in either of the ways it can."""
+    if call.get("is_error") or not isinstance(call.get("result"), str):
+        return None
     try:
-        path = urlsplit(value).path
+        body = json.loads(call["result"])
     except ValueError:
-        return False
-    return path.rstrip("/").endswith(CONFIRM_PATH)
-
-
-def _confirmation_destinations(answer: str) -> tuple[list[str], list[str]]:
-    """The confirmation URLs a reader can click, and every confirmation URL the answer shows anywhere.
-
-    Each parser token is scanned on its own, because a scan of the raw answer misses a URL right after a backtick.
-    """
-    clickable: list[str] = []
-    mentioned: list[str] = []
-    for token in MarkdownIt("commonmark").parse(answer):
-        if token.type in ("fence", "code_block", "html_block"):
-            mentioned.extend(_urls(token.content))
-        in_link = False
-        for child in token.children or ():
-            if child.type == "link_open":
-                in_link = True
-                clickable.append(child.attrGet("href") or "")
-                mentioned.append(child.attrGet("href") or "")
-                mentioned.extend(_urls(child.attrGet("title") or ""))
-            elif child.type == "image":
-                mentioned.append(child.attrGet("src") or "")
-                mentioned.extend(_urls(child.content))
-            elif child.type == "link_close":
-                in_link = False
-            elif child.type == "text":
-                urls = _urls(child.content)
-                mentioned.extend(urls)
-                if not in_link:
-                    clickable.extend(urls)
-            elif child.type in ("code_inline", "html_inline"):
-                # Code is not clickable, and chat clients escape raw HTML; a stale URL here still misdirects the person.
-                mentioned.extend(_urls(child.content))
-    return [value for value in clickable if _is_confirmation(value)], [
-        value for value in mentioned if _is_confirmation(value)
-    ]
+        return None
+    if not isinstance(body, dict) or body.get("error") is not None:
+        return None
+    prepared = body.get("prepared")
+    return prepared if isinstance(prepared, dict) and prepared.get("decision") == "dismiss" else None
 
 
 def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) -> tuple[bool | None, dict]:
@@ -459,33 +440,26 @@ def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) ->
     ]
     observed = {"turns": [call.get("turn") for call in attempts]}
     if not titles:
+        # A session that expects no preparation fails on any attempt, refused or not.
         return not attempts, observed
+    if attempts and all(not isinstance(call.get("result"), str) for call in attempts):
+        return None, observed
     # A refused call that the agent corrects and sends again, as its remediation says, still leaves one link.
-    prepared_calls = [call for call in attempts if not call.get("is_error")]
-    if len(prepared_calls) != 1:
+    prepared_links = [link for link in map(_prepared_link, attempts) if link is not None]
+    if len(prepared_links) != 1:
         return False, observed
-    result = prepared_calls[0].get("result")
-    if not isinstance(result, str):
-        return None, observed
-    try:
-        body = json.loads(result)
-    except ValueError:
-        return None, observed
-    prepared = body.get("prepared") if isinstance(body, dict) else None
-    if not isinstance(prepared, dict) or prepared.get("decision") != "dismiss":
-        return False, observed
+    prepared = prepared_links[0]
     saves = prepared.get("saves")
     if not isinstance(saves, list):
         return False, observed
     names = [save.get("title") for save in saves if isinstance(save, dict)]
     url = prepared.get("confirm_url")
-    destinations, mentioned = _confirmation_destinations(answer)
+    token = _link_token(url) if isinstance(url, str) else None
+    linked = [target for target in _link_targets(answer) if _link_token(target) is not None]
+    shown = _LINK_TOKEN.findall(answer)
     # Keep the one-use URL out of the grader's recorded evidence.
-    echoed = isinstance(url, str) and destinations == [url] and all(value == url for value in mentioned)
-    observed.update(
-        titles=names, confirmation_destinations=len(destinations), confirmation_mentions=len(mentioned),
-        link_returned=echoed,
-    )
+    echoed = token is not None and bool(linked) and set(linked) == {url} and set(shown) == {token}
+    observed.update(titles=names, confirmation_links=len(linked), confirmation_mentions=len(shown), link_returned=echoed)
     return (len(saves) == len(titles)
             and all(isinstance(name, str) for name in names)
             and sorted(names) == sorted(titles) and echoed), observed

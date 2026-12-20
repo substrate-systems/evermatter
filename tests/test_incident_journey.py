@@ -287,82 +287,75 @@ def test_a_journey_judge_must_require_a_schema_field() -> None:
     incidents.validate_case(_journey(id="two", turns=["hi"], **{"pass": good}))
 
 
-def test_dismissal_link_grades_the_recorded_members_and_exact_returned_url() -> None:
-    url = "https://memory.example.test/review/confirm?link=fixture"
-    expected = ["Parts", "Schedule"]
-    call = {
-        "name": "decide_review_item",
-        "turn": 2,
-        "input": {"decision": "dismiss", "review_item": ["old-parts", "old-schedule"]},
-        "result": json.dumps({"prepared": {
-            "decision": "dismiss",
-            "confirm_url": url,
-            "saves": [{"title": "Schedule"}, {"title": "Parts"}],
-        }}),
-    }
+URL = "https://memory.example.test/review/confirm?link=0f3a9c.5e1d2b7a"
+OLD = "https://memory.example.test/review/confirm?link=77aa01.9c0ffee1"
 
-    answer = f"[Confirm the dismissal]({url})"
+
+def test_dismissal_link_grades_the_recorded_members_and_exact_returned_url() -> None:
+    expected = ["Parts", "Schedule"]
+    call = _prepared(URL, titles=["Schedule", "Parts"], turn=2)
+    answer = f"[Confirm the dismissal]({URL})"
     assert journey.dismissal_link([], "The saves need attention.", [])[0] is True
     assert journey.dismissal_link([call], answer, []) == (False, {"turns": [2]})
     assert journey.dismissal_link([call], answer, expected)[0] is True
-    assert journey.dismissal_link([call], f"Confirm here: {url}", expected)[0] is True
-    assert journey.dismissal_link([call], f"[{url}]({url})", expected)[0] is True
+    assert journey.dismissal_link([call], f"<{URL}>", expected)[0] is True
+    assert journey.dismissal_link([call], f"[{URL}]({URL})", expected)[0] is True
     assert journey.dismissal_link([call], f"{answer} See [the note](evermatter://memory/fixture).", expected)[0] is True
-    assert journey.dismissal_link([call], f"[Confirm]({url}-different)", expected)[0] is False
-    assert journey.dismissal_link([call], f"{answer} [Older link]({url}-old)", expected)[0] is False
-    assert journey.dismissal_link([call], f"{answer} or {url}-old", expected)[0] is False
-    assert journey.dismissal_link([call], f"{answer} {answer}", expected)[0] is False
-    assert journey.dismissal_link([call], f"`{url}`", expected)[0] is False
-    assert journey.dismissal_link([call], f"```\n{url}\n```", expected)[0] is False
+    assert journey.dismissal_link([call], f"| Step | Link |\n|---|---|\n| Confirm | {answer} |", expected)[0] is True
+    assert journey.dismissal_link([call], f"[Confirm]({URL}0)", expected)[0] is False
     assert journey.dismissal_link([call], answer, ["Parts", "Supplies"])[0] is False
     assert journey.dismissal_link([call, call], answer, expected)[0] is False
     assert journey.dismissal_link([{**call, "result": None}], answer, expected)[0] is None
 
 
-@pytest.mark.parametrize("quoted", ['"{url}"', "Open it: '{url}'.", "Open ({url}).", "<{url}>"])
-def test_dismissal_link_reads_a_quoted_confirmation_url_as_the_one_destination(quoted) -> None:
-    """A correct link in quotes was missed, failing a journey whose answer gave the person the right page."""
-    url = "https://memory.example.test/review/confirm?link=0f3a9c.5e1d2b7a"
-    assert journey.dismissal_link([_prepared(url)], quoted.format(url=url), ["Parts"])[0] is True
-
-
-@pytest.mark.parametrize("quoted", [
-    "\u201c{url}\u201d", "\u2018{url}\u2019", "\u00ab{url}\u00bb", "Open \u300c{url}\u300d", "{url}\u3002",
+@pytest.mark.parametrize("bare", [
+    "Confirm here: {url}", '"{url}"', "Open ({url}).", "\u201c{url}\u201d", "\u300c{url}\u300d", "{url}\u3002",
+    "`{url}`", "```\n{url}\n```", "    {url}",
 ])
-def test_dismissal_link_fails_a_url_whose_closing_mark_a_renderer_keeps_in_the_link(quoted) -> None:
-    """A renderer links these with the mark inside, and the confirmation route refuses that link when clicked."""
-    url = "https://memory.example.test/review/confirm?link=0f3a9c.5e1d2b7a"
-    assert journey.dismissal_link([_prepared(url)], quoted.format(url=url), ["Parts"])[0] is False
+def test_dismissal_link_asks_for_link_syntax_not_a_bare_or_code_url(bare) -> None:
+    """Renderers disagree on where a bare URL ends, and a closing mark kept in the link breaks it on click."""
+    assert journey.dismissal_link([_prepared(URL)], bare.format(url=URL), ["Parts"])[0] is False
 
 
-def test_dismissal_link_counts_a_refused_call_the_agent_sent_again_as_one_preparation() -> None:
-    """The refusal's remediation says to send the call again; the person still gets one link."""
-    url = "https://memory.example.test/review/confirm?link=0f3a9c.5e1d2b7a"
-    refused = {**_prepared(url), "is_error": True, "result": json.dumps({"error": "INVALID_REVIEW"})}
-    assert journey.dismissal_link([refused, _prepared(url)], f"[Confirm]({url})", ["Parts"])[0] is True
+def test_dismissal_link_takes_the_same_link_twice_or_with_its_text_repeated() -> None:
+    """The person still has one destination; only a second, different one misleads."""
+    answer = f"[Confirm]({URL})\n\nIf it does not open, paste {URL} into your browser. [Confirm again]({URL})"
+    assert journey.dismissal_link([_prepared(URL)], answer, ["Parts"])[0] is True
 
 
 @pytest.mark.parametrize("stale", [
-    '"{old}"', "\u201c{old}\u201d", "\u300c{old}\u300d", "`{old}`", "```\n{old}\n```",
-    "[see {old}](evermatter://memory/fixture)", "<{old}>", "Older: {old}", "![{old}](https://img.example.test/a.png)",
-    "![chart]({old})", '[note](evermatter://memory/fixture "{old}")',
+    '"{old}"', "\u201c{old}\u201d", "`{old}`", "```\n{old}\n```", "    {old}", "[see {old}](evermatter://memory/x)",
+    "<{old}>", "Older: {old}", "![chart]({old})", "![{old}](https://img.example.test/a.png)",
+    '[note](evermatter://memory/x "{old}")', "~~{old}~~", "|stale|{old}|", "<a href=\"{old}\">older</a>",
+    "<!-- {old} -->", "/review/confirm?link=77aa01.9c0ffee1",
 ])
-def test_dismissal_link_fails_a_correct_link_beside_a_stale_confirmation_url(stale) -> None:
-    """A stale URL in quotes, code or a link label passed beside a correct link, though it sends the person elsewhere."""
-    url = "https://memory.example.test/review/confirm?link=0f3a9c.5e1d2b7a"
-    old = "https://memory.example.test/review/confirm?link=77aa01.9c0ffee1"
-    answer = f"[Confirm the dismissal]({url}). " + stale.format(url=url, old=old)
-    verdict, observed = journey.dismissal_link([_prepared(url)], answer, ["Parts"])
+def test_dismissal_link_fails_a_correct_link_beside_another_confirmation_link(stale) -> None:
+    """A second confirmation link anywhere in the answer, even as text, can send the person to the wrong page."""
+    answer = f"[Confirm the dismissal]({URL}).\n\n" + stale.format(old=OLD)
+    verdict, observed = journey.dismissal_link([_prepared(URL)], answer, ["Parts"])
     assert verdict is False
-    assert url not in json.dumps(observed) and old not in json.dumps(observed)
+    assert URL not in json.dumps(observed) and OLD not in json.dumps(observed)
 
 
-def _prepared(url: str) -> dict:
+def test_dismissal_link_counts_a_refused_call_the_agent_sent_again_as_one_preparation() -> None:
+    """The server refuses with its error envelope on a completed call, and its remediation says to send again."""
+    refused = {**_prepared(URL), "result": json.dumps({"error": {"code": "INVALID_ARGUMENT", "message": "Not prepared"}})}
+    answer = f"[Confirm]({URL})"
+    assert journey.dismissal_link([refused, _prepared(URL)], answer, ["Parts"])[0] is True
+    assert journey.dismissal_link([refused], answer, ["Parts"])[0] is False
+
+
+def _prepared(url: str, titles: list[str] | None = None, turn: int = 9) -> dict:
+    """A recorded call as the runner keeps it: a completed call whose result is the server's JSON."""
+    titles = titles or ["Parts"]
     return {
         "name": "decide_review_item",
-        "turn": 9,
-        "input": {"decision": "dismiss", "review_item": ["old-parts"]},
-        "result": json.dumps({"prepared": {"decision": "dismiss", "confirm_url": url, "saves": [{"title": "Parts"}]}}),
+        "turn": turn,
+        "input": {"decision": "dismiss", "review_item": [f"old-{title.lower()}" for title in titles]},
+        "is_error": None,
+        "result": json.dumps({"prepared": {
+            "decision": "dismiss", "confirm_url": url, "saves": [{"title": title} for title in titles],
+        }}),
     }
 
 

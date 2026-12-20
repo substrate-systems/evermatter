@@ -265,25 +265,26 @@ The change adds no column, table or index. No code path writes a mark except a p
 24. The anchor is redeemed after prepare: the link still opens, the anchor is named as no longer open, and the other members are removed.
 25. A failed save keeps its correct-and-send-again line without a dismissal request, and the notice that names it carries `DISMISSAL_GATHER` once.
 
-The real-model journey checks one link after the person closes the task and asks what needs review. The final request gives no save names or link instructions. The link includes both landed corrections and the save whose follow-up failed. The failure still waiting for its correction stays open. The read-back checks verify that preparing the link removed no receipts.
+The real-model journey checks one link after the person closes the task and asks what needs review. The final request gives no save names or link instructions. The link includes both landed corrections and the save whose follow-up failed. The failure still waiting for its correction stays open. The permanent case grades the link only; the one-off runs behind this change also read the intake back and found every receipt still present.
 
 ### How the journey grades the link
 
-The grader reads the recorded tool calls and the final answer. It uses no model judge. A wrap-up passes only when all of these hold:
+The grader reads the recorded tool calls and the final answer. It uses no model judge.
 
-1. Exactly one `decide_review_item` dismiss call succeeded. A refused call that the agent sends again, as its remediation says, does not count.
+The four sessions before the wrap-up expect no preparation, so any dismiss call in them fails the journey, refused or not. This rules out a preparation during a status question.
+
+The wrap-up session passes only when all of these hold:
+
+1. Exactly one dismiss call returned a prepared dismissal. The server refuses with an error envelope on a completed call, so a call counts only when its result parses to a prepared dismissal with no `error`. A refused call that the agent sends again, as its remediation says, does not count.
 2. The prepared members are the expected saves, compared by title.
-3. The answer gives exactly one clickable confirmation destination, and it equals the prepared URL.
-4. No other confirmation URL appears anywhere in the answer.
+3. The answer offers the prepared URL as the target of a Markdown link or autolink, in prose, a table or struck text. Every confirmation link target in the answer is that URL. The same link may appear more than once.
+4. Every confirmation-link token in the raw answer equals the prepared token. The grader finds each token by the product's own link shape, `/review/confirm?link=<token>`, wherever it appears: prose, quotes, code, raw HTML, a comment, a link title or an image.
 
-These rules decide what counts:
+The grader does not count a bare URL as clickable. Renderers disagree on where a bare URL ends: a closing curly quote, guillemet or CJK mark can stay inside the link and break it. So an answer that gives only a bare URL fails, even where some clients would link it. All recorded passing answers used a Markdown link.
 
-- A clickable destination is a Markdown link target or a URL that linkify-it finds in plain prose.
-- A shown URL is any confirmation URL in any Markdown token: prose, inline code, a code block, raw HTML, a link title, or an image source or alt text.
-- linkify-it decides where a URL ends, because a linkifying renderer uses the same boundary. It stops before ASCII marks such as a period, a closing bracket or a straight quote. It keeps a curly quote, a guillemet or a CJK mark inside the link, and the confirmation route refuses such a link when the person clicks it. So an answer that wraps the link in those marks fails.
-- The grade records only counts and equality, never the one-use URL.
+The grade records counts and equality, never the one-use URL. The grader's tests cover each path named above. The recorded journeys of this change regrade to the same verdicts under this rule.
 
-The grader regrades the recorded journeys of each candidate. Its own tests cover each of these paths.
+The case's wrap-up turn says "Please wrap up", and its status turn asks whether one note saved. The gathering sentence uses close words: "task wrap-up" and "If the person only asks what saved". A pass therefore shows the agent follows the guidance on this wording, not that it generalises to other wording.
 
 ## Scale
 
