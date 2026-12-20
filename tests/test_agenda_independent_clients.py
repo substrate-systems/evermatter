@@ -39,11 +39,14 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
     shutil.copytree(FIXTURE_VAULT / schema, service.root / schema, dirs_exist_ok=True)
     monkeypatch.setattr(agenda, "_now", lambda: NOW)
     server = _mcp_server(monkeypatch, tmp_path)
-    plan = "Studio"
     today = NOW.date().isoformat()
     tomorrow = (NOW.date() + timedelta(days=1)).isoformat()
 
+    first = f"Return the gallery keys on {today}"
+    repeat = f"Return the gallery keys on {tomorrow}"
+
     async def scenario():
+        # Closing the first in-process transport also tears down the service that owns the store.
         async with AsyncExitStack() as stack:
             a = await stack.enter_async_context(Client(server))
             manifest = sqlite_text(dated_plan()).replace(CID, RELEASE_PLAN_ID).replace("title: Work", "title: Studio")
@@ -51,8 +54,8 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
                 "manifest_path": "Knowledge Base/Planning/Studio/_collection.md", "manifest_text": manifest,
                 "why": "Keep track of studio jobs",
             })
-            for title, day in (("Return the gallery keys", today), ("Inspect the lift", tomorrow)):
-                await call(a, "add_plan_item", collection=plan, item={
+            for title, day in ((first, today), (repeat, tomorrow)):
+                await call(a, "add_plan_item", collection="Studio", item={
                     "title": title, "kind": "outcome", "status": "active", "commitment": "committed",
                     "horizon": "week", "window_start": day, "window_end": day,
                 }, why="Agreed at the site meeting")
@@ -60,7 +63,7 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
             b = await stack.enter_async_context(Client(server))
             block = await outstanding(b)
             [row] = block["today"]
-            assert row["title"] == "Return the gallery keys" and row["starts"] == today
+            assert row["title"] == first and row["starts"] == today
             await call(b, "edit_plan_item", collection=row["in"], plan_item=row["id"],
                        status="completed", why="Keys handed back at reception")
 
@@ -68,9 +71,9 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
             block = await outstanding(c)
             assert block["counts"]["today"] == 0 and not block.get("today"), block
             [other] = block["next_days"]
-            assert other["title"] == "Inspect the lift"
+            assert other["title"] == repeat and other["starts"] == tomorrow
             result = await call(c, "query_plan_items", collection=other["in"])
-            [closed] = [item for item in result["rows"] if item["title"] == "Return the gallery keys"]
+            [closed] = [item for item in result["rows"] if item["title"] == first]
             assert closed["status"] == "completed"
             history = await call(c, "inspect_memory", operation="plans.history", arguments={
                 "collection": other["in"], "plan_id": closed["plan_id"],
@@ -78,5 +81,35 @@ def test_a_fresh_client_can_finish_a_dated_item_and_another_can_verify_its_histo
             [revision] = history["revisions"]
             assert revision["prior"]["values"]["status"] == "active"
             assert revision["why"] == "Keys handed back at reception"
+
+            await call(c, "edit_plan_item", collection=other["in"], plan_item=closed["id"],
+                       status="active", why="Reception returned the keys")
+
+            d = await stack.enter_async_context(Client(server))
+            reopened = await outstanding(d)
+            [row] = reopened["today"]
+            assert row["title"] == first and row["state"] == "active"
+            await call(d, "edit_plan_item", collection=row["in"], plan_item=row["id"],
+                       changes={"window_start": tomorrow, "window_end": tomorrow}, why="Move the handover one day")
+
+            moved = await outstanding(d)
+            assert not moved.get("today")
+            by_title = {item["title"]: item for item in moved["next_days"]}
+            assert set(by_title) == {first, repeat}
+            assert by_title[first]["starts"] == tomorrow
+            await call(d, "edit_plan_item", collection=row["in"], plan_item=by_title[first]["id"],
+                       status="cancelled", why="The spare set is no longer needed")
+            await call(d, "edit_plan_item", collection=row["in"], plan_item=by_title[repeat]["id"],
+                       status="waiting", why="Waiting for reception to confirm")
+
+            e = await stack.enter_async_context(Client(server))
+            final = await outstanding(e)
+            assert not final.get("today") and not final.get("next_days")
+            [waiting] = final["waiting"]
+            assert waiting["title"] == repeat and waiting["state"] == "waiting"
+            result = await call(e, "query_plan_items", collection=waiting["in"])
+            assert {item["title"]: item["status"] for item in result["rows"]} == {
+                first: "cancelled", repeat: "waiting",
+            }
 
     asyncio.run(scenario())
