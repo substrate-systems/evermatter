@@ -2437,7 +2437,7 @@ def test_a_note_of_an_unsupported_type_behind_the_queue_is_refused_at_once_and_n
     _writer, holder = managers
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
     try:
-        with pytest.raises(ValueError, match="INVALID_NOTE: note_type 'entity' is not supported"):
+        with pytest.raises(ValueError, match="INVALID_NOTE: note_type 'entity' is an entity page"):
             _send(_command("remember"), vault, {
                 "content": "# Rollout\n\n## Observations\n\n- [operating constraint] Roll out in steps\n",
                 "title": "Rollout", "note_type": "entity", "suggestions": False,
