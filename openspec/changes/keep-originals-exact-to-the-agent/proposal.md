@@ -15,7 +15,7 @@ The rule is: preserve exact original bytes, verified by hashes; a derivative nev
 - `media.image` gains `rotate`, `tile` and exact PNG at original scale. Every view names the original's SHA-256, its source box, its scale (never above 1) and whether it is lossy. Tile size follows the client class.
 - The download grant gains optional `region`, `rotation` and `tile` keys. `/download` serves them as PNG at scale 1.
 - `download_files` keeps its existing delivery of an original up to the native size bound; this change adds no inline delivery beyond it.
-- A saved derivative records lineage through the registered `derived_from` relation and is always its own filing.
+- A saved derivative has its own filing. It cites a bound, readable original through the registered `derived_from` relation. The render verdict stays private.
 - Readings: region-linked transcription with confidence, alternatives, reader and revisions, independent of any one model.
 - Per-connection discovery names a verified client binding whose tool list is older than what the server serves.
 

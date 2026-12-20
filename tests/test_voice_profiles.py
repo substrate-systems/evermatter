@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from evermatter import state_paths
 from evermatter import voice_profiles as vp
@@ -52,9 +53,9 @@ def test_multi_sample_running_average(tmp_path):
     path = tmp_path / ".voice_profiles.json"
     vp.save_profile(path, "ALICE", np.array([0.0, 0.0, 0.0]))
     rec = vp.save_profile(path, "ALICE", np.array([3.0, 6.0, 9.0]))
-    # running average of [0,0,0] and [3,6,9] over 2 samples → [1.5, 3, 4.5]
+    # running average of [0,0,0] and [3,6,9] over 2 samples, stored at unit length
     assert rec["samples"] == 2
-    np.testing.assert_allclose(rec["centroid"], [1.5, 3.0, 4.5])
+    np.testing.assert_allclose(rec["centroid"], np.array([1.0, 2.0, 3.0]) / np.sqrt(14.0))
     # is_self sticks once set, even if a later sample omits it
     vp.save_profile(path, "ALICE", np.array([0.0, 0.0, 0.0]), is_self=True)
     rec2 = vp.save_profile(path, "ALICE", np.array([0.0, 0.0, 0.0]))
@@ -71,3 +72,17 @@ def test_load_profiles_skips_malformed_entries(tmp_path):
     )
     profiles = vp.load_profiles(path)
     assert set(profiles) == {"Good"}
+
+
+def test_one_raw_sample_barely_moves_a_centroid_of_many(tmp_path):
+    # A raw ECAPA vector is about a hundred times longer than a stored unit centroid. Folded unscaled,
+    # one new sample turned a centroid of many samples towards itself.
+    path = tmp_path / ".voice_profiles.json"
+    path.write_text('{"ALICE": {"centroid": [1.0, 0.0, 0.0], "threshold": 0.4, "samples": 300}}', encoding="utf-8")
+
+    rec = vp.save_profile(path, "ALICE", np.array([0.0, 150.0, 0.0]))
+
+    centroid = np.asarray(rec["centroid"])
+    assert rec["samples"] == 301
+    assert np.linalg.norm(centroid) == pytest.approx(1.0)
+    assert centroid[0] == pytest.approx(1.0, abs=1e-4)  # one sample in 301 moves the direction by about 1/300

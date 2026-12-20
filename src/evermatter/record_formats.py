@@ -3242,6 +3242,7 @@ def query_collection(
         sort_by=sort_by,
         aggregate=aggregate,
         date_column=date_column,
+        typed_follows=True,
     )
     if project_values is not None:
         filters = _emitted_link_filters(manifest, filters)
@@ -4154,8 +4155,13 @@ def _validate_query_projection_fields(
     sort_by: str | None,
     aggregate: str | None,
     date_column: str | None,
+    typed_follows: bool = False,
 ) -> None:
-    """Refuse undeclared fields before canonical rows enter query machinery."""
+    """Refuse undeclared fields, and a path through a declared reference, before canonical rows enter query machinery.
+
+    ``typed_follows`` marks a plain query, whose question a typed query can also answer. A timeline or the read
+    of one row has no such query.
+    """
     allowed = collections._saved_view_selected_fields(
         set(query_columns(manifest)),
         collections._saved_view_child_shapes(manifest.storage, manifest.child_tables),
@@ -4181,6 +4187,43 @@ def _validate_query_projection_fields(
                 "INVALID_RECORD_QUERY_FIELD",
                 f"query field {shown[:64]!r} is not available in the safe projection",
             )
+    # After every name passed, so a withheld name still reads as an absent one whichever argument holds it.
+    for raw in requested:
+        if type(raw) is str and "." in raw:
+            _refuse_a_link_path(manifest, raw, typed_follows=typed_follows)
+
+
+def _refuse_a_link_path(manifest: collections.CollectionManifest, raw: str, *, typed_follows: bool) -> None:
+    """Refuse a filter, sort or column that names a path through a declared reference.
+
+    Only a path that starts with a declared reference's own name is refused; any other dotted path meets the
+    checks it always met. These reads take the row alone, so they cannot follow the link; a plain query fails
+    after it has started, as a busy store. The typed query follows it, so a plain query's refusal shows that call
+    and the shapes it takes. The call holds no text of the request: the layers above cut a message and collapse
+    its white space, and a call built from the request can then ask another question.
+    """
+    from . import capabilities
+
+    link = next((found for found in collections.declared_references(manifest.schema)
+                 if raw.startswith(f"{found.dotted}.")), None)
+    if link is None:
+        return
+    # A cut name would read as a real one, and the whole text must fit the 512 bytes of a Planning message.
+    named = repr(link.dotted) if len(link.dotted.encode()) <= 64 else "a field that this read names"
+    reason = f"{named} is a link to another row, and this read takes the row's own fields"
+    if not typed_follows:
+        raise collections.CollectionError(
+            "INVALID_RECORD_QUERY_FIELD", f"{reason}. Read the linked row in its own collection", {"link": link.dotted})
+    typed = capabilities.active_call_text("record_memory", {
+        "action": "query", "collection": manifest.collection_id, "query": {"version": 1, "page": {"limit": 20}}})
+    takes = ("It takes the link's name in related, which lists the linked rows. It does not filter, sort or select by their fields"
+             if link.many else
+             "It takes the path in select: [path], where: {all: [{field: path, op: eq, value: ...}]} "
+             "and order_by: [{field: path, direction: asc}]")
+    lifecycle = " and reads plans of every lifecycle" if manifest.semantic_profile == "planning" else ""
+    raise collections.CollectionError(
+        "INVALID_RECORD_QUERY_FIELD", f"{reason}. A typed query follows the link{lifecycle}: {typed}. {takes}",
+        {"link": link.dotted})
 
 
 def _enforce_selected_child_cap(

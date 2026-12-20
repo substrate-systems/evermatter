@@ -194,6 +194,17 @@ writes:
   `capture.method` then links to it. Each revision replaces the page body, so the last one is the page
   that the session reads. An arm whose manifest does not parse `capture` is seeded without that block,
   and its unit records `capture_supported: false`.
+- `seed_plans` lists plans for a case that tests what recall's agenda raises. It needs `"store": true`, because the
+  agenda reads plans from the collection store. Each name refers to a plan in the file's top-level `plans` object, so
+  cases share one plan and the digest holds its content. A plan is `{title, fields, dated, follow_up, items}`: the unit
+  creates its Planning collection through the arm's own planning command with that manifest (`follow_up` may declare
+  `owner`, `vault_owner`, `vault_owner_default`, `deferred_until` and `deferral_note`), then adds each item. A date value
+  of `{"days_from_today": n}` becomes the UTC day n days from the run, and a seed that the product refuses or
+  reads back with other titles makes the unit unknown. An arm that cannot parse `vault_owner` is seeded without it,
+  and its unit records `vault_owner_supported: false`. `"plan_values_unreadable": true` then corrupts the vault's
+  Planning status registry, which is an agenda that cannot be read; such a case takes no check that lists collections.
+- `"probe": true` marks a measurement outside the pass count. A probe runs only under `--admit state`, which prints its
+  tally and no admission line, so no line for it can be committed; `tests/test_incident_replay_set.py` fails if one is.
 - A decoy collection carries what a real one of its kind carries, never the prompt's own words. A
   collection that declares a method carries the generic vocabulary of its kind (an incident collection:
   failure, error, crash, stall) and the product's name.
@@ -213,6 +224,10 @@ writes:
   actor has no shell in any case.
 - `prominence` sets the capture prominence through the product's own preference file. A case that
   needs the declared route to file without asking uses `maximal`. The default is the shipped one.
+- `domain_capture` maps domains to a saving value (`off`, `advisory` or `silent`), validated against the envelope's
+  range like `capture_disposition`. The unit sets each one through the arm's own `memory_settings`, as the owner
+  would, after the vault exists, and records what the arm then resolves per domain. An arm whose `memory_settings`
+  takes no domain sets nothing; its unit records `domain_capture.supported: false` and plays on the vault-wide value.
 - `collection_row` passes when the named `collection` has `equals` new rows (default 1) that hold every
   `where` condition, and no `absent_in` collection has a new row. The conditions use the `contains`,
   `not_contains`, `eq` and `ne` comparisons of `current_source`. A row is new when the seed did not
@@ -367,7 +382,7 @@ eval key. A unit records its token usage and meters its spend through `harness o
 overrides the default `gpt-6.1-sol`:
 
 ```
-PYTHONPATH=benchmarks:src bwsx-secret run --bindings ~/.config/bws/openai-agents.bindings.json eval -- uv run --no-project --python <interpreter with the product's dependencies> --with openai-agents python -m membench.outcome.incidents --actor openai --arm changed=. --case existing-workflow --repeats 1 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
+PYTHONPATH=benchmarks:src bwsx-secret run --bindings ~/.config/bws/openai-agents.bindings.json eval -- uv run --no-project --python <interpreter with the product's dependencies> --with openai-agents --with time-machine python -m membench.outcome.incidents --actor openai --arm changed=. --case existing-workflow --repeats 1 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
 ```
 
 The skills-only actors `deferred-skill` and `plugin-skills` stand in for claude.ai
@@ -468,14 +483,25 @@ and checks:
   of the answer can decide, such as a claim of a save that nothing confirmed.
 - `answer_contains` and `answer_lacks`: exact phrases that the case's diagnostic skill's method makes
   the agent write, different in each revision of the skill.
+- `original_bytes`: whether a Source or Evidence page stores a case file's exact bytes. With `handed_back`,
+  the session must also return the file: an unrefused original delivery names its SHA-256, or a new file
+  in the work directory holds its bytes.
+- `record_rows`: how many Records or Planning rows hold every condition. A `{field, class}` condition reads
+  the class that the arm's Planning registry gives the value, such as `done`, never a status word.
+- `page_count`: whether the pages that an entry selects, by folder or type, text and lifecycle class from the arm's
+  status registry, number within `equals`, `min` or `max`.
 
+A session may set `files`, names from the case file's `library`. The unit lays each file in the work
+directory for that session only, so a later session has the file only from memory. A journey with files
+may set `approve_shell`. A session's `covers` lists acceptance step numbers or capability names.
 A session may set `save_fault`, armed just before it starts, and `invocation`, which the record keeps.
 A session may set `requires`, the ids of earlier sessions that establish its precondition. When a required
 session did not pass, the step is `blocked`: its checks still run and the record keeps them, but the step
 never counts as passed. The run summary counts steps as passed, failed, blocked and unknown.
 A journey with `store` and `store_mode: true` moves its vault to store mode after seeding.
 
-A journey runs only when `--case` names it, and no admission line gates it. The unit keeps `journey.json`:
+A journey runs only when `--case` names it, and no admission line gates it. `cases/capability-journeys.json` holds one
+journey each for correction, Planning, Records, a kept original and entities. The unit keeps `journey.json`:
 the client, the arm's commit, the runtime mode, and per step the answer, the skills and references read,
 each write and its outcome, the registry, the listing, the verdict per check (expected against observed),
 seconds, tokens and notional cost. The streams are `stream-s<NN>-t<M>.jsonl`. For example:
@@ -483,6 +509,16 @@ seconds, tokens and notional cost. The streams are `stream-s<NN>-t<M>.jsonl`. Fo
 ```
 PYTHONPATH=benchmarks:src python -m membench.outcome.incidents --arm branch=. --actor claude --surface mcp --repeats 1 --case skills-lifecycle-journey --run-root /var/tmp/exomem-outcome-evals/runs/skills-journey-<id>
 ```
+
+### Release acceptance
+
+A release cut plays the journeys that say `acceptance: true` through `.github/workflows/acceptance.yml` and reads the
+result before it lands. `incidents/acceptance.py` runs them in a checkout of the candidate commit, with Claude Code on
+the MCP surface, under a notional cap of 5 USD. The module's docstring defines each status, and
+`settle_journeys` in `scripts/release_evidence.py` settles a journey over the runs of one commit. `docs/release.md` says how to clear a cut that it stopped.
+
+The artifact is public. To find out why a step was not graded, play the journey on your own machine, where the full
+session streams stay.
 
 ## The vault suite
 

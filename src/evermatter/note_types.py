@@ -58,6 +58,8 @@ PARTITIONS = frozenset({"project", "domain", "medium", "none"})
 STEMS = frozenset({"slug", "dated", "started"})
 #: The parent folder that a compiled area sits in under the `nested` layout.
 NOTES_FOLDER = "Notes"
+#: The `nested` layout's generated hub page, below the managed root.
+NOTES_HUB_PAGE = f"{NOTES_FOLDER}/index.md"
 # nosemgrep: ep-word-set -- The typed writer renders these project shapes; a pack entry picks one.
 PROJECT_FIELDS = frozenset({"single", "list"})
 #: The typed arguments the writer renders, each at the position code fixes: `lead` after `updated`,
@@ -990,6 +992,14 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
             "or give this save a note type that is not a skill."
         )
     valid = list(basis.keys(lambda note_type: writable(note_type) or agent_skill(note_type)))
+    if definition is None and (category := _line_category(basis, value)) is not None:
+        # A stated decision or constraint lands as a line on its subject's page (where recall's
+        # standing-rules block reads it), not as a page; the type list alone sent agents to a note-only fallback.
+        return (
+            f"note_type {value!r} is not a kind of page: it is the line category {category!r}. Add it with "
+            f"{capabilities.active_tools_text('observe_memory')} as a [{category}] line on the page of what it is "
+            f"about; if that page does not exist yet, create it first as one of {valid}."
+        )
     if definition is None or not compiled(definition):
         return f"note_type {value!r} is not supported. Valid: {valid}."
     # The replacement first, else the parent; a replacement may itself be deprecated, and the
@@ -1005,6 +1015,26 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
         return f"note_type {value!r} is deprecated. Write new pages as one of {valid}."
     named = "its replacement" if definition.replaced_by else "its parent type"
     return f"note_type {value!r} is deprecated. Write new pages as {current.key!r}, {named}."
+
+
+def _line_category(basis: Basis, value: object) -> str | None:
+    """The semantic category `value` names in the caller's admitted language, or None.
+
+    Read from the categories registry, never a list here: a vault that adds a category gets the same
+    redirect. An unreadable registry answers None, so the refusal falls back to the type list.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    from . import semantic_language_registry
+
+    language = (
+        semantic_language_registry.load_admitted(basis.root) if basis.root is not None
+        else semantic_language_registry.load_registry(None)
+    )
+    if language is None:
+        return None
+    resolution = language.resolve_category(value)
+    return resolution.resolved if resolution.definition is not None else None
 
 
 def entity_hub(value: object) -> bool:

@@ -17,6 +17,7 @@ from . import (
     memory_refs,
     operation_entries,
     query_data,
+    record_currency,
     record_governance,
     record_history,
     record_page,
@@ -466,12 +467,13 @@ def record_memory(
                     manifest,
                     authorize_path=record_governance.full_release_filter(vault_root),
                 )
-            return collection_refs.mark_rows(record_governance.project_query_result(
+            reply = collection_refs.mark_rows(record_governance.project_query_result(
                 result,
                 manifest,
                 output_format=_query_output_format(output_format),
                 agent_history=history,
             ), profile="records")
+            return {**reply, "row_ages": record_currency.UNKNOWN} if record_currency.returned_rows(reply) else reply
         if action == "history":
             assert collection is not None
             return record_history.read(
@@ -1307,6 +1309,10 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
         parts = []
         if surplus:
             parts.append(f"unexpected for {action}: " + ", ".join(sorted(surplus)))
+            if takers := operation_entries.RECORDS.takers_text(action, surplus):
+                parts.append(takers)
+        if action == "describe" and "collection" in surplus:
+            parts.append("describe explains every manifest, and inspect reads one collection")
         if missing:
             parts.append(f"missing for {action}: " + ", ".join(sorted(missing)))
         parts.append(action_argument_contract(action, _ACTION_FIELDS[action], required))

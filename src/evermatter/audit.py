@@ -181,6 +181,7 @@ from .kbdir import (
 )
 from .owner_relation_review import CATEGORY as OWNER_RELATION_MISSING
 from .planning_values import PlanningValues
+from .reserved_paths import ordinary_file_exists as _ordinary_file_exists
 from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
 from .vault import (
     _mask_code_spans,
@@ -609,8 +610,7 @@ def _one_log_parse(function: Callable[..., AuditReport]) -> Callable[..., AuditR
         token = request_budget.set_current(budget)
         try:
             with usage.read_scope(), request_budget.leaving(request_budget.DELIVERY_RESERVE_SECONDS):
-                check = request_budget.ReadCheckpoint(request_budget.current()) if budget is not None else None
-                with request_budget.checking(check):
+                with request_budget.checking_budget(request_budget.current()):
                     return function(*args, **kwargs)
         finally:
             request_budget.reset_current(token)
@@ -3661,17 +3661,6 @@ def _has_non_markdown_collision(vault_root: Path, vault_relative: str, kb_relati
     return False
 
 
-def _ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
-    """Whether one direct attachment target is an ordinary retained file."""
-
-    try:
-        rel = candidate.relative_to(vault_root).as_posix()
-        reserved_paths.inspect_generic_file(vault_root, rel)
-        return True
-    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
-        return False
-
-
 def _walk_vault_md(vault_root: Path):
     """Yield every .md path under the full vault, skipping config/cruft dirs.
 
@@ -6477,7 +6466,9 @@ def _observation_page_signal(
             page_type=page.page_type,
         )
         terms.extend(tag for unit in document.units for tag in unit.tags)
-        facets["category"].extend(unit.category for unit in document.units if unit.category)
+        facets["category"].extend(
+            category for unit in document.units for category in unit.resolved_categories if category
+        )
     facets = {key: list(dict.fromkeys(values)) for key, values in facets.items() if values}
     return terms, facets
 
@@ -7017,7 +7008,7 @@ def _check_collection_candidate(
                 {
                     "page": page.rel_path,
                     "unit_ref": unit.unit_ref,
-                    "terms": sorted({*page.tags, *unit.tags, unit.category}),
+                    "terms": sorted({*page.tags, *unit.tags, *unit.resolved_categories}),
                     "date": moment.day.isoformat(),
                     "text": unit.content,
                 }
@@ -7448,26 +7439,29 @@ def recurrence_index(vault_root: Path) -> dict[str, dict[str, Any]]:
 #: behaviour, not from taste, and remember that raising it only ever hides work.
 QUESTION_AGING_DAYS = 30
 
-#: The canonical registry-resolved category a governed question unit carries.
-#: `## Open Question`, `## Open Questions` and an explicit `- category: question`
-#: all normalise here (`semantic_language_registry` core category `question`),
-#: so matching the resolved value rather than the authored heading is what makes
-#: the check alias-proof.
-# Debt (C9): stays on category, because a unit's category and kind diverge when it carries an
-# explicit `category:` row; the category registry is out of scope for the kind-trait change.
-_QUESTION_CATEGORY = "question"
-
 # Authoring a `bears_on` relation on the unit is the signal that SOMEBODY ANSWERED the question.
 # Deliberately the rule `_check_prediction_window` clears on (`_bears_on_unit`), so one
 # resolution rule governs every unit-scoped due-state category instead of two that drift apart.
 # A question and a prediction are the same shape of open loop; only the threshold that opens
 # them differs.
 
-#: Cheap prefilter, deliberately looser than the exact heading — a page that has
-#: never authored a question cannot match, so a vault that does not use the
-#: primitive pays one regex scan and no parse. Same trade `_CHECK_BY_PREFILTER`
-#: makes: over-matching costs a parse, under-matching loses a real obligation.
-_QUESTION_PREFILTER = re.compile(r"question", re.IGNORECASE)
+def _question_prefilter(language: semantic_language_registry.SemanticLanguageRegistry) -> re.Pattern[str]:
+    """Cheap prefilter, deliberately looser than the exact heading: every label that could make a unit a
+    question, from the registry's `question` trait, as authored text may spell it.
+
+    A page that names none of them cannot hold a question, so a vault that does not use the primitive pays one
+    regex scan and no parse. Same trade `_CHECK_BY_PREFILTER` makes: over-matching costs a parse,
+    under-matching loses a real obligation. The labels come from the registry, so a vault category that
+    carries the trait is found too.
+    """
+    plan = semantic_language_registry.unit_query_plan(
+        language, categories=sorted(language.categories_with("question")),
+        kinds=sorted(language.kinds_with("question")),
+    )
+    labels = plan.category_labels | plan.category_kind_labels | plan.kind_labels
+    # A stored label joins words with `_`; authored text may use a space, a hyphen or an underscore.
+    spelled = sorted(re.escape(label).replace("_", r"[\s_-]+") for label in labels if label)
+    return re.compile("|".join(spelled) or r"(?!)", re.IGNORECASE)
 
 #: A unit inherits its page's standing, so a question on a parked page is not
 #: outstanding work. Same inactive set the sibling lifecycle queues use.
@@ -7508,6 +7502,7 @@ def _check_question_aging(
     today = today or dt.date.today()
     relations = relation_registry.load_registry(vault_root)
     language = semantic_language_registry.load_registry(vault_root)
+    prefilter = _question_prefilter(language)
 
     rows: list[tuple[int, str, str, AuditFinding]] = []
     for page in pages:
@@ -7518,7 +7513,7 @@ def _check_question_aging(
             continue
         if access.access_tier(vault_root, page.rel_path) != access.TIER_READ_WRITE:
             continue
-        if not _QUESTION_PREFILTER.search(page.body):
+        if not prefilter.search(page.body):
             continue
 
         authored = _parse_fm_date(
@@ -7540,7 +7535,9 @@ def _check_question_aging(
         )
         for unit in document.rich_units:
             request_budget.checkpoint()
-            if unit.category != _QUESTION_CATEGORY:
+            # The kind or any category carries the trait: `## Open Question`, `- category: question`, a vault
+            # category that adds the trait, or a list that names one of them.
+            if not language.unit_has(unit, "question"):
                 continue
             if unit.verdict:
                 continue

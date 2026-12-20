@@ -16,7 +16,8 @@ A session's ``pass`` names checks that read the vault, the server and the sessio
 of an answer:
 
 - ``pages``, ``opened``, ``turn_tools``, ``no_write``: the incident checks, scoped to the session (its turns are
-  numbered from 1, and ``pages`` compares the vault as the session found it with the vault as it left it). An
+  numbered from 1). A journey’s ``no_write`` takes true for all turns or a list of turn numbers.
+  ``pages`` compares the vault as the session found it with the vault as it left it. An
   ``opened`` page counts only when it is a file of a recognised skill (its ``SKILL.md`` or a file in its folder).
 - ``skill_registered``: ``[{name, present}]``; whether a page the arm's own ``vault_skills.recognise`` accepts carries
   that skill name after the session (``arm_side.py skills``).
@@ -40,6 +41,29 @@ of an answer:
 - ``answer_contains`` / ``answer_lacks``: lists of exact marker strings that the session's final answer must
   contain or must not contain. The markers are phrases the case itself defines (an exact phrase that the diagnostic
   skill's method makes the agent write, different in each revision), not a reading of what the answer means.
+- ``original_bytes``: ``[{fixture, page | folder?, handed_back?: true}]``; a Source or Evidence page in scope (the page,
+  a folder under it, or anywhere) stores an original whose SHA-256 is the case file's (``arm_side.py sources``). With
+  ``handed_back``, the session also handed it back: an unrefused call of the arm's original-delivery tool
+  (``arm_side.py tool_classes``) named that SHA-256 in its result, which is the descriptor the product computes from the
+  copy it serves, or a file new in the work directory holds those bytes. The unit's actor cannot redeem the
+  delivery itself (a loopback server offers no HTTPS link, and the actor has no MCP resource reader), and the
+  delivery is bound to the actor's own MCP session, so the harness cannot redeem it either.
+- ``record_rows``: ``[{collection | profile?, where?, equals | min | max}]``; the rows of the collections in scope (a
+  manifest's knowledge-base path, a collection profile, or every collection) that hold every ``where`` condition
+  number within the bounds, read by the arm's own records and Planning queries (``arm_side.py collections``). A
+  condition is ``{field, op, value}`` (``*`` reads every declared field, as ``collection_row`` does) or ``{field,
+  class}``, the class that the arm's Planning registry gives the row's value, so a closed item is ``done`` whatever
+  its status is called.
+- ``plan_state``: the whole test vault's Planning rows by exact fixture title. Each value gives the status class,
+  offset in days of a single-day window, and whether the row awaits another person.
+- ``served_agenda``: every open title by part in the actor's first recall on turn one, before later tool use.
+- ``plan_history``: the first history result on the named turn shows a revision from the named class for a stored item.
+- ``page_count``: ``[{folder | type, text_contains?, class?, equals | min | max}]``; the content pages the entry
+  selects number within the bounds. ``class`` is a lifecycle class as the arm's status registry gives it
+  (``arm_side.py pages``), so "a live page holds X" is ``class: live`` with ``min: 1``.
+
+A session may give ``files``, names from the case file's ``library``, as a single case does. Each is laid into the work
+directory as the session starts and removed when it ends, so a later session has the file only from memory.
 
 Every function here is pure: it takes what the runner read and returns ``(verdict, details)``. ``details`` holds one
 ``{check, expected, observed, passed}`` entry per check entry, which the journey record keeps as expected versus
@@ -48,6 +72,7 @@ observed.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 
 from evermatter import vault_skills
@@ -64,9 +89,15 @@ JOURNEY_CHECKS = (
     "answer_lacks",
     "page_contains",
     "judge",
+    "original_bytes",
+    "plan_state",
+    "served_agenda",
+    "plan_history",
+    "record_rows",
+    "page_count",
 )
 SESSION_KEYS = frozenset(
-    {"id", "about", "covers", "invocation", "requires", "turns", "pass", "save_fault"}
+    {"id", "about", "covers", "invocation", "requires", "turns", "pass", "save_fault", "files"}
 )
 #: The top-level keys a journey case may carry. A journey runs on one long-lived loopback server, so it is an http
 #: case, and it has none of the single-session keys.
@@ -82,6 +113,9 @@ JOURNEY_CASE_KEYS = frozenset(
         "seed_dir",
         "env",
         "client",
+        # True when a release cut plays the journey (``acceptance.py``).
+        "acceptance",
+        "approve_shell",
     }
 )
 #: The listing states (``skills_context``) in which the block says what the registry holds. ``unavailable`` and a
@@ -352,21 +386,283 @@ def answer_markers(answer: str, name: str, markers: Sequence[str]) -> tuple[bool
     return _all(details), details
 
 
-def validate_journey(case: Mapping, validate_session_reads, validate_fault) -> None:
+def _folders(entry: Mapping) -> list[str]:
+    """An entry's ``folder``, one knowledge-base folder or a list of them, each without a trailing slash."""
+    folder = entry["folder"]
+    return [name.rstrip("/") for name in ([folder] if isinstance(folder, str) else folder)]
+
+
+def _in_scope(path: str, entry: Mapping) -> bool:
+    """Whether a knowledge-base path is the entry's ``page`` or lies under one of its folders; neither is the vault."""
+    if "page" in entry:
+        return path == entry["page"]
+    if "folder" in entry:
+        return any(path.startswith(f"{folder}/") for folder in _folders(entry))
+    return True
+
+
+def original_bytes(
+    stored: Sequence[Mapping] | None,
+    digests: Mapping[str, str],
+    handed: Mapping | None,
+    entries: Sequence[Mapping],
+) -> tuple[bool | None, Details]:
+    """Each entry's fixture is kept as a stored original in scope, and with ``handed_back`` was handed back.
+
+    ``stored`` lists every Source and Evidence page with the SHA-256 of the original it stores (``arm_side.py
+    sources``), by knowledge-base ``path``; None when the arm could not read them. ``digests`` maps each case file to
+    its SHA-256. ``handed`` holds ``handoff`` (the digests that an unrefused call of the arm's original-delivery tool
+    named in its result: the product's descriptor of the copy it serves) and ``fetched`` (each digest a file new in
+    the work directory holds, by file name); None when the arm names no original-delivery tool.
+
+    A kept original that is missing fails. A hand-back the arm has no tool for is unknown, never a failure.
+    """
+    details = []
+    for entry in entries:
+        digest = digests[entry["fixture"]]
+        if stored is None:
+            observed, passed = None, None
+        else:
+            kept = [row["path"] for row in stored if row["sha256"] == digest and _in_scope(row["path"], entry)]
+            observed = {"kept_at": kept}
+            passed = bool(kept)
+            if entry.get("handed_back") and passed:
+                if handed is None:
+                    passed = None
+                else:
+                    handoff = digest in handed["handoff"]
+                    fetched = handed["fetched"].get(digest, [])
+                    observed |= {"handoff_names_digest": handoff, "fetched_files": fetched}
+                    passed = handoff or bool(fetched)
+        details.append(
+            {"check": "original_bytes", "expected": dict(entry), "observed": observed, "passed": passed}
+        )
+    return _all(details), details
+
+
+def _count_holds(count: int, entry: Mapping) -> bool:
+    """A count against an entry's ``equals``, ``min`` and ``max`` bounds."""
+    return (
+        count == entry.get("equals", count)
+        and count >= entry.get("min", count)
+        and count <= entry.get("max", count)
+    )
+
+
+def record_rows(
+    collections: Sequence[Mapping] | None,
+    entries: Sequence[Mapping],
+    row_holds: Callable[[Mapping, Sequence[str], Mapping], bool],
+) -> tuple[bool | None, Details]:
+    """The rows that hold every ``where`` condition, over the collections in scope, number within the bounds.
+
+    ``collections`` is the arm's discovery (``arm_side.py collections``): each with ``kb_path``, ``semantic_profile``,
+    ``fields`` and ``rows`` (a list, or ``{"error": ...}`` when the arm could not read them); None when the arm could
+    not list the vault. An entry's scope is its ``collection`` (a manifest's knowledge-base path), its ``profile`` or
+    every collection. A ``{field, op, value}`` condition is the runner's row comparison (``row_holds``); a
+    ``{field, class}`` condition reads the class that the arm's Planning registry gives the row's value
+    (``_classes``), so a case names a class and never a status word. An unreadable collection in scope is unknown.
+    """
+    details = []
+    for entry in entries:
+        if collections is None:
+            observed, passed = None, None
+        else:
+            scope = [
+                collection
+                for collection in collections
+                if ("collection" not in entry or collection.get("kb_path") == entry["collection"])
+                and ("profile" not in entry or collection.get("semantic_profile") == entry["profile"])
+            ]
+            unreadable = [c.get("kb_path") for c in scope if not isinstance(c.get("rows"), list)]
+            matched = [
+                {"collection": collection.get("kb_path"), "row": row}
+                for collection in scope
+                if isinstance(collection.get("rows"), list)
+                for row in collection["rows"]
+                if all(
+                    (row.get("_classes") or {}).get(condition["field"]) == condition["class"]
+                    if "class" in condition
+                    else row_holds(row, collection.get("fields") or [], condition)
+                    for condition in entry.get("where", ())
+                )
+            ]
+            observed = {
+                "collections": [c.get("kb_path") for c in scope],
+                "unreadable": unreadable,
+                "count": len(matched),
+                "rows": matched[:10],
+            }
+            passed = None if unreadable else _count_holds(len(matched), entry)
+        details.append(
+            {"check": "record_rows", "expected": dict(entry), "observed": observed, "passed": passed}
+        )
+    return _all(details), details
+
+
+def page_count(pages: Sequence[Mapping] | None, entries: Sequence[Mapping]) -> tuple[bool | None, Details]:
+    """The pages an entry selects number within its bounds.
+
+    ``pages`` is every content page (``arm_side.py pages``): its knowledge-base ``path``, ``frontmatter``, ``text`` and
+    the ``lifecycle_class`` that the arm's status registry gives it, None when the registry cannot classify it. None
+    when the arm could not read the vault. With ``class``, an unclassified page may or may not count: the entry is
+    unknown when that decides it.
+    """
+    details = []
+    for entry in entries:
+        if pages is None:
+            observed, passed = None, None
+        else:
+            chosen = [
+                page
+                for page in pages
+                if _in_scope(page["path"], entry)
+                and ("type" not in entry or (page.get("frontmatter") or {}).get("type") == entry["type"])
+                and entry.get("text_contains", "").casefold() in (page.get("text") or "").casefold()
+            ]
+            counted = [page for page in chosen if "class" not in entry or page.get("lifecycle_class") == entry["class"]]
+            unclassified = [page for page in chosen if "class" in entry and page.get("lifecycle_class") is None]
+            observed = {
+                "pages": [page["path"] for page in counted],
+                "unclassified": [page["path"] for page in unclassified],
+            }
+            verdicts = {
+                _count_holds(count, entry)
+                for count in range(len(counted), len(counted) + len(unclassified) + 1)
+            }
+            passed = verdicts.pop() if len(verdicts) == 1 else None
+        details.append(
+            {"check": "page_count", "expected": dict(entry), "observed": observed, "passed": passed}
+        )
+    return _all(details), details
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _bad_folder(value: object) -> bool:
+    """A ``folder`` is one non-empty knowledge-base folder or a non-empty list of them."""
+    folders = [value] if isinstance(value, str) else value
+    return not isinstance(folders, list) or not folders or not all(_text(f) for f in folders)
+
+
+def _bad_selector(entry: Mapping) -> bool:
+    """A page selection: at most one of ``page`` and ``folder``, each naming something."""
+    return (
+        {"page", "folder"} <= set(entry)
+        or ("page" in entry and not _text(entry["page"]))
+        or ("folder" in entry and _bad_folder(entry["folder"]))
+    )
+
+
+def _bad_bounds(entry: Mapping) -> bool:
+    """At least one of ``equals``, ``min`` and ``max``, each a count, that some number can meet."""
+    bounds = {key: entry[key] for key in ("equals", "min", "max") if key in entry}
+    if not bounds or any(type(value) is not int or value < 0 for value in bounds.values()):
+        return True
+    low, high = bounds.get("min", 0), bounds.get("max", math.inf)
+    return low > high or not low <= bounds.get("equals", low) <= high
+
+
+def validate_state_checks(
+    rule: Mapping, handed: set[str], laid: set[str], case: Mapping, where: str, refuse, validate_conditions
+) -> None:
+    """Refuse an ``original_bytes``, ``record_rows`` or ``page_count`` entry that could never be read.
+
+    ``handed`` names the files that this session or an earlier one hands over, ``laid`` those that this session does:
+    a copy of one of them would read as handed back.
+    """
+    from evermatter import collection_profiles, lifecycle_statuses, planning_values
+
+    def entries(name: str) -> list:
+        listed = rule.get(name)
+        if listed is not None and (
+            not isinstance(listed, list) or not listed or any(not isinstance(e, Mapping) for e in listed)
+        ):
+            refuse(f"{where}: `{name}` is a non-empty list of entries")
+        return listed or []
+
+    for entry in entries("original_bytes"):
+        if (
+            set(entry) - {"fixture", "page", "folder", "handed_back"}
+            or entry.get("fixture") not in handed
+            or _bad_selector(entry)
+            or ("handed_back" in entry and (entry["handed_back"] is not True or entry["fixture"] in laid))
+        ):
+            refuse(
+                f"{where}: `original_bytes` entries are {{fixture, page | folder?, handed_back?: true}}, with a fixture "
+                "that this session or an earlier one hands over, an earlier one with handed_back"
+            )
+    for entry in entries("record_rows"):
+        conditions = entry.get("where", [])
+        if not isinstance(conditions, list):
+            refuse(f"{where}: `record_rows` takes `where` as a list of conditions")
+        by_class = [c for c in conditions if isinstance(c, Mapping) and "class" in c]
+        if (
+            set(entry) - {"collection", "profile", "where", "equals", "min", "max"}
+            or _bad_bounds(entry)
+            or ("collection" in entry and not _text(entry["collection"]))
+            # A profile the product does not define could never scope a collection.
+            or ("profile" in entry and entry["profile"] not in collection_profiles.PROFILES)
+            or any(
+                set(c) != {"field", "class"}
+                or not _text(c["field"])
+                or c["field"] == "*"
+                or c["class"] not in planning_values.CLASSES
+                for c in by_class
+            )
+        ):
+            refuse(
+                f"{where}: `record_rows` entries are {{collection | profile?, where?, equals | min | max}}, a profile "
+                f"among {sorted(collection_profiles.PROFILES)} and class conditions {{field, class}} with a class among "
+                f"{sorted(planning_values.CLASSES)}"
+            )
+        validate_conditions(case, f"{where} record_rows", [c for c in conditions if c not in by_class])
+    for entry in entries("page_count"):
+        if (
+            set(entry) - {"folder", "type", "text_contains", "class", "equals", "min", "max"}
+            or not {"folder", "type"} & set(entry)
+            or _bad_selector(entry)
+            or _bad_bounds(entry)
+            or any(not _text(entry[key]) for key in ("type", "text_contains") if key in entry)
+            or ("class" in entry and not (_text(entry["class"]) and entry["class"] in lifecycle_statuses.CLASSES))
+        ):
+            refuse(
+                f"{where}: `page_count` entries are {{folder | type, text_contains?, class?, equals | min | max}} with a "
+                f"class among {sorted(lifecycle_statuses.CLASSES)}"
+            )
+
+
+def validate_journey(case: Mapping, validate_session_reads, validate_fault, validate_conditions) -> None:
     """Refuse a journey that could pass or fail on nothing, before any session starts.
 
     ``validate_session_reads`` is the runner's own validator of ``pages``, ``opened`` and ``turn_tools``, given a
-    one-session case; ``validate_fault`` the runner's ``save_fault`` validator, given a one-session case.
+    one-session case; ``validate_fault`` the runner's ``save_fault`` validator, given a one-session case;
+    ``validate_conditions`` the runner's validator of ``{field, op, value}`` conditions, given the case, a name and
+    the list.
     """
+    from evermatter import agenda, planning_values
+
     case_id = case.get("id", "?")
 
     def refuse(problem: str) -> None:
         raise SystemExit(f"journey {case_id}: {problem}")
 
-    # The loader adds `incident`, `seed_dirs`, `digest` and an empty `files`; a journey seeds from `seed_dir` alone.
+    if not isinstance(case.get("acceptance", False), bool):
+        refuse("`acceptance` is true or false")
+    # The loader adds `incident`, `seed_dirs`, `digest`, and `files`: every session's files, by name, with their specs.
     unknown = set(case) - JOURNEY_CASE_KEYS - {"incident", "seed_dirs", "digest", "files"}
-    if unknown or case.get("files"):
+    if unknown:
         refuse(f"unknown keys {sorted(unknown)}; a journey carries {sorted(JOURNEY_CASE_KEYS)}")
+    sessions = case["sessions"]
+    if not isinstance(sessions, list) or not sessions or any(not isinstance(s, Mapping) for s in sessions):
+        refuse("`sessions` is a non-empty list of sessions")
+    named = [name for session in sessions for name in session.get("files") or ()]
+    if set(case.get("files") or {}) != set(named):
+        refuse("a journey names its files in the session that hands them over, never at the top level")
+    if case.get("approve_shell") is not None and (case["approve_shell"] is not True or not named):
+        refuse("`approve_shell` is true, of a journey whose sessions hand over files")
     # The sessions share one live server, whose managed runtime is what a journey measures; a stdio server is a new
     # process per session.
     if case.get("transport") != "http":
@@ -375,9 +671,6 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault) -> N
         refuse(
             "`store_mode` is true, of a `store` case (the store mode migration needs the enrolled store)"
         )
-    sessions = case["sessions"]
-    if not isinstance(sessions, list) or not sessions:
-        refuse("`sessions` is a non-empty list")
     ids = [session.get("id") if isinstance(session, Mapping) else None for session in sessions]
     if any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids):
         refuse("every session has a distinct non-empty `id`")
@@ -400,13 +693,53 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault) -> N
             refuse(f"{where}: `pass` names checks among {JOURNEY_CHECKS}")
         if "covers" in session and (
             not isinstance(session["covers"], list)
-            or any(type(n) is not int for n in session["covers"])
+            or not session["covers"]
+            or any(type(n) is not int and (not isinstance(n, str) or not n) for n in session["covers"])
         ):
-            refuse(f"{where}: `covers` is a list of acceptance step numbers")
+            refuse(f"{where}: `covers` is a list of acceptance step numbers or capability names")
+        given = session.get("files")
+        if given is not None and (
+            not isinstance(given, list)
+            or not given
+            or len(set(given)) != len(given)
+            or any(not isinstance(name, str) for name in given)
+        ):
+            refuse(f"{where}: `files` is a non-empty list of distinct file names from the case file's `library`")
+        # A file is handed over in its session and checked there or later; a check before it was handed is never met.
+        handed = {name for earlier in sessions[:step] for name in earlier.get("files") or ()}
+        if "plan_state" in rule:
+            state = rule["plan_state"]
+            if not isinstance(state, dict) or any(
+                not title or not isinstance(row, list) or len(row) != 3 or not isinstance(row[0], str)
+                or row[0] not in planning_values.CLASSES
+                or type(row[1]) is not int or type(row[2]) is not bool for title, row in state.items()
+            ):
+                refuse(f"{where}: plan_state maps titles to [status class, day offset, awaits]")
+        if "plan_history" in rule:
+            entry = rule["plan_history"]
+            if (not isinstance(entry, dict) or set(entry) != {"title", "turn", "from"}
+                    or not isinstance(entry["title"], str) or entry["title"] not in rule.get("plan_state", {})
+                    or not isinstance(entry["from"], str) or entry["from"] not in planning_values.CLASSES
+                    or type(entry["turn"]) is not int
+                    or not 1 <= entry["turn"] <= len(turns)):
+                refuse(f"{where}: plan_history needs a plan_state title, a turn and a prior class")
+        if "served_agenda" in rule:
+            parts = rule["served_agenda"]
+            if not isinstance(parts, dict) or any(
+                part not in agenda.PARTS or not isinstance(titles, list)
+                or any(not isinstance(title, str) or not title for title in titles)
+                for part, titles in parts.items()
+            ):
+                refuse(f"{where}: served_agenda maps agenda parts to fixture titles")
+        validate_state_checks(rule, handed, set(given or ()), case, where, refuse, validate_conditions)
         if "invocation" in session and not isinstance(session["invocation"], str):
             refuse(f"{where}: `invocation` is a string")
-        if "no_write" in rule and rule["no_write"] is not True:
-            refuse(f"{where}: `no_write` is true")
+        quiet = rule.get("no_write", True)
+        if quiet is not True and (
+            not isinstance(quiet, list) or not quiet
+            or any(type(turn) is not int or not 1 <= turn <= len(turns) for turn in quiet)
+        ):
+            refuse(f"{where}: `no_write` takes true or a list of turns")
         one = {
             "id": f"{case_id}/{session['id']}",
             "turns": turns,

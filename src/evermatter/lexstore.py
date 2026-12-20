@@ -94,6 +94,7 @@ from . import (
     reserved_paths,
     state_paths,
 )
+from .find_results import literal_needles
 from .find_types import ParsedPage, RankingInputs, RankingPage
 from .find_types import emitted_parent as page_emitted_parent
 from .kbdir import managed_join, managed_root, managed_root_rel, managed_split_parts
@@ -1352,7 +1353,17 @@ def _eligibility_sql(
                 sql, bound = labels(axis, tuple(str(value) for value in expr.values))
                 return f"(CASE WHEN {sql} THEN NULL ELSE 0 END)", list(bound)
             return "NULL", []
-        return _axis_test_sql(expr, _UNIT_AXIS_COLUMNS[axis], "u")
+        sql, params = _axis_test_sql(expr, _UNIT_AXIS_COLUMNS[axis], "u")
+        if axis == "unit.category_key" and expr.op != "exists":
+            # A unit with several categories answers over all of them (D5), so the primary's column cannot decide
+            # it either way; the exact check does. The table is absent only while no unit can hold its rows.
+            if _holds_extra_categories(conn):
+                extra = lexical_source(conn, UNIT_CATEGORIES)
+                sql = (
+                    f"(CASE WHEN EXISTS(SELECT 1 FROM {extra} c WHERE c.parent_path = u.parent_path "
+                    f"AND c.occurrence_key = u.unit_ref) THEN NULL ELSE ({sql}) END)"
+                )
+        return sql, params
     return _axis_test_sql(expr, _PAGE_AXIS_COLUMNS[axis], "p")
 
 
@@ -1397,6 +1408,38 @@ def _eligibility_predicate(
     )
 
 
+def _holds_extra_categories(conn: sqlite3.Connection) -> bool:
+    """Whether `conn`'s catalogue has the `unit_categories` table; a catalogue built before it has none."""
+    from .vault_store import read as store_read
+
+    return store_read.has_unit_categories(conn, UNIT_CATEGORIES)
+
+
+def _extra_category_arm(conn: sqlite3.Connection, *, parents_first: bool = False) -> str | None:
+    """SQL that proposes `semantic_units u` rows by categories 2 and later, with `{labels}` for the bound labels.
+
+    It is the second index arm of a category proposal (OpenSpec type-units-with-several-categories D5): an
+    uncorrelated `rowid IN` subquery, so SQLite plans `primary OR extra` as a multi-index OR. A correlated
+    `EXISTS` there would make every category-seeded read scan `semantic_units`. None while the catalogue has no
+    such table yet: no parent can hold an extra category then, and the parser-pass rules withhold each parent
+    that the pass has not re-derived.
+    """
+    if not _holds_extra_categories(conn):
+        return None
+    if parents_first:
+        # A parent-index walk should only probe the selected units, even for a common category.
+        return (
+            f"EXISTS (SELECT 1 FROM {lexical_source(conn, UNIT_CATEGORIES)} c "
+            "WHERE c.parent_path = u.parent_path AND c.occurrence_key = u.unit_ref AND c.category_key IN ({labels}))"
+        )
+    return (
+        f"u.rowid IN (SELECT su.rowid FROM {lexical_source(conn, UNIT_CATEGORIES)} c "
+        f"JOIN {lexical_source(conn, 'semantic_units')} su "
+        "ON su.parent_path = c.parent_path AND su.unit_ref = c.occurrence_key "
+        "WHERE c.category_key IN ({labels}))"
+    )
+
+
 def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> SelectedAxisLabels:
     """Raw labels any admitted instance could interpret to a requested value.
 
@@ -1410,6 +1453,7 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
         snapshots["categories"].typed
         for _instance, snapshots in semantic_index.Interpretations(vault_root).admitted_instances()
     ]
+    extra = _extra_category_arm(conn)
 
     def labels(axis: str, values: tuple[str, ...]) -> tuple[str, list[str]]:
         if axis == "unit.edge_families":
@@ -1421,7 +1465,7 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
                 adapter,
                 categories=list(values) if axis == "unit.category" else None,
                 kinds=list(values) if axis == "unit.kind" else None,
-            ).predicate("u.category", "u.kind")
+            ).predicate("u.category", "u.kind", extra)
             for adapter in adapters
         ]
         return "(" + " OR ".join(sql for sql, _ in parts) + ")", [
@@ -1917,6 +1961,19 @@ class SemanticUnitLexicalHit:
     lexical_score: float | None
     #: The parent page's stored `updated` date, or empty when the page declares none.
     parent_updated: str = ""
+    #: The resolved and the authored keys of categories 2 and later; the scalar fields hold the primary.
+    extra_categories: tuple[str, ...] = ()
+    extra_category_keys: tuple[str, ...] = ()
+
+    @property
+    def resolved_categories(self) -> tuple[str, ...]:
+        """The resolved key of every category, primary first."""
+        return (self.category, *self.extra_categories)
+
+    @property
+    def category_keys(self) -> tuple[str, ...]:
+        """The authored canonical key of every category, primary first."""
+        return (self.category_key, *self.extra_category_keys)
 
 
 #: The `updated` the store keeps for a page that declares no date, so date order puts it last.
@@ -1960,6 +2017,8 @@ def _unit_hit(row: tuple, unit: Any, score: float | None) -> SemanticUnitLexical
         source_order=int(row[16]),
         lexical_score=float(score) if score is not None else None,
         parent_updated="" if row[17] in (None, UNDATED) else str(row[17]),
+        extra_categories=tuple(unit.extra_categories),
+        extra_category_keys=tuple(unit.extra_category_keys),
     )
 
 
@@ -2011,13 +2070,19 @@ class _SelectedUnits:
         # pays no release decision.
         decided: dict[str, Any] = {}
 
-        def check(path: str) -> bool:
+        def release_filter():
             if "check" not in decided:
                 decided["check"] = egress.page_release_filter(vault_root)
-            return decided["check"] is None or bool(decided["check"](path))
+            return decided["check"]
+
+        def check(path: str) -> bool:
+            keep = release_filter()
+            return keep is None or bool(keep(path))
 
         def allowed_many(paths: list[str]) -> dict[str, bool]:
             wanted = [path for path in paths if admitted is None or path in admitted]
+            if not wanted:
+                return dict.fromkeys(paths, False)
             if released is not None:
                 kept = released.intersection(wanted)
             else:
@@ -2025,10 +2090,12 @@ class _SelectedUnits:
                     decided["cut"] = _released_cut(vault_root)
                 # The caller's cut decides each page that the store owns; any other page keeps its check (D9).
                 cut = decided["cut"]
-                kept = (
-                    {path for path in wanted if check(path)} if cut is None
-                    else store_read.cut_admitted(vault_root, cut, wanted, check)
-                )
+                if cut is None:
+                    # The release filter can decide stored parents together, including after a ranked read.
+                    keep = release_filter()
+                    kept = set(wanted) if keep is None else egress.admitted(keep, wanted)
+                else:
+                    kept = store_read.cut_admitted(vault_root, cut, wanted, check)
             return {path: path in kept for path in paths}
 
         self.conn = conn
@@ -2116,11 +2183,12 @@ class _SelectedUnits:
             return [plan(clause.category_seeds, clause.kind_seeds) for clause in clauses]
         return [plan(categories or None, kinds or None)]
 
-    def predicate(self, plans: list[Any] | None) -> tuple[str, list[str]]:
+    def predicate(self, plans: list[Any] | None, *, parents_first: bool = False) -> tuple[str, list[str]]:
         """Conservative candidate SQL over `semantic_units u` for any of `plans`."""
         if plans is None:
             return "1", []
-        parts = [plan.predicate("u.category", "u.kind") for plan in plans]
+        extra = _extra_category_arm(self.conn, parents_first=parents_first)
+        parts = [plan.predicate("u.category", "u.kind", extra) for plan in plans]
         if not parts:
             return "0", []
         return "(" + " OR ".join(sql for sql, _ in parts) + ")", [
@@ -2128,9 +2196,7 @@ class _SelectedUnits:
         ]
 
     def matches(self, plans: list[Any] | None, path: str, unit: Any) -> bool:
-        return plans is None or any(
-            plan.matches(unit.category, unit.kind, self.instance(path)) for plan in plans
-        )
+        return plans is None or any(plan.matches_unit(unit, self.instance(path)) for plan in plans)
 
     def matches_filter(self, row: tuple, unit: Any) -> bool:
         """Decide the exact filter on the selected unit before it spends a lane slot."""
@@ -2283,12 +2349,13 @@ class CatalogQueryResult(Generic[_CatalogValue]):
 
 @dataclass(frozen=True, slots=True)
 class KeywordGroup:
-    """A selected emitted page and its possible excerpt and frame sources."""
+    """A selected emitted page, its possible excerpt and frame sources, and the links to its successor."""
 
     path: str
     source_path: str
     frame_path: str | None
     hashes: Mapping[str, str]
+    superseded_by: tuple[str, ...] = ()
 
 
 class CatalogUnavailable(RuntimeError):
@@ -5563,7 +5630,7 @@ def search_substring(
     k: int | None = None,
     allowed_paths: set[str] | None = None,
 ) -> list[str] | None:
-    """The keyword lane's match set (every whitespace token a substring of
+    """The keyword lane's match set (every literal needle a substring of
     title or body), ordered `updated` desc then path desc, navigation files
     excluded — exactly `_keyword_match_paths`' contract. None → fall back.
     """
@@ -5571,7 +5638,7 @@ def search_substring(
         return None
     if not query_norm:
         return []
-    tokens = query_norm.split()
+    tokens = literal_needles(query_norm)
     if not tokens:
         return []
     store = get_store(vault_root)
@@ -5595,7 +5662,7 @@ def search_substring_result(
         return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
     if not query_norm:
         return CatalogQueryResult([], CatalogReadiness("available", True, backend()))
-    tokens = query_norm.split()
+    tokens = literal_needles(query_norm)
     if not tokens:
         return CatalogQueryResult([], CatalogReadiness("available", True, backend()))
     return get_store(vault_root).search_substring_result(
@@ -5616,7 +5683,7 @@ def search_substrings_result(
     """
     if not _usable():
         return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
-    tokens = {query: query.split() for query in queries}
+    tokens = {query: literal_needles(query) for query in queries}
     empty = {query: [] for query, words in tokens.items() if not words}
     asked = {query: words for query, words in tokens.items() if words}
     if not asked:
@@ -5678,7 +5745,7 @@ def search_keyword_groups_result(
     return store._serve_from_ready_catalog_result(
         scope, freshness,
         lambda conn: store._keyword_groups_query(
-            conn, query_norm.split(), scope, limit, allowed_paths, pending_rows,
+            conn, literal_needles(query_norm), scope, limit, allowed_paths, pending_rows,
         ),
         "lexical keyword group query failed (%s)",
     )
@@ -5774,7 +5841,7 @@ def search_semantic_units(
     if not _catalog_usable():
         return None
     tokens = bm25_module.tokenize(query, query=True) if query.strip() else []
-    literal_tokens = tuple(query.lower().split()) if literal_all else ()
+    literal_tokens = tuple(literal_needles(query.lower())) if literal_all else ()
     if query.strip() and not tokens and not literal_tokens:
         return []
     if tokens and not literal_tokens and not fts5_available():
@@ -5929,7 +5996,7 @@ def search_semantic_units_result(
     # filtering uses normal-table `instr`, while hybrid/vector callers rank the
     # returned exact candidate set independently.
     tokens: list[str] = []
-    literal_tokens = tuple(query.lower().split()) if literal_all else ()
+    literal_tokens = tuple(literal_needles(query.lower())) if literal_all else ()
     if rank_query and query.strip() and not literal_tokens:
         from . import bm25 as bm25_module
 
@@ -6437,9 +6504,11 @@ def _eligibility_metadata_query(
             )
             for row, served in view.served(unit_rows):
                 path, verdict, check_by = row[1], row[18], row[19]
+                hit = _unit_hit(row, served, None)
                 unit = dict(
                     category=served.category,
                     category_key=row[8],
+                    **structured_filters.category_facts(hit),
                     kind=served.kind,
                     tags=json.loads(row[10]),
                     context=row[11],
@@ -6456,7 +6525,7 @@ def _eligibility_metadata_query(
                 units.setdefault(str(path), []).append(unit)
                 if include_occurrences:
                     parent = view.parents.parent(str(path))
-                    occurrences.setdefault(str(path), []).append((_unit_hit(row, served, None), parent, unit, str(row[0])))
+                    occurrences.setdefault(str(path), []).append((hit, parent, unit, str(row[0])))
             view.require_complete()
         from dataclasses import replace
 
@@ -7152,6 +7221,8 @@ class _CatchUpPlan:
 #: fixes these tables, so a comparison that cannot join on rowid across databases reads them from here.
 # nosemgrep: ep-word-set -- Table names that the catalogue DDL fixes.
 NAME_MENTION_FTS = "name_mention_fts"
+#: The table of each unit's categories 2 and later (OpenSpec type-units-with-several-categories D2).
+UNIT_CATEGORIES = "unit_categories"
 FULLTEXT_PARENT_TABLES = {"fts": "pages", "tri": "pages", "title_fts": "pages",
                           NAME_MENTION_FTS: "pages", "unit_fts": "semantic_units"}
 
@@ -7290,6 +7361,8 @@ class SemanticUnitRow:
     columns: Mapping[str, Any]
     stemmed: str
     row_keys: tuple[str, ...] = ()
+    #: Categories 2 and later, for `unit_categories`; the primary is `columns["category"]`.
+    categories: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -7413,6 +7486,7 @@ def page_rows(
                 unit_rows_module.lexical_columns(row, columns),
                 " ".join(bm25_module.tokenize(row.content)),
                 row.row_keys,
+                row.extra_categories,
             )
             for row in built
         ]
@@ -7548,6 +7622,14 @@ def write_page_rows(conn: sqlite3.Connection, rows: PageRows, *, projections: fr
                 "INSERT INTO unit_row_keys(parent_path, occurrence_key, row_key) VALUES(?, ?, ?)",
                 ((unit.columns["parent_path"], unit.columns["unit_ref"], key) for key in unit.row_keys),
             )
+        if projections is None or UNIT_CATEGORIES in projections:
+            conn.executemany(
+                f"INSERT INTO {UNIT_CATEGORIES}(parent_path, occurrence_key, position, category_key) VALUES(?, ?, ?, ?)",
+                (
+                    (unit.columns["parent_path"], unit.columns["unit_ref"], position, category)
+                    for position, category in enumerate(unit.categories, start=1)
+                ),
+            )
         if fts5_available():
             conn.execute(
                 "INSERT INTO unit_fts(rowid, stemmed) VALUES(?, ?)", (unit_rowid, unit.stemmed)
@@ -7564,6 +7646,8 @@ def _delete_unit_rows(conn: sqlite3.Connection, parent_path: str, *, projections
     conn.execute("DELETE FROM semantic_units WHERE parent_path = ?", (parent_path,))
     if projections is None or "unit_row_keys" in projections:
         conn.execute("DELETE FROM unit_row_keys WHERE parent_path = ?", (parent_path,))
+    if projections is None or UNIT_CATEGORIES in projections:
+        conn.execute(f"DELETE FROM {UNIT_CATEGORIES} WHERE parent_path = ?", (parent_path,))
     # A parent left with no rows keeps no revision (see `_delete_page_rowid`); one with a page row keeps it.
     conn.execute(
         "DELETE FROM unit_revisions WHERE parent_path = ? AND NOT EXISTS (SELECT 1 FROM pages WHERE path = ?)",
@@ -9039,6 +9123,13 @@ class LexicalStore:
             " parent_path TEXT NOT NULL, occurrence_key TEXT NOT NULL, row_key TEXT NOT NULL,"
             " PRIMARY KEY(parent_path, occurrence_key, row_key))"
         )
+        # Categories 2 and later of each unit, in `semantic_units.category`'s registry-independent domain. The
+        # parser pass fills it; `IF NOT EXISTS` adds it to a catalogue of the same schema version, so no rebuild.
+        conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {UNIT_CATEGORIES}("
+            " parent_path TEXT NOT NULL, occurrence_key TEXT NOT NULL, position INTEGER NOT NULL,"
+            " category_key TEXT NOT NULL, PRIMARY KEY(parent_path, occurrence_key, position))"
+        )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS unit_revisions("
             " parent_path TEXT PRIMARY KEY, revision TEXT NOT NULL)"
@@ -9124,6 +9215,10 @@ class LexicalStore:
             "CREATE INDEX IF NOT EXISTS unit_row_keys_key "
             "ON unit_row_keys(row_key, parent_path, occurrence_key)"
         )
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {UNIT_CATEGORIES}_key "
+            f"ON {UNIT_CATEGORIES}(category_key, parent_path, occurrence_key)"
+        )
         # Covering indexes so the per-corpus-change count/max reconcile stays
         # index-ranged instead of scanning 100k rows.
         conn.execute("CREATE INDEX IF NOT EXISTS pages_kb ON pages(in_kb, mtime_ns)")
@@ -9190,7 +9285,7 @@ class LexicalStore:
         """Drop the disposable normal + FTS tables (never `meta`), so a legacy
         shape can be replaced by the current one without a new-column index or
         INSERT ever running against the old table."""
-        for table in ("wikilink_keys", "unit_row_keys", "semantic_units", "pages", "unit_revisions",
+        for table in ("wikilink_keys", "unit_row_keys", UNIT_CATEGORIES, "semantic_units", "pages", "unit_revisions",
                       "fts", "tri", "title_fts", NAME_MENTION_FTS, "unit_fts"):
             conn.execute(f"DROP TABLE IF EXISTS {table}")
 
@@ -9680,7 +9775,8 @@ class LexicalStore:
                 continue
             members.setdefault(p, [False, False])[1] = True
         signatures: dict[Path, freshness_module.FileSignature] = {}
-        for p in list(members):
+        # One stat per member of the whole vault: a stretch of its own after the two walks.
+        for p in foreground_priority.yielding_in_bulk(list(members)):
             check()
             try:
                 signatures[p] = freshness_module.stat_signature(p)
@@ -9753,6 +9849,7 @@ class LexicalStore:
             conn.execute("DELETE FROM pages")
             conn.execute("DELETE FROM semantic_units")
             conn.execute("DELETE FROM unit_row_keys")
+            conn.execute(f"DELETE FROM {UNIT_CATEGORIES}")
             conn.execute("DELETE FROM wikilink_keys")
             if fts5_available():
                 self._replace_stale_fts_tables(conn)
@@ -9943,6 +10040,10 @@ class LexicalStore:
         conn.execute(
             "DELETE FROM unit_row_keys WHERE NOT EXISTS(SELECT 1 FROM semantic_units u "
             "WHERE u.parent_path = unit_row_keys.parent_path AND u.unit_ref = unit_row_keys.occurrence_key)"
+        )
+        conn.execute(
+            f"DELETE FROM {UNIT_CATEGORIES} WHERE NOT EXISTS(SELECT 1 FROM semantic_units u WHERE u.parent_path = "
+            f"{UNIT_CATEGORIES}.parent_path AND u.unit_ref = {UNIT_CATEGORIES}.occurrence_key)"
         )
         if fts5_available():
             conn.execute(
@@ -13883,7 +13984,8 @@ class LexicalStore:
                 release.append(egress.page_release_filter(self.vault_root))
             return release[0] is None or bool(release[0](path))
 
-        return frozenset(store_read.cut_admitted(self.vault_root, cut, rows.paths, check))
+        # Only unit queries read these parents, so a page without indexed units never needs file admission.
+        return frozenset(store_read.cut_admitted(self.vault_root, cut, rows.paths, check, unit_parents=True))
 
     def _admitted_unit_statistics(
         self, conn: sqlite3.Connection, scope: str, parents: set[str], view: _SelectedUnits,
@@ -15097,19 +15199,20 @@ class LexicalStore:
         if rows is None:
             return None
         out: dict[str, set[str]] = {}
-        for parent, _ref, category, _content in rows:
-            if category:
-                out.setdefault(parent, set()).add(category)
+        for parent, _ref, unit_categories, _content in rows:
+            if filed := {category for category in unit_categories if category}:
+                out.setdefault(parent, set()).update(filed)
         return {path: frozenset(found) for path, found in out.items()}
 
     def units_of(
         self, paths: Iterable[str], *, categories: Iterable[str] | None = None
-    ) -> list[tuple[str, str, str, str]] | None:
-        """`(parent_path, unit_ref, category, content)` for every semantic unit
-        of the given pages, or only those filed under `categories`, as each
+    ) -> list[tuple[str, str, tuple[str, ...], str]] | None:
+        """`(parent_path, unit_ref, categories, content)` for every semantic unit
+        of the given pages, or only those filed under any of `categories`, as each
         page's selected interpretation emits them: the text a caller needs to
-        decide each unit for a reader. None when the catalogue is absent or
-        stale, or a page's selected coverage is incomplete."""
+        decide each unit for a reader. A unit's categories are every one it
+        carries, primary first. None when the catalogue is absent or stale, or a
+        page's selected coverage is incomplete."""
         from .vocabulary.registry import RegistryError
 
         wanted = sorted({str(path) for path in paths if str(path)})
@@ -15122,14 +15225,14 @@ class LexicalStore:
                     return None
                 view = _SelectedUnits(self.vault_root, conn)
                 served = [
-                    (str(row[1]), str(unit.unit_ref), str(unit.category or ""), str(row[9]))
+                    (str(row[1]), str(unit.unit_ref), tuple(str(c or "") for c in unit.resolved_categories), str(row[9]))
                     for row, unit in view.served(conn.execute(
                         f"SELECT {_OCCURRENCE_COLUMNS} FROM {lexical_source(conn, 'semantic_units')} u "
                         "WHERE u.parent_path IN (SELECT value FROM json_each(?)) "
                         "ORDER BY u.parent_path, u.source_order",
                         (json.dumps(wanted, ensure_ascii=False),),
                     ))
-                    if filed is None or unit.category in filed
+                    if filed is None or not filed.isdisjoint(unit.resolved_categories)
                 ]
                 view.require_complete()
                 return served
@@ -16168,7 +16271,10 @@ class LexicalStore:
         plans = view.plans(
             categories=categories, kinds=kinds, clauses=dnf_clauses, registry_scope=registry_scope
         )
-        predicate, predicate_params = view.predicate(plans)
+        # Literal selection never ranks and needs no FTS5.
+        ranked = bool(tokens) and not literal_tokens
+        by_parent = parents_first and allowed_parent_paths is not None and not ranked
+        predicate, predicate_params = view.predicate(plans, parents_first=by_parent)
         params = list(predicate_params)
         clauses = [f"u.{col} = 1", predicate]
         page_join = ""
@@ -16202,7 +16308,8 @@ class LexicalStore:
                 view.matches(plans, path, unit)
                 and (
                     excluded_categories_by_parent is None
-                    or unit.category not in excluded_categories_by_parent.get(path, ())
+                    # A unit is excluded when any of its categories is.
+                    or not set(unit.resolved_categories).intersection(excluded_categories_by_parent.get(path, ()))
                 )
                 and (allowed_unit_refs is None or unit.unit_ref in allowed_unit_refs)
             )
@@ -16223,8 +16330,6 @@ class LexicalStore:
             return stopped
 
         hits: list[SemanticUnitLexicalHit] = []
-        # Literal selection is exact metadata: it never ranks and needs no FTS5.
-        ranked = bool(tokens) and not literal_tokens
         if ranked and admitted_parent_paths is not None:
             # Statistics over the admitted parents' selected units, keyed and
             # tie-broken by public identity as the ranked hits are.
@@ -16340,7 +16445,7 @@ class LexicalStore:
                     [match, *params],
                 )
             else:
-                units = "semantic_units_by_parent" if parents_first and allowed_parent_paths is not None else "semantic_units"
+                units = "semantic_units_by_parent" if by_parent else "semantic_units"
                 rows = conn.execute(
                     f"SELECT {_OCCURRENCE_COLUMNS}, NULL AS lexical_score FROM {lexical_source(conn, units)} u{page_join} "
                     f"WHERE {where} ORDER BY u.updated DESC, u.parent_path DESC, u.source_order",
@@ -16751,7 +16856,7 @@ class LexicalStore:
                     if stored != checkpoint_state(target):
                         return stale
                 with call_spans.span(call_spans.LEXICAL_QUERY):
-                    tokens = {query: query.split() for query in queries}
+                    tokens = {query: literal_needles(query) for query in queries}
                     # One extra row establishes overflow. All terms share
                     # the allowance, including pages that match several terms.
                     remaining = None if candidate_limit is None else max(0, candidate_limit) + 1
@@ -16843,7 +16948,8 @@ class LexicalStore:
             return self._pool_substring_query(conn, tokens, scope, k, allowed_paths, pages)
         if allowed_paths is None:
             clauses, params = self._substring_predicate(tokens, scope)
-            source = f"FROM tri JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
+            # With a plain JOIN, SQLite can read the scope's page index first and run the MATCH again for each page.
+            source = f"FROM tri CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
         else:
             # The surrounding catalogue callback pins both statements to one proven snapshot.
             matched = self._matched_substring_paths(conn, tokens, scope, allowed_paths)
@@ -16909,7 +17015,7 @@ class LexicalStore:
             params = [json.dumps(matched, ensure_ascii=False)]
         clauses.extend((
             "p.eligibility_view_json IS NOT NULL", "p.content_hash IS NOT NULL",
-            "p.ranking_json IS NOT NULL", "NOT EXISTS (SELECT 1 FROM pending WHERE path = p.path)",
+            "p.ranking_json IS NOT NULL", "p.path NOT IN (SELECT path FROM pending WHERE path IS NOT NULL)",
         ))
         # Keep MATCH first: older SQLite otherwise probes tri once per admitted page.
         # JSON keys are the private transport of frozen pending parser facts.
@@ -16945,15 +17051,19 @@ class LexicalStore:
             "annotation AS (PARTITION BY emitted_path ORDER BY "
             "CASE WHEN path <> emitted_path AND NULLIF(media_file, '') IS NOT NULL THEN 0 ELSE 1 END, "
             "priority, ordinal, updated DESC, path DESC)) "
-            "SELECT emitted_path, emitted_hash, path, hash, frame_path, frame_hash FROM ranked "
-            "WHERE source_rank = 1 ORDER BY COALESCE(NULLIF(emitted_updated, ''), '0000-00-00') DESC, "
-            "emitted_path DESC LIMIT ?",
+            # The outer read joins only the selected groups, so a wide match decodes no successor link it drops.
+            "SELECT g.emitted_path, g.emitted_hash, g.path, g.hash, g.frame_path, g.frame_hash, "
+            "json_extract(page.ranking_json, '$.superseded_by') FROM ("
+            "SELECT *, COALESCE(NULLIF(emitted_updated, ''), '0000-00-00') AS recency FROM ranked "
+            "WHERE source_rank = 1 ORDER BY recency DESC, emitted_path DESC LIMIT ?) g "
+            f"LEFT JOIN {lexical_source(conn, 'pages')} page ON page.path = g.emitted_path "
+            "ORDER BY g.recency DESC, g.emitted_path DESC",
             [json.dumps(pending_rows, ensure_ascii=False), *params, max(0, int(limit))],
         )
         groups = []
-        for path, parent_hash, source, source_hash, frame, frame_hash in rows:
+        for path, parent_hash, source, source_hash, frame, frame_hash, superseded_by in rows:
             hashes = {path: parent_hash, source: source_hash}
             if frame is not None:
                 hashes[frame] = frame_hash
-            groups.append(KeywordGroup(path, source, frame, hashes))
+            groups.append(KeywordGroup(path, source, frame, hashes, tuple(json.loads(superseded_by or "[]"))))
         return groups

@@ -84,7 +84,9 @@ def compare_tables(
         staged.execute("DETACH DATABASE expected")
 
 
-def compare_attached(conn: sqlite3.Connection, *, only: Collection[str] | None = None) -> Comparison:
+def compare_attached(
+    conn: sqlite3.Connection, *, only: Collection[str] | None = None, scope_lineage: bool = False,
+) -> Comparison:
     """The same proof in a caller's snapshot, which already attached the expected rows."""
     compared, found = [], []
     for table, kind in conn.execute(
@@ -94,16 +96,16 @@ def compare_attached(conn: sqlite3.Connection, *, only: Collection[str] | None =
         if table in _BUILD_STAMP_TABLES or (only is not None and table not in only):
             continue
         compared.append(table)
-        difference = _table_difference(conn, table, indexed=kind == "virtual")
+        difference = _table_difference(conn, table, indexed=kind == "virtual", scope_lineage=scope_lineage)
         if difference is not None:
             found.append(difference)
     return Comparison(tuple(compared), tuple(found))
 
 
 def _table_difference(
-    staged: sqlite3.Connection, table: str, *, indexed: bool
+    staged: sqlite3.Connection, table: str, *, indexed: bool, scope_lineage: bool,
 ) -> Difference | None:
-    view = _derived_view(staged, table, indexed=indexed)
+    view = _derived_view(staged, table, indexed=indexed, scope_lineage=scope_lineage)
     key = " || '|' || ".join(f"COALESCE(CAST({column} AS TEXT), '')" for column in view.key)
     differing = (
         f"{view.current} EXCEPT {view.expected}",
@@ -128,7 +130,7 @@ class _View:
     expected: str
 
 
-def _derived_view(conn: sqlite3.Connection, table: str, *, indexed: bool) -> _View:
+def _derived_view(conn: sqlite3.Connection, table: str, *, indexed: bool, scope_lineage: bool) -> _View:
     columns = _columns(conn, "expected", table)
     if not indexed:
         key = _natural_key(conn, table, columns)
@@ -138,10 +140,18 @@ def _derived_view(conn: sqlite3.Connection, table: str, *, indexed: bool) -> _Vi
         # NULL explicitly instead of SQLite interpreting a missing name as text.
         values = ", ".join(f't."{c}"' if c in current else f'NULL AS "{c}"' for c in compared)
         expected = ", ".join(f't."{c}"' for c in compared)
+        source = f'expected."{table}" AS t'
+        if scope_lineage and table == "page_scope_set":
+            # The scratch row derives membership using canonical lineage, which only the live store owns.
+            expected = ", ".join(
+                'lineage.generation AS "sensitivity_generation"' if c == "sensitivity_generation" else f't."{c}"'
+                for c in compared
+            )
+            source += " LEFT JOIN main.sensitivity_items AS lineage ON lineage.key = t.path"
         return _View(
             tuple(f'"{c}"' for c in key),
             f'SELECT {values} FROM main."{table}" AS t',
-            f'SELECT {expected} FROM expected."{table}" AS t',
+            f"SELECT {expected} FROM {source}",
         )
     parent = lexstore.FULLTEXT_PARENT_TABLES[table]
     parent_columns = _columns(conn, "expected", parent)

@@ -76,6 +76,50 @@ def titles(block, part):
     return [row["title"] for row in block.get(part, [])]
 
 
+#: A plan item agreed and under way. Planning requires an active item to be committed and out of the inbox, and an
+#: outcome needs no parent item.
+AGREED = {"kind": "outcome", "status": "active", "commitment": "committed", "horizon": "week"}
+WHO = "    who: {type: enum, enum: [me, programme]}\n"
+SNOOZE = "    snooze_until: {type: date}\n    snooze_note: {type: string}\n"
+GARAGE = key(90)
+HOUSEHOLD = key(91)
+
+
+def followed(text: str, follow_up: str, fields: str = WHO) -> str:
+    """A plan manifest with more fields and the `follow_up` that names them."""
+    return text.replace("    area: {type: string}\n", "    area: {type: string}\n" + fields).replace(
+        "lifecycle: active\n", f"lifecycle: active\nfollow_up: {follow_up}\n", 1)
+
+
+def other_plan(writer, collection_id: str, title: str, follow_up: str, fields: str = WHO) -> None:
+    text = plan_text("planning").replace(CID, collection_id).replace("title: Work\n", f"title: {title}\n")
+    writer.create_collection(plan_path("planning").replace("/Work/", f"/{title}/"),
+                             followed(text, follow_up, fields), why="plan", scaffold=False)
+
+
+def item(writer, collection_id: str, number: int, title: str, **values) -> int:
+    """Add a plan item and return its row id, which the day's draw hashes."""
+    writer.append_record(collection_id, item={"title": title, **values}, item_key=key(number), why="plan")
+    (row_id,) = writer.handle.connection.execute(
+        "SELECT row_id FROM items WHERE collection_id=? AND item_key=?", (collection_id, key(number))).fetchone()
+    return row_id
+
+
+def follow_work(writer, follow_up: str = "{owner: who, deferred_until: snooze_until, deferral_note: snooze_note, "
+                                         "vault_owner: [me]}") -> None:
+    """Declare who follows up the fixture's plan, with its owner choice, deferral day and words."""
+    writer.revise_collection(CID, manifest_text=followed(dated_plan(), follow_up, WHO + SNOOZE), why="declare",
+                             **writer.inspect_collection(CID)["lifecycle_guards"])
+
+
+def drawn(day: str, row_ids: dict[str, int]) -> list[str]:
+    """The titles in the day's draw: the hash of the owner-local day and the row id."""
+    import hashlib
+
+    return sorted(row_ids, key=lambda title: (
+        hashlib.blake2b(f"{day}:{row_ids[title]}".encode(), digest_size=8).digest(), row_ids[title]))
+
+
 def test_each_row_lands_in_the_first_part_whose_rule_it_meets(vault):
     """A row listed twice, or a window that ended counted as overdue, would make the day's counts add up wrong."""
     root, writer = vault
@@ -96,7 +140,8 @@ def test_each_row_lands_in_the_first_part_whose_rule_it_meets(vault):
 
     assert block["available"] is True, block
     assert block["day"] == "2026-12-11 in Europe/Athens"
-    assert block["counts"] == {"today": 2, "waiting": 1, "overdue": 1, "next_days": 3, "ended_open": 1}
+    assert block["counts"] == {"today": 2, "waiting": 1, "overdue": 1, "next_days": 3, "ended_open": 1,
+                               "agreed_undated": 0}
     assert titles(block, "today") == ["Paint the fence", "Dentist"]
     assert titles(block, "waiting") == ["Await the quote"]
     assert titles(block, "overdue") == ["Renew the permit"]
@@ -294,7 +339,7 @@ def test_a_tiny_budget_keeps_all_counts_and_coverage_before_plan_names():
     block = agenda.block_for(reading, 125)
 
     assert agenda.size(block) <= 125
-    assert block["counts"] == reading.counts
+    assert block["counts"] == {part: count for part, count in reading.counts.items() if count}
     assert block["cut"]["rows"] == 400
     assert "File collections, if present, were unchecked" in agenda.counts_line(block)
 
@@ -389,6 +434,22 @@ def test_the_smallest_budget_still_carries_the_counts_within_the_agendas_quarter
     assert packet["agenda"]["counts"]["today"] == 5 and packet["agenda"]["cut"]["rows"] == 5
 
 
+@pytest.mark.parametrize("dated", [{"window_start": "2026-12-11"}, {"window_start": "2026-12-13"}],
+                         ids=["today", "next days"])
+def test_a_reply_with_agreed_follow_ups_stays_within_its_own_limit(vault, dated):
+    """The follow-up rule rode past every cap whole, and a reply at the smallest budget came back larger than asked."""
+    root, writer = vault
+    follow_work(writer)
+    for number in range(1, 4):
+        item(writer, CID, number, f"Agreed errand {number}", who="me", **AGREED)
+    for number in range(4, 10):
+        item(writer, CID, number, f"Dated errand {number}", who="me", **dated, **AGREED)
+    for max_chars in (500, 600, 700, 1000, 1500, 3000):
+        packet = recall(root, turn="What do I have on today?", max_chars=max_chars)
+        assert packet["budget"]["used_chars"] <= max_chars, (max_chars, packet["budget"])
+        assert packet["agenda"]["agreed_undated"]["move"], max_chars
+
+
 def test_an_owner_whose_connector_has_a_ceiling_is_told_the_agenda_is_unavailable(vault, monkeypatch):
     """A silent absence would read as an empty day; the owner must hear that this connection cannot see the plans."""
     from evermatter.governance import connector_boundary
@@ -399,6 +460,58 @@ def test_an_owner_whose_connector_has_a_ceiling_is_told_the_agenda_is_unavailabl
     packet = recall(root, turn="What do I have on today?", max_chars=6000)
     assert packet["agenda"]["available"] is False and "ceiling" in packet["agenda"]["reason"]
     assert "today" not in packet["agenda"] and "Paint the fence" not in str(packet)
+
+
+def test_recall_brings_up_the_owners_agreed_follow_ups_that_hold_no_date(vault, monkeypatch):
+    """An agreed item with no date reached only a census script: recall never raised it, so it was forgotten."""
+    from test_agenda_census import census
+
+    from evermatter import agenda_census
+
+    monkeypatch.setattr(agenda_census, "_now", lambda: NOW)
+    root, writer = vault
+    follow_work(writer)
+    other_plan(writer, GARAGE, "Garage", "{owner: who}")
+    other_plan(writer, HOUSEHOLD, "Household", "{vault_owner_default: true}", fields="")
+    mine = {title: item(writer, CID, number, title, who="me", **AGREED, **values) for number, title, values in (
+        (1, "Send the signed lease", {}), (2, "Return the drill", {}), (3, "Fix the gate", {}),
+        (4, "Renew the passport", {"snooze_until": "2026-12-04", "snooze_note": "after the school run ends"}))}
+    item(writer, CID, 5, "Book the venue", who="programme", **AGREED)
+    item(writer, CID, 6, "Weigh the offer", who="me", kind="outcome", status="planned", commitment="considering",
+         horizon="week")
+    item(writer, CID, 7, "Await the quote", who="me", **{**AGREED, "status": "waiting"})
+    item(writer, CID, 8, "Pay the deposit", who="me", window_start="2026-12-11", **AGREED)
+    item(writer, CID, 9, "Call the bank", who="me", snooze_until="2026-12-12", **AGREED)
+    for number, title in enumerate(("Sort the tools", "Oil the hinges", "Sweep the floor"), start=10):
+        item(writer, GARAGE, number, title, who="me", **AGREED)
+    mine["Clear the gutters"] = item(writer, HOUSEHOLD, 13, "Clear the gutters", **AGREED)
+
+    # At the default budget the owner ask for the undeclared plan outranks the second and third rows.
+    tight = recall(root, turn="What do I have on today?", max_chars=6000)["agenda"]["agreed_undated"]
+    assert tight["declare"] == agenda.declare_line(["Garage"]) and tight["rows"], tight
+    assert tight["more"] == 5 - len(tight["rows"])
+
+    packet = recall(root, turn="What do I have on today?", max_chars=12000)
+
+    block = packet["agenda"]
+    part = block["agreed_undated"]
+    served = [row["title"] for row in part["rows"]]
+    assert block["counts"]["agreed_undated"] == 5 and part["more"] == 2, part
+    assert served == drawn("2026-12-11", mine)[:3]
+    assert titles(block, "today") == ["Pay the deposit"] and titles(block, "waiting") == ["Await the quote"]
+    assert part["put_off"] == 1
+    assert part["gaps"] == {"owner_not_declared": {"Garage": 3}}
+    # The owner ask outlasts the dated rows, as the part's first row does.
+    assert part["move"] == agenda.MOVE and part["declare"] == agenda.declare_line(["Garage"])
+    passport = next(row for row in part["rows"] if row["title"] == "Renew the passport")
+    assert (passport["deferred_until"], passport["deferral_note"]) == ("2026-12-04", "after the school run ends")
+    assert all("deferred_until" not in row for row in part["rows"] if row is not passport)
+    assert "5 agreed follow-ups for you with no date" in packet["user_summary"]
+    # The gaps ride in the part: the person's sentence stays a plain count.
+    assert "owner not declared" not in packet["user_summary"] and "owner_not_declared" not in block.get("unchecked", {})
+    reply = census(root)
+    assert reply["counts"]["agreed_undated"] == block["counts"]["agreed_undated"]
+    assert {name: reply["counts"][name] for name in block["counts"]} == block["counts"]
 
 
 def test_the_hook_renders_the_served_agenda_inside_its_own_ceiling(vault):
@@ -416,10 +529,109 @@ def test_the_hook_renders_the_served_agenda_inside_its_own_ceiling(vault):
     assert '- agenda:' in text and "1 today, 1 waiting" in text
     assert '"Paint the fence" in "Work"' in text and '"Wait for the permit"' in text
     assert hook._AGENDA_SHARE == agenda.RESERVE_SHARE
+    assert hook._AGENDA_FOLLOW_UP_TENTHS == agenda.FOLLOW_UP_TENTHS
     # The hook runs without the package, so it keeps its own copy of the part names; a renamed part would vanish.
     assert hook._AGENDA_PARTS == agenda.PARTS and hook._AGENDA_ENDED == agenda.ENDED
+    assert hook._AGENDA_AGREED == agenda.AGREED_UNDATED
     narrow, *_ = hook._format_map_with_slice(packet, 200, "")
     assert len(hook._format_agenda_block(block, 50)) <= 50 and "- agenda" in narrow
+
+
+def test_the_hook_cuts_follow_ups_and_dated_lines_apart_at_every_ceiling(vault):
+    """A hook client skips `recall_context`, so the hook is its only view: a cut that dropped a dated line for a
+    follow-up, kept `move` with no row, or miscounted what it dropped would hide or invent agreed work."""
+    import re
+
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
+
+    root, writer = vault
+    follow_work(writer)
+    other_plan(writer, GARAGE, "Garage", "{owner: who}")
+    item(writer, GARAGE, 20, "Sort the tools", who="me", **AGREED)
+    for number in range(1, 5):
+        item(writer, CID, number, f"Dated errand {number}", who="me", window_start="2026-12-11", **AGREED)
+    for number in range(5, 8):
+        item(writer, CID, number, f"Agreed errand {number}", who="me", **AGREED)
+    block = recall(root, turn="What do I have on today?", max_chars=8000)["agenda"]
+    follow_ups = [row["id"] for row in block[agenda.AGREED_UNDATED]["rows"]]
+    dated = [row["id"] for row in block["today"]]
+    assert len(follow_ups) == 3 and len(dated) == 4 and "cut" not in block
+
+    lines = hook._format_agenda_block(block, 100000).splitlines()
+    header = [line for line in lines if "follow-ups for you: 3" in line]
+    assert len(header) == 1 and "not checked: 1 " in header[0]
+    # The gap rides in the header only: a separate gap line would be one more line for the cut to drop first.
+    assert [line for line in lines if "whose items" in line] == header
+    start = lines.index(header[0])
+    assert lines[start + 1].endswith(agenda.MOVE)
+    # The plan with no owner declaration gets the ask, named, right after the first follow-up.
+    assert lines[start + 3].endswith(agenda.declare_line(["Garage"])) and '"Garage"' in lines[start + 3]
+    # The session context cuts this text again from its end, so the dated lines lead.
+    keep_order = [*dated, *follow_ups]
+    assert [ref for line in lines for ref in re.findall(r"\[([^\]]+)\]$", line)] == keep_order
+
+    named_apart = False
+    # The same day in a vault with no follow-up.
+    dated_only = {name: value for name, value in block.items() if name != agenda.AGREED_UNDATED}
+    dated_only["counts"] = {**block["counts"], agenda.AGREED_UNDATED: 0}
+    # The server's own cut adds rows that no line holds; the hook counts them with the dated rows it dropped.
+    for unlisted, served in ((0, block), (2, {**block, "cut": {"rows": 2}})):
+        whole = len(hook._format_agenda_block(served, 100000))
+        rooms = [(cap, extra) for cap in range(whole, -1, -1) for extra in (0, 600)]
+        for cap, extra in rooms:
+            text = hook._format_agenda_block(served, cap, extra)
+            assert len(text) <= cap + extra
+            kept = [ref for line in text.splitlines() for ref in re.findall(r"\[([^\]]+)\]$", line)]
+            assert [ref for ref in kept if ref in dated] == dated[:len(set(kept) & set(dated))], (cap, kept)
+            assert [ref for ref in kept if ref in follow_ups] == follow_ups[:len(set(kept) & set(follow_ups))], cap
+            assert kept == [ref for ref in keep_order if ref in kept], (cap, kept)
+            if extra:
+                # With room of their own, the follow-ups cost no dated line.
+                alone = hook._format_agenda_block({**dated_only, "cut": served.get("cut")}, cap)
+                assert [ref for ref in dated if ref in text] == [ref for ref in dated if ref in alone], (cap, text)
+            assert (agenda.MOVE in text) == any(ref in follow_ups for ref in kept), cap
+            # Below the shortest count line the hook falls back to the heading alone, which counts nothing.
+            phrase = re.search(r"((?:\d+ (?:follow-up|dated item)s?(?: and )?)+) not shown", text)
+            if kept or phrase:
+                expected = {"follow-up": len(follow_ups) - len(set(kept) & set(follow_ups)),
+                            "dated item": len(dated) - len(set(kept) & set(dated)) + unlisted}
+                not_shown = {noun: int(count) for count, noun in re.findall(r"(\d+) (follow-up|dated item)",
+                                                                            phrase.group(1) if phrase else "")}
+                # Dropping only the owner ask counts no row, so no "not shown" line is due then.
+                assert not_shown == {noun: count for noun, count in expected.items() if count}, (cap, text)
+                named_apart = named_apart or len(not_shown) == 2
+    assert named_apart
+
+    # Compare like cuts on a client that also renders the stance. The omission notice takes its own space.
+    empty_turn = {"map": {"items": [], "generation": "g1"},
+                  "stance": {"state": "ready", "items": [{"text": "s" * 80} for _ in range(8)]}}
+    for client in range(400, 4000, 50):
+        shown, alone = (hook._format_session_context({**empty_turn, "agenda": day}, 6000, "", client_max_chars=client)[0]
+                        for day in (block, dated_only))
+        # The rule never stands without a follow-up that it rules.
+        assert agenda.MOVE not in shown or follow_ups[0] in shown, (client, shown)
+        if (hook._CONTEXT_CUT_LINE in shown) != (hook._CONTEXT_CUT_LINE in alone):
+            continue  # the day alone just fits; the notice that more was left out takes its own few characters
+        assert [ref for ref in dated if ref in shown] == [ref for ref in dated if ref in alone], (client, shown)
+
+
+def test_the_hook_keeps_follow_ups_and_their_gaps_at_every_ceiling():
+    """A narrow ceiling keeps only the heading; a heading that counted dated items alone would say the owner has
+    nothing to follow up, or hide what could not be checked."""
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
+
+    gaps_only = {"counts": {"today": 0, agenda.AGREED_UNDATED: 0},
+                 agenda.AGREED_UNDATED: {"gaps": {"owner_not_declared": {"Garage": 2}}}}
+    five = {"counts": {"today": 0, agenda.AGREED_UNDATED: 5},
+            agenda.AGREED_UNDATED: {"rows": [{"title": f"Errand {number}", "id": f"r{number}"} for number in range(3)],
+                                    "more": 2, "move": agenda.MOVE,
+                                    "gaps": {"unknown_commitment": 1}}}
+    for block, says in ((gaps_only, "2 agreed items of no declared owner not checked"), (five, "5 follow-ups for you")):
+        for cap in range(len(hook._format_agenda_block(block, 100000)), -1, -1):
+            text = hook._format_agenda_block(block, cap)
+            # Only the last fallback, a bare "check incomplete", may drop the counts.
+            assert not text or text == "- agenda: check incomplete." or says in text or "follow-up" in text, (cap, text)
+            assert "no dated, waiting or overdue items found" not in text, (cap, text)
 
 
 def test_the_hook_says_when_the_agenda_could_not_be_read():

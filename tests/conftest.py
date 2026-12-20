@@ -490,6 +490,18 @@ def pytest_runtest_makereport(item, call):  # noqa: ANN001, ANN201
 
 
 @pytest.fixture
+def lineage_read_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give a crop's parent read time that a loaded runner keeps.
+
+    The product's 0.25 s allowance is not under test where a test asserts a `verified` crop; a busy
+    shared runner can overrun it, and the crop is then honestly filed as `declared`.
+    """
+    from evermatter import image_lineage
+
+    monkeypatch.setattr(image_lineage, "_VERIFY_SECONDS", 5.0)
+
+
+@pytest.fixture
 def restic_binary() -> str:
     """The real restic. It fails where `EVERMATTER_REQUIRE_RESTIC` is set (the CI job that installs it) and skips elsewhere."""
     found = shutil.which("restic")
@@ -1298,6 +1310,16 @@ def _quiesce_graph_rebuilds():
         with graph_sync_module._COORDINATORS_LOCK:
             graph_sync_module._COORDINATORS.clear()
         private.undo()
+
+
+@pytest.fixture(autouse=True)
+def _builds_start_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A background build starts at once in a test, as before builds coalesced.
+
+    Most suites schedule, join and schedule again within milliseconds, which the shipped
+    window would hold back. A test of coalescing sets its own window.
+    """
+    monkeypatch.setenv("EVERMATTER_WARM_COALESCE_SECONDS", "0")
 
 
 @pytest.fixture(autouse=True)

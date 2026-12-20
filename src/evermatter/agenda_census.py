@@ -1,7 +1,7 @@
 """The agenda census: every open item on the owner's agenda, in one reply, for a script.
 
 `read_agenda` serves it on REST only, and `evermatter agenda` (`agenda_client`) prints it. It reads the parts
-that recall's agenda block reads (`agenda.read`), with part `open` for the open plan items that no dated part
+that recall's agenda block reads (`agenda.read`), with part `open` for the open plan items that no other part
 holds. It counts every part of every collection before it titles any row, then titles slices up to `CAP` rows,
 so a cut or a stopped read keeps exact counts.
 
@@ -46,19 +46,22 @@ _STOP_REASONS = {  # nosemgrep: ep-word-set -- the query runtime's closed error 
     "QUERY_BUSY": "store_busy",
 }
 
-#: Each part's meaning, by its number in `agenda.PART_NAMES`, which alone names the parts.
+#: Each part's meaning, keyed by its name in `agenda.PART_NAMES`, so a reordered part keeps its own meaning.
 _PART_MEANINGS = {
-    1: "Dated today, or a window that covers today.",
-    2: "A plan item whose status waits on someone else.",
-    3: "A plan item whose due date or deadline has passed.",
-    4: f"Dated in the next {agenda.HORIZON_DAYS} days.",
-    5: "A plan item whose window ended while it is still open.",
-    6: f"Every other open plan item: undated, dated later than the next {agenda.HORIZON_DAYS} days, "
-       "or started with no end.",
+    "today": "Dated today, or a window that covers today.",
+    "waiting": "A plan item whose status waits on someone else.",
+    "overdue": "A plan item whose due date or deadline has passed.",
+    "next_days": f"Dated in the next {agenda.HORIZON_DAYS} days.",
+    agenda.ENDED: "A plan item whose window ended while it is still open.",
+    agenda.AGREED_UNDATED: ("A plan item agreed for the owner that holds no date from today on and is not put off: its "
+                            "commitment is agreed in the registry and its plan's follow_up counts its owner as the "
+                            "vault owner."),
+    agenda.OPEN: (f"Every other open plan item: undated, dated later than the next {agenda.HORIZON_DAYS} days, "
+                  "or started with no end. A put-off follow-up is here, with its deferral."),
 }
 
 ROW_SCHEMA = {
-    "parts": [{"part": agenda.PART_NAMES[number], "meaning": _PART_MEANINGS[number]}
+    "parts": [{"part": agenda.PART_NAMES[number], "meaning": _PART_MEANINGS[agenda.PART_NAMES[number]]}
               for number in sorted(agenda.PART_NAMES)],
     "row_kinds": [
         {"row_kind": "plan_item", "meaning": "An item of a plan."},
@@ -261,7 +264,7 @@ def _served(reading: agenda.Reading, row, now: dt.datetime) -> dict[str, Any]:
     family = date_index.family(manifest)
     is_plan = family == date_index.PLANNING
     follow_up = manifest.follow_up
-    owner = row.facts.get(follow_up.owner) if follow_up is not None else None
+    owner = row.facts.get(follow_up.owner) if follow_up is not None and follow_up.owner else None
     until = row.facts.get(follow_up.deferred_until) if follow_up is not None and follow_up.deferred_until else None
     words = row.facts.get(follow_up.deferral_note) if follow_up is not None and follow_up.deferral_note else None
     if is_plan:

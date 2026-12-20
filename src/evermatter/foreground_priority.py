@@ -26,7 +26,10 @@ bulk pass. Two mechanisms keep it.
 * A foreground thread that waits on work a bulk pass may own -- a
   single-flight build, a lock a rebuild holds across its walk -- waits inside
   `awaiting_bulk()`. Every bulk pass runs until that wait ends, so the work
-  finishes at its own speed instead of at the pass's progress floor.
+  finishes at its own speed instead of at the pass's progress floor. A waiter
+  that knows the owner names it (`awaiting_bulk(owner=key)`, the key a pass
+  registered with `bulk(owner=key)`): only that owner's passes run, and the
+  others stay parked for the requests in flight.
 * A foreground thread that joins a registered rebuild holds no boundary (the
   rebuild publishes under it), so it only leaves the in-flight count for the
   join (`outside_foreground()`). Other requests keep their priority.
@@ -47,8 +50,9 @@ import math
 import os
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Hashable, Iterable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, TypeVar
 
 _T = TypeVar("_T")
@@ -78,6 +82,9 @@ _in_flight = 0
 #: Foreground threads waiting on work a bulk pass may own (`awaiting_bulk`).
 #: While any wait, no bulk pass parks.
 _awaiting_bulk = 0
+#: Foreground threads waiting on work one named owner's passes may own (`awaiting_bulk(owner=...)`),
+#: by owner key. Such a wait releases that owner's passes only, so it never changes `_free_since`.
+_awaiting_owners: dict[Hashable, int] = {}
 #: When `_bulk_may_run()` last became true, or None while it is false. Only a
 #: scheduling input (`bulk_free_since`); every change to the two counters updates it.
 _free_since: float | None = time.monotonic()
@@ -90,9 +97,27 @@ _local = threading.local()
 _contending: set[int] = set()
 
 
-def _bulk_may_run(*, independent: bool = False) -> bool:
-    """No foreground thread is running, or one is waiting on bulk-owned work."""
-    return _in_flight == 0 or (_awaiting_bulk > 0 and not independent)
+def _bulk_may_run(*, independent: bool = False, owner: Hashable | None = None) -> bool:
+    """No foreground thread is running, or one is waiting on bulk-owned work.
+
+    A pass registered under ``owner`` also runs while a thread waits on that owner. Callers that ask
+    for no owner (the free-since clock, a scheduler's gate) see only the wait on every pass.
+    """
+    if _in_flight == 0:
+        return True
+    if independent:
+        return False
+    return _awaiting_bulk > 0 or (owner is not None and _awaiting_owners.get(owner, 0) > 0)
+
+
+def store_thread_owner(root: Path | str) -> Hashable:
+    """The owner key of the passes that one vault's store thread runs, for `bulk(owner=...)` and `awaiting_bulk(owner=...)`.
+
+    The thread's derivation turns and its rebuild passes register it; a request waiting on the store
+    thread (its queue, its lease handoff, a read waiting for derivation) names it. Resolved the way
+    the store servers are registered, so every caller that holds the vault root forms the same key.
+    """
+    return ("store-thread", Path(root).resolve())
 
 
 def _counted() -> None:
@@ -166,33 +191,46 @@ def request_foreground() -> Iterator[None]:
 
 
 @contextmanager
-def awaiting_bulk() -> Iterator[None]:
-    """Let every bulk pass run while this foreground thread waits on its work.
+def awaiting_bulk(*, owner: Hashable | None = None) -> Iterator[None]:
+    """Let bulk passes run while this foreground thread waits on their work.
 
     For a short wait on work a bulk pass may own, by a thread that may hold a
     boundary: joining a single-flight build, or a lock a rebuild holds across
     its walk. Without it the owner parks for this very request and the wait
     lasts the pass's progress floor (`wait_share()`) instead of the work.
-    Every pass is released rather than only the owner, because another
+
+    A waiter that does not know its owner releases every pass, because another
     foreground thread can hold the owner too: a writer queued on the boundary
     this thread holds. No request has priority meanwhile; a long join by a
     thread that holds no boundary takes `outside_foreground()` instead. A
-    thread outside `foreground()` claims nothing.
+    waiter that knows its owner gives its key (the one the pass registered with
+    `bulk(owner=...)`): only the passes under that key run, even while other
+    requests are in flight, and every other pass stays parked for them. A keyed
+    wait leaves bulk work not free for other passes (`bulk_free_since`).
+    A thread outside `foreground()` claims nothing.
     """
     global _awaiting_bulk
     if not getattr(_local, "depth", 0):
         yield
         return
     with _condition:
-        _awaiting_bulk += 1
-        _counted()
+        if owner is None:
+            _awaiting_bulk += 1
+            _counted()
+        else:
+            _awaiting_owners[owner] = _awaiting_owners.get(owner, 0) + 1
         _condition.notify_all()
     try:
         yield
     finally:
         with _condition:
-            _awaiting_bulk -= 1
-            _counted()
+            if owner is None:
+                _awaiting_bulk -= 1
+                _counted()
+            elif _awaiting_owners[owner] > 1:
+                _awaiting_owners[owner] -= 1
+            else:
+                del _awaiting_owners[owner]
 
 
 @contextmanager
@@ -231,14 +269,16 @@ def in_flight() -> int:
         return _in_flight
 
 
-def foreground_elsewhere() -> bool:
+def foreground_elsewhere(*, owner: Hashable | None = None) -> bool:
     """Whether another thread's foreground work would hold a bulk pass at its next yield.
 
     For a bulk unit that holds a boundary, so never yields, but can end between its
-    parts: ending there brings its next yield, outside the boundary, forward.
+    parts: ending there brings its next yield, outside the boundary, forward. A pass registered
+    under ``owner`` runs while a thread waits on that owner, so that wait holds nothing for it.
     """
     mine = 1 if getattr(_local, "depth", 0) else 0  # a thread counts once in `_in_flight`
-    return _in_flight > mine and not _awaiting_bulk
+    return _in_flight > mine and not _awaiting_bulk and not (
+        owner is not None and _awaiting_owners.get(owner, 0) > 0)
 
 
 class BulkCancelled(BaseException):
@@ -380,8 +420,11 @@ def _account_wait(started: float, budget: PassBudget | None, *, released: bool) 
     return waited
 
 
-def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS) -> float:
+def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS, owner: Hashable | None = None) -> float:
     """Wait while a foreground request runs, at most `max_wait`; return the wait.
+
+    ``owner`` names the thread's owner for a yield outside a `bulk(owner=...)` pass, such as the
+    store thread's loop; inside one, the pass's owner applies.
 
     Inside a `bulk()` pass the wait is also held to the pass's progress floor
     (`wait_share()`, unless its `PassBudget` sets its own), which every pass
@@ -391,7 +434,9 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS) -> float:
     check_cancelled()
     budget: PassBudget | None = getattr(_local, "budget", None)
     independent = budget is not None and budget.independent
-    if _bulk_may_run(independent=independent):
+    if owner is None:
+        owner = getattr(_local, "owner", None)
+    if _bulk_may_run(independent=independent, owner=owner):
         if budget is not None:
             budget.work_until = 0.0
             _leave_contention()
@@ -407,14 +452,14 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS) -> float:
     check = request_budget.current_checkpoint()
     if check is not None:
         limit = min(limit, check.remaining())
-    released = _park(limit, getattr(_local, "stop", None), independent=independent)
+    released = _park(limit, getattr(_local, "stop", None), independent=independent, owner=owner)
     return _account_wait(started, budget, released=released)
 
 
-def _park(limit: float, stop: threading.Event | None, *, independent: bool) -> bool:
+def _park(limit: float, stop: threading.Event | None, *, independent: bool, owner: Hashable | None) -> bool:
     """Wait up to `limit` for bulk work to be free; whether it is, or the scope's stop is set."""
     def ready() -> bool:
-        return _bulk_may_run(independent=independent) or (stop is not None and stop.is_set())
+        return _bulk_may_run(independent=independent, owner=owner) or (stop is not None and stop.is_set())
 
     with _condition:
         return _condition.wait_for(ready, timeout=limit)
@@ -501,23 +546,29 @@ def cancellable(stop: threading.Event | None) -> Iterator[None]:
 
 
 @contextmanager
-def bulk(*, stop: threading.Event | None = None, budget: PassBudget | None = None) -> Iterator[None]:
+def bulk(
+    *, stop: threading.Event | None = None, budget: PassBudget | None = None, owner: Hashable | None = None,
+) -> Iterator[None]:
     """Mark this thread's work as an off-boundary bulk pass for `yielding_in_bulk`.
 
     ``budget`` continues one pass across several scopes, for a pass whose units run
     between other work on the same thread; otherwise each outermost scope is a pass.
+    ``owner`` registers the pass under a key that a waiter names to release it alone
+    (`awaiting_bulk(owner=...)`); a pass without one is released only by an unkeyed wait.
     """
     with cancellable(stop):
         outermost = not getattr(_local, "bulk", 0)
         _local.bulk = getattr(_local, "bulk", 0) + 1
         if outermost:
             _local.budget = budget if budget is not None else PassBudget()
+            _local.owner = owner
         try:
             yield
         finally:
             _local.bulk -= 1
             if outermost:
                 _local.budget = None
+                _local.owner = None
                 _leave_contention()
 
 
@@ -532,14 +583,14 @@ def yield_in_bulk() -> float:
     return 0.0
 
 
-def give_way(budget: PassBudget | None = None) -> None:
+def give_way(budget: PassBudget | None = None, *, owner: Hashable | None = None) -> None:
     """Wait for a request in flight, once, as a bulk pass between two units of other work.
 
     The bulk scope holds only this wait, so what follows it keeps its own fan-out chain
     unbroken: a helper below it that yields in a bulk pass never does here. ``budget``
-    continues one pass across several of these waits.
+    continues one pass across several of these waits; ``owner`` registers it as `bulk` does.
     """
-    with bulk(budget=budget):
+    with bulk(budget=budget, owner=owner):
         yield_to_foreground()
 
 

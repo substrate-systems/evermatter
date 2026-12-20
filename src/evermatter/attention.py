@@ -1092,7 +1092,7 @@ def _whole_lookup() -> Iterator[None]:
         lookup = request_budget.current()
         assert lookup is not None
         try:
-            with request_budget.checking(request_budget.ReadCheckpoint(lookup)):
+            with request_budget.checking_budget(lookup):
                 yield
         except request_budget.ReadBudgetExhausted:
             raise _queues_warming() from None

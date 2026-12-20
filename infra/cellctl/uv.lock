@@ -803,7 +803,7 @@ wheels = [
 
 [[package]]
 name = "evermatter"
-version = "0.250.0" # x-release-please-version
+version = "0.253.2" # x-release-please-version
 source = { editable = "../../" }
 dependencies = [
     { name = "aiofile" },
@@ -919,6 +919,8 @@ requires-dist = [
     { name = "torch", marker = "(sys_platform == 'linux' and extra == 'nli') or (sys_platform == 'win32' and extra == 'nli')", specifier = ">=2.12", index = "https://download.pytorch.org/whl/cu132" },
     { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'embeddings'", specifier = ">=2.12" },
     { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'nli'", specifier = ">=2.12" },
+    { name = "torchaudio", marker = "(sys_platform == 'linux' and extra == 'diarization') or (sys_platform == 'win32' and extra == 'diarization')", specifier = ">=2.11", index = "https://download.pytorch.org/whl/cpu" },
+    { name = "torchaudio", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'diarization'", specifier = ">=2.11" },
     { name = "trafilatura", marker = "extra == 'media-cpu'", specifier = ">=2.0.0" },
     { name = "transformers", marker = "extra == 'vision'", specifier = ">=4.40" },
     { name = "tzdata", specifier = ">=2026.2" },
@@ -939,6 +941,7 @@ dev = [
     { name = "pytest-xdist", specifier = ">=3.6" },
     { name = "scipy", specifier = ">=1.17.1,<2" },
     { name = "tiktoken", specifier = ">=0.7" },
+    { name = "time-machine", specifier = ">=3.6,<4" },
     { name = "tokenizers", specifier = ">=0.20,<1" },
 ]
 recall-benchmark = [

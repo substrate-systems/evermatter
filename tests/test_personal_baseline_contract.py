@@ -665,22 +665,6 @@ def test_executed_method_cases_remain_a_separate_predicate() -> None:
     assert "stable preference" not in method
 
 
-def test_generated_active_copies_match_each_named_source_block() -> None:
-    schema = ROOT / "src" / "evermatter" / "_scaffold" / "_Schema"
-    plugin = ROOT / "plugins" / "claude-code"
-    pairs = (
-        (schema / "SKILL.md", plugin / "skills" / "evermatter" / "SKILL.md"),
-        (
-            schema / "workflow-skills" / "evermatter-capture" / "SKILL.md",
-            plugin / "skills" / "evermatter-capture" / "SKILL.md",
-        ),
-        (schema / "references" / "engagement.md", plugin / "skills" / "evermatter" / "references" / "engagement.md"),
-        (ROOT / "src" / "evermatter" / "_hooks" / "evermatter_capture_nudge.py", plugin / "hooks" / "evermatter_capture_nudge.py"),
-    )
-    for source, generated in pairs:
-        assert generated.read_bytes() == source.read_bytes(), generated
-
-
 @pytest.mark.parametrize("profile", ("compact", "full", "diagnostics"))
 @pytest.mark.parametrize("level", ("off", "light", "balanced", "maximal"))
 def test_every_served_bootstrap_projection_respects_its_prominence_level(

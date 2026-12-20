@@ -723,6 +723,8 @@ class _Candidate:
     kind: str
     category: str
     closed: bool
+    # Every category of a compact unit when it has two or more; `category` keeps the primary for the wire shape.
+    categories: tuple[str, ...] = ()
 
 
 def _compile(
@@ -777,9 +779,9 @@ def _compile(
                 for error in page.document.errors if error.line is not None
             ):
                 continue
-            if language.has(unit.kind, "question"):
+            if language.unit_has(unit, "question"):
                 section = OPEN_QUESTIONS
-            elif language.has(unit.kind, "assertion") or (unit.form == "compact" and unit.category):
+            elif language.unit_has(unit, "assertion") or (unit.form == "compact" and unit.category):
                 # A compact unit is an observation, and only a categorised one is a conclusion; both are closed schema attributes.
                 section = CONCLUSIONS
             else:
@@ -788,7 +790,7 @@ def _compile(
                 node.path, semantic_units.occurrence_key(unit.form, unit.span, unit.source_hash), unit.form,
             )
             # Only a kind that carries the `closable` trait can close, by its own verdict or by a relation that bears on it.
-            closed = language.has(unit.kind, "closable") and bool(
+            closed = language.unit_has(unit, "closable") and bool(
                 unit.verdict or audit._bears_on_unit(relations, unit) or unit_key in closed_keys  # noqa: SLF001
             )
             candidates.append(_Candidate(
@@ -799,6 +801,7 @@ def _compile(
                     provenance=currency_boundary.unit_provenance(unit, registry=relations),
                 ),
                 node, section, unit.kind, unit.category if unit.form == "compact" else "", closed,
+                unit.resolved_categories if unit.form == "compact" and len(unit.resolved_categories) > 1 else (),
             ))
     source_items: list[dict[str, Any]] = []
     for node in walk.sources:
@@ -845,6 +848,8 @@ def _compile(
             }
             if entry.category:
                 served["category"] = entry.category
+            if entry.categories:
+                served["categories"] = list(entry.categories)
             if review_due:
                 served["review_due"] = review_due
             (conclusions if entry.section == CONCLUSIONS else questions).append((served, working_set._served_unit(item)))  # noqa: SLF001

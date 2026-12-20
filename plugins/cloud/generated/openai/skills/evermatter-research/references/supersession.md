@@ -15,7 +15,8 @@ Read the affected claims and their evidence before you choose the writer.
 - **Supersede one claim** when a single claim is stale and the page still fits (see below).
 - **Supersede the page** when another page should become the current answer.
 - **Archive** when the page is no longer relevant and nothing replaces it: the topic was dropped or
-  the project pivoted.
+  the project pivoted. Archive also the second of two notes that say the same, once the first holds
+  everything: `supersede_note` would write a third. The merge workflow gives the steps.
 
 Refutation and contradiction do not imply supersession, and they do not lower a claim's rank. When
 the history of a false claim matters, keep the claim and record its verdict.
@@ -62,5 +63,6 @@ to supersede them too. Never cascade a supersession on your own.
 1. Move the page into an `_archive` folder beside it with `files.move` ([tools](tools.md)).
 2. Set its status to archived with `edit_note(note="<page>", action="set_fields", fields={"status": "archived"}, why="<why>")`.
 
-An archived page carries no `superseded_by` and stays searchable. Audit checks such as orphan
-detection skip it.
+An archived page carries no `superseded_by`. Search and audit checks such as orphan detection
+skip the `_archive` folder. Recall can still name an archived hub or entity, ranked lower. `read_page` still
+opens the page.

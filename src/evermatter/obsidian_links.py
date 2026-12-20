@@ -269,6 +269,13 @@ def link_form(target: str, index: Index) -> LinkForm:
     return _group_forms(group)[target]
 
 
+def link_label(inner: str) -> str:
+    """The text that a wikilink shows when it stops being a link: its alias, else its page part as written."""
+    page, bar, alias = inner.partition("|")
+    shown = alias.strip()
+    return shown if bar and shown else page.partition("#")[0].strip()
+
+
 def link_text(inner: str, page: str) -> str:
     """The text between `[[` and `]]` with its page part replaced by `page`.
 

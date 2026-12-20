@@ -76,6 +76,9 @@ def compare(
     changed_bytes: Collection[str],
     compiled: policy.Policy | None,
     tombstones: lifecycle.TombstoneSnapshot,
+    *,
+    retired: Collection[str] = (),
+    restored: Mapping[str, bytes] | None = None,
 ) -> Comparison:
     """Refuse to silently change a path floor or the coordinates of an exact approval."""
     if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones.paths:
@@ -89,22 +92,30 @@ def compare(
         ):
             changes.append(Change(current, new, LIFECYCLE_TOMBSTONE))
 
+    restored = restored or {}
+    changed_presence = set(retired) | restored.keys()
+    for path in sorted(changed_presence):
+        if raw_protection.marked(path):
+            changes.append(Change(path, path, RAW_PROTECTION))
+        if tombstones.paths and lifecycle.is_tombstoned_in(tombstones.paths, path):
+            changes.append(Change(path, path, LIFECYCLE_TOMBSTONE))
+
     approved = []
     raw_digests: dict[str, str | None] = {}
     for grant in compiled.release_grants if compiled is not None else ():
         if grant.field_release is not None:
-            if paths.get(grant.path, grant.path) != grant.path:
+            if paths.get(grant.path, grant.path) != grant.path or grant.path in changed_presence:
                 # Governance requires the declared manifest path even when removing a stale field release.
-                changes.append(Change(grant.path, paths[grant.path], FIELD_RELEASE, grant.source))
+                changes.append(Change(grant.path, paths.get(grant.path, grant.path), FIELD_RELEASE, grant.source))
             continue
         if grant.raw_protection is not None:
-            candidate = raw_protection.binding(root, grant.path)
+            candidate = raw_protection.binding(root, grant.path, page_snapshot=restored.get(grant.path))
             if candidate is None or not raw_protection.release_matches_binding(grant, candidate):
                 continue
             block, companion, _ = candidate
             artifact = block["artifact_path"]
             affected = next((path for path in (companion, artifact)
-                             if paths.get(path, path) != path or path in changed_bytes), None)
+                             if paths.get(path, path) != path or path in changed_bytes or path in changed_presence), None)
             if affected is not None:
                 if artifact not in raw_digests:
                     try:
@@ -115,19 +126,21 @@ def compare(
                     changes.append(Change(affected, paths.get(affected, affected), EXACT_RELEASE, grant.source))
             continue
         witnesses = {grant.path: grant.content_hash, **{dep.path: dep.content_hash for dep in grant.bridge_of}}
-        affected = next((path for path in witnesses if paths.get(path, path) != path or path in changed_bytes), None)
-        if affected is not None and witnesses.keys() <= paths.keys():
+        affected = next((path for path in witnesses
+                         if paths.get(path, path) != path or path in changed_bytes or path in changed_presence), None)
+        if affected is not None and witnesses.keys() <= (paths.keys() | changed_presence):
             approved.append((grant.source, affected, witnesses))
     hashes = {}
     if approved:
         exact_paths = {path for _, _, witnesses in approved for path in witnesses}
-        with reserved_paths.prefetch_generic_pages(root, exact_paths, max_bytes=8 * 1024 * 1024):
+        with reserved_paths.prefetch_generic_pages(root, exact_paths - restored.keys(), max_bytes=8 * 1024 * 1024):
             for path in sorted(exact_paths):
                 try:
-                    hashes[path] = hashlib.sha256(reserved_paths.read_generic_bytes(root, path).data).hexdigest()
+                    body = restored[path] if path in restored else reserved_paths.read_generic_bytes(root, path).data
+                    hashes[path] = hashlib.sha256(body).hexdigest()
                 except (OSError, reserved_paths.ReservedPathLeafError):
                     return Comparison(tuple(changes), f"Verify the bytes approved for release at {path}.", None)
         for approval, affected, witnesses in approved:
             if all(hashes.get(path) == digest for path, digest in witnesses.items()):
                 changes.append(Change(affected, paths.get(affected, affected), EXACT_RELEASE, approval))
-    return Comparison(tuple(changes), None, membership(paths.values(), tombstones))
+    return Comparison(tuple(changes), None, membership((*paths.values(), *restored), tombstones))

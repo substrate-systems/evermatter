@@ -5,22 +5,38 @@ from __future__ import annotations
 import hashlib
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 
 from ..cli_ops import OpError
 from . import repoint
+from .links import LinkEdit
 
 _CONTEXT = 40
 _FRAME_CONTEXT = 2 * _CONTEXT
 
 
-def capture(updated: bytes, link_starts: Sequence[int], inverse: Sequence[repoint.TextEdit]) -> dict:
-    """Keep the image digest and surrounding text; the inverse records the exact span bytes."""
+def capture_links(updated: bytes, edits: Sequence[LinkEdit], inverse: Sequence[repoint.TextEdit]) -> dict:
+    """The evidence of a page's planned link edits, marking those that turned a link into plain text."""
+    return capture(
+        updated, [edit.start for edit in edits], inverse, unlinked=[edit.start for edit in edits if edit.unlinks],
+    )
+
+
+def capture(
+    updated: bytes, link_starts: Sequence[int], inverse: Sequence[repoint.TextEdit], unlinked: Sequence[int] = (),
+) -> dict:
+    """Keep the image digest and surrounding text; the inverse records the exact span bytes.
+
+    `unlinked` names the starts whose link became plain text. The image lists where that text now begins,
+    because no live link marks the place. It keeps no frame for such a span: plain text has no link to count.
+    """
     text = updated.decode("utf-8")
     wanted = set(link_starts)
+    gone = set(unlinked)
     anchors = {}
     frames = {}
+    plain = []
     for index, (forward, edit) in enumerate(zip(repoint.forward_edits(inverse), inverse, strict=True)):
         if forward.start not in wanted:
             continue
@@ -32,11 +48,16 @@ def capture(updated: bytes, link_starts: Sequence[int], inverse: Sequence[repoin
         left = max(edit.start - _CONTEXT, earliest)
         right = min(end + _CONTEXT, latest)
         anchors[str(edit.start)] = [text[left:edit.start], text[end:right]]
+        if forward.start in gone:
+            plain.append(edit.start)
+            continue
         before = text[max(edit.start - _FRAME_CONTEXT, earliest):left]
         after = text[right:min(end + _FRAME_CONTEXT, latest)]
         if before.strip() and after.strip():
             frames[str(edit.start)] = [before, after]
-    return {"sha256": hashlib.sha256(updated).hexdigest(), "anchors": anchors, "frames": frames}
+    image = {"sha256": hashlib.sha256(updated).hexdigest(), "anchors": anchors, "frames": frames}
+    # An image of live links only keeps its shape, so that an audit written before unlinking still compares equal.
+    return {**image, "unlinked": plain} if plain else image
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +67,8 @@ class RecordedLinks:
     digest: str
     links: dict[int, tuple[repoint.TextEdit, str, str]]
     frames: dict[int, tuple[str, str]]
+    #: The spans that the move turned from a link into plain text, by where that text begins in the image.
+    unlinked: dict[int, tuple[repoint.TextEdit, str, str]] = field(default_factory=dict)
 
     @classmethod
     def read(cls, path: str, evidence: dict, inverse: Sequence[dict]) -> RecordedLinks:
@@ -53,11 +76,15 @@ class RecordedLinks:
             edits = (repoint.TextEdit(**raw) for raw in inverse)
             offsets = {edit.start: edit for edit in edits}
             links = {}
+            unlinked = {}
+            plain = set(evidence.get("unlinked", ()))
             for key, (left, right) in evidence["anchors"].items():
                 start = int(key)
                 if not isinstance(left, str) or not isinstance(right, str):
                     raise ValueError
-                links[start] = (offsets[start], left, right)
+                (unlinked if start in plain else links)[start] = (offsets[start], left, right)
+            if len(plain) != len(unlinked):
+                raise ValueError
             frames = {}
             for key, (left, right) in evidence.get("frames", {}).items():
                 start = int(key)
@@ -69,7 +96,7 @@ class RecordedLinks:
                 raise ValueError
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the link audit for {path} before reverting.") from error
-        return cls(digest, links, frames)
+        return cls(digest, links, frames, unlinked)
 
     def edits(self, data: bytes, text: str, live: Mapping[int, str]) -> tuple[dict[int, str | None], tuple[int, ...]]:
         """Restore a proven unchanged link and preserve a proven subsequent edit in place."""
@@ -82,7 +109,7 @@ class RecordedLinks:
         unresolved = []
         contexts = {}
         offsets = sorted(live)
-        frame_offsets = _unique_frames(text, self.frames)
+        frame_offsets = _unique_contexts(text, (anchor for pair in self.frames.values() for anchor in pair))
         for start, (edit, left, right) in self.links.items():
             first = last = None
             if frame := self.frames.get(start):
@@ -126,13 +153,54 @@ class RecordedLinks:
                 unresolved.append(start)
         return actions, tuple(unresolved)
 
+    def relinks(self, data: bytes, text: str) -> tuple[list[repoint.TextEdit], tuple[int, ...]]:
+        """Find each span that the move turned into plain text, and the edit that makes it the link again.
 
-def _unique_frames(text: str, frames: Mapping[int, tuple[str, str]]) -> dict[str, int | None]:
-    """Index frame strings by length so an edited page is scanned once per frame width."""
+        An unchanged page holds each span at its recorded place. In a page edited since, a span is found by the
+        text around it: a span that no longer reads as recorded was edited, and keeps its edit, as an edited link
+        does; a span that the text around it cannot place is unresolved.
+        """
+        found = []
+        lost = []
+        unchanged = hashlib.sha256(data).hexdigest() == self.digest
+        positions = {} if unchanged else _unique_contexts(
+            text, (anchor for _, left, right in self.unlinked.values() for anchor in (left, right) if anchor),
+        )
+        for start, (edit, left, right) in self.unlinked.items():
+            if unchanged:
+                if text[start:start + len(edit.old)] == edit.old:
+                    found.append(repoint.TextEdit(start, edit.old, edit.new))
+                else:
+                    lost.append(start)
+                continue
+            left_at = positions.get(left)
+            right_at = positions.get(right)
+            if right and right_at is None:
+                lost.append(start)
+                continue
+            if left_at is None:
+                if left or right_at is None:
+                    lost.append(start)
+                    continue
+                first = right_at - len(edit.old)
+            else:
+                first = left_at + len(left)
+            last = right_at if right_at is not None else first + len(edit.old)
+            if not (0 <= first <= last <= len(text)) or last - first > len(edit.old) + 2 * _CONTEXT:
+                lost.append(start)
+            elif text[first:last] == edit.old:
+                found.append(repoint.TextEdit(first, edit.old, edit.new))
+            elif not (left and right):
+                # With only one boundary there is no evidence for where the changed span ends.
+                lost.append(start)
+        return found, tuple(lost)
+
+
+def _unique_contexts(text: str, contexts: Iterable[str]) -> dict[str, int | None]:
+    """Scan an edited page once per context width, regardless of the number of spans."""
     by_width: dict[int, set[str]] = defaultdict(set)
-    for pair in frames.values():
-        for anchor in pair:
-            by_width[len(anchor)].add(anchor)
+    for anchor in contexts:
+        by_width[len(anchor)].add(anchor)
     seen: dict[str, int | None] = {}
     for width, anchors in by_width.items():
         for offset in range(len(text) - width + 1):

@@ -1532,6 +1532,48 @@ Recall SHALL run the cited recording step only for a caller with full source acc
 - **WHEN** a caller without full source access recalls a turn that a cited recording would answer
 - **THEN** no item carries `recording_passage`, and the block carries no `cited_recording` field
 
+### Requirement: Recall serves current rows of the collections a turn reaches
+
+`recall_context` SHALL serve a bounded `records` block with the newest released rows, read time and `query_records` call of each collection the turn resolves, routes to by claims, names exactly by title or alias, or selects as a method. A collection reached only through a weak route (a lexical partial, an ambiguous, carried or named match, a related lead or a skills-block turn item) SHALL get a header and the call. Store-held collections SHALL be read without a collection writer.
+
+#### Scenario: A turn names a collection
+
+- **WHEN** a turn names a Records collection exactly, by title or alias, and the collection holds rows whose read is bounded
+- **THEN** the reply serves its newest rows with keys, state fields, dates, read time and the call that reads the rest
+
+#### Scenario: A collection is reached only through a weak route
+
+- **WHEN** a collection reaches the turn only as a lexical partial, an ambiguous, carried or named match, a related lead or a skills-block turn item
+- **THEN** the reply serves the collection's header and the call that reads it, without rows
+
+#### Scenario: The collection is store-held
+
+- **WHEN** the reached collection is held in the collection store
+- **THEN** recall serves its rows without binding a collection writer
+
+### Requirement: The records block is honest about what it read
+
+The block SHALL release only rows and fields the caller may read, and SHALL never count, show, order by or hint at a withheld value. It SHALL report a partial, header-only, unavailable or skipped read as such, state an unknown total as unknown rather than zero, and mark every truncated entry.
+
+#### Scenario: Some rows or fields are withheld
+
+- **WHEN** the caller may not read some rows or fields of a reached collection
+- **THEN** the entry serves only readable values and gives no total it cannot release
+
+#### Scenario: The read runs out of time or the store is busy
+
+- **WHEN** the read hits its deadline, the store refuses it, or the recall budget is spent
+- **THEN** the entry or block reports partial, header, unavailable or skipped, names the call that would read the rows, and leaves the agent's own query a reader
+
+### Requirement: The reply's limits agree with the records block
+
+The reply's `limits` SHALL NOT say that Records were not searched for a collection whose rows the `records` block serves, and SHALL NOT say that recall never reads Records rows. It SHALL keep naming a reached collection whose entry carries no rows and the call that reads it.
+
+#### Scenario: A collection is served and another is not
+
+- **WHEN** the `records` block serves rows for one reached collection and only a header for another
+- **THEN** `limits` names only the second collection as not searched and points at `query_records` for it
+
 ### Requirement: A served maps packet carries no empty anchors arrays
 
 A `maps` packet that carries a `map` SHALL omit each of `recent_context`, `anchors`, `roles`, `units`, `pointers`,
@@ -1547,3 +1589,37 @@ and an abstained packet that carries no `map` SHALL keep their shape.
 
 - **WHEN** `EXOMEM_ACTIVATION_PACKET` is `anchors`
 - **THEN** the packet carries the anchors arrays as before, empty or not
+
+### Requirement: Activation carries the owner's lowered domains
+When a domain carries a `proactive_capture` value below the vault-wide one, `activate_context` SHALL attach a `capture_scopes` block beside `capture_policy`: one plain sentence per such domain, when the caller's view admits the domain registry. It SHALL name each domain by its key, never its label, and say it outranks the capture policy and every keep-unasked rule. It SHALL NOT depend on the turn, SHALL stay within 600 characters, and SHALL follow the policy's digest delivery.
+
+#### Scenario: A lowered domain is listed
+- **WHEN** the vault-wide value is silent and the domain `health` carries advisory
+- **THEN** the packet carries `capture_scopes` saying health asks first and that it outranks the capture policy, and `capture_policy` is unchanged
+
+#### Scenario: An MCP-only caller reads the list in the compact reply
+- **WHEN** an MCP client with no hooks calls `activate_context` without asking for the full reply, and `health` carries advisory
+- **THEN** the compact reply carries `capture_scopes` at its top level, not under `diagnostics`
+
+#### Scenario: A label cannot reach the block
+- **WHEN** an agent's own vocabulary save sets the label of `health` to several lines of text
+- **THEN** the block names `health` by its key and carries none of the label
+
+#### Scenario: A caller without the domain registry gets no list
+- **WHEN** a domain carries off and the caller's view does not admit the domain registry
+- **THEN** the packet carries no `capture_scopes`
+
+#### Scenario: An over-long list ends with a pointer
+- **WHEN** the sentences exceed the bound
+- **THEN** the block ends with the count left out and the settings call that lists them
+
+#### Scenario: A changed value is served once
+- **WHEN** a domain's value changes after the caller received the block
+- **THEN** the next activation serves the block again, and the one after does not
+
+### Requirement: An unreadable registry is served, never cleared
+When a caller's view admits the domain registry and the registry cannot be read, activation SHALL serve a `capture_scopes` block that says the owner's subject settings could not be read and that the agent asks before saving unasked. It SHALL NOT serve the cleared marker. The block SHALL follow the same budget and digest rules as a list of lowered domains.
+
+#### Scenario: An unreadable registry is not a cleared list
+- **WHEN** a caller holds a list of lowered domains and the domain overlay then cannot be read
+- **THEN** the next activation serves the block that says the settings could not be read, and never the cleared marker

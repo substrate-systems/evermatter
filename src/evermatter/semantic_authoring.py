@@ -17,7 +17,7 @@ from typing import Any
 
 from . import date_precision, note_types, semantic_kinds, semantic_language_registry
 
-AUTHORING_CONTRACT_VERSION = 13
+AUTHORING_CONTRACT_VERSION = 14
 AUTHORING_CONTRACT_ID = "exomem.semantic-authoring"
 
 #: What the compact bootstrap core serves about page status. It leaves out the migration note for a
@@ -158,11 +158,7 @@ def _build_portable_categories() -> dict[str, Any]:
     return {
         "core_keys": core_keys,
         "aliases": aliases,
-        "open": (
-            "The category vocabulary is open: these core keys are a shared starting "
-            "point, not a closed list. When no core key is a good primary fit, author a "
-            "new meaningful category rather than forcing an ill-fitting one."
-        ),
+        "open": "The vocabulary is open. If no core key fits, write a meaningful new category.",
         "short_selection_rule": (
             "Choose exactly one primary category: prefer a meaningful epistemic or "
             "operational role and put the domain in tags, but if the role would only be "
@@ -173,13 +169,12 @@ def _build_portable_categories() -> dict[str, Any]:
             # The role-first / domain-escape selection guidance is carried once by
             # `short_selection_rule`; it is deliberately NOT restated here so the
             # rendered contract never emits the same rule twice.
-            "Use exactly one primary category; kind is the governed form, tags are "
-            "secondary facets, and relations are typed edges.",
-            "The rich form's category defaults to its kind, so `category: decision` is "
-            "redundant when the kind is Decision.",
-            "Create multiple distinct semantic observations and typed relations when the "
-            "source genuinely supports them, but never multiply units or relations to "
-            "satisfy a quota and never duplicate the same fact.",
+            "Kind governs form. Tags add facets. Relations link units.",
+            "Only add categories you need to search by. Put the primary first, as in "
+            "`- [requirement, constraint] ...` or `category: requirement, constraint`.",
+            "A rich unit defaults to its kind. Omit `category: decision` on a Decision.",
+            "Write multiple distinct observations and typed relations when the source supports them. "
+            "Never add them to satisfy a quota, and never duplicate the same fact.",
         ],
         "examples": {
             "role": "- [decision] Relocate to a coastal city next spring #life ^relocation",

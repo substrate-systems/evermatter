@@ -480,6 +480,7 @@ def revert(
     relation_disposition: str | None = None,
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
+    retire_units: tuple[str, ...] = (),
 ) -> EditResult | EditValidation:
     """Put a page back as it stood before one of its recorded changes: body and frontmatter, in one governed write.
 
@@ -522,14 +523,19 @@ def revert(
     }
     if validate_only:
         try:
-            semantic = semantic_writes.preflight_existing(
+            preview = semantic_writes.preflight_existing(
                 vault_root, path=editable.rel_path, after_source=new_text, operation="edit",
-                expected_before_hash=editable.raw_hash, stamp=date_iso, validate_only=True, **review,
-            ).as_dict()
+                expected_before_hash=editable.raw_hash, stamp=date_iso, validate_only=True, retire_units=retire_units, **review,
+            )
         except semantic_writes.SemanticWriteError as error:
             raise EditError(error.code, list(error.missing), error.reason) from error
         return EditValidation(
-            path=editable.rel_path, validate_only=True, mode="revert", match_count=0, matches=[], semantic=semantic,
+            path=editable.rel_path, validate_only=True, mode="revert", match_count=0, matches=[],
+            semantic=preview.as_dict(),
+            broken_links=unit_references.retired_links_report(
+                vault_root, editable.rel_path, preview.before.document, preview.after.document,
+                retired=retire_units, after_source=preview.after_source, planned=True,
+            ) if retire_units else None,
         )
     from .write_intake_bound_target import remember_hash
 
@@ -548,8 +554,15 @@ def revert(
         relation_disposition=relation_disposition,
         relation_review_hash=relation_review_hash,
         relation_review_reason=relation_review_reason,
+        retire_units=retire_units,
     )
-    return EditResult(path=editable.rel_path, warnings=committed.warnings, semantic=committed.semantic, timings=committed.timings)
+    return EditResult(
+        path=editable.rel_path,
+        warnings=committed.warnings,
+        semantic=committed.semantic,
+        timings=committed.timings,
+        broken_links=committed.broken_links,
+    )
 
 
 # ---------------- path resolution ----------------
@@ -1437,6 +1450,10 @@ def commit_edit(
         log.exception("partial write during edit(); some files may be updated")
         warnings.append(f"partial write — reconcile on desktop: {e}")
         raise
+    finally:
+        # A refused or failed edit shows the stages it reached. The ledger gets them whatever the
+        # envelope flag says; see `MutationTimings.emit_call_spans`.
+        timings.emit_call_spans()
     warnings.extend(committed.receipt_warnings())
 
     # Suggestions are measurements, never dispositions. They run only after
@@ -1456,9 +1473,6 @@ def commit_edit(
             log.debug(
                 "corpus-aware contradiction check failed (non-fatal): %s", error
             )
-    # The ledger gets the stages whatever the envelope flag says; see
-    # `MutationTimings.emit_call_spans`.
-    timings.emit_call_spans()
     return CommitEditResult(
         warnings,
         committed.as_dict(),

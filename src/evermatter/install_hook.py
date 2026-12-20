@@ -77,8 +77,8 @@ _CONTINUATION_PREVIOUS = (
     "exomem-continuation-checkpoint.sh",
 )
 # The (script, wrapper) pairs the retrieve hook shipped under before the rename, in
-# newest-first order. `_is_refresh_entry` matches the whole argv, so pruning a prior
-# mode's refresh entries takes items rendered under each name they were wired with.
+# newest-first order. Pruning matches the installed script path, so render an
+# expected entry for each name a prior release used.
 _RETRIEVE_PREVIOUS_NAMES = (
     ("exomem_retrieve_nudge.py", "exomem-retrieve-nudge.sh"),
 )
@@ -93,12 +93,18 @@ _CONTINUATION_EVENTS = {
         ("SessionStart", "compact|resume"),
     ),
 }
-# The retrieve hook's session-start entry (`_session_start_item`). Only Claude gets it: Claude Code sends the first
-# prompt once synchronous SessionStart hooks end. Codex gets it once a test on the real client shows the same.
+# The retrieve hook's session-start entry (`_session_start_item`). Claude Code sends the first
+# prompt once synchronous SessionStart hooks end. Codex runs them after the prompt is submitted and waits for them.
 SESSION_START_FLAG = "--session-start"
-_SESSION_START_CLIENTS = ("claude",)
+_SESSION_START_CLIENTS = ("claude", "codex")
 # Above the hook's 7 s session-start budget, with room for the interpreter start.
 SESSION_START_TIMEOUT = 10
+# The retrieve hook's repository-switch entry (`_repository_switch_item`). Claude only: its `if` filter starts the
+# hook for a `cd` alone, and a client without one would start an interpreter after every tool call.
+REPOSITORY_SWITCH_FLAG = "--repository-switch"
+_REPOSITORY_SWITCH_CLIENTS = ("claude",)
+# Retrieve entries with one job of their own. The flag keeps each from replacing another on a shared event.
+_OWN_JOB_FLAGS = {"session_start": SESSION_START_FLAG, "repository_switch": REPOSITORY_SWITCH_FLAG}
 DEFAULT_CLIENT = "claude"
 SUPPORTED_CLIENTS = ("claude", "codex")
 SUPPORTED_ACTIVATION_MODES = ("mcp", "working-set")
@@ -308,6 +314,8 @@ def _hook_entry(item: dict, timeout: int) -> dict:
         "command": item["command"],
         "timeout": item.get("timeout", timeout),
     }
+    if item.get("if"):
+        entry["if"] = item["if"]
     if item.get("commandWindows"):
         entry["commandWindows"] = item["commandWindows"]
     return entry
@@ -725,6 +733,37 @@ def _session_start_item(
     return item
 
 
+def _repository_switch_item(
+    hook_dir: Path,
+    client: str,
+    home: Path,
+    *,
+    script: str = "evermatter_retrieve_nudge.py",
+    wrapper: str = "evermatter-retrieve-nudge.sh",
+) -> dict:
+    """The retrieve hook's `PostToolUse` entry that brings the goals of a repository a `cd` just entered.
+
+    `if` matches each subcommand, so `make && cd ../other` runs it. Claude Code
+    runs it unfiltered for input it cannot split, and the hook then finds no switch and fetches nothing.
+    """
+    item = _nudge_item(script, wrapper, "PostToolUse", hook_dir, client, home, "mcp")
+    item.update({"kind": "repository_switch", "activation_mode": "mcp", "matcher": "Bash", "if": "Bash(cd *)"})
+    item["command"] += f" {REPOSITORY_SWITCH_FLAG}"
+    if item.get("commandWindows"):
+        item["commandWindows"] += f" {REPOSITORY_SWITCH_FLAG}"
+    return item
+
+
+def _native_fetch_items(hook_dir: Path, client: str, home: Path) -> list[dict]:
+    """The retrieve entries that fetch only in native activation, for the clients each one supports."""
+    items = []
+    if client in _SESSION_START_CLIENTS:
+        items.append(_session_start_item(hook_dir, client, home))
+    if client in _REPOSITORY_SWITCH_CLIENTS:
+        items.append(_repository_switch_item(hook_dir, client, home))
+    return items
+
+
 def _command_basenames(command: str) -> set[str]:
     return set(re.findall(r"[A-Za-z0-9_.-]+(?:\.py|\.sh)(?=[\"'\s]|$)", command))
 
@@ -736,9 +775,10 @@ def _has_client_arg(command: str, client: str) -> bool:
 def _is_matching_entry(hook: dict, item: dict) -> bool:
     command = f"{hook.get('command', '')} {hook.get('commandWindows', '')}"
     if item.get("kind") != "continuation":
-        # The session-start entry shares the retrieve script and the SessionStart event with the refresh entry; its
-        # own flag keeps the two from replacing each other. Prompt and refresh entries still replace each other.
-        if (SESSION_START_FLAG in command.split()) != (item.get("kind") == "session_start"):
+        # Entries with their own job share the retrieve script and an event with the refresh entries; their flags
+        # keep them from replacing each other. Prompt and refresh entries still replace each other.
+        own_job = next((kind for kind, flag in _OWN_JOB_FLAGS.items() if flag in command.split()), None)
+        if own_job != (item["kind"] if item.get("kind") in _OWN_JOB_FLAGS else None):
             return False
         # Closed installed script names distinguish retrieval from capture on shared events.
         stem = Path(item["script"]).stem.removeprefix("evermatter_")
@@ -831,14 +871,13 @@ def _same_command(command: object, item: dict) -> bool:
     expected = item.get("command")
     if command == expected:
         return True
-    if not (item.get("implicit_home") and isinstance(command, str) and isinstance(expected, str)):
+    if not item.get("implicit_home"):
         return False
-    try:
-        tokens = shlex.split(expected)
-        at = tokens.index("--hook-home")
-        return shlex.split(command) == tokens[:at] + tokens[at + 2 :]
-    except ValueError:
+    found, rendered = _hook_argv(command), _hook_argv(expected)
+    if found is None or rendered is None:
         return False
+    launch, arguments = rendered
+    return "--hook-home" in arguments and found == (launch, _without_home(arguments))
 
 
 def _holds_one_exact_entry(groups: list, item: dict) -> bool:
@@ -870,6 +909,7 @@ def _holds_one_exact_entry(groups: list, item: dict) -> bool:
                 and _same_command(entry.get("command"), item)
                 and command_windows_exact
                 and entry.get("timeout") == item.get("timeout")
+                and entry.get("if") == item.get("if")
             ):
                 exact += 1
     return owned == 1 and exact == 1
@@ -1436,15 +1476,21 @@ def check_hooks(
                         f"{item['event']} checkpoint interception is {'configured' if configured else 'unavailable'}",
                     )
 
-        if activation_mode == "mcp" and client in _SESSION_START_CLIENTS:
-            if data is None:
-                unevaluated("config.SessionStart.session_context")
-            else:
-                configured = _configured_item(data, _session_start_item(hd, client, home))
+        if activation_mode == "mcp":
+            fetch_checks = {
+                "session_start": ("config.SessionStart.session_context", "session-start fetch"),
+                "repository_switch": ("config.PostToolUse.repository_switch", "repository-switch fetch"),
+            }
+            for item in _native_fetch_items(hd, client, home):
+                check_id, label = fetch_checks[item["kind"]]
+                if data is None:
+                    unevaluated(check_id)
+                    continue
+                configured = _configured_item(data, item)
                 add(
-                    "config.SessionStart.session_context",
+                    check_id,
                     "pass" if configured else "fail",
-                    f"the session-start fetch is {'configured' if configured else 'not configured'}",
+                    f"the {label} is {'configured' if configured else 'not configured'}",
                 )
 
         continuation_items = _continuation_items(hd, client, home, activation_mode)
@@ -2182,8 +2228,8 @@ def install_hook(
         installed.append(
             _nudge_item(py_name, sh_name, event, hook_dir, client, home, activation_mode, timeout)
         )
-    if specs is _HOOK_SPECS and activation_mode == "mcp" and client in _SESSION_START_CLIENTS:
-        installed.append(_session_start_item(hook_dir, client, home))
+    if specs is _HOOK_SPECS and activation_mode == "mcp":
+        installed.extend(_native_fetch_items(hook_dir, client, home))
     if specs is _HOOK_SPECS:
         _deploy_file(_HOOK_DIR_SRC / _LOCAL_CREDENTIAL_SCRIPT, hook_dir / _LOCAL_CREDENTIAL_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_SCRIPT, hook_dir / _CONTINUATION_SCRIPT)
@@ -2206,9 +2252,8 @@ def install_hook(
         # Legacy mode uses a different home; ownership still follows the prior MCP profile.
         refresh_home = home if activation_mode is not None else _profile_home(client, settings_path)
         prior_refresh_items = _refresh_items(hook_dir, client, refresh_home)
-        if client in _SESSION_START_CLIENTS:
-            # The session-start entry fetches only in native activation, so another mode prunes it too.
-            prior_refresh_items.append(_session_start_item(hook_dir, client, refresh_home))
+        # These entries fetch only in native activation, so another mode prunes them too.
+        prior_refresh_items += _native_fetch_items(hook_dir, client, refresh_home)
         for script, wrapper in _RETRIEVE_PREVIOUS_NAMES:
             prior_refresh_items += _refresh_items(
                 hook_dir, client, refresh_home, script=script, wrapper=wrapper
@@ -2738,8 +2783,8 @@ def _is_evermatter_entry(hook: dict) -> bool:
 def _runs_as(command: object, item: dict, field: str) -> bool:
     """True when *command* runs the item's hook with the item's arguments, as any release wrote it.
 
-    Releases differ in the interpreter flags they write, and an owner's entry may leave out a default
-    `--hook-home`, so the interpreter, the script and the arguments define ownership.
+    Releases differ in interpreter flags. An entry without `--hook-home` still belongs to this script
+    when the current install shell selects a shared home. An explicit home must match.
     """
     found, expected = _hook_argv(command), _hook_argv(item.get(field))
     if found is None or expected is None:
@@ -2747,7 +2792,7 @@ def _runs_as(command: object, item: dict, field: str) -> bool:
     (launch, arguments), (want_launch, want_arguments) = found, expected
     if (launch[0], launch[-1]) != (want_launch[0], want_launch[-1]):
         return False
-    return arguments == want_arguments or bool(item.get("implicit_home")) and arguments == _without_home(want_arguments)
+    return arguments == want_arguments or arguments == _without_home(want_arguments)
 
 
 def _is_refresh_entry(hook: dict, expected: list[dict]) -> bool:

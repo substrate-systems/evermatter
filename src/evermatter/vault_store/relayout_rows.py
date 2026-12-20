@@ -115,6 +115,7 @@ def rekey_catalogue(conn: Connection) -> dict[str, str]:
     _update_path(conn, "pages", "emitted_parent_path")
     _update_path(conn, "semantic_units", "parent_path")
     _update_path(conn, "unit_row_keys", "parent_path")
+    _update_path(conn, "unit_categories", "parent_path")
     conn.execute(
         "INSERT OR IGNORE INTO unit_revisions(parent_path, revision) "
         "SELECT move.new_path, revisions.revision FROM relayout_paths move "
@@ -162,6 +163,11 @@ def rekey_graph(conn: Connection, generations: Mapping[str, str], destination: M
         conn.execute("""
             UPDATE graph_unit_links AS link SET dst_key = nodes.new_key FROM relayout_nodes nodes
             WHERE link.dst_key = nodes.old_key
+        """)
+        _update_path(conn, "graph_unit_categories", "path")
+        conn.execute("""
+            UPDATE graph_unit_categories AS category SET node_key = nodes.new_key FROM relayout_nodes nodes
+            WHERE category.node_key = nodes.old_key
         """)
     finally:
         conn.execute("DROP TABLE temp.relayout_edges")

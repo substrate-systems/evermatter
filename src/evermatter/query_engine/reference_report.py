@@ -14,7 +14,12 @@ from collections import Counter
 from contextlib import closing
 
 from ..collection_store import connection, reference_index, typed_storage
-from ..structured_collections import declared_links, declared_references, indexed_fields
+from ..structured_collections import (
+    declared_links,
+    declared_references,
+    indexed_fields,
+    reference_sort_key,
+)
 from . import reductions, reference_resolution, runtime
 from .errors import QueryError
 from .reference_resolution import unresolved_values
@@ -94,7 +99,7 @@ def _check_collection(session, collection_id) -> list:
             continue
         admitted = session.admit(collection_id)
         sql, decode = reductions._scan_sql(
-            session, collection_id, admitted.layout, admitted.membership_sql, (declaration.path[0],))
+            session, collection_id, admitted.layout, admitted.membership_sql, declaration.sources)
         # Rows holding the same values collapse, so one scan keeps only the distinct value sets.
         held: Counter = Counter()
         with closing(session.connection.execute(sql, (collection_id,))) as cursor:
@@ -108,7 +113,7 @@ def _check_collection(session, collection_id) -> list:
                 if values:
                     held[values] += 1
         distinct = {value for values in held for value in values}
-        resolved = bound.resolve(sorted(distinct))
+        resolved = bound.resolve(sorted(distinct, key=reference_sort_key))
         pairs: Counter = Counter()
         unresolved_rows = 0
         for values, rows in held.items():
@@ -218,7 +223,11 @@ def _unavailable(dotted: str) -> str:
 
 
 def _unresolved(unresolved: dict, *, whole_collection: bool) -> str:
-    shown = [f"{item['reference']} {item['value']!r}" for item in unresolved["values"][:_WARN_VALUES]]
+    shown = [f"{item['reference']} {item['value']!r}"
+             # A composite value names its row by every key field, so the warning shows each.
+             + "".join(f", {name}={text!r}" if text is not None else f", {name} is empty"
+                       for name, text in item.get("key", {}).items())
+             for item in unresolved["values"][:_WARN_VALUES]]
     rest = unresolved["total"] - len(shown)
     listed = ", ".join(shown) + (f", and {rest} more" if rest > 0 else "")
     if whole_collection:

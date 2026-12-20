@@ -128,11 +128,12 @@ def _tool(vault: Path, name: str, **kwargs):
     return invoke_command(command, vault, **kwargs)
 
 
-def test_a_new_preference_on_a_page_of_a_descendant_domain_raises_one_item(tmp_path: Path) -> None:
+@pytest.mark.parametrize("categories", ["preference", "fact, goal"])
+def test_a_new_unit_in_a_descendant_domain_raises_one_curation_item(tmp_path: Path, categories: str) -> None:
     vault = _vault(tmp_path)
     assert _open(vault) is None
 
-    fx.edit(vault, SESSIONS, _note("Games sessions", "- [preference] Prefer short sessions. ^brief\n", topics="board-games"))
+    fx.edit(vault, SESSIONS, _note("Games sessions", f"- [{categories}] Keep sessions short. ^brief\n", topics="board-games"))
     _quiet(vault)
 
     row = _open(vault)

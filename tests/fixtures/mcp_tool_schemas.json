@@ -8,8 +8,18 @@
           "type": "string"
         },
         "category": {
-          "description": "Observation category, such as decision or finding.",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "Observation category, such as decision or finding. A list, primary first, files it under each."
         },
         "text": {
           "description": "The observation, on one line. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
@@ -96,7 +106,7 @@
     }
   },
   "add_plan_item": {
-    "description": "Add an item to a plan the person owns. A day or period sets window_start and window_end.",
+    "description": "Add an item to a plan the person owns. A day or period sets window_start and window_end. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -129,7 +139,7 @@
     }
   },
   "add_record": {
-    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields.",
+    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -229,7 +239,7 @@
     }
   },
   "create_note": {
-    "description": "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -531,7 +541,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "For a body edit: unit references it may remove."
+          "description": "Body edit or revert: unit refs it may remove."
         },
         "revision": {
           "type": "string",
@@ -562,7 +572,18 @@
           "description": "The date the claim started holding."
         },
         "category": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "Omit to keep the categories."
         },
         "text": {
           "type": "string"
@@ -1034,7 +1055,11 @@
         },
         "why": {
           "type": "string",
-          "description": "Why the person wants it; kept with a notice change."
+          "description": "Why the person wants it; kept with a notice or domain change."
+        },
+        "domain": {
+          "type": "string",
+          "description": "A domain, to reset its saving value."
         },
         "detail": {
           "enum": [
@@ -1292,7 +1317,7 @@
         },
         "workspace": {
           "type": "string",
-          "description": "Project; a registered project key serves that project's profiles."
+          "description": "Project key or working folder's absolute path; serves its profiles."
         },
         "conversation": {
           "additionalProperties": false,
@@ -1380,13 +1405,21 @@
         "repository": {
           "type": "string",
           "description": "Your repository's git remote, or its key."
+        },
+        "repositories": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array",
+          "description": "Git remote URLs of the task's repositories, newest first; at most 4."
         }
       },
       "type": "object"
     }
   },
   "save_episode": {
-    "description": "Save a recap of this session: what was worked on, decided, left open or said. Give at least one. Call once at a stopping point when policy allows. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Save a recap of this session: what was worked on, decided, left open or said. Give at least one. Call once at a stopping point when policy allows. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "summary": {
@@ -1465,7 +1498,7 @@
     }
   },
   "save_evidence": {
-    "description": "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "scope": {
@@ -1575,7 +1608,7 @@
     }
   },
   "save_source": {
-    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on, nor one holding a secret such as a key, token or card code. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, send only title and its https url. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on, nor one holding a secret such as a key, token or card code. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -1684,7 +1717,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, link (the post's provider record)."
+          "description": "raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, link (post record), derivative (image views)."
         },
         "detail": {
           "enum": [
@@ -1865,7 +1898,7 @@
     }
   },
   "upload_files": {
-    "description": "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. Follow the reply to send it. Evidence with scope and category saves on arrival. One file: save_source or save_evidence with upload={path}. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. Follow the reply to send it. Evidence with scope and category saves on arrival. One file: save_source or save_evidence with upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "lane": {

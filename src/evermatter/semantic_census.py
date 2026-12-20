@@ -772,11 +772,15 @@ def scan(
             for unit in document.units:
                 units["total"] += 1
                 units[unit.form] += 1
-                raw_frequencies[unit.category_raw] += 1
-                canonical_frequencies[unit.category_key] += 1
-                resolved_frequencies[unit.category] += 1
-                canonical_raw[unit.category_key][unit.category_raw] += 1
-                resolved_canonical[unit.category][unit.category_key] += 1
+                # Frequencies count each category of a unit; the unit totals above count the unit once.
+                for (category_raw, category_key), category in zip(
+                    unit.categories, unit.resolved_categories, strict=True
+                ):
+                    raw_frequencies[category_raw] += 1
+                    canonical_frequencies[category_key] += 1
+                    resolved_frequencies[category] += 1
+                    canonical_raw[category_key][category_raw] += 1
+                    resolved_canonical[category][category_key] += 1
             page_warnings = tuple(
                 warning for warning in document.warnings if warning.registry_namespace is None
             )

@@ -130,6 +130,7 @@ class HydrationSpaceRefused(MediaStoreError):
 #: answer at once and restore it on a background thread (`media_restore`).
 RESTORE_INLINE = "inline"
 RESTORE_BACKGROUND = "background"
+RESTORE_LOCAL_ONLY = "local_only"
 
 #: Called with the size of each restored plaintext chunk.
 Progress = Callable[[int], None]
@@ -1148,6 +1149,9 @@ def bound_originals(
     for sidecar in iter_kb_files(root, subtree=subtree):
         if sidecar.suffix.lower() != ".md":
             continue
+        # One read and parse per page, over every page of the vault: a request waits here, between two
+        # pages, where this generator holds nothing. A caller's own guard stops the wait (`_holds_a_boundary`).
+        foreground_priority.yield_in_bulk()
         snapshot = _page_binding(vault, sidecar, archive=archive, selects=selects, unconfirmed=unconfirmed)
         if snapshot is not None:
             yield snapshot
@@ -4205,11 +4209,14 @@ def open_original(vault: Path, path: str | Path, *, physical: bool = False, read
         early = _read_state(vault, target, strict_custody=strict_custody)
         if early.state == "evicted":
             media_restore.answer(vault, target, early)
-    elif restore != RESTORE_INLINE:
+    elif restore not in (RESTORE_INLINE, RESTORE_LOCAL_ONLY):
         raise ValueError(f"unknown restore mode: {restore!r}")
     with _pin(vault, target, read=read, strict_custody=strict_custody) as (ledger, token):
         snapshot = _read_state(vault, target, strict_custody=strict_custody)
         if snapshot.state == "evicted":
+            # An optional parent check during a save must never fetch a pooled original.
+            if restore == RESTORE_LOCAL_ONLY:
+                raise reserved_paths.ReservedPathLeafError("MISSING")
             if restore == RESTORE_BACKGROUND:
                 from . import media_restore
 
@@ -4270,9 +4277,9 @@ def hold_original(vault: Path, path: str, *, recorded_sha256: Callable[[held_fs.
                   deadline: float | None = None, strict_exit: bool = False, restore: str = RESTORE_INLINE):
     """Retain a logical original for checked whole-file and range delivery, including pooled bytes.
 
-    `restore` is `open_original`'s: only the excerpt fetch passes `RESTORE_BACKGROUND`.
+    `restore` is `open_original`'s: the excerpt fetch and the derivative fetch pass `RESTORE_BACKGROUND`.
     """
-    original = open_original(vault, path, read=True, deadline=deadline, strict_custody=strict_exit,
+    original = open_original(vault, path, read=restore != RESTORE_LOCAL_ONLY, deadline=deadline, strict_custody=strict_exit,
                              restore=restore)
     return reserved_paths._hold_binary_file(vault, path, original, recorded_sha256=recorded_sha256,
                                            deadline=deadline, strict_exit=strict_exit)

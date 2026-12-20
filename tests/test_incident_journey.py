@@ -6,6 +6,9 @@ harness reading.
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 from membench.outcome.incidents import __main__ as incidents
 from membench.outcome.incidents import journey
@@ -299,3 +302,19 @@ def test_a_variant_plays_the_sessions_it_names_and_refuses_a_missing_source(tmp_
     (tmp_path / "journeys.json").write_text(json.dumps(document))
     with pytest.raises(SystemExit, match="sessions_from 'absent'"):
         incidents.load_cases(None, tmp_path)
+
+
+def test_a_journey_is_refused_before_its_first_session_when_its_judge_cannot_answer(monkeypatch, tmp_path: Path) -> None:
+    """A journey keeps its checks per session. A start-up check that reads only a case's own ``pass`` would crash every
+    acceptance run, or let it spend its sessions with no judge."""
+    arm = tmp_path / "arm"
+    (arm / "src" / "evermatter").mkdir(parents=True)
+    (arm / "plugins" / "claude-code").mkdir(parents=True)
+    monkeypatch.setattr(incidents, "missing_dependencies", lambda _path: [])
+    monkeypatch.setattr(incidents, "admit_disk", lambda _root: None)
+    monkeypatch.setattr(incidents, "discover_agent_envelope", lambda: SimpleNamespace(executable="claude", version="0"))
+    monkeypatch.setattr(incidents, "judge_unready", lambda _spec, _beside: "no credit left")
+
+    with pytest.raises(SystemExit, match="the judge cannot answer, so no session ran: no credit left"):
+        incidents.main(["--arm", f"main={arm}", "--case", "skills-lifecycle-journey", "--run-root", str(tmp_path / "run")])
+    assert not (tmp_path / "run").exists()

@@ -156,7 +156,7 @@ def test_upload_supported_media_routes_through_canonical_reconciliation(
         def enqueue(self, **_kwargs) -> None:
             pytest.fail("upload bypassed canonical media reconciliation")
 
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: Worker())
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault, **_kw: Worker())
     monkeypatch.setattr(
         media_processing,
         "reconcile_media",
@@ -257,7 +257,7 @@ def test_upload_reconciles_when_media_worker_is_unavailable(
     from evermatter import media_processing, server_runtime
 
     monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault, **_kw: None)
     calls: list[tuple[Path, Path, bool]] = []
     monkeypatch.setattr(
         media_processing,
@@ -294,7 +294,7 @@ def test_upload_reconciliation_does_not_block_async_event_loop(
     from evermatter import media_processing, server_runtime, server_transfer
 
     monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: object())
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault, **_kw: object())
     entered = threading.Event()
     release = threading.Event()
     reconcile_threads: list[int] = []

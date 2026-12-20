@@ -198,8 +198,23 @@ def test_record_memory_unknown_argument_refusal_lists_what_the_action_accepts(
 
     assert "unexpected for describe: collection" in describe.value.message
     assert "describe allowed: none" in describe.value.message
+    assert "inspect reads one collection" in describe.value.message
     assert "unexpected for inspect: limit" in inspect.value.message
     assert "inspect allowed: collection" in inspect.value.message
+
+
+def test_a_refused_argument_names_the_reads_that_take_it(tmp_path: Path) -> None:
+    """A fresh agent sent a collection to describe; the refusal said "allowed: none" and it lost a turn finding inspect."""
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
+
+    with pytest.raises(OpError) as describe:
+        record_memory(tmp_path, action="describe", collection="x")
+
+    taken = next(part for part in describe.value.message.split("; ") if part.startswith("collection is taken by: "))
+    takers = set(taken.removeprefix("collection is taken by: ").split(", "))
+    assert "inspect" in takers and "query" in takers
+    assert not takers & {"append", "update", "create"}  # a read is never sent to a write
 
 
 def test_record_memory_missing_argument_refusal_lists_required_arguments(
@@ -304,13 +319,20 @@ def test_record_memory_preserves_explicit_false_and_routes_append(
     }
 
 
+def _resolved_records_manifest() -> SimpleNamespace:
+    """A stand-in for a resolved Records manifest: every parsed manifest carries a schema, which a query reads."""
+    from evermatter.structured_collections import ItemSchema
+
+    return SimpleNamespace(semantic_profile="records", schema=ItemSchema(version=1, fields={}))
+
+
 def test_record_memory_applies_the_query_limit_before_saved_view_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from evermatter import query_data
     from evermatter import record_memory as subject
 
-    manifest = SimpleNamespace(semantic_profile="records")
+    manifest = _resolved_records_manifest()
     received: dict[str, object] = {}
     monkeypatch.setattr(subject.record_governance, "resolve_collection", lambda *_: manifest)
 
@@ -338,7 +360,7 @@ def test_record_memory_keeps_explicit_false_action_options(
 
     create_received: dict[str, object] = {}
     query_received: dict[str, object] = {}
-    manifest = SimpleNamespace(semantic_profile="records")
+    manifest = _resolved_records_manifest()
     monkeypatch.setattr(
         subject.records,
         "create_collection",
