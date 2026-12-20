@@ -657,7 +657,7 @@ class FreshnessSnapshot:
         self._recall_paths: dict[str, frozenset[str]] = {}
         self._visible_recall_paths: dict[str, frozenset[str]] = {}
         self._pending_recall_paths: frozenset[str] | None = None
-        self._admitted: dict[tuple[str, Callable[[str], bool]], frozenset[str]] = {}
+        self._admitted: dict[tuple[str, Callable[[str], bool]], AbstractSet[str]] = {}
         # Scopes whose paths came from the admitted catalogue, the only source a
         # published verdict set can be proved against.
         self._catalogue_scopes: set[str] = set()
@@ -781,7 +781,7 @@ class FreshnessSnapshot:
     def admitted_paths(
         self, scope: str, admit_path: Callable[[str], bool],
         *, page_of: Callable[[str], ParsedPage | None] | None = None,
-    ) -> frozenset[str]:
+    ) -> AbstractSet[str]:
         """Authorize both scene identities before candidates or corpus statistics.
 
         Decided once per request and scope. The lanes, the lexical corpus
@@ -796,10 +796,33 @@ class FreshnessSnapshot:
         """
         key = (scope, admit_path)
         admitted = self._admitted.get(key)
-        if admitted is None:
-            admitted = self._admitted[key] = frozenset(
-                self._decide_admitted(scope, admit_path, page_of=page_of)
-            )
+        if admitted is not None:
+            return admitted
+        from . import catalogue_read_model as crm
+
+        served = None
+        if crm.mode() != crm.OFF and (self._pending is None or self._pending.empty):
+            projected = self.recall_paths(scope)
+            if scope in self._catalogue_scopes:
+                from . import lexstore
+
+                leg = self._cut_leg(admit_path) or admit_path
+                try:
+                    served = lexstore.get_store(self._root).find_handle(
+                        scope, self._expected_recall_checkpoints.get(scope), projected, leg,
+                    )
+                except lexstore.CatalogUnavailable as exc:
+                    if not lexstore.stopped_in_search(exc.readiness):
+                        raise
+                    raise _deadline_refusal("projection_unavailable", "recall_projection") from exc
+        if served is not None and crm.mode() != crm.PARITY:
+            admitted = served
+        else:
+            admitted = frozenset(self._decide_admitted(scope, admit_path, page_of=page_of))
+            if served is not None:
+                crm.compare_paths(self._root, "find", served.model, served, admitted)
+                admitted = crm.ParityPaths(admitted, served)
+        self._admitted[key] = admitted
         return admitted
 
     def _decide_admitted(
@@ -875,6 +898,16 @@ class FreshnessSnapshot:
             and ((parent := parents[path]) is None or admits_parent(parent))
         }
 
+    def _cut_leg(self, admit_path: Callable[[str], bool]):
+        if not isinstance(admit_path, CallerAdmission):
+            return None
+        from . import catalogue_read_model
+        from .vault_store import read as store_read
+
+        cut = store_read.page_cut(self._root, "named_pages")
+        # The digest already names the caller's released paths for the declared purpose.
+        return None if cut is None else catalogue_read_model.CutLeg(cut, None, admit_path)
+
     def _named_cut(self, admit_path: Callable[[str], bool]) -> Callable[[Iterable[str]], set[str]] | None:
         """How the caller's named pages decide a set of paths, or None to decide by `admit_path`.
 
@@ -883,23 +916,13 @@ class FreshnessSnapshot:
         withheld from its caller were absent (OpenSpec join-page-visibility-in-the-store, D8). A path that
         the store does not own keeps `admit_path`.
         """
-        if not isinstance(admit_path, CallerAdmission):
+        leg = self._cut_leg(admit_path)
+        if leg is None:
             return None
         from .vault_store import read as store_read
 
-        cut = store_read.page_cut(self._root, "named_pages")
-        if cut is None:
-            return None
-        from . import catalogue_read_model
-
-        # The request's key answers the pages it keeps; today's cut decides while the read model does not serve.
-        # The cut is read at the caller's declared purpose and its digest names what it releases, so the leg names
-        # no purpose of its own.
-        return catalogue_read_model.admitting(
-            self._root, "named_cut", catalogue_read_model.CutLeg(cut, None, admit_path),
-            partial(store_read.cut_admitted, self._root, cut, check=admit_path),
-            self._pending.paths if self._pending is not None else frozenset(),
-        )
+        # Pending links and parents require the current cut, including paths the catalogue lacks.
+        return partial(store_read.cut_admitted, self._root, leg.cut, check=admit_path)
 
     def _published_admitted_paths(
         self, scope: str, admit_path: Callable[[str], bool], candidates: set[str],
@@ -2310,7 +2333,7 @@ def find(
 
     walk_scope = "vault" if scope == "vault" else "kb"
 
-    def _admitted(admission_scope: str) -> frozenset[str] | None:
+    def _admitted(admission_scope: str) -> AbstractSet[str] | None:
         # Decided where a consumer needs it: hybrid recall over the knowledge
         # base reads only the vault-scope set, so it never decides the other.
         if admit_path is None:

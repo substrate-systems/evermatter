@@ -907,6 +907,40 @@ def test_live_keys_past_the_bound_drop_the_least_recently_read(store_served, mon
     assert len(model.verdicts) == 2
 
 
+def test_search_withdraws_a_frame_when_only_its_parent_becomes_private(store_served, monkeypatch):
+    from evermatter import find
+    from evermatter.governance import egress
+
+    root = store_served
+    parent = "Knowledge Base/Evidence/video.mp4.md"
+    frame = "Knowledge Base/Evidence/video.mp4.frames/frame.jpg.md"
+    visible = b"---\ntype: source\nmedia_type: video\n---\n# Video\n"
+    child = b"---\ntype: source\nparent_media: Knowledge Base/Evidence/video.mp4\nmedia_type: image\n---\n# Frame\n"
+
+    def projection():
+        with request_scope(EXTERNAL), read.request_snapshot(root):
+            # A named-page cut can withhold the frame itself. Check the release predicate separately.
+            for predicate in (find.caller_admission(root), egress.release_walk_filter(root, principal=EXTERNAL)):
+                with monkeypatch.context() as control:
+                    control.setenv(crm.ENV, crm.OFF)
+                    expected = find.FreshnessSnapshot(root).admitted_paths("kb", predicate)
+                actual = find.FreshnessSnapshot(root).admitted_paths("kb", predicate)
+                assert isinstance(actual, crm.AdmittedSet)
+                assert set(actual) == expected
+            return actual
+
+    store_commit(root, puts=(write.PagePut(parent, visible), write.PagePut(frame, child)))
+    settled(root)
+    original = projection()
+    assert {parent, frame} <= original
+    private = visible.replace(b"type: source", b"type: source\ntags: [secret]")
+    store_commit(root, puts=(write.PagePut(parent, private),))
+    settled(root)
+    changed = projection()
+    assert parent not in changed and frame not in changed
+    assert frame in original
+
+
 def test_a_page_edit_updates_only_its_terms_and_keeps_the_admitted_ranking(store_served, monkeypatch):
     from evermatter import bm25, catalogue_statistics, lexstore
     from evermatter.governance import egress
@@ -952,3 +986,27 @@ def test_a_page_edit_updates_only_its_terms_and_keeps_the_admitted_ranking(store
     assert first.statistics("kb") == old
     assert first.model.corpus.documents[GAMMA] != second.model.corpus.documents[GAMMA]
     assert set(counted) == {handle.model.corpus.documents[GAMMA] for handle in (first, second)}
+
+
+def test_parity_keeps_the_original_answer_when_only_the_alternative_ranks_a_match(store_served, monkeypatch):
+    from evermatter import bm25, lexstore
+    from evermatter.governance import egress
+
+    root = store_served
+    store_commit(root, puts=(write.PagePut(GAMMA, page("Gamma", "The winter breakwater.")),))
+    settled(root)
+    store = lexstore.get_store(root)
+    with request_scope(owner_principal()), read.request_snapshot(root), store._query_connection() as conn:
+        context = lexstore.RequestQueryContext(root, egress.release_walk_filter(root), None, caller_release=True)
+        candidate = store._request_admitted_paths(conn, context)
+        assert isinstance(candidate, crm.AdmittedSet)
+        tokens = bm25.tokenize("breakwater", query=True)
+        assert store._bm25_query(conn, tokens, 3, "kb", admitted_paths=candidate)[0][0] == GAMMA
+        monkeypatch.setenv(crm.ENV, crm.PARITY)
+        # Reproduce a candidate that mistakenly includes one more page than the original search.
+        original = crm.ParityPaths(set(candidate) - {GAMMA}, candidate)
+        assert store._bm25_query(conn, tokens, 3, "kb", admitted_paths=original) == []
+    assert crm.status(root)["parity_differences"] == 1
+    assert crm._vault(root).differences == [
+        {"lane": "admitted_rank", "pairs": [[candidate.model.page_id(GAMMA), None]]},
+    ]

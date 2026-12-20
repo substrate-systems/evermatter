@@ -1600,7 +1600,10 @@ def task_candidates(
         allowed: AbstractSet[str] = entries
     else:
         by_path = {entry.path: entry for entry in entries}
-        allowed = set(by_path)
+        allowed = (
+            catalogue_read_model.ParityPaths(by_path, entries.candidate)
+            if isinstance(entries, catalogue_read_model.ParityEntries) else set(by_path)
+        )
     found: dict[str, dict[str, Any]] = {}
     missing: list[dict[str, str]] = []
     token_corpus = None
@@ -2486,8 +2489,8 @@ def _task_entries(
             if catalogue_read_model.mode() != catalogue_read_model.PARITY:
                 return served
             today = _todays_task_entries(catalogue, legs)
-            catalogue_read_model.compare(vault_root, "task_entries", served.task_entries(), today)
-            return today
+            catalogue_read_model.compare(vault_root, "task_entries", served, today)
+            return catalogue_read_model.ParityEntries(today, served)
     return _todays_task_entries(catalogue, legs)
 
 

@@ -29,7 +29,7 @@ import threading
 import time
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Set
+from collections.abc import Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -265,6 +265,7 @@ class _Vault:
         self.compactions = 0
         self.errors = 0
         self.differences: list[dict[str, Any]] = []
+        self.difference_count = 0
         #: The process cap dropped this vault's read model; its next request reloads it in bulk.
         self.evicted = False
         self.evictions = 0
@@ -513,7 +514,7 @@ class _Selection:
 
     kept: HashTrieMap
     pending: HashTrieSet
-    source: tuple[str, ...] | None = None
+    source: tuple[str, ...] | frozenset[str] | None = None
     identity: object = field(default_factory=object)
     # A key may serve several lanes. Only the scopes that asked for ranking maintain counts.
     counts: dict[str, _Ranked] = field(default_factory=dict, compare=False)
@@ -600,6 +601,25 @@ class AdmittedSet(Set[str]):
 
     def task_entries(self) -> list[Any]:
         return sorted((entry for found in self._kept.values() for entry in found), key=lambda entry: entry.entry_id)
+
+
+class ParityPaths(frozenset[str]):
+    """Serve the original path set and carry its alternative only to the same request's ranking."""
+
+    candidate: AdmittedSet
+
+    def __new__(cls, original: Iterable[str], candidate: AdmittedSet):
+        paths = super().__new__(cls, original)
+        paths.candidate = candidate
+        return paths
+
+
+class ParityEntries(list):
+    """The original task entries beside their read model, for the parity run alone."""
+
+    def __init__(self, original: list, candidate: AdmittedSet) -> None:
+        super().__init__(original)
+        self.candidate = candidate
 
 
 class AdmittedEntries(Mapping[str, Any]):
@@ -1075,8 +1095,9 @@ def _joined(first: Record | None, second: Record | None) -> Record | None:
 
 
 def admitted_handle(
-    vault_root: Path, keyed_request: tuple[Model, tuple], leg: Any, scope: str, candidates: tuple[str, ...],
-    projection_key: tuple,
+    vault_root: Path, keyed_request: tuple[Model, tuple], leg: Any, scope: str,
+    candidates: tuple[str, ...] | frozenset[str], projection_key: tuple,
+    *, parents: Mapping[str, str | None] | None = None,
 ) -> AdmittedSet | None:
     """Admit the lexical recall projection without walking it again at this generation."""
     from .collection_store import connection
@@ -1086,18 +1107,27 @@ def admitted_handle(
     slot = ("recall", scope, projection_key, *key)
     table = _table(model, slot)
     selection = table.selection
+    split = None
+    if parents is not None and scope != "vault":
+        from .kbdir import managed_splitter
+
+        split = managed_splitter()
     if selection is None:
-        ids = [model.page_id(path) for path in candidates]
+        ids = [model.page_id(path) for path in candidates if split is None or split(path) is not None]
         if None in ids:
             _vault(vault_root).count(GENERATION_MISMATCH)
             return None
         selection = _Selection(HashTrieMap(), HashTrieSet(ids), candidates)
     elif selection.source is not candidates or selection.pending:
-        # Access and scope are in the key. Only journaled paths can enter or leave this ordered projection.
+        # Access and scope are in the key. Only journaled paths can enter or leave the projection.
         def candidate(page_id: int) -> bool:
             page = model.pages.get(page_id)
+            if not page.live or (split is not None and split(page.path) is None):
+                return False
+            if isinstance(candidates, frozenset):
+                return page.path in candidates
             index = bisect_left(candidates, page.path)
-            return page.live and index < len(candidates) and candidates[index] == page.path
+            return index < len(candidates) and candidates[index] == page.path
 
         selection = replace(selection, source=candidates, pending=HashTrieSet(i for i in selection.pending if candidate(i)))
     if not selection.pending:
@@ -1111,11 +1141,28 @@ def admitted_handle(
         paths = {model.pages.get(page_id).path: page_id for page_id in selection.pending}
         with deciding(path for path in paths if not decider.settled(leg, path)):
             verdicts = decider.many(leg, paths)
+        # Authorize a parent even outside the search scope. Its own admission never depends on its children.
+        required = {} if parents is None else {
+            path: parent for path, allowed in verdicts.items() if allowed and (parent := parents[path]) is not None
+        }
+        parent_verdicts = {}
+        if required:
+            wanted = set(required.values())
+            with deciding(path for path in wanted if not decider.settled(leg, path)):
+                parent_verdicts = decider.many(leg, wanted)
         part = decider._component(leg)
         leg_table = None if part == ALL else _table(model, ("leg", part, key[-1]))
         for path, allowed in verdicts.items():
             page_id = paths[path]
             state, record = (ADMITTED, _LOCAL) if leg_table is None else leg_table.kept(page_id)
+            if (parent := required.get(path)) is not None:
+                allowed = parent_verdicts[parent]
+                if leg_table is not None:
+                    parent_id = model.page_id(parent)
+                    if parent_id is None or (kept_parent := leg_table.kept(parent_id))[0] == UNDECIDED:
+                        state = UNDECIDED
+                    else:
+                        record = record.joined(kept_parent[1]).joined(Record(paths=frozenset((parent,))))
             if state == UNDECIDED:
                 pending = pending.insert(page_id)
                 if allowed:
@@ -1169,29 +1216,6 @@ def admitted(
     return found
 
 
-def admitting(
-    vault_root: Path, lane: str, leg: Any, today: Callable[[Iterable[str]], set[str]], live: Set[str] = frozenset(),
-) -> Callable[[Iterable[str]], set[str]]:
-    """`today`, a rule that decides a set of paths by `leg`, or the request's key in its place while it serves.
-
-    Under `parity` the key decides beside `today`, which answers, and each difference is recorded under `lane`.
-    """
-    keyed_request = keyed(vault_root, (leg,))
-    if keyed_request is None:
-        return today
-
-    def served(paths: Iterable[str]) -> set[str]:
-        wanted = list(paths)
-        found = admitted(vault_root, keyed_request, leg, wanted, live)
-        if mode() != PARITY:
-            return found
-        todays = today(wanted)
-        compare_paths(vault_root, lane, keyed_request[0], found, todays)
-        return todays
-
-    return served
-
-
 def compare_paths(vault_root: Path, lane: str, model: Model, served: Set[str], today: Set[str]) -> None:
     """Under `parity`, record each page that the read model and today's path disagree on, by page ID alone."""
     if served == today:
@@ -1211,20 +1235,40 @@ def record_difference(vault_root: Path, lane: str, pairs: Iterable[tuple[Any, An
     """Record one parity difference: the lane and the differing pairs, never page text."""
     vault = _vault(vault_root)
     with vault.lock:
+        vault.difference_count += 1
         vault.differences.append({"lane": lane, "pairs": [list(pair) for pair in pairs]})
         del vault.differences[:-DIFFERENCES_KEPT]
 
 
-def compare(vault_root: Path, lane: str, served: Iterable[Any], today: Iterable[Any]) -> None:
-    """Under `parity`, record each entry that the read model and today's path disagree on, by entry ID alone."""
-    served_ids = [entry.entry_id for entry in served]
-    today_ids = [entry.entry_id for entry in today]
-    if served_ids == today_ids:
-        return
-    only_served, only_today = set(served_ids) - set(today_ids), set(today_ids) - set(served_ids)
-    pairs = [(entry_id, "read_model") for entry_id in sorted(only_served)]
-    pairs += [(entry_id, "today") for entry_id in sorted(only_today)]
-    record_difference(vault_root, lane, pairs or [("order", "differs")])
+def compare_ranked(
+    vault_root: Path, model: Model, served: list[tuple[str, float]], today: list[tuple[str, float]],
+) -> None:
+    """Compare every rank and its score at the same pin. Keep only the page IDs of differing pairs."""
+    import math
+    from itertools import zip_longest
+
+    pairs = []
+    for proposed, original in zip_longest(served, today):
+        if proposed and original and proposed[0] == original[0] and math.isclose(proposed[1], original[1], rel_tol=1e-9):
+            continue
+        pairs.append((model.page_id(proposed[0]) if proposed else None, model.page_id(original[0]) if original else None))
+    if pairs:
+        record_difference(vault_root, "admitted_rank", pairs)
+
+
+def compare(vault_root: Path, lane: str, candidate: AdmittedSet, today: Iterable[Any]) -> None:
+    """Compare full task entries in order. A catalogue entry ID can be a private path."""
+    from itertools import zip_longest
+
+    def reference(entry: Any) -> int | None:
+        return None if entry is None else candidate.model.page_id(entry.path)
+
+    pairs = [
+        (reference(served), reference(original))
+        for served, original in zip_longest(candidate.task_entries(), today) if served != original
+    ]
+    if pairs:
+        record_difference(vault_root, lane, pairs)
 
 
 def status(vault_root: Path | None = None) -> dict[str, Any]:
@@ -1252,7 +1296,7 @@ def _vault_status(vault: _Vault) -> dict[str, Any]:
             "compactions": vault.compactions,
             "evictions": vault.evictions,
             "errors": vault.errors,
-            "parity_differences": len(vault.differences),
+            "parity_differences": vault.difference_count,
             "verdicts_decided": vault.decided,
             "restricted_projections": vault.restricted_projections,
         }

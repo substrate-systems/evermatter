@@ -106,6 +106,7 @@ if TYPE_CHECKING:
     from . import note_types
     from . import unit_rows as unit_rows_module
     from .bm25 import WordPosting
+    from .catalogue_read_model import AdmittedSet
     from .governance.admitted_view import PageCut
     from .graph_released import Released
     from .name_mentions import ProseRegions
@@ -13881,6 +13882,7 @@ class LexicalStore:
                 catalogue_read_model.compare_paths(
                     self.vault_root, "admitted_paths", keyed[0], served, context.admitted_paths,
                 )
+                context.admitted_paths = catalogue_read_model.ParityPaths(context.admitted_paths, served)
             # Checked only where configuration allows catalogue ranking: its
             # statistics count every page row, raw material and pages outside
             # the scope included.
@@ -14243,19 +14245,9 @@ class LexicalStore:
         *,
         admitted_paths: Set[str] | None = None,
         query_context: RequestQueryContext | None = None,
-        min_matched_terms: int = 1,
-        term_units: list[list[object]] | None = None,
-        corroboration_tokens: list[str] | None = None,
-        corroboration_groups: list[list[str]] | None = None,
-        excluded_corroboration_stems: frozenset[str] | None = None,
-        exclude_navigation: bool = False,
-        exclude_raw_material: bool = False,
-        term_budget: QueryTermBudget | None = None,
-        query_units: list | None = None,
-        term_selection: dict[str, int] | None = None,
-        retained_query_units: list | None = None,
+        **ranking: Any,
     ) -> list[tuple[str, float]]:
-        from .catalogue_read_model import AdmittedSet
+        from . import catalogue_read_model as crm
 
         _require_current_parser(conn)  # answer read: ranking over the snapshot's rows
         if query_context is not None:
@@ -14271,6 +14263,44 @@ class LexicalStore:
                 k = k(len(current_paths))
         if callable(k):
             raise ValueError("a row limit sized on admitted pages needs the request's query context")
+        result = self._rank_bm25(conn, tokens, k, scope, allowed_paths, admitted_paths=admitted_paths, **ranking)
+        if isinstance(admitted_paths, crm.ParityPaths):
+            candidate = admitted_paths.candidate
+            # The comparison must not alter the original query's retained units or reported term budget.
+            try:
+                alternative = self._rank_bm25(
+                    conn, tokens, k, scope, candidate if allowed_paths is admitted_paths else allowed_paths,
+                    admitted_paths=candidate, **{**ranking, "term_selection": None, "retained_query_units": None},
+                )
+            except Exception:  # noqa: BLE001 - an incomplete comparison must leave the caller's answer alone.
+                crm.record_difference(self.vault_root, "admitted_rank", [("read_model", "error")])
+            else:
+                crm.compare_ranked(self.vault_root, candidate.model, alternative, result)
+        return result
+
+    def _rank_bm25(
+        self,
+        conn: sqlite3.Connection,
+        tokens: list[str],
+        k: int,
+        scope: str,
+        allowed_paths: Set[str] | None,
+        *,
+        admitted_paths: Set[str] | None,
+        min_matched_terms: int = 1,
+        term_units: list[list[object]] | None = None,
+        corroboration_tokens: list[str] | None = None,
+        corroboration_groups: list[list[str]] | None = None,
+        excluded_corroboration_stems: frozenset[str] | None = None,
+        exclude_navigation: bool = False,
+        exclude_raw_material: bool = False,
+        term_budget: QueryTermBudget | None = None,
+        query_units: list | None = None,
+        term_selection: dict[str, int] | None = None,
+        retained_query_units: list | None = None,
+    ) -> list[tuple[str, float]]:
+        from .catalogue_read_model import AdmittedSet
+
         admitted_entry, admitted_generation = None, None
         if admitted_paths is not None:
             with call_spans.span(call_spans.LexicalStage.STATISTICS):
@@ -15504,6 +15534,24 @@ class LexicalStore:
         """
         rows = self._admitted_recall_rows_for(scope, checkpoint)
         return None if rows is None else rows.paths
+
+    def find_handle(
+        self, scope: str, checkpoint: Any, projected: frozenset[str], leg: Any,
+    ) -> AdmittedSet | None:
+        """Authorize a search projection and its emitted parents at one checkpoint."""
+        from . import catalogue_read_model as crm
+        from . import kbdir
+
+        keyed = crm.keyed(self.vault_root, (leg,))
+        if keyed is None:
+            return None
+        rows = self._admitted_recall_rows_for(scope, checkpoint)
+        if rows is None or rows.paths is not projected:
+            return None
+        return crm.admitted_handle(
+            self.vault_root, keyed, leg, scope, projected, ("find", kbdir.bound(), rows.projection_key),
+            parents=rows.emitted_parents,
+        )
 
     def recall_emitted_parents(
         self, scope: str, checkpoint: Any | None
