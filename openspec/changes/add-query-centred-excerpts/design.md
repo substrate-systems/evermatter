@@ -9,7 +9,7 @@ The selector therefore counts matches in the text already available for each hit
 The selector uses the ranking tokenizer and checks stems against whole ASCII words.
 It weighs each distinct query word by the reciprocal of its accepted match count.
 A moving window adds and removes matches in source order. A tie favours a smaller span, then more matches, then the earliest start.
-The window starts near the first match and prefers a line boundary. Search keeps the previous fallback when offsets change during normalisation.
+The window starts near the first match and prefers a line boundary. Search keeps the previous fallback if NFKC changes the text or case folding changes its length.
 
 The selector limits the number of terms, their length, the matches per term and the failed stem checks.
 Checks for literal matches use the same phrase parser as search and build no excerpt.
@@ -19,7 +19,7 @@ The selector skips text above 262144 characters. This bounds repeated scans with
 
 ## Recall
 
-Recall uses the content words of the turn and its focus. It skips any lead whose release changed the text.
+Recall uses the focus for leads it reached and the turn for other leads. It skips any lead whose release changed the text.
 The selector removes origin carriers and wikilinks before choosing a window.
 A cut through a link could otherwise expose part of a withheld name.
 The separate link list still gives the reader the routes they can follow.

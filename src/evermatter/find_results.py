@@ -122,7 +122,12 @@ def query_excerpt(
     """
     if len(text) > WINDOW_MAX_TEXT_CHARS:
         return None
-    lowered = excerpt_fold(text) if lowered is None else lowered
+    # A contraction and a later expansion can cancel in total length but shift every offset in between.
+    if not text.isascii() and not unicodedata.is_normalized("NFKC", text):
+        return None
+    # Only ASCII can reuse the literal index's lowercase text as its case fold.
+    if lowered is None or not text.isascii():
+        lowered = text.casefold()
     if len(lowered) != len(text):
         return None  # Case folding moved the offsets; the caller's first-match excerpt stands.
     # A quoted match qualified the hit as a phrase. Reordered or stemmed words cannot replace it.

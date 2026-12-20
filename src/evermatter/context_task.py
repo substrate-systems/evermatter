@@ -140,11 +140,12 @@ class LeadExcerpts:
     """Hold only eligible released bodies until the rest of the packet has taken its space."""
 
     allowance: int = 0
-    query: str = ""
+    turn: str = ""
+    focus: str = ""
     bodies: dict[str, str] = field(default_factory=dict)
 
     def attach(self, block: dict[str, Any], remaining: int) -> int:
-        if not self.bodies or remaining <= 0 or not self.query.strip():
+        if not self.bodies or remaining <= 0:
             return 0
         before = packet_chars(block)
         limit = min(self.allowance, before + remaining)
@@ -152,7 +153,9 @@ class LeadExcerpts:
         for item in block["candidates"]:
             path = item["source_ref"]
             body = self.bodies.get(path)
-            if not body or len(body) > scan:
+            # A long turn can fill the term cap before the refresh focus gets a single word.
+            query = self.focus if self.focus and "focus" in item["origins"] else self.turn
+            if not query or not body or len(body) > scan:
                 continue
             # The enclosing request holds the final guard's reserve. Never spend it on an optional scan.
             if not request_budget.can_afford(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS):
@@ -160,7 +163,7 @@ class LeadExcerpts:
             scan -= len(body)
             body = provenance.withheld_prose(body, owner_path=path)
             # Strip whole references before clipping. A window can otherwise expose part of a withheld target.
-            excerpt = find_results.query_excerpt(egress.without_wikilinks(body), self.query)
+            excerpt = find_results.query_excerpt(egress.without_wikilinks(body), query)
             if excerpt:
                 item["excerpt"] = excerpt
                 if packet_chars(block) > limit:
@@ -1357,9 +1360,8 @@ def compile_context(
                     _add_missing(block, "budget")
         if excerpts is not None and block["candidates"] and packet_chars(block) < allowance:
             excerpts.allowance = allowance
-            excerpts.query = " ".join(
-                working_set_runtime.content_words(text) for text in (turn, conversation.focus) if text
-            )
+            excerpts.turn = working_set_runtime.content_words(turn) if turn else ""
+            excerpts.focus = working_set_runtime.content_words(conversation.focus) if conversation.focus else ""
             method_sources = {method["source_ref"] for method in block["methods"]["items"]}
             named_again = {id(item) for item, _links, named in linked if named}
             for item in block["candidates"]:

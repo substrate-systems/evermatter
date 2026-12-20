@@ -2589,8 +2589,9 @@ def find(
             auto_rerank,
             temporal,
             intent,
-            updated_after,
-            updated_before,
+            # A typed predicate can select the same pages without the shortcut's uncertainty annotation.
+            requested_plan.bounds.updated_after,
+            requested_plan.bounds.updated_before,
             recency_days,
             filter_key,
             _relation_key(relations, relation_of, relation_direction),

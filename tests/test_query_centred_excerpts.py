@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from test_activate_context_maps import _activate
 from test_context_catalogue import INSIGHTS, _built, _page, _write
+from test_context_task_context import PROCEDURE_ID, _approve_procedure
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
@@ -246,11 +247,19 @@ def test_an_excerpt_never_displaces_a_lead_link_or_method(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Catches excerpt attachment changing which leads, links or methods the allowance admits."""
-    _lead_page(vault)
-    packet = _discover_packet(vault, monkeypatch, max_chars=1800)
-    normal = packet["task_context"]
+    target = _page(vault, "minutes", body="The committee published the record.")
+    _page(vault, "lantern-workshop", body=FILLER + ANSWER + f"\n[[{target.removesuffix('.md')}]]\n")
+    method = _page(
+        vault, "rotation-check", f"exomem_id: {PROCEDURE_ID}\n",
+        body="- [technique] Check the lantern workshop beacon rotation before each shift ^rotation\n",
+    )
+    _discover_packet(vault, monkeypatch)
+    _approve_procedure(vault, method)
+    normal = _activate(vault, turn=TURN, max_chars=3200)["task_context"]
+    assert any(item.get("links") for item in normal["candidates"])
+    assert any(item["source_ref"] == method for item in normal["methods"]["items"])
     assert any(item.get("excerpt") for item in normal["candidates"])
-    without = _activate(vault, turn=TURN, max_chars=1800, initiator="product_hook")["task_context"]
+    without = _activate(vault, turn=TURN, max_chars=3200, initiator="product_hook")["task_context"]
     assert all("excerpt" not in item for item in without["candidates"])
 
     def shape(block: dict) -> tuple:
@@ -271,3 +280,33 @@ def test_a_quoted_match_keeps_the_qualified_phrase(vault: Path) -> None:
     hits = find_module.find(vault, query='"beacon rotation"', mode="keyword", graph=False)
     hit = next(h for h in hits if h.path.endswith(target))
     assert "starts Friday" in hit.as_compact_dict()["excerpt"]
+
+
+def test_a_greek_query_places_the_excerpt_at_the_final_sigma_match(vault: Path) -> None:
+    target = _page(vault, "route", body="Η διαδρομή αλλάζει.\n" + FILLER + "\nφως διαδρομή στο λιμάνι.")
+    hits = find_module.find(vault, query="φως διαδρομή", mode="keyword", graph=False)
+    hit = next(h for h in hits if h.path.endswith(target))
+    assert "φως διαδρομή" in hit.as_compact_dict()["excerpt"]
+
+
+def test_a_long_turn_cannot_crowd_the_refresh_focus_out_of_its_lead(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turn = "orchard seedlings apple pear graft branch fruit pruning leaves sapling roots mulch tree harvest garden soil compost"
+    lead = _page(vault, "minutes", body=f"{turn}\n{FILLER}\nThe harbour rotation starts Friday.")
+    _discover_packet(vault, monkeypatch, turn=turn)
+    packet = _activate(
+        vault, turn=turn, trigger="task_refresh", conversation={"focus": "harbour rotation"}, max_chars=8000
+    )
+    item = _lead(packet["task_context"], lead)
+    assert "focus" in item["origins"]
+    assert "harbour rotation starts Friday" in item["excerpt"]
+
+
+def test_opposite_normalization_shifts_do_not_hide_the_matching_line(vault: Path) -> None:
+    # Each decomposed accent shortens under NFKC, and each later ligature grows by the same amount.
+    body = "e\u0301 " * 300 + "beacon rotation" + " ﬁ" * 300
+    target = _page(vault, "signals", body=body)
+    hits = find_module.find(vault, query="beacon rotation", mode="keyword", graph=False)
+    hit = next(h for h in hits if h.path.endswith(target))
+    assert "beacon rotation" in hit.as_compact_dict()["excerpt"]

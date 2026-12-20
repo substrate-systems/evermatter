@@ -146,7 +146,8 @@ jobs:
             export MEASURE_OUTPUT="$RUNNER_TEMP/$arm.json"
             export MEASURE_COMMIT="$(git -C "$tree" rev-parse HEAD)"
             cp benchmarks/recall-latency/query_centred_excerpt_bench.py "$tree/tests/"
-            (cd "$tree" && uv run --frozen python -m pytest -qs tests/query_centred_excerpt_bench.py)
+            # Each arm builds the full graph before sampling. Both arms share the job deadline.
+            (cd "$tree" && uv run --frozen python -m pytest -qs --timeout=720 tests/query_centred_excerpt_bench.py)
           done
       - uses: actions/upload-artifact@v4
         if: always()

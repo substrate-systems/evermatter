@@ -3,13 +3,18 @@
 ### Requirement: A task lead shows the part of its page that matches the turn
 
 Recall SHALL match turn and focus words against released page text as search does, excluding origin carriers and wikilinks.
-It SHALL skip changed bodies, skills, methods, named leads restored for links, leads with timed passages and text whose case fold changes length.
+It SHALL skip changed bodies, skills, methods, named leads restored for links, leads with timed passages and text that changes under NFKC or whose case fold changes length.
 It SHALL omit excerpts without a match.
 
 #### Scenario: A lead shows the line that answers the turn
 
 - **WHEN** a lead's page opens with unrelated text and holds the turn's words in a later line
 - **THEN** the lead's `excerpt` shows that line
+
+#### Scenario: The focus and the original turn both reach a lead
+
+- **WHEN** a refresh supplies a new focus that also reaches the page
+- **THEN** recall chooses the excerpt using the focus even if the original turn would fill the term limit
 
 #### Scenario: A lead whose release changed its text carries no excerpt
 
