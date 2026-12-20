@@ -82,6 +82,24 @@ impl Rows {
         })
     }
 
+    fn pool_rowids(
+        &self,
+        py: Python<'_>,
+        paths: Vec<String>,
+        vault_scope: bool,
+    ) -> std::collections::HashMap<i64, String> {
+        py.detach(|| {
+            paths
+                .into_iter()
+                .filter_map(|path| {
+                    let (_, _, vault, kb, _, _, rowid, _, _) = **self.pages.get(path.as_str())?;
+                    let included = if vault_scope { vault } else { kb };
+                    (included == 1).then_some((rowid, path))
+                })
+                .collect()
+        })
+    }
+
     fn page(&self, py: Python<'_>, path: &str) -> Option<Page> {
         py.detach(|| self.pages.get(path).map(|p| p.as_ref().clone()))
     }

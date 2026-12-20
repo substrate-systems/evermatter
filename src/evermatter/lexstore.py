@@ -13723,6 +13723,24 @@ class LexicalStore:
             ).fetchall(),
         )
 
+    def _native_catalogue(self, conn: sqlite3.Connection, position=None):
+        """Only lend native rows to the same request and the same lexical snapshot."""
+        from . import catalogue_read_model as crm
+
+        if crm.mode() != crm.NATIVE or not conn.in_transaction or not self._reads_store():
+            return None
+        from .vault_store import read as store_read
+
+        view = store_read.snapshot_for_connection(conn)
+        if view is None or view.memo is not store_read.request_memo(self.vault_root):
+            return None
+        model = crm.pin(self.vault_root)
+        if model is None or not crm.uses_native(model):
+            return None
+        if position is None:
+            position = _journal_position(conn)
+        return model.corpus if model.generation.lexical == position else None
+
     def _catalogue_rows(self, conn: sqlite3.Connection, generation: tuple) -> _CatalogueRows:
         """The page rows and unit revisions at `conn`'s pinned snapshot, which `generation` names.
 
@@ -13736,19 +13754,12 @@ class LexicalStore:
         Inside a `stopping_at_budget(bound_waits=True)` scope both fills end at the request's deadline
         (`_bounded_fill`).
         """
-        from . import catalogue_read_model as crm
-
         position = _journal_position(conn)
-        if crm.mode() == crm.NATIVE and conn.in_transaction and self._reads_store():
-            from .vault_store import read as store_read
-
-            view = store_read.snapshot_for_connection(conn)
-            if view is not None and view.memo is store_read.request_memo(self.vault_root):
-                model = crm.pin(self.vault_root)
-                if model is not None and crm.uses_native(model) and model.generation.lexical == position:
-                    rows = model.corpus.rows(generation, position)
-                    if rows is not None:
-                        return rows
+        native = self._native_catalogue(conn, position)
+        if native is not None:
+            rows = native.rows(generation, position)
+            if rows is not None:
+                return rows
         key = (generation, position)
         with self._term_frequency_cache_lock:
             held = self._catalogue_row_states.get(key)
@@ -14507,12 +14518,29 @@ class LexicalStore:
         # membership (any-term match).
         match = " OR ".join(f'"{t}"' for t in tokens)
         col = "in_vault" if scope == "vault" else "in_kb"
+        groups = [group for group in (corroboration_groups or []) if group]
+        excluded_clause, excluded_params = _excluded_rows_clause(
+            navigation=exclude_navigation, raw_material=exclude_raw_material
+        )
+        needs_corroboration = min_matched_terms > 1 or bool(groups)
+        pool = None
+        if admitted is None and allowed_paths is not None and not excluded_clause and not needs_corroboration:
+            with call_spans.span(call_spans.LexicalStage.CATALOGUE_ROWS):
+                pool = self._catalogue_pool(conn, col, allowed_paths)
+        if pool is not None:
+            # The statement below, for a store's pool of paths: its rows, scores and order. The
+            # rank is the same MATCH's bm25 over the catalogue, and ties order by path, whose
+            # binary collation is Python's string order.
+            with call_spans.span(call_spans.LexicalStage.MATCH):
+                ranked = sorted(
+                    (rank, pool[rowid]) for rowid, rank in self._pool_matches(conn, match, pool, ranked=True)
+                )
+            return [(path, -float(rank)) for rank, path in (ranked if k < 0 else ranked[:k])]
         allowed_clause = ""
         params: list[object] = [match]
         if allowed_paths is not None and admitted is None:
             allowed_clause = " AND p.path IN (SELECT value FROM json_each(?))"
             params.append(json.dumps(sorted(allowed_paths), ensure_ascii=False))
-        groups = [group for group in (corroboration_groups or []) if group]
         # A row the all-of test keeps holds every stem of some group, so the
         # index can name those rows first. Without this the test ran once per
         # row the whole query matched: on a long turn that is nearly every
@@ -14533,7 +14561,7 @@ class LexicalStore:
         corroborated = ""
         if min_matched_terms > 1 and corroboration_tokens is None and term_units is None:
             term_units = [[stem, index, 1] for index, stem in enumerate(dict.fromkeys(tokens))]
-        if admitted is None and (min_matched_terms > 1 or groups):
+        if admitted is None and needs_corroboration:
             # Filter before LIMIT so one-unit hits cannot crowd out valid pages.
             clauses: list[str] = []
             if min_matched_terms > 1 and corroboration_tokens is None:
@@ -14585,9 +14613,6 @@ class LexicalStore:
             corroborated = "(" + " OR ".join(clauses) + ")"
         corroboration_end = len(params)
         # Excluded before LIMIT, for the same reason as corroboration.
-        excluded_clause, excluded_params = _excluded_rows_clause(
-            navigation=exclude_navigation, raw_material=exclude_raw_material
-        )
         allowed_clause += excluded_clause
         params.extend(excluded_params)
         if admitted is not None:
@@ -14689,21 +14714,6 @@ class LexicalStore:
                     params[corroboration_at:corroboration_end],
                     k,
                 )
-        pool = None
-        if allowed_paths is not None and not excluded_clause:
-            with call_spans.span(call_spans.LexicalStage.CATALOGUE_ROWS):
-                pages = self._stored_page_rows(conn)
-                if pages is not None:
-                    pool = self._pool_rowids(pages, col, allowed_paths)
-        if pool is not None:
-            # The statement below, for a store's pool of paths: its rows, scores and order. The
-            # rank is the same MATCH's bm25 over the catalogue, and ties order by path, whose
-            # binary collation is Python's string order.
-            with call_spans.span(call_spans.LexicalStage.MATCH):
-                ranked = sorted(
-                    (rank, pool[rowid]) for rowid, rank in self._pool_matches(conn, match, pool, ranked=True)
-                )
-            return [(path, -float(rank)) for rank, path in (ranked if k < 0 else ranked[:k])]
         params.append(k)
         with call_spans.span(call_spans.LexicalStage.MATCH):
             rows = conn.execute(
@@ -14714,6 +14724,21 @@ class LexicalStore:
                 params,
             ).fetchall()
         return [(p, float(s)) for p, s in rows]
+
+    def _catalogue_pool(
+        self, conn: sqlite3.Connection, col: str, allowed_paths: Set[str],
+    ) -> dict[int, str] | None:
+        catalogue = self._native_catalogue(conn)
+        if catalogue is not None:
+            try:
+                # A single call avoids crossing the extension boundary for every path in a large reader cut.
+                return catalogue.metadata.pool_rowids(list(allowed_paths), col == "in_vault")
+            except (ValueError, OverflowError, TypeError):
+                from . import catalogue_read_model as crm
+
+                crm.note_engine_error(self.vault_root)
+        pages = self._stored_page_rows(conn)
+        return self._pool_rowids(pages, col, allowed_paths) if pages is not None else None
 
     @staticmethod
     def _pool_rowids(pages: Mapping[str, _PageRow], col: str, paths: Iterable[str]) -> dict[int, str]:

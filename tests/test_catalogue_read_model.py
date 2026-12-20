@@ -1029,6 +1029,8 @@ def test_search_ask_and_carry_at_a_held_generation_keep_no_plan_and_decide_no_ke
     monkeypatch.setattr(lexstore.LexicalStore, "_published_plan", planning)
     monkeypatch.setattr(crm, "_decided", deciding_one)
     monkeypatch.setattr(crm, "_decided_many", deciding_many)
+    # A served store binds a writer, so activation lists task entries only on the released-corpus path.
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
 
     def recall():
         with request_scope(who), read.request_snapshot(root):
@@ -1244,7 +1246,8 @@ def test_a_key_that_exceeds_the_vault_cap_leaves_the_catalogue_and_its_pinned_re
     store_commit(root, puts=(write.PagePut(GAMMA, page("Gamma")),))
     model = settled(root)
     base = crm.status(root)
-    assert base["bytes_by_structure"]["slots"] > 0
+    # Each engine names its own structures; the base generation must count its corpus either way.
+    assert sum(model.corpus.bytes_by_structure().values()) > 0
     store = lexstore.get_store(root)
     with request_scope(owner_principal()), read.request_snapshot(root), store._query_connection() as conn:
         context = lexstore.RequestQueryContext(root, egress.release_walk_filter(root), None, caller_release=True)
