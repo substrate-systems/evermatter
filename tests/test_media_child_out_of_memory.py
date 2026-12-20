@@ -104,7 +104,7 @@ def _child(vault: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-m", "evermatter.media_worker_child", "--vault", str(vault),
          "--parent-pid", str(os.getpid()), "--idle-seconds", "0.1"],
-        env=env, capture_output=True, text=True, timeout=120, check=False,
+        env=env, capture_output=True, encoding="utf-8", timeout=120, check=False,
     )
 
 
