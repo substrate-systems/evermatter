@@ -475,6 +475,9 @@ above states the plans. A review names scale and C4 (vocabulary fixed in code): 
   sees the same three rows on one day, coding sessions included. The replays tune the volume after they run.
 - **A conversation that never recalls.** It gets no reminder through the connector. A hook client does. Case 6
   measures how often this happens.
+- **A named period can read as unclear.** When the person puts an item off "until after New Year", the agent
+  sometimes asks for a day instead of recording the period, which the rule's "unclear, write nothing" clause
+  allows. That case is admitted `open`; the item stays undeferred and comes up again, which is the safe failure.
 - **A hook heading counts follow-ups without the rule.** The hook keeps `move` only beside a follow-up row, because
   its follow-up room is fixed and the rule takes about 430 characters of it. When no row fits, its heading still
   counts the follow-ups. Recall's block carries the short `move` in that state; the hook does not, and no replay covers it.
