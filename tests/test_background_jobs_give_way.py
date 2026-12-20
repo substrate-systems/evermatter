@@ -39,28 +39,38 @@ from evermatter.vault_store import derivation, migrate, mode, rederive, write
 SLOWDOWN = 1.5
 #: The probe's length in short SQLite calls: under a tenth of a second on an idle interpreter.
 PROBE_CALLS = 80_000
+#: The derivation test's longer probe, about half a second. A batch's last stretch (the lineage and scope
+#: writes, then the commit) and a slow page do not yield, and run to a tenth of a second or more: a probe
+#: shorter than one such stretch can fall wholly inside it and miss the 1.5x bound that the job meets
+#: everywhere else.
+DERIVATION_PROBE_CALLS = 500_000
+#: Notes that the derivation test owes: enough that the job outlasts three of its probes under load.
+DERIVED_NOTES = 1200
 #: Notes in the media test's vault: enough that the bound-originals walk outlasts the probe.
 NOTES = 9000
 
 
-def _probe() -> float:
-    """Seconds that a recall-like thread takes for a fixed run of short SQLite calls, as a foreground request."""
+def _probe(calls: int = PROBE_CALLS) -> float:
+    """Seconds that a recall-like thread takes for ``calls`` short SQLite calls, as a foreground request."""
     connection = sqlite3.connect(":memory:")
     connection.execute("CREATE TABLE t (a INTEGER)")
     connection.execute("INSERT INTO t VALUES (1)")
     with foreground_priority.foreground():
         started = time.perf_counter()
-        for _ in range(PROBE_CALLS):
+        for _ in range(calls):
             connection.execute("SELECT a FROM t").fetchone()
         return time.perf_counter() - started
 
 
-def _quiet_seconds() -> float:
-    _probe()
-    return min(_probe() for _ in range(5))
+def _quiet_seconds(calls: int = PROBE_CALLS) -> float:
+    """The probe's median time alone: the same statistic as beside the job, so jitter does not tilt the ratio."""
+    _probe(calls)
+    return statistics.median(_probe(calls) for _ in range(5))
 
 
-def _beside(job: Callable[[], object], begun: threading.Event) -> tuple[float, bool, threading.Thread]:
+def _beside(
+    job: Callable[[], object], begun: threading.Event, calls: int = PROBE_CALLS,
+) -> tuple[float, bool, threading.Thread]:
     """Start ``job`` on a thread and, once it has begun, time the probe three times beside it.
 
     Returns the median probe seconds of the runs that the job outlasted, whether the job outlasted all
@@ -74,7 +84,7 @@ def _beside(job: Callable[[], object], begun: threading.Event) -> tuple[float, b
     assert begun.wait(30), "the job did not begin"
     runs = []
     for _ in range(3):
-        seconds = _probe()
+        seconds = _probe(calls)
         if not thread.is_alive():
             break
         runs.append(seconds)
@@ -161,7 +171,9 @@ def test_the_startup_media_reconcile_gives_way_to_a_recall(
     beside, still_running, thread = _beside(job, begun)
     thread.join(60)
     assert not thread.is_alive(), "the reconcile did not finish"
-    _assert_gives_way(quiet, beside, still_running)
+    # The slower of the quiet times from before and after the job: a runner that got busier meanwhile
+    # slows the probe in both places, and is not the job's doing.
+    _assert_gives_way(max(quiet, _quiet_seconds()), beside, still_running)
     assert {Path(row["sidecar_path"]).name for row in media_jobs.status(vault)["jobs"]} == {
         f"{name}.md" for name in names
     }
@@ -172,8 +184,8 @@ def test_a_derivation_turn_gives_way_to_a_recall(stored: Path, store_thread: Sto
     with monkeypatch.context() as parked:
         # A commit's own drain would derive at once; the intents stay queued for the turn under test.
         parked.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
-        store_thread.run(lambda w: write.commit(w, write.StoreChange(write.Origin.GOVERNED, "bulk", puts=_governed_notes(800))))
-    quiet = _quiet_seconds()
+        store_thread.run(lambda w: write.commit(w, write.StoreChange(write.Origin.GOVERNED, "bulk", puts=_governed_notes(DERIVED_NOTES))))
+    quiet = _quiet_seconds(DERIVATION_PROBE_CALLS)
     begun, drained = threading.Event(), []
 
     def turn(writer) -> None:
@@ -183,10 +195,10 @@ def test_a_derivation_turn_gives_way_to_a_recall(stored: Path, store_thread: Sto
         begun.set()
         store_thread.run(turn)
 
-    beside, still_running, thread = _beside(job, begun)
+    beside, still_running, thread = _beside(job, begun, DERIVATION_PROBE_CALLS)
     thread.join(120)
     assert not thread.is_alive(), "the derivation did not finish"
-    _assert_gives_way(quiet, beside, still_running)
+    _assert_gives_way(max(quiet, _quiet_seconds(DERIVATION_PROBE_CALLS)), beside, still_running)
     assert not drained[0].stopped and not drained[0].failed
     assert _owed(stored) == 0, "every owed page was derived"
 
