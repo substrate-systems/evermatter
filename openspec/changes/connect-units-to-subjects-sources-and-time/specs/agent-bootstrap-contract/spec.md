@@ -2,13 +2,18 @@
 
 ### Requirement: The capture skill teaches how to record a change
 
-The capture skill in the shipped scaffold SHALL teach three outcomes. A change in the world SHALL close the old unit with `until` and add the new unit. A correction SHALL supersede the old unit and keep what was believed. A plan SHALL be recorded as planned. Recording a plan SHALL retire no unit. An uncertain case SHALL be saved as open. The skill text SHALL NOT name a fixed reply line.
+The capture skill SHALL teach agents to add a changed fact and close its predecessor with `until` only when its last day is known. A correction SHALL supersede the old unit and keep what was believed. A plan SHALL retire nothing. On a requested capture, uncertain reports SHALL stay open. The skill SHALL grant no authority to save and prescribe no fixed reply.
 
 #### Scenario: A change in the world closes the old unit
 
-- **WHEN** a person says that a supplier moved its workshop to a new town, and memory holds a unit that gives the old town
+- **WHEN** a person says that a supplier moved its workshop to a new town and gives the last day at the old site, and memory holds a unit that gives the old town
 - **THEN** the agent closes the old unit with `until` and adds a new unit for the new town
 - **AND** the old unit reads as history once its `until` has passed
+
+#### Scenario: An unknown end date stays unknown
+
+- **WHEN** a requested capture establishes that the old workshop closed but gives no date
+- **THEN** the agent records the closure and leaves `until` unset
 
 #### Scenario: A correction keeps what was believed
 

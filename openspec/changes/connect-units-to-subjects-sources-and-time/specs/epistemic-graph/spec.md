@@ -2,7 +2,7 @@
 
 ### Requirement: A unit records the subjects it concerns
 
-The graph SHALL record each subject against the unit that holds it, with an origin label. A wikilink in the unit's text SHALL be a subject, even when its page does not exist yet. A typed relation from a rich unit to a page SHALL be a subject, except a relation with the registry `sources` behaviour. An Entity title or alias in the unit's text SHALL be a subject, with one row for each unit. The page-level exclusions of the mention rule SHALL NOT apply to it. An embed SHALL NOT be a subject.
+The graph SHALL identify page links in unit text, including unresolved names, and prose mentions of Entity names or aliases for each unit. Page-level mention exclusions SHALL NOT apply. The read SHALL include authored unit-to-page relations from Markdown and the store under the selected registry. It SHALL exclude embeds, links between units and relations with the `sources` behaviour. Each subject SHALL carry its origin.
 
 #### Scenario: A link to a page that does not exist is kept by name
 
@@ -26,7 +26,7 @@ The graph SHALL record each subject against the unit that holds it, with an orig
 #### Scenario: A citation is a source, not a subject
 
 - **WHEN** a rich unit authors `derived_from` to a saved Source and `refines` to a page
-- **THEN** the unit holds a `relation:refines` subject row for the page
+- **THEN** the unit has a `relation:refines` subject for the page
 - **AND** the unit holds no subject row for the Source
 
 #### Scenario: A plain name that no Entity carries yields no row
@@ -42,12 +42,18 @@ The graph SHALL record each subject against the unit that holds it, with an orig
 
 ### Requirement: Subject rows follow their page's graph rows
 
-Subject rows SHALL derive with the page's other graph rows, in both modes, from the same bytes and Entity names. An edit or a delete SHALL replace or remove them with those rows. A subject row SHALL carry no currency. The `links_to` and `mentions` edges of the page SHALL keep their meaning. A reader MAY count a `wikilink` or `relation:<kind>` subject as an authored link at unit grain. A reader SHALL label a `name_mention` subject as derived and never count it as a link.
+Text subject rows SHALL derive with the page's other graph rows, in both modes, from the same bytes and Entity names. An edit or a delete SHALL replace or remove them with those rows. A subject row SHALL carry no currency. The `links_to` and `mentions` edges of the page SHALL keep their meaning. A reader MAY count a `wikilink` or `relation:<kind>` subject as an authored link at unit grain. A reader SHALL label a `name_mention` subject as derived and never count it as a link.
 
 #### Scenario: Both modes agree
 
 - **WHEN** pages are written in store mode and a file-mode graph is rebuilt from the same bytes
-- **THEN** the two graphs hold the same subject rows
+- **THEN** the two graphs hold the same text subject rows
+
+#### Scenario: A stored relation changes without a body edit
+
+- **WHEN** a stored unit gains an authored relation to a page without a Markdown edit
+- **THEN** the subject read includes the unit with a stored origin and no authored line
+- **AND** retiring the relationship removes that origin
 
 #### Scenario: An edit removes a subject that the text no longer holds
 
@@ -106,7 +112,7 @@ The graph SHALL list the units that concern a subject, from any note, as one ent
 
 ### Requirement: A subject read returns each unit's currency from the working set
 
-The read SHALL return each unit's `lifecycle`, `history`, review date and `superseded_by` exactly as the working set's currency sources give them. In store mode, the read SHALL pass the store's saved supersessions to the working set, so that a superseded unit names its successor. When the working set cannot read a page's currency, the read SHALL return none for that page's entries and report `incomplete`. The read SHALL NOT default to `history: false`.
+The read SHALL use the working set's annotated lifecycle, history, review date and resolved successor pairs for the page before filtering. It SHALL include stored supersessions. Missing currency on some pages SHALL leave those entries without currency and mark the result `incomplete`. When currency fails on every matching page, the read SHALL report `unavailable`. Missing history SHALL NOT default to false.
 
 #### Scenario: A unit on a planned page is pending, not live
 
@@ -119,6 +125,11 @@ The read SHALL return each unit's `lifecycle`, `history`, review date and `super
 - **WHEN** unit B on a page supersedes unit A on the same page, and both concern a subject
 - **THEN** the entry of A reads `lifecycle` `superseded` with `history` true and `superseded_by` holding B's reference
 - **AND** each currency field equals what the working set reports for A
+
+#### Scenario: A qualified replacement drops the subject
+
+- **WHEN** a successor names the predecessor by its page title and anchor but no longer mentions the subject
+- **THEN** the first page of one match still marks that predecessor as superseded and gives the successor reference
 
 #### Scenario: A successor saved by the store is named by its own reference
 
@@ -145,7 +156,7 @@ The read SHALL return each unit's `lifecycle`, `history`, review date and `super
 
 ### Requirement: A subject read pages in index order and withholds without a trace
 
-The read SHALL return entries in index order, by subject key and then by note and unit, and page them with a cursor. Each key's scan SHALL read at most `limit` rows past the cursor. The read SHALL apply the caller's egress before it pages. A unit that the caller may not see SHALL leave no count, gap or cursor trace. A read that runs out of its read budget while it skips withheld rows SHALL report `incomplete`. A pending, incomplete or unavailable read SHALL say so and never pass as the whole.
+The reader SHALL merge all keys in note and unit order. Each seek SHALL return at most `limit` distinct unit keys. The reader MAY repeat seeks within the read budget. It SHALL apply egress before paging and advance only over a complete prefix. Withheld units SHALL leave no count, gap or cursor trace. The reader SHALL flag pending, incomplete and unavailable results. Budget exhaustion SHALL report `incomplete`.
 
 #### Scenario: Order says nothing about currency
 
@@ -153,30 +164,36 @@ The read SHALL return entries in index order, by subject key and then by note an
 - **THEN** the superseded unit's entry comes first
 - **AND** each entry carries its own `lifecycle` and `history`
 
-#### Scenario: A page costs a bounded number of row reads
+#### Scenario: The reader bounds each index seek
 
 - **WHEN** a subject has three keys and the read asks for a page of 20
-- **THEN** the read makes one scan for each key and reads at most 20 rows past the cursor in each
+- **THEN** each seek returns at most 20 distinct unit keys
 - **AND** the cursor names the note and unit of the last entry returned
+
+#### Scenario: A unit does not repeat across aliases
+
+- **WHEN** a caller pages one entry at a time through two notes whose units concern the same page
+- **AND** the first note links its alias and names the page in prose
+- **THEN** the first entry lists both origins and the second page returns the other note's unit
 
 #### Scenario: A withheld unit leaves no trace
 
 - **WHEN** a restricted caller reads a subject that a unit on a withheld note concerns
-- **THEN** the entries, the cursor and any refusal hold no trace of that unit
+- **THEN** the reader returns the same unavailable unit listing as it would without the withheld note
 - **AND** no count or gap shows that a unit is missing
 
 #### Scenario: A successor that the caller may not see has no reference
 
-- **WHEN** a restricted caller reads a unit that a withheld unit supersedes
+- **WHEN** a visible unit has an admitted supersession but the successor reference is withheld
 - **THEN** the entry reads `superseded` with no successor reference
 
-#### Scenario: Withheld rows spend the budget, not the page
+#### Scenario: A bounded read stops at an established prefix
 
-- **WHEN** many rows that the caller may not see precede the first visible row, and the read budget runs out
-- **THEN** the read returns the entries it admitted and reports `incomplete`
+- **WHEN** the read budget runs out before all matching streams have advanced
+- **THEN** the read returns only the complete visible prefix and reports `incomplete`
 
 #### Scenario: A rebuild reads as pending
 
 - **WHEN** the graph rows are still rebuilding after an upgrade
-- **THEN** the read reports `pending` with the count of notes not yet derived
-- **AND** the read lists the entries that exist
+- **THEN** the read reports `pending` and includes a remaining count only if proven and fully visible
+- **AND** no missing or unverified table passes as a complete empty result

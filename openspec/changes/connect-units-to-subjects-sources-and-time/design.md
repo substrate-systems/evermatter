@@ -12,7 +12,7 @@ What a unit does not have is a record of what it concerns that a reader can look
 - **A link in a unit's text.** `[[Thing]]` inside a compact unit gives one page-level `links_to` edge, with no source unit for an anonymous unit (`epistemic_graph`, wikilink rows). `graph_unit_links` records a unit as the source only when the target names a unit: `_unit_link_rows` skips a fragment that is not unit-shaped.
 - **Name mentions.** `_name_mention_rows` keeps the first matching unit per Entity per page (`first.setdefault(dst, ...)`). It skips the page's own Entity and every Entity the page already links. A second unit that names the same Entity gets no row.
 - **Reverse lookups.** Page-grained ones exist: `links_to` edges keep `raw_target` when the target page is missing, and `inbound_name_mentions` pages the derived mentions of an Entity. No lookup returns the units that concern a thing.
-- **Source citations.** A rich unit keeps its own citations (`derived_from`, `cites`). A compact unit's citation lifts to the page's `sources` and the capture commits compact ("Compact observations lift source citations to the page").
+- **Source citations.** A unit can cite its own evidence. A file-mode compact capture lifts citations to the page. Store relationships can cite a source at unit grain.
 - **Two write refusals hide the fix.**
   - `observe_memory` takes a unit by its short id in `unit`, and by its full reference in `unit_ref`. A full reference passed in `unit` is refused with "names no unit of this note", even when the unit is in the body (`_bind_unit_id`).
   - An agent that passes the Entity page field `entity_type` to `create_note` gets "has no field entity_type". The refusal never names `connections.create_entity`, the operation the skill teaches for a new Entity.
@@ -39,37 +39,84 @@ Non-goals:
 
   An independent unit UUID stays gated by `close-memory-loop` 3.17.
 - **No ranking or recall-lane change.** The recall-accuracy programme owns ranking. `add-activation-temporal-currency` already orders history last within a role.
-- **No new unit times.** `known_since` and `observed_at` belong to the phase-2 change on time, which designs `known_at` from stored page versions.
-- **No publication time for Sources.** If the read-only review case fails, it gets its own change.
-- **No change to how a capture commits.** A compact capture that cites a Source still commits compact and lifts the citation to the page.
+- **No new unit times.** Phase two owns `observed_at` and `known_at`. The latter requires admitted revision evidence.
+- **Source publication.** Link capture already separates publication from capture. This change adds no field for other Source types.
+- **No change to how a capture commits.** Each mode keeps its citation rules.
 - **No published dates on leads.** `add-activation-temporal-currency` keeps a page's time internal; this change adds no date to a lead.
+
+## Temporal coverage
+
+A date answers one question. The absence of one date never makes another date its substitute.
+These tables cross the kinds of time and the states with the objects that supply evidence for them.
+A dash means no general contract for that fact. An individual collection can still define a field.
+
+| Object | Event | Publication | Ingestion | Observation | Effective period | Revision |
+|---|---|---|---|---|---|---|
+| Note | Dated event unit | Cited Source | Source capture | — | Unit dates | Retained page change |
+| Entity | Dated event unit | Cited Source | Source capture | — | Unit dates | Retained page change |
+| Record | Collection field | Cited Source | Row write | Collection field | Supported field spans with `stated` or `written` basis | Recorded versions |
+| Source | Stated event | Link publication when supplied | Capture | — | — | Retained recap edits |
+| Relation | — | Cited Source | Parent evidence | — | Authoring unit dates | Retained evidence only |
+| Plan | — | Cited Source | Item write | — | — | Item revisions where retained |
+
+A citation dates the evidence. It does not date the claim or identify when memory first learned it.
+A retained change dates a revision. The page history reader explicitly leaves coverage unverified.
+A row or item write dates the entry in the collection. It says nothing about when its source arrived.
+
+| Object | Historical | Current | Planned | Superseded | Uncertain |
+|---|---|---|---|---|---|
+| Note | Lifecycle or ended unit | Applicable live unit | Pending material | Page pointer or unit pair | Authored assessment |
+| Entity | Earlier state | Declared state page and eligible units | Pending material | Page pointer or unit pair | Authored assessment |
+| Record | Earlier effective span or prior version, according to question | Current field value | Planning owns intent | Replaced point in history | Collection evidence |
+| Source | Earlier evidence | Latest retained text only | — | Revised recap | Missing or disputed provenance |
+| Relation | Ended edge | Applicable edge | Parent eligibility | Authoring assertion replaced | Unresolved endpoint |
+| Plan | Retained revisions | Current intention only | Authored bucket and optional intended window | Authored replacement | Undecided outcome |
+
+No lifecycle class proves truth. A scheduled date does not prove that the event happened.
+Use the governing object contract when these states overlap.
+
+| Question | Existing contract and remaining work |
+|---|---|
+| What happened, when was it published, and when did it arrive? | `semantic-unit-language` governs `occurred_at`. Link capture keeps `published` separate from `captured`. Keep unknown publication dates absent. |
+| Is the claim current, planned or uncertain? | `context-activation` and `markdown-relations` supply lifecycle and precision. D4, D9 and D10 apply them during lookup, recall and capture. |
+| What did a source observe, and how closely can it place the event? | Phase two adds `observed_at` with precision. A retrospective account keeps its own evidence date and the uncertainty of the reported event. |
+| What held then, and what did memory know then? | Phase two uses `valid_at` for applicability and `known_at` for admitted revision evidence. Missing dates are indeterminate. Missing revision evidence is unavailable. |
+| What changed and why? | Phase two compares those reads and connects decisions to alternatives, constraints, reasons and evidence. Keep the existing supersession and evolution readers. |
+| What record value held then? | Use `record-value-timeline` where supported. Preserve `stated` or `written` as the effective time basis. Corrections replace earlier points. Unsupported collection timelines are unavailable. |
+| What did a record or plan say then? | Only independently admitted revision history can support this answer. A corrected point survives in Records history even after leaving the effective timeline. Missing revision evidence means unavailable. |
+| When was work intended? | Under `planning` the horizon is an authored bucket. Only optional `window_start` and `window_end` date the intended window. Neither proves execution or establishes the validity of a fact. |
+| What reaches an agent automatically? | D4 serves dates, origins and evidence. D9 keeps the history label through compact recall. Phase two attaches observation and revision evidence to temporal results. |
 
 ## Decisions
 
 ### D1. A unit's subjects
 
-A unit's subjects come from its own text and its own relations:
+Each origin identifies evidence in the unit itself.
 
-| Origin | From |
+| Origin | Evidence |
 |---|---|
-| `wikilink` | each `[[Target]]` or `[[Target\|label]]` in the unit's text whose target is a page, or a name with no page |
-| `relation:<kind>` | each typed relation from a rich unit whose target is a page, except a relation with the registry `sources` behaviour (a citation is a source, not a subject) |
-| `name_mention` | each Entity title or alias that the unit's text names, matched as "A page derives a connection to each Entity it names without a link" matches. The page-level exclusions of that rule do not apply here: each unit gets its own row, even when the page already links the Entity or is that Entity's own page. |
+| `wikilink` | A page link in the unit's own text, including a target with no page yet |
+| `relation:<kind>` | An authored unit-to-page relation in Markdown or the store, except a citation |
+| `name_mention` | Prose in the unit that names an Entity by its title or alias |
 
-- **Neither kind of link is a subject.** An embed (`![[...]]`) is not a subject. A link whose target names a unit stays in `graph_unit_links`, because a link between units is not a thing the unit concerns.
-- **No inferred semantics.** A `wikilink` subject is not a typed relation. "Compact observations SHALL NOT acquire inferred typed relations" still holds: the row records which unit holds the link, and nothing more.
-- **Existing edges keep their meaning.** The page-level `links_to` edge and the one-per-page `mentions` edge keep their rows and their readers.
+Use the same Markdown regions, link resolver and name matcher as the page graph.
+Exclude embeds, links between units, metadata and citations from the text walk.
+The first mention on a page, a link elsewhere on that page and the page's own identity cannot suppress a unit's match.
+Record mention dependencies before those page-level exclusions so later name changes invalidate every affected unit.
+Leave page-level `links_to` and `mentions` unchanged. A link or name never supplies an inferred relation type.
 
-### D2. One derived table of subjects
+### D2. Index the missing origins and reuse the graph's typed edges
+
+`epistemic_graph.create_row_schema` owns one derived table for page links in unit text and per-unit name mentions.
 
 ```
 graph_unit_subjects(
-  source_path  TEXT NOT NULL,    -- the note that holds the unit
-  src_key      TEXT NOT NULL,    -- the unit's key, as graph_unit_links.src_key
-  ordinal      INTEGER NOT NULL, -- position among the unit's subjects
-  origin       TEXT NOT NULL,    -- wikilink | name_mention | relation:<kind>
-  subject_path TEXT,             -- the resolved page, or NULL
-  subject_key  TEXT NOT NULL,    -- the name, keyed as its origin resolves it (below)
+  source_path  TEXT NOT NULL,
+  src_key      TEXT NOT NULL,
+  ordinal      INTEGER NOT NULL,
+  origin       TEXT NOT NULL,
+  subject_path TEXT,
+  subject_key  TEXT NOT NULL,
   line         INTEGER NOT NULL,
   PRIMARY KEY (source_path, src_key, ordinal)
 )
@@ -77,17 +124,20 @@ INDEX (subject_path, source_path, src_key)
 INDEX (subject_key, source_path, src_key)
 ```
 
-- **Ownership.** `epistemic_graph.create_row_schema` owns the table. It derives with the page's other graph rows ("The connection derives with its page's other graph rows").
-- **Deletion and registration.** Every place that deletes a page's `graph_unit_links` rows also deletes its `graph_unit_subjects` rows. The store guard, governed views and the table registry list the table. `type-units-with-several-categories` did the same for `graph_unit_categories`.
-- **Keys.** A `wikilink` row is keyed by the link resolver's own identity key, the one `vault.py` uses to resolve a title or a filename stem. A `name_mention` row is keyed as the mention rule matches: NFC, with a one-word name keeping its case. A `relation:<kind>` row is keyed by its resolved page.
-- **No currency in the table.** The table records who concerns what, and nothing about currency. Currency has one definition, the working set's currency contract (D4), and the table keeps no second copy of it.
-- **Volume.** One row per distinct link, typed page relation and named Entity in a unit. A unit's text bounds the count, as it bounds the page's existing link edges. No cap drops rows.
+- Use the occurrence key from `graph_nodes` for an anonymous or anchored unit. Keep one row per distinct origin and target in the unit, with its first line.
+- Keep the resolver spelling of a link without its fragment. Preserve path and stem precedence over a normalized title.
+- Use the mention matcher's key and case rules for a name. Keep the two lookup namespaces distinct.
+- Replace these rows with the page's graph rows. Include deletion, relayout, publication, migration, store guards, governed views and table inventories.
+- Keep currency out of the table. The working set supplies it at read time.
 
-**Why a table and not a read-time filter.** The read-time filter would take the pages that link or mention a thing (`links_to` edges with `raw_target`, `inbound_name_mentions`), then filter their units from the lexical store by text. It needs no schema change. But its cost grows with every note that names the thing, multiplied by that note's units, on every call. It also reads two stores in file mode, and it cannot page without loading all of them. The table answers a page of results by index scans whose cost grows with the page size and the key count (D4).
+`graph_edges` already has unit keys on anonymous occurrences. The store projects its relationships into this same stream even when the Markdown does not change.
+Read typed candidates there by `(dst_page_key, source_path, src_key)`, adding the compound index for keyset seeks.
+Use the graph's selected occurrence, target resolution and scoped relation registry. Require a unit source and a page target.
+Exclude page-authored relations, unresolved kinds, unit targets and relations with the `sources` behaviour from this stream of subjects.
+Mark stored origins as stored and omit the line when no authored line exists. Never invent a line from the unit's position.
 
-**Why not widen `graph_unit_links`.** Every reader of it assumes the target is a unit: the incoming-reference preflight, `REFERENCED_UNIT_CHANGED` and fragment resolution.
-
-**Why not reuse `graph_edges` for relations.** Its unit-sourced rows name an anonymous unit by no key, so one indexed read could not return the unit.
+Filtering page backlinks would reread every referring note. Widening `graph_unit_links` would mix page and unit targets in incoming-reference checks.
+The two new text indexes and the edge index cost space and write work on derivation. No second relationship projection needs synchronization.
 
 ### D3. A subject is found through its page and its names
 
@@ -96,53 +146,66 @@ INDEX (subject_key, source_path, src_key)
 - **For a page:** the page's path, plus its title, its filename stem and every alias, keyed by both the resolver key and the mention key. The read matches `subject_path` against the path, and `subject_key` against the names.
 - **For a name with no page:** the name alone, keyed both ways.
 
-Names resolve at read time, so these changes need no row rewrite:
+Resolve link names against current evidence on read. A name match cannot override another page's resolved path. The path stream includes stored and Markdown unit relations.
 
-- **A rename or an added alias.** A unit that named the old spelling is found through the alias the Entity keeps. The existing re-derivation also refreshes `name_mention` rows.
+- **A rename or an added alias.** A link to an old spelling remains discoverable through its unique retained alias. The existing re-derivation also refreshes `name_mention` rows.
 - **A page created later.** A `wikilink` row written while the page did not exist matches the new page by its title.
 
 A plain-text name before its page exists yields no row. A mention needs an Entity title or alias to match.
 
 **Ambiguous names.** When several pages carry a name, it matches only rows that resolved to the page asked for. A row with a NULL path is never attributed to one of several candidates. This follows "An ambiguous longest match SHALL yield no edge".
 
-**Bounds.** An Entity's alias count bounds the key set. A read above 32 keys uses the first 32 and reports `incomplete`, naming the reason.
+**Bounds.** An Entity's alias count bounds the key set. Try the path, title, stem and aliases in declaration order. Deduplicate lookup keys. A read above 32 keys uses the first 32 and reports `incomplete`, naming the reason.
 
 ### D4. The read and what it returns
 
 `units_concerning(subject, *, caller, limit=50, after=None)` returns one entry per unit.
 
-**Currency.** For each returned unit, the read asks the working set's own currency sources and returns their answers unchanged. It defines no currency rule of its own. Each answer comes from one place:
+**Currency.** Resolve the page, its current unit references and its selected registry in one request snapshot.
+Build the working set's items for all admitted units on each candidate page before selecting matching units.
+Include replacements that do not name the subject or fall outside the page of results. Keep lifecycle classes on archived, pending and abandoned pages.
+Use the page status and successor pointer as `working_set._unit_items` does, including a pointer on an otherwise active page.
 
-- `lifecycle`: the unit's lifecycle class (`live`, `pending`, `superseded`, `retired` or `abandoned`), as `lifecycle_statuses` gives it for the page's status, after `working_set_currency.annotate` marks a unit that another unit on its page supersedes;
-- `history` and the review date: `working_set_currency.state` for that item;
-- `superseded_by`: `working_set_currency.same_page_supersessions`, which, like the working set, sees supersession on the same page only. In store mode the read passes it the store's saved supersessions (`stored`, from `unit_edges.current_supersessions`), as `annotate` reads them, so a superseded unit always names its successor.
-
-`history: false` does not mean current. A planned or draft unit is `pending`, and a dropped unit is `abandoned`; a consumer reads `lifecycle` to tell them from `live` material. When `annotate` raises `CurrencyUnavailable` for one page, the read returns no currency for that page's entries and reports `incomplete` with the reason. It reports `unavailable` only when no page's currency can be read. It never defaults to `history: false`.
+Call `working_set_currency.annotate(..., pairs=True)` with the current catalogue and visibility, as `session_units.admit` does.
+It resolves qualified targets and includes the store's saved same-page replacements.
+Take `superseded_by` directly from those pairs. Do not resolve a second time or follow a replacement across notes.
+Use the annotated lifecycle class and `working_set_currency.state` for history and the review date.
+A false history flag says nothing about whether a pending or abandoned item holds now.
+If `CurrencyUnavailable` affects a page, omit its currency and mark the answer `incomplete` with a reason.
+Report `unavailable` when no matching page has readable currency. Never substitute false.
 
 **Order and paging.**
 
-- Entries come in index order: subject key, then `(source_path, src_key)`. Order says nothing about currency, so a consumer reads `lifecycle` and `history`, never position.
-- The read merges one index scan per key of the key set. Each scan reads at most `limit` rows past the cursor, so a page costs at most the key count times `limit` row reads.
-- Egress is applied before paging. Rows the caller may not see are skipped within the request's read budget, as `inbound_name_mentions` does. A read that runs out of budget reports `incomplete`.
-- A unit reached through several keys or origins is one entry. It lists all its origins.
-- `after` is a cursor over (`source_path`, `src_key`).
-- Ranking by currency, date or relevance is the consumer's job.
+- Use `(source_path, src_key)` order within every key, including the typed edge stream. Seek strictly after the last returned pair.
+- Merge batched index seeks, deduplicate unit keys, and apply egress before paging. The default and maximum page size is 50.
+- Scan at most one page of candidate rows per seek. Continue past rejected or duplicate rows with the index tie-breaker within the read budget.
+- Stop after finding one further admitted unit, reaching the end or exhausting the budget. A cursor names only the last returned pair.
+- Fetch page states and evidence for admitted units in batches. Bound origins and citations separately at the relationship page size.
+- On overflow state which list is incomplete. Never split one unit across pages or claim that a partial list is exhaustive.
+- On budget exhaustion return only the complete ordered prefix with `incomplete`. No cursor advances past an unexamined earlier candidate.
 
 **Each entry carries:**
 
 - its reference, in the form that `read_page(part="units")` returns and `observe_memory` accepts (D7);
 - its parent;
 - its categories;
-- its origins and lines;
-- `as_of`, `until` and `occurred_at`, read from the lexical store for the returned page only;
+- its origins, with lines where authored, and any evidence limits;
+- `as_of` and `until` with their precision from `date_precision.stated`, and the original `occurred_at` when present;
 - the currency verdict above;
-- its sources: its own citations when the unit is rich, otherwise its page's `sources`, labelled `grain: unit` or `grain: page`.
+- its admitted evidence at its actual grain (D6).
 
 The units of the subject's own page are entries like any other.
 
-**Egress.** The read applies the caller's egress before paging. A unit the caller may not see is absent, exactly as if it did not exist: there is no count and no gap. A successor the caller may not see is reported as `superseded` with no reference.
+**Egress.** Resolve and authorize the requested page first. A withheld subject reads as absent.
+As for `read_page(part="units")`, a restricted principal receives the existing `page_units` unavailable reply before any subject scan.
+Listing exact unit references would expose identifiers and fingerprints that the released view excludes. Direct authorized page reads stay available.
+Apply the direct unit read's full-page and carrier exclusions to every contributor. Check each origin, successor and citation independently.
+Omit withheld evidence without disclosing any count or reference. A visible supersession stays superseded if its successor cannot be shown.
+Only admitted rows affect the cursor or the decision to offer another page.
 
-**Coverage.** The read reports the states that `inbound_name_mentions` already reports: `available`, `pending` with the count of notes not yet derived, `incomplete` with the reason, and `unavailable`. A partial read is never presented as the whole.
+**Coverage.** Report `available`, `pending`, `incomplete` or `unavailable`. Include only proven counts for a caller who can see them.
+A missing table during an upgrade means pending. A name walk still in progress or a failed derivation cannot give a complete answer.
+Preserve incomplete reasons even when a pending build also limits coverage.
 
 **Agents read it in two places.**
 
@@ -159,14 +222,11 @@ A read by a plain name, with no page, is an internal read for those consumers.
 
 ### D6. A unit's source
 
-This change does not change how a capture commits. A compact unit that cites a Source still commits compact and lifts the citation to the page.
-
-`units_concerning` states each unit's source at the grain it exists:
-
-- a rich unit's own citations, the relations with the registry `sources` behaviour (`derived_from`, `cites`), labelled `grain: unit`;
-- otherwise the page's `sources`, labelled `grain: page`.
-
-A unit-grain citation for compact units changes the contract "Compact observations lift source citations to the page", so it is left for its own change.
+Select the unit's citations from the same authorized relation stream, using the registry `sources` behaviour.
+File-mode compact writes lift citations to page `sources`. A compact unit in the store can hold an exact relationship.
+Use `grain: unit` for the unit's own visible citations. Use `grain: page` for page evidence only when no unit citation applies.
+Do not promote page evidence, infer a missing citation from a failed lookup or fall back because a citation was withheld.
+Bound evidence reads as in D4. Fetching more than the relationship page size must not expand the full adjacency list.
 
 ### D7. References that writes accept
 
@@ -181,25 +241,37 @@ A unit-grain citation for compact units changes the contract "Compact observatio
 
 ### D8. The Entity refusal names the operation that creates one
 
-The refusal is triggered by a field that `create_note` refuses and that `connections.create_entity` declares. Both declarations compute that set, so a generic field such as `aliases` or `summary`, which both operations accept, never triggers it. The refusal names `connections.create_entity` and that operation's required fields. It reads them from the operation's own declaration (the create-entity entry in `operation_entries`), never from a list kept here. `create_note` gains no Entity path, because the skill teaches `connections.create_entity` for a new Entity. The uploads-and-saves programme owns that operation and its declaration.
+The refusal is triggered by a field that `create_note` refuses and that `connections.create_entity` declares. Both declarations compute that set, so a shared field such as `summary` never triggers it. The declarations decide how to handle `aliases` too. The refusal names `connections.create_entity` and that operation's required fields. It reads them from the operation's own declaration (the create-entity entry in `operation_entries`), never from a list kept here. `create_note` gains no Entity path, because the skill teaches `connections.create_entity` for a new Entity. The uploads-and-saves programme owns that operation and its declaration.
+
+### D8a. Category guidance follows the registry
+
+The `add_observation` and `edit_note` category fields use one description built from the shipped category registry.
+It explains that a unit can serve several purposes, with its primary category first. One purpose takes one key.
+The description points to the scoped vocabulary lookup for local additions. Shared tool descriptions never include vault data.
 
 ### D9. A recall lead that is history says so
 
-Search hits already carry `status` and `superseded_by` for a superseded page. This decision adds the same to `task_context` candidates. Each candidate carries its page `status`, and the `history` verdict that the lifecycle status ordering (`lifecycle_statuses`) gives for that page, the same ordering `working_set_currency.state` reads. A superseded candidate also carries its successor.
+Publish the effective page status on each page candidate. A successor pointer takes precedence even if the status still says active. Each candidate carries the resulting `status`, and the `history` verdict that the lifecycle status ordering (`lifecycle_statuses`) gives for that page, the same ordering `working_set_currency.state` reads. A superseded candidate also carries its successor.
 
-- The successor's title passes the egress guard. A withheld successor reads "superseded" with no name.
+- Both the successor reference and title pass the egress guard. A withheld successor reads "superseded" with no name.
 - The label comes from that ordering and the page's supersession links only. It carries no date, because `add-activation-temporal-currency` keeps a page's time internal. No text cue is read, so `_DEADLINE_CUE` reaches no new surface.
-- This decision adds a label only. Ranking stays with the recall-accuracy programme and with `add-activation-temporal-currency`.
+- Keep the fields in `recall_summary.project` and the full reply. Use `vault_skills.task_lead_label` in the service budget and generated hook, including carried leads. Fit the label with its lead or omit the lead. Ranking stays with the recall-accuracy programme and with `add-activation-temporal-currency`.
 
 ### D10. Capture records change correctly
 
 The capture skill, in `_scaffold/_Schema`, teaches three outcomes:
 
-- **A change in the world.** Close the old unit with `until`, and add the new unit.
+- **A change in the world.** Add the new unit. Close the old unit with `until` when the evidence establishes its last day. Leave unknown dates open.
 - **A correction.** Supersede, and keep what was believed.
 - **A plan.** Record it as planned, and retire nothing.
 
-An uncertain case is saved as open. The skill text names no fixed reply line. D4 returns each unit's currency verdict from the working set's contract, so a closed unit reads as history.
+On a requested capture, record an uncertain report as open. A hypothesis, question or plan alone cannot end a fact. The skill prescribes no fixed reply.
+
+An agent sets `until` with `edit_note(action="edit_observation")`. The date at day precision is the last day the fact held.
+Reuse the governed date parser, date order check, drift guards and existing promotion to a dated unit.
+A date-only edit preserves the text, anchor, categories, links, tags, context, other dates and their precision.
+Preview resolves the same unit and validates the same edit without committing.
+Both `read_page` parts `units` and `about` expose the dates with their precision. D4 delegates the history boundary to the working set.
 
 ### D11. Migration
 
@@ -207,13 +279,31 @@ An uncertain case is saved as open. The skill text names no fixed reply line. D4
   - Version 15 belongs to `type-units-with-several-categories`.
   - This change takes owner version 16 and bumps `epistemic_graph.SCHEMA_VERSION` from 18 to 19 for file mode.
   - It merges after that change.
+- **Serving.** Advance `SERVING_CHECKED_THROUGH` only with the owner reader checks. Keep the existing serving floor. Prove older reads still work with absent or partial subject tables.
 - **What does not rebuild.** Units are not re-embedded, and `PARSER_VERSION` stays.
-- **During the rebuild.** `units_concerning` answers `pending` with the count of notes still to derive.
+- **During the rebuild.** `units_concerning` answers `pending`. Show only proven counts to callers with full visibility.
 - **Measurement.** The rebuild is measured once, on a synthetic vault at the size of a large real vault. The timing goes to private evidence only.
 
 ### D12. Adopting `add-activation-temporal-currency`
 
-Its task 1.5 runs as that change words it, through `latency-measurements.yml`. Then that change is archived.
+Task 1.5 needs all three results before archive.
+
+1. Run the compiler's v5 negative controls, including gate removal and disabled compiler.
+2. Run the continuity group on the real compiler. All four keyed cases must pass.
+3. Compare the hosted activation p95 on the merged categories baseline and this change using `latency-measurements.yml`.
+
+Use the same maximum-conversation fixture, configuration and compiler in `test_latency_gate.py` on both revisions.
+Compare with and without conversation separately. Neither p95 may grow over 10 percent.
+This measures the anchors packet covered by the change. It cannot certify another compiler or the latency of a live service.
+
+### D13. Scale
+
+Use the store load target in `extend-anchored-unit-identity` (pages, units, edges and hub fan-out) and the `watch-ordinary` read budget from `src/evermatter/request_latency_contract.json`.
+Exercise `read_page(part="about")` on the shared hub at that target, including a full page, a continuation and a high fan-out author.
+Measure warm MCP dispatch p90 against the ordinary read threshold on hosted runners. Record coverage and errors beside timings.
+Keep the existing small dense fixture as a separate regression check. It cannot stand in for the store target.
+Collect query plans and statement counts as the hub grows. Batch page reads, registry access, resolution, currency and release checks.
+Do not collect all incoming edges or issue a query per unit.
 
 ## Risks and trade-offs
 
@@ -235,21 +325,27 @@ Then:
 1. `read_page(Company page, part="about")` returns the first unit once the Company page is created.
 2. `read_page(Person page, part="about")` returns both units after the Person page is created, as two entries, the first listing two origins if it also names the person.
 3. Adding an alias finds a unit written with the alias.
-4. Each entry's `lifecycle`, `history`, review date and `superseded_by` equal what the working set's sources give for the same unit, on every path. A unit on a planned page reads `lifecycle: pending` with `history: false`, never as `live`. A missing recall checkpoint on one page reads `incomplete`. In store mode, a successor saved by the store is named by its own reference, checked against the successor unit itself. The paths are a same-page supersede, `supersede_note` on the unrelated note, archiving it, abandoning it, a draft page and a planned page, a unit with `until: 2026-12` read on 2026-12-18 and on 2027-01-01, and a successor on another note.
-5. A restricted caller sees no trace of a withheld unit, in entries, cursors or refusals.
+4. Each entry's `lifecycle`, `history`, review date and `superseded_by` equal what the working set's sources give for the same unit, on every path. A unit on a planned page reads `lifecycle: pending` with `history: false`, never as `live`. A missing recall checkpoint on one page reads `incomplete`. In store mode, a successor saved by the store is named by its own reference, checked against the successor unit itself. The paths are a same-page supersede, `supersede_note` on the unrelated note, archiving it, abandoning it, a draft page and a planned page, a unit with `until: 2026-12-31` at month precision read on 2026-11-30 and on 2026-12-01, and a successor on another note.
+5. Compare a restricted caller's reply with and without hidden rows. Both replies must match the unavailable unit listing.
+6. Replace a unit through a qualified same-page target. Its successor drops the subject. A one-entry read must still show the replacement.
+7. Change a store relationship without changing Markdown. Verify the subject and source on the next read.
+8. Remove an origin carrier and withhold a cited Source. Neither can appear in the response.
 
 **Other tests, one per realistic failure.**
 
 - A second unit that names an Entity on the same page gets its row, and so does a unit on the Entity's own page.
 - A cited relation is not a subject.
-- A read across 33 keys uses the first 32, reports `incomplete`, and makes at most 32 bounded scans for a page of 50.
+- A read across 33 keys uses the first 32 and reports `incomplete`. Every seek stays within the batch size.
+- Page one unit at a time through overlapping aliases, a withheld prefix and repeated origins. Every visible unit appears once with all its origins.
+- Preview a date-only edit, check that the unit has not changed, then commit. Verify the dates, evidence and next-day history through both modes.
 - The read answers `pending` during a rebuild.
-- The `create_note` refusal names `connections.create_entity` and its declared fields for `entity_type`, and does not fire for `aliases`.
-- A `task_context` candidate on an archived page carries `history: true` and no date.
+- The `create_note` refusal names `connections.create_entity` and its declared fields for `entity_type`, and does not fire for `summary`. The declarations decide `aliases`.
+- An archived page and an active page with a successor carry history through full recall, compact recall and the installed hook. Withhold the successor and repeat at the packet limit.
 
-**Real-model check.** The capture outcomes of D10 run with and without the new skill text. That is about 12 invented cases on one current Sonnet model, at one draw for each side, estimated under $0.60. The estimate goes in the ledger before the run, and the run is recorded in the eval-runs collection.
-
-- **The cases:** a change of place, a correction of a date, a plan worded like a move, a rumour, and an unchanged fact.
-- **The key:** a blind evaluator lane labels each case from its text and the three-outcome rule, before any run. A case it cannot label is undecided and not scored.
-
-Retrieval quality is the recall-accuracy programme's evaluation.
+**Real-model check.** Use the frozen invented cases and independently labelled keys.
+Initialize a clean isolated vault per case. Prove preview, commit and readback with deterministic inputs before running either arm.
+Compare the same tools with and without the new capture guidance. Compare old and new category guidance separately on single and multiple purposes.
+Keep the model, client and turns fixed. Start with one paired draw per case. Include reports, corrections, plans, refusal, crisis and an outage injected at transport.
+Score the committed state from readback, including dates, retained history and unchanged records where no write was called for.
+Record failures and abstentions separately. An attempted call cannot prove a save.
+Record the cost before the run and its result in the evaluation collection. Retrieval quality stays with the recall-accuracy programme.

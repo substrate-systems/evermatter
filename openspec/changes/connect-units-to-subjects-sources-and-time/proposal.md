@@ -16,20 +16,22 @@ Time has the same shape. A recall lead loses the currency its note declares, and
 
 **Representation.** This change does not move storage, and it does not add a unit record.
 
-- **Subjects.** Each `[[link]]` inside a unit's text, each typed relation from a rich unit to a page, and each Entity name the unit's text names become subjects of that unit. Each is recorded at unit grain, labelled by origin. The page-level `links_to` and `mentions` edges keep their meaning.
-- **`graph_unit_subjects`.** A new derived table holds those subjects, indexed by subject. The table holds nothing about currency. A link to a thing that has no page is kept by name, so a page created later finds it.
+- **Subjects.** Each `[[link]]` inside a unit's text, each authored unit relation to a page other than a citation, and each Entity name the unit's text names become subjects of that unit. Each is recorded at unit grain, labelled by origin. The page-level `links_to` and `mentions` edges keep their meaning.
+- **`graph_unit_subjects`.** A new derived table indexes text links and names. The existing typed edges gain an index for the same read. Neither index decides currency. A link to a thing that has no page is kept by name, so a page created later finds it.
 - **`units_concerning(subject)`.** One indexed read returns every unit that concerns a page, through its title and aliases, whichever note holds the unit:
   - each unit carries the working set's own currency answers for it: its lifecycle class (live, pending, superseded, retired or abandoned), whether it is history, and its successor when superseded;
   - each unit carries its dates and its source, at the grain it exists;
-  - a withheld unit is absent without a trace;
+  - callers who cannot list unit references get the same unavailable result as for the units of one page;
   - partial coverage is stated.
 - **`read_page(part="about")`.** Agents get this read through `read_page`.
 - **Write fix.** A `create_note` refusal of an Entity field names the operation that creates an Entity. The `observe_memory` fix that accepts a full unit reference belongs to the uploads-and-saves programme; this change depends on it.
+- **Category choice.** Observation tools show agents the shipped category keys and explain when to select several.
 
 **Time, phase 1.**
 
 - A recall lead whose note is superseded or archived says so, as search hits already do. This is a label only: it carries no date, and ranking does not change.
-- The capture skill teaches three outcomes: a change in the world closes the old unit, a correction keeps what was believed, and a plan retires nothing.
+- The capture skill distinguishes a change in the world from a correction or a plan.
+- Agents can preview and record the old unit's last day through `edit_note`. Both unit reads show the dates and their precision.
 - `add-activation-temporal-currency` runs its last task and is archived.
 
 **Out of scope.**
@@ -42,7 +44,7 @@ Time has the same shape. A recall lead loses the currency its note declares, and
 ## Impact
 
 - **Specs.** `epistemic-graph`, `semantic-unit-retrieval`, `semantic-write-contract`, `context-activation` and `agent-bootstrap-contract`.
-- **Code.** `epistemic_graph` (subject rows, schema), `name_mentions` (the per-unit walk), a reader beside `unit_corrections`, `public_tools` (the Entity refusal), `read_page` (`about`), `working_set` and `find` (the superseded label), and the capture skill text in `_scaffold/_Schema`.
+- **Code.** `epistemic_graph` (subject rows, schema), `name_mentions` (the per-unit walk), a reader beside `unit_corrections`, `public_tools` (the Entity refusal, categories and dates), `observe_memory` (date edits and reads), `read_page` (`about`), `working_set` and `find` (the superseded label), and the capture skill text in `_scaffold/_Schema`.
 - **Migration.** The graph rows rebuild once, on owner version 16 after `type-units-with-several-categories` takes 15. Units are not re-embedded.
 - **Neighbours.**
   - `extend-anchored-unit-identity`: its non-goals hold.

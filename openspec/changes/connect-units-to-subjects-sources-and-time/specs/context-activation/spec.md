@@ -2,7 +2,7 @@
 
 ### Requirement: A recall lead that is history says so
 
-Each `task_context` candidate SHALL carry its page's `status` and the `history` verdict that the lifecycle status ordering gives for it. A superseded candidate SHALL also carry its successor. A successor that the egress guard withholds SHALL read as superseded, with no name. The label SHALL come from that ordering and the page's supersession links only. The label SHALL carry no date. The label SHALL NOT change ranking.
+Each page candidate SHALL carry effective `status` and lifecycle `history` in full and compact recall. The hook SHALL keep the label with its lead within the existing budget. A successor pointer SHALL mark the lead superseded even on an active page. Only authorized successor names and references MAY appear. The label SHALL carry no date and SHALL NOT affect ranking.
 
 #### Scenario: A candidate on an archived page says it is history
 
@@ -19,6 +19,12 @@ Each `task_context` candidate SHALL carry its page's `status` and the `history` 
 
 - **WHEN** a recall turn serves a superseded candidate whose successor the egress guard withholds
 - **THEN** the candidate reads superseded and carries no name or reference for the successor
+
+#### Scenario: The pointer overrides a stale page status
+
+- **WHEN** an active page points to its successor
+- **THEN** full and compact replies both mark the lead superseded
+- **AND** at the budget boundary the hook shows the lead with its label or omits both
 
 #### Scenario: A live candidate carries a false verdict
 
