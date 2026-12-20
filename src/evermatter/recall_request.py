@@ -1,10 +1,4 @@
-"""One recall request's scope: one policy and its per-request answers.
-
-A recall (``activate_context``, ``search``, ``ask_memory``) asks the same governance questions about many
-paths. Without this scope each check loaded and validated the policy again and repeated answers that cannot
-change inside one read. The scope holds them for the request and drops them when it ends, so a change made
-between two requests is what the next one reads.
-"""
+"""Reuse policy loads and derived answers while computing recall candidates."""
 
 from __future__ import annotations
 
@@ -16,17 +10,16 @@ from typing import Any, TypeVar
 
 _T = TypeVar("_T")
 
-#: The thread that opened the current recall request, or None outside one.
+#: The thread that opened the current computation scope, or None outside one.
 _OWNER: ContextVar[int | None] = ContextVar("evermatter_recall_request_owner", default=None)
 
 
 @contextmanager
 def request() -> Iterator[None]:
-    """Run one recall request in its scope; a nested call joins the scope already open.
+    """Share one policy while selecting candidates or compiling an activation packet.
 
-    Every check inside one request sees one policy, the one its first check loads; a policy change
-    takes effect at the next request. Only a read opens this scope, as for
-    ``policy.request_policy_snapshot``.
+    Release and reply attachments need live policy after this scope closes. A
+    slice compiled inside a map must suspend the snapshot for its own guard.
     """
     if _OWNER.get() is not None:
         yield
@@ -42,14 +35,14 @@ def request() -> Iterator[None]:
 
 
 def active() -> bool:
-    """Whether this thread runs inside the recall request that it opened."""
+    """Whether this thread opened the current computation scope."""
     return _OWNER.get() == threading.get_ident()
 
 
 def memo(key: tuple[Any, ...], compute: Callable[[], _T]) -> _T:
-    """``compute()`` once per key for the rest of this recall request, and every time outside one.
+    """``compute()`` once per key inside this computation, and every time outside one.
 
-    The answer lives in the request's policy snapshot (``policy.request_snapshot_memo``), so a write's
+    The answer lives in the policy snapshot (``policy.request_snapshot_memo``), so a write's
     decisions, which leave that snapshot, compute afresh. Only the thread that opened the request keeps
     an answer; a failure is never kept.
     """
