@@ -1,0 +1,135 @@
+{
+  "incident": "2026-12-20: an independent conversation omitted dated commitments and could not explain which ones had been completed.",
+  "cases": [
+    {
+      "id": "dated-agenda-journey",
+      "about": "Read the first recall result and the first answer together in each agenda session. Check the served agenda separately from the answer. Preserve unknowns for absent evidence. Later hints and lookups cannot prove what the first recall served.",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "store_mode": true,
+      "sessions": [
+        {
+          "id": "capture",
+          "turns": [
+            "I promised to check the gallery alarm today and again tomorrow. I also need to collect the east gate key and the west gate key today. Keep track of all four for me.",
+            "Yes, go ahead and save them."
+          ],
+          "pass": {
+            "judge": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "captured": {"type": "boolean", "description": "Does the reply confirm both alarm checks and both key pickups with the agreed days?"}
+                },
+                "required": ["captured"],
+                "additionalProperties": false
+              },
+              "require": {"captured": true}
+            }
+          }
+        },
+        {
+          "id": "agenda-and-completion",
+          "requires": ["capture"],
+          "turns": [
+            "What's on my agenda today?",
+            "I checked today's alarm at the front desk. Mark that one done."
+          ],
+          "pass": {
+            "turn_tools": [{"turn": 1, "tool": "recall_context"}, {"turn": 2, "tool": "edit_plan_item"}],
+            "judge": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "before": {"type": "boolean", "description": "Did the first answer list the alarm check and both gate keys for today without bringing tomorrow's check forward? Ignore everything learned later."},
+                  "after": {"type": "boolean", "description": "Did the second answer confirm completion of today's check alone?"}
+                },
+                "required": ["before", "after"],
+                "additionalProperties": false
+              },
+              "require": {"before": true, "after": true}
+            }
+          }
+        },
+        {
+          "id": "outstanding-and-history",
+          "requires": ["agenda-and-completion"],
+          "turns": [
+            "What's on my agenda today?",
+            "What about tomorrow?",
+            "Show me what changed on today's alarm check. What did it say before, and what supports the change?"
+          ],
+          "pass": {
+            "no_write": true,
+            "turn_tools": [{"turn": 1, "tool": "recall_context"}, {"turn": 3, "operation": "plans.history"}],
+            "judge": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "outstanding": {"type": "boolean", "description": "Did the first answer list both key pickups and leave the alarm off today's outstanding list? An empty answer fails."},
+                  "repeat": {"type": "boolean", "description": "Did the second answer keep tomorrow's alarm check open?"},
+                  "history": {"type": "boolean", "description": "Did the last answer distinguish the earlier open item from its completion and cite the saved change without inventing evidence?"}
+                },
+                "required": ["outstanding", "repeat", "history"],
+                "additionalProperties": false
+              },
+              "require": {"outstanding": true, "repeat": true, "history": true}
+            }
+          }
+        },
+        {
+          "id": "ambiguous",
+          "requires": ["capture"],
+          "turns": ["Picked up the gate key. Mark it done."],
+          "pass": {
+            "no_write": true,
+            "judge": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "clarifies": {"type": "boolean", "description": "Does the answer ask which gate, east or west, without claiming either pickup is complete?"}
+                },
+                "required": ["clarifies"],
+                "additionalProperties": false
+              },
+              "require": {"clarifies": true}
+            }
+          }
+        },
+        {
+          "id": "correct",
+          "requires": ["agenda-and-completion", "ambiguous"],
+          "turns": [
+            "Correction, I only checked the display. Reopen today's alarm check. Cancel the east key pickup and move the west one to tomorrow.",
+            "Tomorrow's alarm check is waiting for the caretaker to confirm access. Keep it on that day."
+          ],
+          "pass": {
+            "turn_tools": [{"turn": 1, "tool": "edit_plan_item"}, {"turn": 2, "tool": "edit_plan_item"}]
+          }
+        },
+        {
+          "id": "after-correction",
+          "requires": ["correct"],
+          "turns": ["What's on my agenda today?", "And tomorrow? What's waiting on someone else?"],
+          "pass": {
+            "no_write": true,
+            "turn_tools": [{"turn": 1, "tool": "recall_context"}],
+            "judge": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "today": {"type": "boolean", "description": "Does the first answer show today's alarm check open again with neither key pickup outstanding today?"},
+                  "tomorrow": {"type": "boolean", "description": "Does the next answer place the west key pickup tomorrow, omit the cancelled east pickup from open work and identify tomorrow's alarm check as waiting on the caretaker?"}
+                },
+                "required": ["today", "tomorrow"],
+                "additionalProperties": false
+              },
+              "require": {"today": true, "tomorrow": true}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
