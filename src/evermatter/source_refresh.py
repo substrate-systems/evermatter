@@ -1647,8 +1647,12 @@ def _unmarked(row: connected_sources.Provider, block: Mapping[str, Any]) -> str:
     since = block.get("unmarked_duplicates_from")
     if not isinstance(since, str):
         return ""
-    return (f" Some {row.label} plays from {since} on that two apps both reported still count twice in totals; each "
-            "refresh marks more of them.")
+    spec = row.duplicates
+    # The matching rule in one clause: without it, models test for identical timestamps and report no repeats.
+    rule = (f": two apps report one listen of the same track up to {spec.window_seconds} seconds apart, each naming "
+            f"its own {spec.client}" if spec is not None else "")
+    return (f" Some {row.label} plays from {since} on may still count twice in totals{rule}; each refresh marks more "
+            "of them.")
 
 
 def _covered(vault_root: Path, row: connected_sources.Provider, reply: dict[str, Any]) -> dict[str, Any]:
