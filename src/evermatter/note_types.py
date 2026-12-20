@@ -990,6 +990,14 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
             "or give this save a note type that is not a skill."
         )
     valid = list(basis.keys(lambda note_type: writable(note_type) or agent_skill(note_type)))
+    if definition is not None and entity_role(definition):
+        # The type list alone sent an agent to `profile`, the owner's own page, for a fact about another person.
+        return (
+            f"note_type {value!r} is an entity page, which create_note does not write. Find the entity with "
+            "inspect_memory operation=\"connections.resolve_entity\"; add the fact to it with "
+            f"{capabilities.active_tools_text('observe_memory')}, or create it with manage_memory "
+            "operation=\"connections.create_entity\" when no entity matches."
+        )
     if definition is None and (category := _line_category(basis, value)) is not None:
         # A stated decision or constraint lands as a line on its subject's page (where recall's
         # standing-rules block reads it), not as a page; the type list alone sent agents to a note-only fallback.
