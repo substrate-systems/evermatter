@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from membench.outcome import billing, record
+from membench.outcome import billing, record, workspace
 from membench.outcome.incidents.store import OPERATOR_ENV, store_unit
 from membench.outcome.vault import (
     judge,
@@ -226,7 +226,14 @@ def test_a_held_out_case_file_is_refused_unless_the_run_is_a_decision_run(tmp_pa
 
     with pytest.raises(suite.SuiteError, match="held-out"):
         suite.load(config)
-    assert [c["id"] for c in suite.load(config, decision_run=True).cases] == ["w1", "h1"]
+    with pytest.raises(suite.SuiteError, match="released fixture receipt"):
+        suite.load(config, decision_run=True)
+    verified = {file: workspace.sha256_of(file) for file in (working, sealed)}
+    decision = suite.load(config, decision_run=True, verified_fixtures=verified)
+    assert [c["id"] for c in decision.cases] == ["w1", "h1"]
+    sealed.write_text("invalid JSON")
+    with pytest.raises(suite.SuiteError, match="differs from the verified fixture receipt"):
+        suite.load(config, decision_run=True, verified_fixtures=verified)
 
 
 def _case(case_id: str, refs: list[str], *, ambiguous: bool = False, facts: int = 1) -> dict:

@@ -500,14 +500,22 @@ def check_embedding_search(vault: Path, turn: str) -> None:
         raise ReachError("the seed could not serve a semantic hit; index the frozen vault before capture")
 
 
-def snapshot_digest(vault: Path) -> str:
+def snapshot_digest(vault: Path, *, skip: tuple[str, ...] = ()) -> str:
     """One digest of every file's path and bytes, so arms can show they read the same snapshot wherever it lies."""
+    vault = Path(vault)
+    if vault.is_symlink() or not vault.is_dir():
+        raise ReachError("the snapshot root must be a real directory")
     digest = hashlib.sha256()
-    for path in sorted(Path(vault).rglob("*")):
+    for path in sorted(vault.rglob("*")):
         if path.is_symlink():
-            raise ReachError("the vault snapshot contains a symlink; supply a self-contained snapshot")
+            raise ReachError(
+                "the vault snapshot contains a symlink; supply a self-contained snapshot"
+            )
+        relative_path = path.relative_to(vault)
+        if relative_path.parts[0] in skip:
+            continue
         if path.is_file():
-            relative = path.relative_to(vault).as_posix().encode()
+            relative = relative_path.as_posix().encode()
             digest.update(len(relative).to_bytes(8, "big"))
             digest.update(relative)
             digest.update(bytes.fromhex(_file_digest(path)))

@@ -9,8 +9,12 @@ root)::
                               "records": "<sqlite>", "embedding_seed": "<dir>"}},
       "case_files": ["<cases.json>", ...],
       "heldout": ["<sealed case file>", ...],
-      "impact": [{"file": "<capture file of per-reference rows>", "arm": "<key in that file>"}, ...]
+      "impact": [{"file": "<capture file of per-reference rows>", "arm": "<key in that file>"}, ...],
+      "builds": {"subject-pages": "<digest of a finished pages build>"}
     }
+
+``builds`` is optional. It names frozen inputs built once beside the suite's runs; an arm whose row in the
+arms table carries ``build`` refuses to prepare until the matching digest is set here.
 
 ``heldout`` lists sealed case files by path. Loading refuses a case file on that list unless the call is a
 decision run, and never reads a listed file otherwise.
@@ -24,6 +28,8 @@ import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from recall_parity import reach
 
 from ..workspace import RUN_ROOT
 
@@ -46,7 +52,8 @@ def config_path() -> Path:
 
 
 def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 @dataclass(frozen=True)
@@ -56,7 +63,10 @@ class Suite:
     cases: list[dict]
     #: The SHA-256 of the configuration and of every file it names, other than the frozen inputs.
     digests: dict[str, str] = field(default_factory=dict)
+    #: Verified per-reference rows from the configured impact captures.
     impact: list[dict] = field(default_factory=list)
+    #: Frozen inputs built once outside any run, by build name: currently only ``subject-pages``.
+    builds: dict[str, str] = field(default_factory=dict)
 
 
 def _case_problem(case: object) -> str | None:
@@ -77,32 +87,104 @@ def _case_problem(case: object) -> str | None:
     return None
 
 
-def load(path: Path | None = None, *, decision_run: bool = False) -> Suite:
-    """Read and check the configuration and every case it names; refuse a held-out case file outside a decision run."""
+def _config(path: Path | None = None) -> tuple[Path, dict, bytes]:
     path = path or config_path()
     if not path.is_file():
         raise SuiteError(
             f"no vault-suite configuration at {path}; set {CONFIG_ENV} to the private file"
         )
-    config = json.loads(path.read_text(encoding="utf-8"))
+    raw = path.read_bytes()
+    return path, json.loads(raw), raw
+
+
+def _checked_inputs(config: dict) -> dict[str, dict[str, str]]:
     inputs = config.get("inputs") or {}
     for name, entry in inputs.items():
         missing = [key for key in INPUT_KEYS if not entry.get(key)]
         if missing:
             raise SuiteError(f"inputs {name!r} lacks {', '.join(missing)}")
-    digests = {"config": _digest(path)}
-    # Compared by resolved path alone, so a sealed file is never opened to be recognised.
+    return inputs
+
+
+def _refuse_case_inputs(entry: dict, case_paths: set[Path]) -> None:
+    vault, seed = [Path(entry[key]).resolve() for key in ("vault", "embedding_seed")]
+    records = Path(entry["records"]).resolve()
+    if any(
+        case == records or case.is_relative_to(vault) or case.is_relative_to(seed)
+        for case in case_paths
+    ):
+        raise SuiteError("keep case files outside the frozen inputs")
+
+
+def load_build_inputs(name: str, path: Path | None = None) -> dict[str, str]:
+    """Read the input entry and check case paths without opening those files."""
+    path, config, _raw = _config(path)
+    inputs = _checked_inputs(config)
+    if name not in inputs:
+        raise SuiteError(f"the configuration has no inputs {name!r}")
+    private_paths = {
+        Path(file).resolve()
+        for file in (
+            path,
+            *(config.get("case_files") or []),
+            *(config.get("heldout") or []),
+            *(row["file"] for row in config.get("impact") or []),
+        )
+    }
+    _refuse_case_inputs(inputs[name], private_paths)
+    return inputs[name]
+
+
+def load(
+    path: Path | None = None,
+    *,
+    decision_run: bool = False,
+    verified_fixtures: dict[Path, str] | None = None,
+    required_fixtures: frozenset[Path] = frozenset(),
+) -> Suite:
+    """Load configured cases and impact captures, verifying receipt-bound bytes before parsing."""
+    if decision_run and verified_fixtures is None:
+        raise SuiteError("verify the released fixture receipt before loading decision cases")
+    path, config, raw = _config(path)
+    inputs = _checked_inputs(config)
+    digests = {"config": hashlib.sha256(raw).hexdigest()}
+    # Resolve aliases before opening case data, including impact captures.
     heldout = {Path(name).resolve() for name in config.get("heldout") or []}
+    for entry in inputs.values():
+        _refuse_case_inputs(entry, heldout)
+    impact = config.get("impact") or []
+    if any(Path(entry["file"]).resolve() in heldout for entry in impact):
+        raise SuiteError("a held-out case file cannot be used as an impact capture")
+    configured = {Path(file).resolve() for file in config.get("case_files") or []}
+    if decision_run and verified_fixtures is not None:
+        fixtures = configured | {Path(entry["file"]).resolve() for entry in impact}
+        if (
+            not heldout
+            or not heldout <= configured
+            or not required_fixtures <= fixtures <= verified_fixtures.keys()
+        ):
+            raise SuiteError(
+                "the configuration must serve every required fixture and the released receipt must cover the sealed set"
+            )
+
+    def read_fixture(file: Path, key: str) -> object:
+        content = file.read_bytes()
+        digest = hashlib.sha256(content).hexdigest()
+        if verified_fixtures is not None and digest != verified_fixtures.get(file.resolve()):
+            raise SuiteError(f"{file.name} differs from the verified fixture receipt")
+        digests[key] = digest
+        return json.loads(content)
+
     cases: list[dict] = []
     seen: set[str] = set()
-    for name in config.get("case_files") or []:
+    for index, name in enumerate(config.get("case_files") or []):
         case_file = Path(name)
         if case_file.resolve() in heldout and not decision_run:
             raise SuiteError(
                 f"{case_file.name} is a held-out case file; only a decision run (--decision-run) reads it"
             )
-        digests[case_file.name] = _digest(case_file)
-        for case in json.loads(case_file.read_text(encoding="utf-8")):
+        digest_key = f"case:{index}:{case_file.name}"
+        for case in read_fixture(case_file, digest_key):
             if problem := _case_problem(case):
                 raise SuiteError(f"a case in {case_file.name} {problem}")
             if case["id"] in seen:
@@ -111,28 +193,43 @@ def load(path: Path | None = None, *, decision_run: bool = False) -> Suite:
             cases.append(case)
     if not cases:
         raise SuiteError(f"{path} names no case file with cases")
-    impact = config.get("impact") or []
-    for entry in impact:
-        digests[f"impact:{Path(entry['file']).name}:{entry['arm']}"] = _digest(Path(entry["file"]))
-    return Suite(path, inputs, cases, digests, impact)
+    impact_rows = []
+    for index, entry in enumerate(impact):
+        file = Path(entry["file"])
+        impact_rows.extend(
+            read_fixture(file, f"impact:{index}:{file.name}:{entry['arm']}")[entry["arm"]]
+        )
+    builds = config.get("builds") or {}
+    if not isinstance(builds, dict) or not all(
+        isinstance(name, str) and isinstance(digest, str) for name, digest in builds.items()
+    ):
+        raise SuiteError("the configuration's builds object must map build names to digest strings")
+    return Suite(path, inputs, cases, digests, impact_rows, builds)
+
+
+def frozen_identity(entry: dict[str, str]) -> dict[str, str]:
+    """Verify the frozen vault and name the exact Records and semantic seed bytes."""
+    records = Path(entry["records"])
+    if records.is_symlink() or not records.is_file():
+        raise SuiteError("the frozen Records input must be a real file")
+    if any(records.with_name(records.name + suffix).exists() for suffix in ("-wal", "-journal")):
+        raise SuiteError("checkpoint the frozen Records input before using it")
+    try:
+        snapshot = reach.snapshot_digest(Path(entry["vault"]))
+        seed = reach.snapshot_digest(Path(entry["embedding_seed"]))
+    except reach.ReachError as error:
+        raise SuiteError(str(error)) from error
+    if snapshot != entry["snapshot_sha256"]:
+        raise SuiteError("the vault snapshot's bytes differ from the configured digest")
+    return {"snapshot_sha256": snapshot, "records": _digest(records), "embedding_seed": seed}
 
 
 def input_digests(suite: Suite, names: set[str]) -> dict[str, dict[str, str]]:
-    """The SHA-256 of each named input's Records store and semantic-index seed, so a run's calls share them.
+    return {name: frozen_identity(suite.inputs[name]) for name in sorted(names)}
 
-    The vault is checked against its configured digest when an arm prepares its copy.
-    """
-    out = {}
-    for name in sorted(names):
-        entry = suite.inputs[name]
-        seed = hashlib.sha256()
-        for file in sorted(p for p in Path(entry["embedding_seed"]).rglob("*") if p.is_file()):
-            seed.update(file.relative_to(entry["embedding_seed"]).as_posix().encode() + b"\0")
-            with file.open("rb") as handle:
-                for block in iter(lambda: handle.read(1 << 20), b""):
-                    seed.update(block)
-        out[name] = {"records": _digest(Path(entry["records"])), "embedding_seed": seed.hexdigest()}
-    return out
+
+def primary_arm() -> dict:
+    return next(row for row in json.loads(ARMS_FILE.read_text()) if row["code"] == "S")
 
 
 def arms(codes: list[str] | None, suite: Suite) -> list[dict]:
@@ -152,6 +249,13 @@ def arms(codes: list[str] | None, suite: Suite) -> list[dict]:
             raise SuiteError(
                 f"arm {row['code']} names surface {row.get('surface')!r}; the suite plays {' or '.join(SURFACES)}"
             )
+        if row.get("build"):
+            from .pages import BUILD_SUBJECT_PAGES
+
+            if row["build"] != BUILD_SUBJECT_PAGES:
+                raise SuiteError(
+                    f"arm {row['code']} names build {row['build']!r}; the suite builds {BUILD_SUBJECT_PAGES}"
+                )
     return chosen
 
 
@@ -170,9 +274,8 @@ def select(
     """
     if captures is None:
         captures = defaultdict(list)
-        for entry in suite.impact:
-            for row in json.loads(Path(entry["file"]).read_text(encoding="utf-8"))[entry["arm"]]:
-                captures[row["case"]].append(row)
+        for row in suite.impact:
+            captures[row["case"]].append(row)
     selected, served_group, excluded = [], [], []
     for case in suite.cases:
         rows = captures.get(case["id"]) or []

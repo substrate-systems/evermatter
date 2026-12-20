@@ -1,4 +1,4 @@
-"""``membench outcome vault {select,run,report,trace,seed}``: the vault suite's commands.
+"""``membench outcome vault {select,run,report,trace,seed,build-pages,mde,compare}``: the vault suite's commands.
 
 Also runs as ``python -m membench.outcome.vault`` from the repository root with ``PYTHONPATH=benchmarks:src``.
 ``EVERMATTER_OUTCOME_VAULT_CONFIG`` names the private configuration (``suite.py``) and ``EVERMATTER_OUTCOME_ROOT`` the
@@ -14,9 +14,10 @@ from pathlib import Path
 
 from .. import billing
 from ..isolation import ACTOR_EFFORT, ACTOR_MODEL
-from ..judging import DEFAULT_MODELS, JudgeSpec
+from ..judging import DECISION_JUDGE, DEFAULT_MODELS, JudgeSpec
 from ..workspace import admit_disk
-from . import judge, report, run, seed, suite, trace
+from . import compare as compare_runs
+from . import judge, pages, report, run, seed, suite, trace
 
 
 def _positive(text: str) -> int:
@@ -27,7 +28,9 @@ def _positive(text: str) -> int:
 
 
 def cmd_select(args: argparse.Namespace) -> int:
-    selected, served, excluded = suite.select(suite.load(decision_run=args.decision_run))
+    receipt = run.decision_gate() if args.decision_run else None
+    the_suite = run.decision_suite(receipt) if receipt is not None else suite.load()
+    selected, served, excluded = suite.select(the_suite)
     print(f"selected {len(selected)}: {' '.join(case['id'] for case in selected)}")
     for row in served:
         print(f"{suite.SERVED_GROUP} {row['id']}: {row['reason']}")
@@ -38,20 +41,59 @@ def cmd_select(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     admit_disk()
-    run_dir = run.run(
-        args.run_id,
-        codes=args.arms,
-        case_ids=args.case,
-        limit=args.limit,
-        total_budget_usd=args.total_budget_usd,
-        model=args.model,
-        effort=args.effort,
-        budget_usd=args.budget_usd,
-        timeout=args.timeout,
-        keep_work=args.keep_work,
-        decision_run=args.decision_run,
-    )
+    try:
+        run_dir = run.run(
+            args.run_id,
+            codes=args.arms,
+            case_ids=args.case,
+            limit=args.limit,
+            total_budget_usd=args.total_budget_usd,
+            model=args.model,
+            effort=args.effort,
+            budget_usd=args.budget_usd,
+            timeout=args.timeout,
+            keep_work=args.keep_work,
+            decision_run=args.decision_run,
+            comparison_draw=args.comparison_draw,
+            worthwhile_effect=args.worthwhile_effect,
+        )
+    except pages.BuildError as error:
+        raise SystemExit(str(error)) from error
     print(f"next: membench outcome vault report --run-id {args.run_id}  ({run_dir})")
+    return 0
+
+
+def cmd_build_pages(args: argparse.Namespace) -> int:
+    inputs = suite.load_build_inputs(args.inputs)
+    settings = pages.BuildSettings(
+        subjects=args.subjects,
+        subjects_per_pass=args.subjects_per_pass,
+        budget_usd_per_pass=args.budget_usd_per_pass,
+    )
+    try:
+        built = pages.build_pages(
+            inputs,
+            suite.primary_arm()["env"],
+            settings,
+            total_budget_usd=args.total_budget_usd,
+            model=args.model,
+            effort=args.effort,
+        )
+    except pages.BuildError as error:
+        raise SystemExit(str(error)) from error
+    digest = json.loads((built / "build.json").read_text())["digest"]
+    print(f"built subject pages: {built}")
+    print(f'next: set "builds": {{"subject-pages": "{digest}"}} in the configuration')
+    return 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    print(compare_runs.compare(args.a, args.b))
+    return 0
+
+
+def cmd_mde(args: argparse.Namespace) -> int:
+    print(compare_runs.mde(args.cases, args.draws, args.paired_sd))
     return 0
 
 
@@ -61,25 +103,38 @@ def changed_digests(stored: dict[str, str], now: dict[str, str]) -> list[str]:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
+    receipt = run.decision_gate() if args.decision_run else None
     spec = JudgeSpec.of(args.judge, args.judge_model, args.judge_effort, args.judge_exe)
     if spec.backend == "claude" and billing.declared() != billing.DEFAULT:
         raise SystemExit(f"the judge runs on the subscription; unset {billing.ENV_VAR}")
+    if receipt is not None and (spec.backend, spec.model) != DECISION_JUDGE:
+        raise SystemExit("use the released decision judge")
     if args.rejudge_sample == spec.backend:
         raise SystemExit(
             f"--rejudge-sample is a second judge, and {spec.backend} is this report's own; name the other backend"
         )
     run_dir = run.run_dir_of(run.check_run_id(args.run_id))
-    the_suite = suite.load(decision_run=args.decision_run)
-    stored = json.loads((run_dir / "outcome.json").read_text())["digests"]
-    if changed := changed_digests(stored, the_suite.digests):
+    outcome = json.loads((run_dir / "outcome.json").read_text())
+    if bool(outcome.get("decision_run")) != args.decision_run or outcome.get("gate") != receipt:
+        raise SystemExit(
+            "use the same decision receipt and --decision-run setting as the saved run"
+        )
+    the_suite = run.decision_suite(receipt) if receipt is not None else suite.load()
+    frozen_builds = report.checked_builds(outcome)
+    if changed := changed_digests(outcome["digests"], the_suite.digests):
+        if receipt is not None:
+            raise SystemExit(
+                "repeat the decision draw with its released fixtures and configuration"
+            )
         # Verdicts are tied to what the judge read, so a changed key is judged again; the report says why.
         print(
             f"changed since the run: {', '.join(changed)}; answers whose key changed are judged again"
         )
     cases = {case["id"]: case for case in the_suite.cases}
     judge.judge(run_dir, spec, cases, args.jobs)
-    built = report.build(run_dir, cases)
+    built = report.build(run_dir, cases, frozen_builds=frozen_builds)
     built["changed_since_run"] = changed
+    built["digests"] = the_suite.digests
     text = report.markdown(built)
     (run_dir / "report.md").write_text(text)
     report_file = run_dir / "report.json"
@@ -95,11 +150,20 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_trace(args: argparse.Namespace) -> int:
+    receipt = run.decision_gate() if args.decision_run else None
     run_dir = run.run_dir_of(run.check_run_id(args.run_id))
-    the_suite = suite.load(decision_run=args.decision_run)
+    outcome = json.loads((run_dir / "outcome.json").read_text())
+    if bool(outcome.get("decision_run")) != args.decision_run or outcome.get("gate") != receipt:
+        raise SystemExit(
+            "use the same decision receipt and --decision-run setting as the saved run"
+        )
+    the_suite = run.decision_suite(receipt) if receipt is not None else suite.load()
     case = {c["id"]: c for c in the_suite.cases}[args.case]
-    arms = {a["code"]: a for a in json.loads((run_dir / "outcome.json").read_text())["arms"]}
-    vault = Path(the_suite.inputs[arms[args.arm]["inputs"]]["vault"])
+    arm = next(arm for arm in outcome["arms"] if arm["code"] == args.arm)
+    built = report.checked_builds(outcome).get(args.arm)
+    vault = (
+        built[0] / "golden" / "vault" if built else Path(the_suite.inputs[arm["inputs"]]["vault"])
+    )
     verdict = None
     unblinding = run_dir / "unblinding.json"
     if unblinding.exists():
@@ -168,7 +232,7 @@ def add(top: argparse.ArgumentParser) -> None:
     p_run.add_argument(
         "--case",
         action="append",
-        help="a playable case id; repeat for more (default: all playable)",
+        help="a selected or served case id; repeat for more (default: all selected cases)",
     )
     p_run.add_argument("--limit", type=_positive)
     p_run.add_argument("--model", default=ACTOR_MODEL)
@@ -184,9 +248,52 @@ def add(top: argparse.ArgumentParser) -> None:
     )
     p_run.add_argument("--timeout", type=float, default=run.SESSION_TIMEOUT_SECONDS)
     p_run.add_argument(
+        "--worthwhile-effect",
+        type=float,
+        default=run.WORTHWHILE_EFFECT,
+        help="the smallest per-case score difference the comparison is meant to detect",
+    )
+    p_run.add_argument(
         "--keep-work", action="store_true", help="keep each arm's working copy after its cases"
     )
+    p_run.add_argument(
+        "--comparison-draw",
+        metavar="BUILD_DIGEST",
+        help="play all development groups on one arm with the same checked build named by both arms",
+    )
     held_out(p_run)
+    p_build = sub.add_parser(
+        "build-pages", help="build arm W's subject pages once as a reusable frozen input"
+    )
+    p_build.add_argument("--inputs", default="snapshot", help="the configuration's inputs entry")
+    p_build.add_argument("--subjects", type=_positive, default=pages.BuildSettings().subjects)
+    p_build.add_argument(
+        "--subjects-per-pass", type=_positive, default=pages.BuildSettings().subjects_per_pass
+    )
+    p_build.add_argument(
+        "--budget-usd-per-pass", type=float, default=pages.BuildSettings().budget_usd_per_pass
+    )
+    p_build.add_argument(
+        "--total-budget-usd", type=float, required=True, help="cap for the full build"
+    )
+    p_build.add_argument("--model", default=ACTOR_MODEL)
+    p_build.add_argument("--effort", default=ACTOR_EFFORT)
+    p_compare = sub.add_parser("compare", help="pair finished single-arm runs after the fact")
+    p_compare.add_argument(
+        "--a", nargs="+", required=True, help="arm S run ids; each run is one draw"
+    )
+    p_compare.add_argument(
+        "--b", nargs="+", required=True, help="arm W run ids paired in the same order as S"
+    )
+    p_mde = sub.add_parser("mde", help="state the effect a planned paired comparison can detect")
+    p_mde.add_argument(
+        "--paired-sd",
+        type=float,
+        action="append",
+        help="hypothetical SD of paired case differences",
+    )
+    p_mde.add_argument("--cases", type=_positive, required=True)
+    p_mde.add_argument("--draws", type=_positive, required=True)
     p_report = sub.add_parser("report", help="judge the answers and write the report")
     p_report.add_argument("--run-id", required=True)
     p_report.add_argument("--judge", choices=sorted(DEFAULT_MODELS), default="claude")
@@ -222,6 +329,9 @@ def add(top: argparse.ArgumentParser) -> None:
 COMMANDS = {
     "select": cmd_select,
     "run": cmd_run,
+    "build-pages": cmd_build_pages,
+    "compare": cmd_compare,
+    "mde": cmd_mde,
     "report": cmd_report,
     "trace": cmd_trace,
     "seed": cmd_seed,

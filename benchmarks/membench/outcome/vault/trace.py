@@ -94,6 +94,8 @@ def extract(transcript: Path, result_chars: int | None = RESULT_CHARS) -> dict:
             )
         elif kind == "result":
             out["answer"] = event.get("result")
+            if "structured_output" in event:
+                out["structured_output"] = event["structured_output"]
             out["result_subtypes"].append(event.get("subtype"))
             out["results"].append(
                 {

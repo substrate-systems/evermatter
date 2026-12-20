@@ -41,6 +41,7 @@ from evermatter import vault as product_vault
 
 from ..incidents.store import store_unit
 from ..isolation import REPO_ROOT, child_env, server_alive
+from ..workspace import RUN_DISK_GIB
 
 SIDE_MODULE = "membench.outcome.vault.state_side"
 BENCHMARKS = Path(__file__).resolve().parents[3]
@@ -429,7 +430,7 @@ def prepare(
     frozen_vault = Path(inputs["vault"])
     work.mkdir(parents=True)
     started = time.monotonic()
-    shutil.copytree(frozen_vault, work / "vault", copy_function=shutil.copy2)
+    shutil.copytree(frozen_vault, work / "vault", copy_function=shutil.copy2, symlinks=True)
     from recall_parity import reach
 
     digest = reach.snapshot_digest(work / "vault")
@@ -487,3 +488,13 @@ def prepare(
 def disk_bytes(directory: Path) -> int:
     """The bytes the files under ``directory`` hold."""
     return sum(size for size, _ in tree(directory).values())
+
+
+def preparation_disk_gib(inputs: Mapping[str, str]) -> float:
+    source_bytes = (
+        disk_bytes(Path(inputs["vault"]))
+        + disk_bytes(Path(inputs["embedding_seed"]))
+        + Path(inputs["records"]).stat().st_size
+    )
+    # Preparation keeps work and golden. Reserve a third input-sized allocation for the store and indexes.
+    return max(RUN_DISK_GIB, 3 * source_bytes / 2**30)

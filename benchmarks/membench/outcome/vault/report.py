@@ -26,7 +26,7 @@ from .. import billing, gate
 from ..epistemic.report import AGREEMENT_FLOOR
 from ..judging import JUDGE_FAMILY
 from ..stats import MIN_UNITS, paired_interval
-from . import judge, session_files, suite
+from . import judge, session_files, suite, trace
 
 SEED = judge.SEED
 #: Every actor session runs through the Claude CLI (``run.play``), so the actor is always of Claude's family.
@@ -131,6 +131,7 @@ def servings(run_dir: Path) -> dict[str, list[dict]]:
     for path in sorted(run_dir.glob("arms/*/serving.jsonl")):
         out[path.parent.name] = [
             {
+                "restore_seconds": (call.get("restore") or {}).get("seconds"),
                 "start_seconds": call.get("start_seconds"),
                 "warm_seconds": call.get("warm_seconds"),
                 "search_warm_seconds": call.get("search_warm_seconds"),
@@ -144,7 +145,86 @@ def servings(run_dir: Path) -> dict[str, list[dict]]:
     return out
 
 
-def build(run_dir: Path, cases: dict[str, dict]) -> dict:
+def checked_builds(outcome: dict) -> dict[str, tuple[Path, dict]]:
+    """Check the build an arm served before reading coverage or starting a judge."""
+    from . import pages
+
+    builds = {}
+    for arm in outcome["arms"]:
+        if arm.get("build"):
+            directory, record = pages.checked_build(arm["build"], arm.get("pages_digest"))
+            if (
+                record["source"] != outcome["input_digests"][arm["inputs"]]
+                or record["product_revision"] != outcome["product_revision"]
+                or record["arm_env"] != arm["env"]
+            ):
+                raise SystemExit(
+                    "the subject-pages build and saved run differ in inputs, revision or settings"
+                )
+            builds[arm["code"]] = directory, record
+    return builds
+
+
+def _links_decisive(page: dict, decisive_refs: list[str]) -> bool:
+    forms = {ref.removesuffix(".md") for ref in decisive_refs}
+    return any(link.removesuffix(".md") in forms for link in page["linked_notes"])
+
+
+def _opened_subject_page(run_dir: Path, session: dict, paths: set[str]) -> bool | None:
+    transcript = (
+        run_dir / "arms" / session["arm"] / "sessions" / session["case"] / "transcript.jsonl"
+    )
+    if not transcript.is_file():
+        return None
+    traced = trace.extract(transcript, result_chars=None)
+    unknown = not traced["results"]
+    for step in traced["steps"]:
+        tool = (step.get("tool") or "").rsplit("__", 1)[-1]
+        if tool != "read_page" or step.get("is_error"):
+            continue
+        try:
+            payload = json.loads(step.get("result") or "")
+        except json.JSONDecodeError:
+            unknown = True
+            continue
+        # The read reply names the resolved page even when the actor opened it by title or short id.
+        if isinstance(payload, dict) and "error" not in payload:
+            path = payload.get("path")
+            if isinstance(path, str) and path in paths:
+                return True
+            if not isinstance(path, str):
+                unknown = True
+    return None if unknown else False
+
+
+def build_rows(builds: dict[str, tuple[Path, dict]]) -> list[dict]:
+    """The one-off build evidence for each arm that served subject pages."""
+    rows = []
+    for arm, (_directory, record) in builds.items():
+        rows.append(
+            {
+                "arm": arm,
+                "build": "subject-pages",
+                "digest": record["digest"],
+                "status": "finished",
+                "subjects": len(record["subjects"]),
+                "pages": len(record["pages"]),
+                "removals": len(record["removals"]),
+                "existing_changed": len(record["existing_changed"]),
+                "page_type": record["page_type"],
+                "sessions": len(record["sessions"]),
+                "cost_usd": record["total_cost_usd"],
+            }
+        )
+    return rows
+
+
+def build(
+    run_dir: Path,
+    cases: dict[str, dict],
+    *,
+    frozen_builds: dict[str, tuple[Path, dict]] | None = None,
+) -> dict:
     outcome = json.loads((run_dir / "outcome.json").read_text())
     found = session_files.read(run_dir)
     sessions, attempts = found.current, found.earlier
@@ -154,9 +234,23 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
     verdict_of = {(u["case"], u["arm"]): first.get(item) for item, u in unblinding.items()}
     served = {row["id"] for row in outcome["selection"].get("served", [])}
     rows = []
+    if frozen_builds is None:
+        frozen_builds = checked_builds(outcome)
+    page_paths = {
+        arm: {page["path"] for page in record["pages"]}
+        for arm, (_directory, record) in frozen_builds.items()
+    }
     for session in sessions:
         case = cases[session["case"]]
         row = case_row(session, case, verdict_of.get((session["case"], session["arm"])))
+        built = frozen_builds.get(session["arm"])
+        if built is not None:
+            row["pages_link_decisive"] = any(
+                _links_decisive(page, case["decisive_refs"]) for page in built[1]["pages"]
+            )
+            row["opened_subject_page"] = _opened_subject_page(
+                run_dir, session, page_paths[session["arm"]]
+            )
         rows.append({**row, "group": group_of(case, served)})
     arm_codes = [arm["code"] for arm in outcome["arms"]]
     ablations = {arm["code"] for arm in outcome["arms"] if arm.get("ablation")}
@@ -209,6 +303,8 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
     current = costs(sessions, found.interrupted, cap)
     replaced = costs(attempts, found.interrupted_earlier, cap)
     walls = [s["wall_seconds"] for s in sessions if s.get("wall_seconds") is not None]
+    builds = build_rows(frozen_builds)
+    build_cost = round(sum(row["cost_usd"] for row in builds), 4)
     return {
         "label": gate.LABEL,
         # No family is released for this suite, so no run of it is decision evidence.
@@ -218,6 +314,8 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
         "model": outcome["model"],
         "effort": outcome["effort"],
         "budget_usd_per_session": outcome["budget_usd"],
+        "worthwhile_effect": outcome.get("worthwhile_effect"),
+        "bootstrap_seed": SEED,
         "billing_transport": outcome["billing"].get("transport"),
         "billing": billing.line(
             outcome["billing"]["actor"],
@@ -234,11 +332,15 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
         "headline": HEADLINE,
         "arms": per_arm,
         "pairs": pairs,
+        "builds": builds,
         "servings": servings(run_dir),
         "cost": {
             **current,
             # Earlier attempts of replayed cases: paid for, so they count in the run's total.
             "replaced_attempts": replaced,
+            "build_sessions": sum(row["sessions"] for row in builds),
+            # A pages build is a reusable input: its one-off cost is evidence beside the run, never part of the run total.
+            "one_off_build_cost_usd": build_cost,
             "total_cost_usd": round(current["cost_usd"] + replaced["cost_usd"], 4),
             "total_partial": current["partial"] or replaced["partial"],
             "wall_seconds_per_case": round(statistics.mean(walls), 1) if walls else None,
@@ -324,6 +426,16 @@ def markdown(report: dict) -> str:
         *_graph_notes(report),
         "",
         f"Headline: the {report['headline']} group.",
+    ]
+    for row in report.get("builds", []):
+        lines.append(
+            f"Build for arm {row['arm']} ({row['build']}, {row['status']}): "
+            f"{row['subjects']} subjects chosen, {row['pages']} pages written, "
+            f"{row['removals']} removed over cap, "
+            f"{row['existing_changed']} existing notes changed, page type {row['page_type']!r}; "
+            f"{row['sessions']} build sessions cost ${row['cost_usd']} once, outside this run's total."
+        )
+    lines += [
         "",
         "| arm | group | cases scored | mean share of key facts stated | 95% interval "
         "| contradicted facts per case | 95% interval |",
@@ -347,10 +459,23 @@ def markdown(report: dict) -> str:
             f"| {arm} | {a['contradicted_facts']} | {a['unanswered']} | {a['budget_stops']} | "
             f"{a['unknown']} | {a['undecided']} | {len(a['never_played'])} |"
         )
+
+    def effect_say(pair: dict) -> str:
+        interval = pair.get("ci95")
+        if (
+            pair.get("mean_difference") is None
+            or interval is None
+            or interval[0] <= 0 <= interval[1]
+        ):
+            return "; an effect is not shown"
+        return ""
+
     for name, pair in report["pairs"].items():
         lines.append(
-            f"\n{name}, description only: score {_interval(pair['score'])}; "
-            f"contradicted facts {_interval(pair['contradicted_facts'])}."
+            f"\n{name}, description only: score {_interval(pair['score'])}"
+            f"{effect_say(pair['score'])}; "
+            f"contradicted facts {_interval(pair['contradicted_facts'])}"
+            f"{effect_say(pair['contradicted_facts'])}."
         )
     replaced = cost["replaced_attempts"]
     cap = report["budget_usd_per_session"]
@@ -368,6 +493,10 @@ def markdown(report: dict) -> str:
     ]
     for arm, calls in report["servings"].items():
         for n, call in enumerate(calls, 1):
+            if call.get("restore_seconds") is not None:
+                lines.append(
+                    f"Arm {arm} restored its copy in {call['restore_seconds']} s before server start."
+                )
             lines.append(
                 f"Arm {arm} server start {n}: {call['start_seconds']} s "
                 f"(recall {call['warm_seconds']} s, then search {call['search_warm_seconds']} s"
@@ -376,17 +505,26 @@ def markdown(report: dict) -> str:
                 + (f"; fault: {call['fault']}" if call["fault"] else "")
                 + "."
             )
+    covered = [row for row in report["cases"] if "pages_link_decisive" in row]
+    if covered:
+        lines.append(
+            "Subject-page coverage diagnostics (link presence and opening are independent): "
+            f"{sum(row['pages_link_decisive'] for row in covered)}/{len(covered)} cases have a page linking a decisive reference; "
+            f"{sum(row['opened_subject_page'] is True for row in covered)}/{len(covered)} opened a subject page; "
+            f"{sum(row['opened_subject_page'] is None for row in covered)} have unknown opening coverage."
+        )
     lines += [
         "",
-        "| case | arm | group | state | facts stated | contradicted | tool calls | cost USD | session s | wall s |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| case | arm | group | state | facts stated | contradicted | tool calls | cost USD | session s | wall s | page links key | opened page |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in report["cases"]:
         stated = "-" if row["stated"] is None else f"{row['stated']}/{row['facts']}"
         contradicted = "-" if row["contradicted"] is None else row["contradicted"]
         lines.append(
             f"| {row['case']} | {row['arm']} | {row['group']} | {row['state']} | {stated} | {contradicted} | "
-            f"{row['tool_calls']} | {row['cost_usd']} | {row['seconds']} | {row['wall_seconds']} |"
+            f"{row['tool_calls']} | {row['cost_usd']} | {row['seconds']} | {row['wall_seconds']} | "
+            f"{row.get('pages_link_decisive', '-')} | {row.get('opened_subject_page', '-')} |"
         )
     selection = report["selection"]
     lines += [

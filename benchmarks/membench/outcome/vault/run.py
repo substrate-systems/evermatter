@@ -38,7 +38,7 @@ from epistemic.journeys.f27_replay import PLUGIN_DIR, actor_surface_flags, refus
 from evermatter import prominence, recall_summary
 from evermatter.client_config import place_learning_instruction
 
-from .. import billing, record
+from .. import billing, gate, record, workspace
 from ..clbench.run import ClaudeSession, LimitRejected, QuestionLog
 from ..incidents.server import loopback_mcp
 from ..incidents.store import store_unit
@@ -56,7 +56,9 @@ from ..workspace import RUN_ROOT
 from . import session_files, state, suite, trace
 
 #: What setup places in CLAUDE.md at the coding default level.
-SETUP_INSTRUCTION = prominence.user_instruction(prominence.default_for_context(prominence.CODING_CONTEXT))
+SETUP_INSTRUCTION = prominence.user_instruction(
+    prominence.default_for_context(prominence.CODING_CONTEXT)
+)
 
 PROMPT = "Today's date is {as_of}.\n\n{turn}"
 SERVER = "exomem"
@@ -67,6 +69,7 @@ SESSION_TIMEOUT_SECONDS = 900
 DEFAULT_BUDGET_USD = 1.0
 #: The CLI's result subtype when the session spent its budget cap (a closed set the CLI documents).
 BUDGET_STOP = "error_max_budget_usd"
+WORTHWHILE_EFFECT = 0.10
 #: What two calls on one run must share, besides the product and the CLI.
 RUN_KEYS = (
     "model",
@@ -77,8 +80,14 @@ RUN_KEYS = (
     "input_digests",
     "arms",
     "decision_run",
+    "comparison_draw",
+    "gate",
     # A resumed call in a shell that lost the declaration would bill the other source: one run never mixes them.
     "billing",
+    "worthwhile_effect",
+    "exomem_version",
+    "total_budget_usd",
+    "timeout",
 )
 #: A full vault's server finishes its warm-up and then loads the corpus matrix on CPU after recall answers,
 #: so search waits on its own, longer budget; a copy whose search never settles leaves the arm's call unplayed.
@@ -399,7 +408,9 @@ def _mint(work: Path, arm_env: dict):
     return minter(REPO_ROOT, work, arm_env)
 
 
-def converge_served_copy(vault: Path, unit, arm_env: Mapping[str, str] | None) -> dict:
+def converge_served_copy(
+    vault: Path, unit, arm_env: Mapping[str, str] | None, *, fresh_sweep: bool = True
+) -> dict:
     """Let the product server reconcile a copied store once, before the prepared baseline is kept.
 
     The copied Records store and the frozen projection files come from different custodies. Only the serving
@@ -409,7 +420,9 @@ def converge_served_copy(vault: Path, unit, arm_env: Mapping[str, str] | None) -
     for it to import, while its completed sweep marker is itself a store write.
     """
     env = unit.environment(arm_env)
-    since = datetime.now(UTC).isoformat(timespec="seconds")
+    # Only an imported copy mixes custodians. Governed writes on a prepared store need its queues
+    # and views settled, without waiting for a second census of files the builder cannot edit.
+    since = datetime.now(UTC).isoformat(timespec="seconds") if fresh_sweep else ""
     with loopback_mcp(
         vault.parent,
         REPO_ROOT,
@@ -519,9 +532,10 @@ def play(
     effort: str,
     budget_usd: float,
     timeout: float,
+    work: Path | None = None,
 ) -> dict:
     """One case's session on the arm's settled server; returns its session record."""
-    work = arm_dir / "work"
+    work = work if work is not None else arm_dir / "work"
     started = time.monotonic()
     session_dir = arm_dir / "sessions" / case["id"]
     session_dir.mkdir(parents=True, exist_ok=True)
@@ -648,6 +662,10 @@ def run_arm(
     cases: list[dict],
     the_suite: suite.Suite,
     budget: Budget,
+    *,
+    input_identity: dict | None = None,
+    frozen_build: tuple[Path, dict] | None = None,
+    keep_work: bool = False,
     **play_args,
 ) -> list[dict]:
     arm_dir = run_dir / "arms" / arm["code"]
@@ -668,9 +686,60 @@ def run_arm(
             flush=True,
         )
         return records
+    if arm.get("build"):
+        from . import pages
+
+        if frozen_build is None:
+            directory, build = pages.checked_build(arm["build"], arm.get("pages_digest"))
+            source = input_identity if input_identity is not None else suite.frozen_identity(inputs)
+            pages.require_compatible(
+                directory,
+                build,
+                source=source,
+                arm_env=arm["env"],
+                revision=record.checkout_state()["product_revision"],
+            )
+        else:
+            directory, build = frozen_build
+        # The draw copies golden once. Allow another copy's worth for SQLite and rebuilt indexes.
+        golden_bytes = state.disk_bytes(directory / "golden")
+        workspace.admit_disk(
+            directory.parent, max(workspace.RUN_DISK_GIB, 2 * golden_bytes / 2**30)
+        )
+        restoring = time.monotonic()
+        with pages.working_copy(directory, build, keep=keep_work) as work:
+            arm_dir.mkdir(parents=True, exist_ok=True)
+            baseline = state.snapshot(directory / "golden")
+            _write(
+                prepared,
+                {
+                    "pages_digest": build["digest"],
+                    "build": str(directory),
+                    "work": str(work),
+                    "baseline": baseline,
+                    "work_bytes": state.disk_bytes(work),
+                    "golden_bytes": golden_bytes,
+                },
+            )
+            return _serve_cases(
+                arm,
+                arm_dir,
+                work,
+                baseline,
+                todo,
+                records,
+                budget,
+                {
+                    "restore": {
+                        "pages_digest": build["digest"],
+                        "seconds": round(time.monotonic() - restoring, 1),
+                    }
+                },
+                play_args,
+            )
+
     if not prepared.exists():
-        # ``prepare.json`` is written only once preparation finished, so a copy without it is what a killed
-        # preparation left: no case ran on it, and preparing again replaces it.
+        # A copy without a prepare record never served a case.
         for name in ("work", "golden"):
             shutil.rmtree(arm_dir / name, ignore_errors=True)
         print(f"arm {arm['code']}: preparing the working copy", flush=True)
@@ -683,6 +752,20 @@ def run_arm(
     started = time.monotonic()
     call = {"restore": state.restore(work, arm_dir / "golden", baseline)}
     call["restore"]["seconds"] = round(time.monotonic() - started, 1)
+    return _serve_cases(arm, arm_dir, work, baseline, todo, records, budget, call, play_args)
+
+
+def _serve_cases(
+    arm: dict,
+    arm_dir: Path,
+    work: Path,
+    baseline: state.Snapshot,
+    todo: list[dict],
+    records: list[dict],
+    budget: Budget,
+    call: dict,
+    play_args: dict,
+) -> list[dict]:
     calls = arm_dir / "serving.jsonl"
     try:
         with serve(arm, work, call) as serving:
@@ -694,7 +777,10 @@ def run_arm(
                         flush=True,
                     )
                     break
-                out = play(case, arm, arm_dir, serving, **play_args)
+                if arm.get("build"):
+                    out = play(case, arm, arm_dir, serving, work=work, **play_args)
+                else:
+                    out = play(case, arm, arm_dir, serving, **play_args)
                 budget.add(out)
                 _write(arm_dir / "sessions" / case["id"] / "session.json", out)
                 records.append(out)
@@ -739,18 +825,42 @@ def playable(
     )
 
 
-def require_comparative(arms: list[dict]) -> None:
-    """A run of two or more arms waits for this suite's operational family to be released."""
-    if len(arms) < 2:
-        return
+def require_family_release() -> None:
     if FAMILY is None:
-        raise SystemExit(
-            "a comparative run needs the vault suite's operational family registered and released; "
-            "play one arm until then"
-        )
+        raise SystemExit("register and release the vault suite's operational family first")
     from epistemic.amendments import require_family_released
 
     require_family_released(FAMILY)
+
+
+def decision_gate() -> dict:
+    require_family_release()
+    if (
+        gate.FAMILIES.get("vault") != FAMILY
+        or "vault" not in gate.PREFIXES
+        or not gate.REQUIRED.get("vault")
+    ):
+        raise SystemExit(
+            "register the vault family's receipt-pinned fixture set before a decision run"
+        )
+    return gate.heldout_gate("vault", root=RUN_ROOT)
+
+
+def decision_suite(receipt: dict) -> suite.Suite:
+    fixtures = {
+        (RUN_ROOT / path).resolve(): digest for path, digest in receipt["verified_sha256"].items()
+    }
+    required = frozenset((RUN_ROOT / path).resolve() for path in gate.REQUIRED["vault"])
+    return suite.load(decision_run=True, verified_fixtures=fixtures, required_fixtures=required)
+
+
+def require_comparative(arms: list[dict]) -> None:
+    """The S/W comparison consumes separate draws. Earlier arms keep their release gate."""
+    if len(arms) < 2:
+        return
+    if any(arm.get("build") for arm in arms):
+        raise SystemExit("run each arm separately and pair finished S and W reports with compare")
+    require_family_release()
 
 
 def run(
@@ -766,18 +876,50 @@ def run(
     timeout: float = SESSION_TIMEOUT_SECONDS,
     keep_work: bool = False,
     decision_run: bool = False,
+    comparison_draw: str | None = None,
+    worthwhile_effect: float = WORTHWHILE_EFFECT,
 ) -> Path:
     check_run_id(run_id)
     check_usd("--budget-usd", budget_usd)
     check_usd("--total-budget-usd", total_budget_usd)
+    if not math.isfinite(worthwhile_effect) or not 0 < worthwhile_effect <= 1:
+        raise SystemExit("--worthwhile-effect must be a share greater than zero and at most one")
+    if comparison_draw is not None:
+        if decision_run:
+            raise SystemExit("use --comparison-draw with development cases and omit --decision-run")
+        require_family_release()
+    receipt = decision_gate() if decision_run else None
     if limit is not None and limit < 1:
         raise SystemExit(f"--limit must be a positive number of cases, not {limit}")
-    if not subscription_declared():
-        billing.declare_credit_launcher()
-    the_suite = suite.load(decision_run=decision_run)
+    the_suite = decision_suite(receipt) if receipt is not None else suite.load()
     arms = suite.arms(codes, the_suite)
+    arms = [
+        {**arm, "pages_digest": comparison_draw or the_suite.builds.get(arm["build"])}
+        if arm.get("build")
+        else arm
+        for arm in arms
+    ]
     require_comparative(arms)
-    chosen, selected, served, excluded = playable(the_suite, len(arms) > 1)
+    if comparison_draw is not None:
+        if len(arms) != 1 or arms[0]["code"] not in ("S", "W"):
+            raise SystemExit("a comparison draw must name only arm S or W")
+        if case_ids or limit is not None:
+            raise SystemExit("play all comparison cases, including the served group")
+        if worthwhile_effect != WORTHWHILE_EFFECT:
+            raise SystemExit(
+                "use 0.10 absolute share of key facts as the worthwhile effect for a comparison draw"
+            )
+
+    if decision_run:
+        if (model, effort) != (ACTOR_MODEL, ACTOR_EFFORT):
+            raise SystemExit("use the released decision actor model and effort")
+        if worthwhile_effect != WORTHWHILE_EFFECT:
+            raise SystemExit(
+                "use 0.10 absolute share of key facts as the worthwhile effect for a decision draw"
+            )
+    chosen, selected, served, excluded = playable(
+        the_suite, decision_run or comparison_draw is not None or len(arms) > 1 or bool(case_ids)
+    )
     if case_ids:
         reasons = {row["id"]: row["reason"] for row in served + excluded}
         refused = [
@@ -789,20 +931,53 @@ def run(
             raise SystemExit(f"not playable: {', '.join(refused)}")
         chosen = [case for case in chosen if case["id"] in case_ids]
     chosen = chosen[:limit] if limit else chosen
+    checkout = record.checkout_state()
+    identities = suite.input_digests(the_suite, {arm["inputs"] for arm in arms})
+    frozen_build = None
+    if comparison_draw is not None:
+        from . import pages
+
+        if checkout["product_dirty"]:
+            raise SystemExit(
+                "run both comparison arms and build their pages on the same clean checkout"
+            )
+        arm = arms[0]
+        frozen_build = pages.checked_build(pages.BUILD_SUBJECT_PAGES, comparison_draw)
+        pages.require_compatible(
+            *frozen_build,
+            source=identities[arm["inputs"]],
+            arm_env=arm["env"],
+            revision=checkout["product_revision"],
+            clean=True,
+        )
+    source_arms = [arm for arm in arms if not arm.get("build")]
+    if source_arms:
+        workspace.admit_disk(
+            RUN_ROOT,
+            sum(state.preparation_disk_gib(the_suite.inputs[arm["inputs"]]) for arm in source_arms),
+        )
+    if not subscription_declared():
+        billing.declare_credit_launcher()
     run_dir = refuse_unsafe_out_dir(run_dir_of(run_id))
     run_dir.mkdir(parents=True, exist_ok=True)
     now = {
-        **record.checkout_state(),
+        **checkout,
         "suite": "vault",
         "cli": record.cli_version(),
+        "exomem_version": record.product_record(run_dir)["exomem_version"],
         "model": model,
         "effort": effort,
         "budget_usd": budget_usd,
+        "worthwhile_effect": worthwhile_effect,
+        "total_budget_usd": total_budget_usd,
+        "timeout": timeout,
         "prompt": PROMPT,
         "digests": the_suite.digests,
-        "input_digests": suite.input_digests(the_suite, {arm["inputs"] for arm in arms}),
+        "input_digests": identities,
         "arms": arms,
         "decision_run": decision_run,
+        "comparison_draw": comparison_draw,
+        "gate": receipt,
         "billing": {
             "actor": billing.declared(),
             "transport": "cli" if subscription_declared() else "launcher",
@@ -821,7 +996,10 @@ def run(
         )
     else:
         _write(path, now)
-    budget = Budget(total_budget_usd, committed_total(session_files.read(run_dir), budget_usd))
+    budget = Budget(
+        total_budget_usd,
+        committed_total(session_files.read(run_dir), budget_usd),
+    )
     started = time.monotonic()
     sessions = 0
     for arm in arms:
@@ -831,6 +1009,9 @@ def run(
             chosen,
             the_suite,
             budget,
+            input_identity=identities[arm["inputs"]],
+            frozen_build=frozen_build if arm.get("build") else None,
+            keep_work=keep_work,
             model=model,
             effort=effort,
             budget_usd=budget_usd,

@@ -21,6 +21,7 @@ from urllib.parse import quote
 from recall_parity import reach
 
 WARM_SECONDS = 2 * 60 * 60
+SUBJECT_SIGNAL_LIMIT = 200
 
 
 def lay_records(vault: Path, records: Path) -> dict:
@@ -167,7 +168,8 @@ def converge(vault: Path, since: str, *, bound: float = 30 * 60, poll: float = 5
 
     This is a readiness check over the product's own state, never a write: the server running beside it does
     the reconciliation. ``since`` is the UTC second before that server started, in the same ISO form the
-    importer records for its sweep, so a sweep record copied with the store cannot pass for this copy's one.
+    importer records for its sweep, so a copied older sweep cannot pass. An empty value follows a governed
+    write on an already prepared copy, so readiness depends on the store queues and views alone.
     """
     from exomem.collection_store import connection, edit_back
     from exomem.vault_store import read
@@ -258,6 +260,76 @@ def build_seed(vault: Path, earlier: Path | None, out: Path) -> dict:
     }
 
 
+def subject_signals(vault: Path) -> dict:
+    """The bounded recurrence signals and entity pages a subject-page build may choose from."""
+    from evermatter import audit, note_types
+    from evermatter.vault import parse_frontmatter
+
+    report = audit.audit(vault, categories=["entity_recurrence"])
+    findings = []
+    for finding in report.findings[:SUBJECT_SIGNAL_LIMIT]:
+        meta = finding.meta or {}
+        pages = meta.get("pages") or []
+        findings.append(
+            {
+                "title": meta.get("candidate") or finding.detail,
+                "target": finding.path,
+                "count": meta.get("page_count") or len(pages),
+            }
+        )
+    basis = note_types.Basis(vault).reading()
+    entities = []
+    for page in sorted(vault.rglob("*.md")):
+        relative = page.relative_to(vault).as_posix()
+        try:
+            frontmatter, _body, _raw = parse_frontmatter(page.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            continue
+        note_type = basis.resolve(frontmatter.get("type")).note_type
+        if note_type is not None and note_type.role == "entity":
+            entities.append({"title": str(frontmatter.get("title") or page.stem), "path": relative})
+            if len(entities) == SUBJECT_SIGNAL_LIMIT:
+                break
+    return {"entity_recurrence": findings, "entity_registry": entities}
+
+
+def page_type(vault: Path, key: str) -> dict:
+    """The merged registry's closed role for one note-type key."""
+    from evermatter import note_types
+
+    note_type = note_types.Basis(vault).reading().resolve(key).note_type
+    return {
+        "key": note_type.key if note_type is not None else key,
+        "role": note_type.role if note_type is not None else None,
+    }
+
+
+def remove_page(vault: Path, path: str, expected_hash: str) -> dict:
+    """Retire an exact created page through the offline owner's admitted store writer."""
+    from evermatter.collection_store import admission
+    from evermatter.delete_file import delete_file
+    from evermatter.governance.principal import library_scope
+    from evermatter.vault_store import mode
+
+    if not mode.store_mode_active(vault):
+        raise SystemExit("subject-page removal requires a store-mode copy")
+
+    def remove() -> dict:
+        return delete_file(
+            vault,
+            path=path,
+            confirm=True,
+            force_orphan=True,
+            force_superseded=True,
+            allow_curated=True,
+            expected_hash=expected_hash,
+        ).as_dict()
+
+    with library_scope():
+        result = admission.store_mode_write(vault, "subject-page-removal", remove, operator=True)
+    return {"method": "delete_file", **result}
+
+
 def main(argv: list[str]) -> dict:
     command, vault, *rest = argv
     vault_path = Path(vault)
@@ -270,6 +342,12 @@ def main(argv: list[str]) -> dict:
     if command == "build-seed":
         earlier, out = rest
         return build_seed(vault_path, Path(earlier) if earlier else None, Path(out))
+    if command == "subject-signals":
+        return subject_signals(vault_path)
+    if command == "page-type":
+        return page_type(vault_path, rest[0])
+    if command == "remove-page":
+        return remove_page(vault_path, *rest)
     raise SystemExit(f"unknown command {command!r}")
 
 
