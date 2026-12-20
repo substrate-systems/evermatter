@@ -18,6 +18,7 @@ from typing import Any, Literal, assert_never, get_args
 from . import (
     access,
     capabilities,
+    date_precision,
     edit,
     find,
     markdown_regions,
@@ -70,8 +71,7 @@ _RICH_ONLY_ARGUMENT_KEYS = ("verdict", "check_by")
 #: The two governed arguments that a compact call may carry: the server writes them on a rich
 #: unit of the kind that has the `dated_default` trait. Every other governed argument refuses
 #: the compact call.
-# nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
-_DATE_ARGUMENT_KEYS = ("as_of", "until")
+_DATE_ARGUMENT_KEYS = date_precision.DATE_ROWS
 _GOVERNED_ARGUMENT_KEYS = (*_RICH_ONLY_ARGUMENT_KEYS, *_DATE_ARGUMENT_KEYS)
 #: The arguments of an edit that `_require_edit_request` reads beside the unit and the guards.
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
@@ -626,7 +626,9 @@ def observe_memory(
                 after_body = _append_rich(after_body, rendered)
                 removed_unit = resolved.unit
     else:
-        assert content is not None
+        base_unit = current_unit if proposal_mode == "update" else None
+        assert content is not None or base_unit is not None
+        kept_unit = base_unit if content is None else None
         page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
         selected_kind = _select_kind(
@@ -641,13 +643,12 @@ def observe_memory(
             if proposal_mode == "update" and _omitted(category)
             else _canonical_category(category)
         )
-        normalized_content = str(content).strip()
-        base_unit = current_unit if proposal_mode == "update" else None
+        normalized_content = kept_unit.content if kept_unit is not None else str(content).strip()
         category_edit = (
             base_unit if base_unit is not None and selected_kind == base_unit.kind
             and normalized_category != _authored_categories(base_unit) else None
         )
-        if "[[" in normalized_content and (
+        if kept_unit is None and "[[" in normalized_content and (
             category_edit is None or normalized_content != category_edit.content
         ):
             resolver = find.writer_resolver_snapshot(vault_root)
@@ -667,19 +668,19 @@ def observe_memory(
                 normalized_content, link_warnings = vault.normalize_body_wikilinks(
                     normalized_content, vault_root, resolver=resolver,
                 )
-        reclassified = (
+        kept_unit = kept_unit or (
             category_edit
             if category_edit is not None and normalized_content == category_edit.content
             else None
         )
         normalized_tags = (
-            tuple(reclassified.tags)
-            if reclassified is not None and tags is None
+            tuple(kept_unit.tags)
+            if kept_unit is not None and tags is None
             else _canonical_tags(tags or [])
         )
         normalized_context = (
-            reclassified.context
-            if reclassified is not None and context is None
+            kept_unit.context
+            if kept_unit is not None and context is None
             else _canonical_context(context)
         )
         normalized_verdict = _resolve_verdict(
@@ -760,9 +761,9 @@ def observe_memory(
             # Every relation is a provenance link to captured material, so the unit commits
             # compact and each target lands in its page field in the same atomic write.
             normalized_relations = ()
-        if reclassified is not None and relations is None:
+        if kept_unit is not None and relations is None:
             normalized_relations = tuple(
-                (edge.kind, edge.target) for edge in reclassified.relations
+                (edge.kind, edge.target) for edge in kept_unit.relations
             )
         elif base_unit is not None and relations is None and base_unit.relations:
             # `relations` replaces on update, so a call that omits it removes every relation the
@@ -771,7 +772,8 @@ def observe_memory(
             dropped_outcome = _dropped_relations_outcome(
                 dropped_relations, compact=selected_kind in semantic_kinds.compact_kinds()
             )
-        if store_edges:
+        # A date edit with omitted text and links changes neither authored nor stored edges.
+        if store_edges and (content is not None or relations is not None):
             authored = (() if base_unit is None else
                         tuple((relation.kind, relation.target) for relation in base_unit.relations))
             supplied = normalized_relations
@@ -788,7 +790,15 @@ def observe_memory(
             dropped_outcome = (_dropped_relations_outcome(
                 dropped_relations, compact=selected_kind in semantic_kinds.compact_kinds(),
             ) if dropped_relations else None)
-        preserved_metadata = _preserved_metadata(base_unit)
+        # The tool takes exact dates. An older precision still describes only its omitted date.
+        replaced_precisions = {
+            f"{row}_precision" for row, value in (("as_of", as_of), ("until", until))
+            if value is not None
+        }
+        preserved_metadata = tuple(
+            (key, value) for key, value in _preserved_metadata(base_unit)
+            if key not in replaced_precisions
+        )
         governed_passed = _governed_names(
             verdict=normalized_verdict,
             check_by=normalized_check_by,
@@ -1335,6 +1345,28 @@ def _already_superseded(successor: semantic_units.SemanticUnit) -> ObserveMemory
     )
 
 
+def page_supersessions(
+    vault_root: Path, path: str, selected: semantic_index.SemanticParentIndexState,
+):
+    """The same authored and stored pairs for a listing and an exact read."""
+    rel_registry = (
+        selected.definitions.snapshots["relations"].typed
+        if selected.definitions is not None
+        else relation_registry.core_registry()
+    )
+    return working_set_currency.same_page_supersessions(
+        selected.document, path, rel_registry,
+        unit_edges.current_supersessions(vault_root, (path,), rel_registry).get(path, ()),
+    )
+
+
+def restricted_listing() -> dict[str, str]:
+    return {
+        "status": "unavailable",
+        "reason": "this principal sees a released view of the page",
+    }
+
+
 def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
     """The units of a page just read, each with the id an edit of it takes.
 
@@ -1342,10 +1374,7 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
     fingerprints come from the full page, so listing them would name what the view withholds.
     """
     if egress.caller_restricted(vault_root):
-        return {
-            "status": "unavailable",
-            "reason": "this principal sees a released view of the page",
-        }
+        return restricted_listing()
     path = page.get("path")
     if not isinstance(path, str) or not path.endswith(".md"):
         return []
@@ -1368,19 +1397,11 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
             ),
         }
     units = [unit for unit in selected.document.units if unit.unit_ref]
-    rel_registry = (
-        selected.definitions.snapshots["relations"].typed
-        if selected.definitions is not None
-        else relation_registry.core_registry()
-    )
     # `superseded_by` is derived at read: the successor's `supersedes` edge is
     # the only record; nothing writes a back-pointer into the target.
     supersedes: dict[str, list[str]] = {}
     superseded_by: dict[str, list[str]] = {}
-    for successor, target_unit in working_set_currency.same_page_supersessions(
-        selected.document, path, rel_registry,
-        unit_edges.current_supersessions(vault_root, (path,), rel_registry).get(path, ()),
-    ):
+    for successor, target_unit in page_supersessions(vault_root, path, selected):
         if successor.unit_ref and target_unit.unit_ref:
             supersedes.setdefault(unit_id(successor), []).append(unit_id(target_unit))
             superseded_by.setdefault(unit_id(target_unit), []).append(unit_id(successor))
@@ -1391,7 +1412,8 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
             "category": unit.category,
             **({"categories": list(unit.resolved_categories)} if len(unit.categories) > 1 else {}),
             "text": unit.content,
-            "as_of": unit.as_of,
+            "as_of": None,
+            **date_precision.stated(unit),
             "supersedes": supersedes.get(unit_id(unit), []),
             "superseded_by": superseded_by.get(unit_id(unit), []),
         }
@@ -2353,8 +2375,12 @@ def _require_edit_request(
             "UNIT_REFERENCE_REQUIRED",
             f"{op} requires the current unit_ref",
         )
+    proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
+    date_edit = (
+        proposal_mode == "update" and content is None and (as_of is not None or until is not None)
+    )
     if (
-        op in {"update", "remove"} and unit is None
+        (op in {"update", "remove"} or date_edit) and unit is None
         and (not expected_hash or not expected_fingerprint)
     ):
         if store_edges is None:
@@ -2362,7 +2388,7 @@ def _require_edit_request(
         if not store_edges:
             raise ObserveMemoryError(
                 "DRIFT_GUARDS_REQUIRED",
-                f"{op} requires the current parent hash and unit fingerprint",
+                f"{proposal_mode} requires the current parent hash and unit fingerprint",
                 "Re-read the parent and exact unit, then echo both expected_hash "
                 "and expected_fingerprint.",
             )
@@ -2386,14 +2412,13 @@ def _require_edit_request(
             "INVALID_OBSERVE_INPUT",
             "remove accepts only the parent, unit reference, and drift guards",
         )
-    proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
     if proposal_mode in {"add", "insert", "update"}:  # nosemgrep: ep-word-membership -- enum.
         # These are the closed required argument fields, spelled by the serving surface.
         missing = {}
         # An update that names no category keeps the unit's own list.
         if proposal_mode != "update" and _omitted(category):
             missing["category"] = "<category>"
-        if content is None:
+        if content is None and not date_edit:
             missing["content"] = "<text>"
         if missing:
             raise OpError(

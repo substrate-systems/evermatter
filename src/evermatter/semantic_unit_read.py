@@ -72,6 +72,7 @@ class SemanticUnitReadResponse:
     parent_context: SemanticUnitParentContext | None = None
     expected_fingerprint: str | None = None
     actual_fingerprint: str | None = None
+    superseded_by: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -81,6 +82,8 @@ class SemanticUnitReadResponse:
         }
         if self.unit is not None:
             out["unit"] = self.unit.to_dict()
+            if self.superseded_by:
+                out["unit"]["superseded_by"] = list(self.superseded_by)
         if self.parent_context is not None:
             out["parent_context"] = self.parent_context.as_dict()
         if self.expected_fingerprint is not None:
@@ -159,8 +162,18 @@ def read_semantic_unit(
         == "superseded"
         else "found"
     )
+    from . import observe_memory
+
+    successors = tuple(
+        successor.unit_ref for successor, target in observe_memory.page_supersessions(vault_root, page.path, state)
+        if target.unit_ref == resolution.unit.unit_ref and successor.unit_ref and not any(
+            start < successor.span.end_offset and successor.span.start_offset < end
+            for start, end in withheld_spans
+        )
+    )
     return SemanticUnitReadResponse(
         status=status,
+        superseded_by=successors,
         unit_ref=resolution.unit_ref,
         parent=parent,
         unit=resolution.unit,

@@ -14,7 +14,8 @@ import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import ExitStack
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -270,6 +271,8 @@ class SourceProjection:
     #: Whether no task path offers that skill on its own: it is switched off, or runs only when the person names it
     #: (`vault_skills.offered_to_model`).
     unoffered: bool = False
+    status: str | None = None
+    successor_link: str | None = None
 
 
 class TaskDeadline(TimeoutError):
@@ -285,6 +288,7 @@ def _deadline_check() -> None:
 DISCOVERY_STAGE_PREFIX = "working_set.task_context"
 #: The stage that projects each found lead; a discovery stage, so `Reach.gap` reads a stop in it as a deadline.
 PROJECTION_STAGE = f"{DISCOVERY_STAGE_PREFIX}_projection"
+SUCCESSOR_STAGE = f"{DISCOVERY_STAGE_PREFIX}_successor"
 #: The final guard's recheck of the served task sources, named when the call's deadline stops it.
 GUARD_STAGE = f"{DISCOVERY_STAGE_PREFIX}_guard"
 
@@ -383,6 +387,10 @@ def guard_reserve(root: Path, caller: Any, block: Mapping[str, Any]) -> float:
     methods = block.get("methods") or {}
     method_items = methods.get("items") or ()
     paths = {item["source_ref"] for item in (*(block.get("candidates") or ()), *method_items)}
+    store = principal.invocation_served()
+    successor_pins = store.get(("task_context_successors", str(root), caller.binding), {}) if store is not None else {}
+    paths.update(successor_pins[item["source_ref"]][0] for item in block.get("candidates") or ()
+                 if item.get("successor") and item["source_ref"] in successor_pins)
     return _guard_reserve(
         root, caller, paths, {item["source_ref"] for item in method_items},
         full_cost=_recorded_projection_cost(root, caller),
@@ -501,6 +509,8 @@ def project_source(
             result = SourceProjection(released, page.snapshot_hash, version, _with_skill(methods, skill is not None and not off, released, reference),
                                       egress.without_wikilinks(title) if title else None, carrier if isinstance(carrier, str) else None,
                                       reference, current=current, skill=skill, unoffered=off)
+    if not light:
+        result = replace(result, status=page.status, successor_link=next(iter(page.superseded_by), None))
     if cache is not None and provider is None:
         cache[source_ref] = result
     return result
@@ -679,6 +689,7 @@ def _allocation_order(
 def _remember_sources(
     root: Path, caller: Any, sources: Mapping[str, SourceProjection | None], order: Sequence[tuple[str, str, str]],
     *, projection_cost: float | None = None,
+    successor_pins: Mapping[str, tuple[str, str]],
 ) -> None:
     store = principal.invocation_served()
     if store is not None:
@@ -686,6 +697,7 @@ def _remember_sources(
             path: source.raw_hash for path, source in sources.items() if source is not None
         }
         store[("task_context_order", str(root), caller.binding)] = list(order)
+        store[("task_context_successors", str(root), caller.binding)] = dict(successor_pins)
         if projection_cost is not None:
             store[("task_context_projection_cost", str(root), caller.binding)] = projection_cost
 
@@ -945,7 +957,7 @@ def compile_context(
     block or the turn slice routes, and each link target that the block lists. It also learns when a lane that
     decides those pages failed, or discovery did not run.
     """
-    from . import recall_recording, working_set_runtime
+    from . import capture_method, find, recall_recording, working_set_runtime
 
     if not working_set_runtime.activation_released_corpus_tasks() and not full_source_access(root, caller):
         # Without the raw fast path, discovery and method revalidation would prepare released sources on this
@@ -1013,6 +1025,8 @@ def compile_context(
         current = set()
         identities: dict[tuple[str, str], dict[str, Any]] = {}
         methods_by_source: dict[str, list[dict[str, Any]]] = {}
+        status_basis = lifecycle_statuses.Basis(root)
+        successor_pins: dict[str, tuple[str, str]] = {}
         contract_chars = int(
             activation_conventions.load_conventions(root).conventions.budget("method_contract_max_chars") or 0
         )
@@ -1024,6 +1038,7 @@ def compile_context(
                 return 0.0
             estimated_cost = projection_seconds / projected if projected else default_cost
             paths = {item["source_ref"] for item in candidates} | {path}
+            paths.update(target for target, _ in successor_pins.values())
             reserve = _guard_reserve(
                 root, caller, paths, set(methods_by_source), full_cost=estimated_cost, ceiling=guard_ceiling,
             )
@@ -1031,6 +1046,28 @@ def compile_context(
             # projection can use even a short allowance left by discovery, bounded by the guard hold.
             needed = reserve + estimated_cost if projected else reserve
             return reserve if budget.can_afford(needed) else None
+
+        @cache
+        def resolver():
+            return find.borrow_query_resolver(root, caller.visible, schedule_rebuild=False)
+
+        @cache
+        def may_name():
+            return egress.pointer_release(root, purpose=caller.purpose)
+
+        @cache
+        def successor(reference: str):
+            target = capture_method.locate(root, reference, resolver_for=resolver)
+            request_budget.checkpoint()
+            page = _source(root, target, caller) if target is not None else None
+            request_budget.checkpoint()
+            if page is None or not may_name()(target, page.snapshot_hash):
+                return None
+            request_budget.checkpoint()
+            title = egress.without_wikilinks(page.title).strip()
+            return (
+                target, page.snapshot_hash, {"ref": procedure_approval.page_ref(page.frontmatter) or target, "title": title},
+            ) if title else None
 
         for candidate in discovered:
             path = candidate["source_ref"]
@@ -1087,6 +1124,10 @@ def compile_context(
                 **candidate, "source_version": source.version,
                 "reason": READ_ADVICE, "read_ref": candidate["source_ref"],
             }
+            status = lifecycle_statuses.effective_page_status(source.status, has_successor=source.successor_link is not None)
+            classification = status_basis.classify(status, path=path, frontmatter=source.public.get("frontmatter"))
+            item["status"] = status
+            item["history"] = classification.historical if classification.lifecycle_class is not None else None
             if caller.restricted:
                 item["ref"] = source.public.get("ref") or source.public["path"]
             if source.title:
@@ -1104,6 +1145,24 @@ def compile_context(
                 continue
             identities[identity] = item
             candidates.append(item)
+            if source.successor_link:
+                # The lead already holds its history verdict, so a stopped lookup costs only the optional name.
+                named = None
+                completed = False
+                try:
+                    with request_budget.optional_read(SUCCESSOR_STAGE, reserve=reserve) as run:
+                        if run:
+                            named = successor(source.successor_link)
+                            completed = True
+                    if not completed:
+                        _add_missing(block, "budget")
+                except Exception:  # noqa: BLE001 - a missing or uncheckable target cannot supply a name
+                    log.debug("task lead successor unavailable", exc_info=True)
+                if named is not None:
+                    target, raw_hash, pointer = named
+                    if target != path:
+                        successor_pins[path] = target, raw_hash
+                        item["successor"] = pointer
             if source.current:
                 current.add(item["source_ref"])
             if source.methods is None:
@@ -1119,11 +1178,12 @@ def compile_context(
         )
         for reason in gaps:
             _add_missing(block, reason)
-        # The recording is rechecked with its carrier, so the guard's time covers it too.
-        recorded = {cited.recording} if passage is not None else set()
+        # A recording or successor is rechecked with its lead, so the guard's time covers it too.
+        dependencies = {cited.recording} if passage is not None else set()
+        dependencies.update(target for target, _ in successor_pins.values())
         projection_cost = projection_seconds / projected if projected else 0.0
         completion_reserve = _guard_reserve(
-            root, caller, {item["source_ref"] for item in candidates} | recorded, set(methods_by_source),
+            root, caller, {item["source_ref"] for item in candidates} | dependencies, set(methods_by_source),
             full_cost=projection_cost, ceiling=guard_ceiling,
         )
         completion_holds.enter_context(request_budget.leaving(completion_reserve))
@@ -1142,7 +1202,7 @@ def compile_context(
                 root, caller, candidates, sources, methods_by_source,
             )
             declared_reserve = _guard_reserve(
-                root, caller, {item["source_ref"] for item in candidates} | set(methods_by_source) | recorded,
+                root, caller, {item["source_ref"] for item in candidates} | set(methods_by_source) | dependencies,
                 set(methods_by_source), full_cost=projection_cost, ceiling=guard_ceiling,
             )
             if declared_reserve > completion_reserve:
@@ -1261,8 +1321,8 @@ def compile_context(
                     else:
                         tails[id(item)] = links[1:]
                         linked.append((item, tails[id(item)], False))
-            elif links:
-                # The turn slice carries no links, so a named lead returns here only to list them.
+            elif links or item["history"] is True:
+                # The turn slice can reuse a lead's route, but needs the task projection for its links and history.
                 linked.append((item, links, True))
             for method in (*methods_by_source.get(item["source_ref"], ()), *methods_by_source.get(declared_by_lead.get(item["source_ref"], ""), ())):
                 if any(method is served for served in block["methods"]["items"]):
@@ -1310,7 +1370,7 @@ def compile_context(
                 item["links_omitted"] = item.get("links_omitted", 0) + dropped
             if not served:
                 del item["links"]
-                if named:
+                if named and item["history"] is not True:
                     # A named lead without one listed link would only repeat the turn slice's route.
                     block["candidates"].remove(item)
                     _add_missing(block, "budget")
@@ -1328,6 +1388,7 @@ def compile_context(
             root, caller, sources,
             _allocation_order(block, [*selected, *seated], candidates, methods_by_source, declared_by_lead),
             projection_cost=projection_cost if projected else None,
+            successor_pins=successor_pins,
         )
         return block
     except (TaskDeadline, working_set.BudgetExhausted, working_set_index.ManifestReadBudgetExhausted):
@@ -1380,6 +1441,7 @@ def pin(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dic
 
         key = (*context_views._served_key(root, "task_context", caller, frozen["generation"], None), limit)
         compiled = store.get(("task_context_sources", str(root), caller.binding), {})
+        successor_pins = store.get(("task_context_successors", str(root), caller.binding), {})
         served = (*frozen["candidates"], *frozen["methods"]["items"])
         paths = {item["source_ref"] for item in served}
         # A cited recording's passage is rechecked with the item that carries it.
@@ -1388,6 +1450,7 @@ def pin(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dic
         store[key] = {
             "block": copy.deepcopy(frozen), "sources": {path: compiled.get(path) for path in paths},
             "order": store.get(("task_context_order", str(root), caller.binding), []),
+            "successors": {path: successor_pins[path] for path in paths if path in successor_pins},
         }
     return frozen
 
@@ -1427,6 +1490,23 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
         key=lambda entry: rank.get(_item_key(*entry), len(rank)),
     )
     passed: set[int] = set()
+    stripped = False
+
+    @cache
+    def may_name():
+        return egress.pointer_release(root, purpose=caller.purpose)
+
+    @cache
+    def admits_successor(path: str, expected_hash: str) -> bool:
+        try:
+            _serve_until_the_call_deadline()
+            page = _source(root, path, caller)
+            if page is None or page.snapshot_hash != expected_hash or not may_name()(path, expected_hash):
+                return False
+            _serve_until_the_call_deadline()
+            return True
+        except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - no proof means no optional pointer
+            return False
 
     def failed(path: str, version: str, *, needs_methods: bool, ref: str | None = None) -> str | None:
         """Why the source at `path` no longer serves `version` (and the method `ref`), or None when it still does."""
@@ -1467,9 +1547,15 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
             return _withheld(
                 len(items), section, place, f"{kind}:{code}" if isinstance(code, str) else kind, started=started,
             )
+        if item.get("successor"):
+            pin = held["successors"].get(path)
+            if pin is None or not admits_successor(*pin):
+                # The lead passed its own guard. A successor that did not pass cannot supply a name.
+                del item["successor"]
+                stripped = True
         passed.add(id(item))
     _count_guard(len(passed), len(items), started=started, stop=None)
-    return result
+    return _with_generation(result) if stripped else result
 
 
 def _withheld(found: int, section: str, place: int, kind: str, *, started: float) -> dict[str, Any]:

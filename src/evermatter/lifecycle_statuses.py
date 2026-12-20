@@ -158,6 +158,13 @@ def pack_status_for_class(lifecycle_class: str) -> str:
     raise LookupError(f"the shipped statuses define no label for the {lifecycle_class!r} class")
 
 
+def effective_page_status(status: object, *, has_successor: bool) -> str:
+    """The page's status, with an authored successor taking precedence."""
+    if has_successor:
+        return pack_status_for_class("superseded")
+    return status if isinstance(status, str) and status else pack_status_for_class("live")
+
+
 class ClassificationUnavailable(OpError):
     """A dependent operation needs a page lifecycle class that no admitted definition supplies."""
 

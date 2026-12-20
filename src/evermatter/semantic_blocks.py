@@ -435,6 +435,13 @@ def first_block_body(markdown: str, block_type: str) -> str | None:
     return None
 
 
+def block_body_offset(text: str) -> int:
+    """The first body line after the heading and its leading metadata."""
+    lines = text.splitlines(keepends=True)
+    _, _, body = _split_metadata(list(enumerate(lines[1:], start=2)))
+    return sum(map(len, lines[:len(lines) - len(body)]))
+
+
 def _split_metadata(
     lines: list[tuple[int, str]],
 ) -> tuple[dict[str, str], list[tuple[str, int]], list[str]]:

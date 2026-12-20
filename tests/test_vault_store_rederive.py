@@ -1740,3 +1740,30 @@ def test_a_pass_still_finishes_while_saves_keep_arriving(owed_pass, monkeypatch)
     runtime.StoreServer._registry_tick(served)
 
     assert registry_state(served.root) == rederive.CURRENT
+
+
+def test_subjects_wait_for_the_whole_owner_pass_but_unit_listings_do_not(stored, writer, monkeypatch):  # noqa: F811
+    from evermatter.governance.principal import library_scope
+
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the schedule.",
+        puts=(write.PagePut(ALPHA, b"# Alpha\n\n- [fact] [[Beta]] opens late.\n"),),
+    ))
+    with writer.handle.transaction() as tx:
+        tx.execute("DROP TABLE graph_unit_subjects")
+        tx.execute("UPDATE store_meta SET value = ? WHERE key = ?",
+                   (str(rederive.UNIT_CATEGORIES_OWNER_VERSION), rederive.OWNER_SCHEMA))
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
+
+    def about():
+        return commands.op_read_memory(stored, path=BETA, about=True)["about"]
+
+    with library_scope():
+        assert about()["status"] == "pending"
+        assert commands.op_read_memory(stored, path=ALPHA, units=True)["units"][0]["category"] == "fact"
+        assert rederive.settle(stored, writer) == rederive.ADVANCED
+        assert about()["status"] == "pending"
+        settle_to_the_end(stored, writer)
+        result = about()
+        assert result["status"] == "available", result
+        assert any(unit["parent"] == ALPHA for unit in result["units"])

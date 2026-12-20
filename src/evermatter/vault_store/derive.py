@@ -415,6 +415,7 @@ class _Derivation:
         } <= self.projections
         self.links = "inbound_links" in self.projections
         self.unit_links = "graph_unit_links" in self.projections
+        self.unit_subjects = epistemic_graph.UNIT_SUBJECTS in self.projections
         self.unit_categories = epistemic_graph.UNIT_CATEGORIES in self.projections
         self.unit_aliases = "store_unit_aliases" in self.projections
         self.unit_names = {block_names.TABLE, block_names.CONFLICTS} <= self.projections
@@ -604,6 +605,7 @@ class _Derivation:
         for rel in self.removed:
             epistemic_graph.drop_page_graph_rows(
                 self.tx, rel, unit_links=self.unit_links, unit_categories=self.unit_categories,
+                unit_subjects=self.unit_subjects,
             )
         self._write_graph_batch(list(derived), graph, charge=self.metered)
         dependents, linking = self._dependents(before, after_entries, before_resolver, resolver)
@@ -847,11 +849,13 @@ class _Derivation:
                 self.reserve_graph(rel, (), True)  # leaves of the deleted rows draw on the reservation
             epistemic_graph.drop_page_graph_rows(
                 self.tx, rel, unit_links=self.unit_links, unit_categories=self.unit_categories,
+                unit_subjects=self.unit_subjects,
             )
         else:
             epistemic_graph.write_page_graph_rows(
                 self.tx, rows, graph.stamps, derived_columns=self.graph_derived_columns,
                 unit_links=self.unit_links, unit_categories=self.unit_categories,
+                unit_subjects=self.unit_subjects,
                 relationship_batches=(
                     self._relationship_edge_batches(rel, page)
                     if self.stored_relationships and page is not None else ()

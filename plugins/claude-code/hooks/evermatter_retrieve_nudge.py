@@ -286,13 +286,23 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
 KIND_SKILL = 'skill'
 
 
-def task_lead_label(item: Mapping[str, Any]) -> str:
+def task_lead_label(item: Mapping[str, Any], *, title: str | None = None) -> str:
     """Label a task lead for packet budgeting and the standalone hook."""
-    if item.get("kind") == KIND_SKILL:
+    if title is None and item.get("kind") == KIND_SKILL:
         # Quote the authored name so it cannot introduce a new instruction line.
         name = json.dumps(str(item.get("name", "")), ensure_ascii=False)
-        return f"{KIND_SKILL} {name}"
-    return item.get("title", "")
+        title = f"{KIND_SKILL} {name}"
+    if title is None:
+        title = item.get("title", "")
+    if item.get("history") is not True:
+        return title
+    status = item.get("status") or "history"
+    successor = item.get("successor")
+    if isinstance(successor, dict) and successor.get("title") and successor.get("ref"):
+        name = json.dumps(str(successor["title"]), ensure_ascii=False)
+        handle = " ".join(str(successor["ref"]).split())
+        return f"{title} ({status}; successor {name} [{handle}])"
+    return f"{title} ({status})"
 # END GENERATED RECALL COMPATIBILITY
 _WORKING_SET_ANCHOR_INSTRUCTION = _COMPAT_NEXT_ACTION.get("ambiguous", "")
 _WORKING_SET_AMBIGUITY_LINE = _WORKING_SET_ANCHOR_INSTRUCTION
@@ -3062,7 +3072,7 @@ def _map_item_parts(item: dict) -> tuple[str, str]:
     return text, str(item_ref or item.get("ref") or "")
 
 
-def _format_slice_block(block: object, max_chars: int) -> str:
+def _format_slice_block(block: object, max_chars: int, carried: Mapping[str, dict] | None = None) -> str:
     """The turn slice as whole lines, or "" when it lists nothing or nothing fits.
 
     The slice answers this turn and its conversation, so it is rendered on every turn, also when the map
@@ -3075,6 +3085,8 @@ def _format_slice_block(block: object, max_chars: int) -> str:
         if not isinstance(item, dict):
             continue
         text, ref = _map_item_parts(item)
+        if carried and (lead := carried.get(str(item.get("ref") or ""))):
+            text = task_lead_label(lead, title=text)
         evidence = ", ".join(str(kind) for kind in item.get("evidence") or ())
         label = f"{item.get('match') or 'lead'} ({evidence})" if evidence else str(item.get("match") or "lead")
         origin = _origin_label(item)
@@ -3922,9 +3934,16 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     shown = bool(text) or _map_is_held(packet["map"], last_generation)
     room -= len(text) + (1 if text else 0)
     # Priority is routes, then the turn slice, then links: the server protects the slice before leads and links.
-    routes = _format_task_context(packet.get("task_context"), room, packet.get("turn_slice"), links=False)
+    task_block = packet.get("task_context")
+    slice_block = packet.get("turn_slice")
+    routes = _format_task_context(task_block, room, slice_block, links=False)
     routes_cost = len(routes) + (1 if routes else 0)
-    turn = _format_slice_block(packet.get("turn_slice"), room - routes_cost)
+    carried = {
+        str(ref): item
+        for item in (task_block or {}).get("candidates") or () if item.get("history") is True
+        for ref in (item.get("ref"), item.get("source_ref")) if ref
+    }
+    turn = _format_slice_block(slice_block, room - routes_cost, carried)
     spare = max(0, room - routes_cost - len(turn) - (1 if turn else 0))
     # The sums hang off the slice's named pages, and the server charges them before the leads' citations.
     tally = _format_subject_records_block(packet.get("subject_records"), spare)
@@ -3932,7 +3951,7 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     # The current rows come after the sums they sit beside, and take what room is left.
     current = _format_records_block(packet.get("records"), spare)
     spare = max(0, spare - len(current) - (1 if current else 0))
-    task = _format_task_context(packet.get("task_context"), routes_cost + spare, packet.get("turn_slice"))
+    task = _format_task_context(task_block, routes_cost + spare, slice_block)
     skills_text = _format_skills_block(packet.get("skills"))
     profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))

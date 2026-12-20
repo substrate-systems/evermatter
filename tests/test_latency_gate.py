@@ -43,6 +43,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_call_ledger import ledger_dir  # noqa: F401
+from test_vault_store_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import vault as store_vault  # noqa: F401
 
 from evermatter import find as find_module
 from evermatter import freshness, lexstore
@@ -1656,3 +1659,115 @@ def test_wikilink_scanning_keeps_the_line_masker_for_ordinary_pages() -> None:
         f"wikilink scan median {median:.0f}ms over {len(texts)} pages >= ceiling "
         f"{CEIL_WIKILINK_SCAN_MS:.0f}ms (line-masker baseline ~100ms)"
     )
+
+
+def _seed_subject_hub(root, count):
+    """Five units per note, six outbound links and half the notes on one shared Entity."""
+    from test_vault_store_rederive import project, store_writer
+
+    from evermatter.vault_store import derivation, write
+
+    hub = "Knowledge Base/Entities/People/Harbour Pilot.md"
+    author = "Knowledge Base/Notes/Watch.md"
+    paths = gen_dense_vault(root, count, links_per_note=5, ids=True, observations=True)
+    with store_writer(root) as store:
+        references = " ".join(f"[[{name[:-3]}]]" for name in paths[:500])
+        puts = [
+            write.PagePut(hub, b"---\ntype: entity\nentity_type: person\nstatus: active\n---\n# Harbour Pilot\n"),
+            write.PagePut(author, (
+                "---\ntype: insight\n---\n# Watch\n\n"
+                + "\n".join(f"- [fact] [[Harbour Pilot]] issued notice {i}." for i in range(120))
+                + f"\n- [fact] Related notices include {references}.\n"
+            ).encode()),
+        ]
+        for start in range(0, count, 128):
+            for i, path in enumerate(paths[start:start + 128], start):
+                target = "Harbour Pilot" if i % 2 == 0 else "Watch"
+                body = (root / path).read_bytes() + (
+                    f"- [fact] [[{target}]] approved the crossing. ^crossing\n"
+                    "- [finding] The tide is high. ^tide\n- [rule] Use the pier. ^pier\n"
+                ).encode()
+                puts.append(write.PagePut(path, body))
+            write.commit(store, write.StoreChange(write.Origin.GOVERNED, "Seed the load fixture.", puts=tuple(puts)))
+            project(store, root)
+            puts.clear()
+        derivation.drain(root, store)
+        assert not any(derivation.lag(store.connection)[:2])
+        counts = store.connection.execute(
+            "SELECT (SELECT COUNT(*) FROM graph_nodes WHERE kind='file'), "
+            "(SELECT COUNT(*) FROM semantic_units), (SELECT COUNT(*) FROM graph_edges), "
+            "(SELECT COUNT(*) FROM graph_unit_subjects WHERE subject_path=?)", (hub,),
+        ).fetchone()
+        assert counts[1] >= 5 * count and counts[3] >= count // 2, counts
+    return (hub, author), counts
+
+
+def _subject_plans(root, hub):
+    """Trace outside the measured calls. Keep the actual plans and counts for both scales."""
+    from evermatter import commands
+    from evermatter.vault_store import read
+
+    with read.request_snapshot(root), read.snapshot(root) as snapshot:
+        statements = []
+        conn = snapshot.connection
+        conn.set_trace_callback(statements.append)
+        try:
+            result = commands.op_read_memory(root, path=hub, about=True)
+            assert result["about"]["status"] == "available", result["about"].get("reasons")
+        finally:
+            conn.set_trace_callback(None)
+        plans = [
+            row[-1] for sql in statements if sql.startswith("SELECT DISTINCT source_path, src_key")
+            for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}")
+        ]
+        assert plans
+        return {"statements": len(statements), "plans": sorted(set(plans))}
+
+
+@pytest.mark.timeout(1200)
+@pytest.mark.parametrize("count", (N_NOTES, 20_000))
+def test_subject_dispatch_stays_bounded_at_a_shared_entity(
+    store_vault, count, model_free, monkeypatch, request, ledger_dir,  # noqa: F811
+):
+    """Measure the ordinary dispatch boundary on first, continuation and high fan-out reads."""
+    import math
+
+    from test_call_ledger import _rows
+    from test_consolidated_tools import _build, _tool
+    from test_vault_store_migration import migrate_apply
+
+    from evermatter.request_latency_contract import load_contract
+
+    assert migrate_apply(store_vault) == 0
+    (hub, author), counts = _seed_subject_hub(store_vault, count)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(store_vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    mcp = _build(monkeypatch)
+    bar = load_contract().bar("watch-ordinary")
+
+    def page(args):
+        result = _tool(mcp, "read_page", {"part": "about", **args})
+        about = result.get("about", {})
+        assert about.get("status") == "available", (result.get("error"), about.get("reasons"))
+        assert len(about["units"]) == 50
+        return about
+
+    first = page({"page": hub})
+    second = {"page": hub, "options": {"relationship_after": first["next_after"]}}
+    assert not ({row["unit_ref"] for row in first["units"]}
+                & {row["unit_ref"] for row in page(second)["units"]})
+    page({"page": author})
+    report = {"counts": counts, **_subject_plans(store_vault, hub)}
+    for label, args in (("first", {"page": hub}), ("continuation", second), ("author", {"page": author})):
+        before = len(_rows(ledger_dir))
+        for _ in range(bar.min_samples):
+            page(args)
+        rows = _rows(ledger_dir)[before:]
+        errors = sum(row["outcome"] != "ok" for row in rows)
+        samples = sorted(row["total_ms"] for row in rows)
+        assert len(samples) == bar.min_samples
+        report[label] = {"samples": len(samples), "errors": errors,
+                         "p90_ms": samples[math.ceil(len(samples) * bar.percentile / 100) - 1]}
+    request.node.user_properties.append(("subject_read", json.dumps(report)))
+    for label in ("first", "continuation", "author"):
+        assert not report[label]["errors"] and report[label]["p90_ms"] <= bar.threshold_ms, report

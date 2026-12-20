@@ -117,6 +117,7 @@ graph_unit_subjects(
   origin       TEXT NOT NULL,
   subject_path TEXT,
   subject_key  TEXT NOT NULL,
+  spelling     TEXT NOT NULL,
   line         INTEGER NOT NULL,
   PRIMARY KEY (source_path, src_key, ordinal)
 )
@@ -126,6 +127,8 @@ INDEX (subject_key, source_path, src_key)
 
 - Use the occurrence key from `graph_nodes` for an anonymous or anchored unit. Keep one row per distinct origin and target in the unit, with its first line.
 - Keep the resolver spelling of a link without its fragment. Preserve path and stem precedence over a normalized title.
+- Index each alias under its file key in a separate namespace. A second owner rules out a unique match.
+  These file rows have no unit or authored line and never appear as origins.
 - Use the mention matcher's key and case rules for a name. Keep the two lookup namespaces distinct.
 - Replace these rows with the page's graph rows. Include deletion, relayout, publication, migration, store guards, governed views and table inventories.
 - Keep currency out of the table. The working set supplies it at read time.

@@ -2839,7 +2839,7 @@ def _unit_items(
         parent = str(getattr(hit, "parent_path", "") or "")
         superseded_by = list(getattr(hit, "parent_superseded_by", ()) or ())
         lifecycle = (
-            "superseded" if superseded_by else str(getattr(hit, "parent_status", None) or "active")
+            lifecycle_statuses.effective_page_status(getattr(hit, "parent_status", None), has_successor=bool(superseded_by))
         )
         held = parent_reads.parents.get(parent) if parent_reads is not None else None
         definitions = (
@@ -3600,12 +3600,12 @@ def _is_current_page(
         return False
     if page is None:
         return False
-    # Debt (K21): naming the field is sound; "a successor pointer means not current" repeats here.
-    if getattr(page, "superseded_by", None):
-        return False
     frontmatter = page.frontmatter if isinstance(page.frontmatter, Mapping) else {}
+    status = lifecycle_statuses.effective_page_status(
+        frontmatter.get("status"), has_successor=bool(getattr(page, "superseded_by", None)),
+    )
     return status_basis.classify(
-        frontmatter.get("status"), path=text, frontmatter=frontmatter
+        status, path=text, frontmatter=frontmatter,
     ).carryable
 
 

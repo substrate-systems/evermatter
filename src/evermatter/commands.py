@@ -9547,9 +9547,10 @@ def read_memory_stored(
     follow_corrections: bool = True,
     offset: int | None = None,
     units: bool = False,
+    about: bool = False,
     brief: bool = False,
     relationship_limit: int | None = None,
-    relationship_after: tuple[str, str] | None = None,
+    relationship_after: tuple[str, str] | list[str] | None = None,
     expand_embeds: bool = False,
     pending_write_refs: list[str] | None = None,
     for_edit: bool = False,
@@ -9573,10 +9574,11 @@ def read_memory_stored(
         continuation: Next-page token of a view, or of a page's `cited_by` (the reply then holds only the next citations).
         follow_corrections: False reads the historical Source; unit reads stay exact.
         offset: Start, in characters, of a window of a long Source's extracted text; follow `window.next_offset`.
+        about: List observations about this page. Use relationship_limit and relationship_after to page them.
         units: List the page's observation units with the id each edit takes; `unavailable` when the principal sees a released view.
         brief: Read `path` as a topic (a page or free text) and serve its brief: conclusions, sources, open questions, and changes since this principal's last read.
         relationship_limit: With an exact unit reference, list up to 50 stored relationships.
-        relationship_after: The next_after value from the previous unit relationship page.
+        relationship_after: The next_after pair from the previous about or unit relationship page.
         expand_embeds: Include the contents of up to 64 units embedded by this page.
         pending_write_refs: Up to five refs from your earlier saves. The reply lists only those still
             waiting; a ref it leaves out may be saved or failed, so read that ref to check.
@@ -9586,7 +9588,10 @@ def read_memory_stored(
     from .vault_store import read as store_read
 
     relationships_requested = relationship_limit is not None or relationship_after is not None
-    if relationships_requested and unit_ref is None:
+    if about and (unit_ref is not None or units or brief or continuation is not None
+                  or context_views_module.in_view_namespace(path)):
+        raise ValueError("INVALID_VIEW_READ_OPTIONS: about needs a page and uses relationship_after to continue")
+    if relationships_requested and unit_ref is None and not about:
         raise ValueError("UNIT_REFERENCE_REQUIRED: relationship pagination requires an exact unit reference")
     if expand_embeds and (unit_ref is not None or frontmatter_only or include_raw or brief
                          or continuation is not None or offset is not None or context_views_module.in_view_namespace(path)):
@@ -9632,7 +9637,7 @@ def read_memory_stored(
                 continuation=continuation,
                 follow_corrections=follow_corrections,
                 offset=offset,
-                units=units,
+                units=units, about=about,
                 relationship_limit=relationship_limit,
                 relationship_after=relationship_after,
                 expand_embeds=expand_embeds,
@@ -9739,6 +9744,13 @@ def read_memory_stored(
         result["id"] = named_id
     if units:
         result["units"] = observe_memory_module.page_units(vault_root, result)
+    if about:
+        from . import unit_subjects
+
+        result["about"] = unit_subjects.units_concerning(
+            vault_root, result, caller=context_views_module.CallerView.current(vault_root),
+            limit=50 if relationship_limit is None else relationship_limit, after=relationship_after,
+        )
     return _read_with_parser_notice(vault_root, result)
 
 

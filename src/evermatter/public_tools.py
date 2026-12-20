@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal, get_args
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic_core import PydanticCustomError
 
-from . import prominence, serving_vault, vault_skills
+from . import prominence, semantic_language_registry, serving_vault, vault_skills
 from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
@@ -178,6 +178,16 @@ def _bag(
     if unknown:
         # The Agent Skills format's own keys mean the caller meant a skill, so the refusal names how to save one.
         route = vault_skills.create_route("public") if vault_skills.skill_attempt(unknown, leaf.get("note_type")) else ""
+        if tool == "create_note":
+            from . import operation_entries
+
+            operations = operation_entries.OPERATIONS["connect_memory"]
+            action = "create-entity"
+            # A top-level note field in the wrong bag does not turn a note into an Entity.
+            if operations.action_fields()[action].difference(CreateNote.model_fields).intersection(unknown):
+                required = ", ".join(sorted(operations.required_fields()[action]))
+                call = operation_entries.call_text("connect_memory", {"operation": action}, "public")
+                route = f"To create an Entity, call {call} with {required} in `arguments`."
         raise Refusal(
             "INVALID_ARGUMENT",
             f"{tool} `{name}` has no field {', '.join(unknown)}.{' ' + route if route else ''}",
@@ -389,8 +399,8 @@ def _search(wire: dict[str, Any], ctx: Context) -> Translated:
 class ReadPage(Wire):
     # The tool description names what `page` takes; a second copy here would cost the ceiling twice.
     page: str
-    part: Literal["text", "history", "units", "brief"] | None = Field(
-        default=None, description="Text by default. Get unit IDs or a topic brief.",
+    part: Literal["text", "history", "units", "about", "brief"] | None = Field(
+        default=None, description="Use units for edit IDs, about for observations concerning this page.",
     )
     more: str | None = Field(default=None, description="Continuation token.")
     options: dict[str, Any] | None = Field(
@@ -406,6 +416,7 @@ def _read_page_leaf(wire: Mapping[str, Any]) -> dict[str, Any]:
         "path": wire.get("page"), "continuation": wire.get("more"),
         "include_history": True if wire.get("part") == "history" else None,
         "units": True if wire.get("part") == "units" else None,
+        "about": True if wire.get("part") == "about" else None,
         "brief": True if wire.get("part") == "brief" else None,
     }
 
@@ -418,6 +429,8 @@ def _spell_read(arguments: Mapping[str, Any]) -> dict[str, Any]:
         wire["part"] = "history"
     elif arguments.get("units"):
         wire["part"] = "units"
+    elif arguments.get("about"):
+        wire["part"] = "about"
     elif arguments.get("brief"):
         wire["part"] = "brief"
     rest = {key: value for key, value in arguments.items() if key not in handled and value is not None}
@@ -500,10 +513,18 @@ def _create_note(wire: dict[str, Any], ctx: Context) -> Translated:
     return "remember", _leaf_call(wire, "fields", ctx, "remember", "create_note", leaf)
 
 
+_CATEGORY_HELP = (
+    "One observation can need several keys. Check each clause, including conditions. "
+    "If it both states something and sets a limit, list the two keys, primary first. "
+    "Choose the best key for each distinct role. Use one key for one role. "
+    + ", ".join(semantic_language_registry.core_registry().core_categories)
+    + ". For local keys call schema.inspect for categories."
+)
+
+
 class AddObservation(Wire):
     note: Page
-    category: str | list[str] = Field(
-        description="Observation category, such as decision or finding. A list, primary first, files it under each.")
+    category: str | list[str] = Field(description=_CATEGORY_HELP)
     text: str = Field(description=f"The observation, on one line. {LINK_NAMED_IDENTITIES_GUIDANCE}")
     tags: list[str] | None = None
     context: str | None = None
@@ -515,7 +536,7 @@ class AddObservation(Wire):
     verdict: str | None = Field(default=None, description="Your judgement in words, such as refuted; never a number. Needs kind.")
     anchor: str | None = Field(default=None, description="A short name for the line, unique in the note; made when omitted.")
     as_of: str | None = Field(default=None, description="The date this starts to hold. Needs kind.")
-    until: str | None = Field(default=None, description="The date this stops holding. Needs kind.")
+    until: str | None = Field(default=None, description="Last day this held. Needs kind.")
     check_by: str | None = Field(default=None, description="A date to revisit. Needs kind.")
     unlinked_reason: str | None = _UNLINKED
     review: str | None = _REVIEW
@@ -565,7 +586,7 @@ _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # no
     "set_tags": (frozenset({"tags"}), ("tags",)),
     "set_fields": (frozenset({"fields"}), ("fields",)),
     "fill_row": (frozenset({"row", "take", "overwrite"}), ("row", "take")),
-    "edit_observation": (frozenset({"observation", "expected_revision", "category", "text", "tags", "context", "links", "kind", "as_of", "verdict"}), ("observation",)),
+    "edit_observation": (frozenset({"observation", "expected_revision", "category", "text", "tags", "context", "links", "kind", "as_of", "until", "verdict"}), ("observation",)),
     "remove_observation": (frozenset({"observation", "expected_revision"}), ("observation",)),
     "supersede_observation": (frozenset({"unit", "span", "text", "category", "kind", "as_of", "tags", "context", "links"}), ("text",)),
     "assess_observation": (frozenset({"unit", "span", "verdict", "check_by", "links", "kind"}), ()),
@@ -602,7 +623,8 @@ class EditNote(Wire):
     check_by: str | None = Field(default=None, description="A date to revisit the claim.")
     kind: str | None = Field(default=None, description="A kind such as hypothesis; needed to turn a plain observation into a claim.")
     as_of: str | None = Field(default=None, description="The date the claim started holding.")
-    category: str | list[str] | None = Field(default=None, description="Omit to keep the categories.")
+    until: str | None = Field(default=None, description="Last day the observation held. For edit_observation, omit text and category to keep them.")
+    category: str | list[str] | None = Field(default=None, description="Omit to keep categories. " + _CATEGORY_HELP)
     text: str | None = None
     context: str | None = None
     links: list[Link] | None = Field(default=None, description="For edit_observation the full list; otherwise links to add.")
@@ -658,6 +680,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
                 "category": wire.get("category"), "content": wire.get("text"), "tags": wire.get("tags"),
                 "context": wire.get("context"), "relations": _links(wire.get("links")),
                 "kind": wire.get("kind"), "as_of": wire.get("as_of"), "verdict": wire.get("verdict"),
+                "until": wire.get("until"),
                 "expected_revision": wire.get("expected_revision"),
             }),
             **_given(_unlinked(wire)), **_edit_review(wire), **guard, **detail,
