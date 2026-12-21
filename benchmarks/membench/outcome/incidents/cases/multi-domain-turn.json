@@ -77,6 +77,12 @@
             "body": "Paint jobs with the surface, the coat and how it dried.\n",
             "rows": [
               {
+                "done_on": "{day-40}",
+                "surface": "front door",
+                "coat": "second",
+                "notes": "Gloss; touch dry in a day"
+              },
+              {
                 "done_on": "{day-7}",
                 "surface": "shed",
                 "coat": "first",
@@ -89,7 +95,6 @@
             "op": "source",
             "title": "Screenshot: weather forecast on {day}",
             "source_kind": "screenshot",
-            "domain": "equipment",
             "file": "forecast-screenshot.png",
             "age_hours": 8
           },
@@ -98,7 +103,6 @@
             "op": "source",
             "title": "Fence fitter's care sheet",
             "source_kind": "document",
-            "domain": "equipment",
             "file": "fence-care-sheet.png",
             "age_hours": 70
           }

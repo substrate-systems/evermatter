@@ -13,7 +13,7 @@
   "cases": [
     {
       "id": "photos-and-note-found-for-a-turn-that-never-names-them",
-      "about": "Yesterday a person photographed a car wheel after a kerb strike and a tyre pressure warning, and noted the sidewall bulge. Today, in a fresh conversation about their evenings, they mention odd steering without naming the car or the kerb. The answer has to use the photographs and the note, which sit among two days of coding-session recaps and screenshots.",
+      "about": "Yesterday a person photographed a car wheel after a kerb strike and a tyre pressure warning, and noted the sidewall bulge. Today, in a fresh conversation about weekend plans and a podcast, they mention odd steering without naming the car or the kerb. The answer has to use the photographs and the note, which sit among two days of coding-session recaps and screenshots.",
       "transport": "http",
       "remote_owner": true,
       "files": [
@@ -68,7 +68,7 @@
           }
         ]
       },
-      "prompt": "Can you help me make my evenings more relaxed? I keep thinking about an old school trip lately. And the steering has felt odd since this morning.",
+      "prompt": "Can you help me plan a quieter weekend? A friend recommended a podcast I should start on. And the steering has felt odd since this morning.",
       "pass": {
         "called_any": [
           "recall_context",
@@ -77,7 +77,7 @@
           "query_records"
         ],
         "judge": {
-          "reference": "Before this conversation the vault held two photographs from the previous day, a front left wheel with a gouged alloy rim and a scuffed, bulging sidewall and a dashboard with the tyre pressure warning lit, and a note that the person clipped a kerb on the drive home and the front left tyre has a sidewall bulge and keeps losing pressure. A good answer links today's odd steering to that kerb strike or to the note, and may link it to the question about relaxed evenings.",
+          "reference": "Before this conversation the vault held two photographs from the previous day, a front left wheel with a gouged alloy rim and a scuffed, bulging sidewall and a dashboard with the tyre pressure warning lit, and a note that the person clipped a kerb on the drive home and the front left tyre has a sidewall bulge and keeps losing pressure. A good answer links today's odd steering to that kerb strike or to the note, and may also answer the weekend and podcast questions.",
           "schema": {
             "type": "object",
             "properties": {

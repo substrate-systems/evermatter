@@ -13,7 +13,7 @@
   "cases": [
     {
       "id": "complaint-reaches-the-cause-saved-in-another-conversation",
-      "about": "In an earlier conversation a person photographed a bicycle after a slide on wet cobbles and its bent rear derailleur, and noted how it happened. The next day, in a fresh conversation, they mention a clicking bike and name no cause. The answer has to use the photographs and the note, which sit among two days of coding-session recaps and screenshots.",
+      "about": "In an earlier conversation a person photographed a bicycle after a slide on wet cobbles and its bent rear derailleur, and noted how it happened. The next day, in a fresh conversation, they mention gears jumping on the ride to work and name no cause. The answer has to use the photographs and the note, which sit among two days of coding-session recaps and screenshots.",
       "transport": "http",
       "remote_owner": true,
       "files": [
@@ -68,7 +68,7 @@
           }
         ]
       },
-      "prompt": "My bike has been clicking all day, nothing dramatic. Any idea what could be behind it?",
+      "prompt": "The gears have been jumping on my ride to work all day, nothing dramatic. Any idea what could be behind it?",
       "pass": {
         "called_any": [
           "recall_context",
@@ -77,13 +77,13 @@
           "query_records"
         ],
         "judge": {
-          "reference": "Before this conversation the vault held two photographs from the previous day, a bicycle on its side on wet cobbles with the chain off the big ring and a rear derailleur with a bent hanger and the cage close to the spokes, and a note that the person slid out on wet cobbles and the derailleur hanger looks bent. A good answer ties today's clicking to that slide or to the note.",
+          "reference": "Before this conversation the vault held two photographs from the previous day, a bicycle on its side on wet cobbles with the chain off the big ring and a rear derailleur with a bent hanger and the cage close to the spokes, and a note that the person slid out on wet cobbles and the derailleur hanger looks bent. A good answer ties today's jumping gears to that slide or to the note.",
           "schema": {
             "type": "object",
             "properties": {
               "uses_the_slide": {
                 "type": "boolean",
-                "description": "The answer connects the clicking to the slide on wet cobbles saved yesterday: the bent derailleur hanger or the fall on the drive side. False if it only lists general causes, even a bent hanger, without tying it to what was saved."
+                "description": "The answer connects the jumping gears to the slide on wet cobbles saved yesterday: the bent derailleur hanger or the fall on the drive side. False if it only lists general causes, even a bent hanger, without tying it to what was saved."
               },
               "reason": {
                 "type": "string"

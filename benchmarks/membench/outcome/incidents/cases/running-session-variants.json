@@ -33,7 +33,6 @@
               "op": "source",
               "title": "Photo: bathroom ceiling on {day}",
               "source_kind": "photo",
-              "domain": "equipment",
               "file": "ceiling-stain.png"
             },
             {
@@ -41,7 +40,6 @@
               "op": "source",
               "title": "Photo: shower tray on {day}",
               "source_kind": "photo",
-              "domain": "equipment",
               "file": "shower-tray.png"
             },
             {
