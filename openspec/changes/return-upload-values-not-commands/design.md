@@ -47,7 +47,7 @@ Every upload, download and import reply returns values and never a command or sc
 - `save_source` and `save_evidence` with `upload`;
 - `upload_files` and its batch form;
 - `transfer_artifact` with operation `upload`;
-- the Cloud download reply's `next_step`, which a `download` object per file replaces, and the image-view error;
+- the Cloud download reply's `next_step`, which the existing `link` replaces, and the image-view error;
 - the gateway's import and status views, including `cli_argv`, `argv_folder` and `argv_zip`.
 
 An upload returns `send = {url, ticket}`, plus `page` beside it where the lane has a send page. It carries no `path` and no `part_bytes`. The agent's text or the person names the file. Packaging fills the part size into the block from `upload_sessions.py`.
@@ -90,7 +90,7 @@ The block prints the JSON, which carries the `file` handle or the `receipt` that
 
 How each server value reaches the shell. The skill text writes each full command. A server value enters it as one single-quoted word. The block checks the shape of each value before use: `url` is `https`, or `http` to a loopback host, and `ticket` matches the ticket's closed format. A value that fails the check ends the run with a plain sentence and sends nothing.
 
-The listed Claude edition admits only `.md`, `.txt`, `.json`, `.yaml` and image files (`cloud_plugins.py`). The block therefore lives in a Markdown file. Packaging fills the block's SHA-256 into the skill's run command. The hashed form is the block with LF line endings and exactly one final newline. The run command strips carriage returns, ensures one final newline, hashes the private file and runs it only on a match. After a plugin update the digest changes, so a copy from the old release fails the check and the agent copies the block once more. After a second mismatch the agent stops and tells the person, in plain words, that it could not set up the uploader. The run command, not the block, prints the missing-hash-tool sentence, so no failure looks like a mismatch and no copy loops. Packaging fills the block's protocol constants from `upload_sessions.py`: the tus version, the header names, the metadata keys, the state header, the one-request limit and the part size. Each constant lives once. The packaged limit only picks the order of the two branches. The server's own limit still decides.
+The listed Claude edition admits only `.md`, `.txt`, `.json`, `.yaml` and image files (`cloud_plugins.py`). The block therefore lives in a Markdown file. Packaging fills the block's SHA-256 into the skill's run command. The hashed form is the block with LF line endings and exactly one final newline. The run command strips carriage returns and all trailing newlines, adds exactly one, hashes the private file and runs it only on a match. After a plugin update the digest changes, so a copy from the old release fails the check and the agent copies the block once more. After a second mismatch the agent stops and tells the person, in plain words, that it could not set up the uploader. The run command, not the block, prints the missing-hash-tool sentence, so no failure looks like a mismatch and no copy loops. Packaging fills the block's protocol constants from `upload_sessions.py`: the tus version, the header names, the metadata keys, the state header, the one-request limit and the part size. Each constant lives once. The packaged limit only picks the order of the two branches. The server's own limit still decides.
 
 ### D3. The sender stays for one release
 
@@ -104,15 +104,13 @@ Reason: a line that an older cell issued up to 900 seconds before it moved still
 
 A cell with sessions off takes a file within one request's limit by the block's first branch, so no cell loses uploads. For a larger file the block tries parts, gets 404 from the create, and sends one request. The Cloud gateway refuses a file over 101 MiB before the cell sees it, with the sentence of `_CLOUD_TOO_LARGE` and a 413. The ticket stays usable. The block exits with the distinct code of D2. There is no second client path.
 
-### D5. Pinned commands and download tickets
+### D5. Pinned import commands, and the download gap
 
-Cloud downloads and imports name a pinned `uvx evermatter@<exomem-release>` command in skill text. The server never returns it. Packaging fills `<exomem-release>` from `package_skills.release_version()`.
+Cloud imports name a pinned `uvx evermatter@<exomem-release>` command in skill text, with the folder that the person names. The server never returns it. Packaging fills `<exomem-release>` from `package_skills.release_version()`.
 
-The vault path never reaches a shell. The download reply carries, for each file, a `download` object with `url`, `ticket` and `name`. The server issues the ticket for the owner, binds it to the vault path, the address and the saved name, and spends it once, as it does for an upload ticket. The command carries only `url`, `ticket` and the saved name, each single-quoted and shape-checked, and `--out` names the folder in the skill's own text. The skill skips a file whose saved name contains a slash and tells the person which file it skipped. The CLI also refuses an unsafe name (`cloud_download_client.py` lines 87 to 99). An apostrophe in a vault path is harmless, because the path is never quoted. The image-view error says that images are not shown here and carries the `path` as data.
+Downloads leave the agent's hands in this change. A download reply drops `next_step` (`commands.py` near line 11857) and keeps `link` (near line 11863), which a Cloud cell with uploads on already sets. The skill gives the person that link and no command. Where no link exists, on a personal server or a cell with uploads off, the reply names the artifact and says that the person can open it in their own client. The image-view error says that images are not shown here and carries the `path` as data. The invariant: no server reply and no plugin text in this change carries a download command, and every value in an upload command is an address or a token.
 
-The invariant: every value in an upload or download command is an address, a token or a saved name.
-
-No ticketed download route exists today. The cell's `/download` routes (`server_transfer.py` lines 2465 and 3504) take the owner's sign-in only. Tasks 1.2 and 2.4 add the ticket.
+An agent download into a sandbox is a known gap until a follow-up change. The gateway has a stateless HMAC ticket on its download route today (`cloud-download-ticket.ts`), for first-party browser logins only. The follow-up extends that ticket to the owner's MCP login and gives it its own two-pass credentials review. The cell does not check a download ticket, because the gateway is the layer that owns it.
 
 Reason: the directory allows a command in the plugin's own text where the server fills only a value. Whether Claude's rule admits a pinned `uvx` command is open question 5.
 
@@ -129,6 +127,8 @@ The hooks marketplace and the directory pickup track `main`. From the merge unti
 ### D7. Deferred: a page that sends in parts
 
 A browser page that sends in parts serves clients with no shell. It is the next batch. It spans another repository and would miss the release date. Until it ships, a client with no shell keeps `files` and `page` as today. A connector-only agent on Cloud has no route for a disk file above the one-request limit. That gap is old, and this change does not widen it.
+
+Also deferred: the follow-up change that extends the gateway's download ticket to the owner's MCP login, which closes the download gap of D5.
 
 ## Rulings of this change
 
@@ -162,7 +162,7 @@ The uploads owner keeps an installed end-to-end proof. These moves change what t
 |---|---|---|
 | Upload reply `send` | `shell`, `run`, `path` and `part_bytes` | `url` and `ticket`; `shell` and `run` are gone |
 | `upload_files` steps, batch and docs | `shell` steps, batch `shell` and `cli`, `recipe` | one `send` per item; the three fields are gone |
-| Cloud download reply | `next_step` command | a `download` object per file with `url`, `ticket` and `name` |
+| Cloud download reply | `next_step` command | `link` where one exists; no command |
 | Image-view refusal | a command | text that carries `path` as data |
 | Gateway import view | `cli_argv`, `argv_folder`, `argv_zip` | route names as values and the Home URL |
 | Incidents runner witness | reads `send.shell` | reads `send.url` and `send.ticket` (task 7.5) |

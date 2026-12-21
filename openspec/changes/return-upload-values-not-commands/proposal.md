@@ -30,13 +30,13 @@ The release that carries this change must ship by 2026-12-24.
 - The skill text writes each full command. Each server value enters a command as one single-quoted word that the block checks first. The agent's text or the person names the file.
 - The block prints the server's final JSON as it is. The agent reads `outcome` from it. A distinct exit code says that the host could not be reached.
 - A cell with sessions off takes a file within one request's limit. The gateway refuses a larger file with a 413 and an `outcome`, and the block exits with a distinct code.
-- Cloud downloads and imports name a pinned `uvx evermatter@<exomem-release>` command in skill text, with a server-issued download ticket, the address and the saved name, each single-quoted, plus `--out` and a folder the text names. The vault path never reaches the shell. No server reply returns the command.
+- A download reply drops `next_step` and keeps `link`. No reply or plugin text carries a download command. Cloud imports name a pinned `uvx evermatter@<exomem-release>` command in skill text, and no server reply returns it.
 - The gateway answers its own upload refusals with a JSON body that leads with `outcome`, and its import and status views return values only.
 - The Claude editions of the plugin run the same mutable-install lint that the OpenAI edition runs.
 
 The served sender script and its routes stay in this release, so a line issued before a cell moves keeps working. A follow-up change removes them after the fleet runs this release.
 
-Deferred to the next batch: a browser page that sends in parts, for clients with no shell. It spans another repository and would miss the date. A connector-only agent with no skill gets no command and no route for a file on its disk on Cloud until that page ships. Such a client keeps `files` and `page` as today.
+Deferred to the next batch: a browser page that sends in parts, for clients with no shell. It spans another repository and would miss the date. A connector-only agent with no skill gets no command and no route for a file on its disk on Cloud until that page ships. Such a client keeps `files` and `page` as today. A follow-up change extends the gateway's download ticket to the owner's MCP login, with its own credentials review. Until then an agent cannot download into a sandbox.
 
 ## Capabilities
 

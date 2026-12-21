@@ -15,11 +15,10 @@ An upload reply, a download reply and an import reply SHALL return values and SH
 - **THEN** no reply carries a key named `shell`, `cli`, `argv`, `run` or `recipe` at any depth
 - **AND** each upload reply carries `send`
 
-#### Scenario: A download names its path and no command
+#### Scenario: A download carries no command
 
 - **WHEN** an agent asks a Cloud cell for an original that needs the signed-in download
-- **THEN** the reply carries, for each file, a `download` object with `url`, `ticket` and `name`, and carries no `next_step` command
-- **AND** the vault path appears only as data of the artifact, never as a value of a command
+- **THEN** the reply carries the artifact and its `link` where one exists, and carries no `next_step` command
 
 #### Scenario: Images are not shown here
 
@@ -135,7 +134,7 @@ When the create is refused with 404 or 403, the block SHALL send the file in one
 
 ### Requirement: The run command checks the block's digest
 
-The skill's run command SHALL carry the SHA-256 of the packaged block in its normal form: LF line endings and exactly one final newline. It SHALL strip carriage returns and ensure one final newline in the private file, hash it, and run it only on a match. A plugin update changes the digest.
+The skill's run command SHALL carry the SHA-256 of the packaged block in its normal form: LF line endings and exactly one final newline. It SHALL strip carriage returns and all trailing newlines from the private file, add exactly one, hash it, and run it only on a match. A plugin update changes the digest.
 
 #### Scenario: A stale or miscopied file
 
@@ -144,7 +143,7 @@ The skill's run command SHALL carry the SHA-256 of the packaged block in its nor
 
 #### Scenario: A file that a client wrote with CRLF
 
-- **WHEN** a client's file tool wrote the block with CRLF line endings or no final newline
+- **WHEN** a client's file tool wrote the block with CRLF line endings, no final newline or extra blank lines at the end
 - **THEN** the run command normalises the file and the digest matches
 
 ### Requirement: A second mismatch stops the agent
@@ -163,7 +162,7 @@ After a second digest mismatch the agent SHALL stop and tell the person, in plai
 
 ### Requirement: Server values reach the shell as one checked word
 
-The skill text SHALL write each full command and put each server value in single quotes. Each value in an upload or download command SHALL be an address, a token or a saved name. The block SHALL check each value's shape before it uses the value: `url` is `https`, or `http` to a loopback host, and `ticket` matches the ticket's closed format. A value that fails SHALL end the run before any byte moves. No server value SHALL reach a shell except as one single-quoted, shape-checked word.
+The skill text SHALL write each full command and put each server value in single quotes. The block SHALL check each value's shape before it uses the value: `url` is `https`, or `http` to a loopback host, and `ticket` matches the ticket's closed format. A value that fails SHALL end the run before any byte moves. No server value SHALL reach a shell except as one single-quoted, shape-checked word.
 
 #### Scenario: A value with shell syntax
 
@@ -352,39 +351,28 @@ The Cloud gateway SHALL answer each upload refusal that it makes itself with a J
 - **WHEN** the gateway answers 401 for the ticket at create
 - **THEN** the body leads with "Evermatter Cloud refused this upload ticket." and says that the upload may have been saved
 
-### Requirement: A download reply issues one ticket for each file
+### Requirement: A download reply carries no command
 
-A Cloud download reply SHALL carry, for each file, a `download` object with `url`, `ticket` and `name`. The server SHALL issue the ticket for the owner, bind it to the vault path, the address and the saved name, and spend it once. The vault path SHALL NOT reach a shell.
+A Cloud download reply SHALL drop `next_step` and keep `link`, which a Cloud cell with uploads on already sets. The skill text SHALL give the person that link and no command. Where no link exists, on a personal server or a cell with uploads off, the reply SHALL name the artifact and say that the person can open it in their own client. No server reply and no plugin text in this change SHALL carry a download command.
 
-#### Scenario: One ticket for one file
+#### Scenario: A Cloud cell with uploads on
 
-- **WHEN** the owner asks for an original and the reply issues a ticket
-- **THEN** the ticket downloads that file once, under that name, and a second use is refused
+- **WHEN** an agent asks a Cloud cell with uploads on for an original
+- **THEN** the reply carries `link` and no `next_step`, and the skill gives the person the link
 
-#### Scenario: A ticket for another path or name
+#### Scenario: No link exists
 
-- **WHEN** a request presents the ticket with another path or another saved name
-- **THEN** the route refuses it and sends no byte
+- **WHEN** an agent asks a personal server, or a Cloud cell with uploads off, for an original
+- **THEN** the reply names the artifact and says that the person can open it in their own client, and it carries no command
 
-#### Scenario: An apostrophe in a vault path
+### Requirement: Cloud imports name a pinned command in skill text
 
-- **WHEN** a vault path holds an apostrophe
-- **THEN** the command carries only the ticket's `url`, `ticket` and `name`, so the apostrophe is harmless
+The skill SHALL write the full `uvx evermatter@<exomem-release>` command for `cloud import`, with the folder that the person names. Packaging SHALL fill `<exomem-release>` with the package's own release. No server reply SHALL return the command.
 
-### Requirement: Cloud downloads and imports name a pinned command in skill text
-
-The skill SHALL write the full `uvx evermatter@<exomem-release>` command for `cloud download` and `cloud import`. Packaging SHALL fill `<exomem-release>` with the package's own release. A download command SHALL carry only `url`, `ticket` and the saved name, each single-quoted and shape-checked, and SHALL use `--out` with a folder that the skill names. No server reply SHALL return the command.
-
-#### Scenario: The skill names a download
+#### Scenario: The skill names an import
 
 - **WHEN** packaging builds the skill
-- **THEN** the download text names the pinned command with the real release, the three quoted values, the folder and `--out`, and the install lint accepts it
-
-#### Scenario: A saved name with a slash
-
-- **WHEN** a file's saved name contains a slash
-- **THEN** the skill skips that file and tells the person which file it skipped
-- **AND** the CLI also refuses an unsafe name with `FILE_NAME_UNAVAILABLE`
+- **THEN** the import text names the pinned command with the real release, and the install lint accepts it
 
 #### Scenario: An unpinned install
 
