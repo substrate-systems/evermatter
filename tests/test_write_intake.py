@@ -6923,9 +6923,11 @@ _DELEGATED = replace(local_owner_principal(surface="mcp"), authorization_session
 
 def _failed_save_sentences(sentences: list[str]) -> dict[str, list[tuple[int, str]]]:
     """The settings sentences that count failed saves, by whose saves each one counts, with its count."""
-    kinds = {"other": "another app or login", "unmatched": "not matched to a login", "own": " failed and stay"}
+    kinds = {"other": "another app or login", "unmatched": "not matched to a login", "own": " failed"}
     found: dict[str, list[tuple[int, str]]] = {kind: [] for kind in kinds}
     for sentence in sentences:
+        if not sentence.split(" ", 1)[0].isdigit():
+            continue
         for kind, phrase in kinds.items():
             if phrase in sentence:
                 found[kind].append((int(sentence.split(" ", 1)[0]), sentence))
@@ -6982,8 +6984,19 @@ def test_memory_settings_count_each_failed_save_as_the_block_does_and_name_a_lis
     if cloud:
         monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda: True)
 
-    settings = _send(_command("memory_settings"), vault, {}, principal=caller, scope=None)["state"]
+    with write_intake.receipt_delivery() as delivery:
+        reply = _send(_command("memory_settings"), vault, {}, principal=caller, scope=None)
+    settings = reply["state"]
     counted = _failed_save_sentences(settings)
+    if path.startswith("refreshed"):
+        assert delivery.counts, "a login with an origin session waits for the final login check"
+    if delivery.counts:
+        # Where that check cannot run, the transport withholds the counts: none may stay in the settings' words.
+        withheld = write_intake.withhold_receipt_counts(reply, delivery)
+        assert _failed_save_sentences(withheld["state"]) == {"other": [], "unmatched": [], "own": []}
+        assert not any("waiting to be applied;" in sentence for sentence in withheld["state"])
+        assert any("could not be counted" in sentence for sentence in withheld["state"])
+        assert "could not be checked" in withheld["user_summary"]
     with request_scope(caller):
         block = write_intake.with_unsettled_writes(vault, {"user_summary": "ok"}).get("unsettled_writes")
     if expected is None:
@@ -7013,6 +7026,8 @@ def test_memory_settings_count_each_failed_save_as_the_block_does_and_name_a_lis
         assert ("partial" in sentence) == partial, sentence
     for kind in counted:
         for n, sentence in counted[kind]:
+            # A save that no list shows is not said to stay listed.
+            assert not ("does not list" in sentence and "listed until dismissed" in sentence), sentence
             if "evermatter intake list" in sentence:
                 # Only a local service has that list, and it shows every save the sentence counts.
                 assert not cloud, sentence

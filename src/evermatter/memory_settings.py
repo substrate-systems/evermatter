@@ -512,12 +512,14 @@ def _save_sentences(saves: dict[str, Any], call: str, *, cloud: bool) -> list[st
         found.append(f"{_count(waiting, 'save')} {'is' if waiting == 1 else 'are'} still waiting to be applied; "
                      f"{call} shows {them(waiting)}.")
     if own := split.own:
-        failed = f"{_count(own, 'save')} failed and {'stays' if own == 1 else 'stay'} listed until dismissed"
+        failed = f"{_count(own, 'save')} failed"
+        listed = f" and {'stays' if own == 1 else 'stay'} listed until dismissed"
         if split.complete or split.listed == own:
-            where = f"{call} shows {them(own)}."
+            failed, where = failed + listed, f"{call} shows {them(own)}."
         elif not cloud:
-            where = host_list(own)
+            failed, where = failed + listed, host_list(own)
         else:
+            # No list shows the older ones on Cloud, so the sentence does not say they stay listed.
             where = (f"{call} lists {split.listed} of them" if split.listed else f"{call} does not list {them(own)}")
             where += f". {OLDER_SAVES}"
         # Saves this login sent before an access renewal that the issuer has not matched yet may be its own too.
@@ -535,12 +537,13 @@ def _save_sentences(saves: dict[str, Any], call: str, *, cloud: bool) -> list[st
     return found
 
 
-def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tuple[list[str], int]:
+def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tuple[list[str], int, list[str] | None]:
     """Plain sentences for what Evermatter is doing, each naming the call that acts, and how many parts went uncounted.
 
     A producer that cannot be read says so; nothing reports zero for something it
     did not count (design decision 6). Its sentence is not an item that needs attention,
-    so the count of those keeps it apart.
+    so the count of those keeps it apart. The third value is the sentences with the save counts
+    replaced by the unknown one, or None when no count was read.
     """
     from . import capabilities
 
@@ -550,6 +553,9 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
     def not_counted(sentence: str) -> None:
         sentences.append(sentence)
         uncounted.append(sentence)
+
+    # The save sentences lead `state`; `unknown` replaces them where the transport cannot release their counts.
+    counted, unknown = None, ""
 
     try:
         from . import cloud_cell, write_intake
@@ -561,10 +567,12 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
         if saves["state"] == "withheld":
             not_counted("Saves waiting to be applied, and failed ones, are shown to the vault owner only, "
                         "so this session gets no count of them.")
-        elif saves["state"] == "unknown":
-            not_counted(f"Saves waiting to be applied could not be counted; {call} checks them.")
-        else:
+        unknown = f"Saves waiting to be applied could not be counted; {call} checks them."
+        if saves["state"] == "unknown":
+            not_counted(unknown)
+        elif saves["state"] == "ready":
             sentences.extend(_save_sentences(saves, call, cloud=cloud_cell.cloud_mode_enabled()))
+            counted = len(sentences)
     except Exception:  # noqa: BLE001 - an unreadable part says so, never a zero
         not_counted("Saves waiting to be applied could not be counted.")
 
@@ -664,7 +672,9 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
             "Indexing is behind: recent saves may not be searchable yet; "
             "recall_context reports it in `limits`."
         )
-    return sentences, len(uncounted)
+    if counted is None:
+        return sentences, len(uncounted), None
+    return sentences, len(uncounted), [unknown, *sentences[counted:]]
 
 
 def _show(vault_root: Path, session_id: str | None, *, more: str | None = None) -> dict[str, Any]:
@@ -672,25 +682,33 @@ def _show(vault_root: Path, session_id: str | None, *, more: str | None = None) 
 
     applied = prominence._applied_context(None)
     lineage = _lineage_view(vault_root, more=more)
-    state, uncounted = _state(vault_root, lineage)
+    state, uncounted, without_counts = _state(vault_root, lineage)
     if session_id:
         note_shown(session_id, _fingerprint(vault_root))
     level = prominence.levels()[applied]["level"]
-    attention = len(state) - uncounted
-    parts = []
-    if attention:
-        parts.append(f"{attention} {'thing needs' if attention == 1 else 'things need'} attention")
-    if uncounted:
-        parts.append(f"{_count(uncounted, 'part')} could not be checked")
-    user_summary = (
-        f"Involvement is {level} in {applied}. "
-        + (f"{' and '.join(parts)}; see state." if parts else "Nothing needs attention.")
-    )
+
+    def summary(state: list[str], uncounted: int) -> str:
+        attention = len(state) - uncounted
+        parts = []
+        if attention:
+            parts.append(f"{attention} {'thing needs' if attention == 1 else 'things need'} attention")
+        if uncounted:
+            parts.append(f"{_count(uncounted, 'part')} could not be checked")
+        return (f"Involvement is {level} in {applied}. "
+                + (f"{' and '.join(parts)}; see state." if parts else "Nothing needs attention."))
+
     reply: dict[str, Any] = {
-        "user_summary": user_summary,
+        "user_summary": summary(state, uncounted),
         "settings": _settings_view(vault_root, applied),
         "state": state,
     }
+    if without_counts is not None:
+        from . import write_intake
+
+        # The transport releases the save counts only after its last login check; where that check cannot run,
+        # it sends this summary and state in their place.
+        write_intake.offer_reply_without_counts(
+            {"user_summary": summary(without_counts, uncounted + 1), "state": without_counts})
     # The standalone nudge hooks resolve from their environment, the saved level their own session fetch carried,
     # then the client machine's config, so a coding-context client is told that; a conversation client has no hooks.
     cadence = prominence._hook_cadence_for_context(applied)

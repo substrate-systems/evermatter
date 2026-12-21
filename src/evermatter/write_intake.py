@@ -4352,6 +4352,9 @@ class ReceiptDelivery:
     reference_renderer: Callable[[Any], Any] | None = None
     read_reservation: write_intake_access._ReferenceIssuerReservation | None = None
     counts: bool = False
+    #: The fields of a reply that state receipt counts outside `write_intake`, as they read without them. The
+    #: transport puts them in place when its final login check cannot release the counts.
+    reply_without_counts: dict[str, Any] | None = None
     defer_diagnostics: bool = False
     #: An exact lookup could not open the store before reading its row.
     unchecked: bool = False
@@ -5354,6 +5357,8 @@ def withhold_receipt_counts(result: Any, delivery: ReceiptDelivery | None = None
     if not isinstance(result, Mapping):
         return {"write_intake": {"state": "unknown"}}
     kept = {key: value for key, value in result.items() if key != write_intake_notice.NOTICE_KEY}
+    if delivery is not None and delivery.reply_without_counts is not None:
+        kept.update(delivery.reply_without_counts)
     notice = result.get(write_intake_notice.NOTICE_KEY)
     if notice is not None and delivery is not None:
         if delivery.notice_without_names is not None:
@@ -5361,6 +5366,17 @@ def withhold_receipt_counts(result: Any, delivery: ReceiptDelivery | None = None
             notice = delivery.notice_without_names
         kept[write_intake_notice.NOTICE_KEY] = notice
     return {**kept, "write_intake": {"state": "unknown"}}
+
+
+def offer_reply_without_counts(fields: Mapping[str, Any]) -> None:
+    """Give the transport the reply's fields without the receipt counts that this request read.
+
+    For a reply that states those counts in its own words, outside a `write_intake` block that
+    `withhold_receipt_counts` replaces. Only a read whose counts wait for the final login check needs it.
+    """
+    delivery = _RECEIPT_DELIVERY.get()
+    if delivery is not None and delivery.counts:
+        delivery.reply_without_counts = dict(fields)
 
 
 def status_unavailable(*, write: bool = False, accepted: bool = True) -> _StatusUnavailable:
@@ -6019,7 +6035,8 @@ def caller_saves(vault_root: Path, principal: RequestPrincipal) -> dict[str, Any
             split = failed_saves(conn, own, time.time() - GRACE_SECONDS)
     except FileNotFoundError:
         counts, split = {}, FailedSaves(0, 0, 0, 0, True, ())
-    except _ScopedRetryUnavailable:
+    except (_ScopedRetryUnavailable, _ReceiptUnavailable):
+        # A login check that refuses or cannot finish is an unknown count, as `status` reads it, not a store fault.
         return {"state": "unknown"}
     except Exception:  # noqa: BLE001 - an unreadable store is a visible unknown, never zero
         log.warning("write intake could not count the caller's saves", exc_info=True)
