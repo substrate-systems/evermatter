@@ -145,16 +145,45 @@ def test_a_source_step_names_a_file_the_case_lists_and_runs_on_the_loopback_serv
         continuity.validate({**_case(), "transport": "stdio"})
 
 
-def test_a_late_write_needs_another_turn_to_follow_and_a_claude_code_actor() -> None:
-    late = {
-        "after_turn": 1,
-        "steps": [
-            {"id": "later", "op": "note", "title": "t", "note_type": "insight", "content": "c"}
-        ],
-    }
-    continuity.validate(_case(late=late))
-    with pytest.raises(SystemExit, match="Claude Code actor only"):
-        continuity.validate({**_case(late=late), "client": "openai-mcp"})
+def test_a_late_case_is_refused_for_a_client_whose_player_plants_no_late_write() -> None:
+    """A skills client would play the turns with the late page never written, and score that as a product miss."""
+    case = next(
+        case for case in incidents.load_cases(None) if case.get("continuity", {}).get("late")
+    )
+    incidents.validate_case({**case, "client": "openai-mcp"})
+    with pytest.raises(SystemExit, match="continuity.late is played by"):
+        incidents.validate_case({**case, "client": "deferred-skill"})
+
+
+def test_the_openai_actor_runs_the_late_hook_after_each_turn_and_before_the_next_is_asked() -> None:
+    """The late page must not exist at the recall before the write: a hook run a turn early would make it exist."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from membench.outcome.incidents import openai_actor
+
+    events: list[tuple[str, int]] = []
+
+    async def run(conversation):
+        number = sum(1 for kind, _ in events if kind == "asked") + 1
+        events.append(("asked", number))
+        return SimpleNamespace(
+            final_output=f"a{number}",
+            raw_responses=[],
+            new_items=[],
+            to_input_list=lambda: [conversation],
+        )
+
+    trace = {"responses": [], "items": []}
+    asyncio.run(
+        openai_actor.run_turns(
+            run,
+            ["one", "two", "three"],
+            trace,
+            between=lambda answered: events.append(("between", answered)),
+        )
+    )
+    assert events == [("asked", 1), ("between", 1), ("asked", 2), ("between", 2), ("asked", 3)]
 
 
 def test_the_same_seed_plants_the_same_vault_and_another_seed_a_different_one() -> None:

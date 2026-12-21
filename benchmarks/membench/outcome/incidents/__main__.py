@@ -411,6 +411,9 @@ SURFACES = ("full", "mcp")
 #: project CLAUDE.md. The skills-only actors serve their own fixed surface and stand in for a chat app, which
 #: has no CLAUDE.md; the OpenAI actor has no plugin to leave out and never reads the work directory.
 CLAUDE_CODE_ACTORS = ("claude", "claude-hookless")
+#: The actors whose player plants a `continuity.late` write between two turns of one session. The skills clients'
+#: player (`play_skills_client`) plants none, so a late case on it would measure a write that never landed.
+LATE_ACTORS = (*CLAUDE_CODE_ACTORS, *OPENAI_ACTORS)
 #: The actors that open their own MCP connections: they can attach several memory servers, and arm a save fault
 #: on the loopback server once it is warm. The skills-only actors serve one fixed server. These are also the
 #: actors that `--surface` reaches: `mcp` runs each with no skill text.
@@ -598,6 +601,8 @@ def validate_case(case: dict) -> None:
     validate_turns(case)
     if "continuity" in case:
         continuity.validate(case)
+        if case["continuity"].get("late") and case.get("client", "claude") not in LATE_ACTORS:
+            raise SystemExit(f"case {case['id']}: continuity.late is played by {LATE_ACTORS} only")
     validate_incident_conditions(case)
     if case.get("transport", "stdio") not in TRANSPORTS:
         raise SystemExit(f"case {case['id']}: transport must be one of {TRANSPORTS}")
@@ -4149,10 +4154,10 @@ def play_unit(
         # A sibling Stop hook, a message queued mid-turn, a Bash fixture and the hooks' route are Claude Code's; another player would play a different case.
         return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
                 "reason": "harness fault: only a Claude Code actor plays a sibling hook, a queued message, `bash_script` or `hooks_reach_service`"}
-    if case.get("continuity", {}).get("late") and actor not in CLAUDE_CODE_ACTORS:
-        # The write lands between two turns of one running session (``continuity.py``); only the Claude Code player makes that gap.
+    if case.get("continuity", {}).get("late") and actor not in LATE_ACTORS:
+        # The write lands between two turns of one running session (``continuity.py``); the skills clients play none.
         return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
-                "reason": "harness fault: only a Claude Code actor plays a `continuity.late` case"}
+                "reason": f"harness fault: only {LATE_ACTORS} play a `continuity.late` case"}
     # Only a Claude Code actor reads a project CLAUDE.md, and its bare `mcp` surface measures the server's own
     # instructions: every other session is seeded without the learning instruction. `--without-instruction`
     # overrides the surface's default per arm, so one run pairs the same sessions with and without it.
@@ -4518,8 +4523,17 @@ def play_openai(
     ``--without-instruction``) decides that for every case instead.
     """
     laid = connectors.lay(case, arm, root, arm_env, run_arm_side) if "connectors" in case else None
+    serving_env = {**(arm_env or {}), **laid.own_env} if laid else arm_env
     arm_text = run_arm_side(arm, root, "instructions", arm_env=arm_env)
     custom = case.get("custom_instructions") if user_instruction is None else user_instruction
+    late = case.get("continuity", {}).get("late")
+
+    def between(answered: int) -> None:
+        if late and answered == late["after_turn"]:
+            # Another client's write lands while this session is open, as `play_claude` plants it.
+            plant = partial(run_arm_side, arm, root, arm_env=serving_env)
+            continuity.plant_late(case, plant, root / "vault", work, record["continuity"])
+
     played = openai_actor.play(
         case,
         arm,
@@ -4531,7 +4545,7 @@ def play_openai(
         model=model,
         max_turns=max_turns,
         timeout=SESSION_TIMEOUT_SECONDS,
-        arm_env={**(arm_env or {}), **laid.own_env} if laid else arm_env,
+        arm_env=serving_env,
         withhold=withhold,
         mint=minter(arm, root, arm_env),
         others=laid.servers if laid else None,
@@ -4541,6 +4555,7 @@ def play_openai(
         journey=journey,
         usd_per_mtok=usd_per_mtok,
         cap=cap,
+        between=between,
     )
     if "save_fault" in case:
         record["save_fault_fired"] = save_fault.fired(root)

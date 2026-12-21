@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.255.1](https://github.com/substrate-systems/evermatter/compare/v0.255.0...v0.255.1) (2026-12-21)
+
+
+### What's new
+
+- **Unconfirmed saves are reported honestly**
+
+  Where your memory cannot take your confirmation yet\, your assistant now says a save is not confirmed and stays listed\, and you can mark a save as landed from the command line\.
+
+- **Restored pages return to search**
+
+  When you restore a restricted page from the trash\, it returns to search once indexing finishes\.
+
+- **Unknown fields refused even when busy**
+
+  A record with a field its collection lacks is now refused at once\, with the way to add the field\, even while Evermatter is busy\, instead of failing later\.
+
+- **Lookups no longer wait for held saves**
+
+  Looking something up no longer waits for a save that runs in the background\, such as an import\, or that Evermatter is holding for later\.
+
+
+### Bug Fixes
+
+* **intake:** refuse an unknown or missing record field at the call with the direct call's next step ([#4344](https://github.com/substrate-systems/evermatter/issues/4344)) ([890fafe](https://github.com/substrate-systems/evermatter/commit/890fafed0f67af3e83f99892ca33208bed17a380))
+* **reads:** stop waiting for a background save whose outcome its client already holds ([#4340](https://github.com/substrate-systems/evermatter/issues/4340)) ([c6e7a3a](https://github.com/substrate-systems/evermatter/commit/c6e7a3aabe304f63f60349d5c9edae5395f7d460))
+* **saves:** close the follow-ups of the saves batch ([#4341](https://github.com/substrate-systems/evermatter/issues/4341)) ([25a7f43](https://github.com/substrate-systems/evermatter/commit/25a7f4328a4608adc099f908e44d5997bd01c280))
+* **store:** finish restricted page recovery after indexing ([#4209](https://github.com/substrate-systems/evermatter/issues/4209)) ([a056d4d](https://github.com/substrate-systems/evermatter/commit/a056d4dc58d4c4ec349cf6e1c03bd862a8306297))
+
+
+### Performance
+
+* **media:** the start-up media scan gives way to a recall in flight ([#4345](https://github.com/substrate-systems/evermatter/issues/4345)) ([f11231a](https://github.com/substrate-systems/evermatter/commit/f11231a69f2149f0d77f0c036de4d88dff092eee))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.255.0](https://github.com/substrate-systems/evermatter/compare/v0.254.0...v0.255.0) (2026-12-21)
 
 
