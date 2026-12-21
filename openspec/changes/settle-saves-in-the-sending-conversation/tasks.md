@@ -8,16 +8,17 @@
 
 ## 2. Code
 
-- [ ] 2.1 Name failed saves in `save_notice` for the window (15 minutes by default) from when the failure is first shown, and on the reply to a call that resends or settles the save, in `src/evermatter/write_intake_notice.py`. Start a kept row's window when its grace ends (`src/evermatter/write_intake_kept.py`), keep the naming and settle step of a not-confirmed save, and expire the cached notice count at the window's edge, as `retire_at` does.
+- [ ] 2.1 Name failed saves in `save_notice` for the window (15 minutes by default) from the failure time (never from a reply), and on the reply to a call that resends or settles the save, in `src/evermatter/write_intake_notice.py`. Start a kept row's window when its grace ends (`src/evermatter/write_intake_kept.py`), keep the naming and settle step of a not-confirmed save, and expire the cached notice count at the window's edge, as `retire_at` does.
 - [ ] 2.2 After the window, give every owner reply the one count line with the `list_review_items` route. Change only what a reply names: clearing stays as `settle-unknown-save-outcomes` requires.
 - [ ] 2.3 Show the dismissal offer (`DISMISSAL_OFFER`, `src/evermatter/write_intake_settle.py`) with the names inside the window. After the window, keep the gather offer on the count line when a counted save can be gathered, from the one gather constant that PR #4306 adds, with no copy. Land this code after PR #4306.
+- [ ] 2.2a Apply the window to the `unsettled_writes` block through the same retirement rule (`write_intake_notice.retirement`): after the window the block keeps counts and drops titles, references and its lead sentence.
 - [ ] 2.3a Read the window length once from an environment variable, 15 minutes by default, in `src/evermatter/write_intake_notice.py`, and expose no owner setting.
 - [ ] 2.4 Refuse a missing `title` on a typed tool as `MISSING_ARGUMENT` naming `title`, in `src/evermatter/public_surface.py`.
 
 ## 3. Tests
 
 - [ ] 3.1 In `tests/test_write_intake_notice.py`, prove that a failed save is named inside its window and on a resend or settle reply, and is a count line with no title, diagnostics or dismissal offer after it.
-- [ ] 3.2 In `tests/test_write_intake_notice.py`, prove that a failure past its window stays counted and listed by `list_review_items`.
+- [ ] 3.2 In `tests/test_write_intake_notice.py`, prove that a failure past its window stays counted and listed by `list_review_items`, that the notice and `unsettled_writes` stop naming it on the same reply, and that an unrelated conversation hours after an idle sender's failure gets only the count line.
 - [ ] 3.3 In `tests/test_command_surface_typed_refusals.py` and `tests/test_episode_capture.py`, assert that `EPISODE_EMPTY`, each `INVALID_EDIT` and a missing `title` name their argument. Assert the argument, not the wording.
 
 ## 4. Real-model proof and installed checks

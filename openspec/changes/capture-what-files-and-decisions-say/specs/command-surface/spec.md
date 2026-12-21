@@ -28,6 +28,11 @@ Source, note and Evidence capture SHALL accept an optional subject domain, resol
 - **WHEN** `create_note`, `save_evidence` and `save_source` are called with a domain
 - **THEN** each page's `topics` hold that key
 
+#### Scenario: The domain merges into the caller's topics
+
+- **WHEN** a capture sends a domain and its own `topics`
+- **THEN** the page's `topics` hold both, and the caller's topics are not overwritten
+
 #### Scenario: A near miss warns and still saves
 
 - **WHEN** a save tool is called with a domain that closely resembles a registered key

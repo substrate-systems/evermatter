@@ -62,6 +62,11 @@ A `create_note` or `add_observation` save whose category carries the registry tr
 - **WHEN** an earlier decision in force sits on a page that the caller's connector may not read
 - **THEN** `possible_supersedes` does not list it
 
+#### Scenario: A queued save still gets its list
+
+- **WHEN** a standing save is answered with a busy-intake receipt
+- **THEN** `possible_supersedes` was computed at call time and the reply carries it
+
 #### Scenario: Two decisions that both hold are left alone
 
 - **WHEN** the agent receives `possible_supersedes` and the new decision does not replace the old

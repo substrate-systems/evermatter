@@ -10,7 +10,7 @@ Sources: Letta's "Evaluating Memory in Production Agents" separates memory use f
 
 A failed save is named in full on owner replies for 15 minutes after its failure is first shown, and on the reply to any call that resends or settles it. After that, every owner reply carries one count line instead: how many saves did not land, and that `list_review_items` names them. The count line carries no title, reference, diagnostics or instruction to tell the person.
 
-The window applies to failed saves. It starts when the failure is first shown: a kept row that its grace period hides (`write_intake_kept.py`) starts its window when the grace ends. A save whose outcome is not confirmed keeps today's naming and its settle step, because the person has to settle it. The cached notice count expires at the window's edge, as `retire_at` does.
+The window applies to failed saves. See the next section for when it starts. A save whose outcome is not confirmed keeps today's naming and its settle step, because the person has to settle it. The cached notice count expires at the window's edge, as `retire_at` does.
 
 A queued save usually fails within seconds of its answer, while the conversation that sent it is still active, so the window reaches the sender. Another conversation of the same registration that replies inside the window also sees the names; that exposure is bounded to 15 minutes instead of lasting until the save is dismissed. The 15 minutes is a product default with a comment, not an owner setting: no owner choice depends on it.
 
@@ -19,6 +19,14 @@ A queued save usually fails within seconds of its answer, while the conversation
 - Rejected: the `episode` key. The agent carries it, and most saves have none.
 
 The count line stays on every owner reply, not once per conversation: nothing identifies a conversation, and the line is short.
+
+### The window starts when a failure becomes nameable, never at a reply
+
+The window starts at the failure time, or, for a kept row that its grace period hides, when the grace ends. It never starts at the time of a reply, so a failure whose sender went idle is not named, hours later, to an unrelated conversation.
+
+### Both channels apply one window
+
+The `unsettled_writes` block on recall and save replies and the `save_notice` share one retirement rule today (`write_intake_notice.retirement`). The window is applied there, so after it the block keeps its counts and drops titles, references and its lead sentence, exactly as the notice does. This MODIFIES `keep-every-write-attempt`'s requirement for the block, with its owner's agreement.
 
 ### The window changes what a reply names, never what clears
 

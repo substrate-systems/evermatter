@@ -10,7 +10,7 @@ The decision is what stands in for "the sending conversation", which remote MCP 
 
 ## What Changes
 
-- **A failure is named while its conversation is active.** A failed save is named in full for 15 minutes after it is first shown, and on the reply to a call that resends it. After that, every reply carries one count line with the review route and the gather offer, and no instruction to tell the person. The window never changes what clears a failure.
+- **A failure is named while its conversation is active.** A failed save is named in full for 15 minutes after it fails, and on the reply to a call that resends it. After that, every reply carries one count line with the review route and the gather offer, and no instruction to tell the person. The window never changes what clears a failure.
 - **A failure that outlives its conversation is not lost.** The count line stays until the owner reviews the saves, and `list_review_items` names each one. A later sign-in of the registration is told through that line.
 - **The queued-then-failed row is diagnosed.** The row that was answered as queued and failed at commit is traced to its branch and fixed under the existing records contract, or reported to its owner.
 - **Every refusal names what to change.** `EPISODE_EMPTY`, each `INVALID_EDIT` and a missing `title` name the argument and the accepted shape.
@@ -19,8 +19,9 @@ Out of scope: who may dismiss a failure, and how long a failure stays named. The
 
 ## Impact
 
-- Specs: `busy-write-intake` (the notice) and `command-surface` (refusal guidance).
+- Specs: `busy-write-intake` (the notice and the `unsettled_writes` block) and `command-surface` (refusal guidance).
 - Code: the save notice and the refusal texts. The diagnosis of the queued-then-failed row changes code only under `keep-every-write-attempt`.
 - Active changes: this change MODIFIES "A failed save is named on its sender's next owner reply", which `name-every-failed-save` adds and `land-every-valid-save` also MODIFIES. This block restates the `land-every-valid-save` text, the later one. The change that archives second refreshes its copy first.
 - Active changes: `settle-unknown-save-outcomes` requirements near its `spec.md` lines 570 and 590 say a failure stays named to other logins. This change narrows that to the 15-minute window, and the second archiver refreshes.
+- Active changes: this change ADDS a window rule for the `unsettled_writes` block, which `keep-every-write-attempt`'s "Unsettled saves stay on every reply until their state settles" defines; the rule narrows that requirement with its owner's agreement, and the second archiver refreshes.
 - Command-surface: the ADDED refusal requirement extends "An Argument Refusal Names Every Problem At Once" from `make-agent-calls-hard-to-misuse` and does not repeat it.
