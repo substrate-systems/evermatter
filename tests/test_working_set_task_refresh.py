@@ -132,8 +132,9 @@ def test_hidden_human_subject_is_indistinguishable_from_an_absent_subject(cvault
         "turn": "review the Kestrel Hiring Plan", "trigger": "task_refresh",
         "conversation": {"focus": "review the Tidewater Grant"},
     }
-    with request_scope(_external()):
+    with egress.disclosure_boundary(cvault, "activate_context") as receipt, request_scope(_external()):
         hidden = commands.op_activate_context(cvault, **arguments)
+    assert (path, "withheld", 0) in receipt.path_outcomes
     (cvault / path).unlink()
     lexstore.ensure_fresh(cvault)
     working_set_runtime.reset_caches_for_tests()
@@ -259,6 +260,36 @@ def test_the_maps_packet_hides_a_human_subject_as_if_it_were_absent(
     assert path not in json.dumps(hidden) and "_witness" not in json.dumps(hidden)
 
 
+def test_an_unavailable_map_cannot_claim_to_have_resolved_the_request(
+    cvault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter import context_views
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setattr(context_views, "pinned_map_block", lambda *args: None)
+    packet = commands.op_activate_context(
+        cvault, turn="review the Kestrel Hiring Plan", trigger="task_refresh",
+        conversation={"focus": "review the Tidewater Grant"},
+    )
+    assert packet["abstained"] is True
+    assert packet["intent_resolution"] == {"status": "unavailable"}
+
+
+def test_the_receipt_names_the_served_task_but_not_its_unserved_human_subject(cvault: Path) -> None:
+    write_scope(cvault, paths="Entities/Projects/*.md")
+    write_rule(cvault, ceiling=6)
+    with egress.disclosure_boundary(cvault, "activate_context") as receipt, request_scope(_external()):
+        packet = commands.op_activate_context(
+            cvault, turn="review the Kestrel Hiring Plan", trigger="task_refresh",
+            conversation={"focus": "review the Marlow Quay Survey"},
+        )
+    assert packet["intent_resolution"] == {"status": "resolved"}
+    assert [anchor["title"] for anchor in packet["anchors"]] == ["Marlow Quay Survey"]
+    released = {page for page, outcome, _ in receipt.path_outcomes if outcome == "released"}
+    assert "Knowledge Base/Entities/Projects/Marlow Quay Survey.md" in released
+    assert "Knowledge Base/Entities/Projects/Kestrel Hiring Plan.md" not in released
+
+
 def test_a_human_subject_withdrawn_after_the_maps_slice_leaves_no_stale_status(
     cvault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -358,12 +389,14 @@ def test_generated_mcp_cli_and_rest_share_refresh_semantics(
     expected = commands.op_activate_context(cvault, **arguments)
     mcp = _surface_server(monkeypatch)
     with library_scope():
+        compact = asyncio.run(mcp.call_tool("activate_context", arguments, run_middleware=False))
         result = asyncio.run(mcp.call_tool(
             "activate_context", {**arguments, "response_detail": "full"}, run_middleware=False
         ))
     response = TestClient(mcp.http_app()).post(
         "/api/activate_context", json=arguments, headers={"Authorization": "Bearer sekret"},
     )
+    assert compact.structured_content["intent_resolution"] == expected["intent_resolution"]
     assert response.status_code == 200, response.text
     code, output = _run_cli([
         "activate", arguments["turn"], "--trigger", "task_refresh", "--initiator", "agent",

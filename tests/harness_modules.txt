@@ -3,6 +3,7 @@
 #     uv run python scripts/generate_harness_modules.py --write
 # Pinned against the derivation by tests/test_ci_reliability_contract.py.
 tests/test_acceptance_run.py
+tests/test_agenda_independent_clients.py
 tests/test_benchmark_capabilities.py
 tests/test_capture_carrier.py
 tests/test_capture_sweep_journey.py
@@ -24,6 +25,7 @@ tests/test_continuation_checkpoint.py
 tests/test_database_bootstrap_rotation_gate.py
 tests/test_dataset_identity_case_count.py
 tests/test_destination_cohesion_fixture.py
+tests/test_distractor_template.py
 tests/test_due_state_emission_capture.py
 tests/test_epistemic_amendment_governance.py
 tests/test_epistemic_artifact_role_replay.py
@@ -50,6 +52,7 @@ tests/test_equivalence_selection.py
 tests/test_harness_capture_caching.py
 tests/test_hcp_backend_verifier.py
 tests/test_hook_activation_mode.py
+tests/test_hook_touched_repositories.py
 tests/test_hosted_ansible_secret_runner.py
 tests/test_hosted_bws_source.py
 tests/test_hosted_platform_operations.py
@@ -58,6 +61,7 @@ tests/test_hosted_terraform_contract.py
 tests/test_incident_attachment_cases.py
 tests/test_incident_collection_checks.py
 tests/test_incident_connectors.py
+tests/test_incident_continuity_cases.py
 tests/test_incident_interrupted_write.py
 tests/test_incident_journey.py
 tests/test_incident_journey_state.py
@@ -203,6 +207,7 @@ tests/test_retrieve_nudge_journey.py
 tests/test_retrieve_nudge_working_set.py
 tests/test_served_write_load.py
 tests/test_service_installers.py
+tests/test_stage_attribution.py
 tests/test_transactional_writes.py
 tests/test_unattended_install.py
 tests/test_unattended_recovery.py

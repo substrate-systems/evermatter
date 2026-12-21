@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import closing
 from pathlib import Path
 from sqlite3 import Connection, DatabaseError
@@ -58,9 +58,14 @@ def _require_same_paths(actual: Iterable[str], expected: set[str]) -> None:
         raise OpError("RELAYOUT_PATH_MISSING", f"The store lacks a planned relayout destination: {min(missing)}.")
 
 
-def _graph_edges(conn: Connection, paths: Mapping[str, tuple[str, str]]) -> Counter:
-    """Compare endpoints by page or unit identity, falling back to the recorded old path."""
+def _graph_edges(conn: Connection, paths: Mapping[str, tuple[str, str]], gone: Collection[str] = ()) -> Counter:
+    """Compare endpoints by page or unit identity, falling back to the recorded old path.
+
+    `gone` holds the pages that exist on one side of the move only: the removed hub before it, the restored hub
+    after a revert. An edge that starts or ends in one, or in a unit of one, belongs to that side alone.
+    """
     nodes = {epistemic_graph.file_node_key(path): identity for path, identity in paths.items()}
+    skipped = {epistemic_graph.file_node_key(path) for path in gone}
     node_rows = epistemic_graph.trusted_source(conn, "graph_node_rows")
     occurrences: Counter = Counter()
     for key, path, reference, anchor, kind, raw in conn.execute(
@@ -68,6 +73,8 @@ def _graph_edges(conn: Connection, paths: Mapping[str, tuple[str, str]]) -> Coun
         "WHERE kind = ? ORDER BY path, line_start, line_end, node_key",
         (epistemic_graph.CANDIDATE_KIND,),
     ):
+        if path in gone:
+            skipped.add(key)
         if reference:
             nodes[key] = ("unit", reference)
         else:
@@ -83,6 +90,7 @@ def _graph_edges(conn: Connection, paths: Mapping[str, tuple[str, str]]) -> Coun
             "SELECT src_key, dst_key, dst_page_key, raw_relation, relation_type, origin, source_anchor "
             f"FROM {edge_rows}"
         )
+        if not {source, target, page} & skipped
     )
 
 
@@ -106,6 +114,9 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
         disclosure.require_basis(root, audit["disclosure_basis"])
         links, pointers, inverse = _edits(audit)
         history = {} if audit.get("reverts") is None else journal.committed_audit(view, audit["reverts"])
+        # A page that this move removed is kept in its audit; a page that it restored is kept in the audit it reverts.
+        retired = journal.kept_pages(audit, audit.get("retired", {}))
+        restored = journal.kept_pages(history, history.get("retired", {}))
         file_manifests = collection_move.verify_files(root, pending.source, pending.target, audit["file_manifests"])
         collection_revisions = 0
         if (collection := audit.get("collection_authority")) is not None:
@@ -132,9 +143,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
                     raise _wrong_bytes(new)
                 if inverse.get(old, ()) != undo:
                     raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the inverse edits recorded for {new}.")
-                if links.get(old) and audit["link_images"].get(old) != reverse_links.capture(
-                    expected, [edit.start for edit in links[old]], undo,
-                ):
+                if links.get(old) and audit["link_images"].get(old) != reverse_links.capture_links(expected, links[old], undo):
                     raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the link evidence recorded for {new}.")
                 if pointers.get(old) and audit["scalar_positions"].get(old) != repoint.scalar_positions(expected, undo):
                     raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the pointer evidence recorded for {new}.")
@@ -150,6 +159,11 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
         for old, body in saved.execute("SELECT path, body FROM store_pages ORDER BY path"):
             if old in previous_records:
                 continue
+            if old in retired:
+                # The page leaves the store. Its recorded bytes must be the backup's, so that the revert restores them.
+                if body != retired[old]:
+                    raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the bytes that the audit kept for {old}.")
+                continue
             if batch and (len(batch) >= BATCH_PAGES or size + len(body) > BATCH_BYTES):
                 verify_batch()
                 size = 0
@@ -157,6 +171,11 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
             size += len(body)
         if batch:
             verify_batch()
+        stored = view.bodies(restored)
+        for path, body in restored.items():
+            if stored.get(path) != body:
+                raise _wrong_bytes(path)
+        pages.update(restored)
         _require_same_paths((page.path for page in view.pages()), pages)
 
         binaries: set[str] = set()
@@ -189,10 +208,10 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
             for row in rows
         }
         new_ids = {row.new_path: old_ids[row.old_path] for row in rows}
-        before_edges = _graph_edges(saved, old_ids)
-        if before_edges != _graph_edges(view.connection, new_ids):
+        before_edges = _graph_edges(saved, old_ids, retired)
+        if before_edges != _graph_edges(view.connection, new_ids, restored):
             raise OpError("RELAYOUT_GRAPH_CHANGED", "Resolve the changed graph endpoints before serving the relayout.")
-        disclosure.require_membership(root, audit, moved.values())
+        disclosure.require_membership(root, audit, [*moved.values(), *restored])
     return {
         "store_revision": after[1],
         "pages_checked": len(pages - destination_records),
@@ -202,6 +221,9 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
         "part_pages_checked": parts,
         "graph_edges_checked": before_edges.total(),
     }
+
+
+DERIVATION_PREFIX = ".evermatter-relayout-verify-"
 
 
 def compare_derivation(
@@ -220,9 +242,12 @@ def compare_derivation(
                 raise OpError("RELAYOUT_STORE_CHANGED", "Rerun verification against the current store revision.")
         if layout.bind(root).layout is not pending.target:
             raise OpError("RELAYOUT_LAYOUT_CHANGED", "Restore the projected layout record before verifying it.")
-        with TemporaryDirectory(dir=work, prefix="relayout-derived-") as temporary:
+        # Another verification may have a derivation open, so this run owns only its own directory.
+        with TemporaryDirectory(dir=work, prefix=DERIVATION_PREFIX) as temporary:
             expected = Path(temporary) / "expected.sqlite3"
-            store_verify.derive_expected(root, expected)
+            with read.request_snapshot(root):
+                _, policy, _ = disclosure.read_policy(root)
+                store_verify.derive_expected(root, expected)
             conn, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
             with closing(conn):
                 conn.execute("ATTACH DATABASE ? AS expected", (f"{expected.as_uri()}?mode=ro",))
@@ -231,4 +256,4 @@ def compare_derivation(
                 if (stamp is None or stamp[1] != revision
                         or (expected_collection_head is not None and chain.recorded_head(conn) != expected_collection_head)):
                     raise OpError("RELAYOUT_STORE_CHANGED", "Rerun verification against the current store revision.")
-                return store_verify.compare_attached(conn)
+                return store_verify.compare_attached(conn, scope_lineage=bool(policy and policy.class_scope_ids))

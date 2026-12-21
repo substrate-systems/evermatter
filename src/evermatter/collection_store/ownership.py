@@ -89,6 +89,9 @@ class TitleIndex:
     #: Records collections by the vault's title key (NFC and case-folded as a page title is): (id, manifest path, title).
     #: SQL matches by `casefold` above; a pack's collision check reads this one, which follows how the vault names a page.
     records: Mapping[str, tuple[tuple[str, str, str], ...]] = field(default_factory=lambda: MappingProxyType({}))
+    #: Each Records collection's top-level link fields by collection id, from the same parse, so routing can tell a
+    #: query that shows a link value before its read starts (`runtime.records_snapshot_exit`).
+    records_links: Mapping[str, frozenset[str]] = field(default_factory=lambda: MappingProxyType({}))
 
 
 # These keys identify the canonical snapshot, including a replica newly adopted at the same head.
@@ -134,6 +137,10 @@ class Proof:
 
     def selected(self, root, selector):
         return None if self.marker is None else authority.selected_entry(root, self.marker, selector)
+
+    def records_link_fields(self, collection_id) -> frozenset[str] | None:
+        """The top-level link fields of the Records collection this proof parsed; None when it parsed no such one."""
+        return None if self.titles is None else self.titles.records_links.get(collection_id)
 
     def owner(self, root, path, *, ancestors=False):
         if self.marker is None:
@@ -219,7 +226,7 @@ def _bounded_rows(candidates, check):
 
 def _declarations(root, sid, rows, revisions, generation, planning_values, *, check=None):
     entries, declarations = [], []
-    names, matches, records = [], {}, {}
+    names, matches, records, records_links = [], {}, {}, {}
     # Ownership is caller-independent; vocabulary admission can itself require this unfinished proof.
     for cid, path, source, layout, _digest, text in rows:
         if check is not None:
@@ -233,6 +240,7 @@ def _declarations(root, sid, rows, revisions, generation, planning_values, *, ch
         matches.setdefault(manifest.title.casefold(), []).append(cid)
         if manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name:
             records.setdefault(vault.title_key(manifest.title), []).append((cid, path, manifest.title))
+            records_links[cid] = frozenset(link.path[0] for link in collections.declared_links(manifest.schema))
         # Row saves advance the manifest's audit head without changing namespace ownership.
         declarations.append((cid, path, source, layout, manifest.semantic_profile))
     marker = authority.parse_marker(root, json.dumps({
@@ -241,7 +249,8 @@ def _declarations(root, sid, rows, revisions, generation, planning_values, *, ch
         "generation": generation}, "collections": entries,
     }), check=check)
     titles = TitleIndex(tuple(names), MappingProxyType({title: tuple(ids) for title, ids in matches.items()}), revisions,
-                        MappingProxyType({key: tuple(found) for key, found in records.items()}))
+                        MappingProxyType({key: tuple(found) for key, found in records.items()}),
+                        MappingProxyType(records_links))
     return marker, tuple(declarations), titles
 
 

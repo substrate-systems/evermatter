@@ -374,8 +374,8 @@ def test_a_carrying_block_names_the_relation_adoption_and_delivery_routes(dispos
 
     assert "relation queue" in say
     assert "Keep the exact bytes of every generated file you hand the user" in say
-    assert "search for the artifact's Evidence receipt" in say
-    assert "delivery Record" in say
+    assert "Reported delivery or posting: a dated Record" in say
+    assert "dated Record" in say
 
 
 def test_every_disposition_the_envelope_allows_has_a_meaning() -> None:

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -75,6 +76,13 @@ def linux_only():
 
 def planned(capsys, root: Path) -> dict:
     code = cli.main(["store-mode", "relayout", "--plan", "--full", "--vault", str(root)])
+    captured = capsys.readouterr()
+    assert (code, captured.err) == (0, "")
+    return json.loads(captured.out)
+
+
+def planned_back(capsys, root: Path) -> dict:
+    code = cli.main(["store-mode", "relayout", "--plan", "--full", "--target", "nested", "--vault", str(root)])
     captured = capsys.readouterr()
     assert (code, captured.err) == (0, "")
     return json.loads(captured.out)
@@ -269,10 +277,12 @@ def test_relayout_keeps_page_moves_records_and_rekeyed_projections_together(stor
         assert prepared.transfer.revision == snapshot.revision
         assert prepared.transfer.source.layout is layout.Layout.NESTED
         assert prepared.transfer.destination.layout is layout.Layout.ROOT
+        hub = f"{KB}/Notes/index.md"
+        assert [delete.rel for delete in prepared.change.deletes] == [hub]
         assert {move.src: move.dst for move in prepared.change.moves} | {
             move.src: move.dst for move in prepared.change.binary_moves
         } == {path: draft.moved[path] for path in (
-            *(page.path for page in snapshot.pages(f"{KB}/")),
+            *(page.path for page in snapshot.pages(f"{KB}/") if page.path != hub),
             *(binary.path for binary in snapshot.binaries(f"{KB}/")),
         )}
 
@@ -692,11 +702,12 @@ def test_relayout_cli_checks_the_backup_and_verifies_a_completed_move(stored, tm
     finally:
         client.release(held.fencing_token, collection_store_head=held.collection_store_head)
 
-    blocking_name = stored / "Notes"
+    # The nested hub no longer keeps a Notes folder in the root vault, so the blocking name is a page's own new name.
+    blocking_name = stored / "Alpha.md"
     blocking_name.mkdir()
     assert cli.main(apply) == 1
     error = capsys.readouterr().err
-    assert "RELAYOUT_PATH_COLLISION: Move the existing Notes" in error
+    assert "RELAYOUT_PATH_COLLISION: Move the existing Alpha.md" in error
     blocking_name.rmdir()
 
     with monkeypatch.context() as volume:
@@ -776,6 +787,38 @@ def test_relayout_cli_checks_the_backup_and_verifies_a_completed_move(stored, tm
     assert not mode.store_mode_active(stored)
     assert layout.resolve(stored) is layout.Layout.ROOT
     assert relayout_record.load(stored).by_new_path["Alpha.md"] == (ALPHA,)
+
+
+@pytest.mark.parametrize(
+    ("attempts", "failed_code", "named_page", "says"),
+    [
+        (0, None, ALPHA, "Start the service until it finishes deriving"),
+        (derivation.ATTEMPTS, derivation.NO_ROOM, BETA, "(code no_room), so waiting will not finish it. Free disk space"),
+        (derivation.ATTEMPTS, derivation.FAILED, BETA, "(code derivation_failed), so waiting will not finish it. Start the service, repair"),
+    ],
+    ids=["pending", "failed_for_room", "failed_derivation"],
+)
+def test_the_derivation_refusal_tells_a_row_that_waits_from_one_that_failed(
+    stored, writer, tmp_path, attempts, failed_code, named_page, says,  # noqa: F811
+):
+    """A row that reached the attempt cap never finishes by waiting, so the old advice to start the service looped an owner forever."""
+    settle_generated_collection(stored, writer)
+    assert not projector.drain(stored, writer)
+    assert not derivation.drain(stored, writer).failed
+    with writer.handle.transaction() as tx:
+        # A pending row that sorts first, so the failed row is chosen by its state and not by its place in the queue.
+        derivation.enqueue(tx, [ALPHA, BETA], [], 1, "2000-01-01T00:00:00Z")
+        if attempts:
+            tx.execute(
+                "UPDATE store_derivation_queue SET attempts = ?, failed_code = ? WHERE path = ?",
+                (attempts, failed_code, BETA),
+            )
+
+    with read.snapshot(stored) as view, pytest.raises(OpError) as refused:
+        preflight.require_store(stored, view.connection, tmp_path / "backup.sqlite3")
+
+    assert refused.value.code == "RELAYOUT_DERIVATION_PENDING"
+    assert named_page in refused.value.message and says in refused.value.message
 
 
 @pytest.mark.timeout(140)
@@ -938,6 +981,165 @@ def test_each_killed_relayout_phase_keeps_readers_out_until_the_next_owner_finis
     assert json.loads(finished.out)["operation"] == operation
     assert journal.load(stored) is None
     assert cli.main([*flags, "--verify"]) == 0, capsys.readouterr().err
+
+
+@pytest.mark.timeout(240)
+def test_the_relayout_removes_the_notes_hub_and_the_revert_brings_it_and_its_links_back(stored, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """The hub holds text its owner wrote, so its bytes and the spans of every link to it survive a move and a revert."""
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    flags = ["store-mode", "relayout", "--vault", str(stored)]
+    backup, reverse_backup = tmp_path / "forward backup.sqlite3", tmp_path / "reverse backup.sqlite3"
+    hub = f"{KB}/Notes/index.md"
+    hub_body = b"# Notes\n\nSurvey order, as I keep it: Alpha first, then Beta.\n\n- [[Alpha]]\n- [[Beta]]\n"
+    aliased = b"# Harbour log\n\nThe order is on [[Notes/index#Survey|the notes hub]], read it first.\n"
+    plain = b"# Harbour chart\n\nStart from [[Notes/index]] and then the chart.\n\n![[Notes/index]]\n"
+    pages = {
+        f"{KB}/Notes/Harbour log.md": aliased,
+        f"{KB}/Notes/Harbour chart.md": plain,
+        f"{KB}/Notes/Navigation log.md": b"# Not a navigation page\n",
+    }
+
+    def prepare(_session, _token, owner):
+        settle_generated_collection(stored, owner)
+        write.commit(owner, write.StoreChange(
+            write.Origin.GOVERNED, "Add the hub and two pages that link it",
+            puts=(write.PagePut(hub, hub_body), *(write.PagePut(path, body) for path, body in pages.items())),
+        ))
+        assert not projector.drain(stored, owner)
+        assert not derivation.drain(stored, owner).failed
+        return {"status": "ready"}
+
+    assert admission.store_mode_route(stored, "relayout", prepare)["status"] == "ready"
+    with read.snapshot(stored) as snapshot, closing(sqlite3.connect(backup)) as saved:
+        snapshot.connection.backup(saved)
+        top_index = snapshot.page(f"{KB}/index.md").body
+    capsys.readouterr()
+
+    report = planned(capsys, stored)
+    assert report["retired_pages"]["pages"]["items"] == [hub]
+    assert report["kept_in_notes"]["pages"]["items"] == []
+    unlinks = sorted(
+        (edit["page"], edit["old"], edit["new"]) for edit in report["link_edits"]["items"] if edit["unlinks"]
+    )
+    assert report["counts"]["links_to_retired_pages"] == len(unlinks)
+    assert unlinks == sorted([
+        (f"{KB}/Notes/Harbour log.md", "[[Notes/index#Survey|the notes hub]]", "the notes hub"),
+        (f"{KB}/Notes/Harbour chart.md", "[[Notes/index]]", "Notes/index"),
+        (f"{KB}/Notes/Harbour chart.md", "![[Notes/index]]", "Notes/index"),
+        # The scaffold's own top index links the hub with an alias, as `init` does for a root vault.
+        (f"{KB}/index.md", f"[[{KB}/Notes/index|Notes]]", "Notes"),
+    ])
+
+    assert cli.main([*flags, "--apply", "--backup", str(backup), "--why", "Move the vault to the root layout"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "relayout_complete"
+    with read.snapshot(stored) as snapshot:
+        assert snapshot.page(hub) is None and snapshot.page("Notes/index.md") is None
+        assert snapshot.page("Harbour log.md").body == aliased.replace(b"[[Notes/index#Survey|the notes hub]]", b"the notes hub")
+        # An embed loses its `!` with the link.
+        assert snapshot.page("Harbour chart.md").body == plain.replace(b"![[Notes/index]]", b"Notes/index").replace(
+            b"[[Notes/index]]", b"Notes/index"
+        )
+        # Only the hub's line changes shape: the sibling listings stay links, as `init` writes a root vault's index.
+        assert b"- Notes \xe2\x80\x94 compiled material\n" in snapshot.page("index.md").body
+        assert b"- [[Sources/index|Sources]]" in snapshot.page("index.md").body
+    assert cli.main([*flags, "--verify", "--backup", str(backup)]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "verified"
+
+    assert not (stored / "Notes").exists()
+    reverse_plan = planned_back(capsys, stored)
+    assert reverse_plan["counts"]["restored_files"] == 1
+
+    # A class scope added after the retirement leaves the restored hub's membership unknown; the refusal names the fix.
+    restrict_external(stored, 'sensitivity: ["health"]')
+    with pytest.raises(OpError, match="class scopes 01ARZ3NDEKTSV4RRFFQ69G5FAV. With the service stopped"):
+        preflight.require_plan(plan(stored, layout.Layout.NESTED))
+    for folder in ("scopes", "rules"):
+        shutil.rmtree(stored / "_Governance" / folder)
+
+    def occupy_the_hub_path(_session, _token, owner, change):
+        write.commit(owner, change)
+        assert not projector.drain(stored, owner)
+        assert not derivation.drain(stored, owner).failed
+        return {"status": "written"}
+
+    # A page that the owner gave the hub's old name in the root layout would take the restored hub's path.
+    taken = write.StoreChange(write.Origin.GOVERNED, "Name a page like the hub", puts=(write.PagePut("Notes/index.md", b"# Mine\n"),))
+    assert admission.store_mode_route(stored, "relayout", lambda *args: occupy_the_hub_path(*args, taken))["status"] == "written"
+    blocked = plan(stored, layout.Layout.NESTED)
+    assert [(item.current_path, item.also) for item in blocked.unmappable] == [("Notes/index.md", (hub,))]
+    with pytest.raises(OpError, match="Resolve the placement of Notes/index.md"):
+        preflight.require_plan(blocked)
+    freed = write.StoreChange(write.Origin.GOVERNED, "Free the hub's name", deletes=(write.PageDelete("Notes/index.md"),))
+    assert admission.store_mode_route(stored, "relayout", lambda *args: occupy_the_hub_path(*args, freed))["status"] == "written"
+    with read.snapshot(stored) as snapshot, closing(sqlite3.connect(reverse_backup)) as saved:
+        snapshot.connection.backup(saved)
+    assert cli.main([*flags, "--revert", "--backup", str(reverse_backup), "--why", "Use the nested paths again"]) == 0
+    assert json.loads(capsys.readouterr().out)["layout"] == "nested"
+    with read.snapshot(stored) as snapshot:
+        assert snapshot.page(hub).body == hub_body
+        assert {path: snapshot.page(path).body for path in pages if path != f"{KB}/Notes/Navigation log.md"} == {
+            f"{KB}/Notes/Harbour log.md": aliased, f"{KB}/Notes/Harbour chart.md": plain,
+        }
+        assert snapshot.page(f"{KB}/index.md").body == top_index
+    assert (stored / hub).read_bytes() == hub_body
+    assert cli.main([*flags, "--verify", "--backup", str(reverse_backup)]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "verified"
+
+
+def test_a_class_scoped_notes_hub_stays_a_listing_for_restricted_readers(
+    stored, tmp_path, monkeypatch, capsys,  # noqa: F811
+):
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    restrict_external(stored, 'sensitivity: ["health"]')
+    hub = f"{KB}/Notes/index.md"
+    kept = "Notes/index.md"
+    paragraph = "The owner's handwritten quillwort navigation."
+    frontmatter = "The owner's private heading"
+    hub_body = (
+        f"---\nexomem_id: 00000000-0000-4000-8000-000000000927\n"
+        f"editor_heading: {frontmatter}\n---\n\n# Notes\n\n{paragraph}\n\n- [[Notes/Withheld entry]] about the clinic\n"
+    ).encode()
+    hidden = f"{KB}/Notes/Withheld entry.md"
+    backup = tmp_path / "layout.sqlite3"
+
+    def prepare(_session, _token, owner):
+        settle_generated_collection(stored, owner)
+        write.commit(owner, write.StoreChange(
+            write.Origin.GOVERNED, "Add a listing and a restricted note",
+            puts=(write.PagePut(hub, hub_body), write.PagePut(hidden, b"---\nsensitivity: [health]\n---\n\nWithheld.\n")),
+        ))
+        assert not projector.drain(stored, owner)
+        assert not derivation.drain(stored, owner).failed
+        return {"status": "ready"}
+
+    assert admission.store_mode_route(stored, "relayout", prepare)["status"] == "ready"
+    with read.snapshot(stored) as snapshot, closing(sqlite3.connect(backup)) as saved:
+        snapshot.connection.backup(saved)
+
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+
+    def check_listing(path, hidden_path):
+        with library_scope():
+            assert paragraph in writer_lease.invoke_command(read_memory, stored, path=path)["body"]
+        with request_scope(EXTERNAL):
+            page = writer_lease.invoke_command(read_memory, stored, path=path, include_raw=True)
+            with pytest.raises(ValueError, match="^NOT_FOUND:"):
+                writer_lease.invoke_command(read_memory, stored, path=hidden_path)
+            # Search keeps a listing out by its `index.md` basename, for every reader.
+            found = commands.op_find(stored, query="quillwort", limit=15, graph=False, rerank=False)
+        assert paragraph not in page["body"]
+        assert paragraph not in (page.get("content") or "")
+        assert frontmatter not in str(page.get("frontmatter"))
+        assert "quillwort" not in json.dumps(found)
+
+    check_listing(hub, hidden)
+    capsys.readouterr()
+    flags = ["store-mode", "relayout", "--vault", str(stored), "--backup", str(backup)]
+    assert cli.main([*flags, "--apply", "--why", "Keep the Notes index with its classification"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "relayout_complete"
+    check_listing(kept, "Withheld entry.md")
+    assert cli.main([*flags, "--verify"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "verified"
 
 
 @pytest.mark.timeout(140)

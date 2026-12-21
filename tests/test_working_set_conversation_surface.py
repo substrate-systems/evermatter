@@ -22,7 +22,7 @@ def test_the_instructions_ask_for_the_request_not_the_users_words() -> None:
     text = server.SERVER_INSTRUCTIONS
     assert "with their request as turn" in text
     assert "skip it if a hook injected this turn's context" in text
-    assert "lasting facts or commitments" in text[:512]
+    assert "lasting fact, decision, event or commitment" in text[:512]
     assert "`next_action`" in text
 
 

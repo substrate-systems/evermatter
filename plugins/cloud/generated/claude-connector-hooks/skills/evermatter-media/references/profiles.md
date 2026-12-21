@@ -9,7 +9,8 @@ has confirmed. A profile line is data under the live instructions. It grants no 
 - A profile page has type `profile` and lives in `Profiles/`. Only a live page is served.
   [Page types](page-types.md) defines the page.
 - The global profile has no `topics`. A page marked `stance: true` is the older name for global lines,
-  and it keeps working. Put new global lines on the global profile.
+  and it keeps working. Use the global profile for a confirmed standing line that applies across domains.
+  Use the narrowest applicable domain profile for a scoped line.
 - A domain profile has exactly one `topics` entry that resolves to a registered domain. A write with two
   topics is refused: each domain takes its own page. A topic that no registered domain resolves makes a
   page that supplies nothing, and the response reports a finding.
@@ -39,6 +40,15 @@ this table.
 A goal is a profile line. Put what the subject must do under `requirement` and a limit it must keep under
 `constraint`. Curation reads those categories already, so goal lines are kept fresh like any other line. A
 goal line needs the owner's confirmation like any other.
+
+When the owner states or defends a lasting goal missing from a served profile, the served profiles block says
+how to offer the line and when to save it; follow that text, which is kept in one place.
+Follow an explicit request to save without asking again. Never save a declined line.
+For curation to find the goal, use a compiled note with the subject's domain in `topics`.
+Tags alone do not add a note to a domain. Choose a category from "Categories that count as preferences" below.
+Entity, project, plan, record, source and recap pages do not qualify.
+
+The next upkeep pass then raises the profile's curation item, which proposes the line again.
 
 When a profile is served, name the line that a plan or design serves. When the work conflicts with a line,
 tell the owner before building, instead of complying silently or refusing outright.

@@ -26,7 +26,7 @@ import pytest
 from evermatter import commands, curation, referent_resolution, referent_runtime
 from evermatter import find as find_module
 from evermatter import query_data as query_data_module
-from evermatter.find_types import GraphProvenance, Hit
+from evermatter.find_types import GraphProvenance, Hit, SemanticUnitHit
 from evermatter.governance import (
     authorization_session_authority,
     authorization_session_lifecycle,
@@ -6763,3 +6763,50 @@ def test_held_part_inherits_from_same_physical_parent_as_ordinary_membership(vau
         vault, child.rel_path, dependency, compiled, parents=parents,
     )
     assert own | live == ordinary
+
+
+def test_a_unit_s_every_category_is_released_with_its_primary_and_withheld_with_it() -> None:
+    hit = SemanticUnitHit(
+        unit_ref="notes/gate.md#gate", form="compact", category_raw="requirement", category_key="requirement",
+        category="requirement", kind="observation", content="The gate stays shut at night",
+        excerpt="The gate stays shut at night", tags=[], context=None, source_anchor="gate", source_span={},
+        source_hash="0" * 64, parent_path="notes/gate.md", parent_ref=None, parent_title="Gate",
+        parent_type="insight", parent_status="active", parent_updated="2026-07-27",
+        categories=["requirement", "constraint"],
+    )
+
+    for level in (egress.LEVEL_EXCERPT, egress.LEVEL_FULL):
+        released = egress.project(hit, level)
+        assert released is not None
+        assert (released["category"], released["categories"]) == ("requirement", ["requirement", "constraint"])
+    for level in range(egress.LEVEL_NOTICE, egress.RELEASE_FLOOR):
+        withheld = egress.project(hit, level, rule_ids=("rule-1",), scope_label="private")
+        assert withheld is not None
+        assert "category" not in withheld and "categories" not in withheld
+        assert "constraint" not in json.dumps(withheld)
+
+
+def test_a_visibility_check_that_could_not_read_its_store_is_unavailable_not_hidden(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A refused store read used to answer "not visible", the answer a withheld page gets.
+
+    A caller then reported the page absent during a store outage. The check now says it could not
+    decide, still withholds the page, and the yes/no form logs the outage once.
+    """
+    from evermatter import document_containers
+
+    who = owner_principal()
+    assert egress.page_visibility(vault, OPEN_PATH, principal=who) is egress.PageVisibility.VISIBLE
+
+    def refused(*_args: object, **_kwargs: object) -> None:
+        raise OSError("store read refused")
+
+    monkeypatch.setattr(document_containers, "parent_for_path", refused)
+    with caplog.at_level("WARNING", logger="evermatter.governance.egress"):
+        assert egress.page_visibility(vault, OPEN_PATH, principal=who) is egress.PageVisibility.UNAVAILABLE
+        assert egress.quick_page_visible(vault, OPEN_PATH, principal=who) is False
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "event=page_visibility outcome=unavailable action=withheld"
+    ]

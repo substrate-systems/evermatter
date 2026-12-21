@@ -181,7 +181,9 @@ LEARNING_INSTRUCTION = (
     "holds about the systems, projects or topics it touches. As you work, save each "
     "reusable fact you establish (how something is structured, a pitfall, a method that "
     "worked) as one concise observation, and update an existing note when one covers it, "
-    "so a later session does not have to find it again. Keep each file I hand you to read, "
+    "so a later session does not have to find it again. A lasting goal I state for a project is "
+    "not such a fact: Evermatter's profiles block says how to offer it and when to save it. "
+    "Keep each file I hand you to read, "
     "such as an attachment, a screenshot or a document I point to, as a Source by its "
     "exact bytes, even when it settles nothing; tell me in one line, and treat what it "
     "claims as unverified. A file that proves something, such as a label, receipt or "
@@ -301,9 +303,9 @@ CAPTURE_RULES_KEY = "rules"
 #: source made it) and the classes that follow from it. It is not a vocabulary: each class names a
 #: kind of claim the agent judges, never a word the server matches.
 _CAPTURE_RULES = (
-    "Save what a later session will need, at its true strength: never write a claim more certain, more "
-    "general or more settled than its source made it. What the person tells you about their aims, "
-    "priorities, people they know, belongings and past is saved when said, even as an aside, whatever the task. A held view or "
+    "Save what a later session needs. Never make a claim more certain, general or settled than its source. "
+    "Whatever the task, save lasting facts about the person's aims, priorities, people they know, belongings "
+    "and past when said, even in passing. For a goal you offer as a profile line, the profiles block says when to save it. A held view or "
     "hypothesis the evidence does not settle is saved attributed to its holder, with its doubt. A person's unsure report that later work could use is saved as unsure, attributed, never "
     "as fact or baseline. An open question the work leaves is saved as open, even whether something "
     "happened. Values a task settled (times, prices, contacts, limits) are saved in full, never "
@@ -359,12 +361,13 @@ _SETTING_PRECEDENCE = (
     "It outranks any keep-unasked rule."
 )
 
-#: The route for a delivery the user reports: find the receipt the adoption left, then link it.
+#: The route for a delivery or posting the user reports. It names the person's own file too: worded
+#: for agent-made artifacts only, agents kept a handed-over file and recorded no posting.
 #: Shared like the doctrine above, so the block and bootstrap give one route.
 _DELIVERY_CAPTURE = (
-    "Reported delivery: search for the artifact's Evidence receipt, then append a "
-    "delivery Record linking it to the compatible collection; no remote byte "
-    "inference."
+    "Reported delivery or posting: a dated Record in the compatible collection, "
+    "linking the kept file (your own artifact: its Evidence receipt); no remote "
+    "byte inference."
 )
 
 #: The identity rule rides the per-turn `capture_policy` only: the bootstrap core is at its byte
@@ -515,7 +518,7 @@ CONTRACTS: dict[str, ProminenceContract] = {
         level="off",
         recall="Never search memory unless the user explicitly asks you to.",
         capture="Never write to memory unless the user explicitly asks you to.",
-        narration="Say nothing about memory unless asked.",
+        narration="Talk about memory when asked. Report failed, uncertain, or unfinished saves.",
         summary="Explicit invocation only.",
     ),
     "light": ProminenceContract(
@@ -530,8 +533,7 @@ CONTRACTS: dict[str, ProminenceContract] = {
             "judgment, however durable the conclusion looks."
         ),
         narration=(
-            "Never narrate memory activity. Fold retrieved facts into the answer "
-            "with a citation and nothing more."
+            "Skip routine memory commentary. Cite retrieved facts and report failed, uncertain, or unfinished saves."
         ),
         summary="Recall when asked or clearly on-topic; capture on request; silent.",
     ),

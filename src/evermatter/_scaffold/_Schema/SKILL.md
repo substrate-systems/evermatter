@@ -139,9 +139,9 @@ the structured error. For warming, busy, pending, or
 and unchanged payload; wait/reconcile/retry only as instructed, never with a new
 identity after an uncertain commit.
 
-Relay user_summary with the vault name. Give codes, ids, hashes, retries and
-sync state only if asked. Name blockers. Working on Evermatter does not make an
-unrelated conversation diagnostic.
+Relay user_summary with the vault name. Name blockers and unfinished or uncertain saves.
+Follow reporting_detail when present. Give technical details when the person asks or chooses technical reporting.
+Working on Evermatter does not make an unrelated conversation diagnostic.
 
 `recall_context` also returns `task_context`: source-bound leads and reusable methods.
 Read a lead before treating it as a fact or an ongoing commitment.
@@ -258,6 +258,7 @@ with its uncertainty, never as fact), a question left open (as an open question,
 including whether something happened), and settled values (in full, not file pointers).
 What the person says about their aims, priorities, the people they know, their belongings
 or their past is saved in the turn they say it, even as an aside, whatever the task.
+For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically.
 Mid-thought exploration and incidental names get no note, and no write mentions them.
 Capture unambiguous landings under the current disposition and existing scope
 approval, then report the write; ask only for missing decisions or confirmation

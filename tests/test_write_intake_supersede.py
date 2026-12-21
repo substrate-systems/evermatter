@@ -447,7 +447,7 @@ def test_a_refused_save_on_an_upgraded_store_still_says_the_input_is_kept(vault:
     reply = public_refusal(refused.value)
     assert reply is not None
     assert reply["kept"]["ref"]
-    assert reply["fate"].startswith("Your input is kept as ")
+    assert reply["fate"] == kept.INPUT_KEPT
     assert reply["kept_diagnostics"]["kept_state"] == kept.KEPT
 
 
@@ -715,6 +715,7 @@ def test_the_save_notice_carries_the_later_save_step_for_a_marked_failure(
         (named,) = [line for line in notice.splitlines() if line.startswith("Earlier, ")]
         assert named.startswith('Earlier, "Queued save 91" was not saved.')
         assert "later save wrote the same target" in named
-        assert "send only what is missing" in named
+        assert "Send only what is missing from the requested result" in named
         assert "send it again" not in named
         assert write_intake_settle.DISMISSAL_OFFER in named
+        assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1

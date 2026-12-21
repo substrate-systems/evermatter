@@ -11,7 +11,9 @@ from test_connector_boundary import INBOX, SCOPE
 from test_connector_boundary import configured_boundary as configured_boundary
 
 from evermatter import entity_types, registry_history
+from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.governance.principal import library_scope
+from evermatter.vault import PathGuardError
 from evermatter.vocabulary import registry
 from evermatter.vocabulary.registry import content_hash
 
@@ -46,6 +48,70 @@ def private_instances(configured_boundary, vault):
     authority = state_migration.assert_offline_migration_authority(source="private vocabulary fixture")
     state_migration.arm_connector_boundary_offline(vault, authority=authority)
     return authenticate
+
+
+def test_create_entity_names_types_only_for_a_caller_who_can_read_the_registry(private_instances, vault):
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
+    from evermatter.governance.principal import request_scope
+
+    arguments = {"operation": "create-entity", "name": "Sample hall",
+                 "summary": "A meeting place.", "registry_scope": SCOPE}
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "connect_memory")
+    with request_scope(private_instances("full")):
+        inspected = commands.op_schema_memory(vault, "inspect", subject="entity-types", registry_scope=SCOPE)
+        saved = commands.op_schema_memory(
+            vault, "save", subject="entity-types", registry_scope=SCOPE,
+            expected_hash=inspected["content_hash"], why="Register a private type.",
+            proposal={"upsert": {"venue": {"label": "Venue", "guidance": "A meeting place.",
+                                          "parent": "concept", "attributes": {"folder": "Venues"}}}},
+        )
+        assert saved["valid"]
+        allowed = commands.refusal_before_queueing(command, vault, arguments)
+        assert isinstance(allowed, OpError) and "venue" in allowed.message
+
+    with request_scope(private_instances("limited")):
+        assert not commands.op_schema_memory(vault, "inspect", subject="entity-types", registry_scope=SCOPE)["available"]
+        with pytest.raises(OpError) as direct:
+            commands.op_connect_memory(vault, **arguments)
+        queued = commands.refusal_before_queueing(command, vault, arguments)
+
+    assert isinstance(queued, OpError)
+    assert direct.value.code == queued.code == "MISSING_ARGUMENT"
+    assert direct.value.message == queued.message == "create-entity requires entity_type."
+
+
+@pytest.mark.parametrize("lookup_error", [
+    None,
+    PathGuardError("PATH_OUTSIDE_VAULT", "Overlay refused"),
+    CollectionStoreError("COLLECTION_STORE_BUSY", "Overlay read failed"),
+], ids=["invalid-text", "path-guard", "store-unavailable"])
+def test_create_entity_keeps_its_missing_field_refusal_when_the_overlay_is_unreadable(
+    vault, monkeypatch, lookup_error,
+):
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
+
+    if lookup_error is None:
+        overlay = entity_types.extension_registry_path(vault)
+        overlay.parent.mkdir(parents=True, exist_ok=True)
+        overlay.write_bytes(b"\xff")
+    else:
+        def unreadable(*_args, **_kwargs):
+            raise lookup_error
+
+        monkeypatch.setattr(registry, "load", unreadable)
+    arguments = {"operation": "create-entity", "name": "Sample hall", "summary": "A meeting place."}
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "connect_memory")
+
+    with library_scope():
+        with pytest.raises(OpError) as direct:
+            commands.op_connect_memory(vault, **arguments)
+        queued = commands.refusal_before_queueing(command, vault, arguments)
+
+    assert isinstance(queued, OpError)
+    assert direct.value.code == queued.code == "MISSING_ARGUMENT"
+    assert direct.value.message == queued.message == "create-entity requires entity_type."
 
 
 def test_an_entity_page_of_a_private_type_edits_its_kind_fields_against_its_own_registry(private_instances, vault):
@@ -97,6 +163,30 @@ def test_an_entity_page_of_a_private_type_edits_its_kind_fields_against_its_own_
             commands.op_edit(vault, person, "Set an unknown type.", field="type", value="gizmo")
         assert "This page's entity type is `person`" in str(public_refused.value)
     assert (vault / page).read_bytes() == before
+
+
+def test_an_entity_page_of_two_projects_keeps_its_private_entity_type_in_the_kind_check(private_instances, vault):
+    """Catches the entity-page check reading one home project: a page that lists the private project
+    beside another has no single home, so it was checked against the public instance and failed."""
+    from evermatter import commands, link
+    from evermatter.governance.principal import request_scope
+
+    with request_scope(private_instances("full")):
+        inspected = commands.op_schema_memory(vault, "inspect", subject="entity-types", registry_scope=SCOPE)
+        commands.op_schema_memory(
+            vault, "save", subject="entity-types", registry_scope=SCOPE,
+            expected_hash=inspected["content_hash"], why="Register a private entity type.",
+            proposal={"upsert": {"venue": {
+                "label": "Venue", "guidance": "A recurring meeting place.", "parent": "concept",
+                "attributes": {"folder": "Private Venues", "optional_frontmatter": ["project"]},
+            }}},
+        )
+        for projects in (["private-project"], ["private-project", "shared-project"]):
+            checked = link.check_entity_page(
+                vault, {"type": "entity", "entity_type": "venue", "projects": projects},
+                name="Tidal Ledger", exclude_path=None,
+            )
+            assert checked.definition.id == "venue", projects
 
 
 def test_private_relation_alias_records_the_canonical_promoted_edge(private_instances, vault):

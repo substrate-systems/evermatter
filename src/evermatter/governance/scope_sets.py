@@ -334,9 +334,11 @@ def derive_files(root: Path, conn: sqlite3.Connection) -> None:
     basis = current_basis(root)
     if basis is None or basis.blocked:
         return
-    for path, sha256, version, simple, subject in conn.execute(
+    facts = conn.execute(
         "SELECT path, sha256, facts_version, simple, subject FROM page_admission ORDER BY path"
-    ).fetchall():
+    ).fetchall()
+    membership.prefetch_classes(root, (row[0] for row in facts), basis.policy)
+    for path, sha256, version, simple, subject in facts:
         if simple and version == page_admission.FACTS_VERSION:
             refresh_from_facts(conn, root, path, sha256, subject, basis)
             continue

@@ -62,7 +62,8 @@ An assertion binds exactly one file. Without files, it describes the exact suppl
 It never describes the rendered Source page.
 
 Standalone stdio has no verified HTTP session and cannot issue upload handoffs.
-Connect through personal HTTP MCP or supply a supported client file handle.
+The refusal tells the agent to send a text file's whole text inline, and that a binary file cannot be kept there.
+Connect through personal HTTP MCP or supply a supported client file handle to keep a binary file.
 These clients can still capture an original through a supported client file handle.
 
 ## Evermatter Cloud

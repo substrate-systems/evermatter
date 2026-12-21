@@ -227,6 +227,13 @@ _IDEMPOTENCY_LEGACY_OWNER_GRACE_SECONDS = 600.0
 _IDEMPOTENCY_START_SWEEP_LIMIT = 64
 #: A replay clears at most this many expired refusals while it holds the SQLite write lock.
 _IDEMPOTENCY_REFUSAL_PRUNE_LIMIT = 64
+#: Dead owner lock files one store start removes. Every process that opens the store leaves its
+#: store-lifetime owner file behind when it exits, and otherwise only a probe of that exact owner
+#: removes one. The bound keeps a start short; a backlog drains over successive starts.
+_OWNER_FILE_SWEEP_LIMIT = 256
+#: An owner opens its file and then locks it, so a lockable file younger than this may belong to an
+#: owner between those two steps; it is left for a later start.
+_OWNER_FILE_MIN_AGE_SECONDS = 60.0
 _OUTCOME_UNKNOWN_TERMINAL = ("exomem.outcome-unknown", 1)
 _OUTCOME_UNKNOWN_PAYLOAD = pickle.dumps(_OUTCOME_UNKNOWN_TERMINAL)
 _WINDOWS_DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
@@ -3691,6 +3698,45 @@ def _acquire_own_owner_lock(state_dir: Path, owner: str) -> Any | None:
     return None
 
 
+def _sweep_dead_owner_files(state_dir: Path, *, now: float) -> int:
+    """Remove owner lock files whose lock is free, up to `_OWNER_FILE_SWEEP_LIMIT`; return how many.
+
+    A free lock means its owner is gone, and `_probe_owner_liveness` reads a missing file the same
+    way, so removing one changes no liveness answer. A held or unreadable file stays.
+    """
+    removed = 0
+    try:
+        entries = os.scandir(_owner_lock_path(state_dir, "bootstrap").parent)
+    except OSError:
+        return 0
+    with entries:
+        for entry in entries:
+            if removed >= _OWNER_FILE_SWEEP_LIMIT:
+                break
+            if not entry.name.endswith(".lock"):
+                continue
+            try:
+                if now - entry.stat(follow_symlinks=False).st_mtime < _OWNER_FILE_MIN_AGE_SECONDS:
+                    continue
+                handle = open(entry.path, "r+b")
+            except OSError:
+                continue
+            try:
+                if not _try_owner_lock(handle):
+                    continue
+                _release_owner_lock(handle)
+            except OSError:
+                continue
+            finally:
+                handle.close()
+            try:
+                os.unlink(entry.path)
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def _probe_owner_liveness(state_dir: Path, owner: str) -> bool:
     """Fail-closed liveness probe for `owner` (a `pid:nonce` string).
 
@@ -4001,6 +4047,13 @@ class IdempotencyStore:
                 self._owner_lock_handle = None
             return
         self.start_sweep = self._sweep_dead_non_terminal_rows()
+        try:
+            removed = _sweep_dead_owner_files(self.state_dir, now=time.time())
+        except Exception:  # noqa: BLE001 - housekeeping never stops a store from opening
+            logger.warning("idempotency owner file sweep did not complete", exc_info=True)
+        else:
+            if removed:
+                logger.info("removed %d dead idempotency owner files", removed)
 
     def _sweep_dead_non_terminal_rows(self) -> dict[str, Any]:
         """Resolve `pending`/`reserved` rows whose owner is provably dead.
@@ -10128,6 +10181,8 @@ class LeaseManager:
         ``release=False`` is the synchronous portability-export flush: the same
         quiescence and publication, keeping the lease and returning the flushed head.
         """
+        from . import foreground_priority
+
         runtime = self._collection_store
         if not runtime.reporting_ready(token):
             if release and self.config.enabled and runtime.releases_without_head(token):
@@ -10151,19 +10206,22 @@ class LeaseManager:
         try:
             # No boundary or manager lock is held while borrowers unwind.
             self._renew_collection_store(token)
-            while True:
-                if (time.monotonic() >= deadline or (cancelled is not None and cancelled())):
-                    return False
-                with self._store_condition:
-                    # A step that keeps the lease does not wait for the release pins of snapshot reads.
-                    if (not self._store_borrowers and not (release and self._store_release_pins)
-                            and not self._active_mutations and not self._active_authority_guards):
-                        # The same critical section as the pin count, so a read pins before the move or
-                        # finds it set. A held store thread keeps the flag clear: its borrow is waited on above.
-                        self._store_lease_moving = release
-                        break
-                    self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
-                self._renew_collection_store(token, due_only=True)
+            # The store thread's checkout is a borrow that a derivation turn parked at a yield still holds,
+            # so this wait runs inside `awaiting_bulk()`, which releases the store thread's passes.
+            with foreground_priority.awaiting_bulk(owner=foreground_priority.store_thread_owner(runtime.root)):
+                while True:
+                    if (time.monotonic() >= deadline or (cancelled is not None and cancelled())):
+                        return False
+                    with self._store_condition:
+                        # A step that keeps the lease does not wait for the release pins of snapshot reads.
+                        if (not self._store_borrowers and not (release and self._store_release_pins)
+                                and not self._active_mutations and not self._active_authority_guards):
+                            # The same critical section as the pin count, so a read pins before the move or
+                            # finds it set. A held store thread keeps the flag clear: its borrow is waited on above.
+                            self._store_lease_moving = release
+                            break
+                        self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
+                    self._renew_collection_store(token, due_only=True)
             mutation = self._mutation_coordinator_for(runtime.root)
             boundary_deadline = min(deadline, time.monotonic() + self._mutation_timeout_seconds)
             with ExitStack() as boundary:
@@ -11662,10 +11720,13 @@ def _collection_store_thread(func):
                     from .governance.egress import disclosure_retry_scope
 
                     # The snapshot route of D2, but for import status: its short generic read borrows the checkout.
+                    # A query whose body would leave the Records snapshot goes to its path before its first try.
+                    records_exit = (store_runtime.records_snapshot_exit(routing.proof, injected[0], kwargs)
+                                    if records_query else None)
                     with disclosure_retry_scope(Path(injected[0])) if records_query else nullcontext():
                         return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
                                                   collection=kwargs.get("collection"), records_query=records_query,
-                                                  row_list=row_list, borrow=import_status)
+                                                  row_list=row_list, borrow=import_status, records_exit=records_exit)
                 if server is not None:
                     if needs_acquisition_request(command.name, kwargs):
                         return server.call_record_request(
@@ -11715,7 +11776,11 @@ def _continuing_call_outcome(func):
                 and isinstance(injected[0], (str, os.PathLike))
             ):
                 try:
-                    kept = curation_module.progress_is_kept(Path(injected[0]), command.name, kwargs)
+                    from .domain_packs import operations as pack_operations
+
+                    kept = pack_operations.continues_when_repeated(command.name, kwargs) or curation_module.progress_is_kept(
+                        Path(injected[0]), command.name, kwargs
+                    )
                 except Exception:  # noqa: BLE001 - this text never replaces the pending outcome it annotates
                     kept = False
                 if kept:

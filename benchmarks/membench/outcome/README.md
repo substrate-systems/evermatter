@@ -194,6 +194,17 @@ writes:
   `capture.method` then links to it. Each revision replaces the page body, so the last one is the page
   that the session reads. An arm whose manifest does not parse `capture` is seeded without that block,
   and its unit records `capture_supported: false`.
+- `seed_plans` lists plans for a case that tests what recall's agenda raises. It needs `"store": true`, because the
+  agenda reads plans from the collection store. Each name refers to a plan in the file's top-level `plans` object, so
+  cases share one plan and the digest holds its content. A plan is `{title, fields, dated, follow_up, items}`: the unit
+  creates its Planning collection through the arm's own planning command with that manifest (`follow_up` may declare
+  `owner`, `vault_owner`, `vault_owner_default`, `deferred_until` and `deferral_note`), then adds each item. A date value
+  of `{"days_from_today": n}` becomes the UTC day n days from the run, and a seed that the product refuses or
+  reads back with other titles makes the unit unknown. An arm that cannot parse `vault_owner` is seeded without it,
+  and its unit records `vault_owner_supported: false`. `"plan_values_unreadable": true` then corrupts the vault's
+  Planning status registry, which is an agenda that cannot be read; such a case takes no check that lists collections.
+- `"probe": true` marks a measurement outside the pass count. A probe runs only under `--admit state`, which prints its
+  tally and no admission line, so no line for it can be committed; `tests/test_incident_replay_set.py` fails if one is.
 - A decoy collection carries what a real one of its kind carries, never the prompt's own words. A
   collection that declares a method carries the generic vocabulary of its kind (an incident collection:
   failure, error, crash, stall) and the product's name.
@@ -371,7 +382,7 @@ eval key. A unit records its token usage and meters its spend through `harness o
 overrides the default `gpt-6.1-sol`:
 
 ```
-PYTHONPATH=benchmarks:src bwsx-secret run --bindings ~/.config/bws/openai-agents.bindings.json eval -- uv run --no-project --python <interpreter with the product's dependencies> --with openai-agents python -m membench.outcome.incidents --actor openai --arm changed=. --case existing-workflow --repeats 1 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
+PYTHONPATH=benchmarks:src bwsx-secret run --bindings ~/.config/bws/openai-agents.bindings.json eval -- uv run --no-project --python <interpreter with the product's dependencies> --with openai-agents --with time-machine python -m membench.outcome.incidents --actor openai --arm changed=. --case existing-workflow --repeats 1 --run-root /var/tmp/exomem-outcome-evals/runs/incidents-<id>
 ```
 
 The skills-only actors `deferred-skill` and `plugin-skills` stand in for claude.ai
@@ -484,6 +495,7 @@ A session may set `files`, names from the case file's `library`. The unit lays e
 directory for that session only, so a later session has the file only from memory. A journey with files
 may set `approve_shell`. A session's `covers` lists acceptance step numbers or capability names.
 A session may set `save_fault`, armed just before it starts, and `invocation`, which the record keeps.
+If the session does not reach its fault and any declared follow-up, the fault check stays unknown.
 A session may set `requires`, the ids of earlier sessions that establish its precondition. When a required
 session did not pass, the step is `blocked`: its checks still run and the record keeps them, but the step
 never counts as passed. The run summary counts steps as passed, failed, blocked and unknown.
@@ -498,6 +510,8 @@ seconds, tokens and notional cost. The streams are `stream-s<NN>-t<M>.jsonl`. Fo
 ```
 PYTHONPATH=benchmarks:src python -m membench.outcome.incidents --arm branch=. --actor claude --surface mcp --repeats 1 --case skills-lifecycle-journey --run-root /var/tmp/exomem-outcome-evals/runs/skills-journey-<id>
 ```
+
+When shared dismissal or its save notices change, replay `--case dismiss-corrected-saves-and-saved-follow-up-together`.
 
 ### Release acceptance
 

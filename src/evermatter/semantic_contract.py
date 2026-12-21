@@ -842,7 +842,7 @@ def _derive_category_feedback(
     page: SemanticPageState,
     language_registry: semantic_language_registry.SemanticLanguageRegistry | None,
 ) -> tuple[tuple[CategoryFeedback, ...], int]:
-    """Resolve every authored category once with exact page-scoped resolution.
+    """Resolve every authored category of every unit once with exact page-scoped resolution.
 
     Uses the same attached-project + page-type resolution the parser applied, so
     MCP/REST/CLI serialized results inherit byte-equivalent data. Rich units that
@@ -856,25 +856,26 @@ def _derive_category_feedback(
     for unit in page.document.units:
         if unit.form == "rich" and "category" not in unit.metadata:
             continue
-        resolution = view.resolve_category(unit.category_raw, page_type=page.page_type)
-        public_status = _CATEGORY_FEEDBACK_STATUSES.get(resolution.status)
-        if public_status is None:
-            continue
-        canonical = (
-            resolution.definition.key
-            if resolution.definition is not None
-            else (resolution.resolved or unit.category_key)
-        )
-        entries.append(
-            CategoryFeedback(
-                unit_ref=unit.unit_ref,
-                authored=unit.category_raw,
-                normalized=unit.category_key,
-                canonical=canonical,
-                status=public_status,
-                replacement=resolution.replacement,
+        for authored, normalized in unit.categories:
+            resolution = view.resolve_category(authored, page_type=page.page_type)
+            public_status = _CATEGORY_FEEDBACK_STATUSES.get(resolution.status)
+            if public_status is None:
+                continue
+            canonical = (
+                resolution.definition.key
+                if resolution.definition is not None
+                else (resolution.resolved or normalized)
             )
-        )
+            entries.append(
+                CategoryFeedback(
+                    unit_ref=unit.unit_ref,
+                    authored=authored,
+                    normalized=normalized,
+                    canonical=canonical,
+                    status=public_status,
+                    replacement=resolution.replacement,
+                )
+            )
     retained = tuple(entries[:_CATEGORY_FEEDBACK_LIMIT])
     return retained, len(entries) - len(retained)
 
@@ -2279,11 +2280,8 @@ def current_reference_identity_snapshot(
             on_decline(reason)
 
     root = Path(vault_root)
-    if find_corpus.store_serves(root):
-        # This authority is captioned at the file registry's checkpoint, which names no store
-        # revision, and a store-mode watcher seeds no registry (D9). Checked first so a store-mode
-        # decline names its own reason: file_events_serve is also false there.
-        return decline("store_mode")
+    # A store-mode vault declines here too: its watcher seeds no file registry (D9), and this
+    # authority is captioned at that registry's checkpoint, which names no store revision.
     if not find_corpus.file_events_serve(root, "vault"):
         return decline("events_not_live")
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
@@ -8451,7 +8449,7 @@ def _observed_namespaces(
         "fields": set(page.frontmatter),
         "blocks": {unit.kind for unit in page.document.rich_units},
         "kinds": {unit.kind for unit in page.document.units},
-        "categories": {unit.category for unit in page.document.units},
+        "categories": {category for unit in page.document.units for category in unit.resolved_categories},
         "relations": allowed_relations,
         "required_relations": required_relations,
     }
@@ -9124,7 +9122,9 @@ def evaluate(
         blocking = ()
     should_block = bool(blocking) and mode == "precommit"
     kind_counts = tuple(sorted(Counter(unit.kind for unit in after.document.units).items()))
-    category_counts = tuple(sorted(Counter(unit.category for unit in after.document.units).items()))
+    category_counts = tuple(sorted(Counter(
+        category for unit in after.document.units for category in unit.resolved_categories
+    ).items()))
     compact_unit_count = sum(unit.form == "compact" for unit in after.document.units)
     rich_unit_count = sum(unit.form == "rich" for unit in after.document.units)
     category_feedback, category_feedback_omitted = _derive_category_feedback(

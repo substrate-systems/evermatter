@@ -41,7 +41,8 @@ from .vocabulary import instances
 # v15 resolves the same project keys in every language and routing projection.
 # v16 derives each skill page's type columns from `vault_skills.implied_type` when the page declares no `type`,
 # and its title columns and title link key from the skill's `name` when it has no frontmatter `title`.
-PARSER_VERSION = 16
+# v17 reads several categories on one unit, so a `[a, b]` line that was one category or plain text derives again.
+PARSER_VERSION = 17
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _GENERATION_SCHEMA = "exomem.semantic-unit.parent-generation.v5"
 _ACTIVE_PARENT_STATES: ContextVar[Mapping[str, SemanticParentIndexState] | None] = ContextVar(
@@ -412,8 +413,9 @@ def selected_parent_index_state(
     root = Path(vault_root)
     candidate = Path(path)
     rel_path = _parent_relative_path(root, candidate) if candidate.is_absolute() else candidate.as_posix()
-    # A stale sidecar is no authority to read a parent or its private definitions.
-    if not egress.quick_page_visible(root, rel_path):
+    # A stale sidecar is no authority to read a parent or its private definitions. The error already says
+    # "unavailable" for a hidden parent and for one whose check could not read its store.
+    if egress.page_visibility(root, rel_path) is not egress.PageVisibility.VISIBLE:
         raise ValueError("REGISTRY_UNAVAILABLE: parent is unavailable")
     neutral = state or current_parent_index_state(root, path, source=source)
     try:
@@ -963,19 +965,30 @@ def _rows_by_parent(
     }
 
 
-def _sqlite_unit_rows(path: Path, table: str, key_column: str) -> dict[str, _SidecarParentRows]:
+def _sqlite_unit_rows(
+    path: Path, table: str, key_column: str, *, parents: tuple[str, ...] | None = None,
+) -> dict[str, _SidecarParentRows]:
     if not path.exists():
         return {}
     try:
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
-            rows = conn.execute(
+            query = (
                 f"SELECT parent_path, parent_ref, parent_generation, "
                 f"parent_source_hash, parser_version, {key_column} FROM {table}"
-            ).fetchall()
+            )
+            if parents is None:
+                rows = conn.execute(query).fetchall()
+            else:
+                rows = conn.execute(
+                    query + " WHERE parent_path IN (SELECT value FROM json_each(?))",
+                    (json.dumps(parents),),
+                ).fetchall()
         finally:
             conn.close()
     except sqlite3.Error:
+        if parents is not None:
+            raise
         return {}
     return _rows_by_parent(rows)
 
@@ -1093,6 +1106,7 @@ def audit_semantic_unit_sidecars(
     include_lexical: bool = True,
     include_vectors: bool,
     include_graph: bool,
+    restored_vector_parents: bool = False,
 ) -> tuple[SemanticUnitSidecarDrift, ...]:
     """Compare current parsed units with every enabled derived sidecar."""
     if not (include_lexical or include_vectors or include_graph):
@@ -1132,12 +1146,14 @@ def audit_semantic_unit_sidecars(
         from .embedding_index import indexed_parent_paths
 
         vectors = index_paths.sidecar_path(vault_root)
+        # Store recovery already proved chunk rows for these parents. Only reconcile needs a census.
+        parents = tuple(expected) if restored_vector_parents else None
         sidecars.append(
             (
                 "vector",
-                _sqlite_unit_rows(vectors, "semantic_unit_vectors", "unit_key"),
+                _sqlite_unit_rows(vectors, "semantic_unit_vectors", "unit_key", parents=parents),
                 _occurrence_keys,
-                _indexed_parents(vectors, indexed_parent_paths),
+                frozenset(expected) if restored_vector_parents else _indexed_parents(vectors, indexed_parent_paths),
             )
         )
     if include_graph:
@@ -1153,7 +1169,7 @@ def audit_semantic_unit_sidecars(
                 )),
             )
         )
-    trashed = _trash_original_paths(vault_root)
+    trashed = None
     drift: list[SemanticUnitSidecarDrift] = []
     generations_by_parent: dict[str, dict[str, frozenset[str]]] = {}
     for sidecar, actual_by_parent, expected_keys, indexed in sidecars:
@@ -1164,6 +1180,8 @@ def audit_semantic_unit_sidecars(
                 if actual is None:
                     continue
                 orphan_reasons = {"orphaned"}
+                if trashed is None:
+                    trashed = _trash_original_paths(vault_root)
                 if parent_path in trashed:
                     orphan_reasons.add("trashed")
                 moved_to = next(

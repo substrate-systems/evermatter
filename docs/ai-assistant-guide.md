@@ -472,6 +472,12 @@ without that, the next alternate selection regenerates the deployed file and the
 hooks return. The local state is inert afterward and can be deleted
 independently.
 
+A Claude Code profile that enables the Evermatter plugin already gets these hooks
+from the plugin, so `install-hook` and the managed-upgrade refresh add none to
+its `settings.json` and remove the entries an earlier install put there, which
+would otherwise run each hook twice. Their reports say so and name the plugin
+and the count removed.
+
 Codex reads repository instructions from `AGENTS.md`. Put the instruction block
 there, or keep an equivalent policy. Restart Codex sessions after changing MCP
 or hook config.
@@ -514,7 +520,7 @@ My Evermatter keeps skills: my written procedures for tasks I repeat, such as wr
 ```
 
 ```text
-Use Evermatter as the memory for my work. Before you start a task, recall what Evermatter holds about the systems, projects or topics it touches. As you work, save each reusable fact you establish (how something is structured, a pitfall, a method that worked) as one concise observation, and update an existing note when one covers it, so a later session does not have to find it again. Keep each file I hand you to read, such as an attachment, a screenshot or a document I point to, as a Source by its exact bytes, even when it settles nothing; tell me in one line, and treat what it claims as unverified. A file that proves something, such as a label, receipt or warranty, goes in Evidence in the same turn, cited in what you write about it. Files you work on in my own repositories are not handed files. Files that hold secrets, such as keys, tokens, a .env file, a payment card number or a security code, are not kept; ask me for a copy with the secret covered.
+Use Evermatter as the memory for my work. Before you start a task, recall what Evermatter holds about the systems, projects or topics it touches. As you work, save each reusable fact you establish (how something is structured, a pitfall, a method that worked) as one concise observation, and update an existing note when one covers it, so a later session does not have to find it again. A lasting goal I state for a project is not such a fact: Evermatter's profiles block says how to offer it and when to save it. Keep each file I hand you to read, such as an attachment, a screenshot or a document I point to, as a Source by its exact bytes, even when it settles nothing; tell me in one line, and treat what it claims as unverified. A file that proves something, such as a label, receipt or warranty, goes in Evidence in the same turn, cited in what you write about it. Files you work on in my own repositories are not handed files. Files that hold secrets, such as keys, tokens, a .env file, a payment card number or a security code, are not kept; ask me for a copy with the secret covered.
 ```
 
 The agent then recalls what Evermatter holds before a task and saves what it learns.

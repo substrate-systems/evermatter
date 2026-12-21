@@ -17,6 +17,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .vocabulary_delta import STAGE as VOCABULARY_NOTICE_STAGE
+
 # --------------------------------------------------------------------------- #
 # Product copy (design decision 3). Never add sentences; never read turn text.
 # --------------------------------------------------------------------------- #
@@ -48,8 +50,11 @@ _LIMIT_STALE = "Recent changes may not be searchable yet."
 _LIMIT_COLLECTIONS_REACHED = "Records were not searched. <names> may hold rows for this; read them with query_records before relying on this answer."
 _LIMIT_PLANNING_REACHED = "Planning items were not read for <names>."
 _LIMIT_PLANNING_ROUTE = " Use <tool> if the answer depends on current plans."
-_LIMIT_PLANNING_AGENDA = "The agenda shows only the dated and waiting items of <names>."
+_LIMIT_PLANNING_AGENDA = (
+    "The agenda shows only the dated and waiting items of <names>, and up to three agreed follow-ups with no date."
+)
 _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
+_LIMIT_INCOMPLETE_BEYOND_RECORDS = "This reply holds every row of <names>. The rest of this recall was incomplete: check query_records before saying what the person has, bought or planned beyond those rows."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
 _LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
 
@@ -102,6 +107,8 @@ TOP_LEVEL_KEEP = frozenset(
         "positions",
         # The rules in force on the turn's leads, in every state: "no rule" and "could not check" differ.
         "standing_rules",
+        # A resolved task can still leave the person's request ambiguous.
+        "intent_resolution",
         # The owner's dated agenda, which follows `positions`: its counts, rows and what it could not check.
         "agenda",
         "stance",
@@ -147,7 +154,11 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "turn_slice": frozenset({"description", "items"}),
     "map": frozenset({"description", "items"}),
     "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items", "note"}),
-    "domain_profiles": frozenset({"about", "profiles", "items"}),
+    # A served line's `categories` stay on it, inside the kept `lines`; their meanings and the count left out stay too.
+    # `omitted` names each profile a cap or the budget cut, so a cut is never silent in the compact reply.
+    "domain_profiles": frozenset({
+        "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted",
+    }),
     "domain_registers": frozenset({"registers", "omitted"}),
 }
 
@@ -201,6 +212,8 @@ METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
 #: Item keys a block keeps beyond ITEM_KEEP: a rule's page, whether it shares the turn's words, and the rule it replaced.
 _BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
     "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
+    # The route that put a profile in the block, with its floor and, for a caller who sees every line, its score.
+    "domain_profiles": ITEM_KEEP | frozenset({"basis"}),
 }
 #: The blocks whose every state the compact reply keeps, so a client tells "none" from "could not check".
 _EVERY_STATE = frozenset({"standing_rules"})
@@ -271,6 +284,14 @@ def _served_collections(packet: Mapping[str, Any]) -> set[str]:
     return served
 
 
+def _served_whole(packet: Mapping[str, Any]) -> list[str]:
+    """Titles of the reached collections, when the `records` block served every row and value of each; else none."""
+    entries = _items(packet.get("records"), "entries")
+    if any(e.get("state") != "ready" or e.get("truncated") is not False or e.get("left_out") for e in entries):
+        return []
+    return [name for name in (_title(entry.get("collection")) for entry in entries) if name]
+
+
 def _collection_names(items: list[Mapping[str, Any]], served: set[str]) -> list[str]:
     """Titles of up to three collection leads whose rows the reply does not serve."""
     names = []
@@ -318,10 +339,16 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         False,
     )
     abstained = bool(packet.get("abstained"))
+    budget = packet.get("request_budget")
+    search_cut = False
+    if isinstance(budget, Mapping):
+        stages = (*(budget.get("skipped") or ()), *(budget.get("truncated") or ()))
+        # Older blocks may report a cut without naming the affected stages.
+        search_cut = not stages or any(stage != VOCABULARY_NOTICE_STAGE for stage in stages)
     # `task_lookup_budget`'s producer is the request clock (a deadline refusal or an
     # unaffordable task-units reserve), never the reply's own ceiling.
     fired["out_of_time"] = (
-        isinstance(packet.get("request_budget"), Mapping)
+        search_cut
         or (abstained and "budget" in reasons)
         or "task_lookup_budget" in reasons
     )
@@ -379,8 +406,8 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         _served_collections(packet),
     )
     planning_items = [item for item in slice_items if item.get("collection_profile") == "planning"]
-    # The agenda reads only a plan's dated, waiting and ended items, so a plan it covered keeps a route to the rest,
-    # in words that do not call the items it listed unread.
+    # The agenda serves only a plan's dated, waiting and ended items and three agreed follow-ups, so a plan it
+    # covered keeps a route to the rest, in words that do not call the items it listed unread.
     read_by_agenda = _agenda_plans(packet)
 
     planning_tool = next((item["collection_read_tool"] for item in planning_items if item.get("collection_read_tool")), "")
@@ -405,6 +432,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         and not fired["collections_reached"]
     )
 
+    whole = [] if any(e.get("role") == "records" for e in entries) else _served_whole(packet)
     sentences = {
         "out_of_time": _LIMIT_OUT_OF_TIME,
         "did_not_fit": _LIMIT_DID_NOT_FIT,
@@ -421,7 +449,10 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
             _LIMIT_COLLECTIONS_REACHED.replace("<names>", _join_names(reached)) if reached else ""
         ),
         "planning_reached": planning_sentence,
-        "incomplete_records": _LIMIT_INCOMPLETE_RECORDS,
+        "incomplete_records": (
+            _LIMIT_INCOMPLETE_BEYOND_RECORDS.replace("<names>", _join_names(whole))
+            if whole else _LIMIT_INCOMPLETE_RECORDS
+        ),
     }
     # Order and cap: keep at most four, dropping from the end except that a
     # collection route is always kept when it fired.

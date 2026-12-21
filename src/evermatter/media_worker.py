@@ -48,6 +48,7 @@ from . import (
     extract,
     extraction_parts,
     foreground_activity,
+    foreground_priority,
     graph_sync,
     index_sync,
     media_brakes,
@@ -715,6 +716,8 @@ class MediaWorker:
         self._authority_backoff = _FOLLOWER_RECHECK_SECONDS
         self._child_started_at = 0.0
         self._engine_waits: list[_Job] = []
+        #: The thread that writes the boot-time diarization readiness line; None before `start`.
+        self._readiness_thread: threading.Thread | None = None
         #: The rows `requeue_runtime_blocks` handed over, taken one per step, and how many of them
         #: have returned to the queue so far. A deque: the start thread appends while the supervisor pops.
         self._runtime_requeues: collections.deque[_Job] = collections.deque()
@@ -775,9 +778,17 @@ class MediaWorker:
                 threading.Thread(
                     target=extract.prewarm, name="exomem-asr-prewarm", daemon=True
                 ).start()
-            # Boot-time diarization readiness line (cheap: a path check + small JSON
-            # read) — the soft-fail design otherwise hides a broken stack entirely.
-            extract.log_diarization_readiness(self._vault_root)
+            # Boot-time diarization readiness line — the soft-fail design otherwise hides a
+            # broken stack entirely. Its own thread: with profiles enrolled it imports the voice
+            # embedder in a throwaway interpreter, seconds that must not hold this lock or startup.
+            self._readiness_thread = threading.Thread(
+                target=extract.log_diarization_readiness,
+                args=(self._vault_root,),
+                kwargs={"check_embedder": True},
+                name="exomem-diarization-readiness",
+                daemon=True,
+            )
+            self._readiness_thread.start()
 
     def enqueue(
         self,
@@ -1328,6 +1339,26 @@ class MediaWorker:
                 state=FAILED,
                 error=error,
                 next_action=_FAILED_ACTION,
+            )
+            return self._publication_outcome(committed, FAILED, error)
+        if (
+            reprocessing
+            and result.diarization_error is not None
+            and prior_extraction.replacement(claimed_content, media_type=job.media_type) == prior_extraction.REFUSE
+        ):
+            # Labels were asked for and the diarizer gave none: a transcript without them must not
+            # replace one that has them. The job fails with the reason and the sidecar stays as it is.
+            error = f"{extract.DiarizationUnavailable.__name__}: {result.diarization_error}"
+            log.warning("reprocess of %s kept its labelled transcript: %s", job.binary_path.name, result.diarization_error)
+            committed = self._commit_processing_failure(
+                job,
+                expected_sidecar=expected_sidecar,
+                expected_evidence_version=expected_evidence_version,
+                expected_binary=expected_binary,
+                state=FAILED,
+                error=error,
+                next_action=media_jobs.LABELS_KEPT_ACTION,
+                retryable=False,
             )
             return self._publication_outcome(committed, FAILED, error)
         text = _within_result_limit(result.sidecar_text, job.sidecar_path.name)
@@ -3793,11 +3824,18 @@ class MediaWorker:
             return False
         return self._store.finalize_result(result, requeue_remaining=True, keep_ocr=True)
 
-    def scan_pending(self) -> int:
-        """Restart recovery: re-enqueue pending OCR + CLIP-index un-indexed images."""
+    def scan_pending(self, stop: threading.Event | None = None) -> int:
+        """Restart recovery: re-enqueue pending OCR + CLIP-index un-indexed images.
+
+        ``stop`` is the runtime's shutdown: it ends the two walks between two files.
+        """
         from . import media_store
 
-        queued = media_store.enqueue_offloads(self._vault_root) + self._scan_pending_ocr() + self._scan_unindexed_images()
+        queued = media_store.enqueue_offloads(self._vault_root)
+        # The walks cover every managed file and every unplaced original: as a bulk pass their per-file
+        # yields park for a recall in flight. The offload queue, eviction and drain keep their own passes.
+        with foreground_priority.bulk(stop=stop):
+            queued += self._scan_pending_ocr() + self._scan_unindexed_images()
         media_store.evict_to_target(self._vault_root)
         _drain(self._vault_root)
         return queued
@@ -3812,7 +3850,8 @@ class MediaWorker:
         n = 0
         skipped_strays = 0
         pending_parents: dict[str, bool] = {}  # insertion-ordered dedup
-        for sidecar in iter_kb_files(kb):
+        # A request runs ahead of each file when the start-up scan runs as a bulk pass.
+        for sidecar in foreground_priority.yielding_in_bulk(iter_kb_files(kb)):
             if sidecar.suffix.lower() != ".md":
                 continue
             if not self._is_automatic_media_sidecar(sidecar):
@@ -3906,7 +3945,7 @@ class MediaWorker:
         from . import media_processing
 
         unplaced = (item.path for item in media_processing.unplaced_originals(self._vault_root))
-        for f in chain(iter_kb_files(kb), unplaced):
+        for f in foreground_priority.yielding_in_bulk(chain(iter_kb_files(kb), unplaced)):
             mt = extract.media_type_for(f)
             if mt not in media_types.VISUAL_KINDS:
                 continue
@@ -4125,6 +4164,8 @@ def run_child(
             prewarm_error = extract.prewarm()
             if isinstance(prewarm_error, asr_runtime.ASRComputeRuntimeError):
                 worker._asr_runtime_failure = f"{type(prewarm_error).__name__}: {prewarm_error}"
+        # No import check here: the parent's line made it under this interpreter, and another would
+        # cost every child start an interpreter that loads torch.
         extract.log_diarization_readiness(vault_root)
         while _parent_alive(parent_pid):
             now = _clock()

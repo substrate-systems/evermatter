@@ -20,7 +20,7 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -289,17 +289,21 @@ class ProjectBindings:
             }),
         )
 
-    def working_subjects(self, *, repository: str | None, workspace: str | None) -> tuple[tuple[str, str], ...]:
-        """Each project a request works on with how it was found, each once.
+    def working_subjects(
+        self, *, repository: str | None, workspace: str | None, repositories: Sequence[str] = (),
+    ) -> tuple[tuple[str, str], ...]:
+        """Each project a request works on with how it was found, each once, in the order found.
 
-        `repository` is a key or a remote URL, which `repository_identity.repository_key_of` turns into a key: `how`
-        is `repository`. A workspace equal to a registered key (compared case-insensitively) gives `workspace`; a
-        working-folder key that a project lists gives `folder`.
+        `repositories` come first, in the order given (most recently touched first), then `repository`. Each is a key
+        or a remote URL, which `repository_identity.repository_key_of` turns into a key: `how` is `repository` for
+        both. A workspace equal to a registered key (compared case-insensitively) gives `workspace`; a working-folder
+        key that a project lists gives `folder`.
         """
         found: dict[str, str] = {}
-        key = repository_identity.repository_key_of(repository) if repository else None
-        if key and (owner := self.repositories.get(key)):
-            found.setdefault(owner, "repository")
+        for named in (*repositories, *((repository,) if repository else ())):
+            key = repository_identity.repository_key_of(named)
+            if key and (owner := self.repositories.get(key)):
+                found.setdefault(owner, "repository")
         typed = workspace.strip().casefold() if workspace else ""
         if typed and (project := self.keys.get(typed)):
             found.setdefault(project, "workspace")

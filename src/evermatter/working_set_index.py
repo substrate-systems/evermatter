@@ -325,6 +325,29 @@ def sidecar_path(vault_root: Path) -> Path:
     return vault_state_dir(Path(vault_root)) / SIDECAR_NAME
 
 
+def read_token(vault_root: Path) -> tuple[int, int, int] | None:
+    """The sidecar's token read without preparing the index, or None when no sidecar can be read.
+
+    For a step that runs after its request opened the index: `WorkingSetIndex.token()` prepares the
+    schema and compares the registries again on each new instance, which costs more than the read.
+    """
+    if disabled():
+        return None
+    path = sidecar_path(Path(vault_root))
+    if not path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(path, timeout=5.0)
+    except sqlite3.Error:
+        return None
+    try:
+        return sidecar_store.read_meta_token(conn)
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
 def normalize(value: object) -> str:
     """NFKC + casefold + the typographic-apostrophe and -hyphen folds: the
     ONE normalisation every LEXICAL comparison key in this module shares.
@@ -2393,7 +2416,7 @@ def within_request_budget() -> Iterator[None]:
         return
     try:
         with request_budget.leaving(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS):
-            with request_budget.checking(request_budget.ReadCheckpoint(request_budget.current())):
+            with request_budget.checking_budget(request_budget.current()):
                 yield
     except request_budget.ReadBudgetExhausted:
         budget.note_truncated("working_set.collection_manifests")
@@ -2422,7 +2445,7 @@ def collection_manifests(
     published = published_collection_manifests(vault_root, generation, token=token)
     if published is not None:
         return published
-    from . import structured_collections
+    from . import recall_request, structured_collections
     from .cli_ops import OpError
     from .collection_store import runtime as store_runtime
     from .collection_store.connection import CollectionStoreError
@@ -2440,8 +2463,14 @@ def collection_manifests(
         # A store that cannot answer now leaves its collections out of this answer alone:
         # publishing that set would keep them out until the index next moves.
         log.debug("activation: the collection store could not answer manifest discovery", exc_info=True)
+        # This answer is never published, so each ask in one recall walked the vault again. The request
+        # keeps it and the next request asks anew; a published miss still pays (and is cut) on its own.
         with within_request_budget():
-            return discover()
+            return recall_request.memo(
+                ("working-set-unpublished-manifests", _vault_key(vault_root), int(generation),
+                 sidecar_identity(token)),
+                discover,
+            )
     if _may_store(vault_root, generation, sidecar_identity(token)):
         publish_collection_manifests(vault_root, generation, manifests, token=token)
     return manifests
@@ -3629,7 +3658,10 @@ class WorkingSetIndex:
 
     def _stored_catalogue(self, conn: sqlite3.Connection) -> _AppliedCatalogue:
         """The digests of every catalogue row as stored, and the token they were stored under,
-        read in one snapshot (inside the caller's transaction when it has one)."""
+        read in one snapshot (inside the caller's transaction when it has one).
+
+        A read of its own snapshot yields between the tables: it holds no lock that a writer or a request
+        waits on. Inside the caller's transaction it never does, because the write lock is held there."""
         own = not conn.in_transaction
         if own:
             conn.execute("BEGIN")
@@ -3637,16 +3669,22 @@ class WorkingSetIndex:
             token = sidecar_store.read_meta_token(conn)
             grouped: dict[str, list[set[Any]]] = {}
             for position, (table, columns) in enumerate(_ANCHOR_TABLES):
+                if own:
+                    foreground_priority.yield_in_bulk()
                 single = len(columns) == 1
                 for row in conn.execute(f"SELECT anchor_id, {', '.join(columns)} FROM {table}"):
                     own_rows = grouped.get(row[0])
                     if own_rows is None:
                         own_rows = grouped[row[0]] = [set() for _table in _ANCHOR_TABLES]
                     own_rows[position].add(row[1] if single else row[1:])
+            if own:
+                foreground_priority.yield_in_bulk()
             names: dict[str, set[str]] = {}
             for name, path in conn.execute("SELECT name, path FROM page_names"):
                 names.setdefault(name, set()).add(path)
             counts = dict(conn.execute("SELECT term, anchor_count FROM term_anchor_counts"))
+            if own:
+                foreground_priority.yield_in_bulk()
             fts_terms: dict[str, str] | None = {}
             fts_rowids: dict[str, int] = {}
             extra: list[int] = []

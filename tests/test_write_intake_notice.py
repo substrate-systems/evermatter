@@ -14,6 +14,7 @@ import threading
 import time
 import types
 import uuid
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -221,14 +222,29 @@ def test_an_intake_that_cannot_be_read_shows_as_unknown(
     assert notice == "Evermatter could not check for failed saves; see review."
 
 
+@contextmanager
+def _refresh_held(monkeypatch):
+    """Hold every count refresh until the block ends; the lock stays free, as it is while a refresh runs."""
+    refresh, release = write_intake_notice._Counter._refresh, threading.Event()  # noqa: SLF001
+
+    def held(self, scopes, ask):
+        release.wait(timeout=10)
+        return refresh(self, scopes, ask)
+
+    monkeypatch.setattr(write_intake_notice._Counter, "_refresh", held)  # noqa: SLF001
+    try:
+        yield
+    finally:
+        release.set()
+
+
 def test_a_first_reply_waiting_for_a_count_refresh_shows_as_unknown(
     vault: Path, managers, drainer, monkeypatch, _intake_bounds_off_the_runner_clock,
 ) -> None:
     # The session widened this wait for loaded runners; the miss this test forces keeps the shipped bound.
-    monkeypatch.setattr(write_intake_notice, "_LOCK_SECONDS",
-                        _intake_bounds_off_the_runner_clock["notice_lock"])
+    monkeypatch.setattr(write_intake_notice, "_READ_SECONDS", _intake_bounds_off_the_runner_clock["notice_read"])
     mcp = _mcp(monkeypatch)
-    with write_intake_notice._counter(vault).lock:
+    with _refresh_held(monkeypatch):
         reply = _search(mcp)
 
     assert reply["save_notice"] == "Evermatter could not check for failed saves; see review."
@@ -237,18 +253,46 @@ def test_a_first_reply_waiting_for_a_count_refresh_shows_as_unknown(
 def test_an_old_empty_notice_cannot_hide_a_new_failure_during_a_refresh(
     vault: Path, managers, drainer, monkeypatch, _intake_bounds_off_the_runner_clock,
 ) -> None:
-    # The session widened this wait for loaded runners; the miss this test forces keeps the shipped bound.
-    monkeypatch.setattr(write_intake_notice, "_LOCK_SECONDS",
-                        _intake_bounds_off_the_runner_clock["notice_lock"])
     mcp = _mcp(monkeypatch)
     _refuse_plan_item(mcp, "Ship the beta")
     assert "save_notice" not in _search(mcp)
     _end_every_grace(vault)
-    with write_intake_notice._counter(vault).lock:
+    widened = write_intake_notice._READ_SECONDS
+    # The session widened this wait for loaded runners; the miss this test forces keeps the shipped bound.
+    monkeypatch.setattr(write_intake_notice, "_READ_SECONDS", _intake_bounds_off_the_runner_clock["notice_read"])
+    with _refresh_held(monkeypatch):
         busy = _search(mcp)
+    monkeypatch.setattr(write_intake_notice, "_READ_SECONDS", widened)
 
     assert busy["save_notice"] == "Evermatter could not check for failed saves; see review."
     assert _counts(_search(mcp)["save_notice"]) == "1 save failed; see review."
+
+
+def test_a_reply_answers_at_once_while_the_refresh_thread_cannot_start(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: after a failed thread start, each reply in the back-off still waited the whole read bound for a
+    refresh that no thread would run, so every reply of a process short of threads was slow."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    monkeypatch.setattr(write_intake_notice, "_READ_SECONDS", 5.0)
+    counter = write_intake_notice._counter(vault)  # noqa: SLF001
+    scopes = write_intake._unsettled_scopes(sender)  # noqa: SLF001
+
+    class Unstartable(threading.Thread):
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(write_intake_notice.threading, "Thread", Unstartable)
+        started = time.monotonic()
+        failed_start, in_back_off = counter.counts(scopes), counter.counts(scopes)
+        waited = time.monotonic() - started
+
+    assert failed_start.unknown and in_back_off.unknown
+    assert waited < 2.5
+    assert counter.asked == {}
 
 
 def test_a_count_read_slower_than_the_reply_bound_reaches_a_later_reply(
@@ -424,14 +468,14 @@ def signed_logins(monkeypatch):
                         lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
 
 
-def _keep_as(vault: Path, who, title: str | None, *, unknown: bool = False) -> str:
-    """A refused `remember` that `who` sent, kept as the intake keeps it; returns its reference."""
+def _keep_as(vault: Path, who, title: str | None, *, unknown: bool = False, command: str = "remember") -> str:
+    """A refused save of `command` (a `remember` unless told) that `who` sent, kept as the intake keeps it; returns its reference."""
     principal = write_intake.principal_record(who)
     code, message = (kept.OUTCOME_UNKNOWN, "the save may have landed") if unknown else (
         "SCHEMA_ENUM", "status: 'done' is not one of the declared values")
     arguments = {"content": "# Field notes"} if title is None else {"title": title, "content": f"# {title}"}
     row = kept.keep(vault, kept.Attempt(
-        command="remember", arguments=arguments, form="leaf",
+        command=command, arguments=arguments, form="leaf",
         principal=principal, surface=None, scope=write_intake_access.recorded_scope(principal),
         error_code=code, error={"code": code, "message": message, "remediation": "Use a declared status."},
         state=write_intake.FAILED if unknown else kept.KEPT, title=title,
@@ -639,6 +683,23 @@ def test_a_save_with_neither_title_nor_note_is_named_plainly_and_its_tool_is_the
     assert block is not None and block["saves"][0]["command"] == "create_note"
 
 
+def test_a_titleless_failed_entity_save_is_labelled_with_the_tool_that_creates_entities(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect (2026-12-18): a failed entity creation with no title was labelled with the first tool that its command
+    lists, a review decision tool, so the person was pointed away from the tool that carries the save."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, None, unknown=True, command="connect_memory")
+    listed = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True,
+        product_commands=("decide_review_item", "manage_memory"), tool_shape="public")
+
+    with capabilities.active_surface(listed):
+        block = write_intake._pending_unsettled(vault, write_intake._unsettled_scopes(sender))  # noqa: SLF001
+
+    assert block is not None and "manage_memory" in block["saves"][0]["command"].split("/")
+
+
 # --------------------------------------------------------------------------- how a named failure clears
 
 
@@ -810,6 +871,7 @@ def test_a_corrected_update_that_lands_leaves_the_failed_update_named_for_the_pe
     assert failed["error"]["code"] == "STALE_ITEM"
     assert notice is not None and _counts(notice) == "1 save failed; see review."
     assert write_intake_settle.DISMISSAL_OFFER in notice
+    assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
 
 
 def test_an_unrelated_edit_to_the_same_note_does_not_clear_a_failed_edit(
@@ -857,6 +919,7 @@ def test_an_unrelated_observation_on_the_same_note_does_not_clear_a_failed_obser
     assert _counts(notice) == "1 save failed; see review."
     named = next(line for line in notice.splitlines() if line.startswith("Earlier, "))
     assert write_intake_settle.DISMISSAL_OFFER in named
+    assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
 
 
 _OTHER_PAGE = "Knowledge Base/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
@@ -986,6 +1049,7 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     said = {line.split('"')[1]: line for line in notice if line.startswith(("Earlier, ", "Not confirmed"))}
     assert "Correct it and send it again" in said["Refused note"]
     assert write_intake_settle.DISMISSAL_OFFER in said["Refused note"]
+    assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
     # An unmarked unknown row reads as read-first: the agent sends nothing until the person has heard what it holds.
     assert "you sent this save in this conversation" in said["Unconfirmed note"]
     assert "Correct it" not in said["Unconfirmed note"]
@@ -1099,11 +1163,12 @@ def test_a_notice_that_goes_without_names_logs_why(
     assert "save_notice_names_withheld" in caplog.text
 
 
-def test_a_status_reply_whose_counts_are_withheld_carries_no_named_failure(
-    vault: Path, managers, drainer, monkeypatch,
+def test_a_status_reply_whose_counts_are_withheld_keeps_the_count_but_no_named_failure(
+    vault: Path, managers, drainer, monkeypatch, caplog,
 ) -> None:
     """Defect: a status read whose final login check could not confirm the login replaced its counts with unknown
-    but kept the named `save_notice`, so another login's failure left with its title, reason and reference."""
+    but kept the named `save_notice`, so another login's failure left with its title, reason and reference. The
+    first fix dropped the whole notice without a log line, so the person lost the count of failed saves too."""
     sender, reader = _login("login-a"), _login("login-b")
     _keep_as(vault, sender, "Field notes")
     _end_every_grace(vault)
@@ -1118,11 +1183,14 @@ def test_a_status_reply_whose_counts_are_withheld_carries_no_named_failure(
             authorization_transport.release_receipt(
                 delivery, reader, reply, check_boundary=lambda: None, rewrite=lambda apply: apply(reply))
 
-    withheld = json.dumps(write_intake.withhold_receipt_counts(reply))
+    with caplog.at_level(logging.WARNING):
+        withheld = json.dumps(write_intake.withhold_receipt_counts(reply, delivery))
     assert '"Field notes"' in reply["save_notice"]
     assert "Field notes" not in withheld and "Use a declared status" not in withheld
     assert write_intake.REF_PREFIX not in withheld
     assert json.loads(withheld)["write_intake"] == {"state": "unknown"}
+    assert json.loads(withheld)["save_notice"] == "1 save failed; see review."
+    assert "save_notice_names_withheld" in caplog.text
 
 
 def test_the_newest_failure_is_named_though_older_ones_stand_in_scopes_that_sort_before_it(
@@ -1599,4 +1667,7 @@ def test_another_sign_ins_old_save_leaves_a_list_with_nothing_old_as_it_was(
     _end_every_grace(vault)
     _fail_long_ago(vault, old, 30)
 
-    assert _reply_with_list(vault, first) == before
+    after = _reply_with_list(vault, first)
+    # The other sign-in's kept save past its grace is counted as another login's, and nothing else changes.
+    assert after["unsettled_writes"].pop("diagnostics")["other_logins_failed"] == 1
+    assert after == before

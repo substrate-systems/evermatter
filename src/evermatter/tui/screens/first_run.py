@@ -929,10 +929,14 @@ class FirstRunScreen(EvermatterScreen):
     def _hooks_done(self, report: dict) -> None:
         skin = self.app.skin
         clients = [row for row in report.get("clients") or [] if row.get("success")]
-        names = ", ".join(str(row.get("client")) for row in clients)
-        state, detail = (
-            ("done", f"installed for {names}") if clients else ("warn", "no supported client found")
-        )
+        # A client whose enabled plugin carries the hooks got none installed; say that, not "installed".
+        carried = [row for row in clients if (row.get("result") or {}).get("plugin_hooks")]
+        parts = []
+        if installed := [row for row in clients if row not in carried]:
+            parts.append(f"installed for {', '.join(str(row.get('client')) for row in installed)}")
+        if carried:
+            parts.append(f"the plugin carries them for {', '.join(str(row.get('client')) for row in carried)}")
+        state, detail = ("done", "; ".join(parts)) if clients else ("warn", "no supported client found")
         self._set_static(
             "note",
             [Text(""), receipt(skin, state, "hooks", detail, budget=self.content_budget())],

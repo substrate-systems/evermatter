@@ -502,6 +502,11 @@ milliseconds divided by 5, or above it, points to GIL contention. A count far be
 it means a few long waits: a lock, a SQLite busy wait (about 10 per second) or
 another process. Each disk read also counts once, so check I/O pressure before you
 blame the GIL for a high count.
+On Linux the same spans carry the thread's `thread_user_us` and `thread_system_us`,
+its `thread_major_faults` and `thread_minor_faults`, and `thread_preemptions`: how
+many times the kernel took the CPU from the thread while it could still run. Major
+faults and a high system share point to memory reclaim. Many preemptions point to a
+host with more runnable threads than CPUs.
 Spans opened with `call_spans.span`, recall stage spans and intervals closed by
 `record_span_since` also carry `past_deadline_ms` when they end after their
 call's request deadline: the milliseconds they ran after that deadline.
@@ -796,8 +801,8 @@ The agent repeats only `abstention.reason`; the diagnostics are for the operator
   - `context_lane` is a profile lane that failed, so the turn answers warming instead of serving the omission.
   - `recall_registry` is a refusal by the recall registry. `site` names the gate that refused.
 - `build` is that warm-up's state in this process:
-  - `state`: `building`, `failed`, `not_started` or `ready`.
-  - `seconds` is how long a running build has run. `job` names the work in a shared slot.
+  - `state`: `building`, `waiting`, `failed`, `not_started` or `ready`. `waiting` is a scheduled build that holds back so that one build folds a burst of saves.
+  - `seconds` is how long a running build has run, or a waiting one has waited. `job` names the work in a shared slot.
   - `last_failure` holds the exception class, `seconds_ago` and `failures`, the consecutive failures since the last success. It never holds the message, because a message can name a private path.
 
 A warm-up that fails on every retry shows `failures` growing. A hung build shows `building` with `seconds` growing.

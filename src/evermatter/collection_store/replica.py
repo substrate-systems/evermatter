@@ -1858,8 +1858,11 @@ def _unwatched(serial, deadline, stopped=None):
     """
     while not serial.watch_gate.acquire(
             timeout=min(_GATE_POLL_SECONDS, max(0.0, deadline - time.monotonic()))):
-        if time.monotonic() >= deadline or (stopped is not None and stopped()):
-            raise _Retry("the replica watch did not finish its hash")
+        # Both end the attempt as a stop, which a later copy finishes, as a stop between steps does.
+        if time.monotonic() >= deadline:
+            raise _Stopped("publication deadline elapsed")
+        if stopped is not None and stopped():
+            raise _Stopped("publication was cancelled")
     try:
         yield
     finally:

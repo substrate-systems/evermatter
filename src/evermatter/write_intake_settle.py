@@ -43,19 +43,40 @@ _VERSION_COLUMNS = (
 )
 
 
-#: What the agent does with a failed save that only the person's dismissal ends: the one sentence that the notice and the
-#: reply that lists unsettled saves both carry, addressed to the agent. A corrected save does not clear the failed one.
-DISMISSAL_OFFER = ("Once the corrected save has landed, or if the person no longer wants the failed one, prepare "
-                   "its dismissal for the person to confirm.")
-#: The settlement call that the agent's steps name: the review tool's own name, which every surface shows.
+#: The review tool name is the same on every surface.
 SETTLE_CALL = "decide_review_item"
+DISMISSAL_OFFER = "It stays listed until the person dismisses it."
+DISMISSAL_GATHER = (
+    "Prepare one dismissal only at task wrap-up or when the person asks to dismiss failed saves. "
+    "If the person only asks what saved, report the status and wait to prepare the dismissal. "
+    f"Call {SETTLE_CALL}(decision='dismiss', review_item=['<save ref>', ...], why='<reason>'). "
+    "Use the refs of saves replaced by a landed correction, saves the person dropped, "
+    "and saved writes whose follow-up failure you reported. Keep saves that still need correction open. "
+    "This call only prepares the dismissal. Give the person the returned confirmation link or the commands "
+    "they can run on the machine that serves Evermatter."
+)
+_CONFIRMATION_UNAVAILABLE = (
+    "This memory cannot take the person's confirmation yet, so it cannot dismiss a save or settle one as not landed."
+)
+#: Landed and superseded settlements need no confirmation, so they still run where confirmation is off.
+_CONFIRMATION_UNAVAILABLE_HELP = (
+    f"{_CONFIRMATION_UNAVAILABLE} When a save's step says so, settle it as landed or superseded with {SETTLE_CALL}; "
+    "that still works."
+)
+_DISMISS_LIMIT = 20
+_DETAILS_BYTES = 512
+_INPUT_BYTES = 4096
 #: The next step of a save whose outcome is not known and whose target cannot have changed after it: one read, then
 #: the `landed` settlement or the same call again (OpenSpec settle-unknown-save-outcomes, decision 7). Each entry is
-#: (sentence, whether it settles the row); a save that no row kept leaves the settling sentences out.
+#: (sentence, whether it settles the row); a save that no row kept leaves the settling sentences out. A read that lacks
+#: the change leaves the save not confirmed, never failed. The step does not claim
+#: that the repeat cannot add the change twice: a repeat of an append or a create that carries no pin does (decision 1).
 NEXT_STEP = (
     ("Read {title} once.", False),
     ("If it holds this save, settle it as landed with {call}.", True),
-    ("If it does not, send the same call again, unchanged.", False),
+    # Agents that found nothing led with "not saved", which turns an unknown outcome into a failed one.
+    ("If the read does not show this save, tell the person it is not confirmed yet, not that it failed or was not "
+     "saved; send the same call again, unchanged.", False),
 )
 #: The last step of a kept save that a redeem left unknown. Redeem refuses that row until the person confirms it as not
 #: landed (decision 12), so "send the same call again" would be refused.
@@ -63,6 +84,12 @@ REDEEM_STEP = (
     "If it does not, prepare its settlement as not landed with {call} for the person to confirm, "
     "then redeem the kept save once.",
     True,
+)
+#: `REDEEM_STEP` where the memory cannot take the person's confirmation: that settlement would be refused.
+REDEEM_STEP_UNCONFIRMABLE = (
+    "If it does not, tell the person it is not confirmed yet, not that it failed, and that it stays listed. "
+    + _CONFIRMATION_UNAVAILABLE,
+    False,
 )
 #: Read-first replies separate a save the agent sent in this conversation from one an earlier conversation left. Its
 #: own save waits for the person's next message, because the first write may still land late and a resend in the same
@@ -113,11 +140,15 @@ def unknown_step(title: Any, *, read_first: bool, kept: bool = True, redeemed: b
     """The step of a save whose outcome is not known: `READ_FIRST_STEP` or `NEXT_STEP`.
 
     `kept` is false where no row holds the save, so it names no settlement. `redeemed` is true for a kept save that
-    a redeem left unknown: a second redeem is refused until the row is settled, so its last step is `REDEEM_STEP`.
+    a redeem left unknown: a second redeem is refused until the row is settled, so its last step is `REDEEM_STEP`,
+    or `REDEEM_STEP_UNCONFIRMABLE` where the memory cannot take the person's confirmation of that settlement.
     """
+    from . import write_intake_kept
+
     steps = READ_FIRST_STEP if read_first else NEXT_STEP
     if redeemed and not read_first:
-        steps = (*NEXT_STEP[:-1], REDEEM_STEP)
+        last = REDEEM_STEP if write_intake_kept.person_parts_on() else REDEEM_STEP_UNCONFIRMABLE
+        steps = (*NEXT_STEP[:-1], last)
     return _worded((text for text, settles in steps if kept or not settles), title)
 
 
@@ -143,14 +174,21 @@ def input_not_kept(targeted: bool) -> str:
     return "Input not kept. Send the save again once; this entry stays until the owner removes it."
 
 
+def dismissal_help() -> str:
+    """The guidance matches the confirmation capability of the serving vault."""
+    from . import write_intake_kept
+
+    return DISMISSAL_GATHER if write_intake_kept.person_parts_on() else _CONFIRMATION_UNAVAILABLE_HELP
+
+
 def require_confirmation_available(ref: str | None = None) -> None:
-    """Keep every decision path disabled while Cloud lacks a gateway confirmation assertion."""
+    """Keep every decision that needs the person disabled while Cloud lacks a gateway confirmation assertion."""
     from . import write_intake_kept
 
     if not write_intake_kept.person_parts_on():
         raise OpError(
             "KEPT_DECISION_UNAVAILABLE",
-            "This memory cannot settle or dismiss a save yet.",
+            _CONFIRMATION_UNAVAILABLE,
             "Nothing more is needed from you.",
             details={"committed": False, **({"ref": ref} if ref else {})},
         )
@@ -167,20 +205,24 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     notice names to the caller: a row of the caller's own client registration, for a caller that may read stored details.
     """
     from . import write_intake, write_intake_redeem
-    from .governance.principal import current_principal
+    from .governance.principal import effective_principal
 
     intake_id = _intake_id(ref)
     _check_arguments(decision, outcome, why)
     if settles_immediately(decision, outcome):
         return _settle_now(Path(vault_root), intake_id, outcome, why)
     require_confirmation_available(write_intake.ref_for(intake_id))
-    principal = current_principal()
+    # Never `current_principal()`: an unbound agent call would read as None, which `access` admits as the owner.
+    principal = effective_principal()
     caller = write_intake_redeem.access(Path(vault_root), principal)
+    if caller.details:
+        # A title in the reply needs the stored-details check again at delivery.
+        write_intake.require_receipt_release(principal)
     base = _service_base()
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
             named = write_intake_redeem.reaches(conn, intake_id, caller)
-            row = _row(conn, intake_id, queued=decision == DISMISS) if named else None
+            row = _row(conn, intake_id, queued=decision == DISMISS, details=caller.details) if named else None
             if row is None:
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
             _check_open(row, decision)
@@ -205,7 +247,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     except FileNotFoundError:
         raise write_intake.reference_unavailable(caller.started_at, lookup=False) from None
     link = f"{base}{CONFIRM_PATH}?link={quote(f'{intake_id}.{secret}', safe='')}"
-    asked = _asked(decision, outcome, row["title"], row["kept_custody"], row["unresolved"])
+    asked = _asked(decision, outcome, row)
     return {
         "user_summary": "Prepared: nothing changes until the person confirms it at the link.",
         "for_the_person": (
@@ -221,6 +263,129 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     }
 
 
+def prepare_dismissals(
+    vault_root: Path, refs: list[str], why: str | None, *, outcome: str | None = None,
+) -> dict[str, Any]:
+    """Prepare a shared dismissal after checking every named save in the same transaction."""
+    from . import context_refs, write_intake, write_intake_access, write_intake_redeem
+    from .governance.principal import effective_principal
+
+    # Both reference spellings may name the same row. Keep the first spelling in any refusal.
+    named: dict[tuple[bool, str], str] = {}
+    for ref in refs:
+        intake_id = context_refs.parse_ref(ref, write_intake.NAMESPACE)
+        named.setdefault((bool(intake_id), intake_id or ref), ref)
+    if not named:
+        raise OpError("INVALID_ARGUMENT", "Not prepared: no saves were named.", "Name at least one kept save.")
+    if len(named) > _DISMISS_LIMIT:
+        raise OpError(
+            "INVALID_ARGUMENT",
+            f"Not prepared: one link covers at most {_DISMISS_LIMIT} saves.",
+            "Send the rest in a second call.",
+        )
+    ids = [value for valid, value in named if valid]
+    if len(named) == len(ids) == 1:
+        return prepare(vault_root, next(iter(named.values())), DISMISS, outcome, why)
+    _check_arguments(DISMISS, outcome, why)
+    require_confirmation_available()
+    root = Path(vault_root)
+    principal = effective_principal()  # see `prepare`
+    caller = write_intake_redeem.access(root, principal)
+    if caller.details:
+        # The unknown-outcome refusal can carry a title too.
+        write_intake.require_receipt_release(principal)
+    base = _service_base()
+    invalid = {
+        ref: "Pass a kept save's ref from the reply that kept it."
+        for (valid, _), ref in named.items() if not valid
+    }
+    unavailable = write_intake.reference_unavailable(None, lookup=False)
+    no_access = f"{unavailable.message}. {unavailable.remediation}"
+    try:
+        with write_intake._write(root) as conn:  # noqa: SLF001
+            rows = _dismissal_rows(conn, ids, details=caller.details)
+            exact = write_intake_access.exact_lookup_matches_many(conn, rows, caller.current, caller.scopes)
+            for intake_id in ids:
+                ref = named[(True, intake_id)]
+                row = rows.get(intake_id)
+                if intake_id not in exact and not write_intake_access.in_range(row, caller.reach):
+                    invalid[ref] = no_access
+                elif not _dismissible(row):
+                    invalid[ref] = "This save is no longer open."
+                elif step := _shared_dismissal_refusal(row):
+                    invalid[ref] = step
+            if not invalid:
+                if base is None:
+                    return _dismissal_commands(rows, ids)
+                # The egress scrubber preserves lowercase hex links, as on the single-save path.
+                secret = secrets.token_hex(32)
+                expires_at = time.time() + LINK_SECONDS
+                anchor = ids[0]
+                shared = {"decision": DISMISS, "anchor": anchor, "digest": _digest(secret),
+                          "expires_at": expires_at}
+                marks = (
+                    (
+                        json.dumps({
+                            **shared, "version": _version(rows[intake_id]),
+                            **({"members": ids, "why": why[:_WHY_CHARS]} if intake_id == anchor else {}),
+                        }),
+                        intake_id,
+                    )
+                    for intake_id in ids
+                )
+                conn.executemany("UPDATE intake SET prepared_decision = ? WHERE id = ?", marks)
+    except FileNotFoundError:
+        invalid.update({named[(True, intake_id)]: no_access for intake_id in ids})
+    if invalid:
+        if no_access in invalid.values():
+            write_intake.reference_unavailable(caller.started_at, lookup=False)
+        raise OpError(
+            "INVALID_REVIEW",
+            f"Not prepared: {len(invalid)} of the {len(named)} saves cannot go in one link.",
+            "Send the call again without the saves listed here.",
+            details={"committed": False, "saves": [
+                {"ref": ref, "next_step": step} for ref, step in invalid.items()
+            ]},
+        )
+    saves = [
+        {"ref": write_intake.ref_for(intake_id), "title": _text(rows[intake_id]["title"]),
+         "later_save": bool(rows[intake_id]["later"])}
+        for intake_id in ids
+    ]
+    total = len(saves)
+    later = sum(save["later_save"] for save in saves)
+    follow_up = sum(_confirmed_cleanup(row) for row in rows.values())
+    link = f"{base}{CONFIRM_PATH}?link={quote(f'{anchor}.{secret}', safe='')}"
+    return {
+        "user_summary": f"Prepared: one link for {total} failed saves. Nothing is removed until the person confirms it.",
+        "for_the_person": (
+            f"Your assistant asks you to remove {total} failed saves. "
+            + (f"A later save of the same target landed for {later} of them. " if later else "")
+            + (f"{follow_up} of them saved, but a follow-up step failed. " if follow_up else "")
+            + f"Open this link, check each one and confirm: {link} "
+            "It works once, for 24 hours, and replaces any earlier link for these saves."
+        ),
+        "prepared": {"decision": DISMISS, "confirm_url": link, "saves": saves,
+                     "expires_at": write_intake._iso(expires_at)},  # noqa: SLF001
+    }
+
+
+def _dismissal_commands(rows: dict[str, Any], ids: list[str]) -> dict[str, Any]:
+    from . import write_intake
+
+    commands = []
+    for checked in (False, True):
+        refs = [write_intake.ref_for(intake_id) for intake_id in ids if _confirmed_cleanup(rows[intake_id]) == checked]
+        if refs:
+            flag = " --effect-checked" if checked else ""
+            commands.append(f"evermatter intake dismiss {' '.join(refs)}{flag}")
+    return {
+        "user_summary": "Not changed: only the person can decide this, with the commands below.",
+        "for_the_person": "On the machine that runs Evermatter, run:\n" + "\n".join(commands),
+        "prepared": {"decision": DISMISS, "commands": commands},
+    }
+
+
 def confirm(vault_root: Path, link: str) -> dict[str, Any]:
     """Complete the prepared decision that `link` names, once.
 
@@ -233,9 +398,12 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
             intake_id, row, prepared = _prepared_row(conn, link)
-            reply, kept_inputs, pins = _apply(
-                conn, intake_id, row, prepared["decision"], prepared.get("outcome")
-            )
+            if "members" in prepared:
+                reply, kept_inputs, pins = _confirm_dismissals(conn, prepared)
+            else:
+                reply, kept_inputs, pins = _apply(
+                    conn, intake_id, row, prepared["decision"], prepared.get("outcome")
+                )
     except FileNotFoundError:
         raise _stale("this link was used, replaced or never issued") from None
     if kept_inputs:
@@ -252,7 +420,11 @@ def preview(vault_root: Path, link: str, *, details: bool) -> dict[str, Any]:
         with write_intake._store(Path(vault_root), mode="read") as conn:  # noqa: SLF001
             if not write_intake_kept.ready(conn):
                 raise _stale("this link was used, replaced or never issued")
+            # The anchor and the member rows must be read from the same snapshot.
+            conn.execute("BEGIN")
             _, row, prepared = _prepared_row(conn, link, preview=details)
+            if details and "members" in prepared:
+                return _preview_dismissals(conn, prepared)
     except FileNotFoundError:
         raise _stale("this link was used, replaced or never issued") from None
     if not details:
@@ -262,6 +434,136 @@ def preview(vault_root: Path, link: str, *, details: bool) -> dict[str, Any]:
         "why": prepared["why"], "decision": prepared["decision"], "outcome": prepared["outcome"],
         "target": _preview_target(vault_root, row),
     }
+
+
+def _dismissal_rows(conn: Any, ids: list[str], *, preview: bool = False, details: bool = True) -> dict[str, Any]:
+    """Read the named rows in one indexed lookup. Only the owner preview needs the bounded input."""
+    from . import write_intake, write_intake_kept
+
+    titled = details and write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
+    title = "(SELECT title FROM intake_titles WHERE intake_titles.seq = intake.seq)" if titled else "NULL"
+    marked = write_intake._has_table(conn, write_intake_kept.LATER_COUNTS)  # noqa: SLF001
+    later = "superseded_at IS NOT NULL" + (" OR later_save_at IS NOT NULL" if marked else "")
+    preview_columns = (
+        ", substr(CAST(command AS BLOB), 1, :details) AS command, "
+        "substr(CAST(CASE WHEN json_valid(error) THEN json_extract(error, '$.message') END AS BLOB), "
+        "1, :details) AS message, "
+        "substr(CAST(arguments AS BLOB), 1, :input) AS input_excerpt" if preview else ""
+    )
+    rows = conn.execute(
+        f"SELECT id, principal, kept_custody, commit_reached, prepared_decision, "
+        f"{write_intake_kept.unknown_columns(conn)} "
+        f"substr(CAST({title} AS BLOB), 1, :details) AS title, "
+        f"({later}) AS later, {_VERSION_COLUMNS}{preview_columns} "
+        "FROM intake WHERE id IN (SELECT value FROM json_each(:ids))",
+        {"ids": json.dumps(ids), "details": _DETAILS_BYTES, "input": _INPUT_BYTES + 1},
+    )
+    return {row["id"]: row for row in rows}
+
+
+def _confirmed_cleanup(row: Any) -> bool:
+    from .write_intake_access import CONFIRMED_CLEANUP
+
+    return row["error_code"] == CONFIRMED_CLEANUP
+
+
+def _dismissible(row: Any) -> bool:
+    from .write_intake import FAILED
+    from .write_intake_kept import KEPT
+
+    return row["state"] == FAILED or (row["state"] == KEPT and row["kept_custody"])
+
+
+def shared_dismissal_allowed(error_code: str | None, commit_reached: bool) -> bool:
+    from .write_intake_access import CONFIRMED_CLEANUP
+    from .write_intake_kept import OUTCOME_UNKNOWN
+
+    return error_code != OUTCOME_UNKNOWN and (not commit_reached or error_code == CONFIRMED_CLEANUP)
+
+
+def _shared_dismissal_refusal(row: Any) -> str | None:
+    from .write_intake_kept import OUTCOME_UNKNOWN
+
+    if row["error_code"] == OUTCOME_UNKNOWN:
+        return unknown_step(
+            _text(row["title"]), read_first=bool(row["read_first"]), redeemed=row["redeem_key"] is not None,
+        )
+    if not shared_dismissal_allowed(row["error_code"], row["commit_reached"]):
+        return "Prepare this save alone because it reached its commit without a confirmed cleanup."
+    return None
+
+
+def _text(value: bytes | None) -> str | None:
+    # A byte bound can cut the last UTF-8 character.
+    return value.decode("utf-8", errors="ignore") if value is not None else None
+
+
+def _dismissal_members(conn: Any, prepared: dict, *, preview: bool = False):
+    """Classify every member for both preview and confirmation."""
+    ids = prepared["members"]
+    rows = _dismissal_rows(conn, ids, preview=preview)
+    for intake_id in ids:
+        row = rows.get(intake_id)
+        mark = json.loads(row["prepared_decision"]) if row and row["prepared_decision"] else {}
+        covered = mark.get("digest") == prepared["digest"] and mark.get("anchor") == prepared["anchor"]
+        if row is None:
+            reason = "Already removed"
+        elif not covered:
+            reason = "No longer covered by this link"
+        elif not _dismissible(row):
+            reason = "No longer open"
+        elif mark["version"] != _version(row) or not shared_dismissal_allowed(
+            row["error_code"], row["commit_reached"],
+        ):
+            # Recheck the commit boundary before deleting even if the row's version did not record it.
+            reason = "Changed after this link was made"
+        else:
+            reason = None
+        yield intake_id, row, covered, reason
+
+
+def _preview_dismissals(conn: Any, prepared: dict) -> dict[str, Any]:
+    from . import write_intake
+
+    saves = []
+    for intake_id, row, _, reason in _dismissal_members(conn, prepared, preview=True):
+        excerpt = row["input_excerpt"] if row is not None else None
+        saves.append({
+            "ref": write_intake.ref_for(intake_id),
+            "title": _text(row["title"]) if row is not None else None,
+            "command": _text(row["command"]) if row is not None else None,
+            "message": _text(row["message"]) if row is not None else None,
+            "later_save": None if row is None else bool(row["later"]),
+            "follow_up_failed": row is not None and _confirmed_cleanup(row),
+            "arguments": _text(excerpt[:_INPUT_BYTES]) if excerpt is not None else None,
+            "shortened": excerpt is not None and len(excerpt) > _INPUT_BYTES,
+            "reason": reason,
+        })
+    return {"why": prepared["why"], "saves": saves}
+
+
+def _confirm_dismissals(conn: Any, prepared: dict) -> tuple[dict[str, Any], bool, tuple[str, ...]]:
+    from . import write_intake
+
+    remove_ids, left, clear = [], [], []
+    for intake_id, row, covered, reason in _dismissal_members(conn, prepared):
+        if reason is None:
+            remove_ids.append(intake_id)
+        else:
+            left.append({"ref": write_intake.ref_for(intake_id),
+                         "title": _text(row["title"]) if row is not None else None,
+                         "reason": reason})
+            if covered:
+                clear.append((intake_id,))
+    pins = write_intake_pins.held_by(conn, *remove_ids)
+    kept_inputs = write_intake.delete_rows(conn, *remove_ids)
+    conn.executemany("UPDATE intake SET prepared_decision = NULL WHERE id = ?", clear)
+    removed = [write_intake.ref_for(intake_id) for intake_id in remove_ids]
+    count = len(removed)
+    summary = f"Removed {count} {'save' if count == 1 else 'saves'}."
+    if left:
+        summary += f" Left {len(left)} {'save' if len(left) == 1 else 'saves'} unchanged."
+    return {"user_summary": summary, "dismissed": removed, "left": left}, kept_inputs, pins
 
 
 def _preview_target(vault_root: Path, row: Any) -> dict[str, Any] | None:
@@ -299,14 +601,24 @@ def _preview_target(vault_root: Path, row: Any) -> dict[str, Any] | None:
 
 def _prepared_row(conn: Any, link: str, *, preview: bool = False) -> tuple[str, Any, dict]:
     intake_id, _, secret = str(link).partition(".")
-    row = _row(conn, intake_id, preview=preview) if intake_id and secret else None
+    row = _row(conn, intake_id, preview=preview, unfiltered=True) if intake_id and secret else None
     prepared = json.loads(row["prepared_decision"]) if row and row["prepared_decision"] else None
     if prepared is None or not hmac.compare_digest(str(prepared.get("digest")), _digest(secret)):
         raise _stale("this link was used, replaced or never issued")
     if float(prepared["expires_at"]) <= time.time():
         raise _stale("this link expired")
-    if prepared["version"] != _version(row):
-        raise _stale("the save changed after this link was made")
+    if "anchor" in prepared:
+        members = prepared.get("members")
+        if (prepared["anchor"] != intake_id or not isinstance(members, list)
+                or not 1 < len(members) <= _DISMISS_LIMIT or members[0] != intake_id):
+            raise _stale("this link was used, replaced or never issued")
+    else:
+        from .write_intake import FAILED
+
+        if not (row["kept_custody"] or row["state"] == FAILED):
+            raise _stale("this link was used, replaced or never issued")
+        if prepared["version"] != _version(row):
+            raise _stale("the save changed after this link was made")
     return intake_id, row, prepared
 
 
@@ -318,13 +630,15 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
     from . import write_intake
 
     intake_id = _intake_id(ref)
-    require_confirmation_available(write_intake.ref_for(intake_id))
     if outcome not in (LANDED, NOT_LANDED):
         raise OpError(
             "INVALID_ARGUMENT",
             "Not settled: say whether the save landed.",
             "Pass --landed or --not-landed.",
         )
+    # Landed needs no confirmation, as in the agent's call (`settles_immediately`); only not landed waits for it.
+    if outcome == NOT_LANDED:
+        require_confirmation_available(write_intake.ref_for(intake_id))
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
             row = _row(conn, intake_id, queued=False)
@@ -364,9 +678,9 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
         write_intake_redeem,
         write_intake_unknown,
     )
-    from .governance.principal import current_principal
+    from .governance.principal import effective_principal
 
-    principal = current_principal()
+    principal = effective_principal()  # see `prepare`
     caller = write_intake_redeem.access(vault_root, principal)
     # Check release for refusals and pending replies too, before learning whether the receipt exists.
     write_intake.require_receipt_release(principal)
@@ -396,7 +710,7 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
             write_intake_kept._add_late_columns(conn)  # noqa: SLF001
             if not write_intake_redeem.reaches(conn, intake_id, caller):
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
-            row = _row(conn, intake_id, settled=True)
+            row = _row(conn, intake_id, settled=True, details=caller.details)
             if row is None:
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
             # A claim or sweep may already have settled the receipt before the first read.
@@ -466,25 +780,30 @@ def _not_read_first(ref: str, title: Any) -> dict[str, Any]:
 # --------------------------------------------------------------------------- the row
 
 
-def _row(conn: Any, intake_id: str, *, preview: bool = False, queued: bool = True, settled: bool = False) -> Any:
+def _row(conn: Any, intake_id: str, *, preview: bool = False, queued: bool = True,
+         settled: bool = False, unfiltered: bool = False, details: bool = True) -> Any:
     """Read a kept row and any failed or settled queued row that the caller handles."""
     from . import write_intake, write_intake_access, write_intake_kept
 
-    titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
+    titled = details and write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
     title = (
         "(SELECT title FROM intake_titles WHERE intake_titles.seq = intake.seq)"
         if titled
         else "NULL"
     )
-    preview_columns = "command, arguments, argument_form, surface, " if preview else ""
+    # Shared links read bounded inputs for all members in one separate query, including the anchor.
+    preview_columns = (
+        "command, CASE WHEN json_type(prepared_decision, '$.anchor') IS NULL THEN arguments END AS arguments, "
+        "argument_form, surface, " if preview else ""
+    )
     return conn.execute(
         f"SELECT kept_custody, prepared_decision, generation, arguments IS NOT NULL AS holds, "
         f"target_item IS NOT NULL AS targeted, {title} AS title, "
         f"{preview_columns}{write_intake_access.unresolved_effect_sql()} AS unresolved, "
         f"{_VERSION_COLUMNS} "
-        "FROM intake WHERE id = ? AND (kept_custody = 1 OR (? AND state = ?) "
+        "FROM intake WHERE id = ? AND (? OR kept_custody = 1 OR (? AND state = ?) "
         "OR (? AND (state = ? OR (state = ? AND superseded_at IS NOT NULL))))",
-        (intake_id, queued, write_intake.FAILED, settled, write_intake.APPLIED, write_intake_kept.KEPT),
+        (intake_id, unfiltered, queued, write_intake.FAILED, settled, write_intake.APPLIED, write_intake_kept.KEPT),
     ).fetchone()
 
 
@@ -528,7 +847,7 @@ def _apply(
     ref = write_intake.ref_for(intake_id)
     if decision == DISMISS:
         pins = write_intake_pins.held_by(conn, intake_id)
-        kept_inputs = write_intake.delete_row(conn, intake_id)
+        kept_inputs = write_intake.delete_rows(conn, intake_id)
         return {
             "user_summary": "Dismissed: the kept save is removed.",
             "dismissed": ref,
@@ -629,13 +948,16 @@ def _service_base() -> str | None:
     return base
 
 
-def _asked(decision: str, outcome: Any, title: Any, kept: Any = True, unresolved: Any = False) -> str:
-    """The sentence that tells the person what they confirm; `kept` is false for a failed queued save."""
+def _asked(decision: str, outcome: Any, row: Any) -> str:
+    """The sentence that tells the person what they confirm."""
+    title = row["title"]
     named = f'"{title.strip()}"' if isinstance(title, str) and title.strip() else "a save"
     if decision == DISMISS:
+        if _confirmed_cleanup(row):
+            return f"Your assistant asks you to remove the follow-up warning for {named}, which saved."
         # Only a definite refusal did not save; a save with an unknown outcome may have landed.
-        why = ("whose outcome is not known" if unresolved
-               else "which Evermatter kept" if kept else "which did not save")
+        why = ("whose outcome is not known" if row["unresolved"]
+               else "which Evermatter kept" if row["kept_custody"] else "which did not save")
         return f"Your assistant asks you to remove {named}, {why}."
     if outcome == LANDED:
         return f"Your assistant found that {named} was saved, and asks you to confirm it."
@@ -650,7 +972,7 @@ def _command_reply(intake_id: str, decision: str, outcome: Any, row: Any) -> dic
     from . import write_intake
 
     ref = write_intake.ref_for(intake_id)
-    asked = _asked(decision, outcome, row["title"], row["kept_custody"], row["unresolved"])
+    asked = _asked(decision, outcome, row)
     if decision == DISMISS:
         checked = " --effect-checked" if row["unresolved"] else ""
         command = f"evermatter intake dismiss {ref}{checked}"

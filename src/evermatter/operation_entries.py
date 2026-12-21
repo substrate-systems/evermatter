@@ -120,7 +120,8 @@ class Custody:
         """Whether an edit of a row stated no version of it: a key, with no versioned id and no `as_sent` guard.
 
         A call like that stated no version, so its redeem can write none: the agent names the row's current id. Only a
-        collection row has an id to name: an observation's versioned unit id is no row-id slot.
+        collection row has an id to name: an observation's versioned unit id is no row-id slot. A call that names no
+        row at all, neither by id nor by a locator the guard replaces, is not one: its refusal names what is missing.
         """
         if self.profile is None or not any(guard.reading == "item_ref" for guard in self.guard):
             return False
@@ -129,6 +130,10 @@ class Custody:
             if guard.reading == "as_sent" and value is not None:
                 return False
             if guard.reading == "item_ref" and _states_version(value):
+                return False
+            if guard.reading == "item_ref" and value is None and all(
+                _value_at(arguments, _path(name)) is None for name in guard.replaces
+            ):
                 return False
         return True
 
@@ -545,6 +550,26 @@ class CommandOperations:
         """Accepted fields per selector value; its alternatives share one set."""
         return self._per_action("fields")
 
+    def takers_text(self, action: str, refused: Iterable[str]) -> str | None:
+        """Name, for each refused field, the other operations of `action`'s effect that accept it.
+
+        An agent that sends an argument to the wrong operation learns from the refusal which one takes it, so a
+        read is never sent to a write. None when no refused field has another taker, or when more fields than
+        `_TAKERS_FOR_AT_MOST` were refused: so many means the wrong operation, which the refusal's own list of what
+        `action` accepts already shows, and naming each field's takers would push the refusal past its size cap.
+        """
+        refused = sorted(refused)
+        if len(refused) > _TAKERS_FOR_AT_MOST:
+            return None
+        effects = {entry.effect for entry in self.entries if entry.action == action}
+        parts = []
+        for name in refused:
+            takers = dict.fromkeys(entry.action for entry in self.entries
+                                   if entry.effect in effects and entry.action != action and name in entry.fields)
+            if takers:
+                parts.append(f"{name} is taken by: {', '.join(takers)}")
+        return "; ".join(parts) or None
+
     def required_fields(self) -> dict[str, frozenset[str]]:
         """Required fields per selector value; its alternatives share one set."""
         return self._per_action("required")
@@ -650,6 +675,9 @@ _REBASELINE_FIELDS = (
     "collection", "expected_manifest_hash", "expected_container_hash",
     "acknowledged_gap_codes", "why",
 )
+
+#: A refusal names the other operations that take a refused field only for this many refused fields.
+_TAKERS_FOR_AT_MOST = 2
 
 RECORDS = CommandOperations(
     command="record_memory",
@@ -1010,6 +1038,8 @@ _REMAINING = {
         _row("rename-speakers", "change_media", ("path", "renames"), ("path", "renames"), verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
         _row("attach-readings", "change_media", ("path", "binary_sha256", "binary_size", "readings", "retract", "engine", "reader"), ("path", "binary_sha256", "binary_size", "engine", "reader"), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
     )),
+    # Preparing the link updates the proposed decision. The owner performs the dismissal.
+    "dismiss_saves": (None, (_row("dismiss", "triage_memory", verb="updated", queues_when_busy=False),)),
     "triage_memory": (None, (
         _row("decision", "triage_memory", verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         # The family, envelope and vocabulary decisions name a kind of signal or a request, not one item, so no short id reaches them.
@@ -1053,7 +1083,7 @@ _REMAINING = {
         _row("inbound-links", "read_connections", ("target", "path", "continuation", "limit")),
         _row("resolve-entity", "read_connections", ("name", "entity_type", "entity_family", "limit"), ("name",)),
         _row("resolve-relation", "read_connections", ("path", "target", "query", "requested_relation", "limit", "continuation")),
-        _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("name",), verb="saved", custody=_custody("create", "entity_type", "name")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
+        _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("entity_type", "name", "summary"), verb="saved", custody=_custody("create", "entity_type", "name")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
         _row("accept-relation", "change_connections", ("path", "requested_relation", "ref", "expected_hash", "expected_fingerprint", "why", "vocabulary_ref", "vocabulary_fingerprint", "item_id"), ("why",), verb="updated", custody=_custody("update", "path", "ref", binding="relation_review", guard=(
             _guard("expected_hash", "content_hash", replaces=("item_id",)),
             _guard("expected_fingerprint", "as_sent", unsent="item_ref", replaces=("item_id",)),
@@ -1449,6 +1479,23 @@ def register_operations(command: str, parameters: Iterable[Any] | None = None) -
     if retain:
         _OPERATION_TABLE[command] = result
     return result
+
+
+def missing_boundary_fields(action: object, required: Iterable[str], arguments: Mapping[str, Any]) -> set[str]:
+    """The missing fields a shape check can report without reading the caller's vault."""
+    missing = {key for key in required if arguments.get(key) is None}
+    if action == "create-entity" and "entity_type" in missing:
+        # The authorized create check lists the active registry and the other fields it needs.
+        return set()
+    return missing
+
+
+def operation_required_fields(command: str, action: str) -> frozenset[str]:
+    """The fields that one operation of a grouped command declares required: the one place its callers read them."""
+    operations = register_operations(command)
+    if operations is None:
+        raise KeyError(command)
+    return operations.required_fields()[action]
 
 
 def converted_commands() -> tuple[str, ...]:

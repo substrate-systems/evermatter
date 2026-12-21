@@ -310,6 +310,12 @@ def test_sealed_collection_under_a_routing_marker_refuses_like_an_absent_one(sto
         assert len(answers) == 1 and "COLLECTION_NOT_FOUND" in answers.pop(), call["action"]
 
 
+def _stored(rows):
+    """Rows without `changed`: each row's own commit time, which no fixture fixes and two collections never share."""
+    assert all(row.get("changed") for row in rows), "every store row says when it last changed"
+    return [{name: value for name, value in row.items() if name != "changed"} for row in rows]
+
+
 def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_or_sort(store):
     """A typed row or group label naming a page the caller cannot read, for another audience; a visible bare-title link dropped where the legacy query shows it;
     or a filter or sort on stored link values that recovers what a row omits."""
@@ -335,14 +341,16 @@ def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_o
         return typed, read(query=by_link)["groups"]
 
     released_rows, released_groups = answers(OWNER)
-    assert released_rows == [{"id": "linked", "related": link}, {"id": "unlinked"}, {"id": "bare", "related": bare}]
+    assert _stored(released_rows) == [{"id": "linked", "related": link}, {"id": "unlinked"},
+                                      {"id": "bare", "related": bare}]
     assert released_groups == [{"rows": 1}, {"related": bare, "rows": 1}, {"related": link, "rows": 1}]
     # Withheld, the linked row reads exactly like its unlinked twin and joins the absent-link group.
     withheld = ([{"id": "linked"}, {"id": "unlinked"}, {"id": "bare", "related": bare}],
                 [{"rows": 2}, {"related": bare, "rows": 1}])
     write_scope(store.root, paths="Private/**")
     write_rule(store.root, ceiling=0)
-    assert answers(_external()) == withheld
+    withheld_rows, withheld_groups = answers(_external())
+    assert (_stored(withheld_rows), withheld_groups) == withheld
     # An excluded page reads like a missing one; the owner sees its own saved text for both.
     (store.root / "Knowledge Base/_access.yaml").write_text('excluded: ["Private/Secret Plan.md"]\n')
     assert answers(OWNER) == (released_rows, released_groups)
@@ -376,10 +384,11 @@ def test_a_link_inside_an_object_or_an_array_element_reads_absent_like_a_top_lev
         def read(**arguments):
             return tool(store, "record_memory", who, action="query", collection=SUMMARY_CID, **arguments)
         typed, legacy = read(query=rows)["rows"], read()["rows"]
-        assert [{name: row.get(name) for name in ("id", "meta", "steps")} for row in legacy] == typed
+        # Both reads agree on the row's age too, and on whether the caller may see it.
+        assert [{name: row[name] for name in ("id", "meta", "steps", "changed") if name in row} for row in legacy] == typed
         return typed
 
-    assert answer(OWNER) == [{"id": "linked", "meta": {"n": 1, "page": secret, "other": []},
+    assert _stored(answer(OWNER)) == [{"id": "linked", "meta": {"n": 1, "page": secret, "other": []},
                               "steps": [None, {"page": secret}, {"page": None}, {"page": open_page}, None]}]
     write_scope(store.root, paths="Private/**")
     write_rule(store.root, ceiling=0)
@@ -440,7 +449,8 @@ def test_link_projection_leaves_every_other_value_as_stored(store):
     rollup, linked = (query(store, groups, collection=cid) for cid in (SUMMARY_CID, COPY_CID))
     assert (rollup["plan"]["strategy"], linked["plan"]["strategy"]) == ("rollup", "base")
     assert linked["groups"] == rollup["groups"]
-    assert query(store, rows, collection=COPY_CID)["rows"] == query(store, rows, collection=SUMMARY_CID)["rows"]
+    assert _stored(query(store, rows, collection=COPY_CID)["rows"]) == _stored(
+        query(store, rows, collection=SUMMARY_CID)["rows"])
 
 
 def test_compose_refuses_every_shape_and_profile_that_execute_refuses(store):

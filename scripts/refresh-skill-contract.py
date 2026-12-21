@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from evermatter import (  # noqa: E402
     activation_conventions,
+    domain_profiles,
     domain_registers,
     read_next_action,
     repository_identity,
@@ -67,7 +68,11 @@ def main() -> None:
         f"_REGISTERS_MAX_CHARS = {register_limit}\n"
         f"_REGISTERS_HEADER = {domain_registers.DISPLAY_HEADER!r}\n"
         f"_REGISTERS_STALE_NOTICE = {domain_registers.STALE_NOTICE!r}\n\n\n"
-        f"{inspect.getsource(domain_registers.register_line)}"
+        f"{inspect.getsource(domain_registers.register_line)}\n\n"
+        f"DEFINITIONS_FRAME = {domain_profiles.DEFINITIONS_FRAME!r}\n"
+        f"DEFINITIONS_SEPARATOR = {domain_profiles.DEFINITIONS_SEPARATOR!r}\n\n\n"
+        f"{inspect.getsource(domain_profiles.item_line)}\n\n"
+        f"{inspect.getsource(domain_profiles.definition_text)}"
     )
     hook_text = before + start + register_display + end + after
     start = "# BEGIN GENERATED REPOSITORY KEY\n"
@@ -81,7 +86,9 @@ def main() -> None:
         # Keeps its bytes: stored or signed data derives from the workspace key, so the rename never changes it.
         f"WORKSPACE_KEY_LABEL = {repository_identity.WORKSPACE_KEY_LABEL!r}\n"
         f"WORKSPACE_KEY_HEX = {repository_identity.WORKSPACE_KEY_HEX}\n"
-        f"_GIT_CONFIG_MAX_BYTES = {repository_identity._GIT_CONFIG_MAX_BYTES}\n\n\n"  # noqa: SLF001
+        f"_GIT_CONFIG_MAX_BYTES = {repository_identity._GIT_CONFIG_MAX_BYTES}\n"  # noqa: SLF001
+        # The hook caps the repositories it names with the cap the service enforces.
+        f"MAX_TOUCHED_REPOSITORIES = {repository_identity.MAX_TOUCHED_REPOSITORIES}\n\n\n"
         + "\n\n".join(
             inspect.getsource(function)
             for function in (

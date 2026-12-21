@@ -278,8 +278,9 @@ def test_replace_memory_route_exists(vault, monkeypatch: pytest.MonkeyPatch) -> 
     assert "code" in body["error"]
 
 
+@pytest.mark.parametrize("category", ["config", ["config", "constraint"]])
 def test_observe_memory_route_mutates_one_structured_unit(
-    vault, monkeypatch: pytest.MonkeyPatch
+    vault, monkeypatch: pytest.MonkeyPatch, category
 ) -> None:
     rel = "Knowledge Base/Notes/Insights/rest-observe.md"
     (vault / rel).write_text(
@@ -300,7 +301,7 @@ def test_observe_memory_route_mutates_one_structured_unit(
         json={
             "path": rel,
             "operation": "add",
-            "category": "config",
+            "category": category,
             "content": "REST structured unit",
             "response_detail": "full",
         },
@@ -310,6 +311,8 @@ def test_observe_memory_route_mutates_one_structured_unit(
     assert response.status_code == 200, response.text
     result = response.json()["data"]["diagnostics"]
     assert result["unit"]["category_key"] == "config"
+    if isinstance(category, list):
+        assert result["unit"]["categories"] == category
     assert result["unit_ref"] == result["unit"]["unit_ref"]
 
 
@@ -427,7 +430,11 @@ def test_committed_batch_failure_rest_replay_is_exact_409_and_invokes_once(
     first = client.post("/api/manage_memory_file", json=request, headers=headers)
     replay = client.post("/api/manage_memory_file", json=request, headers=headers)
 
-    expected = {"success": False, "error": original.as_public_dict()}
+    from evermatter import reporting_detail
+
+    # A refusal carries the owner's reporting choice; the replay repeats the first reply exactly.
+    expected = {"success": False, "error": original.as_public_dict(),
+                reporting_detail.SETTING: reporting_detail.CHOICES["plain"]}
     assert first.status_code == 409
     assert replay.status_code == 409
     assert first.json() == expected
@@ -613,7 +620,12 @@ def test_cf_access_principals_isolate_explicit_rest_idempotency(
 def test_remember_route_preserves_unicode_title_and_explicit_slug(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from evermatter import reporting_detail
+    from evermatter.governance.principal import local_owner_principal, request_scope
+
     client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
+    with request_scope(local_owner_principal(surface="rest")):
+        reporting_detail.set_value(vault, "technical")
     response = client.post(
         "/api/remember",
         json={
@@ -625,7 +637,9 @@ def test_remember_route_preserves_unicode_title_and_explicit_slug(
         headers=_auth(),
     )
     assert response.status_code == 200, response.text
-    data = response.json()["data"]
+    payload = response.json()
+    assert payload["reporting_detail"] == reporting_detail.CHOICES["technical"]
+    data = payload["data"]
     assert data["path"].endswith("/sleep.md")
     text = (vault / data["path"]).read_text(encoding="utf-8")
     frontmatter = text.removeprefix("---\n").split("\n---\n", 1)[0]

@@ -125,4 +125,5 @@
   10. Send each queued row's identical call within and after its window.
 
   Evidence: the replies, the not-confirmed counts before and after, and the release version.
+  Result: passed on the published wheels. v0.234.1 seeded the five rows and v0.235.0 ran the ten steps. The not-confirmed count was 4 before and 0 after.
 - [ ] 6.5 Archive after `scope-queued-write-receipts`, `unify-durable-write-receipts`, `name-every-failed-save` and `keep-every-write-attempt`.

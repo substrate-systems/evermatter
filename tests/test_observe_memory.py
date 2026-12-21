@@ -515,6 +515,87 @@ def test_validate_returns_normalized_unit_without_markdown_or_sidecar_writes(
     assert not (tmp_path / "Knowledge Base" / "_system").exists()
 
 
+def test_validate_and_add_agree_on_category_lists_and_refuse_duplicates(
+    tmp_path: Path,
+) -> None:
+    page = _write_page(tmp_path)
+    before = page.read_bytes()
+
+    refusals = []
+    for operation in ("validate", "add"):
+        with pytest.raises(ValueError) as refused:
+            commands.op_observe_memory(
+                tmp_path,
+                path=PAGE,
+                operation=operation,
+                category=["risk", "Risk"],
+                content="Gate stays shut",
+            )
+        refusals.append(str(refused.value))
+    assert refusals[0] == refusals[1] and "'risk' is listed twice" in refusals[0]
+    assert page.read_bytes() == before
+
+    previewed = commands.op_observe_memory(
+        tmp_path,
+        path=PAGE,
+        operation="validate",
+        category=["Requirement", "constraint"],
+        content="Gate stays shut",
+    )
+    added = commands.op_observe_memory(
+        tmp_path,
+        path=PAGE,
+        operation="add",
+        category=["Requirement", "constraint"],
+        content="Gate stays shut",
+    )
+    assert previewed["unit"]["anchor"] == added["unit"]["anchor"]
+    assert "- [requirement, constraint] Gate stays shut ^" in page.read_text(encoding="utf-8")
+
+
+def test_reclassifying_a_compact_unit_keeps_its_context_and_tags(tmp_path: Path) -> None:
+    page = _write_page(tmp_path, source=_page_source(
+        "# Observe\n\n## Observations\n\n- [requirement] Close the gate #safety (at night) ^gate\n"
+    ))
+    gate = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+    commands.op_observe_memory(
+        tmp_path,
+        path=PAGE,
+        operation="update",
+        unit_ref=gate.unit_ref,
+        expected_fingerprint=gate.fingerprint,
+        expected_hash=_page_hash(page),
+        category=["requirement", "constraint"],
+        content=gate.content,
+    )
+    after = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+    assert (after.context, after.tags, after.unit_ref) == ("at night", ("safety",), gate.unit_ref)
+
+
+def test_an_update_without_a_category_keeps_every_category(tmp_path: Path) -> None:
+    page = _write_page(
+        tmp_path,
+        source=_page_source(
+            "# Observe\n\n## Observations\n\n- [requirement, constraint] Gate stays shut ^gate\n"
+        ),
+    )
+    gate = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+
+    commands.op_observe_memory(
+        tmp_path,
+        path=PAGE,
+        operation="update",
+        unit_ref=gate.unit_ref,
+        expected_fingerprint=gate.fingerprint,
+        expected_hash=_page_hash(page),
+        content="Gate stays shut at night",
+    )
+
+    assert "- [requirement, constraint] Gate stays shut at night ^gate" in page.read_text(
+        encoding="utf-8"
+    )
+
+
 def test_update_and_remove_use_exact_unit_spans_and_preserve_unrelated_markdown(
     tmp_path: Path,
 ) -> None:
@@ -1362,6 +1443,22 @@ def test_validate_refuses_access_policy_boundaries(tmp_path: Path, tier: str) ->
     assert page.read_bytes() == before
 
 
+def test_a_restricted_caller_never_learns_that_a_page_is_write_protected(tmp_path: Path) -> None:
+    """Restricted callers receive the same refusal for withheld, absent or protected pages."""
+    _write_page(tmp_path)
+    (tmp_path / "Knowledge Base" / "_access.yaml").write_text(
+        "readonly:\n  - Notes/Insights\n", encoding="utf-8",
+    )
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp", resolved=True)), \
+            pytest.raises(ValueError) as refused:
+        commands.op_observe_memory(
+            tmp_path, path=PAGE, operation="add", category="rule", content="Policy refusal",
+        )
+
+    assert str(refused.value) == "WRITE_REFUSED: target is unavailable"
+
+
 @pytest.mark.parametrize("tier", ["readonly", "excluded"])
 def test_policy_protected_tier_names_tier_and_offers_no_resolution(
     tmp_path: Path, tier: str
@@ -1999,6 +2096,67 @@ def test_a_principal_on_a_released_view_cannot_bind_a_unit_id(tmp_path: Path) ->
                 observe_memory._bind_unit_id(tmp_path, document, given)
 
 
+def test_supersede_accepts_the_returned_unit_ref_and_refuses_another_notes_ref(
+    tmp_path: Path,
+) -> None:
+    """Use the returned `unit_ref` directly as the `unit` argument."""
+    page = _write_page(tmp_path, source=_page_source(
+        "# Observe\n\n## Observations\n\n- [rule] Opens at nine. ^opening\n"
+    ))
+    unit_ref = commands.op_read_memory(tmp_path, path=PAGE, units=True)["units"][0]["unit_ref"]
+    assert unit_ref == f"{memory_refs.memory_ref(PAGE_ID)}#opening"
+    other = memory_refs.memory_ref("00000000-0000-4000-8000-0000000000a1") + "#opening"
+    call = dict(
+        path=PAGE, operation="supersede", content="Opens at ten.", reason="The hours changed.",
+    )
+
+    with pytest.raises(ValueError, match="UNIT_NOT_FOUND") as refused:
+        commands.op_observe_memory(tmp_path, unit=other, **call)
+    assert "belongs to another note" in str(refused.value)
+    assert other.partition("#")[0] in str(refused.value)
+
+    result = commands.op_observe_memory(tmp_path, unit=unit_ref, **call)
+
+    assert result["mutated"]
+    assert "Opens at ten." in page.read_text(encoding="utf-8")
+
+
+def test_the_no_match_refusal_lists_the_forms_a_unit_may_be_named_by(tmp_path: Path) -> None:
+    _write_page(
+        tmp_path, source=_page_source("# Observe\n\n## Observations\n\n- [rule] Opens. ^opening\n"),
+    )
+
+    with pytest.raises(ValueError, match="UNIT_NOT_FOUND") as refused:
+        commands.op_observe_memory(
+            tmp_path, path=PAGE, operation="supersede", unit="nothing-here",
+            content="Opens at ten.", reason="The hours changed.",
+        )
+
+    assert "its anchor" in str(refused.value) and "`unit_ref`" in str(refused.value)
+
+
+@pytest.mark.parametrize("operation", ["update", "remove"])
+def test_a_stable_ref_in_unit_cannot_edit_the_current_version_without_a_guard(
+    tmp_path: Path, operation: str,
+) -> None:
+    page = _write_page(tmp_path, source=_page_source(
+        "# Observe\n\n## Observations\n\n- [rule] Opens at nine. ^opening\n"
+    ))
+    before = commands.op_read_memory(tmp_path, path=PAGE, units=True)["units"][0]
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, unit=before["id"], operation="update", content="Opens at ten.",
+    )
+    after_edit = page.read_bytes()
+    options = {"content": "Opens at eleven."} if operation == "update" else {}
+
+    with pytest.raises(ValueError, match="UNIT_NOT_FOUND"):
+        commands.op_observe_memory(
+            tmp_path, path=PAGE, unit=before["unit_ref"], operation=operation, **options,
+        )
+
+    assert page.read_bytes() == after_edit
+
+
 _BELIEF_PAGE_BODY = (
     "# Observe\n\n## Belief\n- id: b1\n- credence_holder: Dana\n- credence: likely\n"
     "- relations: assesses: [[Observe]]\n\nDana thinks the release holds.\n\n"
@@ -2021,6 +2179,24 @@ def _write_belief_page(root: Path) -> Path:
 def _belief_unit(root: Path):
     state = semantic_index.current_parent_index_state(root, PAGE)
     return next(unit for unit in state.document.units if unit.kind == "belief")
+
+
+def test_recategorising_a_belief_keeps_its_assessed_claim(tmp_path: Path) -> None:
+    page = _write_belief_page(tmp_path)
+    before = _belief_unit(tmp_path)
+    change = dict(
+        path=PAGE, unit_ref=before.unit_ref, expected_fingerprint=before.fingerprint,
+        expected_hash=_page_hash(page), category=["belief", "risk"], content=before.content,
+    )
+    with request_scope(owner_principal(surface="cli")):
+        for operation in ("validate", "update"):
+            result = commands.op_observe_memory(tmp_path, operation=operation, **change)
+            assert "relations_dropped" not in result
+
+    after = _belief_unit(tmp_path)
+    assert after.category_keys == ("belief", "risk")
+    assert (after.credence_holder, after.credence) == (before.credence_holder, before.credence)
+    assert [(edge.kind, edge.target) for edge in after.relations] == [("assesses", "[[Observe]]")]
 
 
 def test_a_prose_only_belief_update_refuses_to_drop_its_assessed_claim(tmp_path: Path) -> None:
@@ -2171,3 +2347,44 @@ def test_the_hosted_update_summary_carries_the_dropped_relation(tmp_path: Path) 
 
     assert result["user_summary"].startswith("Updated")
     assert "drops 1 relation the unit had (contradicts: [[Other]])" in result["user_summary"]
+
+
+def test_a_replacement_without_a_category_keeps_all_categories(tmp_path: Path) -> None:
+    # A replacement that keeps only the primary would drop out of its other categories' lanes.
+    page = _write_page(tmp_path, source=_page_source(
+        "# Observe\n\n## Observations\n\n## Claim\n"
+        "- category: rule, preference\n\nThe beacon stays lit.\n"
+    ))
+    claim = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[-1]
+
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="supersede", unit_ref=claim.unit_ref,
+        expected_fingerprint=claim.fingerprint, expected_hash=_page_hash(page),
+        content="The beacon goes dark at midnight.", reason="The schedule changed.",
+    )
+
+    replacement = next(
+        unit for unit in semantic_index.current_parent_index_state(tmp_path, PAGE).document.units
+        if "midnight" in unit.content
+    )
+    assert replacement.category_keys == ("rule", "preference")
+
+
+def test_an_assessment_keeps_every_category_of_the_claim_it_rewrites(tmp_path: Path) -> None:
+    page = _write_page(tmp_path, source=_page_source(
+        "# Observe\n\n## Observations\n\n- [rule] Earlier fact ^earlier\n\n"
+        "## Claim\n- category: rule, preference\n\nThe beacon stays lit.\n"
+    ))
+    claim = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[-1]
+    assert claim.category_keys == ("rule", "preference")
+
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="assess", unit_ref=claim.unit_ref,
+        expected_fingerprint=claim.fingerprint, expected_hash=_page_hash(page),
+        relations=[{"kind": "supports", "target": "#earlier"}],
+    )
+
+    assessed = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[-1]
+    assert assessed.category_keys == ("rule", "preference")
+    assert any(edge.kind == "supports" for edge in assessed.relations)
+    assert "- category: rule, preference\n" in page.read_text(encoding="utf-8")

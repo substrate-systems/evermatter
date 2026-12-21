@@ -1149,6 +1149,9 @@ def bound_originals(
     for sidecar in iter_kb_files(root, subtree=subtree):
         if sidecar.suffix.lower() != ".md":
             continue
+        # One read and parse per page, over every page of the vault: a request waits here, between two
+        # pages, where this generator holds nothing. A caller's own guard stops the wait (`_holds_a_boundary`).
+        foreground_priority.yield_in_bulk()
         snapshot = _page_binding(vault, sidecar, archive=archive, selects=selects, unconfirmed=unconfirmed)
         if snapshot is not None:
             yield snapshot
@@ -4280,6 +4283,29 @@ def hold_original(vault: Path, path: str, *, recorded_sha256: Callable[[held_fs.
                              restore=restore)
     return reserved_paths._hold_binary_file(vault, path, original, recorded_sha256=recorded_sha256,
                                            deadline=deadline, strict_exit=strict_exit)
+
+
+def hold_local_proof(vault: Path, path: str, *, recorded_sha256: Callable[[held_fs.FileVersion], str | None],
+                     deadline: float, strict_exit: bool = True):
+    """Prove a local original's version without changing the media ledger or fetching it."""
+    from . import original_pool
+
+    @contextmanager
+    def open_local():
+        snapshot = _read_state(vault, path, strict_custody=True)
+        if snapshot.state in ("evicted", "missing"):
+            raise reserved_paths.ReservedPathLeafError("MISSING")
+        try:
+            # Publication reacquires the same binding and refuses a change. This
+            # read needs no durable pin because it has no delivery to complete.
+            with _open_local_original(vault, path, snapshot) as source:
+                yield source
+        except original_pool.ObjectMismatch as error:
+            raise reserved_paths.ReservedPathLeafError("IDENTITY_CHANGED") from error
+
+    return reserved_paths._hold_binary_file(
+        vault, path, open_local(), recorded_sha256=recorded_sha256, deadline=deadline, strict_exit=strict_exit,
+    )
 
 
 def read_original_bytes(vault: Path, path: str, *, max_bytes: int | None = None) -> reserved_paths.GenericFileSnapshot:

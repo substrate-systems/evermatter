@@ -176,19 +176,28 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The seven tools that create an item carry rule 3 on 2026-12-18 (serving-vault-identity, "Each tool that creates an
 # item carries the ask"), 924 B: an agent that loads no skill saved into the memory it read last, and on a real-model
 # run it asked first only once the tool it called said so. The server instructions sit at their fixed cap. Each
-# ceiling and the total round up to the next 10 bytes; with skill-lifecycle the merged wire is 41,267 bytes.
+# ceiling and the total round up to the next 10 bytes.
 # `memory_settings.domain`, which resets one domain's saving value, and the `why` text that now covers a domain change
 # added 90 B on 2026-12-17 (scope-capture-to-the-subject); the merged wire is 41,357 bytes.
-# The media link description brings the merged wire to 41,395 bytes. Round the budget to the next 10 bytes.
-TOTAL_BUDGET = 41_400
+# `recall_context.repositories`, the repositories a task works in so that each one's project serves its goals, added
+# 156 B on 2026-12-17 (serve-the-profiles-of-the-work).
+# `add_observation.category` and `edit_note.category` take one category or a list of them, primary first, and an
+# edit that omits it keeps the unit's categories (type-units-with-several-categories D8). Round the total and the
+# add_observation ceiling up to the next 10 bytes. The merged wire is 41,706 bytes.
+# `add_record` and `edit_record` say to keep each measured number in its own number field named with its unit
+# and to list a missing field's name in new_fields (capture-structured-work-automatically), 158 B each on 2026-12-20:
+# a number left in prose cannot be compared or summed later. Round the two ceilings and the total up to the next 10 bytes.
+# The media link description in `save_source` brings the merged wire to 41,971 bytes. Round the total and the
+# save_source ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 41_980
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2040,
+    "add_observation": 2140,
     "add_plan_item": 680,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
-    "add_record": 1710,
+    "add_record": 1880,
     "cancel_uploads": 600,
     "create_note": 2480,
     "decide_review_item": 1200,
@@ -197,7 +206,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-unit-level-supersession).
     "edit_note": 3760,
     "edit_plan_item": 780,
-    "edit_record": 1040,
+    "edit_record": 1200,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
@@ -223,7 +232,8 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_records": 1380,
     "read_instructions": 780,
     "read_page": 800,
-    "recall_context": 3050,
+    # `repositories` took it to 3,206 B on 2026-12-17 (serve-the-profiles-of-the-work).
+    "recall_context": 3250,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
@@ -231,7 +241,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "save_evidence": 2410,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
-    "save_source": 3020,
+    "save_source": 3010,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24

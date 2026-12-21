@@ -112,6 +112,7 @@ _OPENAPI_TYPES = {
     "int": {"type": "integer"},
     "bool": {"type": "boolean"},
     "list[str]": {"type": "array", "items": {"type": "string"}},
+    "str_or_list": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
     "dict": {"type": "object"},
     "json": {},
     "client_artifact_files": {
@@ -252,6 +253,8 @@ _OPENAPI_ERROR_SCHEMA = {
     "required": ["code", "message", "remediation"],
     "additionalProperties": False,
 }
+#: The owner's reporting choice that an outcome reply carries: how the agent tells the person about it.
+_OPENAPI_REPORTING_DETAIL = {"type": "string"}
 _OPENAPI_ERROR_ENVELOPE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -259,6 +262,7 @@ _OPENAPI_ERROR_ENVELOPE_SCHEMA = {
         "error": {"$ref": "#/components/schemas/Error"},
         "validation_state": {"const": "rejected"},
         "mutated": {"const": False},
+        "reporting_detail": _OPENAPI_REPORTING_DETAIL,
     },
     "required": ["success", "error"],
     "additionalProperties": False,
@@ -290,6 +294,7 @@ def _openapi_success_schema(
             "properties": {
                 "success": {"const": True},
                 "data": result_schema,
+                "reporting_detail": _OPENAPI_REPORTING_DETAIL,
             },
             "required": ["success", "data"],
             "additionalProperties": False,
@@ -472,6 +477,7 @@ def register_rest_facade(
             signed = False
             protected_delivery = False
             send_receipt = False
+            reporting_wording = None
             response_errors = (
                 authorization_request.AuthorizationContextUnavailable,
                 authorization_request.AuthorizationRouteUnclassified,
@@ -517,11 +523,18 @@ def register_rest_facade(
 
                 if not defer:
                     await run_in_threadpool(log_failure, round((time.perf_counter() - t0) * 1000, 2))
+                from . import reporting_detail
+
                 response = RestJSONResponse(
-                    cli_ops.envelope(False, error=error),
+                    reporting_detail.with_guidance(cli_ops.envelope(False, error=error), reporting_wording),
                     status_code=cli_ops.http_status_for(error["code"]),
                 )
                 return observe_after_send(response, log_failure) if defer else response
+
+            def success_reply(data: Any) -> dict:
+                from . import reporting_detail
+
+                return reporting_detail.with_guidance(cli_ops.envelope(True, data=data), reporting_wording)
 
             try:
                 try:
@@ -554,6 +567,7 @@ def register_rest_facade(
                             )
 
                     def invoke_bound(bound, arguments) -> Any:
+                        nonlocal reporting_wording
                         # A caller can supply a request ID even when HTTP access logging is off.
                         access_id = request.scope.get(ACCESS_REQUEST_ID_SCOPE_KEY) if _cmd.name == "activate_context" else None
                         # Canonical audience at the REST boundary (design D5): a
@@ -575,20 +589,34 @@ def register_rest_facade(
                         ):
                             if check is not None:
                                 check()
-                            return invoke_command(
-                                _cmd,
-                                *injected,
-                                idempotency_key=request.headers.get("idempotency-key"),
-                                idempotency_principal_scope=principal_scope,
-                                # Accepted under the `x-evermatter-` spelling too;
-                                # writers flip in a later release.
-                                mutation_request_id=canonical_request_id(
-                                    wire_headers.read(
-                                        request.headers.get, "x-exomem-request-id"
-                                    )
-                                ),
-                                **arguments,
-                            )
+                            try:
+                                result = invoke_command(
+                                    _cmd,
+                                    *injected,
+                                    idempotency_key=request.headers.get("idempotency-key"),
+                                    idempotency_principal_scope=principal_scope,
+                                    # Accepted under the `x-evermatter-` spelling too;
+                                    # writers flip in a later release.
+                                    mutation_request_id=canonical_request_id(
+                                        wire_headers.read(
+                                            request.headers.get, "x-exomem-request-id"
+                                        )
+                                    ),
+                                    **arguments,
+                                )
+                            except Exception:
+                                # A refusal is an outcome the agent reports too (choose-memory-reporting-detail).
+                                if not exact_receipt and check is None:
+                                    from . import reporting_detail
+
+                                    reporting_wording = reporting_detail.guidance(vault_root)
+                                raise
+                            if not exact_receipt and check is None:
+                                from . import reporting_detail
+
+                                if reporting_detail.is_outcome(result):
+                                    reporting_wording = reporting_detail.guidance(vault_root)
+                            return result
 
                     def verify_entry():
                         return authorization_request.verify_authorization_context(
@@ -757,10 +785,10 @@ def register_rest_facade(
                                 ):
                                     raise authorization_request.AuthorizationContextUnavailable
                             check()
-                            preview_response = RestJSONResponse(cli_ops.envelope(True, data=result))
+                            preview_response = RestJSONResponse(success_reply(result))
                             check()
                     except write_intake._ReceiptCountsUnavailable:
-                        result = write_intake.withhold_receipt_counts(result)
+                        result = write_intake.withhold_receipt_counts(result, delivery)
                         preview_response = None
                         status_unavailable = True
                     except request_budget.ReadBudgetExhausted:
@@ -781,7 +809,7 @@ def register_rest_facade(
 
                     outcome = "abstained" if isinstance(result, dict) and result.get("abstained") else "ok"
                     if status_unavailable:
-                        return observe_after_send(RestJSONResponse(cli_ops.envelope(True, data=result)), log_success)
+                        return observe_after_send(RestJSONResponse(success_reply(result)), log_success)
 
                     async def finalize():
                         def release(response):
@@ -790,7 +818,7 @@ def register_rest_facade(
                                     return response
                                 named = change(result)
                                 return response if named is result else RestJSONResponse(
-                                    cli_ops.envelope(True, data=named),
+                                    success_reply(named),
                                 )
 
                             with (capabilities.active_surface(surface_descriptor),
@@ -803,15 +831,13 @@ def register_rest_facade(
                         try:
                             response = preview_response
                             if response is None and receipt_refusal is None:
-                                response = await run_in_threadpool(RestJSONResponse, cli_ops.envelope(True, data=result))
+                                response = await run_in_threadpool(RestJSONResponse, success_reply(result))
                             await check_origin()
                             response = await run_in_threadpool(release, response)
                         except write_intake._ReceiptCountsUnavailable:
                             if receipt_refusal is not None:
                                 return await refuse(authorization_request.AuthorizationContextUnavailable(), "OP_ERROR")
-                            response = RestJSONResponse(cli_ops.envelope(
-                                True, data=write_intake.withhold_receipt_counts(result),
-                            ))
+                            response = RestJSONResponse(success_reply(write_intake.withhold_receipt_counts(result, delivery)))
                             return observe_after_send(response, log_success)
                         except request_budget.ReadBudgetExhausted:
                             if check is None:
@@ -831,7 +857,7 @@ def register_rest_facade(
                 await run_in_threadpool(
                     _log_rest_success, tool=_cmd.name, duration_ms=round((time.perf_counter() - t0) * 1000, 2),
                 )
-                response = preview_response if preview_response is not None else RestJSONResponse(cli_ops.envelope(True, data=result))
+                response = preview_response if preview_response is not None else RestJSONResponse(success_reply(result))
                 outcome = "abstained" if isinstance(result, dict) and result.get("abstained") else "ok"
                 return response
 

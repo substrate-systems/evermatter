@@ -99,6 +99,12 @@ SESSION_START_FLAG = "--session-start"
 _SESSION_START_CLIENTS = ("claude", "codex")
 # Above the hook's 7 s session-start budget, with room for the interpreter start.
 SESSION_START_TIMEOUT = 10
+# The retrieve hook's repository-switch entry (`_repository_switch_item`). Claude only: its `if` filter starts the
+# hook for a `cd` alone, and a client without one would start an interpreter after every tool call.
+REPOSITORY_SWITCH_FLAG = "--repository-switch"
+_REPOSITORY_SWITCH_CLIENTS = ("claude",)
+# Retrieve entries with one job of their own. The flag keeps each from replacing another on a shared event.
+_OWN_JOB_FLAGS = {"session_start": SESSION_START_FLAG, "repository_switch": REPOSITORY_SWITCH_FLAG}
 DEFAULT_CLIENT = "claude"
 SUPPORTED_CLIENTS = ("claude", "codex")
 SUPPORTED_ACTIVATION_MODES = ("mcp", "working-set")
@@ -308,6 +314,8 @@ def _hook_entry(item: dict, timeout: int) -> dict:
         "command": item["command"],
         "timeout": item.get("timeout", timeout),
     }
+    if item.get("if"):
+        entry["if"] = item["if"]
     if item.get("commandWindows"):
         entry["commandWindows"] = item["commandWindows"]
     return entry
@@ -725,6 +733,37 @@ def _session_start_item(
     return item
 
 
+def _repository_switch_item(
+    hook_dir: Path,
+    client: str,
+    home: Path,
+    *,
+    script: str = "evermatter_retrieve_nudge.py",
+    wrapper: str = "evermatter-retrieve-nudge.sh",
+) -> dict:
+    """The retrieve hook's `PostToolUse` entry that brings the goals of a repository a `cd` just entered.
+
+    `if` matches each subcommand, so `make && cd ../other` runs it. Claude Code
+    runs it unfiltered for input it cannot split, and the hook then finds no switch and fetches nothing.
+    """
+    item = _nudge_item(script, wrapper, "PostToolUse", hook_dir, client, home, "mcp")
+    item.update({"kind": "repository_switch", "activation_mode": "mcp", "matcher": "Bash", "if": "Bash(cd *)"})
+    item["command"] += f" {REPOSITORY_SWITCH_FLAG}"
+    if item.get("commandWindows"):
+        item["commandWindows"] += f" {REPOSITORY_SWITCH_FLAG}"
+    return item
+
+
+def _native_fetch_items(hook_dir: Path, client: str, home: Path) -> list[dict]:
+    """The retrieve entries that fetch only in native activation, for the clients each one supports."""
+    items = []
+    if client in _SESSION_START_CLIENTS:
+        items.append(_session_start_item(hook_dir, client, home))
+    if client in _REPOSITORY_SWITCH_CLIENTS:
+        items.append(_repository_switch_item(hook_dir, client, home))
+    return items
+
+
 def _command_basenames(command: str) -> set[str]:
     return set(re.findall(r"[A-Za-z0-9_.-]+(?:\.py|\.sh)(?=[\"'\s]|$)", command))
 
@@ -736,9 +775,10 @@ def _has_client_arg(command: str, client: str) -> bool:
 def _is_matching_entry(hook: dict, item: dict) -> bool:
     command = f"{hook.get('command', '')} {hook.get('commandWindows', '')}"
     if item.get("kind") != "continuation":
-        # The session-start entry shares the retrieve script and the SessionStart event with the refresh entry; its
-        # own flag keeps the two from replacing each other. Prompt and refresh entries still replace each other.
-        if (SESSION_START_FLAG in command.split()) != (item.get("kind") == "session_start"):
+        # Entries with their own job share the retrieve script and an event with the refresh entries; their flags
+        # keep them from replacing each other. Prompt and refresh entries still replace each other.
+        own_job = next((kind for kind, flag in _OWN_JOB_FLAGS.items() if flag in command.split()), None)
+        if own_job != (item["kind"] if item.get("kind") in _OWN_JOB_FLAGS else None):
             return False
         # Closed installed script names distinguish retrieval from capture on shared events.
         stem = Path(item["script"]).stem.removeprefix("evermatter_")
@@ -869,6 +909,7 @@ def _holds_one_exact_entry(groups: list, item: dict) -> bool:
                 and _same_command(entry.get("command"), item)
                 and command_windows_exact
                 and entry.get("timeout") == item.get("timeout")
+                and entry.get("if") == item.get("if")
             ):
                 exact += 1
     return owned == 1 and exact == 1
@@ -1238,7 +1279,9 @@ def check_hooks(
 
     Checks deployed hook copies against bundled source, verifies client configs point
     at current `exomem_*` hooks instead of legacy `kb_*` hooks, and reports where
-    logs/cooldown state land. Returns a JSON-serializable report.
+    logs/cooldown state land. A Claude profile whose settings enable the Evermatter plugin
+    is healthy when the plugin carries the hooks, and fails only for settings entries that
+    would run them twice. Returns a JSON-serializable report.
     """
     _private_group_for_user.cache_clear()
     activation_mode = _activation_mode(activation_mode)
@@ -1341,6 +1384,45 @@ def check_hooks(
             {"path": str(sp), "exists": sp.exists(), "parse_error": parse_error},
         )
 
+        plugin = _enabled_hook_plugin(data) if client == "claude" else None
+        if plugin is not None:
+            # The plugin runs its own hooks, so the settings entries and deployed scripts these
+            # checks look for are not wanted here; an entry left in the settings runs twice.
+            doubled = _pruned_config(data)[1]
+            add(
+                "config.plugin",
+                "pass",
+                f"the Evermatter plugin ({plugin}) carries the capture, retrieve and continuation hooks",
+                {"plugin": plugin},
+            )
+            if doubled:
+                add(
+                    "config.plugin.duplicates",
+                    "fail",
+                    f"{sp} also wires {doubled} Evermatter hook {'entry' if doubled == 1 else 'entries'}, "
+                    "so each runs twice beside the plugin's; run `evermatter install-hook` to remove them",
+                    {"entries": doubled},
+                )
+            unhealthy = any(c["status"] in {"fail", "unevaluated"} for c in checks)
+            reports.append(
+                {
+                    "client": client,
+                    "status": "failed" if unhealthy else "healthy",
+                    "success": not unhealthy,
+                    "hook_dir": str(hd),
+                    "settings_path": str(sp),
+                    "hook_home": str(home),
+                    "activation_mode": activation_mode or "legacy",
+                    "runtime_activation": "unverified",
+                    "plugin": plugin,
+                    "scripts": {},
+                    "logs": {},
+                    "cache": {},
+                    "checks": checks,
+                }
+            )
+            continue
+
         if data is None:
             unevaluated("config.legacy")
         else:
@@ -1435,15 +1517,21 @@ def check_hooks(
                         f"{item['event']} checkpoint interception is {'configured' if configured else 'unavailable'}",
                     )
 
-        if activation_mode == "mcp" and client in _SESSION_START_CLIENTS:
-            if data is None:
-                unevaluated("config.SessionStart.session_context")
-            else:
-                configured = _configured_item(data, _session_start_item(hd, client, home))
+        if activation_mode == "mcp":
+            fetch_checks = {
+                "session_start": ("config.SessionStart.session_context", "session-start fetch"),
+                "repository_switch": ("config.PostToolUse.repository_switch", "repository-switch fetch"),
+            }
+            for item in _native_fetch_items(hd, client, home):
+                check_id, label = fetch_checks[item["kind"]]
+                if data is None:
+                    unevaluated(check_id)
+                    continue
+                configured = _configured_item(data, item)
                 add(
-                    "config.SessionStart.session_context",
+                    check_id,
                     "pass" if configured else "fail",
-                    f"the session-start fetch is {'configured' if configured else 'not configured'}",
+                    f"the {label} is {'configured' if configured else 'not configured'}",
                 )
 
         continuation_items = _continuation_items(hd, client, home, activation_mode)
@@ -2144,6 +2232,35 @@ def install_hook(
         if hook_dir
         else (home / "hooks" if activation_mode else _default_hook_dir(client))
     )
+    if wire:
+        sp = (
+            Path(settings_path).expanduser()
+            if settings_path
+            else (
+                home / ("hooks.json" if client == "codex" else "settings.json")
+                if activation_mode
+                else _default_settings(client)
+            )
+        )
+        # A profile that enables the Evermatter plugin already runs the plugin's hooks; wiring the
+        # same hooks into its settings would run each one twice. Nothing is deployed for it either.
+        plugin = _enabled_hook_plugin(_read_json(sp)[0]) if client == "claude" else None
+        if plugin is not None:
+            plugin_hooks = _unwire_for_plugin(sp, plugin)
+            return {
+                "installed": [],
+                "wired": False,
+                "settings": str(sp),
+                "client": client,
+                "hook_home": str(home),
+                "activation_mode": activation_mode or "legacy",
+                "refresh": {"classification": "disabled"},
+                "config_changed": plugin_hooks["changed"],
+                "backup": plugin_hooks["backup"],
+                "alternates": [],
+                "superseded": [],
+                "plugin_hooks": plugin_hooks,
+            }
     if activation_mode is not None and client == "codex" and os.name == "nt":
         for name in bundled:
             _quote_windows(str((hook_dir / name).absolute()))
@@ -2181,8 +2298,8 @@ def install_hook(
         installed.append(
             _nudge_item(py_name, sh_name, event, hook_dir, client, home, activation_mode, timeout)
         )
-    if specs is _HOOK_SPECS and activation_mode == "mcp" and client in _SESSION_START_CLIENTS:
-        installed.append(_session_start_item(hook_dir, client, home))
+    if specs is _HOOK_SPECS and activation_mode == "mcp":
+        installed.extend(_native_fetch_items(hook_dir, client, home))
     if specs is _HOOK_SPECS:
         _deploy_file(_HOOK_DIR_SRC / _LOCAL_CREDENTIAL_SCRIPT, hook_dir / _LOCAL_CREDENTIAL_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_SCRIPT, hook_dir / _CONTINUATION_SCRIPT)
@@ -2205,9 +2322,8 @@ def install_hook(
         # Legacy mode uses a different home; ownership still follows the prior MCP profile.
         refresh_home = home if activation_mode is not None else _profile_home(client, settings_path)
         prior_refresh_items = _refresh_items(hook_dir, client, refresh_home)
-        if client in _SESSION_START_CLIENTS:
-            # The session-start entry fetches only in native activation, so another mode prunes it too.
-            prior_refresh_items.append(_session_start_item(hook_dir, client, refresh_home))
+        # These entries fetch only in native activation, so another mode prunes them too.
+        prior_refresh_items += _native_fetch_items(hook_dir, client, refresh_home)
         for script, wrapper in _RETRIEVE_PREVIOUS_NAMES:
             prior_refresh_items += _refresh_items(
                 hook_dir, client, refresh_home, script=script, wrapper=wrapper
@@ -2241,15 +2357,6 @@ def install_hook(
         "superseded": [],
     }
     if wire:
-        sp = (
-            Path(settings_path).expanduser()
-            if settings_path
-            else (
-                home / ("hooks.json" if client == "codex" else "settings.json")
-                if activation_mode
-                else _default_settings(client)
-            )
-        )
         migration = _merge_hooks(sp, installed, timeout, refresh_items=prior_refresh_items)
         result["wired"] = True
         result["settings"] = str(sp)
@@ -2505,6 +2612,8 @@ def refresh_wired_profiles(
     group-writable config the installer refuses, for instance -- is reported
     and does not stop the remaining profiles or fail the upgrade that
     triggered this. Set `EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH` to opt out.
+    A profile whose settings enable the Evermatter plugin is not refreshed: the plugin carries the
+    hooks, so its settings lose our entries instead and its report says how many.
     Owner capture-gate compositions are skipped without rewiring; explicit
     activation/profile bindings are retained only within the discovered home.
     """
@@ -2562,6 +2671,21 @@ def refresh_wired_profiles(
                 entry.update(success=True, skipped=True, reason="owner_managed_capture")
                 reports.append(entry)
                 continue
+            plugin = _enabled_hook_plugin(data)
+            if plugin is not None:
+                # The plugin carries the hooks; in-process, so a staged release that predates this
+                # rule cannot wire them back in beside the plugin's.
+                unwired = _unwire_for_plugin(profile["settings_path"], plugin)
+                entry.update(
+                    success=True,
+                    skipped=True,
+                    reason="plugin_carries_hooks",
+                    plugin=plugin,
+                    removed_entries=unwired["removed_entries"],
+                    outcome=unwired["outcome"],
+                )
+                reports.append(entry)
+                continue
             bindings: set[tuple[str, str]] = set()
             for hook in _commands_for_event(data, "UserPromptSubmit"):
                 if not _contains_any(hook, _RETRIEVE_HOOK_MARKERS):
@@ -2611,7 +2735,7 @@ def refresh_wired_profiles(
                 timeout=min(timeout, remaining),
                 check=False,
             )
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             output = getattr(error, "stderr", None) or getattr(error, "stdout", None) or str(error)
             entry["error"] = _refresh_error_tail(output)
         else:
@@ -2880,6 +3004,77 @@ def _prune_one_config(path: Path) -> dict:
     report["backup"] = migration["backup"]
     report["removed"] = counted["removed"]
     return report
+
+
+# The plugin names this repository's own marketplace (`.claude-plugin/marketplace.json`) lists: its two
+# plugins, which both carry these hooks. A closed set, never matched against a user's text;
+# `tests/test_plugin_sync.py` fails when the file drifts from it. The earlier names its `renames` map
+# (`exomem`, `evermatter-hooks`) are left out on purpose: a stale key under an old name may load no
+# plugin, and a profile with no hooks at all is worse than one whose hooks run twice.
+_HOOK_PLUGIN_NAMES = ("evermatter", "evermatter-self-hosted")
+
+
+def _enabled_hook_plugin(data: dict | None) -> str | None:
+    """The `plugin@marketplace` key that enables an Evermatter plugin in a Claude settings object.
+
+    Claude Code loads the plugin's own hooks beside the settings' hooks, so a profile that enables
+    the plugin and also wires `install-hook` runs every hook twice. The marketplace part is judged
+    by `client_config.ours_plugin_id`, the one place that names the marketplaces we are served under.
+    """
+    from . import client_config
+
+    enabled = data.get("enabledPlugins") if isinstance(data, dict) else None
+    if not isinstance(enabled, dict):
+        return None
+    for key, value in enabled.items():
+        # A key without `@` names no marketplace, so Claude Code loads nothing from it.
+        if value is True and "@" in key and client_config.ours_plugin_id(key, _HOOK_PLUGIN_NAMES):
+            return key
+    return None
+
+
+def _unwire_for_plugin(path: Path, plugin: str) -> dict:
+    """Leave the hooks to the enabled plugin: prune our entries from a settings file and its sources.
+
+    The same guarded rewrite and pruner as uninstall. The deployed file raises on failure, as an
+    install's merge does, so a refusal is never reported as done; the yadm alternate sources are
+    reported instead, because the deployed file is already settled by then.
+    """
+    counted = {"removed": 0}
+
+    def prune(data: dict) -> dict:
+        pruned, counted["removed"] = _pruned_config(data)
+        return pruned
+
+    migration = _rewrite_hooks(path, prune, create=False)
+    written = Path(migration["path"]).name
+    alternates = [
+        _prune_one_config(source) for source in _alternate_sources(path) if source.name != written
+    ]
+    removed = counted["removed"]
+    outcome = (
+        f"The Evermatter plugin ({plugin}) is enabled in {path} and carries the capture and "
+        "retrieve hooks, so no hooks were added. "
+        + (
+            f"Removed {removed} Evermatter hook {'entry' if removed == 1 else 'entries'} from that file "
+            "so they do not run twice."
+            if removed
+            else "That file held no Evermatter hook entries to remove."
+        )
+    )
+    for row in alternates:
+        if row["error"] is not None:
+            outcome += f" Could not prune the yadm alternate source {row['path']} ({row['error']}); edit it by hand."
+        elif row["removed"]:
+            outcome += f" Also removed {row['removed']} from the yadm alternate source {row['path']}; commit it."
+    return {
+        "plugin": plugin,
+        "removed_entries": removed,
+        "changed": migration["changed"],
+        "backup": migration["backup"],
+        "alternates": alternates,
+        "outcome": outcome,
+    }
 
 
 def _remove_deployed_scripts(

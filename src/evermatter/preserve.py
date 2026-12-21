@@ -2707,6 +2707,8 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         ("asr_duration_seconds", number(asr.duration_seconds, 2)),
         ("asr_policy", text(asr.policy)),
     ]
+    if asr.unread_stretches is not None:
+        fields.append(("asr_unread_stretches", str(asr.unread_stretches)))
     if asr.tracks_policy is not None:
         fields.append(("asr_tracks_policy", text(asr.tracks_policy)))
     if asr.tracks_skipped is not None:

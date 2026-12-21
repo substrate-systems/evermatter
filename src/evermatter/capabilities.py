@@ -163,6 +163,20 @@ def active_tools(command: str, effect: operation_entries.Effect | None = None) -
     return names
 
 
+def active_field(leaf: str) -> str:
+    """The name that the typed tool serving this call gives a grouped command's field, for a refusal that names it.
+
+    A command's refusal names its fields as the command spells them. An agent that called a typed tool sends
+    that tool's spelling (`type` where the command says `note_type`), so the command's name would send it to a
+    field the tool lacks. Outside a typed call (CLI, REST, a door) the command's own name stands.
+    """
+    from .command_surface import current_rendering
+    from .public_tools import TOOLS
+
+    tool = TOOLS.get(current_rendering() or "")
+    return leaf if tool is None else tool.wire_field(leaf)
+
+
 def active_call_route(command: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     """A grouped-command call as a `{"tool", "args"}` route, spelled for the serving surface."""
     return operation_entries.call_route(command, arguments, current_tool_shape())

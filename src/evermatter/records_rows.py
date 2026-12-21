@@ -34,16 +34,23 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import item_keys, request_budget, structured_collections
-from .collection_store import derived_rows, index_migrations
-from .query_engine import typed_rows, typed_sql, validation
+from . import (
+    collection_refs,
+    item_keys,
+    page_ids,
+    record_currency,
+    request_budget,
+    structured_collections,
+)
+from .collection_store import derived_rows, index_migrations, row_ages
+from .query_engine import ir, typed_rows, typed_sql, validation
 from .query_engine.errors import QueryError
 from .working_set_state import bounded_statement
 
 log = logging.getLogger(__name__)
 
 READY, PARTIAL, HEADER, UNAVAILABLE = "ready", "partial", "header", "unavailable"
-#: The order token of a collection read by last write: not a field name, so no schema field can collide with it.
+#: The display name of the last-write order. `Read.last_change` distinguishes it from field names.
 LAST_CHANGE = "<last change>"
 #: A total past this many rows is stated as unknown, never counted whole.
 COUNT_CAP = 10_000
@@ -61,6 +68,12 @@ BUILDING = "Its index is still being built."
 UNREADABLE = "It could not be read this time."
 BUSY = "The store's readers were busy."
 TIMED_OUT = "The read ran out of time."
+ROW_TOO_LARGE = "The first row exceeded the query size limit. Request fewer columns."
+
+# Why rows carry no age. A field-limited reader gets none, since a write to a withheld field moves it, and so does a
+# reader from whom egress may hold back a link, since a write to that link moves it too; a file collection keeps no
+# commit time, and a file's modification time is not the row's.
+AGES_WITHHELD, AGES_LINK_HELD, AGES_UNKNOWN = "withheld", "link_held", "unknown"
 
 # The field types the item schema fixes, not vocabulary: a collection's own declaration says which field holds a date.
 # nosemgrep: ep-word-set -- the date field types the item schema fixes
@@ -68,12 +81,22 @@ _DATE_TYPES = frozenset({"date", "datetime"})
 
 
 class Row(NamedTuple):
-    """One row as served: its natural key or its record ref, its last write time, its readable values in order."""
+    """One row as served: its natural key or its record ref, its last write time, its readable values in order.
+
+    ``id`` is the row id that `query_records` returns and `edit_record` accepts. Only a caller who may edit the row
+    whole gets one: the unrestricted owner (`_edits_whole`), on a store row that carries its age or a versioned file
+    row; else None, and a derived or dataset row has none. ``basis`` is `row_ages.AT_OR_BEFORE`
+    when ``changed`` only bounds the last change from above (a legacy row), else None. ``key_values`` holds the key's
+    parts by field, so a date that only the key shows gets its date-passed note; a row shown by its ref holds none.
+    """
 
     key: str | None
     ref: str | None
     changed: str | None
     values: tuple[tuple[str, Any], ...]
+    id: str | None = None
+    basis: str | None = None
+    key_values: tuple[tuple[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +117,14 @@ class Read:
     fields_left: int = 0
     #: Whether the query engine served the rows, so a version-1 query reads the same page; a file read has no such call.
     engine: bool = False
+    #: Why the rows carry no `changed`: `AGES_WITHHELD`, `AGES_LINK_HELD` or `AGES_UNKNOWN`; None when each row carries
+    #: its own.
+    ages: str | None = None
+    #: The shown fields typed `date`, which the date-passed note reads.
+    dates: frozenset[str] = frozenset()
+    #: The read's columns in the order its query selects them, so a call can repeat them.
+    select: tuple[str, ...] = ()
+    last_change: bool = False
 
 
 def _now() -> dt.datetime:
@@ -120,7 +151,8 @@ def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Rea
     natural = manifest.schema.natural_key
     # The key shows as text only while every part of it is a readable plain value; otherwise the ref stands for it,
     # and only a hashed key makes a ref that spells nothing (an ordered one spells the key it replaces).
-    by_ref = any(_is_link(fields[name]) for name in natural) or plan.natural_key_withheld
+    by_ref = any(_is_link(fields[name]) or fields[name].type not in structured_collections.NON_LINK_SCALAR_TYPES
+                 for name in natural) or plan.natural_key_withheld
     if plan.item_key_withheld or (by_ref and scheme != item_keys.HASHED_V1):
         return Read(HEADER, title, KEY_NOT_SHOWN)
     key_parts = () if by_ref else tuple(natural)
@@ -128,21 +160,89 @@ def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Rea
     ready = index_migrations.ready_plan(session.connection, collection_id)
     if ready is None:
         return Read(UNAVAILABLE, title, BUILDING)
-    order = _order_field(manifest, ready)
+    order = _order_field(manifest, ready, readable=plan.whole_fields)
     as_of = _now().isoformat()
-    if order is None:
-        return _by_last_write(session, lookup, shown, key_parts, by_ref, rows, scan_rows, fields_left)
-    select = (*key_parts, *shown, *(("item_key",) if by_ref else ()))
-    query = _query(collection_id, lookup, select, order, rows)
+    last_change = order is None
+    held = _ages_held(session, lookup)
+    whole = held is None
+    if last_change and (lookup.source is not derived_rows.STORE or not whole):
+        return Read(HEADER, title, NO_ORDER)
+    selected = set(key_parts) | set(shown)
+    select = (*(name for name in fields if name in selected), *(("item_key",) if by_ref else ()))
+    query = _query(collection_id, lookup, select, order, rows, last_change=last_change)
     known = None
     if typed_sql.compile_rows(query, ready, as_of=as_of).usable_index is None:
         known = _scan_count(session, lookup, scan_rows)
         if known is None:
             return Read(HEADER, title, TOO_LARGE)
-    page = typed_rows.execute_rows(session.admit_query(query, as_of=as_of))
-    served = tuple(_row(collection_id, record, key_parts, shown, by_ref) for record in page.rows)
-    read = Read(READY, title, order=order, rows=served, fields_left=fields_left, engine=True)
+    admitted = session.admit_query(query, as_of=as_of)
+    ages = row_ages.for_page(session, collection_id, admitted.items)
+    try:
+        page = typed_rows.execute_rows(admitted, row_reserve_bytes=ages.reserve_bytes)
+    except QueryError as error:
+        if error.code == "QUERY_RESULT_TOO_LARGE":
+            return Read(UNAVAILABLE, title, ROW_TOO_LARGE)
+        raise
+    shown_rows = [_row(collection_id, record, key_parts, shown, by_ref) for record in page.rows]
+    if lookup.source is not derived_rows.STORE:
+        # The store keeps no write time for a derived collection's rows (`row_ages.for_page`), so the entry says
+        # their ages are unknown; a row with no age carries no id, and no edit accepts a derived row anyway.
+        served, ages = tuple(shown_rows), AGES_UNKNOWN
+    else:
+        served = _aged(session, lookup, shown_rows, page.row_ids, whole=whole)
+        ages = held
+    read = Read(READY, title, order=LAST_CHANGE if last_change else order, rows=served, fields_left=fields_left,
+                engine=True, ages=ages, dates=record_currency.date_fields(fields), select=select,
+                last_change=last_change)
     return _totalled(session, lookup, read, has_more=page.has_more, known=known)
+
+
+def _ages_held(session, lookup) -> str | None:
+    """Why the block's rows carry no age for this caller, or None when they carry it: the caller reads every field
+    whole, and no link can be held back from it.
+
+    The block never shows a link, so a row cannot show that its links reached the caller (`row_ages.held_links`).
+    """
+    if not session.reads_every_field(lookup.collection_id):
+        return AGES_WITHHELD
+    if row_ages.held_links(session.vault_root, lookup.manifest.schema.fields) is not None:
+        return AGES_LINK_HELD
+    return None
+
+
+def _edits_whole(vault_root: Path) -> bool:
+    """Whether a served row may carry its edit id for this caller: only the unrestricted owner, with RAW authority on a
+    connection that no connector boundary limits (`egress.caller_restricted`).
+
+    An id names the whole-row version an edit binds. Another reader's would move on an edit it cannot see, and a
+    connector that limits the owner confines its writes to the scopes the host grants it, so a row it reads whole may
+    still refuse its edit. Either gets no id and queries before it edits.
+    """
+    from .governance import egress
+    from .governance.principal import effective_principal
+
+    return not egress.caller_restricted(vault_root, principal=effective_principal())
+
+
+def _aged(session, lookup, rows: list[Row], row_ids, *, whole: bool) -> tuple[Row, ...]:
+    """``rows`` with, for a reader of whole rows, when each last changed, and for the unrestricted owner its edit id.
+
+    One statement reads the ages; a caller who does not read whole rows gets neither, so it is not run for one.
+    """
+    if not whole:
+        return tuple(rows)
+    ages = row_ages.by_row_id(session.connection, lookup.collection_id, row_ids)
+    # Not `plan.owner`: the owner through a limiting connector reads whole rows but may not edit them (`_edits_whole`).
+    editable = _edits_whole(session.vault_root)
+    out = []
+    for row, row_id in zip(rows, row_ids, strict=True):
+        age = ages.get(row_id)
+        if age is None:
+            out.append(row)
+            continue
+        out.append(row._replace(id=page_ids.part_id(age.item_key, age.version) if editable else None,
+                                changed=age.changed, basis=age.basis))
+    return tuple(out)
 
 
 def _is_link(spec) -> bool:
@@ -161,7 +261,7 @@ def _shown(manifest, plan, key_parts: tuple[str, ...]) -> tuple[tuple[str, ...],
     return tuple(eligible[:MAX_FIELDS]), max(0, len(eligible) - MAX_FIELDS)
 
 
-def _order_field(manifest, ready) -> str | None:
+def _order_field(manifest, ready, *, readable=None) -> str | None:
     """The date field the newest rows are ordered by, or None when the collection has none to order by.
 
     A store-held collection's engine orders only by a field its ready projection holds (an index key), so it passes
@@ -172,7 +272,8 @@ def _order_field(manifest, ready) -> str | None:
 
     def dated(name: str | None) -> bool:
         spec = fields.get(name) if name is not None else None
-        return spec is not None and spec.type in _DATE_TYPES and spec.references is None
+        return (spec is not None and spec.type in _DATE_TYPES and spec.references is None
+                and (readable is None or name in readable))
 
     def orderable(name: str | None) -> bool:
         return dated(name) and (projected is None or name in projected)
@@ -187,9 +288,13 @@ def _order_field(manifest, ready) -> str | None:
     return only[0] if len(only) == 1 and orderable(only[0]) else None
 
 
-def _query(collection_id: str, lookup, select: tuple[str, ...], order: str, limit: int):
+def order_request(order: str | None, *, last_change: bool):
+    return ir.LAST_CHANGE_ORDER if last_change else [{"field": order, "direction": "desc"}]
+
+
+def _query(collection_id: str, lookup, select: tuple[str, ...], order: str | None, limit: int, *, last_change: bool):
     """The version-1 query the block's call repeats: the newest rows by ``order``, the engine's own tie-break."""
-    raw = {"version": 1, "select": list(select), "order_by": [{"field": order, "direction": "desc"}],
+    raw = {"version": 1, "select": list(select), "order_by": order_request(order, last_change=last_change),
            "page": {"limit": limit}}
     declaration = typed_rows.declaration(lookup.manifest, lookup.basis, item_key_withheld=lookup.plan.item_key_withheld)
     result = validation.normalize_query(raw, declarations={collection_id: declaration}, collection=collection_id)
@@ -235,40 +340,18 @@ def _totalled(session, lookup, read: Read, *, has_more: bool, known: int | None 
     return replace(read, total=found)
 
 
-def _by_last_write(session, lookup, shown, key_parts, by_ref, rows, scan_rows, fields_left) -> Read:
-    """The newest rows by their last write, for a collection that declares no date; only while it is small."""
-    title = lookup.manifest.title
-    if lookup.source is not derived_rows.STORE:
-        return Read(HEADER, title, NO_ORDER)
-    total = _scan_count(session, lookup, scan_rows)
-    if total is None:
-        return Read(HEADER, title, TOO_LARGE)
-    with closing(session.connection.execute(
-            "SELECT i.row_id,i.item_key,t.committed_at FROM items i JOIN txns t ON t.txn_id=i.updated_txn "
-            "WHERE i.collection_id=? ORDER BY i.updated_txn DESC,i.item_key ASC LIMIT ?",
-            (lookup.collection_id, rows))) as cursor:
-        found = cursor.fetchall()
-    session.charge_visits(len(found))
-    served = []
-    for row_id, raw_key, committed in found:
-        record = dict(session.lookup_values(lookup.collection_id, row_id, (*key_parts, *shown)))
-        if by_ref:
-            record["item_key"] = typed_rows.decode_item_key(lookup.layout, raw_key)
-        served.append(_row(lookup.collection_id, record, key_parts, shown, by_ref, changed=str(committed)))
-    return Read(READY, title, order=LAST_CHANGE, rows=tuple(served), total=total, fields_left=fields_left)
-
-
-def _row(collection_id: str, record: dict[str, Any], key_parts, shown, by_ref: bool, *, changed: str | None = None) -> Row:
+def _row(collection_id: str, record: dict[str, Any], key_parts, shown, by_ref: bool) -> Row:
     """One served row from the values the read selected; a null value is left out, so absence reads as not recorded."""
     key = ref = None
+    parts: tuple[tuple[str, Any], ...] = ()
     if by_ref:
         ref = structured_collections.record_ref(collection_id, record["item_key"])
     else:
-        parts = [record.get(name) for name in key_parts]
-        text = " · ".join(str(part) for part in parts if part is not None)
+        parts = tuple((name, record[name]) for name in key_parts if record.get(name) is not None)
+        text = " · ".join(str(part) for _, part in parts)
         key = bounded_statement(text, KEY_CHARS) if text else None
     values = tuple((name, _value(record[name])) for name in shown if record.get(name) is not None)
-    return Row(key, ref, changed, values)
+    return Row(key, ref, None, values, key_values=parts)
 
 
 def _value(value: Any) -> Any:
@@ -292,7 +375,7 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
 
     title = ""
     try:
-        with request_budget.bound_to(seconds) as budget, request_budget.checking(request_budget.ReadCheckpoint(budget)):
+        with request_budget.bound_to(seconds) as budget, request_budget.checking_budget(budget):
             # The pass ends before the query: the query verifies its own release in a scope of its own.
             with record_governance.authorization_pass(vault_root):
                 manifest = record_governance.released_collection(vault_root, path)
@@ -319,13 +402,17 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
     natural = manifest.schema.natural_key
     key_parts = () if any(_is_link(manifest.schema.fields[name]) for name in natural) else tuple(natural)
     shown, fields_left = _shown(manifest, None, key_parts)
+    # A file row's version hashes its stored bytes (`_edits_whole`). A dataset row has none, so `row_id` gives it no id.
+    editable = _edits_whole(vault_root)
     served = []
     for record in result.rows:
         # A part the caller may not read is absent from the row, so the key is shown only when every part is there.
         parts = key_parts if all(record.get(name) is not None for name in key_parts) else ()
-        served.append(_row(manifest.collection_id, record, parts, shown, False))
+        served.append(_row(manifest.collection_id, record, parts, shown, False)._replace(
+            id=collection_refs.row_id("records", record) if editable else None))
     return Read(READY, title, order=order, rows=tuple(served), total=int(result.total_matched),
-                fields_left=fields_left)
+                fields_left=fields_left, ages=AGES_UNKNOWN,
+                dates=record_currency.date_fields(manifest.schema.fields), select=(*key_parts, *shown))
 
 
 def _released_entries_exceed(vault_root: Path, manifest, scan_rows: int, may_read) -> bool:

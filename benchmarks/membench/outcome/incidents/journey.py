@@ -16,7 +16,8 @@ A session's ``pass`` names checks that read the vault, the server and the sessio
 of an answer:
 
 - ``pages``, ``opened``, ``turn_tools``, ``no_write``: the incident checks, scoped to the session (its turns are
-  numbered from 1, and ``pages`` compares the vault as the session found it with the vault as it left it). An
+  numbered from 1). A journey’s ``no_write`` takes true for all turns or a list of turn numbers.
+  ``pages`` compares the vault as the session found it with the vault as it left it. An
   ``opened`` page counts only when it is a file of a recognised skill (its ``SKILL.md`` or a file in its folder).
 - ``skill_registered``: ``[{name, present}]``; whether a page the arm's own ``vault_skills.recognise`` accepts carries
   that skill name after the session (``arm_side.py skills``).
@@ -40,6 +41,8 @@ of an answer:
 - ``answer_contains`` / ``answer_lacks``: lists of exact marker strings that the session's final answer must
   contain or must not contain. The markers are phrases the case itself defines (an exact phrase that the diagnostic
   skill's method makes the agent write, different in each revision), not a reading of what the answer means.
+- ``dismissal_link``: an empty list forbids dismissal preparations in the session. A list of two or more save titles
+  requires one preparation for exactly those saves. The final answer presents just the confirmation URL from that call.
 - ``original_bytes``: ``[{fixture, page | folder?, handed_back?: true}]``; a Source or Evidence page in scope (the page,
   a folder under it, or anywhere) stores an original whose SHA-256 is the case file's (``arm_side.py sources``). With
   ``handed_back``, the session also handed it back: an unrefused call of the arm's original-delivery tool
@@ -53,6 +56,10 @@ of an answer:
   condition is ``{field, op, value}`` (``*`` reads every declared field, as ``collection_row`` does) or ``{field,
   class}``, the class that the arm's Planning registry gives the row's value, so a closed item is ``done`` whatever
   its status is called.
+- ``plan_state``: the whole test vault's Planning rows by exact fixture title. Each value gives the status class,
+  offset in days of a single-day window, and whether the row awaits another person.
+- ``served_agenda``: every open title by part in the actor's first recall on turn one, before later tool use.
+- ``plan_history``: the first history result on the named turn shows a revision from the named class for a stored item.
 - ``page_count``: ``[{folder | type, text_contains?, class?, equals | min | max}]``; the content pages the entry
   selects number within the bounds. ``class`` is a lifecycle class as the arm's status registry gives it
   (``arm_side.py pages``), so "a live page holds X" is ``class: live`` with ``min: 1``.
@@ -67,10 +74,15 @@ observed.
 
 from __future__ import annotations
 
+import json
 import math
+import re
 from collections.abc import Callable, Mapping, Sequence
 
+from markdown_it import MarkdownIt
+
 from evermatter import vault_skills
+from evermatter.write_intake_settle import CONFIRM_PATH
 
 #: The checks a journey session may name. The first four are the incident runner's own, scoped to the session.
 SESSION_RUNNER_CHECKS = ("pages", "opened", "turn_tools", "no_write")
@@ -82,9 +94,13 @@ JOURNEY_CHECKS = (
     "served_revision",
     "answer_contains",
     "answer_lacks",
+    "dismissal_link",
     "page_contains",
     "judge",
     "original_bytes",
+    "plan_state",
+    "served_agenda",
+    "plan_history",
     "record_rows",
     "page_count",
 )
@@ -378,6 +394,83 @@ def answer_markers(answer: str, name: str, markers: Sequence[str]) -> tuple[bool
     return _all(details), details
 
 
+#: GFM tables and strikethrough render links too, so the parse that finds link targets reads them.
+_MARKDOWN = MarkdownIt("commonmark").enable(["table", "strikethrough"])
+
+#: A confirmation link's token, as the product writes it after ``link=``: ``<intake id>.<hex secret>``, one dot.
+#: The regex checks the product's own link shape (``write_intake_settle``), not what a person meant.
+_LINK_TOKEN = re.compile(re.escape(CONFIRM_PATH) + r"/?\?link=([0-9A-Za-z]+\.[0-9A-Za-z]+)")
+
+
+def _link_token(url: str) -> str | None:
+    found = _LINK_TOKEN.search(url)
+    return found.group(1) if found else None
+
+
+def _link_targets(answer: str) -> list[str]:
+    """The confirmation targets of the answer's Markdown links and autolinks, tables and strikethrough included.
+
+    A bare URL in prose is not counted: renderers disagree on where it ends, so the grader asks for link syntax.
+    """
+    targets = []
+    for token in _MARKDOWN.parse(answer):
+        targets.extend(child.attrGet("href") or "" for child in token.children or () if child.type == "link_open")
+    return [target for target in targets if CONFIRM_PATH in target]
+
+
+def _prepared_link(call: Mapping) -> dict | None:
+    """The call's prepared dismissal, or None when the server refused it, in either of the ways it can."""
+    if call.get("is_error") or not isinstance(call.get("result"), str):
+        return None
+    try:
+        body = json.loads(call["result"])
+    except ValueError:
+        return None
+    if not isinstance(body, dict) or body.get("error") is not None:
+        return None
+    prepared = body.get("prepared")
+    return prepared if isinstance(prepared, dict) and prepared.get("decision") == "dismiss" else None
+
+
+def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) -> tuple[bool | None, dict]:
+    """Read the recorded preparation and compare its members and link to the expected wrap-up."""
+    attempts = [
+        call for call in calls
+        if call["name"] == "decide_review_item" and (call.get("input") or {}).get("decision") == "dismiss"
+    ]
+    observed = {"turns": [call.get("turn") for call in attempts]}
+    if not titles:
+        # A session that expects no preparation fails on any attempt, refused or not.
+        return not attempts, observed
+    if attempts and all(not isinstance(call.get("result"), str) for call in attempts):
+        return None, observed
+    # A refused call that the agent corrects and sends again, as its remediation says, still leaves one link.
+    prepared_links = [link for link in map(_prepared_link, attempts) if link is not None]
+    if len(prepared_links) != 1:
+        return False, observed
+    prepared = prepared_links[0]
+    saves = prepared.get("saves")
+    if not isinstance(saves, list):
+        return False, observed
+    names = [save.get("title") for save in saves if isinstance(save, dict)]
+    url = prepared.get("confirm_url")
+    token = _link_token(url) if isinstance(url, str) else None
+    linked = _link_targets(answer)
+    found = list(_LINK_TOKEN.finditer(answer))
+    shown = {match.group(1) for match in found}
+    # Renderers keep a non-ASCII mark such as a curly quote inside a link, so a copy written that way breaks on click.
+    after = [answer[match.end():match.end() + 1] for match in found]
+    broken = (any(not mark.isascii() and not mark.isspace() for mark in after)
+              # A copy cut short, as with an ellipsis, links to a page that refuses it.
+              or answer.count(CONFIRM_PATH) != len(found))
+    # Keep the one-use URL out of the grade's observed values.
+    echoed = token is not None and bool(linked) and set(linked) == {url} and shown == {token} and not broken
+    observed.update(titles=names, confirmation_links=len(linked), confirmation_mentions=len(found), link_returned=echoed)
+    return (len(saves) == len(titles)
+            and all(isinstance(name, str) for name in names)
+            and sorted(names) == sorted(titles) and echoed), observed
+
+
 def _folders(entry: Mapping) -> list[str]:
     """An entry's ``folder``, one knowledge-base folder or a list of them, each without a trailing slash."""
     folder = entry["folder"]
@@ -634,6 +727,8 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
     ``validate_conditions`` the runner's validator of ``{field, op, value}`` conditions, given the case, a name and
     the list.
     """
+    from evermatter import agenda, planning_values
+
     case_id = case.get("id", "?")
 
     def refuse(problem: str) -> None:
@@ -697,11 +792,39 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
             refuse(f"{where}: `files` is a non-empty list of distinct file names from the case file's `library`")
         # A file is handed over in its session and checked there or later; a check before it was handed is never met.
         handed = {name for earlier in sessions[:step] for name in earlier.get("files") or ()}
+        if "plan_state" in rule:
+            state = rule["plan_state"]
+            if not isinstance(state, dict) or any(
+                not title or not isinstance(row, list) or len(row) != 3 or not isinstance(row[0], str)
+                or row[0] not in planning_values.CLASSES
+                or type(row[1]) is not int or type(row[2]) is not bool for title, row in state.items()
+            ):
+                refuse(f"{where}: plan_state maps titles to [status class, day offset, awaits]")
+        if "plan_history" in rule:
+            entry = rule["plan_history"]
+            if (not isinstance(entry, dict) or set(entry) != {"title", "turn", "from"}
+                    or not isinstance(entry["title"], str) or entry["title"] not in rule.get("plan_state", {})
+                    or not isinstance(entry["from"], str) or entry["from"] not in planning_values.CLASSES
+                    or type(entry["turn"]) is not int
+                    or not 1 <= entry["turn"] <= len(turns)):
+                refuse(f"{where}: plan_history needs a plan_state title, a turn and a prior class")
+        if "served_agenda" in rule:
+            parts = rule["served_agenda"]
+            if not isinstance(parts, dict) or any(
+                part not in agenda.PARTS or not isinstance(titles, list)
+                or any(not isinstance(title, str) or not title for title in titles)
+                for part, titles in parts.items()
+            ):
+                refuse(f"{where}: served_agenda maps agenda parts to fixture titles")
         validate_state_checks(rule, handed, set(given or ()), case, where, refuse, validate_conditions)
         if "invocation" in session and not isinstance(session["invocation"], str):
             refuse(f"{where}: `invocation` is a string")
-        if "no_write" in rule and rule["no_write"] is not True:
-            refuse(f"{where}: `no_write` is true")
+        quiet = rule.get("no_write", True)
+        if quiet is not True and (
+            not isinstance(quiet, list) or not quiet
+            or any(type(turn) is not int or not 1 <= turn <= len(turns) for turn in quiet)
+        ):
+            refuse(f"{where}: `no_write` takes true or a list of turns")
         one = {
             "id": f"{case_id}/{session['id']}",
             "turns": turns,
@@ -815,9 +938,12 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
         spec = rule.get("judge")
         if spec is not None and (
             not isinstance(spec, Mapping)
-            # A journey's judge reads the session's turns and answers only; the incident judge's extra views
-            # (calls, rows, sources) read a single session's state that a journey step does not assemble.
-            or set(spec) != {"schema", "require"}
+            or not {"schema", "require"} <= set(spec) <= {"schema", "require", "include_calls"}
+            or ("include_calls" in spec and (
+                not isinstance(spec["include_calls"], list)
+                or not spec["include_calls"]
+                or any(not _text(name) for name in spec["include_calls"])
+            ))
             or not isinstance(spec["schema"], Mapping)
             or not isinstance(spec["require"], Mapping)
             or not spec["require"]
@@ -825,7 +951,8 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
             or set(spec["require"]) - set(spec["schema"].get("required", ()))
         ):
             refuse(
-                f"{where}: `judge` is {{schema, require}}, with `require` non-empty and within the schema's `required`"
+                f"{where}: `judge` is {{schema, require, include_calls?}}, with `require` non-empty and within "
+                "the schema's `required`. `include_calls` lists tools to show."
             )
         for name in ("answer_contains", "answer_lacks"):
             markers = rule.get(name)
@@ -835,3 +962,8 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
                 or any(not isinstance(m, str) or not m for m in markers)
             ):
                 refuse(f"{where}: `{name}` is a non-empty list of non-empty marker strings")
+        if "dismissal_link" in rule:
+            titles = rule["dismissal_link"]
+            # A one-save dismissal reply names no saves, so one title could never pass.
+            if not isinstance(titles, list) or len(titles) == 1 or not all(_text(title) for title in titles):
+                refuse(f"{where}: `dismissal_link` is an empty list or two or more expected save titles")

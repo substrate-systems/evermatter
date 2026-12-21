@@ -721,7 +721,7 @@ class LocalRuntimeActivation:
 
     def _start_media_worker(self, vault_root: Path) -> None:
         self._media_worker_absence_proven = bool(os.environ.get(media_engines.RUNTIME_DISABLE_ENV))
-        self.media_worker = _start_media_worker(vault_root)
+        self.media_worker = _start_media_worker(vault_root, stop=self._shutdown)
         if self.media_worker is not None:
             from . import face_scan
 
@@ -1524,8 +1524,12 @@ def _start_compute_runtime(
     auto_quiet.start_if_enabled()
 
 
-def _start_media_worker(vault_root: Path) -> Any | None:
-    """Start the optional off-request media extraction worker."""
+def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None) -> Any | None:
+    """Start the optional off-request media extraction worker.
+
+    ``stop`` is the runtime's shutdown. It ends the start-up reconcile and the start-up scan's walks, each
+    between two files, and nothing else: the worker, once started, is returned on every path.
+    """
     from . import media_store
 
     try:
@@ -1583,17 +1587,20 @@ def _start_media_worker(vault_root: Path) -> Any | None:
                 holder_kind="background",
             )
 
-        media_processing.reconcile_all_media(
-            vault_root,
-            limit=media_processing.DEFAULT_RECONCILE_LIMIT,
-            reconcile_one=lambda binary: media_processing.reconcile_media(
+        # A bulk pass: its yields park for a recall in flight, which they do not outside `bulk()`. A
+        # stretch that holds a mutation guard never parks (`foreground_priority._holds_a_boundary`).
+        with foreground_priority.bulk(stop=stop):
+            media_processing.reconcile_all_media(
                 vault_root,
-                binary,
-                explicit=False,
-                commit_guard=reconcile_commit_guard,
-                enqueue_preview=False,
-            ),
-        )
+                limit=media_processing.DEFAULT_RECONCILE_LIMIT,
+                reconcile_one=lambda binary: media_processing.reconcile_media(
+                    vault_root,
+                    binary,
+                    explicit=False,
+                    commit_guard=reconcile_commit_guard,
+                    enqueue_preview=False,
+                ),
+            )
         if unavailable_reason is not None and unavailable_action is not None:
 
             def unavailable_commit_guard():
@@ -1609,6 +1616,11 @@ def _start_media_worker(vault_root: Path) -> Any | None:
                 next_action=unavailable_action,
                 commit_guard=unavailable_commit_guard,
             )
+    except foreground_priority.BulkCancelled:
+        # A shutdown ended the reconcile between two files; the next start finishes it. The worker
+        # started above still belongs to the runtime, which stops it.
+        log.info("media worker startup discovery stopped by shutdown")
+        return worker
     except Exception as exc:  # noqa: BLE001 - startup discovery is best-effort
         log.warning("media worker startup discovery failed: %s", exc)
     if worker is None:
@@ -1624,7 +1636,9 @@ def _start_media_worker(vault_root: Path) -> Any | None:
     except Exception as exc:  # noqa: BLE001 - media must never deny the core service
         log.warning("media worker startup requeue failed: %s", exc)
     try:
-        worker.scan_pending()
+        worker.scan_pending(stop=stop)
+    except foreground_priority.BulkCancelled:
+        log.info("media worker startup scan stopped by shutdown; the next start finishes it")
     except Exception as exc:  # noqa: BLE001 - startup scan is best-effort
         log.warning("media worker startup scan failed: %s", exc)
     return worker

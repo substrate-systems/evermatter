@@ -166,6 +166,7 @@ from . import public_tools as public_tools_module
 from . import query_data as query_data_module
 from . import readiness as readiness_module
 from . import readings_schema as readings_schema_module
+from . import recall_request as recall_request_module
 from . import recall_timing as recall_timing_module
 from . import reconcile as reconcile_module
 from . import record_memory as record_memory_module
@@ -176,8 +177,10 @@ from . import relation_barrier as relation_barrier_module
 from . import relation_census as relation_census_module
 from . import relation_queue as relation_queue_module
 from . import relation_registry as relation_registry_module
+from . import relation_review as relation_review_module
 from . import relation_vocabulary as relation_vocabulary_module
 from . import replace as replace_module
+from . import repository_identity as repository_identity_module
 from . import request_budget as request_budget_module
 from . import reserved_paths as reserved_paths_module
 from . import retrieval_explain as retrieval_explain_module
@@ -295,6 +298,12 @@ _RerankCandidateLimit = Annotated[
             "from the effective result limit through 300."
         ),
     ),
+]
+# The bound is `repository_identity.MAX_TOUCHED_REPOSITORIES`. MCP validates it from this schema; REST and the CLI
+# reach only the leaf, which checks both bounds (`touched_repositories`) before any read.
+_TouchedRepositories = Annotated[
+    list[str] | None,
+    Field(max_length=repository_identity_module.MAX_TOUCHED_REPOSITORIES),
 ]
 _WorkflowContextArgument = Annotated[
     dict[str, Any] | None,
@@ -958,7 +967,8 @@ def op_bootstrap(
 
         try:
             answer = public_surface_module.help_for(
-                topic, _active_bootstrap_descriptor().contributing_commands or PRODUCT_COMMANDS
+                topic, _active_bootstrap_descriptor().contributing_commands or PRODUCT_COMMANDS,
+                vault_root=vault_root,
             )
         except OpError as error:
             # A withheld operation is named with its reason, not as a name this server never had.
@@ -3336,62 +3346,64 @@ def op_find(
         )
         hits = release.hits
     else:
-        with find_module._span(timings, "release_gate"):
-            admit_path = find_module.caller_admission(vault_root)
-            # Content admission precedes candidate selection; ordinary policy still
-            # uses its existing annotation pool and final authorization below.
-            _release_policy, _release_active = egress_module.gate_state(vault_root)
-            retrieval_limit = egress_module.pool_limit(limit) if _release_active else limit
-        catalog_proof: dict[str, Any] = {}
-        # `purpose` is a per-call leaf parameter, not a surface property: layer it onto the bound
-        # principal so the edge view a relation filter or `unit.dimension` reads decides under the
-        # purpose the release gate below decides under, or a purpose-conditioned rule withholds a
-        # page from the hits and not from the filter that names it. Undeclared, nothing is rebound.
-        with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
-            hits = find_module.find(
-                vault_root,
-                query=query,
-                types=types,
-                projects=projects,
-                tags=tags,
-                speakers=speakers,
-                file_types=file_types,
-                exclude_file_types=exclude_file_types,
-                categories=categories,
-                kinds=kinds,
-                source_kinds=source_kinds,
-                domains=domains,
-                relations=relations,
-                relation_of=relation_of,
-                relation_direction=relation_direction,
-                filters=filters,
-                people=people,
-                result_level=result_level,
-                limit=retrieval_limit,
-                scope=scope,
-                mode=mode,
-                graph=graph,
-                rerank=rerank,
-                rerank_max_candidates=rerank_max_candidates,
-                # rerank=None uses the mode/device-gated auto policy. Explicit
-                # true/false from the caller always wins over auto.
-                auto_rerank=auto_rerank,
-                prefer_compiled=prefer_compiled,
-                prefer_source_passages=prefer_source_passages,
-                prefer_active=prefer_active,
-                prefer_used=prefer_used,
-                widen_outside_kb=widen_outside_kb,
-                temporal=temporal,
-                timings=timings,
-                degraded_out=degraded,
-                failed_out=failed,
-                retrieval_trace=retrieval_trace,
-                catalog_proof_out=catalog_proof,
-                admit_path=admit_path,
-                dimension_check_out=dimension_check,
-                dimension_groups_out=dimension_groups,
-                partial_coverage_out=partial_coverage,
-            )
+        # Candidate selection can reuse policy. The release gate below reads it again.
+        with recall_request_module.request():
+            with find_module._span(timings, "release_gate"):
+                admit_path = find_module.caller_admission(vault_root)
+                # Content admission precedes candidate selection; ordinary policy still
+                # uses its existing annotation pool and final authorization below.
+                _release_policy, _release_active = egress_module.gate_state(vault_root)
+                retrieval_limit = egress_module.pool_limit(limit) if _release_active else limit
+            catalog_proof: dict[str, Any] = {}
+            # `purpose` is a per-call leaf parameter, not a surface property: layer it onto the bound
+            # principal so the edge view a relation filter or `unit.dimension` reads decides under the
+            # purpose the release gate below decides under, or a purpose-conditioned rule withholds a
+            # page from the hits and not from the filter that names it. Undeclared, nothing is rebound.
+            with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
+                hits = find_module.find(
+                    vault_root,
+                    query=query,
+                    types=types,
+                    projects=projects,
+                    tags=tags,
+                    speakers=speakers,
+                    file_types=file_types,
+                    exclude_file_types=exclude_file_types,
+                    categories=categories,
+                    kinds=kinds,
+                    source_kinds=source_kinds,
+                    domains=domains,
+                    relations=relations,
+                    relation_of=relation_of,
+                    relation_direction=relation_direction,
+                    filters=filters,
+                    people=people,
+                    result_level=result_level,
+                    limit=retrieval_limit,
+                    scope=scope,
+                    mode=mode,
+                    graph=graph,
+                    rerank=rerank,
+                    rerank_max_candidates=rerank_max_candidates,
+                    # rerank=None uses the mode/device-gated auto policy. Explicit
+                    # true/false from the caller always wins over auto.
+                    auto_rerank=auto_rerank,
+                    prefer_compiled=prefer_compiled,
+                    prefer_source_passages=prefer_source_passages,
+                    prefer_active=prefer_active,
+                    prefer_used=prefer_used,
+                    widen_outside_kb=widen_outside_kb,
+                    temporal=temporal,
+                    timings=timings,
+                    degraded_out=degraded,
+                    failed_out=failed,
+                    retrieval_trace=retrieval_trace,
+                    catalog_proof_out=catalog_proof,
+                    admit_path=admit_path,
+                    dimension_check_out=dimension_check,
+                    dimension_groups_out=dimension_groups,
+                    partial_coverage_out=partial_coverage,
+                )
         # Values of small datasets are a separate lane that `find` does not run. It answers an
         # unfiltered text query, and `annotate_hits` below releases its hits only at full level.
         if (
@@ -5366,7 +5378,7 @@ def op_edit(
         UNREADABLE.
     """
     path = page_names_module.resolve_page(
-        vault_root, path, prefer=page_names_module.prefer_editable, field="path"
+        vault_root, path, prefer=page_names_module.prefer_editable, field="path", by_stem=True,
     )
     if new_body is not None and expected_hash is None:
         raise ValueError(
@@ -5598,7 +5610,7 @@ def op_replace(
         (old page is already marked superseded).
     """
     old_path = page_names_module.resolve_page(
-        vault_root, old_path, prefer=page_names_module.prefer_editable, field="old_path"
+        vault_root, old_path, prefer=page_names_module.prefer_editable, field="old_path", by_stem=True,
     )
     replace_kwargs = {
         "old_path": old_path,
@@ -5685,7 +5697,7 @@ def op_replace(
             )
             if _replacement_predecessor_hash(vault_root, old_path) != predecessor_hash:
                 raise ValueError(
-                    "DRAFT_HASH_MISMATCH: predecessor changed during fresh replacement validation"
+                    f"DRAFT_HASH_MISMATCH: predecessor changed during fresh replacement validation; {relation_review_module.STALE_DRAFT_NEXT_STEP}"
                 )
             if isinstance(fresh, vocabulary_resolution.VocabularyPreparation):
                 return fresh.as_dict()
@@ -5697,13 +5709,13 @@ def op_replace(
             )
             if draft_hash != expected_hash:
                 raise ValueError(
-                    "DRAFT_HASH_MISMATCH: replacement predecessor or draft requires fresh validation"
+                    f"DRAFT_HASH_MISMATCH: replacement predecessor or draft requires fresh validation; {relation_review_module.STALE_DRAFT_NEXT_STEP}"
                 )
             effective_draft_hash = base_hash
             if relation_review_hash is not None:
                 if relation_review_hash != draft_hash:
                     raise ValueError(
-                        "DRAFT_HASH_MISMATCH: relation review does not match replacement preview"
+                        f"DRAFT_HASH_MISMATCH: relation review does not match replacement preview; {relation_review_module.STALE_DRAFT_NEXT_STEP}"
                     )
                 effective_relation_review_hash = base_hash
 
@@ -5765,10 +5777,13 @@ def _replacement_review_hash(
 
 
 def _leaf_error_message(error: Any) -> str:
-    """`CODE: reason`, plus the request fields the caller must add when the error names any."""
+    """`CODE: reason`, plus the request fields the caller must add when the error names any.
+
+    A typed tool's caller reads those fields as the tool spells them (`capabilities.active_field`).
+    """
     message = f"{error.code}: {error.reason}"
     if missing := getattr(error, "missing", None):
-        message += f" (missing: {list(missing)})"
+        message += f" (missing: {[capabilities_module.active_field(name) for name in missing]})"
     return message
 
 
@@ -7627,7 +7642,7 @@ def op_ask_memory(
 
         return passage_evidence.search_memory(vault_root, locals())
     with recall_timing_module.measure_recall(include_timings) as trace:
-        # Reuse request-local placement and policy work; terminal egress opens fresh scopes.
+        # Reuse request-local placement work; terminal egress opens fresh scopes.
         with state_paths_module.resolution_scope():
             result = op_find(
                 vault_root,
@@ -7929,6 +7944,7 @@ def op_activate_context(
     response_detail: Literal["compact", "full"] = "compact",
     pending_write_refs: list[str] | None = None,
     repository: str | None = None,
+    repositories: _TouchedRepositories = None,
 ) -> dict:
     """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. records holds the newest rows it reached; for a header without rows, run its call.
 
@@ -7940,13 +7956,14 @@ def op_activate_context(
         anchor: Ref of a subject already settled here, to keep recall on it.
         client: Your app's name, lowercase.
         session: Conversation id, if any.
-        workspace: Project; a registered project key serves that project's profiles.
+        workspace: Project key or working folder's absolute path; serves its profiles.
         conversation: Excerpts that bear on this message, and refs already read; never the whole history.
         trigger: task_refresh for a new subject but no new message, or next_action asks: same turn, subject in conversation.focus.
         initiator: Who started this call. It grants nothing.
         native_skills: Skills your application already loads.
         response_detail: compact (default) fits most calls; full adds debugging diagnostics.
         repository: Your repository's git remote, or its key.
+        repositories: Git remote URLs of the task's repositories, newest first; at most 4.
     """
     # `RequestBudget` is bound in exactly one place, the MCP dispatch
     # middleware: `request_budget.current()` is always None on the REST and
@@ -7987,11 +8004,18 @@ def op_activate_context(
     # packet exists — the session as a vault-keyed hash, the workspace not at
     # all. `session` has one other reader, the upkeep carrier below, where it
     # names the caller whose session start may carry one upkeep item.
-    # `workspace` and `repository` have one other reader: the domain profiles
-    # block, which finds the project they name and touches its domains. Neither
-    # enters the packet, the token or the log, and `repository` reaches nothing else.
+    # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
+    # block, which finds the projects they name and touches their domains. None
+    # enters the packet, the token or the log, and the repositories reach nothing else.
     from . import read_next_action
     from .vault_store import read as store_read_module
+
+    # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
+    from . import project_binding
+
+    if workspace and (folder := project_binding.recall_folder(workspace)):
+        workspace, found_repository = folder
+        repository = repository or found_repository
 
     requested_chars = working_set_module.clamp_budget(max_chars)
     started = time.perf_counter()
@@ -8006,7 +8030,9 @@ def op_activate_context(
     # These are the two modes fixed by the public activation protocol.
     if trigger not in ("user_turn", "task_refresh"):
         raise ValueError("unsupported activation trigger")
-    intent_resolution = {"status": "unavailable"} if trigger == "task_refresh" else None
+    # Refused on every door before any read, so a fifth repository never costs a recall.
+    touched = repository_identity_module.touched_repositories(repositories)
+    intent_resolution = working_set_module.IntentResolution() if trigger == "task_refresh" else None
     # Finalization and logging share the leaf's budget, including error paths.
     bound_token = None
     activation_scope = ExitStack()
@@ -8031,10 +8057,7 @@ def op_activate_context(
                         with principal_module.declared_purpose_scope(purpose):
                             bounded = replace(
                                 bounded,
-                                refs=tuple(
-                                    page_names_module.resolve_hint(vault_root, ref)
-                                    for ref in bounded.refs
-                                ),
+                                refs=page_names_module.resolve_hints(vault_root, bounded.refs),
                             )
                     # The dispatcher runs this as a foreground request, ahead of in-process
                     # bulk passes (`writer_lease._foreground_priority_request`).
@@ -8116,6 +8139,7 @@ def op_activate_context(
                             session=session,
                             workspace=workspace,
                             repository=repository,
+                            repositories=touched,
                             conversation=bounded,
                             observation_timings=observation_timings,
                             trigger=trigger,
@@ -8126,7 +8150,23 @@ def op_activate_context(
                         # Spend the reserved move before optional carriers share the public ceiling.
                         if isinstance(packet.get("budget"), dict):
                             packet["budget"]["limit_chars"] = requested_chars
-                        read_next_action.attach(packet, trigger=trigger, turn=turn)
+                        from . import records_digest
+
+                        # Links from the served leads' pages to Records collections, under the declared purpose.
+                        with principal_module.declared_purpose_scope(purpose), activation_span(
+                            "activation.records_links"
+                        ):
+                            records_linked = records_digest.linked_collections(
+                                vault_root, _packet_leads(packet), purpose=purpose,
+                            )
+                        # A strong Records reach holds the move's full room until the block shows whether rows were cut.
+                        # Upkeep chooses its item from what is left (`upkeep._choose`), so on a nearly full packet the
+                        # hold can leave it none; upkeep records only an attached item, so that item waits for the
+                        # next session start, while the move that says rows were cut keeps its room.
+                        next_action_held = read_next_action.attach(
+                            packet, trigger=trigger, turn=turn,
+                            hold=records_digest.reaches_strongly(packet, records_linked),
+                        )
                         read_next_action.attach_later_turns(packet, continuity)
                         # Reserved above, so it fits; a withheld packet carries none of the owner's schedule.
                         if _abstention_reason(packet) != activation_result_module.WITHHELD:
@@ -8138,8 +8178,6 @@ def op_activate_context(
                         # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
                         # charged into its reserve before any carrier without one, so a full packet cannot either.
                         # The sums are decided under the purpose the request declared, as its citations are.
-                        from . import records_digest
-
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
                         with records_digest.open_reads(vault_root) as store_reads:
                             with principal_module.declared_purpose_scope(purpose), activation_span(
@@ -8165,8 +8203,15 @@ def op_activate_context(
                                 sensed_model.for_packet(vault_root, packet)
                             # After the ledger entry, which serves a collection's sums, and the notices: the rows
                             # then take what room is left, before the leads' citations.
-                            with principal_module.declared_purpose_scope(purpose), activation_span(records_digest.SPAN):
-                                records_digest.for_packet(vault_root, packet, store_reads)
+                            with principal_module.declared_purpose_scope(purpose), activation_span(
+                                records_digest.SPAN
+                            ):
+                                records_cut = records_digest.for_packet(
+                                    vault_root, packet, store_reads, linked=records_linked,
+                                )
+                            read_next_action.settle_records(
+                                packet, records_cut, next_action_held, trigger=trigger, turn=turn,
+                            )
                         # Outside the shared snapshot, which holds one of the two reader slots: the citation read opens
                         # its own, and the agent's own query keeps the other. Decided under the purpose the request
                         # declared, as its leads were.
@@ -8183,7 +8228,7 @@ def op_activate_context(
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
-                            with activation_span("activation.vocabulary_delta"):
+                            with activation_span(vocabulary_delta_module.STAGE):
                                 vocabulary_delta_module.for_packet(
                                     vault_root, packet, session=session, after_release=deliveries,
                                 )
@@ -8204,7 +8249,7 @@ def op_activate_context(
                     _withhold_vault_generation(vault_root, packet)
                     if intent_resolution is not None:
                         packet["trigger"] = trigger
-                        packet["intent_resolution"] = {"status": intent_resolution["status"]}
+                        packet["intent_resolution"] = {"status": intent_resolution.status}
                     declared_initiator = working_set_heat_module.client_label(initiator)
                     if declared_initiator:
                         packet["initiator"] = declared_initiator
@@ -8217,8 +8262,8 @@ def op_activate_context(
 
                         if store_preview.pages_unavailable(vault_root):
                             packet["generation"]["collection_store"] = activation_result_module.UNAVAILABLE
-                    # Served packets include optional omissions; abstentions retain their own cause.
-                    if packet.get("abstained") is False:
+                    # Preserve the abstention's cause while recording any later omissions on budget-caused packets.
+                    if packet.get("abstained") is False or "request_budget" in packet:
                         active_budget = request_budget_module.current()
                         block = active_budget.as_response_block() if active_budget is not None else None
                         if block is not None:
@@ -8382,7 +8427,7 @@ def _compile_guarded_activation(
     anchor: str | None = None,
     trigger: str = "user_turn",
     conversation: working_set_conversation_module.Conversation | None = None,
-    intent_resolution: dict[str, Any] | None = None,
+    intent_resolution: working_set_module.IntentResolution | None = None,
     read_thread: Callable[[], _ThreadRead] | None = None,
     caller: context_views_module.CallerView | None = None,
 ) -> _CompiledActivation:
@@ -8417,62 +8462,69 @@ def _compile_guarded_activation(
     # small result limit; none belongs on this bounded request path. The release
     # object is still mandatory: the final guard independently decides every
     # packet reference under the current audience and purpose.
+    # A refresh considers the human subject even when only the agent's task reaches the packet.
+    checking = egress_module.checking_candidates if intent_resolution is not None else nullcontext
     lexical_seconds = 0.0
     try:
-        _policy, release_active = egress_module.gate_state(vault_root)
-        # Measured unconditionally, not read back off `timings`: the shipped
-        # hook calls this door WITHOUT `include_timings`, so there is no
-        # collector on the very path the carry's budget gate exists to
-        # protect. The carry runs the same query shape against the same
-        # catalogue, so what this pass cost is the best estimate of what the
-        # second one will, and the gate asks the budget for room in
-        # proportion to it.
-        lexical_started = time.monotonic()
-        # How many of the turn's units the bounded stage kept and dropped;
-        # counts only, so the diagnostic never carries the turn's words.
-        lexical_selection: dict[str, int] = {}
-        with find_types.timing_span(timings, "working_set.lexical"):
-            # `None` for the owner, whose lexical state stays vault-wide.
-            if caller is None:
-                reader_view = egress_module.visible_page_filter(vault_root, purpose=purpose)
-            else:
-                reader_view = None if caller.visible is None else egress_module.page_filter_over(vault_root, caller.visible)
-            # The one checkpoint every lexical read of this request uses: the lexical
-            # lane, the dependence check and the role lanes (through the snapshot).
-            lexical_checkpoint = (
-                working_set_runtime_module.pin_lexical_checkpoint(vault_root, evidence.snapshot, reader_view)
-                if evidence.snapshot
-                else None
-            )
-            # Built after the pin, so the pages the pin proved withheld are rejected too.
-            slice_reader = lexical_admission = status_basis = None
-            if caller is not None and caller.visible is not None:
-                slice_reader = egress_module.reader_view(vault_root, purpose=purpose, keep=caller.visible)
-                status_basis = lifecycle_statuses_module.Basis(vault_root)
-                lexical_admission = working_set_runtime_module.request_admission(vault_root, slice_reader, status_basis)
-            if anchor and trigger == "user_turn":
-                hits, lexical_state = [], "agent_choice"
-            else:
-                hits, lexical_state = working_set_runtime_module.lexical_evidence(
-                    vault_root,
-                    turn,
-                    evidence.anchor_rows,
-                    limit=(
-                        egress_module.pool_limit(ACTIVATE_RETRIEVAL_LIMIT)
-                        if release_active or reader_view is not None
-                        else ACTIVATE_RETRIEVAL_LIMIT
-                    ),
-                    freshness=evidence.lexical_freshness,
-                    recall_checkpoint=lexical_checkpoint,
-                    selection=lexical_selection,
-                    query_context=lexical_admission,
+        with recall_request_module.request():
+            _policy, release_active = egress_module.gate_state(vault_root)
+            # Measured unconditionally, not read back off `timings`: the shipped
+            # hook calls this door WITHOUT `include_timings`, so there is no
+            # collector on the very path the carry's budget gate exists to
+            # protect. The carry runs the same query shape against the same
+            # catalogue, so what this pass cost is the best estimate of what the
+            # second one will, and the gate asks the budget for room in
+            # proportion to it.
+            lexical_started = time.monotonic()
+            # How many of the turn's units the bounded stage kept and dropped;
+            # counts only, so the diagnostic never carries the turn's words.
+            lexical_selection: dict[str, int] = {}
+            with find_types.timing_span(timings, "working_set.lexical"), checking():
+                # `None` for the owner, whose lexical state stays vault-wide.
+                if caller is None:
+                    reader_view = egress_module.visible_page_filter(vault_root, purpose=purpose)
+                else:
+                    reader_view = None if caller.visible is None else egress_module.page_filter_over(vault_root, caller.visible)
+                # The one checkpoint every lexical read of this request uses: the lexical
+                # lane, the dependence check and the role lanes (through the snapshot).
+                lexical_checkpoint = (
+                    working_set_runtime_module.pin_lexical_checkpoint(vault_root, evidence.snapshot, reader_view)
+                    if evidence.snapshot
+                    else None
                 )
-        lexical_seconds = max(0.0, time.monotonic() - lexical_started)
-        if timings is not None and lexical_selection:
-            timings.profile["working_set.lexical"] = dict(lexical_selection)
+                # Built after the pin, so the pages the pin proved withheld are rejected too.
+                slice_reader = lexical_admission = status_basis = None
+                if caller is not None and caller.visible is not None:
+                    slice_reader = egress_module.reader_view(vault_root, purpose=purpose, keep=caller.visible)
+                    status_basis = lifecycle_statuses_module.Basis(vault_root)
+                    lexical_admission = working_set_runtime_module.request_admission(vault_root, slice_reader, status_basis)
+                if anchor and trigger == "user_turn":
+                    hits, lexical_state = [], "agent_choice"
+                else:
+                    hits, lexical_state = working_set_runtime_module.lexical_evidence(
+                        vault_root,
+                        turn,
+                        evidence.anchor_rows,
+                        limit=(
+                            egress_module.pool_limit(ACTIVATE_RETRIEVAL_LIMIT)
+                            if release_active or reader_view is not None
+                            else ACTIVATE_RETRIEVAL_LIMIT
+                        ),
+                        freshness=evidence.lexical_freshness,
+                        recall_checkpoint=lexical_checkpoint,
+                        selection=lexical_selection,
+                        query_context=lexical_admission,
+                    )
+            lexical_seconds = max(0.0, time.monotonic() - lexical_started)
+            if timings is not None and lexical_selection:
+                timings.profile["working_set.lexical"] = dict(lexical_selection)
         if working_set_module.budget_exhausted("working_set.release"):
             return stopped(working_set_runtime_module.UNAVAILABLE, budget_caused=True)
-        with find_types.timing_span(timings, "working_set.release"):
+        with (
+            governance_policy_module.outside_request_policy_snapshot(),
+            find_types.timing_span(timings, "working_set.release"),
+            checking(),
+        ):
             release = egress_module.annotate_hits(
                 vault_root, hits, limit=ACTIVATE_RETRIEVAL_LIMIT, purpose=purpose
             )
@@ -8527,30 +8579,31 @@ def _compile_guarded_activation(
     # The caller's own thread, when it has one, is read here: after the early
     # exits above, so an abstention before this point carries no token.
     thread = read_thread() if read_thread is not None else None
-    packet = working_set_runtime_module.serve(
-        vault_root,
-        turn=turn,
-        max_chars=budget,
-        purpose=purpose,
-        timings=timings,
-        freshness_key=evidence.freshness_key,
-        continuity=continuity,
-        anchor=anchor,
-        retrieval_paths=frozenset(hit.path for hit in release.hits),
-        lexical_state=lexical_state,
-        evidence_token=evidence.evidence_token,
-        evidence_stamp=evidence.evidence_stamp,
-        freshness_snapshot=evidence.snapshot,
-        lexical_seconds=lexical_seconds,
-        attribution=thread.attribution if thread is not None else None,
-        conversation=conversation,
-        trigger=trigger,
-        intent_resolution=intent_resolution,
-        lexical_admission=lexical_admission,
-        reader=slice_reader,
-        status_basis=status_basis,
-        leads_only=caller is not None,
-    )
+    with recall_request_module.request(), checking():
+        packet = working_set_runtime_module.serve(
+            vault_root,
+            turn=turn,
+            max_chars=budget,
+            purpose=purpose,
+            timings=timings,
+            freshness_key=evidence.freshness_key,
+            continuity=continuity,
+            anchor=anchor,
+            retrieval_paths=frozenset(hit.path for hit in release.hits),
+            lexical_state=lexical_state,
+            evidence_token=evidence.evidence_token,
+            evidence_stamp=evidence.evidence_stamp,
+            freshness_snapshot=evidence.snapshot,
+            lexical_seconds=lexical_seconds,
+            attribution=thread.attribution if thread is not None else None,
+            conversation=conversation,
+            trigger=trigger,
+            intent_resolution=intent_resolution,
+            lexical_admission=lexical_admission,
+            reader=slice_reader,
+            status_basis=status_basis,
+            leads_only=caller is not None,
+        )
     # An override that resolved nothing named no anchor of this index. Refused
     # here, before the guard, with the same words a withheld ref gets below —
     # and deliberately NOT for the server's own abstentions (`index_warming`,
@@ -8567,7 +8620,7 @@ def _compile_guarded_activation(
     # carrying nothing.
     if not packet.get("abstained") and working_set_module.budget_exhausted("working_set.guard"):
         if intent_resolution is not None:
-            intent_resolution["status"] = "unavailable"
+            intent_resolution.invalidate()
         return stopped(
             working_set_runtime_module.UNAVAILABLE,
             generation=packet.get("generation") or None,
@@ -8576,7 +8629,11 @@ def _compile_guarded_activation(
     # Unconditional: every served packet crosses the guard. A guard that only ran
     # when the retrieval lane happened to succeed is not a guard.
     try:
-        with find_types.timing_span(timings, "working_set.guard"):
+        # A slice can run inside map compilation. Its guard still checks live policy.
+        with (
+            governance_policy_module.outside_request_policy_snapshot(),
+            find_types.timing_span(timings, "working_set.guard"),
+        ):
             guard_arguments: dict[str, Any] = {"purpose": purpose}
             if intent_resolution is not None:
                 guard_arguments["intent_resolution"] = intent_resolution
@@ -8585,7 +8642,7 @@ def _compile_guarded_activation(
             )
     except Exception:  # noqa: BLE001 - a guard that cannot decide must not disclose
         if intent_resolution is not None:
-            intent_resolution["status"] = "unavailable"
+            intent_resolution.invalidate()
         log.warning("activation egress guard failed; abstaining", exc_info=True)
         return stopped(activation_result_module.UNAVAILABLE, generation=packet.get("generation") or None)
     # The release plane's own decision, reused rather than re-derived: the
@@ -8612,7 +8669,7 @@ def _compile_guarded_activation(
         raise ValueError(ACTIVATE_ANCHOR_REFUSAL)
     if guarded is None:
         if intent_resolution is not None:
-            intent_resolution["status"] = "unavailable"
+            intent_resolution.invalidate()
         return stopped(
             activation_result_module.WITHHELD,
             generation=packet.get("generation") or None,
@@ -8634,10 +8691,11 @@ def _op_activate_context_body(
     session: str | None = None,
     workspace: str | None = None,
     repository: str | None = None,
+    repositories: Sequence[str] = (),
     conversation: working_set_conversation_module.Conversation | None = None,
     observation_timings: find_types.FindTimings | None = None,
     trigger: str = "user_turn",
-    intent_resolution: dict[str, Any] | None = None,
+    intent_resolution: working_set_module.IntentResolution | None = None,
     reserved_chars: int = 0,
     native_skills: frozenset[str] = frozenset(),
 ) -> dict:
@@ -9026,7 +9084,10 @@ def _op_activate_context_body(
             # This leaf guards the map it compiled, so a direct library call is an invocation of its own.
             with principal_module.invocation_scope():
                 # The map's exact catalogue reads share one snapshot; the guard below reads live state after it closes.
-                with working_set_runtime_module.request_catalogue_view(vault_root, snapshot):
+                with (
+                    recall_request_module.request(),
+                    working_set_runtime_module.request_catalogue_view(vault_root, snapshot),
+                ):
                     packet = context_views_module.activation_packet(
                         vault_root, budget, purpose=purpose, timings=timings,
                         generation={
@@ -9040,7 +9101,7 @@ def _op_activate_context_body(
                         known_stance=(held_map or {}).get("stance_generation"),
                         known_profiles=(held_map or {}).get("profile_generations"),
                         turn=turn, snapshot=snapshot,
-                        repository=repository, workspace=workspace,
+                        repository=repository, repositories=repositories, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
                         standing_rules=standing_rules_in_force,
@@ -9057,12 +9118,12 @@ def _op_activate_context_body(
                     )
             if guarded is None:
                 if intent_resolution is not None:
-                    intent_resolution["status"] = "unavailable"
+                    intent_resolution.invalidate()
                 return _abstain(activation_result_module.WITHHELD, carry_thread=False)
             packet = guarded
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
             if intent_resolution is not None:
-                intent_resolution["status"] = "unavailable"
+                intent_resolution.invalidate()
             log.warning("activation map unavailable; abstaining", exc_info=True)
             return _abstain(activation_result_module.UNAVAILABLE)
         if "domain_profiles" in packet:
@@ -9522,13 +9583,13 @@ def _resolve_read_page(vault_root: Path, value: str) -> str:
     """
     budget = request_budget_module.current()
     if budget is None:
-        return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+        return page_names_module.resolve_page(vault_root, value, serve_stale=True, by_stem=True)
     try:
         with (
             request_budget_module.leaving(request_budget_module.DELIVERY_RESERVE_SECONDS),
             request_budget_module.checking(request_budget_module.nearest_checkpoint()),
         ):
-            return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+            return page_names_module.resolve_page(vault_root, value, serve_stale=True, by_stem=True)
     except (request_budget_module.ReadBudgetExhausted, page_names_module.PageLookupDeadline):
         budget.note_truncated(_READ_PAGE_LOOKUP_STAGE)
         raise page_names_module.PageLookupDeadline() from None
@@ -10261,7 +10322,7 @@ def op_observe_memory(
     vault_root: Path,
     path: str,
     operation: str = "add",
-    category: str | None = None,
+    category: str | list[str] | None = None,
     content: str | None = None,
     kind: str | None = None,
     tags: list[str] | None = None,
@@ -10687,8 +10748,9 @@ def op_capture_source(
 
     Never retype originals: use files, or transfer_artifact(upload, lane=source,
     hold=true, expected_sha256=...) then evermatter attach --handoff-file or the same
-    POST on HTTP MCP. A Cloud cell without transfer_artifact needs handles; stdio
-    needs HTTP MCP. source_kind is required.
+    POST on HTTP MCP. A Cloud cell without transfer_artifact needs handles. Over stdio,
+    send a text file's whole text in content; a binary file cannot be kept there.
+    source_kind is required.
 
     Args:
         content: Authored text, or supply files or passages.
@@ -12605,6 +12667,24 @@ def _tile_pairs(value: Any) -> Any:
 _TilePairs = Annotated[list[list[int]] | None, BeforeValidator(_tile_pairs)]
 
 
+def _new_field_names(value: Any) -> Any:
+    """Refuse a malformed `new_fields` with the accepted form, not a bare type error.
+
+    Agents send names with types ({"weight_g": {"type": "number"}}) and get "Input should be a valid list",
+    which names no fix, so each retry guesses another shape. Each type comes from the row's own value.
+    """
+    if value is None or (isinstance(value, list) and all(isinstance(name, str) for name in value)):
+        return value
+    raise PydanticCustomError(
+        "new_field_names",
+        "new_fields is a list of the new field names, such as [\"weight_g\", \"temp_c\"]; give each field's "
+        "value in the row, and its type comes from that value.",
+    )
+
+
+_NewFieldNames = Annotated[list[str] | None, BeforeValidator(_new_field_names)]
+
+
 def op_read_media(
     vault_root: Path,
     path: str | None = None,
@@ -12783,9 +12863,14 @@ def _show_images(
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
     pages: dict[str, media_readings.PageReadings | None] = {}
     images = [_shown_image_entry(vault_root, item, pages) for item in result.images]
-    if region is not None or tile is not None:
+    links = (
         _link_boxes(vault_root, result.images, images, image_view.resolve_region(region))
+        if region is not None or tile is not None else {}
+    )
     result, images = _fit_reply_text(result, images, image_view.limits().call_bytes)
+    for entry in images:
+        if (link := links.get(entry.get("box_link"))) is not None:
+            link.publish()
     shown = result.images
     if result.not_shown_reason == "time":
         cause = "ran out of request time"
@@ -12956,8 +13041,8 @@ def _tile_left_out(item) -> dict:
     return entry
 
 
-def _link_boxes(vault_root: Path, shown, images: list[dict], region) -> None:
-    """Return each box's recipe even when this deployment cannot issue a download link."""
+def _link_boxes(vault_root: Path, shown, images: list[dict], region) -> dict:
+    """Attach the recipes and prepare links. Only links that fit in the reply are published."""
     from . import artifact_recovery, image_lineage, image_view
 
     by_original: dict[tuple[str, str], list[tuple[dict, dict]]] = {}
@@ -12969,15 +13054,18 @@ def _link_boxes(vault_root: Path, shown, images: list[dict], region) -> None:
             )
             if image_view.box_fits(item, region):
                 by_original.setdefault((item.path, item.original_sha256), []).append((entry, derivative))
+    prepared = {}
     # One record read per original, however many of its tiles the call showed.
     for (path, sha256), views in by_original.items():
         try:
             links = artifact_recovery.box_links(vault_root, path, sha256, [derivative for _, derivative in views])
         except ValueError:  # Includes RecoveryUnavailable: a refused or unsigned original gets no link.
             continue
-        for (entry, _), (link, valid_for_seconds) in zip(views, links, strict=True):
-            entry["box_link"] = link
-            entry["box_link_valid_for_seconds"] = valid_for_seconds
+        for (entry, _), link in zip(views, links, strict=True):
+            entry["box_link"] = link.url
+            entry["box_link_valid_for_seconds"] = max(0, int(link.expires - time.time()))
+            prepared[link.url] = link
+    return prepared
 
 
 def _review_question_submission(path: Any, query: Any, family: Any) -> bool:
@@ -13830,6 +13918,18 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
     return {**arguments, "item_id": None, **bound}
 
 
+def op_dismiss_saves(
+    vault_root: Path,
+    refs: list[str],
+    why: str | None = None,
+    outcome: str | None = None,
+) -> dict:
+    """Prepare a dismissal of named saves for the person to confirm."""
+    from . import write_intake_settle
+
+    return write_intake_settle.prepare_dismissals(vault_root, refs, why, outcome=outcome)
+
+
 def op_triage_memory(
     vault_root: Path,
     ref: str | None = None,
@@ -14447,25 +14547,8 @@ def op_connect_memory(
             limit=limit,
         )
     if operation == "create-entity":
-        missing = [
-            field
-            for field, value in (("entity_type", entity_type), ("name", name), ("summary", summary))
-            if not value
-        ]
-        if missing:
-            named = ", ".join(missing)
-            message = f"create-entity requires {named}."
-            if not entity_type:
-                # The registry that this creation would select, so the list names the types it accepts.
-                instance = link_module.entity_instance(
-                    vault_root, project=project, tags=tags, registry_scope=registry_scope
-                )
-                active = entity_types_module.load_entity_types(vault_root, registry_scope=instance).active_ids
-                message += " The active entity types are " + ", ".join(active) + "."
-            from .cli_ops import OpError
-
-            # The code's default remediation points at a command line; this one says what to add.
-            raise OpError("MISSING_ARGUMENT", message, remediation=f"Add {named} and call again.")
+        if refusal := _entity_required_refusal(vault_root, locals()):
+            raise refusal
         return op_link(
             vault_root,
             entity_type=entity_type or "",
@@ -17419,7 +17502,7 @@ def op_record_memory(
     item_id: str | None = None,
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
-    new_fields: list[str] | None = None,
+    new_fields: _NewFieldNames = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,
@@ -17456,7 +17539,7 @@ def op_record_memory(
         natural_key: History only: the natural-key field values, e.g. {"asset_tag": "L-17"}; finds a retracted row too. History takes exactly one of item_key, item_id, natural_key.
         automatic: Create only: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named.
         new_collection: Append only, {"natural_key": [item fields]}: a title that names no collection is created from the row under the automatic bounds, then the row is appended.
-        new_fields: Append or update: names in item/changes the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
+        new_fields: Append or update: names in item/changes, or in the held candidate that `held` resumes, the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
         effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
         corrects: Update only: the transition_id of the write whose point this update replaces.
         timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.
@@ -18126,13 +18209,14 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         ],
     },
     "review": {
-        "intent": "Review stale, contradictory, disconnected, or unprocessed knowledge before acting.",
+        "intent": "Review pending knowledge and saves.",
         "route": {"tool": "review_memory", "args": {"mode": "attention"}},
         "audit_route": {"tool": "maintain_memory", "args": {"mode": "audit"}},
-        "safety": "read-only by default; triage state changes are explicit through triage_memory",
+        "safety": "Read by default. Owners confirm save dismissals.",
         "advanced": [
             "review_item_context",
             "triage_memory",
+            "dismiss_saves",
             "prepare_note",
             "coordination_status",
             "inspect_name_drift",
@@ -18622,7 +18706,7 @@ def _added_relation_refusal(
     if marker is None:
         return None
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             preview(vault_root, arguments)
     except request_budget_module.ReadBudgetExhausted:
         return None
@@ -18791,7 +18875,7 @@ def _generic_line_refusal(
     if marker is None:
         return None
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             refusal = check(vault_root, arguments, lines)
     except request_budget_module.ReadBudgetExhausted:
         return None
@@ -18837,6 +18921,68 @@ def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exce
     return None
 
 
+def _entity_required_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """A create-entity refusal that can list the registry the caller's creation would use."""
+    if arguments.get("operation") != "create-entity":
+        return None
+    required = operation_entries.operation_required_fields("connect_memory", "create-entity")
+    missing = [field for field in sorted(required) if not arguments.get(field)]
+    if not missing:
+        return None
+    named = ", ".join(missing)
+    message = f"create-entity requires {named}."
+    if "entity_type" in missing:
+        from .vocabulary import instances, registry
+        from .vocabulary.contract import admission_refusal
+
+        try:
+            scope = link_module.entity_instance(
+                vault_root, project=arguments.get("project"), tags=arguments.get("tags"),
+                registry_scope=arguments.get("registry_scope"),
+            )
+            selected = instances.select(vault_root, entity_types_module.SPEC, scope)
+            if admission_refusal(vault_root, selected) is None:
+                active = registry.load(selected, vault_root).typed.active_ids
+                message += " The active entity types are " + ", ".join(active) + "."
+        except Exception as error:  # noqa: BLE001 - optional choices cannot change a known missing field
+            log.debug("Entity type choices unavailable (%s)", type(error).__name__)
+    from .cli_ops import OpError
+
+    return OpError("MISSING_ARGUMENT", message, remediation=f"Add {named} and call again.")
+
+
+def _missing_required_refusal(command_name: str) -> Callable[[Path, Mapping[str, Any]], Exception | None]:
+    """The request-only check of a grouped command whose operations declare required fields.
+
+    It judges only a field that every matching operation entry declares required and the call leaves null, with the
+    text the tool boundary gives the same call (`_validate_rendered_arguments`). It never judges an unexpected field:
+    a queued call carries its unset arguments as null.
+    """
+
+    def refusal_of(_vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+        from .cli_ops import INVALID_OPERATION_ARGUMENTS, OpError, argument_misfit_text
+
+        operations = operation_entries.OPERATIONS[command_name]
+        action = arguments.get(operations.selector)
+        matching = [entry for entry in operations.entries if entry.matches(action, arguments)]
+        misfits = [(sorted(key for key in entry.required if arguments.get(key) is None), entry) for entry in matching]
+        if not misfits or any(not missing for missing, _ in misfits):
+            return None
+        missing, entry = min(misfits, key=lambda item: len(item[0]))
+        return OpError(
+            INVALID_OPERATION_ARGUMENTS, argument_misfit_text(str(action), (), missing, entry.fields, entry.required)
+        )
+
+    return refusal_of
+
+
+_connection_missing_required = _missing_required_refusal("connect_memory")
+
+
+def _connect_required_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    return _entity_required_refusal(vault_root, arguments) or _connection_missing_required(vault_root, arguments)
+
+
 #: The request-only check of each command whose own arguments can condemn a save before it waits. The keys
 #: are the registry's own command names. A check decides from the arguments alone, except the one cached read of
 #: an insert's vault mode; a refusal may read the vault only to list the caller's choices.
@@ -18848,6 +18994,7 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
     operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
     "capture_source": _source_kind_refusal,
     "add": _source_kind_refusal,
+    "connect_memory": _connect_required_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
 })
 
 
@@ -18859,7 +19006,12 @@ def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mappi
     """
     if reserved := reserved_paths_module.reserved_preflight(command, arguments):
         return reserved_paths_module.mutation_refusal(reserved)
-    return refusal_before_waiting(command, vault_root, arguments)
+    if (refusal := refusal_before_waiting(command, vault_root, arguments)) is not None:
+        return refusal
+    # Queue-only: a direct call waits on the store thread too, and keeps the writer's per-row report.
+    if command.name == operation_entries.RECORDS.command:
+        return record_memory_module.queue_refusal(arguments)
+    return None
 
 
 def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
@@ -18931,7 +19083,7 @@ def _unreviewed_profile_observation_refusal(
     name = None if names_file else _bare_name(raw)
     refusal = None
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             resolver = None if names_file else find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
             if resolver is None and not names_file:
                 return None
@@ -18946,7 +19098,8 @@ def _unreviewed_profile_observation_refusal(
             )
     except semantic_writes_module.SemanticWriteError as error:
         refusal = observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
-    except Exception:  # noqa: BLE001 - a page that cannot be named or read, or a read past the budget, is the commit's to judge
+    # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
+    except (Exception, request_budget_module.ReadBudgetExhausted):  # noqa: BLE001 - a page that cannot be named or read, or a read past the budget, is the commit's to judge
         return None
     if refusal is None or budget.remaining() <= 0 or _frontmatter_save_in_flight(save_answer):
         return None
@@ -18959,9 +19112,21 @@ def _unreviewed_profile_observation_refusal(
     return refusal if changed is False else None
 
 
+def _episode_value_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    """The refusal that a recap's sensitivity class gets from the vault's registry, or None."""
+    try:
+        with request_budget_module.checking_budget(budget):
+            return episode_memory_module.sensitivity_refusal(vault_root, dict(arguments))
+    except request_budget_module.ReadBudgetExhausted:
+        return None
+    except Exception:  # noqa: BLE001 - a registry that cannot be read is the commit's to judge
+        return None
+
+
 #: The busy check of each command whose saves carry values that a collection declares: each reads the
 #: declaration within the budget it is given and answers the refusal its own commit would give, or None.
 _DECLARED_VALUE_REFUSALS = MappingProxyType({
+    "episode_memory": _episode_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     operation_entries.RECORDS.command: record_memory_module.value_refusal,
     operation_entries.PLANS.command: plan_memory_module.value_refusal,
     # The registry's own command names whose `note_type` argument the declared check resolves.
@@ -18987,7 +19152,7 @@ def _taken_evidence_name_refusal(vault_root: Path, arguments: Mapping[str, Any],
     arguments = _arguments_with_defaults(op_preserve_evidence, arguments)
     scope, category, filename = arguments["scope"], arguments["category"], arguments["filename"]
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+        with request_budget_module.checking_budget(budget):
             text = _evidence_text(
                 vault_root, scope=scope, category=category, filename=filename, content=arguments["content"],
                 description=arguments["description"], raw_protection=arguments["raw_protection"],
@@ -19004,7 +19169,8 @@ def _taken_evidence_name_refusal(vault_root: Path, arguments: Mapping[str, Any],
                 vault_root, scope=scope, category=category, sha256=text.digest, protected=text.raw_protection,
             ) is not False:
                 return None
-    except Exception:  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
+    # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
+    except (Exception, request_budget_module.ReadBudgetExhausted):  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
         return None
     if budget.remaining() <= 0 or save_answer.others_in_flight():
         return None
@@ -19073,6 +19239,7 @@ def _unknown_target_page_refusal(
     open_target: Callable[[Path, str], object],
     refusal_for: Callable[[Exception, str], Exception],
     by_stem: bool = False,
+    existing_refusal_code: str | None = None,
 ) -> Exception | None:
     """The refusal that a commit gives a target page that the vault does not hold, or None.
 
@@ -19090,7 +19257,10 @@ def _unknown_target_page_refusal(
     from . import write_intake
     from .cli_ops import find_or_create_note_steps
 
-    if not raw or memory_refs_module.names_reference(raw) or page_names_module.names_file(vault_root, raw):
+    if not raw:
+        return None
+    by_ref = memory_refs_module.names_reference(raw)
+    if existing_refusal_code is None and (by_ref or page_names_module.names_file(vault_root, raw)):
         return None
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
     if marker is None:
@@ -19099,36 +19269,61 @@ def _unknown_target_page_refusal(
     if _page_may_appear_in_flight(name):
         return None
     missing = None
+    existing = None
     near: list[tuple[str, str]] = []
     scanned_all = True
     try:
-        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
-            resolver = find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
-            if resolver is None:
-                return None
-            resolved = page_names_module.resolve_page(
-                vault_root, raw, prefer=page_names_module.prefer_editable, field=field, resolver_for=lambda: resolver,
-                by_stem=by_stem,
+        with request_budget_module.checking_budget(budget):
+            direct = existing_refusal_code is not None and (
+                by_ref or page_names_module.names_file(vault_root, raw)
             )
+            resolver = None
+            if by_ref:
+                # A cold reference may require a vault walk. The replay can do that work.
+                if memory_refs_module.parse_memory_ref(raw) is None:
+                    if memory_refs_module.has_ref_prefix(raw):
+                        return None
+                    resolved = page_names_module.resolve_reference(vault_root, raw)
+                else:
+                    resolved = memory_refs_module.owner_without_walk(vault_root, raw)
+                    if resolved is None:
+                        return None
+            else:
+                if not direct:
+                    if existing_refusal_code is not None and not find_module.writer_resolver_is_resident(vault_root):
+                        return None
+                    resolver = find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
+                    if resolver is None:
+                        return None
+                resolved = page_names_module.resolve_page(
+                    vault_root, raw, prefer=page_names_module.prefer_editable, field=field,
+                    resolver_for=lambda: resolver, by_stem=by_stem,
+                )
             try:
                 open_target(vault_root, resolved)
-            except Exception as error:  # noqa: BLE001 - only a missing page is refused here; the commit judges any other
-                if getattr(error, "code", None) in {"NOT_FOUND", "OLD_NOT_FOUND"}:
+            except Exception as error:  # noqa: BLE001 - the commit gives any other refusal
+                code = getattr(error, "code", None)
+                if not direct and code in {"NOT_FOUND", "OLD_NOT_FOUND"}:
                     missing = error
+                elif existing_refusal_code is not None and code == existing_refusal_code:
+                    existing = error
             if missing is not None:
                 # Half of what the call has left, so the scan never spends the budget that the refusal itself needs.
                 near, scanned_all = page_names_module.near_titles(
                     vault_root, resolver, raw,
                     budget_s=min(page_names_module.RESEMBLANCE_BUDGET_S, budget.remaining() / 2),
                 )
-    except Exception:  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
+    # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
+    except (Exception, request_budget_module.ReadBudgetExhausted):  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
         return None
-    if missing is None:
+    if missing is None and existing is None:
         return None
     if budget.remaining() <= 0 or _page_may_appear_in_flight(name):
         return None
     if write_intake.page_created_since(vault_root, marker, seconds=budget.remaining(), name=name) is not False:
         return None
+    if existing is not None:
+        return ValueError(_leaf_error_message(existing))
     if near:
         # The public tool shape names a page by its title everywhere, so a storage path would be the one place it leaks.
         by_title = capabilities_module.shows_links_by_title()
@@ -19162,10 +19357,11 @@ def _unknown_observed_page_refusal(vault_root: Path, arguments: Mapping[str, Any
 
 
 def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
-    """The `OLD_NOT_FOUND` refusal that a replacement's commit gives a predecessor that the vault does not hold, or None."""
+    """The commit's refusal of a missing or append-only predecessor, when its lookup is certain."""
     return _unknown_target_page_refusal(
         vault_root, str(arguments.get("old_path") or "").strip(), budget, field="old_path",
         open_target=replace_module.require_predecessor_page,
+        by_stem=True, existing_refusal_code="INVALID_REPLACE",
         refusal_for=lambda error, remediation: ValueError(f"{_leaf_error_message(error)} Remediation: {remediation}"),
     )
 
@@ -19862,6 +20058,17 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         {"public_title": "Read a review item's context", "surface": "primary", "actions": ("review", "ask"), "first_run_safe": True},
     ),
     (
+        "dismiss_saves",
+        op_dismiss_saves,
+        1,
+        True,
+        False,
+        None,
+        _MCRC,
+        (),
+        {"public_title": "Prepare dismissal of named saves", "surface": "primary", "actions": ("review",), "first_run_safe": False},
+    ),
+    (
         "triage_memory",
         op_triage_memory,
         1,
@@ -20141,7 +20348,7 @@ def _validate_rendered_arguments(name: str, action: object, arguments: Mapping[s
     misfits = [
         (
             set(arguments) - entry.fields,
-            {key for key in entry.required if arguments.get(key) is None},
+            operation_entries.missing_boundary_fields(entry.action, entry.required, arguments),
             entry,
         )
         for entry in matching
