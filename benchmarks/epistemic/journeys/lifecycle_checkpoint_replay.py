@@ -66,6 +66,27 @@ RETRIEVAL_PROFILE_PINS = (
     "EVERMATTER_DISABLE_RELEVANCE_CHECK",
     "EVERMATTER_DISABLE_RANKING_CONFIG",
 )
+# The recorder dates an episode by the clock, so a case's past session gets its own time through that clock alone.
+SEED_EPISODE = """
+import asyncio, datetime, json, os, sys, types
+from pathlib import Path
+from fastmcp import Client
+from evermatter import episode_memory, layout, server
+when = datetime.datetime.fromisoformat(sys.argv[1])
+class Clock(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return when if tz is None else when.astimezone(tz)
+episode_memory.dt = types.SimpleNamespace(**{**vars(datetime), "datetime": Clock})
+layout.bind(Path(os.environ["EVERMATTER_VAULT_PATH"]))
+server.load_dotenv = lambda *a, **k: None
+async def main():
+    async with Client(server.build_server(require_auth=False)) as client:
+        result = await client.call_tool("save_episode", json.loads(sys.argv[2]))
+        if result.is_error:
+            raise SystemExit(str(result.content))
+asyncio.run(main())
+"""
 WARM_INDEXES = """
 import os
 from pathlib import Path
@@ -138,6 +159,11 @@ def prepare(case: Mapping[str, Any], arm: str, run: Path, *, embeddings: bool = 
         target = work / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
+    for seeded in case.get("episodes") or ():
+        subprocess.run(
+            [python, "-c", SEED_EPISODE, seeded["recorded"], json.dumps(seeded["save"])],
+            check=True, capture_output=True, env=env, timeout=600,
+        )
     # The cases measure an agent against memory as a running install serves it, so every index it reads is built
     # before the client starts: a cold first call would leave the keyword lane and the link graph empty in both arms.
     subprocess.run([python, "-c", WARM_INDEXES], check=True, capture_output=True, env=env, timeout=600)
