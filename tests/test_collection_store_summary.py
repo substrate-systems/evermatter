@@ -305,23 +305,6 @@ def test_a_renamed_saved_view_retires_its_old_summary_page(store):
     assert not (store.root / old).exists()
 
 
-def test_a_summary_row_that_holds_a_removed_field_only_empty_loses_it_in_the_revise(store):
-    """A summary row has no view file to rewrite; the rewrite must still publish through the summary pages."""
-    legacy = "    legacy: {type: string}\n"
-    declared = summary_text(manifest_text().replace("    count: {type: integer}\n", "    count: {type: integer}\n" + legacy))
-    store.create_collection(manifest_path(), declared, why="create", scaffold=False)
-    _evidence(store.root)
-    bulk(store, [{"title": "Blank", "legacy": "", "count": 1}, {"title": "Kept", "count": 2}])
-    store.reconcile_views()
-    store.revise_collection(CID, manifest_text=declared.replace(legacy, ""), why="drop legacy", **guards(store))
-    store.reconcile_views()
-    store.reconcile_views()
-    assert sorted(values["title"] for _, values in typed_storage.collection_values(store.connection, CID)) == ["Blank", "Kept"]
-    assert all("legacy" not in values for _, values in typed_storage.collection_values(store.connection, CID))
-    assert sorted(version for (version,) in store.connection.execute("SELECT MAX(row_version) FROM item_rows GROUP BY row_id")) == [1, 2]
-    assert {state for (state,) in store.connection.execute("SELECT state FROM projection_state")} == {"current"}
-
-
 ROUTES = ["revise-items", "revise-summary", "edit-back-items", "edit-back-summary"]
 
 

@@ -66,7 +66,6 @@ from . import (
     reference_declarations,
     reference_index,
     references,
-    removed_fields,
     rollups,
     schema,
     source_dependencies,
@@ -3963,20 +3962,18 @@ class CollectionWriter:
         if declared.kind == "intended":
             planning.require_planning_profile(proposed)
         newly_required = records._newly_required(current, proposed)
-        removal = removed_fields.Removal(current, proposed)
         plans = {
-            key: self._validate(proposed, declared, key, removal.admit(key, values), operation="revise",
-                                validate_graph=False, written=newly_required)
+            key: self._validate(proposed, declared, key, values, operation="revise", validate_graph=False,
+                                written=newly_required)
             for key, values in typed_storage.collection_values(self.connection, current.collection_id)
         }
-        removal.refuse()
         for name in declared.validators:
             types.named_validator(name).validate(proposed, plans, write=None)
         metadata = governance.manifest_metadata(
             manifest_text, vault_root=self.root, carried=self._stored_floor(current.collection_id))
         row_metadata = {key: governance.row_metadata(proposed.schema, values, metadata)
                         for key, values in plans.items()}
-        return proposed, mode_change, plans, metadata, row_metadata, removal.emptied
+        return proposed, mode_change, plans, metadata, row_metadata
 
     def manifest_text(self, collection):
         """The collection's current manifest and the text the store holds for it: what an additive revision edits."""
@@ -4006,40 +4003,13 @@ class CollectionWriter:
         """Return current guards for a valid proposal without writer admission or side effects."""
         with self.read_snapshot(mutation=True):
             row, current, declared = self._collection(collection)
-            proposed, _mode, _plans, _metadata, _rows, _emptied = self._prepare_revision(
-                current, declared, manifest_text)
+            proposed, _mode, _plans, _metadata, _rows = self._prepare_revision(current, declared, manifest_text)
             return records._with_warnings(
                 {"valid": True,
                  "lifecycle_guards": {"expected_manifest_hash": current.manifest_version.hash,
                                       "expected_container_hash": self._container(row)},
                  "normalized_contract": records._normalized_manifest_contract(proposed)},
                 records.ignored_recipe_warnings(proposed))
-
-    def _drop_emptied_fields(self, manifest, emptied, why):
-        """Write each row that held a removed field only as an empty value as its next version, without that field.
-
-        Each is an ordinary update under the manifest still in force, so its history, indexes and view stay
-        consistent; the revise that follows removes the field from the schema in the same transaction. The revise
-        event cannot carry these rows itself: history verifies a non-bulk event against its first effect only.
-        """
-        cid = manifest.collection_id
-        for key, values in sorted(emptied.items()):
-            before = self._item(cid, key)
-            row = self._collection_row(cid)
-            payload = tokens.payload_hash(manifest.schema.version, key, values, before["body"])
-            txn = self._txn(
-                row, manifest, "update", why, None,
-                request_digest("update", cid, {"item_key": key, "payload_hash": payload, "why": why}),
-                effects={"key": key, "payload_hash": payload, "sources": []},
-                _source_inputs=[version_sources.effect_input(key, payload, before["body"], before)])
-            after_item = self._write_item(manifest, key, values, before["body"], before["view_path"], txn,
-                                          before, None, [])
-            receipt = records._result(
-                operation="update", manifest=manifest, key=key, before_item_hash=self._version(before),
-                after_item_hash=after_item, before_container_hash=self._container(row),
-                after_container_hash=self._advance(txn), affected_paths=_affected(manifest, before["view_path"]),
-                payload_hash=None, outcome="committed", audit_correlation=txn["transition_id"])
-            self._insert_txn(txn, receipt)
 
     def revise_collection(
         self,
@@ -4069,14 +4039,14 @@ class CollectionWriter:
             row, current, declared = self._collection(collection)
             records._expect_hash(expected_manifest_hash, current.manifest_version.hash, "manifest")
             records._expect_hash(expected_container_hash, self._container(row), "container")
-            proposed, mode_change, plans, metadata, row_metadata, emptied = self._prepare_revision(
+            proposed, mode_change, plans, metadata, row_metadata = self._prepare_revision(
                 current, declared, manifest_text)
             # Unchanged row inputs and governance retain their immutable original manifest's render proof.
             # Capture before replacing governance; held views lack that original-manifest chain.
             self._preflight_views([current.path, *(path for key, path, before in self.connection.execute(
                 "SELECT item_key,view_path,governance_json FROM items "
                 "WHERE collection_id=? AND view_path IS NOT NULL", (current.collection_id,),
-            ) if row_metadata[key] != before or key in emptied), *(path for (path,) in self.connection.execute(
+            ) if row_metadata[key] != before), *(path for (path,) in self.connection.execute(
                 "SELECT view_path FROM held_candidates WHERE collection_id=?", (current.collection_id,),
             ))])
             if mode_change and (self._publication.pending
@@ -4084,10 +4054,6 @@ class CollectionWriter:
                                 or summary.publication_outstanding(self.connection, current.collection_id)):
                 # Preflight can hold an offline edit; an unclassified edit or unpublished view also keeps the mode.
                 raise summary.mode_change_refused(current.view_mode, proposed.view_mode)
-            if emptied:
-                self._drop_emptied_fields(current, emptied, why)
-                # The rewrites advanced the chain: the revise follows the last of them.
-                row = self._collection_row(current.collection_id)
             txn = self._txn(row, proposed, "revise", why, identity, digest)
             self._manifest(proposed, manifest_text, txn["manifest_version_after"], txn["txn_id"])
             reference_index.revise(
