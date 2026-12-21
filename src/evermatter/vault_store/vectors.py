@@ -130,7 +130,7 @@ def _withheld(vault_root: Path, index: EmbeddingIndex) -> Withheld:
     if not index.path.exists():
         return NOTHING_WITHHELD  # no sidecar, no rows to serve
     with index.store_record() as record, read.snapshot(vault_root) as view:
-        cursor = _cursor(record)
+        cursor = current_cursor(record)
         seq = _followed_seq(view, cursor)
         if seq is None:
             stored = {meta.path: _basis(meta) for meta in view.pages()}
@@ -161,7 +161,7 @@ def _proves(stamp: StoreStamp | None, basis: str | None) -> bool:
     return stamp is not None and not stamp.owed and basis is not None and stamp.sha256 == basis
 
 
-def _cursor(record: StoreRecord) -> tuple[int, int] | None:
+def current_cursor(record: StoreRecord) -> tuple[int, int] | None:
     """The sidecar's cursor, or None when its picture stamps were cut with other picture terms.
 
     None makes `_followed_seq` call for a census, and `_basis` then names the picture pages whose
@@ -189,6 +189,22 @@ def _basis(meta: read.PageMeta) -> str:
             frontmatter = None
         pictured = _PICTURED[meta.sha256] = isinstance(frontmatter, dict) and picture_terms.is_picture(frontmatter)
     return stamp_basis(meta.sha256, picture_terms.PICTURE_TERMS_VERSION if pictured else None)
+
+
+def proves_page(stamp: StoreStamp | None, meta: read.PageMeta) -> bool:
+    """Check the same basis for deferred release and for the installed rehearsal as for recall."""
+    return _proves(stamp, _basis(meta))
+
+
+def current_page_hashes(root: Path, index: EmbeddingIndex, paths: set[str]) -> dict[str, str]:
+    """Return byte hashes only where the vector stamp still proves the page and its current terms."""
+    with read.snapshot(root, join_request=False) as view:
+        metadata = view.page_metas(paths)
+    stamps = index.store_stamps(paths)
+    return {
+        path: meta.sha256 for path, meta in metadata.items()
+        if proves_page(stamps.get(path), meta)
+    }
 
 
 def owned(path: str) -> bool:
@@ -322,7 +338,7 @@ def drain(
 
 def _plan(vault_root: Path, index: EmbeddingIndex, audit_rows: int) -> _Plan:
     with index.store_record() as record:
-        cursor = _cursor(record)
+        cursor = current_cursor(record)
     with read.snapshot(vault_root) as view:
         seq = _followed_seq(view, cursor)
         if seq is None:
