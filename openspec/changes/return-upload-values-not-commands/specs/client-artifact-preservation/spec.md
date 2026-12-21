@@ -18,12 +18,13 @@ An upload reply, a download reply and an import reply SHALL return values and SH
 #### Scenario: A download names its path and no command
 
 - **WHEN** an agent asks a Cloud cell for an original that needs the signed-in download
-- **THEN** the reply carries the file's `path` as a value and carries no `next_step` command
+- **THEN** the reply carries, for each file, a `download` object with `url`, `ticket` and `name`, and carries no `next_step` command
+- **AND** the vault path appears only as data of the artifact, never as a value of a command
 
 #### Scenario: Images are not shown here
 
 - **WHEN** an agent asks a Cloud cell to show an image and the cell cannot
-- **THEN** the refusal says that images are not shown here and carries the file's `path` as a value, and it names no command
+- **THEN** the refusal says that images are not shown here and carries the file's `path` as data, and it names no command
 
 ### Requirement: Server text names no command to run
 
@@ -32,7 +33,7 @@ No text that a server returns on the upload, download and import paths SHALL tel
 #### Scenario: A walk over text values
 
 - **WHEN** a test walks every text value of the replies, errors, tool descriptions and goals that the upload, download and import paths return, on a personal server, on a Cloud cell and through the gateway
-- **THEN** no value names `evermatter attach`, `evermatter import`, `evermatter cloud`, `uvx`, `sh -c`, `curl` or a shell line
+- **THEN** no value names `evermatter attach`, `evermatter import`, `evermatter cloud`, `uvx`, `sh -c`, `curl`, `next_step`, the phrase "run its" or a shell line
 
 #### Scenario: A command outside these paths
 
@@ -77,7 +78,7 @@ An upload reply SHALL carry `send` with `url` and `ticket` and nothing else. It 
 
 ### Requirement: One packaged block sends every upload
 
-The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenced code block of a reference `.md`. On first use the skill SHALL tell the agent to copy the block from the plugin's own text into a private file and run it with arguments. The block SHALL send a file within the packaged one-request limit in one request and a larger file in tus 1.0.0 parts. It SHALL have no length cap. The block's order and its fallback follow "A large file tries parts first".
+The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenced code block of a reference `.md`. On first use the skill SHALL tell the agent to copy the block from the plugin's own text into a private file and run it with arguments. The block SHALL send a file in one request or in tus 1.0.0 parts. It SHALL have no length cap. The order of the two follows "The packaged limit is a first guess" and "Only a 413 after refused parts is final".
 
 #### Scenario: A small file goes in one request
 
@@ -91,39 +92,78 @@ The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenc
 - **THEN** the second run sends only the parts after the server's offset, prints the saved answer and exits 0
 - **AND** the receipt's SHA-256 equals the file's
 
-### Requirement: A large file tries parts first
+### Requirement: The packaged limit is a first guess
 
-A file above the packaged one-request limit SHALL go in parts first. When the create is refused with 404 or 403, the block SHALL try one request with the same ticket, and the server's own limit SHALL decide. A 413 SHALL be final: the block SHALL exit with a distinct code that the skill names.
+The one-request limit is owner configuration (`EVERMATTER_UPLOAD_MAX_BYTES`, `EVERMATTER_UPLOAD_EDGE_MAX_BYTES` and the ticket's `max_bytes`). The packaged limit SHALL be only the block's first guess. A file above it SHALL go in parts first. A file within it SHALL go in one request, and a 413 there SHALL send it in parts while the ticket is usable and parts were not refused. A ticket with the `exomem-upload-resumable:` prefix SHALL always go in parts.
 
-#### Scenario: A large file for a login that cannot open parts
+#### Scenario: A file below the packaged limit on a lowered server limit
+
+- **WHEN** a server's limit is set below the packaged limit and a file lies between the two
+- **THEN** the one-request send answers 413 and the block sends the file in parts with the same ticket
+- **AND** the file is saved
+
+#### Scenario: A resumable ticket with a small file
+
+- **WHEN** the ticket carries the `exomem-upload-resumable:` prefix and the file is 1 MiB
+- **THEN** the block creates a session and sends parts, and makes no one-request send
+
+#### Scenario: A file above the packaged limit
+
+- **WHEN** the file is above the packaged limit
+- **THEN** the block creates a session first
+
+### Requirement: Only a 413 after refused parts is final
+
+When the create is refused with 404 or 403, the block SHALL send the file in one request with the same ticket, and the server's own limit SHALL decide. A 413 after that refusal SHALL be final. The block SHALL then print the body, exit with a distinct code that the skill names, and the skill SHALL say "this server cannot take a file this large yet". No file that the server can take in parts SHALL end in that code.
+
+#### Scenario: A login that cannot open parts
 
 - **WHEN** a login that is not the owner's sends a file above the packaged limit, and the create answers 403
 - **THEN** the block tries one request with the same ticket, and the server's own limit decides
 - **AND** a server with a raised limit saves the file
 
-#### Scenario: A large file on a cell with sessions off
+#### Scenario: A cell with sessions off
 
-- **WHEN** the create answers 404 because the cell has sessions off
-- **THEN** the block tries one request, and the cell's own limit refuses it with a 413 before any byte moves
+- **WHEN** the create answers 404 because the cell has sessions off, and the file is above the gateway's limit
+- **THEN** the block tries one request, and the gateway answers 413 before the cell sees the file
 
 #### Scenario: A 413 is final
 
-- **WHEN** the server answers 413 to a one-request send
-- **THEN** the block prints the server's body, exits with a distinct code that the skill names, and tries nothing else
+- **WHEN** the one-request send answers 413 after the create was refused
+- **THEN** the block prints the body, exits with the distinct code, and tries nothing else
 - **AND** the skill says "this server cannot take a file this large yet"
 
 ### Requirement: The run command checks the block's digest
 
-The skill's run command SHALL carry the SHA-256 of the packaged block and SHALL check the private file's digest against it before it runs the file. A plugin update changes the digest.
+The skill's run command SHALL carry the SHA-256 of the packaged block in its normal form: LF line endings and exactly one final newline. It SHALL strip carriage returns and ensure one final newline in the private file, hash it, and run it only on a match. A plugin update changes the digest.
 
 #### Scenario: A stale or miscopied file
 
-- **WHEN** the private file's SHA-256 differs from the digest that the run command carries, as after a plugin update
-- **THEN** the run command runs nothing, and the agent copies the block again from the plugin's text
+- **WHEN** the private file's normal-form SHA-256 differs from the digest that the run command carries, as after a plugin update
+- **THEN** the run command runs nothing, and the agent copies the block again once from the plugin's text
+
+#### Scenario: A file that a client wrote with CRLF
+
+- **WHEN** a client's file tool wrote the block with CRLF line endings or no final newline
+- **THEN** the run command normalises the file and the digest matches
+
+### Requirement: A second mismatch stops the agent
+
+After a second digest mismatch the agent SHALL stop and tell the person, in plain words, that it could not set up the uploader. The run command, and not the block, SHALL print "Not kept this time: this sandbox has no sha256sum or shasum." when it finds neither tool, before any digest check. No copy SHALL loop, and no other failure SHALL look like a mismatch.
+
+#### Scenario: Two mismatches
+
+- **WHEN** the digest check fails again after the agent copied the block a second time
+- **THEN** the agent sends nothing, and tells the person that it could not set up the uploader
+
+#### Scenario: The sandbox has no hash tool
+
+- **WHEN** the shell has neither `sha256sum` nor `shasum`
+- **THEN** the run command prints the sentence, sends nothing and asks for no second copy
 
 ### Requirement: Server values reach the shell as one checked word
 
-The skill text SHALL write each full command and put each server value in single quotes. The block SHALL check each value's shape before it uses the value: `url` is `https`, or `http` to a loopback host, and `ticket` matches the ticket's closed format. A value that fails SHALL end the run before any byte moves. No server value SHALL reach a shell except as one single-quoted, shape-checked word.
+The skill text SHALL write each full command and put each server value in single quotes. Each value in an upload or download command SHALL be an address, a token or a saved name. The block SHALL check each value's shape before it uses the value: `url` is `https`, or `http` to a loopback host, and `ticket` matches the ticket's closed format. A value that fails SHALL end the run before any byte moves. No server value SHALL reach a shell except as one single-quoted, shape-checked word.
 
 #### Scenario: A value with shell syntax
 
@@ -227,18 +267,13 @@ The one-request branch SHALL exit 0 on HTTP 201 or 202 and read `Exomem-Upload-S
 
 ### Requirement: The block's own exits print one plain sentence
 
-Each exit that the block takes without a server answer SHALL print one plain sentence. An exit before any byte moves SHALL lead with "Not kept this time:" and name the cause: no `curl`, no hash tool, a file that cannot be read, a file that changed or a value that failed its check. When `curl` cannot reach the host, the block SHALL exit with a distinct code that the skill names and print "Could not reach Evermatter." An exit after bytes moved SHALL print "Whether it was saved is not known yet."
+Each exit that the block takes without a server answer SHALL print one plain sentence. An exit before any byte moves SHALL lead with "Not kept this time:" and name the cause: no `curl`, a file that cannot be read, a file that changed or a value that failed its check. When `curl` cannot reach the host, the block SHALL exit with a distinct code that the skill names and print "Could not reach Evermatter." An exit after bytes moved SHALL print "Whether it was saved is not known yet."
 
 #### Scenario: The host cannot be reached
 
 - **WHEN** `curl` cannot connect to the host before any byte moves
 - **THEN** the block exits with the distinct code and prints "Could not reach Evermatter."
 - **AND** it never prints "not known yet"
-
-#### Scenario: The sandbox has no hash tool
-
-- **WHEN** the shell has neither `sha256sum` nor `shasum`
-- **THEN** the block sends nothing and prints "Not kept this time: this sandbox has no sha256sum or shasum."
 
 #### Scenario: The connection drops after bytes moved
 
@@ -262,7 +297,7 @@ The block SHALL take a lock folder in its private folder that records its proces
 
 ### Requirement: A cell with sessions off takes a file within one request
 
-A Cloud cell that does not serve upload sessions SHALL take a file within one request's limit. It SHALL answer a session create with 404. It SHALL refuse a one-request send above its limit with a 413 before any byte moves, and an `outcome` that says the cell cannot take a file this large yet. The refusal SHALL name no command and SHALL leave the ticket usable.
+A Cloud cell that does not serve upload sessions SHALL take a file within one request's limit and SHALL answer a session create with 404. The Cloud gateway SHALL refuse a one-request send above 101 MiB with a 413 before the cell sees it, with the sentence of `_CLOUD_TOO_LARGE` in an `outcome`. The refusal SHALL name no command and SHALL leave the ticket usable.
 
 #### Scenario: A small file on a cell with sessions off
 
@@ -272,8 +307,8 @@ A Cloud cell that does not serve upload sessions SHALL take a file within one re
 #### Scenario: A large file on a cell with sessions off
 
 - **WHEN** an agent sends a file above one request's limit to that cell
-- **THEN** the block tries parts, gets 404, tries one request, and gets the 413 with its `outcome`
-- **AND** no byte moves, the ticket stays usable, and the block exits with the distinct code
+- **THEN** the block tries parts, gets 404, tries one request, and the gateway answers 413 with its `outcome`
+- **AND** the cell sees no byte, the ticket stays usable, and the block exits with the distinct code
 
 ### Requirement: An older skill is told to update
 
@@ -317,19 +352,39 @@ The Cloud gateway SHALL answer each upload refusal that it makes itself with a J
 - **WHEN** the gateway answers 401 for the ticket at create
 - **THEN** the body leads with "Evermatter Cloud refused this upload ticket." and says that the upload may have been saved
 
+### Requirement: A download reply issues one ticket for each file
+
+A Cloud download reply SHALL carry, for each file, a `download` object with `url`, `ticket` and `name`. The server SHALL issue the ticket for the owner, bind it to the vault path, the address and the saved name, and spend it once. The vault path SHALL NOT reach a shell.
+
+#### Scenario: One ticket for one file
+
+- **WHEN** the owner asks for an original and the reply issues a ticket
+- **THEN** the ticket downloads that file once, under that name, and a second use is refused
+
+#### Scenario: A ticket for another path or name
+
+- **WHEN** a request presents the ticket with another path or another saved name
+- **THEN** the route refuses it and sends no byte
+
+#### Scenario: An apostrophe in a vault path
+
+- **WHEN** a vault path holds an apostrophe
+- **THEN** the command carries only the ticket's `url`, `ticket` and `name`, so the apostrophe is harmless
+
 ### Requirement: Cloud downloads and imports name a pinned command in skill text
 
-The skill SHALL write the full `uvx evermatter@<exomem-release>` command for `cloud download` and `cloud import`. Packaging SHALL fill `<exomem-release>` with the package's own release. A download command SHALL pass the vault `path` as one single-quoted word that the skill has checked, and SHALL use `--out` with a folder that the skill names. The CLI SHALL refuse an unsafe name that the file would be saved under. No server reply SHALL return the command.
+The skill SHALL write the full `uvx evermatter@<exomem-release>` command for `cloud download` and `cloud import`. Packaging SHALL fill `<exomem-release>` with the package's own release. A download command SHALL carry only `url`, `ticket` and the saved name, each single-quoted and shape-checked, and SHALL use `--out` with a folder that the skill names. No server reply SHALL return the command.
 
 #### Scenario: The skill names a download
 
 - **WHEN** packaging builds the skill
-- **THEN** the download text names the pinned command with the real release, the single-quoted `path`, the folder and `--out`, and the install lint accepts it
+- **THEN** the download text names the pinned command with the real release, the three quoted values, the folder and `--out`, and the install lint accepts it
 
-#### Scenario: An unsafe saved name
+#### Scenario: A saved name with a slash
 
-- **WHEN** the name that the file would be saved under holds a slash or is not a plain name
-- **THEN** the CLI refuses it with `FILE_NAME_UNAVAILABLE`, and the skill tells the person
+- **WHEN** a file's saved name contains a slash
+- **THEN** the skill skips that file and tells the person which file it skipped
+- **AND** the CLI also refuses an unsafe name with `FILE_NAME_UNAVAILABLE`
 
 #### Scenario: An unpinned install
 

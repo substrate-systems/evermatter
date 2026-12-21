@@ -4,7 +4,7 @@ An upload reply today tells the agent to run text. The text takes these forms.
 
 - The save reply's `send.shell` fetches a sender script from `GET /upload/sessions/sender`, checks its SHA-256 and runs it. A Cloud cell without sessions returns an inline line instead.
 - `upload_files` returns `shell` lines for its open, send and check steps, a batch `shell` and `cli`, and a `recipe` link.
-- The Cloud download reply returns `next_step`, and the image-view error names a command.
+- The Cloud download reply returns `next_step`, which also appears in the `read_instructions` goal at `commands.py` near line 2426 ("otherwise run its `next_step`"), and the image-view error names a command.
 - The gateway's import view returns `cli_argv`, `argv_folder` and `argv_zip`.
 - Refusal texts (`UPLOAD_LANE_UNAVAILABLE`, `INVALID_UPLOAD_HANDOFF`), the upload `instead` hints, the `read_instructions` goals and tool descriptions name commands.
 
@@ -47,7 +47,7 @@ Every upload, download and import reply returns values and never a command or sc
 - `save_source` and `save_evidence` with `upload`;
 - `upload_files` and its batch form;
 - `transfer_artifact` with operation `upload`;
-- the Cloud download reply's `next_step` and the image-view error;
+- the Cloud download reply's `next_step`, which a `download` object per file replaces, and the image-view error;
 - the gateway's import and status views, including `cli_argv`, `argv_folder` and `argv_zip`.
 
 An upload returns `send = {url, ticket}`, plus `page` beside it where the lane has a send page. It carries no `path` and no `part_bytes`. The agent's text or the person names the file. Packaging fills the part size into the block from `upload_sessions.py`.
@@ -60,8 +60,10 @@ Reason: a reviewer can read text that ships in the package. It cannot read text 
 
 The skill package holds one upload block in a fenced code block of a reference `.md` that the plugin ships. On first use the skill tells the agent to copy the block from the plugin's own text into a private file, then run it with arguments. The block is POSIX `sh` and `curl`. It has no length cap. It has two branches:
 
-1. A file within the packaged one-request limit goes in one request: a multipart `POST` to the ticket's upload URL. The block takes the file name that a plain ticket needs, and the ticket's lane, as arguments.
-2. A file above that limit goes in tus 1.0.0 parts first, as in the steps below. When the server refuses the create with 404 (the gateway with sessions off) or 403 (a login that is not the owner), the block tries one request with the same ticket, and the server's own limit decides. A 413 is final: the block exits with a distinct code, and the skill says "this server cannot take a file this large yet".
+1. A file within the packaged one-request limit goes in one request: a multipart `POST` to the ticket's upload URL. The block takes the file name that a plain ticket needs, and the ticket's lane, as arguments. When the server answers 413, the ticket is usable and parts were not refused yet, the block sends the file in parts.
+2. A file above that limit goes in tus 1.0.0 parts first, as in the steps below. A ticket with the `exomem-upload-resumable:` prefix always goes in parts, whatever the file's size. When the server refuses the create with 404 (the gateway with sessions off) or 403 (a login that is not the owner), the block sends one request with the same ticket, and the server's own limit decides.
+
+The one-request limit is owner configuration (`EVERMATTER_UPLOAD_MAX_BYTES`, `EVERMATTER_UPLOAD_EDGE_MAX_BYTES` and the ticket's `max_bytes`). The packaged 100 MiB is only the block's first guess. A 413 is final only after parts were refused. The block then exits with a distinct code, and the skill says "this server cannot take a file this large yet". The invariant: no file that the server can take in parts ends in that sentence.
 
 The parts branch, in steps:
 
@@ -88,7 +90,7 @@ The block prints the JSON, which carries the `file` handle or the `receipt` that
 
 How each server value reaches the shell. The skill text writes each full command. A server value enters it as one single-quoted word. The block checks the shape of each value before use: `url` is `https`, or `http` to a loopback host, and `ticket` matches the ticket's closed format. A value that fails the check ends the run with a plain sentence and sends nothing.
 
-The listed Claude edition admits only `.md`, `.txt`, `.json`, `.yaml` and image files (`cloud_plugins.py`). The block therefore lives in a Markdown file. Packaging fills the block's SHA-256 into the skill's run command, and that command checks the private file's digest before it runs the file. After a plugin update the digest changes, so a copy from the old release fails the check and the agent copies the block again. Packaging fills the block's protocol constants from `upload_sessions.py`: the tus version, the header names, the metadata keys, the state header, the one-request limit and the part size. Each constant lives once. The one-request limit only picks the order of the two branches. The server's own limit still decides.
+The listed Claude edition admits only `.md`, `.txt`, `.json`, `.yaml` and image files (`cloud_plugins.py`). The block therefore lives in a Markdown file. Packaging fills the block's SHA-256 into the skill's run command. The hashed form is the block with LF line endings and exactly one final newline. The run command strips carriage returns, ensures one final newline, hashes the private file and runs it only on a match. After a plugin update the digest changes, so a copy from the old release fails the check and the agent copies the block once more. After a second mismatch the agent stops and tells the person, in plain words, that it could not set up the uploader. The run command, not the block, prints the missing-hash-tool sentence, so no failure looks like a mismatch and no copy loops. Packaging fills the block's protocol constants from `upload_sessions.py`: the tus version, the header names, the metadata keys, the state header, the one-request limit and the part size. Each constant lives once. The packaged limit only picks the order of the two branches. The server's own limit still decides.
 
 ### D3. The sender stays for one release
 
@@ -100,11 +102,17 @@ Reason: a line that an older cell issued up to 900 seconds before it moved still
 
 ### D4. Cells with sessions off
 
-A cell with sessions off takes a file within one request's limit by the block's first branch, so no cell loses uploads. For a larger file the block tries parts, gets 404 from the create, and tries one request. The cell's own limit then refuses it with a 413 and an `outcome` that says the cell cannot take a file this large yet. The refusal comes before any byte moves, and the ticket stays usable. The block exits with the distinct code of D2. There is no second client path.
+A cell with sessions off takes a file within one request's limit by the block's first branch, so no cell loses uploads. For a larger file the block tries parts, gets 404 from the create, and sends one request. The Cloud gateway refuses a file over 101 MiB before the cell sees it, with the sentence of `_CLOUD_TOO_LARGE` and a 413. The ticket stays usable. The block exits with the distinct code of D2. There is no second client path.
 
-### D5. Pinned commands
+### D5. Pinned commands and download tickets
 
-Cloud downloads and imports name a pinned `uvx evermatter@<exomem-release>` command in skill text. The server never returns it. Packaging fills `<exomem-release>` from `package_skills.release_version()`. For a download the skill's command passes the vault `path` from the reply as one single-quoted word, after the skill checks that it holds no single quote and no control character. `--out` names the folder in the skill's own text. The slash rule applies to the name that the file is saved under, and the CLI already refuses an unsafe name (`cloud_download_client.py` lines 87 to 99). The download reply returns the file's `path` as a value. The image-view error says that images are not shown here and carries the `path`.
+Cloud downloads and imports name a pinned `uvx evermatter@<exomem-release>` command in skill text. The server never returns it. Packaging fills `<exomem-release>` from `package_skills.release_version()`.
+
+The vault path never reaches a shell. The download reply carries, for each file, a `download` object with `url`, `ticket` and `name`. The server issues the ticket for the owner, binds it to the vault path, the address and the saved name, and spends it once, as it does for an upload ticket. The command carries only `url`, `ticket` and the saved name, each single-quoted and shape-checked, and `--out` names the folder in the skill's own text. The skill skips a file whose saved name contains a slash and tells the person which file it skipped. The CLI also refuses an unsafe name (`cloud_download_client.py` lines 87 to 99). An apostrophe in a vault path is harmless, because the path is never quoted. The image-view error says that images are not shown here and carries the `path` as data.
+
+The invariant: every value in an upload or download command is an address, a token or a saved name.
+
+No ticketed download route exists today. The cell's `/download` routes (`server_transfer.py` lines 2465 and 3504) take the owner's sign-in only. Tasks 1.2 and 2.4 add the ticket.
 
 Reason: the directory allows a command in the plugin's own text where the server fills only a value. Whether Claude's rule admits a pinned `uvx` command is open question 5.
 
@@ -128,7 +136,7 @@ The maintainer can contest each ruling.
 
 ### R1. No change to who can open a session
 
-Parts stay owner-only, as today. For a file above the packaged limit, a login that is not the owner's gets 403 at create, and the block tries one request. The server's own limit decides, so that login keeps files above 100 MiB on a server with a raised limit. This change touches no isolation rule.
+Parts stay owner-only, as today. For a file above the packaged limit, a login that is not the owner's gets 403 at create, and the block tries one request. The server's own limit decides, so that login keeps files above the packaged limit on a server with a raised limit. This change touches no isolation rule.
 
 ### R2. The block takes a lock
 
@@ -144,7 +152,7 @@ The contract file is unchanged in this change. The follow-up removes `sender`, o
 
 ## Proof plan
 
-The workflow this change alters is "an agent keeps a file from its disk". The one highest-level check is task 7.1. It extracts the block from the built package and runs it with a real `sh` and a real `curl` against a loopback server and a gateway double. It cuts the send, waits past the ticket's expiry and resumes. A file of about 100 MiB in four parts is enough for this local proof. A reply-shape test (task 7.2) walks keys and text values. A real-model run on a personal server (task 7.3) covers the model-facing text, and the live Cloud proof of task 8.4 covers the Cloud path. The real-model run matters because the agent copies the block and a model can miscopy it.
+The workflow this change alters is "an agent keeps a file from its disk". The one highest-level check is task 7.1. It extracts the block from the built package and runs it with a real `sh` and a real `curl` against a loopback server and a gateway double. It cuts the send, waits past the ticket's expiry and resumes. A file of 120 MiB in four parts of 32 MiB, each under the gateway's 101 MiB per request, is enough for this local proof, and each such check reads that a session was created. A reply-shape test (task 7.2) walks keys and text values. A real-model run on a personal server (task 7.3) covers the model-facing text, and the live Cloud proof of task 8.4 covers the Cloud path. The real-model run matters because the agent copies the block and a model can miscopy it.
 
 ## Field map for the installed end-to-end proof
 
@@ -154,8 +162,8 @@ The uploads owner keeps an installed end-to-end proof. These moves change what t
 |---|---|---|
 | Upload reply `send` | `shell`, `run`, `path` and `part_bytes` | `url` and `ticket`; `shell` and `run` are gone |
 | `upload_files` steps, batch and docs | `shell` steps, batch `shell` and `cli`, `recipe` | one `send` per item; the three fields are gone |
-| Cloud download reply | `next_step` command | `path` value |
-| Image-view refusal | a command | text that carries `path` |
+| Cloud download reply | `next_step` command | a `download` object per file with `url`, `ticket` and `name` |
+| Image-view refusal | a command | text that carries `path` as data |
 | Gateway import view | `cli_argv`, `argv_folder`, `argv_zip` | route names as values and the Home URL |
 | Incidents runner witness | reads `send.shell` | reads `send.url` and `send.ticket` (task 7.5) |
 | Resume record | the sender's record in its resume folder | the block's own record under the ticket's SHA-256, in its private folder; the block does not read the sender's record, and a send that an old line cut resumes only through an old line |
