@@ -531,23 +531,26 @@ def _no_read_left(*_args, **_kwargs):
     raise request_budget.ReadBudgetExhausted
 
 
+@pytest.mark.parametrize("stale", [False, True], ids=["unchanged", "changed"])
 @pytest.mark.parametrize(("named_by", "unread"), [("key", "version"), ("key", "target"), ("id", "target")])
 def test_a_kept_edit_whose_row_the_keep_could_not_read_offers_only_a_route_that_lands(
-    vault: Path, monkeypatch, named_by: str, unread: str,
+    vault: Path, monkeypatch, named_by: str, unread: str, stale: bool,
 ) -> None:
     """Defect (21 Dec 2026): an edit sent with its row's record key was kept with a redeem that asked for the row's id.
     The keep had read the row but not its version, so that redeem, sent as offered, was refused as unverified. An edit
-    that named its row by its id met the same refusal where the keep could not read its target."""
+    that named its row by its id met the same refusal where the keep could not read its target.
+
+    The redeem holds the edit to the version that its call states, so a row that changed after the keep refuses it."""
     mcp = _mcp(monkeypatch)  # before the first save: its graph workers would still own the lifetime a later server binds
     collection = _ledger_declaring_a_status(vault)
     guards, row_id = test_write_intake._record_a_draft_entry(vault, collection)
-    published = {"changes": {"status": "published"}}
+    wanted = {"changes": {"status": "published", "word_count": 7}}
     if named_by == "key":
         # The refusal names the key, so the row's id is the whole correction.
-        named, correction = {"record": guards["item_key"], **published}, {}
+        named, correction = {"record": guards["item_key"], **wanted}, {}
     else:
         # The refusal names the empty changes.
-        named, correction = {"record": row_id, "changes": {}}, published
+        named, correction = {"record": row_id, "changes": {}}, wanted
     sent = {"collection": collection, **named, "why": "correct an entry"}
 
     with monkeypatch.context() as loaded:
@@ -559,28 +562,31 @@ def test_a_kept_edit_whose_row_the_keep_could_not_read_offers_only_a_route_that_
         refused = _mcp_call(mcp, "edit_record", sent)["error"]
 
     ref = refused["kept"]["ref"]
-    offered = refused["kept"].get("redeem")
-    shown = write_intake.read(vault, ref=ref)
-    assert ("redeem" in shown["queued_write"]) == (offered is not None)
-    if offered is None:
-        # A new edit replaces the kept save only where the keep read the row it targets.
-        step = kept.new_edit_sentence("record", replaces=unread == "version")
-        assert step in refused["message"] and step in shown["user_summary"]
-        reply = _mcp_call(mcp, "edit_record", {**sent, "record": row_id, **correction})
-    else:
-        call = offered["arguments"]["arguments"]
-        overrides = {field: row_id if value == kept.ROW_ID_SLOT else value
-                     for field, value in call.get("overrides", {}).items()}
-        reply = _mcp_call(mcp, offered["tool"], {**offered["arguments"],
-                                                 "arguments": {**call, "overrides": {**overrides, **correction}}})
-    assert "error" not in reply, reply
-    (row,) = _send(_command("record_memory"), vault, {"action": "query", "collection": collection})["rows"]
-    assert row["status"] == "published"
+    offered = refused["kept"]["redeem"]
+    assert write_intake.read(vault, ref=ref)["queued_write"]["redeem"] == offered
+    record = _command("record_memory")
+    if stale:
+        # Another save changes the row after the keep, so the id that the kept edit or its fill names is stale.
+        _send(record, vault, {"action": "update", "collection": collection, **guards,
+                              "changes": {"word_count": 99}, "why": "count the words again"})
+    call = offered["arguments"]["arguments"]
+    overrides = {field: row_id if value == kept.ROW_ID_SLOT else value
+                 for field, value in call.get("overrides", {}).items()}
+    reply = _mcp_call(mcp, offered["tool"], {**offered["arguments"],
+                                             "arguments": {**call, "overrides": {**overrides, **correction}}})
+
+    (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
     view = write_intake.read(vault, ref=ref)["queued_write"]
-    if offered is not None:
-        assert view["state"] == "applied", view
+    listed = [(item["ref"], item["state"]) for item in write_intake.read(vault)["items"]]
+    if stale:
+        assert reply["error"]["code"] == "KEPT_SAVE_TARGET_CHANGED", reply
+        assert (row["status"], row["word_count"]) == ("draft", 99)
+        assert view["state"] == "kept"
     else:
-        assert view["superseded"] or kept.NEW_EDIT_REPLACES not in refused["message"], view
+        assert "error" not in reply, reply
+        assert (row["status"], row["word_count"]) == ("published", 7)
+        assert view["state"] == "applied", view
+        assert (ref, "kept") not in listed
 
 
 def test_a_leaf_edit_named_by_its_item_key_alone_still_leaves_the_row_id_to_fill(vault: Path) -> None:
@@ -595,15 +601,14 @@ def test_a_leaf_edit_named_by_its_item_key_alone_still_leaves_the_row_id_to_fill
     }
 
 
-def test_an_edit_that_named_no_row_is_kept_with_a_new_edit_as_its_step(vault: Path, monkeypatch) -> None:
-    """Defect: a kept edit missing its row and changes told the agent to set only `record` before redeeming. No redeem
-    of a row the keep could not name lands, so the reply offers none: the agent sends a new edit of the row."""
+def test_an_edit_that_named_no_row_is_kept_without_a_row_id_to_fill(vault: Path, monkeypatch) -> None:
+    """Defect: a kept edit missing its row and changes told the agent to set only `record` before redeeming."""
     error = _mcp_call(_mcp(monkeypatch), "edit_record",
                       {"held": "02affaa8-c9b1-5b15-a079-f62859e1645b", "options": {"new_fields": ["note"]}})["error"]
 
     assert error["code"] == "MISSING_ARGUMENT"
-    assert error["kept"] == {"ref": error["kept"]["ref"]}
-    assert kept.new_edit_sentence("record", replaces=False) in error["message"]
+    assert error["kept"]["redeem"]["arguments"]["arguments"] == {"ref": error["kept"]["ref"]}
+    assert "row's current id" not in error["message"]
 
 
 def test_an_edit_that_stated_a_version_is_kept_with_a_redeem_that_needs_no_slot(vault: Path) -> None:

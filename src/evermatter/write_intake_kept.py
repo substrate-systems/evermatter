@@ -85,9 +85,8 @@ _COLUMNS = (
     ("kept_custody", "INTEGER NOT NULL DEFAULT 0"),
     ("resolved_target", "TEXT"),
     ("resolved_guard", "TEXT"),
-    # The override that names an edited row, which the agent sets to the row's current id, so a reply names it
-    # without reading the stored arguments: a redeem leaves it to fill (`Capture.fill`), or, where no redeem of the
-    # row can land, a new edit sets it (`offer_sql`).
+    # The override a redeem leaves to fill with the row's current id (`Capture.fill`), so a
+    # reply names it without reading the stored arguments.
     ("redeem_fill", "TEXT"),
     # The decision an agent prepared for the person to confirm (`write_intake_settle`).
     ("prepared_decision", "TEXT"),
@@ -185,11 +184,6 @@ class Keeping:
     not_kept: NotKept | None = None
     #: A new row that holds the attempt's input: it takes the attempt's staged files.
     created: bool = False
-    #: The row's override that names its row, whether its redeem lands once that is filled in, and whether a later save
-    #: of its target replaces it (`offer_sql`). The two flags are read only where the row has a fill.
-    fill: str | None = None
-    fill_lands: bool = True
-    replaceable: bool = True
 
 
 #: Each input not kept, by its `NotKept` cause, and the time of the last one (`/metrics.json`).
@@ -514,8 +508,6 @@ class Attempt:
     outcome: Mapping[str, Any] | None = None
     #: The override its redeem leaves to fill with the row's current id (`Capture.fill`).
     fill: str | None = None
-    #: The override that names the row of an edit of one collection row (`Capture.row_field`).
-    row_field: str | None = None
     #: False for a row that records how a save ended and keeps no input: commit evidence proved it
     #: landed.
     keeps_input: bool = True
@@ -720,11 +712,11 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         if attempt.claim_key is not None:
             # One attempt has one row: a sweep cut short after its write resumes here and writes no second one. A
             # claim can take new attempts (`claim_hold`), so only the row of this attempt counts.
-            swept = conn.execute(f"SELECT id, attempt_count, {offer_sql('intake')} FROM intake "
-                                 "INDEXED BY intake_claim_key WHERE claim_key = ? AND write_attempt IS ? LIMIT 1",
+            swept = conn.execute("SELECT id, attempt_count FROM intake INDEXED BY intake_claim_key "
+                                 "WHERE claim_key = ? AND write_attempt IS ? LIMIT 1",
                                  (attempt.claim_key, attempt.write_attempt)).fetchone()
             if swept is not None:
-                return Keeping(swept["id"], attempts=swept["attempt_count"], **offer_fields(swept))
+                return Keeping(swept["id"], attempts=swept["attempt_count"])
         identity = attempt.identity if attempt.identity is not None else attempt.arguments
         argument_digest = digest(identity) if encoded is not None else None
         # The own-call digest stays even where a cap drops the input, so a resend that lands still
@@ -733,16 +725,14 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         told_at = now if attempt.told else None
         error = write_intake._report_json(dict(attempt.error))  # noqa: SLF001
         existing = None if argument_digest is None else conn.execute(
-            f"SELECT id, attempt_count, write_attempt, {offer_sql('intake')} FROM intake INDEXED BY intake_kept_attempt "
+            "SELECT id, attempt_count, write_attempt FROM intake INDEXED BY intake_kept_attempt "
             "WHERE scope = ? AND command = ? AND argument_digest = ? AND state = ? AND superseded_at IS NULL "
             "AND kept_custody = 1 LIMIT 1",
             (attempt.scope, attempt.command, argument_digest, attempt.state),
         ).fetchone()
         if existing is not None:
-            # The row's first keep recorded its target and version; a later attempt adds neither.
-            flags = offer_fields(existing)
             if attempt.write_attempt is not None and existing["write_attempt"] == attempt.write_attempt:
-                return Keeping(existing["id"], attempts=existing["attempt_count"], **flags)
+                return Keeping(existing["id"], attempts=existing["attempt_count"])
             # A new attempt replaces the grace timestamp, including when no reply named it. An unknown attempt
             # records its own classification and claim, from its own outcome time.
             conn.execute(
@@ -753,7 +743,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
                 (attempt.error_code, error, now, told_at, attempt.write_attempt, attempt.claim_key,
                  _flag(attempt.read_first), attempt.read_first is True, now, existing["id"]),
             )
-            return Keeping(existing["id"], attempts=existing["attempt_count"] + 1, **flags)
+            return Keeping(existing["id"], attempts=existing["attempt_count"] + 1)
         scope_totals, cell_totals = _totals(conn, attempt.scope)
         full = _full(limits, scope_totals, cell_totals, size + attempt.pinned_bytes)
         if full is not None:
@@ -801,14 +791,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         if attempt.title:
             write_intake._add_titles(conn)  # noqa: SLF001
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, attempt.title))
-        if attempt.fill is None and attempt.row_field is not None:
-            # A row edit with no slot to fill has no redeem that lands either where the keep did not record its target
-            # and version (`write_intake_guard.hold`): the reply names a new edit of the row by its id.
-            conn.execute(f"UPDATE intake SET redeem_fill = ? WHERE seq = ? AND NOT ({_lands_sql('intake')})",
-                         (attempt.row_field, seq))
-        # The row's own columns decide, as every later read of it does.
-        written = conn.execute(f"SELECT {offer_sql('intake')} FROM intake WHERE seq = ?", (seq,)).fetchone()
-        return Keeping(intake_id, attempts=1, not_kept=full, created=encoded is not None, **offer_fields(written))
+        return Keeping(intake_id, attempts=1, not_kept=full, created=encoded is not None)
 
 
 def _flag(value: bool | None) -> int | None:
@@ -930,36 +913,6 @@ def wire_call(tool: str, command: str, arguments: Mapping[str, Any]) -> Iterator
 
 #: Stands where the agent writes the row's current id: an edit kept by a key alone stated no version to redeem on.
 ROW_ID_SLOT = "<the row's current id>"
-#: Where the agent finds a row's current id.
-_WHERE_ROW_ID = "the add or edit reply gives it, and so does a query of the collection"
-
-
-def _targeted_sql(table: str) -> str:
-    return f"{table}.target_collection IS NOT NULL AND {table}.target_item IS NOT NULL"
-
-
-def _lands_sql(table: str) -> str:
-    """The keep read the row's target and the version its redeem is held to."""
-    return f"{_targeted_sql(table)} AND {table}.resolved_guard IS NOT NULL"
-
-
-def offer_sql(table: str) -> str:
-    """The columns that decide what a kept edit of a row offers (`offer_fields`).
-
-    `redeem_fill`: the override that names the row. `fill_lands`: the keep read the row's target and the version its
-    redeem is held to. Decision 11 refuses a redeem over a row whose target or version was never read
-    (`write_intake_guard.hold`), so such a row offers a new edit of its row instead (`new_edit_sentence`).
-    `replaceable`: the keep read the row's target, which a later save of that target matches to replace it
-    (`_settle_resend`).
-    """
-    return (f"{table}.redeem_fill AS redeem_fill, ({_targeted_sql(table)}) AS replaceable, "
-            f"({_lands_sql(table)}) AS fill_lands")
-
-
-def offer_fields(row: Any) -> dict[str, Any]:
-    """`Keeping`'s offer fields, from a row read with `offer_sql`."""
-    return {"fill": row["redeem_fill"], "fill_lands": bool(row["fill_lands"]),
-            "replaceable": bool(row["replaceable"])}
 
 
 def redeem_call(ref: str, fill: str | None = None, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -1007,37 +960,8 @@ def overrides_not_kept(marked: Any) -> dict[str, Any]:
 
 def fill_sentence(fill: str) -> str:
     """Where the agent finds the row's current id for the override that a redeem leaves to fill."""
-    return f"Before you redeem it, set `{fill}` to the row's current id: {_WHERE_ROW_ID}."
-
-
-#: Said of a kept edit's new edit only where the keep read the row's target (`offer_sql`).
-NEW_EDIT_REPLACES = "That edit replaces this kept save."
-
-
-def new_edit_sentence(fill: str, *, replaces: bool) -> str:
-    """The step of a kept edit that no redeem can land (`offer_sql`): a new edit of the row by its id."""
-    step = f"To save it, send a new edit with `{fill}` set to the row's current id: {_WHERE_ROW_ID}."
-    return f"{step} {NEW_EDIT_REPLACES}" if replaces else step
-
-
-def offered(ref: str, row: Any, *, replaced: bool = False) -> dict[str, Any]:
-    """What a read of a kept row offers: its redeem, with the sentence for a row id to fill, or the new edit of its
-    row where no redeem of it can land. A row that a later save `replaced` needs no new edit.
-
-    `row` holds `overrides_not_kept` and the columns of `offer_sql`.
-    """
-    fill = row["redeem_fill"]
-    if fill is not None and not row["fill_lands"]:
-        return {} if replaced else {"next_step": new_edit_sentence(fill, replaces=bool(row["replaceable"]))}
-    return {"redeem": redeem_call(ref, fill), **({"fill": fill_sentence(fill)} if fill else {}),
-            **overrides_not_kept(row["overrides_not_kept"])}
-
-
-def _offer(ref: str, fill: str | None, keeping: Keeping, overrides: Mapping[str, Any] | None) -> dict[str, Any]:
-    """A reply's `kept`: the row's redeem, or its reference alone where no redeem of it can land."""
-    if fill is not None and not keeping.fill_lands:
-        return {"ref": ref}
-    return _retry(ref, fill, overrides)
+    return (f"Before you redeem it, set `{fill}` to the row's current id: the add or edit "
+            "reply gives it, and so does a query of the collection.")
 
 
 def _stored_call(command: Any, leaf: Mapping[str, Any]) -> tuple[ArgumentForm, dict[str, Any], str | None]:
@@ -1142,8 +1066,6 @@ class Capture:
     #: The argument a redeem leaves for the agent to fill with the row's current id, when an edit named its row by a
     #: key alone. The row keeps it, so every later reply that names the row names the slot too.
     fill: str | None = None
-    #: The argument that names the row of an edit of one collection row, however the call named it (`_row_field`).
-    row_field: str | None = None
 
     def encode(self) -> str | None:
         """The claim's text, or None when the arguments are over the intake's bound (that input is not kept)."""
@@ -1153,7 +1075,7 @@ class Capture:
             "command": self.command, "arguments": self.arguments, "form": self.form, "tool": self.tool,
             "principal": self.principal, "surface": self.surface, "scope": self.scope,
             "title": self.title, "attempt": self.attempt,
-            "fill": self.fill, "row_field": self.row_field,
+            "fill": self.fill,
         })
         argument_size = len(write_intake._json(self.arguments).encode("utf-8"))  # noqa: SLF001
         return text if argument_size <= write_intake.MAX_ARGUMENT_BYTES else None
@@ -1165,7 +1087,7 @@ class Capture:
             command=data["command"], arguments=data["arguments"], form=data["form"], tool=data.get("tool"),
             principal=data["principal"], surface=data.get("surface"), scope=data["scope"],
             title=data.get("title"), attempt=data["attempt"],
-            fill=data.get("fill"), row_field=data.get("row_field"),
+            fill=data.get("fill"),
         )
 
     def leaf(self) -> dict[str, Any] | None:
@@ -1183,7 +1105,7 @@ class Capture:
             scope=self.scope, error_code=str(refusal.get("code") or "OP_ERROR"),
             error={key: refusal[key] for key in ("code", "message", "remediation") if refusal.get(key) is not None},
             claim_key=claim_key, told=told, title=self.title, write_attempt=self.attempt,
-            state=state, outcome=outcome, fill=self.fill, row_field=self.row_field,
+            state=state, outcome=outcome, fill=self.fill,
         )
 
 
@@ -1300,21 +1222,20 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
     except ValueError:
         # An edit the surface cannot read is no save to keep: the leaf refuses it with its own error.
         return None
-    row_field = _row_field(command, leaf, custody, form, tool)
     return Capture(
         command=command.name, arguments=stored, form=form, tool=tool, principal=dict(principal),
         surface=write_intake.surface_record(), scope=write_intake_access.recorded_scope(principal),
         title=write_intake._stored_title(leaf, command), attempt=uuid.uuid4().hex,  # noqa: SLF001
-        fill=row_field if custody.names_row_by_key_alone(leaf) else None, row_field=row_field,
+        fill=_fill_field(command, leaf, custody, form, tool),
     )
 
 
-def _row_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: ArgumentForm, tool: str | None) -> str | None:
-    """The override that names the row of an edit of one collection row; None for any other save.
+def _fill_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: ArgumentForm, tool: str | None) -> str | None:
+    """The redeem override that names the row, left to fill when an edit stated no version of it.
 
     A row's stored call spells it in the tool's own words (`WireTool` routes carry the leaf-to-wire names).
     """
-    if not custody.edits_a_row():
+    if not custody.names_row_by_key_alone(leaf):
         return None
     if form == "wire":
         from .public_tools import TOOLS
@@ -1353,7 +1274,7 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any],
     captured = capture(vault_root, command, leaf)
     if captured is not None:
         kept = keep_with_files(Path(vault_root), captured.attempted(refusal))
-        mark(error, kept)
+        mark(error, kept, fill=captured.fill)
 
 
 def _partial(error: Exception) -> Exception | None:
@@ -1400,7 +1321,7 @@ def _keep_partial(vault_root: Any, command: Any, leaf: Mapping[str, Any],
     attempt = replace(captured.attempted(cli_ops.public_refusal(error) or {}), arguments=rest)
     kept = keep_with_files(Path(vault_root), attempt, saved=[dict(file.receipt) for file in stored],
                            sent=captured.arguments)
-    mark(error, kept, partly=(len(stored), total))
+    mark(error, kept, fill=captured.fill, partly=(len(stored), total))
     return error
 
 
@@ -1989,7 +1910,7 @@ def titled(leaf: Mapping[str, Any]) -> str | None:
 
 
 def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = None, inferred: bool = False,
-         partly: tuple[int, int] | None = None, queued: bool = False,
+         fill: str | None = None, partly: tuple[int, int] | None = None, queued: bool = False,
          read_first: bool = False, overrides: Mapping[str, Any] | None = None) -> None:
     """Attach what was kept to the refusal, for every surface's reply (`cli_ops.public_refusal`).
 
@@ -1998,23 +1919,21 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     `unconfirmed` titles the save whose outcome nobody knows ("" names its target). Its reply leads "Not confirmed:",
     gives the step that `read_first` picks (`write_intake_settle.unknown_step`), and gives no redeem: the save may
     already have landed. Its remediation is that step, so the reply never says that every identical retry fails. A
-    save that no row holds gets the step without its settlement. `Keeping.fill` names the redeem override
-    that the agent fills with the row's current id; where no redeem of the row can land
-    (`Keeping.fill_lands`), `kept` carries its reference alone and the reply names a new edit. `partly` counts the stored
+    save that no row holds gets the step without its settlement. `fill` names the redeem override
+    that the agent fills with the row's current id (`Capture.fill`). `partly` counts the stored
     files of a partly saved capture, of all its files: its reply leads "Partly saved:". `queued` marks a save that is
     accepted and has not run: its reply says it is queued and not saved yet, with the queued state. `overrides` are those
     of the refused redeem that this reply offers again (`redeem_call`).
     """
     from . import write_intake
 
-    fill = keeping.fill
     if partly is not None:
         lead = f"Partly saved: {partly[0]} of {partly[1]} files are saved."
         error.kept_lead = lead  # type: ignore[attr-defined]
         diagnostics = {"files_saved": partly[0], "files": partly[1]}
         if keeping.intake_id is not None:
             ref = write_intake.ref_for(keeping.intake_id)
-            error.kept = _offer(ref, fill, keeping, overrides)  # type: ignore[attr-defined]
+            error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
             error.kept_fate = _kept_is("The other files are")  # type: ignore[attr-defined]
             error.kept_diagnostics = {**diagnostics, "kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         else:
@@ -2064,11 +1983,9 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         return
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
-        error.kept = _offer(ref, fill, keeping, overrides)  # type: ignore[attr-defined]
+        error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
         error.kept_fate = INPUT_KEPT  # type: ignore[attr-defined]
-        if fill is not None and not keeping.fill_lands:
-            error.kept_fate += f" {new_edit_sentence(fill, replaces=keeping.replaceable)}"  # type: ignore[attr-defined]
-        elif fill is not None and fill not in (overrides or {}):
+        if fill is not None and fill not in (overrides or {}):
             error.kept_fate += f" {fill_sentence(fill)}"  # type: ignore[attr-defined]
         error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         return
@@ -2097,7 +2014,7 @@ def _mark_busy(
 
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
-        error.kept = _offer(ref, fill, keeping, overrides)  # type: ignore[attr-defined]
+        error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
         error.kept_fate = "Your input is kept."  # type: ignore[attr-defined]
         error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
     elif keeping.not_kept == "unavailable":

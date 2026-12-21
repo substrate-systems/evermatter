@@ -116,21 +116,14 @@ class Custody:
         """The values of the target paths in `arguments`, None where a path is absent."""
         return tuple(_value_at(arguments, path) for path in self.target)
 
-    def edits_a_row(self) -> bool:
-        """Whether this is an edit of one collection row, which an agent names by the row's id.
-
-        Only a collection row has an id to name: an observation's versioned unit id is no row id.
-        """
-        return self.profile is not None and any(guard.reading == "item_ref" for guard in self.guard)
-
     def names_row_by_key_alone(self, arguments: Mapping[str, Any]) -> bool:
         """Whether an edit of a row stated no version of it: a key, with no versioned id and no `as_sent` guard.
 
-        A call like that stated no version, so its redeem can write none: the agent names the row's current id
-        (`edits_a_row`). A call that names no row at all, neither by id nor by a locator the guard replaces, is not one:
-        its refusal names what is missing.
+        A call like that stated no version, so its redeem can write none: the agent names the row's current id. Only a
+        collection row has an id to name: an observation's versioned unit id is no row-id slot. A call that names no
+        row at all, neither by id nor by a locator the guard replaces, is not one: its refusal names what is missing.
         """
-        if not self.edits_a_row():
+        if self.profile is None or not any(guard.reading == "item_ref" for guard in self.guard):
             return False
         for guard in self.guard:
             value = _value_at(arguments, guard.path)

@@ -91,7 +91,7 @@ Each covered operation SHALL declare on its operation entry that it keeps its in
 
 ### Requirement: A refused save's reply names its kept reference
 
-The reply to a refused covered save SHALL lead with "Not saved: <reason>." and say that a copy is kept for recovery and not retried on its own; its text SHALL NOT carry the reference. It SHALL carry `kept` with that reference and each `review.redeem_save` call that can land, leaving a key-named edit's `record` or `plan_item` override for the row's current `id`. It SHALL NOT say the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
+The reply to a refused covered save SHALL lead with "Not saved: <reason>." and say that a copy is kept for recovery and not retried on its own; its text SHALL NOT carry the reference. It SHALL carry `kept` with that reference and the complete `review.redeem_save` call, leaving a key-named edit's `record` or `plan_item` override for the row's current `id`. It SHALL NOT say the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
 
 #### Scenario: A note refusal on an idle vault names the kept input
 
@@ -663,7 +663,7 @@ Only one redeem of a row SHALL run at a time, under an identity derived from the
 
 ### Requirement: A redeemed edit applies only to the version it was kept on
 
-An `update` row SHALL record its resolved target and guard values. A redeem that resolves to that target SHALL send them in the entry's guard paths, dropping what each written path replaces, or check them just before dispatch where the leaf has no guard; one that resolves to another row SHALL run as a new edit of it. The redeem SHALL be refused when the target changed since, when the overrides state another version of the target, or when no value was recorded and the target exists.
+An `update` row SHALL record its resolved target and guard values. A redeem that resolves to that target SHALL send them in the entry's guard paths, dropping what each path replaces, or check them just before dispatch where the leaf has no guard; one that resolves to another row SHALL run as a new edit of it. The redeem SHALL be refused when the target changed since, when the overrides state another version of it, or, outside collection rows, when no value was recorded and the target exists.
 
 #### Scenario: A redeem of an edit whose target changed refuses
 
@@ -717,14 +717,44 @@ An `update` row SHALL record its resolved target and guard values. A redeem that
 - **AND** the agent redeems it with a corrected value
 - **THEN** the edit commits on that version of the target
 
+### Requirement: A collection-row redeem whose keep read no version is held to the version its call states
+
+Where the keep's read failed, a kept `edit_record` or `edit_plan_item` records no version and may record no target. Its redeem SHALL read the kept call's target key at redeem time, and SHALL write nothing where that read fails. It SHALL hold the edit to the version that the kept call states, else to the one that the merged call states, such as the filled row id, and the leaf's guard SHALL refuse a stale one inside the commit. A redeem whose calls state no version SHALL write nothing.
+
+#### Scenario: A filled row id lands when the keep read no version
+
+- **WHEN** a kept `edit_record` named its row by its record id, and the keep could not read the row
+- **AND** the agent redeems it with `record` set to the row's current versioned id
+- **THEN** the edit commits on that version
+- **AND** the row closes as `applied` and is no longer listed as kept
+
+#### Scenario: A stale filled row id is refused at commit
+
+- **WHEN** a kept `edit_record` named its row by its record id, and the keep could not read the row
+- **AND** another save changed the row, and the agent redeems it with `record` set to the row's id from before that save
+- **THEN** nothing is written, the newer values stay, and the reply says that the row changed after the save was kept
+- **AND** the row stays kept
+
+#### Scenario: A redeem that names another row runs as a new edit of it
+
+- **WHEN** a kept `edit_record` named its row by its record id, and the keep could not read the row
+- **AND** the agent redeems it with `record` set to another row's versioned id
+- **THEN** the edit commits on that row as a new edit would, and the kept row stays
+- **AND** where the kept call's key cannot be read at redeem time either, nothing is written
+
+#### Scenario: A version that the kept call stated holds the redeem
+
+- **WHEN** a kept `edit_record` named its row by a versioned id, and the keep could not read the row
+- **AND** the agent redeems it with a corrected value
+- **THEN** the edit commits on that version while the row is unchanged, and writes nothing once another save changed it
+
 ### Requirement: A redeem never turns a key into a version
 
-A kept edit that named its row by a key alone, such as a record id, stated no version. Its `kept.redeem` SHALL leave the `record` or `plan_item` override for the agent to fill with the row's current `id`, which the key refusal points to and `query_records` returns. The redeem SHALL write no version into the call, so a call without that override meets the key refusal again, and it SHALL commit only if the row is unchanged since it was kept.
+A kept edit that named its row by a key alone, such as a record id, stated no version. Its `kept.redeem` SHALL leave the `record` or `plan_item` override for the agent to fill with the row's current `id`, which the key refusal points to and `query_records` returns. The redeem SHALL write no version into the call, so a call without that override meets the key refusal again. Where the keep recorded the row's version, the redeem SHALL commit only if the row is unchanged since then.
 
 #### Scenario: The reply leaves the row id for the agent to fill
 
 - **WHEN** an `edit_record` that named its row by its record id is refused and kept
-- **AND** the keep recorded the row's target and version
 - **THEN** the reply's `kept.redeem` names the `record` override as the slot to fill and says where the row's current `id` is
 - **AND** the reply offers no call that still sends the key in `record`
 
@@ -741,26 +771,9 @@ A kept edit that named its row by a key alone, such as a record id, stated no ve
 
 #### Scenario: A redeem after the row changed writes nothing
 
-- **WHEN** another save changed the row after the edit was kept
+- **WHEN** the keep recorded the row's version, and another save changed the row after the edit was kept
 - **AND** the agent redeems it with `record` set to the row's current versioned id
 - **THEN** nothing is written, and the reply says that the row changed after the save was kept and shows its current values
-
-### Requirement: A kept row edit offers only a redeem that can land
-
-A reply SHALL offer a redeem of a kept edit of a collection row, with or without the row id slot, only when the keep recorded the row's target and version. Otherwise `kept`, the `unsettled_writes` entry and the queued-write read SHALL offer no redeem, and the reply SHALL say to send a new edit that sets the `record` or `plan_item` override to the row's current `id`. It SHALL say that this edit replaces the kept save only when the keep recorded the row's target.
-
-#### Scenario: A kept edit whose row the keep did not record names a new edit
-
-- **WHEN** an `edit_record` is refused and kept, and the keep did not record the row's target or version
-- **THEN** the reply's `kept` carries its reference and no redeem
-- **AND** the reply says to send a new edit with `record` set to the row's current `id`, and where that `id` is
-- **AND** a new edit that names the row by its `id` commits
-
-#### Scenario: The new edit replaces a kept save whose target was recorded
-
-- **WHEN** an `edit_record` is refused and kept, and the keep recorded the row's target but not its version
-- **THEN** the reply says that the new edit replaces the kept save
-- **AND** a new edit of that row that commits supersedes the kept row
 
 ### Requirement: A refused redeem shows the current values
 
@@ -1332,7 +1345,7 @@ Every recall reply, and every reply to a save the intake admits, to an owner cal
 
 ### Requirement: The unsettled block names how to clear a failed save
 
-Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `failed` one with `committed: false`, SHALL name its `review.redeem_save` call, leaving a key-only edit's `record` or `plan_item` override to fill, or with no arguments ask for one resend. A kept row edit whose keep did not record the row's target and version SHALL name no redeem: it SHALL name a new edit of the row by its `id`. An outcome-unknown row SHALL ask for a landing check, then the settlement. A personal install SHALL name `evermatter intake dismiss <ref>`. A Cloud cell SHALL name no local command and, while its switch is off, ask for the check alone.
+Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `failed` one with `committed: false`, SHALL name its `review.redeem_save` call, leaving a key-only edit's `record` or `plan_item` override to fill, or with no arguments ask for one resend. An outcome-unknown row SHALL ask for a landing check, then the settlement. A personal install SHALL name `evermatter intake dismiss <ref>`. A Cloud cell SHALL name no local command and, while its switch is off, ask for the check alone.
 
 #### Scenario: A login with a failed save learns how it is cleared
 
@@ -1343,7 +1356,6 @@ Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `faile
 #### Scenario: A key-only edit's entry leaves its row id to fill
 
 - **WHEN** a login's kept `edit_record` named its row by a record id
-- **AND** the keep recorded the row's target and version
 - **THEN** that login's replies name its `review.redeem_save` call with the `record` override left to fill
 - **AND** they say where the row's current `id` is
 

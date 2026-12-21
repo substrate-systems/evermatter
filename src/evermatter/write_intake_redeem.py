@@ -338,15 +338,13 @@ class _Taken:
     """A kept row that this redeem moved to `redeeming`, with what its merged call needs."""
 
     def __init__(self, row: Mapping[str, Any]) -> None:
-        from . import write_intake_kept
-
         self.state = str(row["state"])
         self.command = str(row["command"])
         self.form = row["argument_form"] or "leaf"
         self.arguments = json.loads(row["arguments"])
         self.tool = (json.loads(row["surface"]) if row["surface"] else {}).get("tool")
         self.attempts = int(row["attempt_count"] or 0)
-        self.offer = write_intake_kept.offer_fields(row)
+        self.fill = row["redeem_fill"]
         self.title = row["title"]
         self.read_first = bool(row["read_first"])
         self.target = (row["target_collection"], row["target_item"])
@@ -439,8 +437,8 @@ def _take(
                          if titled else "NULL")
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
-                    "redeem_key, outcome, kept_custody, owner_attempt, target_collection, "
-                    f"target_item, resolved_target, {write_intake_kept.offer_sql('intake')}, "
+                    "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, "
+                    "target_item, resolved_target, "
                     f"scope, file_states, resolved_guard, {title} AS title, {write_intake_kept.unknown_columns(conn)}"
                     # A superseded unknown save keeps its unknown code in the `kept` state: no redeem runs it either.
                     f"({unresolved} OR error_code IS '{write_intake_kept.OUTCOME_UNKNOWN}') AS unresolved "
@@ -831,7 +829,7 @@ def _kept(error: Exception, intake_id: str, row: _Taken, overrides: Any) -> Exce
 
     if not write_intake.refuses_login(error):
         write_intake_kept.mark(
-            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1, **row.offer),
+            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill,
             overrides=overrides,
         )
     return error
