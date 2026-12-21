@@ -4036,6 +4036,7 @@ class EmbeddingIndex:
                 else:
                     self._unit_reach_changed()
         token = None
+        pending = False
         if resident is not None or self._unit_reach_requested:
             if vectors.in_store_mode(self.vault_root):
                 with read.snapshot(self.vault_root) as view:
@@ -4044,26 +4045,32 @@ class EmbeddingIndex:
                     token, pending = self._unit_reach_store_publication(audit_head)
                 except FileNotFoundError:
                     return None, bool(audit_head)
-                if pending:
-                    return None, True
-            elif deferred_index.semantic_publication_pending(
-                self.vault_root, deadline=budget.deadline if budget is not None else None,
-            ):
-                return None, True
+            else:
+                pending = deferred_index.semantic_publication_pending(
+                    self.vault_root, deadline=budget.deadline if budget is not None else None,
+                )
         if resident is None:
-            return None, self._unit_reach_target is not None
-        if token is None:
-            token = sidecar_store.peek_sidecar_token(
-                self.path, generation_key=SEMANTIC_UNIT_GENERATION, nonblocking=True,
-            )
-        if token is None:
-            raise RecallSpaceUnread("the unit vector publication could not be read")
-        if token != resident.token or resident.definitions != _reach_definitions(semantic_index.Interpretations(self.vault_root)):
+            return None, pending or self._unit_reach_target is not None
+        if resident.definitions != _reach_definitions(semantic_index.Interpretations(self.vault_root)):
+            # A registry change can change which units the search may read, so it ranks by words until the rebuild.
             if self._unit_reach_loading is None:
-                self._unit_reach_changed(token if token != resident.token else None)
-            return None, token != resident.token
+                self._unit_reach_changed()
+            return None, pending
+        if not pending:
+            if token is None:
+                token = sidecar_store.peek_sidecar_token(
+                    self.path, generation_key=SEMANTIC_UNIT_GENERATION, nonblocking=True,
+                )
+            if token is None:
+                raise RecallSpaceUnread("the unit vector publication could not be read")
+            if token != resident.token:
+                if self._unit_reach_loading is None:
+                    self._unit_reach_changed(token)
+                pending = True
+        # One write behind is served, not dropped to words: admission rereads every hit from its page, so an edited
+        # or removed unit is never served, and `pending` names the writes the matrix does not hold yet.
         self._hits += 1
-        return resident, False
+        return resident, pending
 
     def _unit_reach_store_publication(self, audit_head: int) -> tuple[tuple[int, int, int], bool]:
         """Check the vector token and store cursor under the same cheap sidecar read."""

@@ -117,6 +117,32 @@ def test_resident_ranking_follows_committed_vectors_and_never_opens_the_matrix(t
     assert ranked.units == ()
 
 
+def test_a_matrix_one_write_behind_still_ranks_by_meaning_and_says_a_write_is_pending(tmp_path, monkeypatch):
+    """Ranking by words after every save would cost meaning search on most turns of a session that saves."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
+    index = embeddings.get_embedding_index(tmp_path)
+    vector = np.zeros(embedding_index.VECTOR_DIM, dtype=np.float32)
+    vector[0] = 1
+    page = _page(tmp_path, "Knowledge Base/Notes/garden.md", "insight", "- [preference, decision] Use a sitter ^sitter")
+    state = semantic_index.build_parent_index_state(tmp_path, page)
+    index.upsert_semantic_units(state, np.stack((vector,)), page.stat().st_mtime)
+    loader = index.prepare_unit_reach()
+    assert loader is not None
+    loader.join(timeout=5)
+    monkeypatch.setattr(embeddings, "embed_query_if_loaded", lambda _query, **_kwargs: vector)
+    # Hold the matrix at its first write, as it is while the background refresh catches up with the next one.
+    monkeypatch.setattr(index, "_unit_reach_changed", lambda *_args, **_kwargs: None)
+    later = _page(tmp_path, "Knowledge Base/Notes/shed.md", "insight", "- [constraint] Use a valve ^valve")
+    later_state = semantic_index.build_parent_index_state(tmp_path, later)
+    index.upsert_semantic_units(later_state, np.stack((vector,)), later.stat().st_mtime)
+
+    ranked = unit_ranking.rank(tmp_path, "furnace", "")
+
+    assert ranked.search == "meaning" and ranked.pending
+    assert [ref.rpartition("#")[2] for _path, ref in ranked.rules] == ["sitter"]
+
+
 @pytest.mark.parametrize("search", ["meaning", "words"])
 def test_tied_units_keep_their_order_when_one_page_moves(tmp_path, monkeypatch, search):
     if search == "words" and not lexstore.fts5_available():
