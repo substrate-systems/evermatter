@@ -163,35 +163,34 @@ def test_an_unknown_field_next_to_another_refusal_carries_no_new_fields_retry(bu
 
 
 def test_an_automatic_collection_at_the_field_bound_refuses_one_more_field(file_vault):
-    # The twelfth field is the last one a silent capture adds to a collection the agent made; the thirteenth is the owner's revise.
-    file_create(file_vault, "Ledger", automatic=True)
-    for name in range(automatic_collection.MAX_FIELDS - 3):
-        commands.op_record_memory(
-            file_vault, "append", collection="Ledger", item={"title": f"row{name}", f"extra{name}": "x"}, why=WHY,
-            new_fields=[f"extra{name}"],
-        )
-    assert len(declared(file_vault)) == automatic_collection.MAX_FIELDS - 1
-    assert append(file_vault, item={"title": "twelfth", "last": "x"}, new_fields=["last"])["added_fields"] == {
+    # The last field within the bound is the last one a silent capture adds to a collection the agent made; one more is the owner's revise.
+    commands.op_record_memory(
+        file_vault, "create", manifest_path=manifest_path().replace("Work", "Ledger"), why=WHY, automatic=True,
+        manifest_text=records_manifest("Ledger", fields=automatic_collection.MAX_FIELDS - 1),
+    )
+    assert append(file_vault, item={"title": "at the bound", "last": "x"}, new_fields=["last"])["added_fields"] == {
         "last": "string"
     }
 
     with pytest.raises(OpError) as refused:
-        append(file_vault, item={"title": "thirteenth", "one_more": "x"}, new_fields=["one_more"])
+        append(file_vault, item={"title": "past the bound", "one_more": "x"}, new_fields=["one_more"])
 
     error = refused.value.as_public_dict()
     assert error["code"] == "AUTOMATIC_FIELDS_REFUSED" and error["bound"] == "fields"
     assert error["maximum"] == automatic_collection.MAX_FIELDS
     assert "one_more" not in declared(file_vault)
-    assert "thirteenth" not in {row["title"] for row in rows(file_vault)}
+    assert "past the bound" not in {row["title"] for row in rows(file_vault)}
+    # The refusal says how the row can still land now, so a correction it carried is not lost.
+    assert "save the rest of the row now without the new fields" in error["message"]
 
 
 def test_a_guessed_field_beside_imported_ones_counts_against_the_bound(file_vault):
-    """Eleven guessed fields and three that a saved import fills: the twelfth guess is added, the thirteenth refused."""
-    names = ["title", *(f"f{n}" for n in range(1, 14))]
+    """Three fields that a saved import fills do not count: the guess that reaches the bound is added, the next refused."""
+    names = ["title", *(f"f{n}" for n in range(1, automatic_collection.MAX_FIELDS + 2))]
     mapping = {"format": "csv", "mapping": {"fields": {name: name for name in names[-3:]}}}
     commands.op_record_memory(
         file_vault, "create", manifest_path=manifest_path().replace("Work", "Ledger"), why=WHY, automatic=True,
-        manifest_text=records_manifest("Ledger", fields=14).replace(
+        manifest_text=records_manifest("Ledger", fields=automatic_collection.MAX_FIELDS + 2).replace(
             "\n---\n", f"\nimports: {json.dumps({'export': mapping})}\n---\n", 1),
     )
 

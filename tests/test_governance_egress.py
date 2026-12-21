@@ -6885,7 +6885,8 @@ def test_a_visibility_check_that_could_not_read_its_store_is_unavailable_not_hid
     """A refused store read used to answer "not visible", the answer a withheld page gets.
 
     A caller then reported the page absent during a store outage. The check now says it could not
-    decide, still withholds the page, and the yes/no form logs the outage once.
+    decide and still withholds the page. Outside a store request, as in a background walk, the outage
+    used to log one warning per page; it now logs one line per interval with the pages withheld since.
     """
     from evermatter import document_containers
 
@@ -6896,10 +6897,18 @@ def test_a_visibility_check_that_could_not_read_its_store_is_unavailable_not_hid
         raise OSError("store read refused")
 
     monkeypatch.setattr(document_containers, "parent_for_path", refused)
+    monkeypatch.setattr(egress, "_unavailable_logged_at", None)
+    monkeypatch.setattr(egress, "_unavailable_unlogged", 0)
     with caplog.at_level("WARNING", logger="evermatter.governance.egress"):
         assert egress.page_visibility(vault, OPEN_PATH, principal=who) is egress.PageVisibility.UNAVAILABLE
         assert egress.quick_page_visible(vault, OPEN_PATH, principal=who) is False
+        assert egress.quick_page_visible(vault, OPEN_PATH, principal=who) is False
+        # The interval ends: the next outage logs, counting the two withheld without a line.
+        monkeypatch.setattr(egress, "_unavailable_logged_at",
+                            egress._unavailable_logged_at - egress._UNAVAILABLE_LOG_INTERVAL_SECONDS)
+        assert egress.page_visibility(vault, OPEN_PATH, principal=who) is egress.PageVisibility.UNAVAILABLE
 
     assert [record.getMessage() for record in caplog.records] == [
-        "event=page_visibility outcome=unavailable action=withheld"
+        "event=page_visibility outcome=unavailable action=withheld pages=1",
+        "event=page_visibility outcome=unavailable action=withheld pages=3",
     ]

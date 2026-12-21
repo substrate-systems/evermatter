@@ -931,6 +931,36 @@ def test_an_unclassifiable_visible_label_refuses_only_the_writes_that_depend_on_
     assert "tightly" not in (notes / "linked.md").read_text()
 
 
+def test_a_restricted_writers_label_checks_resolve_the_state_directory_once_not_per_page(unarmed, vault, monkeypatch):
+    """Scale property: a restricted edit classifies every page that carries a custom status, and each classification
+    used to admit the registry overlay again, resolving the vault state directory again. The cost of N pages must stay
+    flat after the first, and each page must still answer as before: unclassified for a caller denied the overlay."""
+    from evermatter import lifecycle_statuses, state_paths
+
+    _, authenticate = unarmed
+    resolutions = 0
+    real = state_paths.vault_state_dir
+
+    def counted(root):
+        nonlocal resolutions
+        resolutions += 1
+        return real(root)
+
+    frontmatter = {"type": "insight", "project": "own-matter", "status": "shelved"}
+    with principal.request_scope(authenticate("writer")):
+        basis = lifecycle_statuses.Basis(vault)
+        monkeypatch.setattr(state_paths, "vault_state_dir", counted)
+        answers = []
+        for index in range(40):
+            answers.append(basis.classify("shelved", path=f"Knowledge Base/Notes/Insights/shelved-{index}.md",
+                                          frontmatter=frontmatter))
+            if index == 0:
+                after_the_first = resolutions
+    assert after_the_first > 0
+    assert resolutions == after_the_first
+    assert {answer.lifecycle_class for answer in answers} == {None}
+
+
 # ---------------------------------------------------------------------------
 # Side effects, workflow state and generated destinations
 # ---------------------------------------------------------------------------

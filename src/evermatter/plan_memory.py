@@ -500,7 +500,9 @@ def value_refusal(
     without the item it names and again with that item as the store holds it, read by its key at the caller's
     version (`row_binding.edited_row_values`): the commit finds that item before it judges a value, and a
     store's commit checks its version first too. A file-backed add checks Planning values and its
-    parent rule. File-backed saves queue for the manifest's own field rules and edit guards.
+    parent rule. A file-backed update by `plan_id` is refused for a changed field that the plan does not declare or a
+    required one it deletes (`planning.file_update_value_refusal`), where the snapshot checks run. Other file-backed
+    saves queue for the manifest's own field rules and edit guards.
     A value's refusal is given only where the store route is open and it is the commit's first refusal. An add of a
     committed active item that names no parent and no area gets its kind's parent rule too
     (`planning.new_item_parent_refusal`).
@@ -523,6 +525,7 @@ def value_refusal(
     collection = arguments.get("collection")
     if not isinstance(values, Mapping) or not values or type(collection) is not str:
         return None
+    # Off on a Cloud cell until its gateway confirms the person's decision: a refusal keeps its input, and only that decision closes the kept row.
     snapshot_checks = write_intake_kept.person_parts_on()
     item_id = arguments.get("item_id")
     if item_id is not None and (not snapshot_checks or type(item_id) is not str):
@@ -536,9 +539,20 @@ def value_refusal(
         nonlocal by_declaration
         writer = preview.selected_writer(root, manifest)
         if writer is None:
-            if (action != "add" or item_id is not None or manifest.storage.strategy == structured_collections.SQLITE_STORAGE
+            if (action not in {"add", "update"} or item_id is not None
+                    or manifest.storage.strategy == structured_collections.SQLITE_STORAGE
                     or planning.window_fields_to_add(manifest.schema, values)):
                 return None
+            if action == "update":
+                # Undeclared and required fields are checked only where the snapshot checks run (see `snapshot_checks`).
+                plan_id = arguments.get("plan_id")
+                if not snapshot_checks or type(plan_id) is not str:
+                    return None
+                refused = planning.file_update_value_refusal(
+                    root, manifest, plan_id=plan_id, changes=values, why=arguments.get("why"),
+                    body=arguments.get("body"))
+                by_declaration = refused is not None  # The changes and the manifest decide it, whatever else is open.
+                return refused
             return planning.file_add_value_refusal(
                 root, manifest, values, why=arguments.get("why"), body=arguments.get("body"),
                 plan_id=arguments.get("plan_id"),
@@ -591,13 +605,9 @@ def value_refusal(
     if refusal is None or isinstance(refusal, OpError):
         return refusal
     code = _public_error_code(refusal)
-    remediation = (
-        collection_remediation(refusal)
-        if refusal.code in records.DECLARATION_FIELD_CODES or refusal.code == "INVALID_PLAN_RELATION"
-        else collection_refs.RESEND_WITH_A_DECLARED_VALUE
-    )
     kind = collection_refs.DeclaredValueError if by_declaration else OpError
-    return kind(code, _public_error_message(refusal, code), remediation)
+    # The direct call's remediation for the same refusal: its own, else the code's (`OpError` fills it in).
+    return kind(code, _public_error_message(refusal, code), collection_remediation(refusal))
 
 
 def _windowed_refusal(
