@@ -195,14 +195,15 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     notice names to the caller: a row of the caller's own client registration, for a caller that may read stored details.
     """
     from . import write_intake, write_intake_redeem
-    from .governance.principal import current_principal
+    from .governance.principal import effective_principal
 
     intake_id = _intake_id(ref)
     _check_arguments(decision, outcome, why)
     if settles_immediately(decision, outcome):
         return _settle_now(Path(vault_root), intake_id, outcome, why)
     require_confirmation_available(write_intake.ref_for(intake_id))
-    principal = current_principal()
+    # Never `current_principal()`: an unbound agent call would read as None, which `access` admits as the owner.
+    principal = effective_principal()
     caller = write_intake_redeem.access(Path(vault_root), principal)
     if caller.details:
         # A title in the reply needs the stored-details check again at delivery.
@@ -257,7 +258,7 @@ def prepare_dismissals(
 ) -> dict[str, Any]:
     """Prepare a shared dismissal after checking every named save in the same transaction."""
     from . import context_refs, write_intake, write_intake_access, write_intake_redeem
-    from .governance.principal import current_principal
+    from .governance.principal import effective_principal
 
     # Both reference spellings may name the same row. Keep the first spelling in any refusal.
     named: dict[tuple[bool, str], str] = {}
@@ -278,7 +279,7 @@ def prepare_dismissals(
     _check_arguments(DISMISS, outcome, why)
     require_confirmation_available()
     root = Path(vault_root)
-    principal = current_principal()
+    principal = effective_principal()  # see `prepare`
     caller = write_intake_redeem.access(root, principal)
     if caller.details:
         # The unknown-outcome refusal can carry a title too.
@@ -665,9 +666,9 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
         write_intake_redeem,
         write_intake_unknown,
     )
-    from .governance.principal import current_principal
+    from .governance.principal import effective_principal
 
-    principal = current_principal()
+    principal = effective_principal()  # see `prepare`
     caller = write_intake_redeem.access(vault_root, principal)
     # Check release for refusals and pending replies too, before learning whether the receipt exists.
     write_intake.require_receipt_release(principal)

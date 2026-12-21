@@ -277,6 +277,25 @@ def test_the_owner_settles_a_save_as_landed_on_the_vaults_host(vault: Path) -> N
     assert _row(vault) == ("applied", None, 0, 1)
 
 
+def test_an_agent_call_with_no_bound_login_is_not_the_owner(vault: Path, monkeypatch) -> None:
+    """Defect: preparing and settling read the unbound principal as None, which skips the issuer check and
+    admits the owner's stored details, so a code path that forgot to bind a login acted on the owner's saves."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    kept_ref, unknown_ref = _kept_remember(vault, 82), _unknown_remember(vault, 83)
+
+    with pytest.raises(OpError):
+        write_intake_settle.prepare(vault, kept_ref, "dismiss", None, "the person asked to drop it")
+    with pytest.raises(OpError):
+        write_intake_settle.prepare_dismissals(vault, [kept_ref, unknown_ref], "the person asked to drop them")
+    with pytest.raises(OpError):
+        write_intake_settle.prepare(vault, unknown_ref, "settle", "landed", "the note holds the save")
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        rows = conn.execute("SELECT state, prepared_decision FROM intake ORDER BY id").fetchall()
+    assert all(prepared is None for _state, prepared in rows)
+    assert "applied" not in {state for state, _prepared in rows}
+
+
 # --------------------------------------------------------------------------- the agent's own settlements
 # OpenSpec settle-unknown-save-outcomes, task 5.2: `landed` and `superseded` complete in the agent's call.
 
