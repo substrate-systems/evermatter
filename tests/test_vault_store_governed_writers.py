@@ -531,6 +531,28 @@ def test_a_dataset_backfill_finds_its_card_in_the_store_whether_or_not_a_file_pr
     assert companions.classify(served, DATASET).tags == ("confidential",)
 
 
+def test_a_dataset_lookup_reads_only_the_stored_pages_that_declare_the_dataset(served, monkeypatch):
+    """Defect: one release check of a dataset read and parsed every page that the store holds."""
+    (served / DATASET).parent.mkdir(parents=True, exist_ok=True)
+    (served / DATASET).write_bytes(DATASET_BYTES)
+    escaped = "Knowledge Base/Notes/Datasets/escaped.md"
+    vault_module.batch_atomic_write([
+        planned(served, DATASET_CARD, DATASET_CARD_TEXT, create_only=True),
+        planned(served, escaped, DATASET_CARD_TEXT.replace("data_file:", '"data\\x5Ffile":'), create_only=True),
+        planned(served, "Knowledge Base/Notes/Other dataset.md",
+                DATASET_CARD_TEXT.replace(DATASET, "Knowledge Base/Data/other.json"), create_only=True),
+    ], vault_root=served, post_commit_fanout=False)
+    opened, page = [], read.StoreSnapshot.page
+    monkeypatch.setattr(read.StoreSnapshot, "page", lambda view, rel: opened.append(rel) or page(view, rel))
+
+    cards = companions._dataset_cards(served, DATASET)
+
+    assert sorted(path for path, *_ in cards) == [escaped, DATASET_CARD]
+    assert set(opened) == {escaped, DATASET_CARD}
+    with pytest.raises(companions.CompanionClassificationError, match="companion_ambiguous"):
+        companions.classify(served, DATASET)
+
+
 def test_a_backfill_planned_before_the_companion_changed_in_the_store_refuses_as_stale(served):
     """A backfill that commits over a companion the store changed after the owner's review,
     because a stored page has no file identity to bind."""
