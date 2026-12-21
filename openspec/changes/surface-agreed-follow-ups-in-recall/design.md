@@ -490,5 +490,6 @@ above states the plans. A review names scale and C4 (vocabulary fixed in code): 
 
 - `planning.py` names the literal commitment value `committed` in `_committed` and the lifecycle validation. The
   scaffold already says a vault commitment value may carry `agreed`. This change does not touch those checks.
-- Every recall visits every open plan row three times.
+- Every recall visits every open plan row in the count, the dated and ended row statements and the status walk,
+  and this change adds one more pass for the part's rows (see Scale).
 - `undated()` names only plans with no date roles, so recall names no undated item of a plan that declares dates.

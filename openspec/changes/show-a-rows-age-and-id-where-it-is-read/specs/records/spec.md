@@ -21,7 +21,7 @@ Each exact-title match of `query_records`, and each row under `newest` in a `sub
 
 ### Requirement: Typed rows and latest rows carry the row id
 
-For the owner on a connection that no connector limits, each row of the queried Records store collection in a version-1 reply SHALL carry the row id that `edit_record` takes, where the row shows its age. The row of a `latest` aggregate SHALL carry the id of a flat query row. The id SHALL take the name `id`, or `row_id` where the collection declares `id`. A typed row with no age, a related row, a grouped row and a Planning row SHALL carry none.
+For the owner on a connection that no connector limits, each row of the queried Records store collection in a version-1 reply SHALL carry the row id that `edit_record` takes. The row of a `latest` aggregate SHALL carry the id of a flat query row. The id SHALL take the name `id`, or `row_id` where the collection declares `id`. A typed row whose age the store cannot read, a related row, a grouped row and a Planning row SHALL carry none.
 
 #### Scenario: An agent corrects the typed row it read
 
@@ -36,7 +36,7 @@ For the owner on a connection that no connector limits, each row of the queried 
 #### Scenario: A connector limits the owner
 
 - **WHEN** the owner reads a typed row through a connector that limits the owner's scopes
-- **THEN** the row carries its age and no row id
+- **THEN** the row carries no row id, and its age follows the link rule of the scenario above
 
 ### Requirement: Replies that promise no row age
 

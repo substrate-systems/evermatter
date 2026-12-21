@@ -323,18 +323,6 @@ def test_a_carrying_block_serves_the_durable_sentence_and_the_structured_work_cu
     assert prominence._STRUCTURED_WORK_CAPTURE not in block["say"]
 
 
-@pytest.mark.parametrize("disposition", ("advisory", "silent"))
-def test_the_served_policy_tells_the_agent_to_revise_a_records_row_a_newer_note_shows_out_of_date(disposition):
-    """An agent that read a correcting note said the row was stale and left it wrong for the next reader."""
-    from test_retrieve_nudge_working_set import hook
-
-    stale_row = "shows a Records row out of date, fix it under proactive_capture: edit_record"
-    block = prominence.capture_policy(disposition, "confirm-shortcut")
-
-    # It rides in `rules`, which a hook that supports `rules` renders whole or not at all.
-    assert stale_row in hook._capture_rules_text(block)
-
-
 def test_a_hookless_client_learns_how_to_save_a_stated_commitment() -> None:
     """The capture rules tell a client where to file a commitment, including one without a date."""
     from test_retrieve_nudge_working_set import hook

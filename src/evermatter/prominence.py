@@ -269,15 +269,6 @@ _CORRECTION_CAPTURE = (
     "proactive_capture."
 )
 
-#: A stale Records row is such a claim: an agent that only says a row is stale leaves it wrong for the next
-#: reader. The core carries it after `_CORRECTION_CAPTURE`; the activation block carries it in `rules`, not
-#: `say`, because a hook installed before `rules` existed renders `say` within 1,600 characters. It says not to
-#: search: without that, an agent holding every row read page after page for a newer note.
-_STALE_ROW_CAPTURE = (
-    "If the person or a note you read shows a Records row out of date, fix it under "
-    "proactive_capture: edit_record, citing it in why; do not search for one."
-)
-
 #: The durable-baseline doctrine that `balanced` and `maximal` share word for word, and the
 #: activation `capture_policy` block repeats. Product doctrine, not vault data: one source, so
 #: bootstrap and the per-turn carrier cannot state different classes or routes.
@@ -337,11 +328,12 @@ _STRUCTURED_WORK_CAPTURE = (
 #: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
 #: matches.
 _PLANNING_CAPTURE = (
-    "Stated commitments go in Planning even without a date; booked events in a fitting dated Records "
-    "collection. If saving is allowed and no plan collection exists, call plans.create with records.describe's "
-    "planning example. Set window_start and window_end for a stated day or period. A deadline goes in the "
-    "declared due field, else window_end alone. Keep an inbox commitment as item text. Invent no date or "
-    "parent. Put items awaited from others in waiting. Update items reported done, dropped or moved."
+    "A stated commitment goes in Planning, even without a date. A booked event goes to a dated Records "
+    "collection when one fits. If saving is allowed and there is no plan collection, use the planning example "
+    "from records.describe in plans.create before adding the item. Put a stated day or period in window_start "
+    "and window_end. Put a deadline in the plan's due field if it declares one, otherwise in window_end alone. "
+    "In the inbox, keep the commitment in the item text without inventing a date or parent. Put items awaited "
+    "from others in waiting. When the person reports one done, dropped or moved, update its item."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
@@ -562,8 +554,6 @@ CONTRACTS: dict[str, ProminenceContract] = {
             "mid-thought exploration or tangents; a question the work leaves open is saved as an open question. "
             + _CORRECTION_CAPTURE
             + " "
-            + _STALE_ROW_CAPTURE
-            + " "
             + _BASELINE_CAPTURE
             + " A concise observation or "
             "narrow Entity facet follows proactive_capture. Route stated intent to "
@@ -595,8 +585,6 @@ CONTRACTS: dict[str, ProminenceContract] = {
             "a fact about a central or recurring entity, or a method you actually ran and "
             "how it turned out. "
             + _CORRECTION_CAPTURE
-            + " "
-            + _STALE_ROW_CAPTURE
             + " "
             + _BASELINE_CAPTURE
             + " A concise observation "
@@ -942,7 +930,7 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
         "disposition": disposition,
         "link_acceptance": link_acceptance,
         "say": f"{meaning} {link} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
-        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE} {_STALE_ROW_CAPTURE}",
+        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
     }
 
 
