@@ -82,6 +82,13 @@ def test_initialize_carries_the_three_grounding_rules() -> None:
     assert "first call save_source with its url, if allowed" in text
 
 
+def test_initialize_keeps_the_clauses_that_canonical_specs_require() -> None:
+    """A rewrite under the length bound dropped these once: agent-prominence-control and vault-skills require them."""
+    text = server.SERVER_INSTRUCTIONS
+    assert "at light, only their case, advice too" in text
+    assert "Follow a fitting listed skill" in text
+
+
 def test_initialize_limits_conversation_to_relevant_excerpts() -> None:
     """The compiler's input bounds are not consent to send unrelated earlier turns."""
     # Clients may review initialize instructions without expanding the tool.

@@ -178,13 +178,22 @@ The shipped skill tells the agent to find the address of a title or a screenshot
 
 The server's opening instructions say it too, in one sentence. A client that defers tool texts shows an agent only those instructions and the tool names. Without the sentence, a real model searched the web and asked the person to paste the transcript.
 
+The opening instructions have a limit of 900 characters. To fit the sentence, the change shortens these clauses of the instructions on main:
+- "New subject, no new message" becomes "no new turn".
+- "Follow `user_summary`, `limits`, `next_action`. Open leads with read_page; cite." becomes "Follow `user_summary`, `limits`, `next_action`; cite." The `next_action` of a memory reply already names `read_page`.
+- "Before saying what they have, check query_records purchases." becomes "Check query_records purchases before saying they own it."
+- "Change memory_settings only if asked." goes. The `memory_settings` tool description states the same rule.
+- "their own case" becomes "their case".
+
+Every clause that a canonical spec requires stays, and a test pins each one: "advice too" at light (agent-prominence-control) and "Follow a fitting listed skill" (vault-skills).
+
 A `comments` part that is `present` carries the whole call that reads them, most liked first. Without it, real models opened the discussion page and found no way to its rows. Its card named a tool that no client lists. The card of every dataset now names the public call.
 
 The instruction to ask the person to run `evermatter save` for a video link goes. That command stays for a signed-in or paid post.
 
 ### D10. The answer about the video never depends on the record of its parts
 
-Several reviews rejected this change. Most findings after the first round were in behaviour that was added between two rounds: to a reply, a page or the opening text. No rule covered such an addition, so each one brought its own fault. This section gives the rule and the places that hold it. The change takes no further behaviour, and that stop is the real control.
+This section gives the rule for an addition to a reply, a page or the opening text, and the places that hold it. The change takes no further behaviour, and that stop is the real control.
 
 **The rule.** What a save filed, why it filed nothing, whether an address is saved, and what a page holds are the answer. The state of the captions and the comments is an addition. A fault in the addition never changes the answer, and it is never shown as a state that the service does not know.
 
