@@ -434,7 +434,6 @@ def test_a_build_that_moves_only_the_freshness_key_rebuilds_no_owner_map(served,
     assert builds == []
 
 
-
 def test_a_map_refresh_that_finds_the_index_behind_is_published_after_the_index_build(
     served, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -486,6 +485,7 @@ def test_a_map_pass_a_request_cancels_publishes_the_map_on_the_next_pass(
     context_views.follow_index_build(root)
     working_set_runtime.join_builds(root)
     assert family in context_views._OWNER_MAPS
+
 
 def _built_from(root: Path) -> tuple:
     """The index's freshness key and generation, and the catalogue's token."""
