@@ -1318,8 +1318,8 @@ class EditRecord(Wire):
     )
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare settings: new_fields, references (field: collection title or ref, for "
-                                  "new_fields); delete_fields; corrects, the transition id in the reply of a write to correct.")
+        default=None, description="Rare settings: new_fields, references (new field: collection title or ref); "
+                                  "delete_fields; corrects, the transition id in the reply of a write to correct.")
     detail: Detail | None = _DETAIL
 
 
