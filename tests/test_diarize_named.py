@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from evermatter import extract, speaker_policy, vault, voice_embed, voice_profiles
+from evermatter import extract, media_models, speaker_policy, vault, voice_embed, voice_profiles
 from evermatter.speaker_attribution import Profile
 
 
@@ -273,8 +273,16 @@ def test_every_cluster_and_turn_of_a_recording_takes_one_model_load_and_one_deco
     assert (len(loads), len(decodes)) == (1, 1)
 
 
+_RATE = media_models.model_spec("speech")["sample_rate"]
+
+
+def _timed_audio(_path) -> np.ndarray:
+    """Ten seconds whose every sample holds its own time, so a fake engine can tell which stretch it decodes."""
+    return np.arange(10 * _RATE) / _RATE
+
+
 class _ClipWhisper(_FakeWhisper):
-    """Returns the whole transcript, and for a clip the text that `parts` gives for its start."""
+    """Returns the whole transcript, and for a clip the text that `parts` gives for the time where it starts."""
 
     def __init__(self, segs: list, parts: dict) -> None:
         super().__init__(segs)
@@ -284,8 +292,9 @@ class _ClipWhisper(_FakeWhisper):
         clip = options.get("clip_timestamps")
         if clip is None:
             return super().transcribe(audio, **options)
-        text = self._parts[float(clip[0])]
-        return iter([_FakeSeg(text, float(clip[0]), float(clip[1]))] if text else []), None
+        start = round(float(audio[round(float(clip[0]) * _RATE)]), 3)
+        text = self._parts[start]
+        return iter([_FakeSeg(text, start, start + float(clip[1]) - float(clip[0]))] if text else []), None
 
 
 _LONG_LINE = [_FakeSeg("so the plan is yes exactly and then we ship it", 0.0, 10.0)]
@@ -324,6 +333,7 @@ def test_a_line_that_spans_an_interjection_is_split_at_the_turn(monkeypatch, tmp
     a, b = interjection
     turns = [(0.0, a, "SPEAKER_00"), (a, b, "SPEAKER_01"), (b, 10.0, "SPEAKER_00")]
     _wire(monkeypatch, profiles={}, embed=None)
+    monkeypatch.setattr(extract, "_decode_audio_float32", _timed_audio)
     monkeypatch.setattr(extract, "_get_whisper", lambda: _ClipWhisper(list(_LONG_LINE), parts))
     monkeypatch.setattr(extract, "_run_diarization", lambda p: list(turns))
 

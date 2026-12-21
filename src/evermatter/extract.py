@@ -943,16 +943,21 @@ class FasterWhisperBackend:
         from . import media_models
 
         policy = media_models.model_spec("speech")["faster_whisper"]
+        rate = media_models.model_spec("speech")["sample_rate"]
         texts: list[str] = []
         with runtime_resources.model_execution():
             model = _get_whisper()
             audio = _decode_audio_float32(path)
             for start, end, track, language in parts:
-                if track is not None:
+                # Decode the part's own samples: a clip of the whole audio makes the engine compute the whole
+                # recording's features again for every part, which grows with parts times recording length.
+                piece = audio[int(start * rate) : int(end * rate)]
+                if track is not None or not len(piece):
                     texts.append("")
                     continue
                 segments, _info, _path, _reason = _start_decoding(
-                    model, policy, audio, language=language, multilingual=False, clips=[(start, end)], unbatched=True,
+                    model, policy, piece, language=language, multilingual=False, clips=[(0.0, len(piece) / rate)],
+                    unbatched=True,
                 )
                 texts.append(" ".join(seg.text.strip() for seg in segments if seg.text.strip()))
         return texts
