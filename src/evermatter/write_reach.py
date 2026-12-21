@@ -38,6 +38,7 @@ _PREVIEW = (
     "Acknowledge which topics and requests it covers. Say when global placement is still pending. "
     "Commit with the preview's review proof after the person confirms the exact line or explicitly requests that change."
 )
+# Only the title proposed for a new page: a profile page with no topics is the global profile, whatever its title.
 _GLOBAL = "Global"
 
 
