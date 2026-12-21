@@ -359,10 +359,13 @@ def warm_caches(
         _run_step(durations, name, fn)
 
     def _warm_unit_reach() -> None:
-        from . import index_paths, unit_ranking
+        from . import found_units, index_paths, unit_ranking
 
-        # This snapshot uses stored vectors and does not start the encoder.
-        if unit_ranking.memory_allowed() and index_paths.sidecar_path(vault_root).exists():
+        # This snapshot uses stored vectors and does not start the encoder. Only the vault search reads it.
+        if (
+            unit_ranking.memory_allowed() and found_units.enabled(vault_root)
+            and index_paths.sidecar_path(vault_root).exists()
+        ):
             from . import embeddings
 
             embeddings.get_embedding_index(vault_root).prepare_unit_reach()

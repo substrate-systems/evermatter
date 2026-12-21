@@ -22,8 +22,22 @@ The search SHALL read the current units of every category and kind that the voca
 - **WHEN** the vault's overlay declares a new category and a unit of it is saved
 - **THEN** the search reads the unit with no change to the code
 
+### Requirement: The Found Block Ships Switched Off
+The vault convention `found_enabled` SHALL switch the search on with 1 and off with 0. The shipped conventions SHALL set it to 0 until the search's ranking passes a held-out set, because the held-out run scored it below its pass mark. A vault's own conventions MAY set it to 1.
+
+#### Scenario: A vault switches the search on
+- **WHEN** a vault's conventions set `found_enabled` to 1
+- **THEN** each served maps response carries the `found` block that this capability specifies
+
+### Requirement: A Switched-Off Search Does No Work And Reports No Gap
+While the search is off, a recall SHALL NOT rank, read or admit any result page, and SHALL spend no stage time on the search. The reply SHALL carry no `found` block. `user_summary`, `limits`, `next_action` and the hook text SHALL report no gap and no cut for the search. The warm-up SHALL NOT build the unit matrix.
+
+#### Scenario: A matching rule on an unrelated page with the shipped conventions
+- **WHEN** a vault with the shipped conventions holds a rule that answers the turn on a page about another subject
+- **THEN** the reply carries no `found` block, no limit names the search, and the recall records no time for the search
+
 ### Requirement: The Found Block Serves What No Other Block Serves
-Every served maps response SHALL carry a `found` block with the lists `rules` and `units`, each ranked apart. A unit SHALL be in `rules` when its resolved category or kind carries `standing` in the registry. The block SHALL leave out a unit whose text another block carries in this reply, or that the caller holds from a block answered `unchanged`. A unit that another block only names or counts SHALL stay eligible.
+While the search is switched on, every served maps response SHALL carry a `found` block with the lists `rules` and `units`, each ranked apart. A unit SHALL be in `rules` when its resolved category or kind carries `standing` in the registry. The block SHALL leave out a unit whose text another block carries in this reply, or that the caller holds from a block answered `unchanged`. A unit that another block only names or counts SHALL stay eligible.
 
 #### Scenario: A rule on an unlinked page
 - **WHEN** a rule that settles the turn sits on a page that is no lead

@@ -33,6 +33,11 @@ ABOUT = (
 )
 
 
+def enabled(root: Path) -> bool:
+    """Whether the vault's `found_enabled` convention switches the search on. The shipped value is off."""
+    return bool(activation_conventions.load_conventions(root).conventions.budget("found_enabled"))
+
+
 def item_line(item: Mapping[str, Any]) -> str:
     dated = f" ({item['date']})" if item.get("date") else ""
     due = f" (review due {item['review_due']})" if item.get("review_due") else ""

@@ -107,9 +107,10 @@ _TOP_LEVEL_FIELDS = frozenset(
         "budgets",
     }
 )
-#: The response budgets and selection limits a vault may set, each with the range the server accepts. Each key
-#: names a limit the server implements; a vault chooses only the number, so this closed set is not vocabulary. A
-#: float range takes an integer or a float; an integer range takes an integer only.
+#: The response budgets, selection limits and block switches a vault may set, each with the range the server accepts.
+#: Each key names a limit the server implements; a vault chooses only the number, so this closed set is not
+#: vocabulary. A float range takes an integer or a float; an integer range takes an integer only. A switch is an
+#: integer 0..1, because a budget rejects a YAML boolean.
 BUDGET_BOUNDS: Mapping[str, tuple[int | float, int | float]] = {
     "stance_max_chars": (0, 8000),
     "skills_max_chars": (0, 8000),
@@ -127,6 +128,7 @@ BUDGET_BOUNDS: Mapping[str, tuple[int | float, int | float]] = {
     "profile_subject_domains_max": (0, 8),
     "positions_max_chars": (0, 8000),
     "standing_rules_max_chars": (0, 8000),
+    "found_enabled": (0, 1),
     "found_rules_max_chars": (0, 8000),
     "found_units_max_chars": (0, 8000),
     "records_max_chars": (0, 8000),

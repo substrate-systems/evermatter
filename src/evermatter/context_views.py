@@ -1916,11 +1916,13 @@ def _activation_packet(
                     packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001
         from . import found_units
 
-        with find_types.timing_span(timings, found_units.STAGE):
-            packet["found"] = found_units.compile_block(
-                root, prepared.caller, packet, turn=turn, focus=focus,
-                guard_held=task_guard_seconds >= request_budget.ACTIVATION_STAGE_RESERVE_SECONDS,
-            )
+        # Off, the reply has no block: an `off` block would make recall report a search that never ran.
+        if found_units.enabled(root):
+            with find_types.timing_span(timings, found_units.STAGE):
+                packet["found"] = found_units.compile_block(
+                    root, prepared.caller, packet, turn=turn, focus=focus,
+                    guard_held=task_guard_seconds >= request_budget.ACTIVATION_STAGE_RESERVE_SECONDS,
+                )
         packet["abstained"] = False
         packet.pop("abstention", None)
         return packet

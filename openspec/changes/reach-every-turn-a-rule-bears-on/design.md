@@ -87,6 +87,12 @@ The search runs only for a caller with full source access, for whom no policy hi
 - **One text bound for each page and reply.** `standing_rules` and `positions` each spend a page's whole bound today. They share one remaining bound, in the order in which they compile: the rules first.
 - **Counts.** The stance and the skills list decide their counted units at terminal egress, as `positions` does.
 
+### 10. The block ships switched off
+
+The vault convention `found_enabled` switches the search on or off. The held-out ranking set scored the search below its pass mark, so the shipped value is off until a redesigned ranking passes a new held-out set. A vault can still switch it on in its own conventions. The switch is a value in the conventions file, so turning the search on needs no code change.
+
+While the search is off, recall does no work for it: no ranking, no reading of result pages and no stage time. The warm-up builds no unit matrix. The reply carries no `found` block at all. A block with `search: off` would make `limits` say that a search did not run, so a switched-off search would read as a gap on every recall. The rest of this change ships on: the stance's overflow, `reach` on a save and the repairs.
+
 ## Risks / Trade-offs
 
 - **Unrelated entries.** No score separates a turn that a rule settles from one that none settles. The bound is small, the block stands apart and `about` tells the agent that an entry may not bear on the turn. The real-model check measures whether agents misapply one.
@@ -100,4 +106,4 @@ The workflow is a question whose answer sits on a page about something else. The
 
 Further cases: a rule on an unlinked page, a stance line that does not fit, a position that discovery did not reach, a replaced unit, a matrix that is not ready, a vault without vectors, a cut search, a vault with a governance policy, and a unit saved just before the question.
 
-Before release, a held-out set decides whether the ranking holds. An author who has not seen the rankings writes the questions, every unit that answers is marked, and the pass mark is set before the run. Below the pass mark, the block ships switched off and the ranking is designed again. A real-model check on two models covers a turn that a found rule settles, a turn that none settles, a person who revisits a rule, a turn that asks nothing, and a save of a rule meant for every turn. Measured results stay in the private eval record.
+Before release, a held-out set decides whether the ranking holds. An author who has not seen the rankings writes the questions, every unit that answers is marked, and the pass mark is set before the run. Below the pass mark, the block ships switched off and the ranking is designed again. The run scored below its pass mark, so decision 10 applies. A real-model check on two models covers a turn that a found rule settles, a turn that none settles, a person who revisits a rule, a turn that asks nothing, and a save of a rule meant for every turn. Measured results stay in the private eval record.

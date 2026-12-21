@@ -36,19 +36,22 @@ PART = "The Ravelpin collar needs a loose fit until the kiln reaches temperature
 MATERIAL = "Use green alumina felt in the kiln collar, even on a short firing."
 PLAN = "The Sundering Trial starts with an empty kiln and an overnight hold."
 TURN = "Which green alumina felt goes in the kiln collar?"
+CONVENTIONS = "Knowledge Base/_Schema/activation-conventions.yaml"
+#: The block ships switched off, so every test here switches it on in the vault's conventions.
+FOUND_ON = "schema_version: 1\nbudgets:\n  found_enabled: 1\n"
 
 
 @pytest.fixture(autouse=True)
-def maps(monkeypatch: pytest.MonkeyPatch) -> None:
+def maps(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    _write(vault, CONVENTIONS, FOUND_ON)
 
 
 def test_connector_finds_a_new_rule_without_a_restart(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A rule added after the first search becomes available in the same connector session."""
     note = _page(vault, "Garden fence", body="- [finding] The gate needs a new handle. ^gate\n")
-    _write(vault, "Knowledge Base/_Schema/activation-conventions.yaml",
-           "schema_version: 1\nbudgets:\n  standing_rules_max_chars: 0\n")
+    _write(vault, CONVENTIONS, FOUND_ON + "  standing_rules_max_chars: 0\n")
     monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
     _ready(vault)
@@ -111,10 +114,7 @@ def test_recall_ranks_the_unit_text_regardless_of_its_page(
         title = "Kiln collar" if storage == "subject" else "Garden fence"
         path = _page(vault, title, body=unit_text)
     # Keep the rank observable on the subject page, where other blocks could carry the same units.
-    _write(
-        vault, "Knowledge Base/_Schema/activation-conventions.yaml",
-        "schema_version: 1\nbudgets:\n  positions_max_chars: 0\n  standing_rules_max_chars: 0\n",
-    )
+    _write(vault, CONVENTIONS, FOUND_ON + "  positions_max_chars: 0\n  standing_rules_max_chars: 0\n")
     _ready(vault)
 
     for query, section, anchor, answer in (
@@ -143,7 +143,7 @@ def test_stance_text_is_deduplicated_but_its_overflow_can_be_found(
         vault, "Evening inventory", "stance: true\n",
         body=f"- [constraint] Bring labels (2026-03-15) ^labels\n\n- [constraint] {MATERIAL} (2026-03-15) ^material\n",
     )
-    _write(vault, "Knowledge Base/_Schema/activation-conventions.yaml", "schema_version: 1\nbudgets:\n  stance_max_chars: 130\n")
+    _write(vault, CONVENTIONS, FOUND_ON + "  stance_max_chars: 130\n")
     _ready(vault)
 
     first = _activate(vault, turn=f"{TURN} Which labels?", max_chars=8000)
@@ -226,10 +226,7 @@ def test_a_replacement_walk_past_the_fixed_walk_limit_still_serves_found_within_
     """A cold walk slower than the other blocks' fixed walk limit once cut found well inside found's own window."""
     _page(vault, "Garden fence", body=f"- [constraint] {MATERIAL} (2026-03-15) ^material\n")
     # Only found walks, so the rule it serves is not served by another block first.
-    _write(
-        vault, "Knowledge Base/_Schema/activation-conventions.yaml",
-        "schema_version: 1\nbudgets:\n  positions_max_chars: 0\n  standing_rules_max_chars: 0\n",
-    )
+    _write(vault, CONVENTIONS, FOUND_ON + "  positions_max_chars: 0\n  standing_rules_max_chars: 0\n")
     _ready(vault)
     walk = 3 * unit_corrections.REPLACEMENT_SECONDS
     # A window far longer than the walk keeps the time spent before the walk out of the outcome.
@@ -310,7 +307,7 @@ def test_governance_turns_search_off_for_owner_and_guest(vault: Path, monkeypatc
 def test_terminal_guard_rechecks_an_unnamed_unit(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _page(vault, "Garden fence", body=f"- [constraint] {MATERIAL} (2026-03-15) ^material\n")
     _page(vault, "Sundial", body=f"- [fact] {PART} (2026-03-15) ^part\n")
-    _write(vault, "Knowledge Base/_Schema/activation-conventions.yaml", "schema_version: 1\nbudgets:\n  found_rules_max_chars: 40\n")
+    _write(vault, CONVENTIONS, FOUND_ON + "  found_rules_max_chars: 40\n")
     _ready(vault)
     classify = egress.classify_units
     compile_block = found_units.compile_block

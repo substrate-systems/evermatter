@@ -57,6 +57,7 @@
 #     profile_subject_domains_max: 2               # a bound project's domains whose profile is also served, 0..8 (0 = off)
 #     positions_max_chars: 4000                    # recorded positions per turn, 0..8000
 #     standing_rules_max_chars: 3000               # rules in force on the turn's leads, 0..8000
+#     found_enabled: 1                             # the vault-wide search of stored entries, 0..1 (0 = off)
 #     found_rules_max_chars: 1200                  # rules found across the vault, 0..8000
 #     found_units_max_chars: 1200                  # other units found across the vault, 0..8000
 #     records_max_collections: 2                   # Records collections a turn reads rows for, 0..6 (0 = off)
@@ -163,6 +164,8 @@ resolution:
 # any category the vocabulary marks `standing`) recorded on the pages the turn reached (0..8000); a rule is served
 # whole with the earlier rule it replaced when both fit, and the rest are listed as references or counted within the
 # same bound; 0 turns the block off, and recall says the check is off.
+# `found_enabled` turns the vault-wide search of stored entries on (1) or off (0). While it is off, recall runs no
+# search, serves no `found` block and reports no gap for it.
 # `found_rules_max_chars` and `found_units_max_chars` each cap a list of results from the vault search (0..8000).
 # Each list serves whole units, then references to those that did not fit. Set a limit to 0 to turn that list off.
 # The `records` block serves the newest rows of the Records collections that
@@ -188,6 +191,8 @@ budgets:
   profile_subject_domains_max: 2
   positions_max_chars: 3000
   standing_rules_max_chars: 2400
+  # Off: its ranking fell below its pass mark on a held-out set; a redesign that passes a new held-out set turns it on.
+  found_enabled: 0
   found_rules_max_chars: 1200
   found_units_max_chars: 1200
   records_max_chars: 2000

@@ -1226,6 +1226,7 @@ def test_the_framing_names_the_categories_the_vaults_curation_reads_and_hides_th
 
 def test_the_hook_renders_each_served_profile_line_whole_beside_an_unchanged_working_set(profiles_vault, monkeypatch) -> None:
     """A real packet: a profile that took the hook's room would cut the map or the slice, and a cut line is lost."""
+    _set_budgets(profiles_vault, found_enabled=1)
     on = _activate(profiles_vault, GAMES_TURN)
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PROFILES", "off")
     working_set_runtime.reset_caches_for_tests()

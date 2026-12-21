@@ -1,4 +1,4 @@
 ---
-title: Find decisions across notes
+title: See whether a saved rule applies everywhere
 ---
-Your assistant can find a decision even when you saved it in a note about something else.
+When you save a rule, your assistant now tells you whether it will see that rule on every message, and can offer to make it so.

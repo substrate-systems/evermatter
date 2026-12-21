@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 
 import pytest
+from test_context_catalogue import _page, _write
+from test_context_task_context import _activate_within
 from test_standing_rules import _ready, _recall_over_mcp, _schedule
 
 from evermatter import (
@@ -18,10 +20,32 @@ from evermatter._hooks import evermatter_retrieve_nudge as hook
 from evermatter.governance import principal
 
 
+def test_shipped_conventions_run_no_vault_search_and_report_no_gap_for_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search ships switched off: an `off` block or a skipped stage would tell every recall it fell short."""
+    turn = "Which green alumina felt goes in the kiln collar?"
+    _page(vault, "Garden fence", body="- [constraint] Use green alumina felt in the kiln collar. (2026-03-15) ^felt\n")
+    _ready(vault)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+
+    reply = _recall_over_mcp(monkeypatch, turn)
+    packet, budget = _activate_within(vault, 50, turn=turn, max_chars=8000, include_timings=True)
+
+    for answer in (reply, packet):
+        assert "found" not in answer
+        assert not set(recall_summary._LIMIT_FOUND_SEARCH.values()) & set(answer.get("limits", ()))  # noqa: SLF001
+        assert recall_summary._SUMMARY_FOUND not in answer["user_summary"]  # noqa: SLF001
+        assert not answer["user_summary"].startswith("Memory did not finish searching")
+    assert found_units.STAGE not in packet["timings"]["stages"]
+    assert found_units.STAGE not in budget.skipped + budget.truncated
+
+
 def test_default_mcp_recall_says_the_vault_search_was_cut(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _schedule(vault)
+    _write(vault, "Knowledge Base/_Schema/activation-conventions.yaml", "schema_version: 1\nbudgets:\n  found_enabled: 1\n")
     _ready(vault)
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     exhausted = working_set.budget_exhausted
