@@ -357,8 +357,7 @@ def check_graph_recovery_age(vault_root: Path | None) -> DoctorCheck:
             "warn",
             "Graph synchronization requires recovery, but no start time is recorded, so how "
             "long it has lasted is unproven.",
-            "Start the Evermatter service and run doctor again: its graph drain records the "
-            f"start time, and this check fails once recovery passes {RECOVERY_AGE_FAIL_SECONDS / 3600.0:.0f}h.",
+            "Start the Evermatter service, then run doctor again.",
             details=details,
         )
     return _check(

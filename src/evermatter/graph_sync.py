@@ -2996,6 +2996,10 @@ class GraphRebuildCoordinator:
         availability check. Without one, it defers incremental repair, so nothing
         would build the graph until an unrelated write. The marker states the debt
         and the drain's full convergence owns the retry.
+
+        The drain raises the same marker for the same debt (`graph_drain._sidecar_missing_debt`).
+        Both stay: this one raises it at once, and the drain covers a first build that was
+        cancelled at shutdown or killed, which no coordinator in a later process can reach.
         """
         from . import deferred_index
         from .epistemic_graph import sidecar_path

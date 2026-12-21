@@ -380,7 +380,7 @@ def _availability_pending(vault_root: Path) -> bool:
 
 
 def _sidecar_missing_debt(vault_root: Path) -> bool:
-    """True when a committed checkpoint stands, no sidecar exists and nobody is building one.
+    """True when graph state stands, no sidecar exists and nobody is building one.
 
     `_barrier_pending` and `_availability_pending` stay False without a sidecar,
     because a fresh vault has nothing to repair yet. A first build that stopped
@@ -388,21 +388,30 @@ def _sidecar_missing_debt(vault_root: Path) -> bool:
     repair reads a missing sidecar as "not ready yet", so no receipt can repair
     it, and the vault would stay at `recovery_required` until an unrelated write.
 
-    Only a coherent epoch counts. A vault with no checkpoint is fresh, and the
-    other epochs have their own recovery. The kill switches are the ones that
-    stop new graph work, and a flight already running is the rebuild this
-    would ask for.
+    Three epochs count: a coherent one, a pre-floor one and a recoverable one.
+    The marker's convergence recovers the checkpoint of the last two before it
+    builds. A vault with no graph state at all is fresh and is not debt. The
+    kill switches are the ones that stop new graph work, a flight already
+    running is the rebuild this would ask for, and a store has no sidecar to
+    miss (the dreamer reads this through `debt_pending`).
     """
     from . import epistemic_graph, graph_sync
+    from .vault_store import mode as store_mode
 
     try:
         if not epistemic_graph.graph_scheduling_enabled():
+            return False
+        if store_mode.store_mode_for_reads(vault_root):
             return False
         if epistemic_graph.sidecar_path(vault_root).exists():
             return False
         if graph_sync.rebuild_in_flight(vault_root):
             return False
-        return graph_sync.classify_epoch(vault_root).kind == "coherent"
+        return graph_sync.classify_epoch(vault_root).kind in {
+            "coherent",
+            "pre_floor",
+            "recoverable",
+        }
     except Exception:  # noqa: BLE001 - an unreadable epoch must not kill the worker
         log.debug("graph drain: sidecar debt unreadable", exc_info=True)
         return False
@@ -417,7 +426,7 @@ _FULL_REBUILD_CAUSES = {
     "barrier_external_epoch": "barrier holds an unpublished external epoch",
     "queue_stalled": "graph unreadable and its repair queue made no progress",
     "external_change_stalled": "graph unreadable behind an external change nobody repaired",
-    "sidecar_missing": "a checkpoint stands and the graph sidecar does not exist",
+    "sidecar_missing": "graph state stands and the graph sidecar does not exist",
 }
 
 

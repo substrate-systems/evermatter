@@ -23,6 +23,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -234,6 +235,43 @@ def test_queued_receipts_do_not_hide_a_missing_sidecar(
     graph_drain._work_once(vault)
 
     assert graph_sync.status(vault)["state"] == "current"
+
+
+@pytest.mark.parametrize(
+    ("kind", "lost"),
+    [("pre_floor", graph_sync.floor_path), ("recoverable", graph_sync.checkpoint_path)],
+)
+def test_the_other_recoverable_epochs_with_no_sidecar_are_rebuilt_too(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, kind: str, lost: Any
+) -> None:
+    """A vault from before the floor, or one whose checkpoint was lost, stays stuck the same way.
+
+    Both read `recovery_required` with no sidecar, and nothing else in a running service repairs
+    either. The marker's convergence recovers the checkpoint, then builds.
+    """
+    _committed_without_a_sidecar(vault, monkeypatch)
+    deferred_index.clear_graph_receipts(vault, deferred_index.snapshot_graph(vault))
+    lost(vault).unlink()
+    assert graph_sync.classify_epoch(vault).kind == kind
+    assert graph_sync.status(vault)["state"] == "recovery_required"
+    assert graph_drain._sidecar_missing_debt(vault) is True
+
+    graph_drain._work_once(vault)
+    graph_drain._work_once(vault)
+
+    assert graph_sync.status(vault)["state"] == "current"
+
+
+def test_a_store_mode_vault_has_no_sidecar_debt(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store derives its graph with each commit, and the dreamer waits on this debt forever."""
+    from evermatter.vault_store import mode as store_mode
+
+    _committed_without_a_sidecar(vault, monkeypatch)
+    monkeypatch.setattr(store_mode, "store_mode_for_reads", lambda _root: True)
+
+    assert graph_drain._sidecar_missing_debt(vault) is False
 
 
 def test_no_second_rebuild_is_requested_while_a_first_build_is_running(
