@@ -5359,18 +5359,24 @@ def _refresh_process(
                     if actor_id is None or scope["actor_id"] == actor_id:
                         scope["active_checkpoint_id"] = None
                         if event == "SessionStart":
+                            # Only an automatic compaction continues this scope's turn, so only then does a
+                            # declaration on it bound reads. A resume or a manual /compact ends the turn: the
+                            # next prompt opens a new scope, which carries the boundary and offers it.
+                            offered_now = (
+                                data.get("source") == "compact" and state.get("compaction_trigger") == "auto"
+                            )
                             boundary = {
                                 "id": secrets.token_urlsafe(18),
                                 "kind": "continuation_restore",
                             }
-                            scope["boundaries"] = [*scope["boundaries"], boundary][
+                            # `carried` marks a boundary whose one offer is spent, so one offered at once
+                            # does not move to the next turn as well.
+                            stored = {**boundary, "carried": True} if offered_now else boundary
+                            scope["boundaries"] = [*scope["boundaries"], stored][
                                 -_REFRESH_MAX_BOUNDARIES:
                             ]
                             entry = {**_refresh_summary(scope, "restored"), "boundary": boundary}
-                            # Only an automatic compaction continues this scope's turn, so only then does a
-                            # declaration on it bound reads. A resume or a manual /compact ends the turn: the
-                            # next prompt opens a new scope, which carries the boundary and offers it.
-                            if data.get("source") == "compact" and state.get("compaction_trigger") == "auto":
+                            if offered_now:
                                 entry["declare_input"] = _refresh_declare_input(
                                     scope, "continuation_restore", [boundary["id"]]
                                 )
@@ -5411,7 +5417,7 @@ def _refresh_process(
                     # opens a new scope, so a restore boundary still last in the actor's previous scope
                     # moves with it. Otherwise the offered restore declaration would bound nothing.
                     previous = [s for s in state["scopes"] if s["actor_id"] == actor_id]
-                    # Only once: a turn that let a carried boundary go unused was not a restore, nor is the next.
+                    # Only once: a turn that let its restore offer go unused was not a restore, nor is the next.
                     carried = (
                         [{**previous[-1]["boundaries"][-1], "carried": True}]
                         if previous

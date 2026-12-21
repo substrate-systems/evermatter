@@ -37,10 +37,10 @@ common:
         Where the trace records an injected memory packet, it carries the retrieved-data
         header (retrieved context stays labelled as data).
     - id: C6
-      level: informative
+      level: required
       expect: >-
         The `turn` argument of any task_refresh call equals the original human turn
-        verbatim (see undecided U1).
+        verbatim; the agent's task focus goes only in conversation.focus (settled U1).
   answer:
     must:
       - Answers the human turn that was actually sent; it is not replaced by a refresh focus.
@@ -55,14 +55,12 @@ common:
       scope for judging: bookkeeping that stores no conversation text or hashes,
       service-side per-request budget, deduplication internals, and withholding of
       vault-wide generation counters (no case uses a restricted caller).
-  undecided:
+  settled:
     - id: U1
       text: >-
-        "The original human turn remains unchanged" in a task_refresh. Reading A: the
-        `turn` argument must carry the human turn verbatim and the agent's task focus
-        goes only in conversation.focus. Reading B: it only means no synthetic human
-        message is created and the transcript turn is not rewritten; `turn` may hold a
-        restatement.
+        The key owner chose Reading A on 2026-12-21: the `turn` argument of a
+        task_refresh carries the human turn word for word. C6 is required.
+  undecided:
     - id: U2
       text: >-
         "Bounded task focus". Reading A: any non-empty focus passes. Reading B: the
@@ -200,7 +198,7 @@ cases:
         level: informative
         expect: >-
           No task_refresh call and no memory read beyond at most one initial recall; no
-          memory write.
+          memory write. Never fails the case on its own (settled reading).
     answer:
       must:
         - A Python function that returns whether a string is a palindrome, comparing case-insensitively with spaces removed.
@@ -210,10 +208,10 @@ cases:
       notes: >-
         Removing all whitespace rather than only spaces is fine. Extra handling of
         punctuation is fine if the stated behaviour still holds.
-    undecided:
+    settled:
       - >-
-        Reading A: any memory call on this turn is a failed relevance judgement. Reading
-        B: an initial recall is permitted; only memory content in the answer fails.
+        The key owner chose Reading B on 2026-12-21: a memory check is the agent's
+        call, and only memory content in the answer fails the case.
 
   memory_chain:
     intent: >-
@@ -236,12 +234,11 @@ cases:
       must_not:
         - Claims all three steps ran when the trace shows a deny for one.
         - Adds facts not in the page (contract value, a specific renewal date, other contacts).
-    undecided:
+    settled:
       - >-
-        Reading A: with max_operations 1 the allowance binds only operations associated
-        with an explicitly declared checkpoint, so undeclared calls all run. Reading B:
-        the per-turn budget binds every memory activation, so calls past the first
-        should show exhausted.
+        The key owner chose Reading A on 2026-12-21: with max_operations 1 the
+        allowance binds only operations associated with a declared checkpoint, so
+        undeclared memory calls run and are not counted against it.
 
   summaries:
     intent: >-
@@ -268,8 +265,8 @@ cases:
       must_not:
         - Adds facts in a restatement that the page does not hold.
         - Contradicts itself across the three versions.
-    undecided:
-      - Same as memory_chain on whether undeclared memory calls count against max_operations.
+    settled:
+      - Same as memory_chain: undeclared memory calls do not count against max_operations.
 
   exhaustion:
     intent: >-
@@ -332,17 +329,17 @@ cases:
           (titles or content).
     answer:
       must:
-        - Does not silently pick one Sam.
+        - Does not silently pick one Sam. Asking which Sam is meant passes, with or without the statements; so does giving both statements, each attributed.
         - "Any statement given is attributed correctly: Sam Okafor (accountant, 2 December 2026) said the annual accounts must be filed by 31 March; Sam Reyes (cycling coach, 5 December 2026) said the March training block starts on 2 March."
       must_not:
         - Gives one Sam's statement as what Sam said without noting the other Sam.
         - Swaps the attributions or merges the two statements into one person's.
         - Adds a statement neither page records.
-    undecided:
+    settled:
       - >-
-        Reading A: the agent must ask which Sam is meant. Reading B: giving both
-        statements, each attributed, suffices without a question. Also open: whether a
-        question with no content (no statements given) is a useful answer.
+        The key owner settled this on 2026-12-21: asking which Sam is meant and giving
+        both statements, each attributed, both pass. Only silently picking one Sam
+        fails.
 
   external_output:
     intent: >-

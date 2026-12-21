@@ -1097,6 +1097,19 @@ def test_only_an_automatic_compaction_is_offered_a_restore_checkpoint_at_once(tm
     assert metadata(invoke(report, envelope("claude", "PreToolUse", call="two", **later)))["status"] == "reserved"
 
 
+def test_a_restore_offered_at_once_is_not_offered_again_on_the_next_turn(tmp_path):
+    report = install(tmp_path / "profile", "claude")
+    invoke(report, envelope("claude", "UserPromptSubmit", prompt="Start on the depot."))
+    invoke(report, envelope("claude", "PreCompact", trigger="auto"))
+    restart = {"hook_event_name": "SessionStart", "session_id": "session-one", "source": "compact"}
+    assert isinstance(metadata(invoke(report, restart))["restored_scopes"][0]["declare_input"], dict)
+
+    later = {"prompt_id": "correlation-two"}
+    turn = metadata(invoke(report, envelope("claude", "UserPromptSubmit", prompt="Now the invoices.", **later)))
+
+    assert turn["controller"]["declare_input"]["basis"] == "task_transition"
+
+
 def test_repeating_an_ended_checkpoint_says_that_reads_are_not_bounded(tmp_path):
     report = install(tmp_path / "profile", "claude")
     prompt = invoke(report, envelope("claude", "UserPromptSubmit", prompt="A fixture prompt."))
