@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import os
-import sqlite3
+from pathlib import Path
 
 import pytest
 
-from evermatter import deferred_index, extract, media_jobs, media_worker, preserve, provenance
+from evermatter import (
+    deferred_index,
+    extract,
+    media_jobs,
+    media_processing,
+    media_worker,
+    preserve,
+    provenance,
+)
 
 
 def _pending_job(vault, *, durable: bool):
@@ -186,18 +194,54 @@ def test_parent_does_not_call_changed_binary_a_foreign_completed_extraction(vaul
     job.binary_path.write_bytes(b"new binary")
     latest = job.sidecar_path.read_bytes()
     worker._drain_parent_results()
+    # The transcript written meanwhile stays, and the result of the old bytes ends only the stage that it holds.
     assert job.sidecar_path.read_bytes() == latest
-    returned = store.get(job.id)
-    assert returned.do_ocr
-    assert (returned.state, returned.last_error) == (media_jobs.PENDING, media_jobs.STALE_ORIGINAL_CHANGED)
-    # The returned job runs again and must not extract over the transcript that a person wrote meanwhile.
-    with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
-        ledger.execute("UPDATE jobs SET retry_at = NULL")  # the wait before the next claim has passed
-    monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    assert store.pending_result_count() == 0
+    assert store.get(job.id) is None
+
+
+@pytest.mark.parametrize("original", ["replaced", "unreadable"])
+def test_a_failure_of_older_bytes_never_ends_the_job_of_the_current_original(vault, monkeypatch, original):
+    """Defect: a failure computed from an original that was then replaced reached the new original's page, and nothing
+    read the new bytes. The page must wait, and the job must run again on the original as it is."""
+    stored = preserve.preserve_bytes(
+        vault, scope="Rental", category="documents", filename="lease.pdf", data=b"first pdf bytes"
+    )
+    binary, sidecar = vault / stored.path, vault / stored.sidecar_path
+    store = media_jobs.MediaJobStore(vault)
+    store.enqueue(media_jobs.MediaJob(binary_path=binary, sidecar_path=sidecar, media_type="pdf"))
+    job = store.claim_next()
+    assert job is not None
+    before = sidecar.read_text(encoding="utf-8")
+    assert store.record_result(
+        job, kind="failure", sidecar_before_hash=media_worker.content_hash(before),
+        sidecar_before_evidence_version=media_worker._basis_version_or_none(before),
+        binary_identity=media_worker._result_binary_identity(media_worker._binary_identity(binary)),
+        payload={"error": "decoder failed", "next_action": "replace the file"},
+        terminal_state=media_jobs.FAILED,
+    )
+    if original == "replaced":
+        binary.write_bytes(b"second pdf bytes")
+        media_processing.reconcile_media(vault, binary)  # renders the page for the new bytes
+    else:
+        binary.unlink()
+
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    worker._drain_parent_results()
+
+    page = sidecar.read_text(encoding="utf-8")
+    assert "decoder failed" not in page and "processing_state: pending" in page
+    waiting = store.get(job.id)
+    assert waiting is not None and waiting.state == media_jobs.PENDING and waiting.do_ocr
+    if original == "unreadable":
+        binary.write_bytes(b"first pdf bytes")  # the original is back, as a sync restores it
+    monkeypatch.setattr(extract, "extract_text", lambda path, **_kwargs: extract.ExtractResult(
+        text=f"Read from {Path(path).read_bytes().decode()}.", media_type="pdf", engine="test"))
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1) == 0
     worker._drain_parent_results()
-    assert job.sidecar_path.read_bytes() == latest
+    page = sidecar.read_text(encoding="utf-8")
+    current = "second pdf bytes" if original == "replaced" else "first pdf bytes"
+    assert f"Read from {current}." in page and "processing_state: completed" in page
 
 
 def test_invalid_yaml_never_matches_another_invalid_evidence_version(vault, monkeypatch):

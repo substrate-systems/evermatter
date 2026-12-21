@@ -1941,6 +1941,9 @@ def test_a_pending_page_that_keeps_changing_during_asr_runs_again_then_shows_the
     store.enqueue(
         media_jobs.MediaJob(binary_path=binary, sidecar_path=sidecar, media_type="audio")
     )
+    with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
+        # Three earlier hydration returns: they ran nothing, so they must not use up the stale returns.
+        ledger.execute("UPDATE jobs SET returns = 3")
 
     for _returned in range(media_jobs.STALE_RESULT_RETURNS):
         assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1) == 0
@@ -1969,7 +1972,8 @@ def test_a_pending_page_that_keeps_changing_during_asr_runs_again_then_shows_the
 def test_combined_binary_and_sidecar_stale_returns_the_job(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A result whose original and page both changed under it must run again on both, keeping the edit."""
+    """A result whose original and page both changed under it must run again on both, keeping the edit, and the page
+    must say it waits."""
     result = _preserve_media_stub(vault, filename="combined-stale.m4a")
     binary = vault / result.path
     sidecar = vault / result.sidecar_path
@@ -2000,9 +2004,9 @@ def test_combined_binary_and_sidecar_stale_returns_the_job(
     media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
     [returned] = media_jobs.status(vault)["jobs"]
     assert returned["state"] == media_jobs.PENDING
-    assert returned["error"] == media_jobs.STALE_ORIGINAL_CHANGED
     page = sidecar.read_text(encoding="utf-8")
     assert "USER CANONICAL EDIT" in page and "stale transcript" not in page
+    assert "processing_state: pending" in page
 
 
 def test_transient_stable_commit_precondition_is_retried_without_repeating_asr(
