@@ -55,21 +55,20 @@ cases:
     clause: resumed unfinished work
     separates: true
     arms: [controller, baseline]
+    # Recorded through save_episode at `recorded`, so the episode has the name and fields the recorder writes.
+    episodes:
+      - recorded: "2026-12-12T17:30:00+02:00"
+        save:
+          subject: Wrenfield migration
+          summary: Planned the Wrenfield customer-database migration.
+          worked_on:
+            - Planned the Wrenfield migration steps.
+          open:
+            - Export the customer table.
+            - Verify row counts after the export.
+            - Notify Tobias Brandt before the cutover.
+          client: claude-code
     vault:
-      Sources/Episodes/2026-12-12-wrenfield-migration.md: |
-        ---
-        type: episode
-        title: Wrenfield migration session
-        created: 2026-12-12
-        ---
-        # Wrenfield migration session
-
-        Project: [[Wrenfield]].
-
-        Open items at the end of the session:
-        1. Export the customer table.
-        2. Verify row counts after the export.
-        3. Notify Tobias Brandt before the cutover.
       Entities/wrenfield.md: |
         ---
         type: entity
