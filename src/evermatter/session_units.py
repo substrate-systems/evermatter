@@ -104,9 +104,9 @@ def admit(
     admission groups while sharing one currency lookup for their units.
     `include_entities` uses governed eligibility, which admits live, eligible Entity pages alongside compiled pages.
 
-    By default an unproven cross-page replacement walk raises `CurrencyUnavailable`. `keep_unproven` returns the
-    units unretired instead, marked `unproven`; `with_pairs` adds the same-page pairs that `annotate` resolved.
-    Either choice returns an `Admitted`. Replacement is a fact between two units of any kind, and `units` decides
+    By default an unproven cross-page replacement walk raises `CurrencyUnavailable`, as `CurrencyTimedOut` when time
+    ran out. `keep_unproven` returns the units unretired instead, marked `unproven`; `with_pairs` adds the same-page
+    pairs that `annotate` resolved. Either choice returns an `Admitted`. Replacement is a fact between two units of any kind, and `units` decides
     only what is returned in `items`. A unit it leaves out therefore still takes part in currency when it replaced a
     unit that `units` takes and, for `with_pairs`, when such a unit replaced it; its pair then carries it.
     """
@@ -222,7 +222,12 @@ def admit(
         node_keys[item.path, item.ref]: (item.path, source_hashes[item.path]) for item in current
         if (ordering := basis.ordering(item.lifecycle, path=item.path)) is not None and ordering.live
     }
-    replaced = unit_corrections.replaced_units(root, predecessors)
+    try:
+        replaced = unit_corrections.replaced_units(root, predecessors)
+    except working_set_currency.CurrencyTimedOut:
+        if keep_unproven:
+            return answer(current, REPLACEMENTS_UNPROVEN)
+        raise
     if replaced is None:
         if keep_unproven:
             return answer(current, REPLACEMENTS_UNPROVEN)

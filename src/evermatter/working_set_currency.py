@@ -56,6 +56,10 @@ class CurrencyUnavailable(RuntimeError):
     """Qualified supersession cannot be resolved from current resident evidence."""
 
 
+class CurrencyTimedOut(CurrencyUnavailable):
+    """The replacement walk ran out of time before it proved its coverage: a stop, not a failure."""
+
+
 def own_time(context: str | None) -> str:
     """The unit's own authored date, read from its context slot; else empty."""
     text = str(context or "")[:512]

@@ -75,8 +75,14 @@ def _words(root: Path, queries: tuple[str, ...]) -> list[tuple[Scored, Scored]]:
     tokens = [list(dict.fromkeys(bm25.tokenize(query, query=True)))[:bound] for query in queries]
     if not any(tokens):
         return []
-    with lexstore.stopping_at_budget(bound_waits=True):
-        result = lexstore.get_store(root).rank_reachable_units(tokens, CANDIDATES)
+    try:
+        with lexstore.stopping_at_budget(bound_waits=True):
+            result = lexstore.get_store(root).rank_reachable_units(tokens, CANDIDATES)
+    except lexstore.CatalogUnavailable as error:
+        # A row read that the deadline stopped raises rather than answers; it is still a stop, not a failure.
+        if error.readiness.status == lexstore.DEADLINE_STATUS:
+            raise request_budget.ReadBudgetExhausted() from error
+        raise
     checkpoint()
     if result.readiness.status == lexstore.DEADLINE_STATUS:
         raise request_budget.ReadBudgetExhausted()

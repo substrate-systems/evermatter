@@ -19,8 +19,10 @@ from evermatter import (
     found_units,
     graph_sync,
     lexstore,
+    recall_summary,
     request_budget,
     session_units,
+    unit_corrections,
     unit_ranking,
     working_set,
 )
@@ -178,7 +180,7 @@ def test_found_serves_a_position_discovery_missed_and_hides_a_replaced_unit(
     assert "#raised" not in str(reply["found"])
 
 
-@pytest.mark.parametrize("failure", ["skip", "admission_cut", "rank_fault"])
+@pytest.mark.parametrize("failure", ["skip", "words_read_cut", "admission_cut", "replacement_walk_cut", "rank_fault"])
 def test_search_failure_or_cut_leaves_the_map_and_distinguishes_the_cause(
     vault: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
 ) -> None:
@@ -187,6 +189,12 @@ def test_search_failure_or_cut_leaves_the_map_and_distinguishes_the_cause(
     if failure == "skip":
         exhausted = working_set.budget_exhausted
         monkeypatch.setattr(working_set, "budget_exhausted", lambda stage, **kw: stage == found_units.STAGE or exhausted(stage, **kw))
+    elif failure == "words_read_cut":
+        def stopped_read(*args):
+            # A row read inside the query raises the deadline stop instead of returning it.
+            raise lexstore.CatalogUnavailable(lexstore.CatalogReadiness(lexstore.DEADLINE_STATUS, False, "sqlite"))
+
+        monkeypatch.setattr(lexstore.LexicalStore, "rank_reachable_units", stopped_read)
     elif failure == "admission_cut":
         admit = session_units.admit
 
@@ -196,6 +204,9 @@ def test_search_failure_or_cut_leaves_the_map_and_distinguishes_the_cause(
             return admit(*args, **kwargs)
 
         monkeypatch.setattr(session_units, "admit", stop_admission)
+    elif failure == "replacement_walk_cut":
+        # The walk's own time limit is a stop for lack of time, as the request deadline is.
+        monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 0)
     else:
         def failed_rank(*args):
             raise RuntimeError("test rank failure")
@@ -210,6 +221,7 @@ def test_search_failure_or_cut_leaves_the_map_and_distinguishes_the_cause(
     assert block["search"] == ("fault" if failure == "rank_fault" else "cut")
     assert block["rules"] == block["units"] == []
     assert "rules_omitted" not in block
+    assert recall_summary._LIMIT_FOUND_SEARCH[block["search"]] in reply["limits"]  # noqa: SLF001
 
 
 def test_governance_turns_search_off_for_owner_and_guest(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

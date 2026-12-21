@@ -19,6 +19,7 @@ from . import (
     stance,
     unit_ranking,
     working_set,
+    working_set_currency,
 )
 from .governance import egress
 
@@ -76,7 +77,8 @@ def compile_block(
             with limit(request_budget.found_seconds()), request_budget.optional_read(STAGE) as run:
                 if run:
                     block, served, counted = _compile(root, caller, packet, turn=turn, focus=focus)
-    except (request_budget.ReadBudgetExhausted, working_set.BudgetExhausted):
+    except (request_budget.ReadBudgetExhausted, working_set.BudgetExhausted, working_set_currency.CurrencyTimedOut):
+        # A stop for lack of time is a cut also when it is the replacement walk's own limit, never a fault.
         request_budget.note_truncated(STAGE)
     except Exception:  # noqa: BLE001 - a fault in the search must leave the other blocks available
         log.warning("vault unit search unavailable", exc_info=True)
@@ -195,7 +197,7 @@ def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> dict[str, Any
             root, caller, block, name=NAME, prose=lambda kept: len(kept["rules"]) + len(kept["units"]),
             empty=_guard_failure,
         )
-    except request_budget.ReadBudgetExhausted:
+    except (request_budget.ReadBudgetExhausted, working_set.BudgetExhausted):
         request_budget.note_truncated(STAGE)
         return _empty("cut")
     except Exception:  # noqa: BLE001 - a guard fault must leave the other blocks available

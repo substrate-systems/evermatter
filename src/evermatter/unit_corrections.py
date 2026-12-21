@@ -17,6 +17,7 @@ from . import (
     readiness,
     relation_registry,
     request_budget,
+    working_set_currency,
 )
 from .governance import egress
 from .published_admission import admission_of
@@ -333,11 +334,16 @@ def discover(
 
 
 def replaced_units(root: Path, predecessors: Mapping[str, tuple[str, str]]) -> frozenset[str] | None:
-    """The exact replaced keys, or None when the current graph cannot prove coverage."""
+    """The exact replaced keys, or None when the current graph cannot prove coverage.
+
+    Raises `CurrencyTimedOut` when the walk ran out of time, so a caller can report a stop apart from a failure.
+    """
     if not predecessors:
         return frozenset()
     found = discover(root, (), replacement_nodes=predecessors, deadline=time.monotonic() + REPLACEMENT_SECONDS)
     if found.get("replaced") is None:
         # The caller serves its whole block as unavailable; the status names the cause: time, graph currency or a cut lookup.
         log.warning("replacement coverage unproven: %s", found["status"])
+        if found["status"] == "budget_exhausted":
+            raise working_set_currency.CurrencyTimedOut("the replacement walk ran out of time")
     return found.get("replaced")
