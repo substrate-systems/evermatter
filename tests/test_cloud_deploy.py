@@ -14,6 +14,7 @@ import io
 import json
 import re
 import sys
+import tomllib
 import types
 import urllib.error
 import urllib.request
@@ -116,10 +117,15 @@ def _changed_paths(tag: str, changed: list[str] | None, changed_by_tag: dict[str
     return changed_by_tag[tag]
 
 
+def _no_file_read(ref: str, path: str) -> str:
+    raise AssertionError(f"unrecorded read of {path} at {ref}")
+
+
 def _run(recorded: Recorded, capsys, *, attested: bool = True, changed: list[str] | None = None,
          env: dict | None = None, changed_by_tag: dict[str, list[str] | None] | None = None,
          images: dict[str, str | None] | None = None, unattested: tuple[str, ...] = (),
-         image_lookup: Callable[[str], str | None] | None = None) -> tuple[int, str, list[float]]:
+         image_lookup: Callable[[str], str | None] | None = None,
+         file_at: Callable[[str, str], str] | None = None) -> tuple[int, str, list[float]]:
     slept: list[float] = []
     clock = iter(range(0, 10_000, 15))
     tools = cloud_deploy.Tools(
@@ -127,6 +133,7 @@ def _run(recorded: Recorded, capsys, *, attested: bool = True, changed: list[str
         image=image_lookup or (lambda tag: IMAGE if images is None else images[tag]),
         attest=lambda image, tag: attested and tag not in unattested,
         changed_paths=lambda base, head: _changed_paths(head, changed, changed_by_tag),
+        file_at=file_at or _no_file_read,
         sleep=slept.append,
         monotonic=lambda: next(clock),
         now=lambda: NOW,
@@ -347,6 +354,128 @@ def test_controller_tests_and_markdown_alone_pass_the_platform_gate(capsys) -> N
     assert recorded.puts() == [{"cellImage": IMAGE, "release": "v0.171.0"}]
 
 
+LOCK_PATH = "infra/cellctl/uv.lock"
+REGISTRY = '{ registry = "https://pypi.org/simple" }'
+
+
+def _package(name: str, version: str, *, source: str = REGISTRY, file_hash: str = "a1", dependencies: tuple[str, ...] = (),
+             optional: dict[str, tuple[str, ...]] | None = None, dev: tuple[str, ...] = ()) -> str:
+    """One `[[package]]` table of a uv.lock; each dependency is the TOML inline table that the lock writes."""
+
+    text = f'[[package]]\nname = "{name}"\nversion = "{version}"\nsource = {source}\n'
+    text += f"dependencies = [{', '.join(dependencies)}]\n"
+    text += f'sdist = {{ url = "https://files.example.test/{name}.tar.gz", hash = "sha256:{file_hash}" }}\n'
+    text += f'wheels = [{{ url = "https://files.example.test/{name}.whl", hash = "sha256:{file_hash}-wheel" }}]\n'
+    for extra, extra_dependencies in (optional or {}).items():
+        text += f"\n[package.optional-dependencies]\n{extra} = [{', '.join(extra_dependencies)}]\n"
+    if dev:
+        text += f"\n[package.dev-dependencies]\ndev = [{', '.join(dev)}]\n"
+    return text
+
+
+def _cellctl_lock(*, evermatter: str = "0.170.0", evermatter_dev: tuple[str, ...] = (), extra_packages: tuple[str, ...] = (),
+                  pytest_version: str = "8.0.0", httpx_hash: str = "a1", certifi_dependencies: tuple[str, ...] = (),
+                  cryptography: str = "46.0.0") -> str:
+    """A small cellctl uv.lock. Runtime: httpx (and certifi), and cryptography through pyjwt's `crypto` extra.
+    Dev only: evermatter (a path source, as in the real lock) and pytest."""
+
+    packages = (
+        _package("exomem-cellctl", "0.1.0", source='{ editable = "." }',
+                 dependencies=('{ name = "httpx" }', '{ name = "pyjwt", extra = ["crypto"] }'),
+                 dev=('{ name = "evermatter" }', '{ name = "pytest" }')),
+        _package("evermatter", evermatter, source='{ editable = "../../" }', dependencies=('{ name = "pyyaml" }',),
+                 dev=evermatter_dev),
+        _package("pyyaml", "6.0.2"),
+        _package("pytest", pytest_version),
+        _package("httpx", "0.28.1", file_hash=httpx_hash, dependencies=('{ name = "certifi" }',)),
+        _package("certifi", "2026.10.19", dependencies=certifi_dependencies),
+        _package("pyjwt", "2.8.0", optional={"crypto": ('{ name = "cryptography" }',)}),
+        _package("cryptography", cryptography),
+        *extra_packages,
+    )
+    return 'version = 1\nrequires-python = ">=3.11"\n\n' + "\n".join(packages)
+
+
+def _lock_reader(base: str | None, head: str | None) -> Callable[[str, str], str]:
+    """The platform's release (v0.170.0) holds `base` and the release (v0.171.0) holds `head`; None is a lock git cannot read."""
+
+    locks = {"v0.170.0": base, "v0.171.0": head}
+
+    def read(ref: str, path: str) -> str:
+        assert path == LOCK_PATH
+        if locks[ref] is None:
+            raise OSError("git show failed")
+        return locks[ref]
+
+    return read
+
+
+def test_a_cellctl_lock_that_changes_only_what_the_dev_group_installs_passes_the_platform_gate(capsys) -> None:
+    # Catches the release-please version bump of the editable evermatter package, and a dev dependency it gains, stopping every release.
+    recorded = Recorded(["substrate_rollout_behind", "substrate_rollout_canary_on_target"])
+    head = _cellctl_lock(evermatter="0.171.0", pytest_version="8.1.0", extra_packages=(_package("time-machine", "3.2.0"),),
+                         evermatter_dev=('{ name = "time-machine" }',))
+
+    code, _, _ = _run(recorded, capsys, changed=[LOCK_PATH], file_at=_lock_reader(_cellctl_lock(), head))
+
+    assert code == 0
+    assert recorded.puts() == [{"cellImage": IMAGE, "release": "v0.171.0"}]
+
+
+@pytest.mark.parametrize("head", [
+    pytest.param(_cellctl_lock(httpx_hash="b2"), id="a runtime package's files change under the same version"),
+    pytest.param(_cellctl_lock(certifi_dependencies=('{ name = "idna" }',), extra_packages=(_package("idna", "3.11"),)),
+                 id="a runtime package gains a transitive dependency"),
+    pytest.param(_cellctl_lock(cryptography="47.0.0"), id="a package that only an extra of a runtime dependency reaches changes"),
+])
+def test_a_cellctl_lock_that_changes_what_the_controller_image_installs_stops_at_the_platform_gate(capsys, head: str) -> None:
+    # Catches a runtime change, direct, transitive or through an extra, that the image would carry, passing without a platform upgrade.
+    recorded = Recorded(["substrate_rollout_behind"])
+
+    code, log, _ = _run(recorded, capsys, changed=[LOCK_PATH], file_at=_lock_reader(_cellctl_lock(), head))
+
+    assert (code, recorded.puts()) == (1, [])
+    assert log.splitlines()[-1] == "cloud-deploy: cloud-release-platform-needed 1 platform input(s) changed"
+
+
+@pytest.mark.parametrize(("base", "head"), [
+    pytest.param(_cellctl_lock(), "[[package]\nname =", id="the release's lock does not parse"),
+    pytest.param(_cellctl_lock(), 'version = 1\n[[package]]\nname = "unrelated"\nversion = "1"\n', id="the project is not in the lock"),
+    pytest.param(None, _cellctl_lock(), id="the platform's lock cannot be read"),
+])
+def test_a_cellctl_lock_that_cannot_be_read_stays_a_platform_input(capsys, base: str | None, head: str) -> None:
+    # Catches an unreadable lock counted as unchanged: the gate stays conservative.
+    recorded = Recorded(["substrate_rollout_behind"])
+
+    code, log, _ = _run(recorded, capsys, changed=[LOCK_PATH], file_at=_lock_reader(base, head))
+
+    assert (code, recorded.puts()) == (1, [])
+    assert f"cloud-deploy: RUNTIME_LOCK_UNREADABLE {LOCK_PATH} " in log
+    assert log.splitlines()[-1] == "cloud-deploy: cloud-release-platform-needed 1 platform input(s) changed"
+
+
+def test_a_dev_only_lock_change_leaves_a_chart_change_to_stop_the_release(capsys) -> None:
+    # Catches the lock's exemption passing the whole release: only the lock drops out of the count.
+    recorded = Recorded(["substrate_rollout_behind"])
+    lock_reader = _lock_reader(_cellctl_lock(), _cellctl_lock(evermatter="0.171.0"))
+
+    code, log, _ = _run(recorded, capsys, changed=[LOCK_PATH, *CHART_CHANGE], file_at=lock_reader)
+
+    assert (code, recorded.puts()) == (1, [])
+    assert log.splitlines()[-1] == "cloud-deploy: cloud-release-platform-needed 1 platform input(s) changed"
+
+
+def test_the_gates_runtime_lock_names_the_controllers_project_and_leaves_its_dev_group_out() -> None:
+    # Catches a renamed project package that turns the exemption into a silent no-op, and a dev package that leaks into the closure.
+    gate = cloud_deploy.load_gate()
+    project = tomllib.loads((ROOT / "infra/cellctl/pyproject.toml").read_text(encoding="utf-8"))["project"]["name"]
+
+    assert gate.runtime_locks == {LOCK_PATH: project}
+    names = {package[0] for package in cloud_deploy.runtime_closure((ROOT / LOCK_PATH).read_text(encoding="utf-8"), project)}
+    assert {"httpx", "pyjwt", "cryptography", "evermatter-key-custodian"} <= names
+    assert names.isdisjoint({"evermatter", "pytest", "ruff"})
+
+
 @pytest.mark.parametrize("scope", ["platform", "cell"])
 def test_an_uncrossed_barrier_of_either_scope_sets_nothing(capsys, monkeypatch, tmp_path: Path, scope: str) -> None:
     # Catches a one-way change that the paths miss: the release changes no build input.
@@ -550,13 +679,13 @@ def test_two_different_values_for_the_deploy_token_stop_the_run_without_printing
 
 
 def test_the_gate_globs_select_the_chart_and_controller_build_inputs() -> None:
-    include, exclude = cloud_deploy.load_gate()
+    gate = cloud_deploy.load_gate()
 
     assert cloud_deploy.platform_inputs([
         "infra/helm/platform/templates/cloud-gateway.yaml", "infra/cellctl/src/cellctl/reconcile.py",
         "infra/cellctl/tests/test_rollout.py", "infra/helm/platform/OWNERSHIP.md", "src/evermatter/server.py",
         "infra/helm/platform/files/upgrade-barriers-v1.json",
-    ], include, exclude) == [
+    ], gate.include, gate.exclude) == [
         "infra/helm/platform/templates/cloud-gateway.yaml", "infra/cellctl/src/cellctl/reconcile.py",
         "infra/helm/platform/files/upgrade-barriers-v1.json",
     ]
