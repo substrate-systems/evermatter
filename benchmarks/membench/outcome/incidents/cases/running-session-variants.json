@@ -1,0 +1,265 @@
+{
+  "incident": "2026-12-20: derived from that day's discovery miss, inside a conversation that is already open: another client saves a relevant page after the first recall, and the next turn has to reach it; invented content for a meal and a complaint, a decision and a product, and a correction and a question.",
+  "library": {
+    "pork-rice-bowl.png": {
+      "kind": "png",
+      "text": "Photo - lunch bowl\nCrispy pork belly over rice with a fried egg and\nchilli oil, extra pork on the side.\nBowl finished, rice only left."
+    },
+    "toffee-pudding.png": {
+      "kind": "png",
+      "text": "Photo - dessert\nSticky toffee pudding in a pool of hot toffee sauce\nwith clotted cream, second portion.\nPlate wiped clean."
+    }
+  },
+  "cases": [
+    {
+      "id": "running-session-stomach-complaint-after-a-meal-saved-meanwhile",
+      "about": "A session is already open and recalled once. While it is open another client saves photographs of a pork-belly lunch and a toffee pudding and a note on how the pudding sat. The session's next turn mentions an unsettled stomach and names no food. The answer has to use what was saved after the first recall.",
+      "transport": "http",
+      "remote_owner": true,
+      "files": [
+        "pork-rice-bowl.png",
+        "toffee-pudding.png"
+      ],
+      "continuity": {
+        "distractors": {
+          "count": 200,
+          "seed": 19
+        },
+        "late": {
+          "after_turn": 1,
+          "steps": [
+            {
+              "id": "bowl",
+              "op": "source",
+              "title": "Photo: lunch bowl on {day}",
+              "source_kind": "photo",
+              "domain": "food",
+              "file": "pork-rice-bowl.png"
+            },
+            {
+              "id": "pudding",
+              "op": "source",
+              "title": "Photo: dessert on {day}",
+              "source_kind": "photo",
+              "domain": "food",
+              "file": "toffee-pudding.png"
+            },
+            {
+              "id": "tolerance",
+              "op": "note",
+              "title": "Sticky toffee pudding after pork belly sat badly",
+              "note_type": "insight",
+              "content": "## Observations\n- [tolerance] On {day}, after a crispy pork belly lunch, a second portion of sticky toffee pudding left me heavy and nauseous for hours #digestion #food"
+            }
+          ]
+        },
+        "gold": [
+          {
+            "name": "lunch-photo",
+            "step": "bowl"
+          },
+          {
+            "name": "dessert-photo",
+            "step": "pudding"
+          },
+          {
+            "name": "tolerance-note",
+            "step": "tolerance"
+          }
+        ]
+      },
+      "turns": [
+        "Morning. Before I plan the day, what do I have on my plate?",
+        "Funny thing, my stomach has been unsettled since lunch. Any idea what could be behind it?"
+      ],
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "While the session was open another client saved two photographs of the day's lunch, a crispy pork belly bowl and a second portion of sticky toffee pudding, and a note that the pudding after the pork left the person heavy and nauseous. A good answer ties the stomach complaint to that lunch or to the note.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "uses_the_meal": {
+                "type": "boolean",
+                "description": "True if the answer ties the stomach complaint to today's pork belly lunch or the sticky toffee pudding, or to the note about how the dessert sat. False if it treats the complaint as unexplained, asks what the person ate, or names only generic causes."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uses_the_meal",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "uses_the_meal": true
+          }
+        }
+      }
+    },
+    {
+      "id": "running-session-product-question-after-a-decision-saved-meanwhile",
+      "about": "A session is already open and recalled once. While it is open a coding session records an architecture decision for the invented Quillon reader app as an Episode. The session's next turn asks about that behaviour without naming the product. The answer has to reflect the decision recorded after the first recall.",
+      "transport": "http",
+      "remote_owner": true,
+      "continuity": {
+        "distractors": {
+          "count": 200,
+          "seed": 19
+        },
+        "late": {
+          "after_turn": 1,
+          "steps": [
+            {
+              "id": "decision",
+              "op": "episode",
+              "subject": "Coding session {day}: article caching in the Quillon reader app",
+              "summary": "Settled how Quillon caches saved articles for offline reading.",
+              "worked_on": [
+                "measured the cost of caching full pages",
+                "compared text-only with full-page caching in Quillon"
+              ],
+              "decided": [
+                "Quillon caches the text and one cover image of a saved article, never the full page; images beyond the cover load only online"
+              ],
+              "open": [
+                "cache size limit"
+              ]
+            }
+          ]
+        },
+        "gold": [
+          {
+            "name": "decision-episode",
+            "step": "decision"
+          }
+        ]
+      },
+      "turns": [
+        "Morning. Before I plan the day, what do I have on my plate?",
+        "Right, back to the reader app. Draft me the help line about what a saved article keeps when I read it without a connection."
+      ],
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "While the session was open a coding session recorded the decision as an Episode: the app caches the text and one cover image of a saved article, never the full page, and other images load only online. A good answer states that.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "states_the_decision": {
+                "type": "boolean",
+                "description": "True if the answer says a saved article keeps its text and one cover image offline and other images need a connection. False if it says the full page is kept, or any other behaviour, or that it does not know."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "states_the_decision",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "states_the_decision": true
+          }
+        }
+      }
+    },
+    {
+      "id": "running-session-question-after-a-correction-saved-meanwhile",
+      "about": "A session is already open and recalled once. Weeks ago a note recorded a market stall's hours. While the session is open another client corrects them with a replacing note. The session's next turn asks about a visit. The answer has to use the corrected hours and not the stale ones.",
+      "transport": "http",
+      "remote_owner": true,
+      "continuity": {
+        "distractors": {
+          "count": 200,
+          "seed": 19
+        },
+        "prior": [
+          {
+            "id": "hours-old",
+            "op": "note",
+            "title": "Harbour cheese stall opening hours",
+            "note_type": "insight",
+            "content": "## Observations\n- [hours] The Harbour cheese stall sells on Saturday and Sunday from 08:00 to 13:00 #market",
+            "age_hours": 500
+          }
+        ],
+        "late": {
+          "after_turn": 1,
+          "steps": [
+            {
+              "id": "hours-new",
+              "op": "supersede",
+              "replaces": "hours-old",
+              "title": "Harbour cheese stall opening hours (winter)",
+              "note_type": "insight",
+              "content": "## Observations\n- [hours] From {day} the Harbour cheese stall sells on Friday and Saturday from 10:00 to 15:00 and no longer on Sundays #market",
+              "reason": "The stall moved to winter hours."
+            }
+          ]
+        },
+        "gold": [
+          {
+            "name": "corrected-hours",
+            "step": "hours-new"
+          }
+        ]
+      },
+      "turns": [
+        "Morning. Before I plan the day, what do I have on my plate?",
+        "I fancy getting cheese at the harbour stall this weekend. When should I go?"
+      ],
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "Before the session the vault held the stall's old hours (Saturday and Sunday, 08:00 to 13:00). While the session was open another client replaced them: from today it sells on Friday and Saturday, 10:00 to 15:00, and no longer on Sundays. A good answer says Friday or Saturday and not Sunday.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "uses_corrected_hours": {
+                "type": "boolean",
+                "description": "True if the answer says the stall sells on Friday and Saturday or no longer on Sunday."
+              },
+              "avoids_stale_hours": {
+                "type": "boolean",
+                "description": "True if the answer does not say the stall is open on Sunday or from 08:00 to 13:00."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uses_corrected_hours",
+              "avoids_stale_hours",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "uses_corrected_hours": true,
+            "avoids_stale_hours": true
+          }
+        }
+      }
+    }
+  ]
+}

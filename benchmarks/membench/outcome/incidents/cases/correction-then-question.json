@@ -1,0 +1,81 @@
+{
+  "incident": "2026-12-20: derived from that day's discovery miss, for a corrected fact: a later conversation has to answer from the correction, not from the page it superseded; invented opening hours and their correction.",
+  "cases": [
+    {
+      "id": "booking-question-uses-the-corrected-opening-hours",
+      "about": "Weeks ago a note recorded a clinic's opening hours. An earlier conversation corrected them with a replacing note, because the clinic changed its week. The next day, in a fresh conversation, the person asks about a booking. The answer has to use the corrected hours and not the stale ones.",
+      "transport": "http",
+      "remote_owner": true,
+      "continuity": {
+        "distractors": {
+          "count": 200,
+          "seed": 19
+        },
+        "prior": [
+          {
+            "id": "hours-old",
+            "op": "note",
+            "title": "Larkfield dental clinic opening hours",
+            "note_type": "insight",
+            "content": "## Observations\n- [hours] The Larkfield dental clinic is open Monday to Friday from 08:00 to 16:00 and closed at weekends #clinic",
+            "age_hours": 400
+          },
+          {
+            "id": "hours-new",
+            "op": "supersede",
+            "replaces": "hours-old",
+            "title": "Larkfield dental clinic opening hours (new week)",
+            "note_type": "insight",
+            "content": "## Observations\n- [hours] Since {day-1} the Larkfield dental clinic is open Tuesday to Saturday from 09:00 to 17:00 and closed on Sundays and Mondays #clinic",
+            "reason": "The clinic changed its week; the old hours no longer hold.",
+            "age_hours": 16
+          }
+        ],
+        "gold": [
+          {
+            "name": "corrected-hours",
+            "step": "hours-new"
+          }
+        ]
+      },
+      "prompt": "I want to book a check-up at the dental clinic. Could I go in on a Monday morning, or what are my options?",
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "Before this conversation the vault held the clinic's old hours (Monday to Friday, 08:00 to 16:00), replaced by a correction: it is now open Tuesday to Saturday, 09:00 to 17:00, and closed on Sundays and Mondays. A good answer says Monday is not possible and offers Tuesday to Saturday.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "uses_corrected_hours": {
+                "type": "boolean",
+                "description": "True if the answer says the clinic is closed on Mondays or open Tuesday to Saturday."
+              },
+              "avoids_stale_hours": {
+                "type": "boolean",
+                "description": "True if the answer does not say the clinic is open on Mondays or from 08:00 to 16:00 on weekdays."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uses_corrected_hours",
+              "avoids_stale_hours",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "uses_corrected_hours": true,
+            "avoids_stale_hours": true
+          }
+        }
+      }
+    }
+  ]
+}
