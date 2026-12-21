@@ -287,8 +287,9 @@ uv run evermatter demo
 | --- | --- |
 | Claude Code | `evermatter setup` registers it for you (see above) |
 | Codex CLI | `codex mcp add` plus optional `evermatter install-hook --client codex` - see [docs/ai-assistant-guide.md#codex-cli](docs/ai-assistant-guide.md#codex-cli) |
+| Codex CLI (Evermatter Cloud) | The `codex-hooks` plugin: the Cloud server, the skills and automatic recall and capture - see "Evermatter Cloud in Codex" below |
 | claude.ai or hosted chat | Remote MCP/connector - see [docs/remote-quickstart.md](docs/remote-quickstart.md) and [docs/ai-assistant-guide.md#hosted-chat-clients](docs/ai-assistant-guide.md#hosted-chat-clients) |
-| Gemini CLI or Google Antigravity (Evermatter Cloud) | Extension or remote MCP address - see "Evermatter Cloud in Gemini CLI and Antigravity" below |
+| Gemini CLI or Google Antigravity (Evermatter Cloud) | Extension, or a remote MCP address plus a rule file for Antigravity - see "Evermatter Cloud in Gemini CLI and Antigravity" below |
 | Any MCP client | Generic stdio config - see below and [docs/ai-assistant-guide.md#generic-stdio-mcp-clients](docs/ai-assistant-guide.md#generic-stdio-mcp-clients); call `read_instructions()` first |
 | Docker (no Python) | One `docker run` line — see below and [docs/docker.md](docs/docker.md) |
 
@@ -326,6 +327,30 @@ env = { EVERMATTER_VAULT_PATH = "/path/to/vault" }
 </details>
 
 <details>
+<summary>Evermatter Cloud in Codex</summary>
+
+The `codex-hooks` plugin connects Codex to your Evermatter account in a browser sign-in and needs no key. It adds the Cloud MCP server, the Evermatter skills and lifecycle hooks. The hooks recall before your work and save what lasts, following the involvement level and the saving setting of your account.
+
+1. Remove any Evermatter MCP server entry from your Codex `config.toml`, so Codex holds one connection.
+2. Remove the Evermatter plugin from the OpenAI directory, if you installed it.
+3. If you ran `evermatter install-hook --client codex`, run `evermatter install-hook --client codex --uninstall`.
+4. Add the marketplace and install the plugin. Replace `<version>` with the newest release on [GitHub](https://github.com/substrate-systems/evermatter/releases).
+
+```bash
+codex plugin marketplace add substrate-systems/evermatter --ref v<version> --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks
+codex plugin add evermatter@evermatter
+```
+
+5. Start Codex, open `/hooks` and trust the Evermatter hooks.
+6. Sign in to your Evermatter account when Codex asks. Check the account on the sign-in page.
+
+To update, run `codex plugin marketplace remove evermatter`, then repeat step 4 with the newest release. Codex asks you to trust the hooks again in `/hooks` after every update.
+
+If you cannot use the plugin, run `codex mcp add evermatter --url https://mcp.evermatter.ai/mcp` and `codex mcp login evermatter`, then `uvx evermatter@<version> install-hook --client codex --activation-mode mcp`. That installs the same hooks from the package. The last fallback is the standing instruction in [docs/ai-assistant-guide.md](docs/ai-assistant-guide.md#copyable-instruction-block) in your `AGENTS.md`. It works only when the assistant follows it, and it can skip it.
+
+</details>
+
+<details>
 <summary>Evermatter Cloud in Gemini CLI and Antigravity</summary>
 
 Both clients sign you in to your Evermatter account in a browser. Neither needs a key.
@@ -338,7 +363,7 @@ gemini extensions install https://github.com/substrate-systems/evermatter
 
 Then start `gemini` and run `/mcp auth evermatter` once to sign in.
 
-Antigravity has no extension step. Open its MCP server settings and its raw config file, `mcp_config.json`, then add this entry. This entry and the sign-in behaviour below are not yet checked against Antigravity's documentation:
+Antigravity has no extension step. Open its MCP server settings and its raw config file, `mcp_config.json`, then add this entry. If the file already holds an older Evermatter entry, such as one at `https://exomem.substratesystems.io/mcp`, replace it so Antigravity keeps one connection. This entry and the sign-in behaviour below are not yet checked against Antigravity's documentation:
 
 ```json
 {
@@ -350,7 +375,18 @@ Antigravity has no extension step. Open its MCP server settings and its raw conf
 }
 ```
 
-Antigravity then opens the sign-in page when it first connects. This entry adds the Evermatter tools without the Evermatter skills, so ask your assistant to call `read_instructions(profile="compact")` at the start of a session.
+Antigravity then opens the sign-in page when it first connects. This entry adds the Evermatter tools without the Evermatter skills.
+
+To make Antigravity recall and save without being asked, give it a rule file of its own. Create `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in its front matter, then paste the learning instruction and the Maximal block from [docs/prominence.md](docs/prominence.md#copy-paste-blocks) below it. The file leaves your own `GEMINI.md` untouched.
+
+```markdown
+---
+trigger: always_on
+---
+(the learning instruction, then the Maximal block, from docs/prominence.md)
+```
+
+This is an instruction, not a hook. Antigravity recalls and saves an episode only when the agent follows the rule, and it can skip it. Nothing asks the agent for an episode record. Evermatter ships no Antigravity hooks yet. Sign-in at this address is not yet verified.
 
 </details>
 

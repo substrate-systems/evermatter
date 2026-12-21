@@ -370,6 +370,8 @@ content-read smoke-tested before their new digest is marked verified.
 | --- | --- | --- |
 | Claude Code | Local MCP via setup or manual config | Evermatter skill, optional hooks |
 | Codex CLI | `codex mcp add ...` | `AGENTS.md`, optional hooks, `read_instructions()` fallback |
+| Codex CLI with Evermatter Cloud | The `codex-hooks` plugin | Skills and hooks that recall and save on their own |
+| Antigravity with Evermatter Cloud | `mcp_config.json` entry | An always-on rule file; no hooks yet |
 | ChatGPT or hosted chat clients | Remote MCP/connector when supported | Custom instructions plus `read_instructions()` |
 | claude.ai web/mobile | Remote connector | Custom instructions plus `read_instructions()` |
 | Cursor, Windsurf, Gemini, generic MCP clients | Stdio or remote MCP config | `read_instructions()` at session start |
@@ -481,6 +483,46 @@ and the count removed.
 Codex reads repository instructions from `AGENTS.md`. Put the instruction block
 there, or keep an equivalent policy. Restart Codex sessions after changing MCP
 or hook config.
+
+## Codex CLI with Evermatter Cloud
+
+For an Evermatter Cloud account, install the `codex-hooks` plugin. It carries the Cloud MCP
+server, the skills and hooks that recall before work and save what lasts, at the involvement
+level and saving setting of the account. Codex signs you in through a browser and needs no key.
+
+1. Remove any Evermatter MCP entry from `config.toml`, the Evermatter directory plugin and any `install-hook --client codex` registration.
+2. Replace `<version>` with the newest release, then run the two commands below.
+3. Open `/hooks` in Codex and trust the Evermatter hooks.
+
+```bash
+codex plugin marketplace add substrate-systems/evermatter --ref v<version> --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks
+codex plugin add evermatter@evermatter
+```
+
+Codex asks you to trust the hooks again after every update. To update, run `codex plugin marketplace remove evermatter`
+and repeat the first command with the newest release. `install-hook --client codex` wires no hook of its own while
+this plugin is enabled in Codex's `config.toml`.
+
+A tool-result hook reads each Evermatter tool result. It learns your saved involvement level from
+`read_instructions` and `memory_settings`, and it records which saves landed, also those that a
+code-mode script made. At `maximal`, a few typed turns with a substantial reply are enough for the
+capture hook to ask for an episode record, even when nothing landed.
+
+Without the plugin, run `codex mcp add evermatter --url https://mcp.evermatter.ai/mcp` and
+`uvx evermatter@<version> install-hook --client codex --activation-mode mcp`. As a last fallback, put the
+instruction block above in `AGENTS.md`; it works only when the assistant follows it.
+
+## Antigravity with Evermatter Cloud
+
+Antigravity has no Evermatter hooks yet, so its setup is an instruction file.
+
+1. Open `mcp_config.json` and set the `evermatter` entry to `"serverUrl": "https://mcp.evermatter.ai/mcp"`. Replace an older Evermatter entry, for example one at `https://exomem.substratesystems.io/mcp`.
+2. Create `~/.gemini/config/rules/evermatter.md`, with `trigger: always_on` in its front matter.
+3. Paste the learning instruction and the block for your level from [prominence.md](prominence.md#copy-paste-blocks) below the front matter.
+
+The rule file leaves your own `GEMINI.md` untouched. Recall and episode saves happen only when the agent
+follows the rule, and the agent can skip it. Nothing asks for an episode record. Sign-in at the current address
+is not verified against Antigravity yet.
 
 ## Generic stdio MCP clients
 

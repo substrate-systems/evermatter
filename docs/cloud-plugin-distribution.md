@@ -41,7 +41,7 @@ directory edition. Claude Code installs it from the separate marketplace
 whose one entry points at this folder on the main branch. It stays out of this
 repository's marketplace, where `evermatter` names the local plugin; `listed: false`
 in its identity makes its README give the `evermatter-plugins` install commands. In Claude and Cowork, the release asset
-`evermatter-claude-hooks.zip` uploads as a plugin. It registers the release-owned retrieval, capture
+`evermatter-claude-hooks.zip` uploads as a plugin. It registers the release-owned retrieval, tool-result, capture
 and continuation hooks through `hooks/hooks.json`. The adapter copies canonical
 scripts byte-for-byte, passes `--client claude` and a writable plugin-local
 state home, and uses `--activation-mode mcp` for retrieval/capture. The hooks
@@ -86,6 +86,27 @@ installs the latest release and finds later ones; a `--ref` would freeze the ins
 Releases cut before this edition carry no platform archive, so their install is the tarball with
 the server only.
 
+The Codex edition, `generated/codex-hooks`, is named `evermatter`. It carries the Cloud MCP server,
+the skills and `hooks/hooks.json` with the retrieval, tool-result, capture and continuation hooks. The
+hooks run the canonical scripts with `--client codex --activation-mode mcp`, keep state in
+`PLUGIN_DATA`, and carry a `commandWindows` line that calls `py -3`. OpenAI's directory refuses
+lifecycle hooks, so the `openai` edition stays without them and its readme links this edition.
+Codex installs from the repository, not from a release asset. `.agents/plugins/marketplace.json`
+at the repository root lists the edition with `source: local` and
+`path: ./plugins/cloud/generated/codex-hooks`. `check` compares that file with the build. A person
+pins the install to a release and clones only what the edition needs:
+
+```bash
+codex plugin marketplace add substrate-systems/evermatter --ref v<version> --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks
+codex plugin add evermatter@evermatter
+```
+
+Codex asks for trust in `/hooks` after every install and update. Before that install, the person
+removes an existing Evermatter MCP entry, directory plugin or `install-hook --client codex`
+registration, so Codex holds one connection and runs each hook once. `install-hook --client codex`
+also skips its own hooks while this plugin is enabled in Codex's `config.toml`. Antigravity
+has no Evermatter hooks yet; its setup is an instruction file, described in the README.
+
 The hooked and connector editions name themselves in `plugins/cloud/definition.json`
 under `edition_identities`. The hooked edition shows as "Evermatter" and the
 connector edition as "Evermatter (self-hosted)". Each description opens with the
@@ -104,7 +125,7 @@ does not establish successful writes or available tools for reserved owner gates
 
 The public OpenAI ZIP deliberately has no lifecycle hooks or app references:
 [current submission rules](https://developers.openai.com/plugins/deploy/submission)
-reject both. This is separate from local Codex hook support and the release's
+reject both. This is separate from the `codex-hooks` edition, local Codex hook support and the release's
 `install-hook` profile provisioning. Workflow Skills already provide the
 user-invocable workflows; additional command/agent copies are not required.
 
