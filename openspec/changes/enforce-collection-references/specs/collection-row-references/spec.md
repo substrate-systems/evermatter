@@ -30,19 +30,11 @@ The uniqueness check SHALL read every current row, including rows that the write
 
 ### Requirement: A reference can protect the rows it names from retraction
 
-A reference declaration MAY set `on_retract: "refuse"`. Create and revise SHALL accept it only from a principal with write authority on the target collection. The automatic create path SHALL refuse it. While it holds, a retract of a target row that a current row of the declaring collection resolves to SHALL be refused, and so SHALL an update that changes that target row's natural-key value, a retire of the target collection while any such row exists, and an import that would retract or re-key such a row, refused whole.
+A reference declaration MAY set `on_retract: "refuse"`. Create and revise SHALL accept it only from a principal with write authority on the target collection. While it holds, a retract of a target row that a current row of the declaring collection resolves to SHALL be refused, and so SHALL an update that changes that target row's natural-key value.
 
 #### Scenario: Retracting a parent with children
 - **WHEN** `batch` declares `on_retract: "refuse"` and an owner retracts a parent row that one batch names
 - **THEN** the retract is refused, naming the batches collection with a count of 1
-
-#### Scenario: Retiring a protected collection
-- **WHEN** `batch` declares `on_retract: "refuse"` and an owner retires the parents collection while one batch resolves to a parent
-- **THEN** the retire is refused with the same refusal as a row retract
-
-#### Scenario: An automatic create asks for protection
-- **WHEN** an agent's automatic create declares a reference with `on_retract: "refuse"`
-- **THEN** the create is refused and names a revise as the way to add it
 
 #### Scenario: Declaring protection without authority over the target
 - **WHEN** a principal who can read but not write the target collection revises a reference to add `on_retract: "refuse"`
@@ -51,6 +43,18 @@ A reference declaration MAY set `on_retract: "refuse"`. Create and revise SHALL 
 #### Scenario: Only unreadable referrers remain
 - **WHEN** a writer retracts a parent row that only a collection the writer cannot read refers to with `on_retract: "refuse"`
 - **THEN** the retract is refused, saying that other referrers exist, with no collection name and no count
+
+### Requirement: Protection covers every way a protected row leaves
+
+Under `on_retract: "refuse"`, a retire of the target collection SHALL be refused while a current row of the declaring collection resolves into it, and an import that would retract or re-key such a row SHALL be refused whole, each with the row retract's refusal. The automatic create path SHALL refuse `on_retract` and name a revise as the way to add it.
+
+#### Scenario: Retiring a protected collection
+- **WHEN** `batch` declares `on_retract: "refuse"` and an owner retires the parents collection while one batch resolves to a parent
+- **THEN** the retire is refused with the same refusal as a row retract
+
+#### Scenario: An automatic create asks for protection
+- **WHEN** an agent's automatic create declares a reference with `on_retract: "refuse"`
+- **THEN** the create is refused and names a revise as the way to add it
 
 ### Requirement: A retraction refusal names only what the writer can read
 
