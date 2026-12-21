@@ -683,19 +683,39 @@ changes, because the apply stops at the first difference from it.
 2. Ask for the approval of `platform-upgrade <tag>`, and show the card.
 3. Set `EVERMATTER_UPGRADE_END_COMMAND` to the command that ends the approval. `plan`, `apply` and `run` refuse to start
    without it, before any read, and also when the value has unbalanced quotes or its first word is not an installed program.
+   They print the `approval:` line that the next section describes.
 
-`plan`, `apply` and `run` set the scope in the environment of every child process from their first cluster
-read, because Helm keeps its release records in Secrets. A harness that grants production access reads it there.
-The scope grants the write verbs, so `plan` runs under the same scope as `apply`. Each of the three runs the end command
-when it finishes, also after a stop before the first change. Each prints `the approval is ended` only after the end
-command returned 0. When the end command fails, it prints `the approval may still be open` with the command's error.
+`plan`, `apply` and `run` set the scope in the environment of every child process, from the first child process on,
+because Helm keeps its release records in Secrets. A harness that grants production access reads it there.
+The scope grants the write verbs, so `plan` runs under the same scope as `apply`.
+
+Every exit of the three commands does one of two things. After the scope is set, the command runs the end command: after
+a success, a failure, a stop in the settings, and a SIGTERM or SIGHUP. It prints `the approval is ended` only after the
+end command returned 0. When the end command fails, it prints `the approval may still be open` with the command's error.
+Before the scope is set, the command runs no end command and prints one `approval:` line instead. That line says that the
+approval is not ended, and gives the end command to run by hand, with the scope words. The exits before the scope is set
+are:
+
+- an error in the arguments, and `-h`;
+- an end command that is unset, has unbalanced quotes, or names a program that is not installed;
+- a tag that is no release tag, such as `latest`;
+- for `apply`, a plan file that cannot be read or is not the one `plan` wrote;
+- a SIGTERM or SIGHUP that arrives before the scope is set.
+
+The line names the tag only when the command knew a release tag. Otherwise it reads `platform-upgrade <tag>`: put the
+tag that you approved there. When `EVERMATTER_UPGRADE_END_COMMAND` is unset, it reads `<your end command>`.
+
+A shell line outside the command can stop before the command starts, such as a `:?` guard. It prints no `approval:`
+line. After any such stop, end the approval by hand if you approved: run `$EVERMATTER_UPGRADE_END_COMMAND
+platform-upgrade <tag>`.
+
 The end command must return within 4 seconds: after the step, and on a SIGTERM or SIGHUP, the command waits that long for it,
 then goes on without it. A SIGTERM or SIGHUP that arrives while the end command runs after the step stops the process at
 once, with the signal's status, and says that the approval may still be open.
 No command leaves a write grant open, so a rerun after a
 stop needs a new approval, and an `apply` after a `plan` does too. `run` is the command that keeps one approval from
-its plan to its end. If a command is killed before it can end the approval, or says that the approval may still be
-open, end the approval by hand: run the end command with the two scope words (`platform-upgrade` and the tag)
+its plan to the end of its apply. If a command is killed before it can end the approval, or says that the approval may
+still be open, end the approval by hand: run the end command with the two scope words (`platform-upgrade` and the tag)
 appended.
 
 `$EVERMATTER_UPGRADE_DIR/live.json` holds the tag that the platform runs (`live_tag`) and when the command learned it
@@ -707,11 +727,13 @@ older than the newest platform Deployment record, and `apply` and `run` write it
 1. Set `EVERMATTER_UPGRADE_END_COMMAND`, then run the plan.
 
    ```bash
-   : "${EVERMATTER_PLATFORM_VALUES:?set the reviewed private platform values path}"
-   : "${EVERMATTER_UPGRADE_DIR:?set a private upgrade directory outside the repository}"
    umask 077
    uv run --frozen python infra/scripts/platform_upgrade.py plan "$TAG"
    ```
+
+   Set `EVERMATTER_PLATFORM_VALUES` to the reviewed private platform values path and `EVERMATTER_UPGRADE_DIR` to a private
+   directory outside the repository. The plan reads both itself, so no shell guard stands before it: when one is unset, the
+   plan ends the approval and stops with `settings: set <name>`.
 
    Expect the plan's path, its sha256 and these lines: `from`, `to`, `revision`, `changed objects`,
    `deferred to apply` (only when no DSN is set, because the pod schema check waits for the apply) and `undo`.
@@ -768,6 +790,9 @@ No command undoes an upgrade, and the upgrade command refuses a tag older than t
    uv run --frozen python infra/scripts/platform_upgrade.py apply "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/plan-${TAG}.json"
    ```
 
+   The `:?` guard stops the shell before `apply` starts, and `apply` then prints no `approval:` line. When you approved,
+   end the approval by hand first: `$EVERMATTER_UPGRADE_END_COMMAND platform-upgrade <tag>`.
+
    Expect `apply: the plan plan-<tag>.json (sha256 <hash>) holds; scope: platform-upgrade <tag>`, then the
    upgrade's output below.
 
@@ -790,10 +815,11 @@ The apply stops at the first difference and changes nothing until every check ho
 A stop at one of these checks prints what differs, then `Nothing was changed`. Read a new
 `card`, get a new approval, fix the cause and run the apply again, or run `plan` again when the plan no longer holds.
 The apply runs the end command before that message, and prints whether the approval is ended. A plan file
-that is not the one `plan` wrote stops before the scope is set, so it runs no end command.
+that cannot be read, or that is not the one `plan` wrote, stops before the scope is set. It runs no end command and prints
+the `approval:` line of "Approve one release", with `platform-upgrade <tag>` for the tag: end the approval by hand.
 
 The apply sets `EVERMATTER_UPGRADE_SCOPE` and `BWS_PROD_SCOPE` to `platform-upgrade <tag>` in the environment of
-every child process, from its first cluster read. After the checks hold, it runs the schema check in the cellctl pod
+every child process, from its first child process. After the checks hold, it runs the schema check in the cellctl pod
 when no DSN is set, which still stops the apply before any change, and then the upgrade.
 The apply is never detached: its commands stay children of the process that ran it.
 
@@ -801,7 +827,7 @@ The apply runs `EVERMATTER_UPGRADE_END_COMMAND` last, after a success or a failu
 SIGHUP. It appends the scope words (`platform-upgrade` and the tag) as arguments. The setting is split like a shell word list and run with no
 shell. Use it to close the approval. It must return within 4 seconds. A SIGTERM or SIGHUP runs the end command at
 once, before the command waits for anything, and waits at most 4 seconds for it. Then it sends SIGTERM to the running
-child, waits at most 2 seconds, and exits with status 143 or 129. A signal never sends SIGTERM to the end command.
+child, waits at most 2 seconds, and exits with a non-zero status. A signal never sends SIGTERM to the end command.
 It never sends SIGKILL, so a child that ignores SIGTERM keeps running after the command has gone. The command does not
 wait for Helm to finish what it was doing, so after any stop read `helm status exomem-platform --namespace
 exomem-platform` and `helm history` before you rerun anything.
@@ -820,6 +846,9 @@ replica count (`cellctl.replicas`), so the rollback sets cellctl back to that co
 then resumes moving cells toward the release that the fleet targets. A hold that you set before the rollback does not
 survive it.
 
+Steps 3 to 10 hold an approval that no command ends for you. Every stop in steps 4 to 9 ends the approval first: run
+`$EVERMATTER_UPGRADE_END_COMMAND platform-upgrade <tag>`, as step 10 says, and then stop.
+
 1. Read what the cells run. `cloud-deploy` has already set the fleet's cell image to the new release, and Substrate
    refuses an older cell image (`NOT_NEWER`). The next `cloud-deploy` run is for the newest release, and it stops at
    `CELL_IMAGE_CURRENT` because the fleet already targets that release. Read the rollout view, as step 1 of "Read and
@@ -830,7 +859,8 @@ survive it.
    this undo or a rerun of `run <tag>`. Use it for the undo only. Get a new approval of `platform-upgrade <tag>`. In the shell that runs the next steps,
    set `EVERMATTER_UPGRADE_SCOPE` and `BWS_PROD_SCOPE` to `platform-upgrade <tag>`, as `plan` sets them for its children.
 4. Read the live release. Its `version` must be above the plan's `live_revision`, and its description must name the
-   plan's tag. When Helm's own `--atomic` rollback has run, stop: the platform already runs the previous release.
+   plan's tag. When Helm's own `--atomic` rollback has run, end the approval as step 10 says, then stop: the platform
+   already runs the previous release.
 
    ```bash
    helm status exomem-platform --namespace exomem-platform -o json
@@ -845,7 +875,8 @@ survive it.
 
 6. Read the live release again with the command of step 4. Expect `status` `deployed` and the description
    `Rollback to <live_revision>`. After a failure or a timeout, read `helm history` and the pods' events. Repair the
-   release by hand, and go on only when Helm runs the previous tag.
+   release by hand, and go on only when Helm runs the previous tag. When the repair fails, end the approval as step 10
+   says, then stop.
 7. Only when step 6 read `deployed` with `Rollback to <live_revision>`, write the platform Deployment record, because
    `cloud-deploy` reads the newest successful record. Follow step 5 of
    "Record the platform Deployment" under "Manual fallback". Set `TAG` to the plan's `live_tag`, the tag that you roll
@@ -857,20 +888,23 @@ survive it.
    hold is `kubectl -n exomem-cloud scale deployment/cellctl --replicas=0`. No operator command sets a rollout pause:
    `cellctl` pauses the rollout itself when an attempt fails. Note the replica count first. Cells keep serving, but no
    backup, upgrade or relocation starts until you scale `cellctl` back.
-10. End the approval: run `$EVERMATTER_UPGRADE_END_COMMAND platform-upgrade <tag>`, with the tag of the upgrade.
+10. End the approval: run `$EVERMATTER_UPGRADE_END_COMMAND platform-upgrade <tag>`, with the tag of the upgrade. Run it
+    also when a step from 4 to 9 stops you. Then run `unset EVERMATTER_UPGRADE_SCOPE BWS_PROD_SCOPE` in that shell, so that no
+    later command in it carries the scope.
 
 Expected result: Helm runs the previous tag at a new revision whose description reads `Rollback to <live_revision>`, the
 newest platform Deployment record names that tag, and the next `plan` needs no `--from`.
 
 #### Run the upgrade in one command
 
-`run` holds one approval from its first read to its end, so that nobody approves between the steps. Three facts bound it:
+`run` holds one approval from its first child process to the end of its apply, so that nobody approves between the steps.
+It ends the approval when the apply returns, before it waits for the canary. Three facts bound it:
 
 - The approval covers the plan and the apply. The plan's reads set no timeout and are unmeasured. The apply takes
   Helm's 10-minute timeout and up to three waits of 3 minutes each for the CSI node rollout, cellctl and the gateway.
 - The canary wait reads only GitHub, and it ends at 100 minutes, because a scheduled run that holds the workflow can
-  run for 90 minutes. An approval that expires during the wait changes nothing.
-- The end command still runs at the end.
+  run for 90 minutes. It runs after the approval has ended, and no child process of the wait carries the scope.
+- The end command runs once, when the apply returns, whatever the apply's result.
 
 1. Set `EVERMATTER_UPGRADE_END_COMMAND`, then run it in the session's background mode. Pass `--crossed <id>` and
    `--from <tag>` as for the plan.
@@ -879,8 +913,8 @@ newest platform Deployment record names that tag, and the next `plan` needs no `
    uv run --frozen python infra/scripts/platform_upgrade.py run "$TAG"
    ```
 
-   Expect the plan's output, `apply: the plan ... holds`, the upgrade's output, and then `canary: cloud-deploy run <id> ended
-   <conclusion>, stop <code>: passed`.
+   Expect the plan's output, `apply: the plan ... holds`, the upgrade's output, `approval: the approval is ended`, and then
+   `canary: cloud-deploy run <id> ended <conclusion>, stop <code>: passed`.
 
 In order, `run` does these steps:
 
@@ -894,7 +928,8 @@ In order, `run` does these steps:
 2. It applies that plan: every check of "Apply the plan" runs again, and the upgrade follows. A verify, record or dispatch
    step that fails after Helm applied the release ends `run` with exit 1. It prints the error, the tag that the platform now
    runs, that no canary started, and the plan's undo text.
-3. It waits for the `cloud-deploy` run that the upgrade dispatched, up to 100 minutes. The dispatch prints no run id,
+3. When the apply succeeded, it ends the approval and prints `the approval is ended`. Then it waits for the `cloud-deploy`
+   run that the upgrade dispatched, up to 100 minutes. The dispatch prints no run id,
    so `run` takes the newest `workflow_dispatch` run on `main` whose id is above the newest one before the dispatch.
    A read of the run list or of the log that fails, or gives no answer in 60 seconds, is read again up to 5 times in a row, 30 seconds apart. When the run
    has not ended after 100 minutes, or a sixth read in a row fails, `run` exits 1 and prints that the platform runs `<tag>`, that
@@ -909,10 +944,14 @@ In order, `run` does these steps:
    failure, an unreadable log, or a success that checked no canary, such as `CELL_IMAGE_CURRENT`, where the fleet already targets
    the image. `run` exits 1 and says that the canary outcome is unknown (for `CELL_IMAGE_CURRENT`, that no canary ran), with
    the tag that the platform runs and the undo text. Read the run, then decide whether the canary failed.
-7. It runs the end command once, whichever step ends it, and prints whether the approval is ended.
+7. The end command ran once, when the apply returned, whichever way it returned. A run that stops before the wait ends
+   the approval first, and no wait follows it.
 
-A SIGTERM or SIGHUP while `run` waits for the canary runs the end command first and exits with the signal's status, as
-"Apply the plan" says. It undoes nothing. `plan` and `apply` stay available for a rerun by hand, each with a new approval.
+A SIGTERM or SIGHUP before the wait or during the apply runs the end command first and exits with a non-zero status, as
+"Apply the plan" says. The same signal during the wait ends nothing, because the approval has ended: `run` stops
+its `gh` children, prints that the canary outcome is unknown, the tag that the platform runs and the plan's undo text, and
+exits with a non-zero status. It undoes nothing. `plan` and `apply` stay available for a rerun by hand, each with a
+new approval.
 
 #### What the plan reads from the cluster
 

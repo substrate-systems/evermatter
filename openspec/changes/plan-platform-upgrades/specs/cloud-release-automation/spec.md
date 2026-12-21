@@ -53,21 +53,31 @@ The platform upgrade command SHALL offer `apply <plan.json>`. Before any change,
 
 ### Requirement: One approval covers one release
 
-`plan`, `apply` and `run` SHALL set `EVERMATTER_UPGRADE_SCOPE` and `BWS_PROD_SCOPE` to `platform-upgrade <tag>`, with no plan hash, in the environment of every child process from the first cluster read. Each SHALL refuse to start, before any read or change, when `EVERMATTER_UPGRADE_END_COMMAND` is unset or cannot start, and no step SHALL detach from its caller.
+`plan`, `apply` and `run` SHALL set `EVERMATTER_UPGRADE_SCOPE` and `BWS_PROD_SCOPE` to `platform-upgrade <tag>`, with no plan hash, in the environment of every child process from the first child process. Each SHALL refuse to start, before any read or change, when `EVERMATTER_UPGRADE_END_COMMAND` is unset or cannot start, and no step SHALL detach from its caller.
 
 #### Scenario: The end command is unset
 
 - **WHEN** a person runs `plan`, `apply` or `run` with no `EVERMATTER_UPGRADE_END_COMMAND`
-- **THEN** the command stops at `settings` before it runs any command
+- **THEN** the command stops at `settings` before it runs any command, and prints one `approval:` line that says the approval is not ended
 
 #### Scenario: The end command cannot start
 
 - **WHEN** a person runs `plan`, `apply` or `run` with an end command that has unbalanced quotes or a first word that is no installed program
-- **THEN** the command stops at `settings`, names the variable and what is wrong with it, and runs no command
+- **THEN** the command stops at `settings`, names the variable and what is wrong with it, runs no command, and prints one `approval:` line with the end command as set and the scope words
 
 ### Requirement: The command that holds the scope ends it however it ends
 
-`plan`, `apply` and `run` SHALL run `EVERMATTER_UPGRADE_END_COMMAND` with the scope words appended after a success or a failure, wait at most 4 seconds for it on every exit, and print that the approval is ended only after it returned 0. After a SIGTERM or SIGHUP they SHALL run it first, then stop the children and exit with the signal's status. `run` SHALL run it once, at its end. A stop before the scope is set SHALL run no end command.
+Every exit of `plan`, `apply` and `run` SHALL either run `EVERMATTER_UPGRADE_END_COMMAND` with the scope words appended, or print one `approval:` line that says the approval is not ended and names that command. A command SHALL wait at most 4 seconds for the end command, print that the approval is ended only after it returned 0, and run it first after a SIGTERM or SIGHUP. `run` SHALL run it once, when its apply returns.
+
+#### Scenario: A stop before the scope is set
+
+- **WHEN** a command stops on an argument error, `-h`, an end command that cannot run, a tag that is no release tag, a plan file that is unreadable or changed, or a SIGTERM or SIGHUP before it sets the scope
+- **THEN** the command runs no end command, because it holds no scope, and prints one `approval:` line that says the approval is not ended and gives the end command with the scope words, or `platform-upgrade <tag>` when it knew no release tag
+
+#### Scenario: A stop in the settings after the scope is set
+
+- **WHEN** a command stops on a missing or conflicting setting, or on a `--from` that is no release tag, after it set the scope
+- **THEN** the end command ran once with the scope words, and the command prints that the approval is ended
 
 #### Scenario: The apply fails
 
@@ -81,7 +91,7 @@ The platform upgrade command SHALL offer `apply <plan.json>`. Before any change,
 
 #### Scenario: A signal ends the run
 
-- **WHEN** a SIGTERM or SIGHUP arrives while Helm upgrades or while `run` waits for the canary
+- **WHEN** a SIGTERM or SIGHUP arrives while Helm upgrades
 - **THEN** the end command runs at once, even while a child ignores SIGTERM, then the running child gets SIGTERM, and the command exits with the signal's status within seconds. The command leaves Helm running, and with `--atomic` Helm may roll back by itself, so a person reads `helm status` afterwards
 
 #### Scenario: A signal arrives while the end command runs after the step
@@ -115,12 +125,22 @@ The platform upgrade command SHALL offer `apply <plan.json>`. Before any change,
 
 ### Requirement: One attended command runs the upgrade and the canary
 
-`run <tag>` SHALL plan, apply that plan, wait up to 100 minutes for the `cloud-deploy` run that the upgrade dispatched, and read the stop code in its log. It SHALL never undo the upgrade. On any outcome that is not a pass it SHALL exit 1, name the tag that the platform runs and print the plan's undo text. When the wait ends with no outcome, it SHALL say that the canary outcome is unknown.
+`run <tag>` SHALL plan, apply that plan, end the approval, wait up to 100 minutes for the `cloud-deploy` run that the upgrade dispatched, and read the stop code in its log. It SHALL never undo the upgrade. On any outcome that is not a pass it SHALL exit 1, name the tag that the platform runs and print the plan's undo text. When the wait ends with no outcome, it SHALL say that the canary outcome is unknown.
 
 #### Scenario: The canary passes
 
 - **WHEN** the run ends in success with `CANARY_ON_TARGET`
 - **THEN** `run` exits 0 and ends the approval once
+
+#### Scenario: The wait carries no scope
+
+- **WHEN** `run` waits for the canary, also when the person exported either scope variable in their shell
+- **THEN** the end command has run once already, and no child process of the wait receives `EVERMATTER_UPGRADE_SCOPE` or `BWS_PROD_SCOPE`
+
+#### Scenario: A signal arrives during the wait
+
+- **WHEN** a SIGTERM or SIGHUP arrives while `run` waits for the canary
+- **THEN** `run` runs no second end command, stops its children, says that the canary outcome is unknown with the tag that the platform runs and the plan's undo text, and exits with the signal's status
 
 #### Scenario: The fleet already targets the image
 
@@ -169,7 +189,12 @@ The runbook SHALL give a manual procedure to undo an upgrade, under a new approv
 #### Scenario: The rollback fails
 
 - **WHEN** the rollback fails or times out
-- **THEN** the procedure says to repair the release by hand and to write the record only when Helm runs the previous tag
+- **THEN** the procedure says to repair the release by hand and to write the record only when Helm runs the previous tag, and to end the approval first when the repair fails
+
+#### Scenario: A step of the procedure stops
+
+- **WHEN** a person stops after any step that follows the approval, including when Helm's own `--atomic` rollback has already run
+- **THEN** the procedure says to end the approval before they stop
 
 #### Scenario: No command rolls Helm back
 

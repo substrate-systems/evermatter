@@ -3,9 +3,10 @@
 
 The upgrade runs in sub-commands, so that a person approves one release once. The approval's scope is
 `platform-upgrade <tag>`, with no plan: the plan does not exist when the person approves, and its cluster reads need
-the scope too. `plan`, `apply` and `run` set `EVERMATTER_UPGRADE_SCOPE` and `BWS_PROD_SCOPE` to it in every
-child process from their first cluster read, and each ends the approval when it ends. The scope grants the write
-verbs, so `plan` runs under the same scope as `apply`. The plan file still binds what `apply` changes.
+the scope too. `plan`, `apply` and `run` set `EVERMATTER_UPGRADE_SCOPE` and `BWS_PROD_SCOPE` to it in the
+environment of every child process, from the first child process on, and each ends the approval when it ends. The
+scope grants the write verbs, so `plan` runs under the same scope as `apply`. The plan file still binds what
+`apply` changes.
 
 - `platform_upgrade.py card <tag>` reads no cluster and sets no scope. It prints what the person approves: the tag,
   the live tag as the newest successful platform Deployment records it, the chart and image-pin changes between the
@@ -18,8 +19,10 @@ verbs, so `plan` runs under the same scope as `apply`. The plan file still binds
   It ends the approval, so the `apply` that follows needs a new approval.
 - `platform_upgrade.py apply <plan.json>` needs `$EVERMATTER_UPGRADE_END_COMMAND`. It stops at the first
   difference between the plan and what it finds now, runs steps 1 to 7 again, then runs step 8 and the upgrade below.
-- `platform_upgrade.py run <tag>` is the attended command: plan, apply that plan, wait for the `cloud-deploy` run that
-  the upgrade dispatched and read its outcome. The outcome is the stop code on the last `cloud-deploy: <CODE>` line
+- `platform_upgrade.py run <tag>` is the attended command: plan, apply that plan, end the approval, wait for the
+  `cloud-deploy` run that the upgrade dispatched and read its outcome. The wait reads only GitHub, so it runs after
+  the approval has ended and in an environment that holds no scope. The outcome is the stop code on the last
+  `cloud-deploy: <CODE>` line
   of the run's log, as `cloud_deploy.py` prints it. The canary passed on a success with `CANARY_ON_TARGET`, and
   failed on a failure with `CANARY_WAIT_TIMEOUT` or `ROLLOUT_PAUSED`. A success with `CELL_IMAGE_CURRENT` checked
   no canary, because the fleet already targets the image, so its outcome is unknown. A canary that failed, or whose
@@ -37,9 +40,14 @@ appended, after it succeeds, fails or is stopped, and waits at most `END_COMMAND
 exit. The command prints that the approval is ended only after the end command returned 0, and otherwise that the
 approval may still be open. A SIGTERM or SIGHUP runs the end command first, before any child is stopped. Then it
 sends the running children SIGTERM and waits at most `CHILD_STOP_SECONDS` for them. A signal while the end command
-runs after the step stops the process at once. A stop before the scope is set (an unreadable plan file) ends
-nothing. A step that fails after `helm upgrade` succeeded exits 1 and prints the tag that now runs, that no canary
-started, and the plan's undo text.
+runs after the step stops the process at once.
+
+A person who approved may not know where a command stopped, so every exit of `plan`, `apply` and `run` either runs
+the end command or prints one `approval:` line. A stop before the scope is set (an argument error, an end command
+that cannot run, an unreadable plan file, a signal) runs no end command. It prints that the approval is not
+ended, and the end command to run by hand. Any stop after the scope is set runs the end command, and
+`prepare_settings` runs after it. A step that fails after `helm upgrade` succeeded exits 1 and prints the tag that
+now runs, that no canary started, and the plan's undo text.
 
 `$EVERMATTER_UPGRADE_DIR/live.json` holds `live_tag` and `recorded_at` (UTC) for the approval card that a harness
 shows. An upgrade writes it after each completed change, with the tag that runs afterwards. `card` seeds
@@ -1078,9 +1086,13 @@ class Review:
     rollback_mode: str  # one of ROLLBACK_ATOMIC, ROLLBACK_FLOOR, ROLLBACK_ONE_WAY
 
 
-def prepare_settings(env: dict[str, str], tag: str, from_tag: str | None, timeout: str) -> Settings:
+def require_release_tag(tag: str) -> None:
     if parse_release(tag) is None:
         raise Stop("settings", f"{tag}: not a release tag")
+
+
+def prepare_settings(env: dict[str, str], tag: str, from_tag: str | None, timeout: str) -> Settings:
+    require_release_tag(tag)
     if from_tag and parse_release(from_tag) is None:
         raise Stop("settings", f"--from {from_tag}: not a release tag")
     settings = Settings.from_env(env, timeout)
@@ -1476,21 +1488,22 @@ def plan_undo(review: Review, timeout: str) -> str:
             f"platform Deployment\" in the runbook says, only when `helm status` reads `deployed` with the description "
             f"`Rollback to {review.live_revision}`. Otherwise repair the release by hand first, as step 6 of \"Undo "
             "an upgrade\" says (`helm history`, the pods' events). The next `card` rewrites live.json from that "
-            "record. " + UNDO_CELLCTL_FACTS + " " + UNDO_NEVER_DOWNGRADES + " End the approval: "
-            f"`$EVERMATTER_UPGRADE_END_COMMAND {scope_for(review.tag)}`.")
+            "record. " + UNDO_CELLCTL_FACTS + " " + UNDO_NEVER_DOWNGRADES + " End the approval, also "
+            f"when a step stops you: `$EVERMATTER_UPGRADE_END_COMMAND {scope_for(review.tag)}`.")
 
 
 def plan_command(argv: list[str], env: dict[str, str], runner: Runner) -> int:
     """Run the whole machine review, change nothing, and write the plan that `apply` takes."""
     parser = argparse.ArgumentParser(prog="platform_upgrade.py plan", description=plan_command.__doc__)
     add_release_arguments(parser)
-    args = parser.parse_args(argv)
-    require_end_command(env)
-    settings = prepare_settings(env, args.tag, args.from_tag, "10m")
     # The plan reads Secrets (Helm keeps its release records in them), so it runs under the scope, and the scope
     # grants more than the plan uses. Every command that sets it ends it, so that none leaves a write grant open:
-    # an `apply` after a `plan` needs a new approval.
-    with approval(env, runner, scope_for(args.tag)):
+    # an `apply` after a `plan` needs a new approval. The approval opens before the arguments are read, so that
+    # every exit, an argument error included, ends it or says that it did not.
+    with approval(env, runner) as held:
+        args = parser.parse_args(argv)
+        held.hold(args.tag)
+        settings = prepare_settings(env, args.tag, args.from_tag, "10m")
         make_plan(runner, env, settings, args.tag, args.crossed, args.from_tag)
     return 0
 
@@ -1599,12 +1612,17 @@ def check_dry_run_matches(plan: dict, dry_run_sha256: str) -> None:
 
 
 @contextlib.contextmanager
-def scoped_environment(scope: str) -> Iterator[None]:
-    """The scope in the environment of every child process started inside the block.
+def scoped_environment(scope: str | None) -> Iterator[None]:
+    """The scope in the environment of every child process started inside the block, or no scope when it is None.
 
-    A child inherits `os.environ`, and the runner has no environment of its own to carry."""
+    A child inherits `os.environ`, and the runner has no environment of its own to carry. The block puts back what
+    it found, which is a scope that the person exported in their shell, when there is one."""
     saved = {name: os.environ.get(name) for name in SCOPE_ENVS}
-    os.environ.update(dict.fromkeys(SCOPE_ENVS, scope))
+    if scope is None:
+        for name in SCOPE_ENVS:
+            os.environ.pop(name, None)
+    else:
+        os.environ.update(dict.fromkeys(SCOPE_ENVS, scope))
     try:
         yield
     finally:
@@ -1648,8 +1666,10 @@ def run_end_command(env: dict[str, str], runner: Runner, scope: str, limit: floa
     def attempt() -> None:
         try:
             argv = [*shlex.split(env[END_COMMAND_ENV]), *scope.split()]
-            with scoped_environment(scope):
-                result = runner(argv, None, None)
+            # The scope is in `os.environ` already, because the caller is inside `approval`. This thread must never
+            # set it again: it can outlive `limit`, and a late write would put the scope back after `approval`
+            # removed it.
+            result = runner(argv, None, None)
         except (ValueError, OSError) as error:  # an unbalanced quote, or a command that is not installed
             answer.append(f"{END_COMMAND_ENV} did not run: {error}")
             return
@@ -1679,14 +1699,53 @@ def exits_on_signal(on_signal: Callable[[int], None]) -> Iterator[None]:
             signal.signal(number, old)
 
 
-@contextlib.contextmanager
-def approval(env: dict[str, str], runner: Runner, scope: str) -> Iterator[None]:
-    """The scope on every child process in the block, and the end command after it, however it ends.
+class Hold:
+    """What `approval` gives a command: the means to set the scope once the command knows the release.
 
-    The end command runs once, after a success, a failure, a SIGTERM and a SIGHUP alike, and only once the
-    scope is set: a stop before this block has set nothing to end. It gets `END_COMMAND_SIGNAL_SECONDS` on every
-    path, so a command that hangs never holds the process open. This block alone says that the approval is
-    ended, and only after the end command returned 0, so no other message claims it.
+    A command opens `approval` before it reads its arguments. An exit before `hold` has set the scope ends nothing,
+    and says so. An exit after it runs the end command."""
+
+    def __init__(self, env: dict[str, str], in_scope: contextlib.ExitStack) -> None:
+        self.env = env
+        self.tag: str | None = None  # the release as the command was given it, which may be no release tag
+        self.scope: str | None = None  # the scope words, once they are in the environment
+        self._in_scope = in_scope
+
+    def hold(self, tag: str) -> None:
+        """Set the scope of the release `tag`, after the checks that make its end command safe to rely on.
+
+        The tag is kept before the checks, so that a stop in them still names the release in its line."""
+        self.tag = tag
+        require_end_command(self.env)
+        require_release_tag(tag)
+        self.enter(scope_for(tag))
+
+    def enter(self, scope: str) -> None:
+        # The environment first: a signal between the two lines finds no scope and says that nothing was ended.
+        self._in_scope.enter_context(scoped_environment(scope))
+        self.scope = scope
+
+
+def unended_line(env: dict[str, str], tag: str | None) -> str:
+    """The one line that a command prints when it stops before it sets the scope, for a person who approved.
+
+    It names the end command as the person set it, because they run it by hand. The tag is a placeholder when the
+    command stopped before it knew a release tag, so no text that a person typed reaches the line."""
+    words = scope_for(tag) if tag and parse_release(tag) else f"{SCOPE_OPERATION} <tag>"
+    command = env.get(END_COMMAND_ENV, "").strip() or "<your end command>"
+    return (f"approval: the approval is not ended, because this command stopped before it set the scope. "
+            f"If you approved, end it by hand: {command} {words}")
+
+
+@contextlib.contextmanager
+def approval(env: dict[str, str], runner: Runner) -> Iterator[Hold]:
+    """Every exit of a command that holds an approval either runs the end command or prints that it did not.
+
+    The command calls `hold(tag)` once it knows the release. From then the scope is on every child process in the
+    block, and the end command runs once, after a success, a failure, a SIGTERM and a SIGHUP alike. It gets
+    `END_COMMAND_SIGNAL_SECONDS` on every path, so a command that hangs never holds the process open. This block
+    alone says that the approval is ended, and only after the end command returned 0, so no other message claims it.
+    An exit before `hold` has set the scope, whatever its cause, prints `unended_line` and runs no end command.
 
     A signal ends the approval first, before anything waits for a child: a child that ignores SIGTERM must not keep
     the approval open. The end command's own process is no child to stop, so the list of children is taken before
@@ -1695,7 +1754,7 @@ def approval(env: dict[str, str], runner: Runner, scope: str) -> Iterator[None]:
     says that the approval may still be open, because the end command may not have finished."""
     ending: str | None = None  # None, then "signal" or "step" while the end command runs, then "done"
 
-    def end(why: str) -> None:
+    def end(why: str, scope: str) -> None:
         nonlocal ending
         ending = why
         error = run_end_command(env, runner, scope, END_COMMAND_SIGNAL_SECONDS)
@@ -1705,24 +1764,32 @@ def approval(env: dict[str, str], runner: Runner, scope: str) -> Iterator[None]:
             print(f"approval: the approval may still be open: {error}", file=sys.stderr)
         ending = "done"
 
-    def on_signal(number: int) -> None:
-        if ending in ("signal", "done"):
-            return
-        if ending == "step":
-            print(f"approval: signal {number} stopped the command while the end command ran, so the approval may "
-                  "still be open", file=sys.stderr)
-            raise SystemExit(128 + number)
-        running = list(CHILDREN)
-        end("signal")
-        stop_children(running)
-        raise SystemExit(128 + number)
+    with contextlib.ExitStack() as in_scope:
+        held = Hold(env, in_scope)
 
-    with scoped_environment(scope), exits_on_signal(on_signal):
-        try:
-            yield
-        finally:
-            if ending is None:
-                end("step")
+        def on_signal(number: int) -> None:
+            scope = held.scope
+            if scope is None:
+                raise SystemExit(128 + number)  # the `finally` below prints the line
+            if ending in ("signal", "done"):
+                return
+            if ending == "step":
+                print(f"approval: signal {number} stopped the command while the end command ran, so the approval "
+                      "may still be open", file=sys.stderr)
+                raise SystemExit(128 + number)
+            running = list(CHILDREN)
+            end("signal", scope)
+            stop_children(running)
+            raise SystemExit(128 + number)
+
+        with exits_on_signal(on_signal):
+            try:
+                yield held
+            finally:
+                if held.scope is None:
+                    print(unended_line(env, held.tag), file=sys.stderr)
+                elif ending is None:
+                    end("step", held.scope)
 
 
 def sha256_argument(value: str) -> str:
@@ -1747,14 +1814,16 @@ def apply_command(argv: list[str], env: dict[str, str], runner: Runner) -> int:
     parser.add_argument("--sha256", type=sha256_argument,
                         help="the plan's sha256 as `plan` printed it (default: the .sha256 file beside the plan)")
     parser.add_argument("--timeout", default="10m", help="helm upgrade --timeout (default 10m)")
-    args = parser.parse_args(argv)
-    require_end_command(env)
-    # The plan file and the settings are local. A stop here has set no scope, so it ends nothing.
-    plan, digest = load_plan(args.plan, args.sha256)
-    settings = prepare_settings(env, plan["tag"], plan.get("from_tag"), args.timeout)
     # Called alone, `apply` ends the approval however it ends, a stop before the first change included: the
     # process that holds the scope ends it. `run` holds the scope itself and calls `apply_plan` without ending it.
-    with approval(env, runner, scope_for(plan["tag"])):
+    with approval(env, runner) as held:
+        args = parser.parse_args(argv)
+        require_end_command(env)  # before the plan is read, as in the other commands
+        # The plan names the release, so it is read before the scope is set. A plan that cannot be read names no
+        # release, and the exit says so with a placeholder.
+        plan, digest = load_plan(args.plan, args.sha256)
+        held.hold(plan["tag"])
+        settings = prepare_settings(env, plan["tag"], plan.get("from_tag"), args.timeout)
         return apply_plan(plan, digest, args.plan, settings, env, runner)
 
 
@@ -2066,7 +2135,21 @@ def follow_canary(plan: dict, settings: Settings, runner: Runner, baseline: int)
 
     `run` never undoes the upgrade. `cloud-deploy` has set the fleet's cell image to the new release before the
     canary result exists, Substrate refuses an older image, and a canary stop can come from the cell release
-    as well as from the platform. A person decides, after the runbook's checks, and gets a new approval."""
+    as well as from the platform. A person decides, after the runbook's checks, and gets a new approval.
+
+    The wait reads only GitHub, so it runs with no scope in the environment of its `gh` children, also when the
+    person exported one in their shell. The approval has ended before it starts, so a signal here ends nothing: it
+    stops the children, says that the outcome is unknown and prints the undo text."""
+    def on_signal(number: int) -> None:
+        canary_not_passed(plan, f"The canary outcome is unknown: signal {number} stopped the wait.")
+        stop_children(list(CHILDREN))
+        raise SystemExit(128 + number)
+
+    with scoped_environment(None), exits_on_signal(on_signal):
+        return read_canary(plan, settings, runner, baseline)
+
+
+def read_canary(plan: dict, settings: Settings, runner: Runner, baseline: int) -> int:
     try:
         finished = wait_for_deploy_run(runner, settings.repository, baseline)
     except Stop as gave_up:
@@ -2092,15 +2175,16 @@ def follow_canary(plan: dict, settings: Settings, runner: Runner, baseline: int)
 def run_command(argv: list[str], env: dict[str, str], runner: Runner) -> int:
     """The attended upgrade of one release: plan, apply that plan, wait for the canary and report it.
 
-    One approval covers the whole run, and the end command ends it however the run ends. A failed canary
-    leaves the platform on the new tag and prints the plan's undo text; the run never undoes by itself."""
+    One approval covers the plan and the apply, and the end command ends it when the apply returns, however it
+    returns, before the wait for the canary. A failed canary leaves the platform on the new tag and prints the
+    plan's undo text; the run never undoes by itself."""
     parser = argparse.ArgumentParser(prog="platform_upgrade.py run", description=run_command.__doc__)
     add_release_arguments(parser)
     parser.add_argument("--timeout", default="10m", help="helm upgrade --timeout (default 10m)")
-    args = parser.parse_args(argv)
-    require_end_command(env)
-    settings = prepare_settings(env, args.tag, args.from_tag, args.timeout)
-    with approval(env, runner, scope_for(args.tag)):
+    with approval(env, runner) as held:
+        args = parser.parse_args(argv)
+        held.hold(args.tag)
+        settings = prepare_settings(env, args.tag, args.from_tag, args.timeout)
         path, digest = make_plan(runner, env, settings, args.tag, args.crossed, args.from_tag)
         plan, digest = load_plan(path, digest)
         record = newest_platform_record(runner, settings.repository)
@@ -2119,7 +2203,8 @@ def run_command(argv: list[str], env: dict[str, str], runner: Runner) -> int:
         baseline = max((entry["databaseId"] for entry in deploy_runs(runner, settings.repository)), default=0)
         if apply_plan(plan, digest, path, settings, env, runner) != 0:
             return 1
-        return follow_canary(plan, settings, runner, baseline)
+    # The approval has ended. The wait reads only GitHub, and an undo needs a new approval whatever the canary says.
+    return follow_canary(plan, settings, runner, baseline)
 
 
 def main() -> int:

@@ -1342,6 +1342,29 @@ SCOPE = f"platform-upgrade {TAG}"
 UNDO_BY_HAND = f"undo: Follow \"Undo an upgrade\" in the runbook, under a new approval of `{SCOPE}`"
 
 
+@contextlib.contextmanager
+def approved(env: dict[str, str], runner):
+    """`approval` with the scope of `SCOPE` set, as a command does once it has read its tag."""
+    with pu.approval(env, runner) as held:
+        held.enter(SCOPE)
+        yield held
+
+
+END_CALL = ["end-approval", "--note", "a b", *SCOPE.split()]
+
+
+def assert_the_wait_follows_the_end(runner: Recorded) -> None:
+    """The end command ran once, and every call after it is a read of GitHub that carries no scope.
+
+    This is what makes a run's wait safe: the approval ended before it, so a child of the wait cannot use it."""
+    ends = [i for i, call in enumerate(runner.calls) if call[0] == "end-approval"]
+    assert len(ends) == 1 and runner.calls[ends[0]] == END_CALL
+    wait = runner.calls[ends[0] + 1:]
+    assert wait and all(call[0] == "gh" and call[1] in ("run", "workflow") for call in wait)
+    assert all(seen == (None, None) for seen in runner.scopes[ends[0] + 1:])
+    assert runner.scopes[:ends[0] + 1] and all(seen == (SCOPE, SCOPE) for seen in runner.scopes[:ends[0] + 1])
+
+
 def canary_line(out: str) -> str:
     """The line that says how the deploy run ended and whether the canary passed."""
     return next(line for line in out.splitlines() if line.startswith("canary: cloud-deploy run"))
@@ -1400,7 +1423,7 @@ def test_a_plan_runs_the_server_dry_run_binds_what_helm_would_apply_and_changes_
     assert "repair the release by hand first, as step 6 of \"Undo an upgrade\" says" in undo and "Manual fallback" not in undo
     # The record waits for Helm's own word that the rollback finished, and the approval ends last.
     assert f"only when `helm status` reads `deployed` with the description `Rollback to {LIVE_REVISION}`" in undo
-    assert undo.endswith(f"End the approval: `$EVERMATTER_UPGRADE_END_COMMAND {SCOPE}`.")
+    assert undo.endswith(f"End the approval, also when a step stops you: `$EVERMATTER_UPGRADE_END_COMMAND {SCOPE}`.")
     assert "The rollback restores cellctl, and the old cellctl then resumes moving cells toward the release" in undo
     assert f"undo: {undo}" in printed
 
@@ -1546,7 +1569,9 @@ def test_a_step_that_sets_the_scope_refuses_to_start_without_the_end_command(
 
     assert pu.platform_upgrade([command, str(plan_path)], env_for(tmp_path), runner) == 1
 
-    assert "settings: set EVERMATTER_UPGRADE_END_COMMAND" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "settings: set EVERMATTER_UPGRADE_END_COMMAND" in err
+    assert err.count("approval:") == 1 and "end it by hand: <your end command> platform-upgrade <tag>" in err
     assert runner.calls == []
 
 
@@ -1596,7 +1621,7 @@ def test_a_sigterm_or_sighup_during_an_apply_ends_the_approval_and_exits_with_th
     tmp_path: Path, number: int
 ) -> None:
     """Defect: a terminal that closes or a process that is told to stop while Helm runs, which leaves the approval
-    open for its two hours because Python ends the process without running its `finally` blocks."""
+    open until it expires, because Python ends the process without running its `finally` blocks."""
     _, _, plan_path = plan_upgrade(tmp_path)
     runner = Signalled(tmp_path, number)
     before = signal.getsignal(number)
@@ -1629,7 +1654,7 @@ def test_a_signal_hands_the_running_child_a_sigterm_and_never_a_sigkill(tmp_path
         return pu.Completed(0) if argv[0] == "end-approval" else pu.subprocess_runner(argv, cwd, stdin)
 
     threading.Thread(target=signal_when_ready, daemon=True).start()
-    with pytest.raises(SystemExit), pu.approval({pu.END_COMMAND_ENV: "end-approval"}, runner, SCOPE):
+    with pytest.raises(SystemExit), approved({pu.END_COMMAND_ENV: "end-approval"}, runner):
         runner([sys.executable, "-c", child], None, None)
 
     assert marker.read_text() == "sigterm"
@@ -1690,7 +1715,7 @@ def test_a_signal_runs_the_end_command_before_it_waits_for_a_child_that_ignores_
 
     threading.Thread(target=signal_when_ready, daemon=True).start()
     try:
-        with pytest.raises(SystemExit) as stopped, pu.approval({pu.END_COMMAND_ENV: "end-approval"}, runner, SCOPE):
+        with pytest.raises(SystemExit) as stopped, approved({pu.END_COMMAND_ENV: "end-approval"}, runner):
             runner(["helm"], None, None)
     finally:  # nothing sends SIGKILL, by design, so the test stops its own child
         with contextlib.suppress(ProcessLookupError, ValueError):
@@ -1726,7 +1751,7 @@ def test_a_command_says_the_approval_is_ended_only_after_the_end_command_returne
     tmp_path: Path, capsys, how: str, said: str
 ) -> None:
     """Defect: a command that tells the person that the approval is ended while its end command failed, so the
-    person leaves the write grant open for its two hours. The step's own result stands."""
+    person leaves the write grant open until it expires. The step's own result stands."""
     _, _, plan_path = plan_upgrade(tmp_path)
     capsys.readouterr()
 
@@ -1761,7 +1786,7 @@ def test_a_signal_waits_for_a_hanging_end_command_only_as_long_as_it_says_and_ne
 
     threading.Thread(target=signal_when_ready, daemon=True).start()
     try:
-        with pytest.raises(SystemExit) as stopped, pu.approval({pu.END_COMMAND_ENV: "end-approval"}, runner, SCOPE):
+        with pytest.raises(SystemExit) as stopped, approved({pu.END_COMMAND_ENV: "end-approval"}, runner):
             runner(["helm"], None, None)
         moments["left"] = time.monotonic()
         hung = list(pu.CHILDREN)
@@ -2116,9 +2141,8 @@ def test_a_run_plans_applies_that_plan_waits_for_the_canary_and_ends_the_approva
     assert polls[0] < upgrade < dispatch < polls[1] and polls[-1] < log  # a baseline read, then reads after the dispatch
     assert baseline == polls[0] and no_waiting  # the run was still going at the first read after the dispatch
     assert runner.calls[log][:6] == ["gh", "run", "view", "101", "--log", "-R"]
-    ends = [i for i, call in enumerate(runner.calls) if call[0] == "end-approval"]
-    assert ends == [len(runner.calls) - 1] and runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
-    assert all(seen == (SCOPE, SCOPE) for seen in runner.scopes)
+    assert_the_wait_follows_the_end(runner)
+    assert upgrade < index_of(runner, "end-approval") < polls[1] < log  # the approval ends before the first wait read
     assert not any(call[:2] == ["helm", "rollback"] for call in runner.calls)
     assert canary_line(capsys.readouterr().out).endswith("passed")
     assert (tmp_path / "upgrade" / f"plan-{TAG}.json").exists()
@@ -2140,9 +2164,9 @@ def test_a_run_whose_canary_failed_leaves_the_platform_prints_the_undo_text_and_
     assert UNDO_BY_HAND in after_canary_line(out)
     assert "`helm rollback exomem-platform 7 --namespace exomem-platform --wait --timeout 10m`" in after_canary_line(out)
     assert "platform_upgrade.py undo" not in out
-    assert out.splitlines()[-1] == f"approval: the approval is ended ({SCOPE})"
-    assert sum(call[0] == "end-approval" for call in runner.calls) == 1
-    assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
+    assert_the_wait_follows_the_end(runner)
+    lines = out.splitlines()
+    assert lines.index(f"approval: the approval is ended ({SCOPE})") < lines.index(canary_line(out))
 
 
 def test_a_run_whose_canary_failed_names_why_when_the_plan_offers_no_undo(tmp_path: Path, no_waiting, capsys) -> None:
@@ -2154,13 +2178,13 @@ def test_a_run_whose_canary_failed_names_why_when_the_plan_offers_no_undo(tmp_pa
     out = capsys.readouterr().out
     assert result == 1
     assert "undo: The upgrade crosses a one-way barrier" in after_canary_line(out) and "helm rollback" not in out
-    assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
+    assert_the_wait_follows_the_end(runner)
 
 
 def test_a_run_ends_at_its_ceiling_when_the_canary_never_finishes_and_ends_the_approval(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    """Defect: a run that waits past the approval's two hours for a `cloud-deploy` run that never ends, or one that
+    """Defect: a run that waits without a ceiling for a `cloud-deploy` run that never ends, or one that
     stops without saying which tag the platform runs, so the person guesses between the old and the new one."""
     clock = [0.0]
     monkeypatch.setattr(pu, "time", types.SimpleNamespace(
@@ -2174,8 +2198,7 @@ def test_a_run_ends_at_its_ceiling_when_the_canary_never_finishes_and_ends_the_a
     assert f"runs {TAG}" in outcome and "unknown" in outcome and "still in_progress" in outcome
     assert UNDO_BY_HAND in after_canary_line(printed.out)
     assert pu.DEPLOY_WAIT_SECONDS <= clock[0] < pu.DEPLOY_WAIT_SECONDS + 2 * pu.DEPLOY_POLL_SECONDS
-    assert sum(call[0] == "end-approval" for call in runner.calls) == 1
-    assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
+    assert_the_wait_follows_the_end(runner)
 
 
 class Flaky(Recorded):
@@ -2220,7 +2243,7 @@ def test_a_run_reads_the_run_list_again_up_to_five_times_in_a_row_and_then_says_
         assert "run list failed" in canary_outcome(out)
         assert UNDO_BY_HAND in after_canary_line(out)
         assert not any(call[:3] == ["gh", "run", "view"] for call in runner.calls)
-    assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
+    assert_the_wait_follows_the_end(runner)
 
 
 @pytest.mark.parametrize(("view_fails", "passed"), [(5, True), (6, False)], ids=["five-in-a-row", "six-in-a-row"])
@@ -2263,13 +2286,13 @@ def test_a_run_whose_deploy_run_says_nothing_about_the_canary_leaves_the_platfor
     assert not any(call[:2] == ["helm", "rollback"] for call in runner.calls)
     assert f"runs {TAG}" in canary_outcome(out) and "unknown" in canary_outcome(out)
     assert UNDO_BY_HAND in after_canary_line(out)
-    assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
+    assert_the_wait_follows_the_end(runner)
 
 
 def test_a_run_whose_upgrade_fails_ends_the_approval_and_waits_for_no_canary(
     tmp_path: Path, no_waiting, capsys
 ) -> None:
-    """Defect: a failed upgrade that leaves the approval open for its two hours, or waits for a canary that
+    """Defect: a failed upgrade that leaves the approval open until it expires, or waits for a canary that
     nothing dispatched, or one that tells the person that the platform runs the new tag."""
     result, runner = run_release(tmp_path, failures=["--timeout"])
 
@@ -2284,26 +2307,50 @@ def test_a_run_whose_upgrade_fails_ends_the_approval_and_waits_for_no_canary(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGHUP and SIGTERM semantics are POSIX")
-@pytest.mark.parametrize(("during", "dispatched"), [("upgrade", False), ("canary", True)])
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
-def test_a_sigterm_or_sighup_during_a_run_ends_the_approval_and_never_undoes(
-    tmp_path: Path, no_waiting, number: int, during: str, dispatched: bool
+def test_a_sigterm_or_sighup_while_a_run_upgrades_ends_the_approval_and_never_undoes(
+    tmp_path: Path, no_waiting, number: int
 ) -> None:
-    """Defect: a terminal that closes while Helm upgrades or while the run waits for the canary, which leaves the
-    approval open for its two hours, or one that rolls the platform back because the person stopped waiting."""
+    """Defect: a terminal that closes while Helm upgrades, which leaves the approval open until it expires, or one
+    that rolls the platform back because the person stopped waiting."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "values.yaml").write_text("private: values\n")
-    runner = Signalled(tmp_path, number, during=during, deploy_polls=1)
+    runner = Signalled(tmp_path, number)
     before = signal.getsignal(number)
 
     with pytest.raises(SystemExit) as stopped:
         pu.platform_upgrade(["run", TAG], apply_env(tmp_path), runner)
 
     assert stopped.value.code == 128 + number
-    assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
+    assert runner.calls[-1] == END_CALL
     assert sum(call[0] == "end-approval" for call in runner.calls) == 1
-    assert any(call[:3] == ["gh", "workflow", "run"] for call in runner.calls) is dispatched
+    assert not any(call[:3] == ["gh", "workflow", "run"] for call in runner.calls)
     assert not any(call[:2] == ["helm", "rollback"] for call in runner.calls)
+    assert signal.getsignal(number) is before
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGHUP and SIGTERM semantics are POSIX")
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
+def test_a_sigterm_or_sighup_while_a_run_waits_for_the_canary_ends_nothing_and_says_the_outcome_is_unknown(
+    tmp_path: Path, no_waiting, capsys, number: int
+) -> None:
+    """Defect: a terminal that closes during the wait, which runs the end command a second time, leaves the person
+    with no word on the tag that runs, or rolls the platform back because the person stopped waiting."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "values.yaml").write_text("private: values\n")
+    runner = Signalled(tmp_path, number, during="canary", deploy_polls=1)
+    before = signal.getsignal(number)
+
+    with pytest.raises(SystemExit) as stopped:
+        pu.platform_upgrade(["run", TAG], apply_env(tmp_path), runner)
+
+    out = capsys.readouterr().out
+    assert stopped.value.code == 128 + number
+    assert_the_wait_follows_the_end(runner)  # the one end command came before the wait, and none came after
+    assert any(call[:3] == ["gh", "workflow", "run"] for call in runner.calls)
+    assert not any(call[:2] == ["helm", "rollback"] for call in runner.calls)
+    assert f"the platform runs {TAG}. The canary outcome is unknown: signal {number} stopped the wait." in out
+    assert UNDO_BY_HAND in after_canary_line(out)
     assert signal.getsignal(number) is before
 
 
@@ -2381,7 +2428,7 @@ def test_an_end_command_that_cannot_run_stops_every_step_before_any_read_or_chan
     tmp_path: Path, capsys, command: str, end_command: str, named: str
 ) -> None:
     """Defect: an end command that is found to be broken only after the production change, when the approval can no
-    longer be ended: the grant stays open for its two hours and the person learns it from a message at the end."""
+    longer be ended: the grant stays open until it expires and the person learns it from a message at the end."""
     env = {**apply_env(tmp_path), "EVERMATTER_UPGRADE_END_COMMAND": end_command}
     runner = Recorded(tmp_path)
 
@@ -2389,8 +2436,187 @@ def test_an_end_command_that_cannot_run_stops_every_step_before_any_read_or_chan
     assert pu.platform_upgrade([command, target], env, runner) == 1
 
     err = capsys.readouterr().err
-    assert err.startswith("settings:") and "EVERMATTER_UPGRADE_END_COMMAND" in err and named in err
+    assert "settings: " in err and "EVERMATTER_UPGRADE_END_COMMAND" in err and named in err
+    # The command did not run the end command, so it names the one to run by hand. `apply` stops before it reads
+    # its plan, so it does not know the tag.
+    words = SCOPE if command != "apply" else "platform-upgrade <tag>"
+    assert err.count("approval:") == 1 and f"end it by hand: {end_command} {words}" in err
     assert runner.calls == []
+
+
+def through_main(monkeypatch, argv: list[str], env: dict[str, str], runner) -> int:
+    """The real entry point: `main()` reads `sys.argv` and the process environment, and starts its children with
+    `subprocess_runner`. The umask call is a no-op here, because it would change every later test."""
+    monkeypatch.setattr(sys, "argv", ["platform_upgrade.py", *argv])
+    monkeypatch.setattr(os, "environ", dict(env))
+    monkeypatch.setattr(os, "umask", lambda mask: 0)
+    monkeypatch.setattr(pu, "subprocess_runner", runner)
+    return pu.main()
+
+
+def approval_lines(err: str) -> list[str]:
+    return [line for line in err.splitlines() if line.startswith("approval:")]
+
+
+NOT_ENDED = "approval: the approval is not ended, because this command stopped before it set the scope. If you approved, end it by hand: "
+BY_HAND = f"{NOT_ENDED}{END_COMMAND}"
+
+
+def a_plan_that_cannot_be_read(tmp_path: Path) -> list[str]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    return ["apply", str(tmp_path / "no-such-plan.json")]
+
+
+def a_plan_that_changed(tmp_path: Path) -> list[str]:
+    _, _, plan_path = plan_upgrade(tmp_path)
+    plan_path.write_text(plan_path.read_text() + " ")
+    return ["apply", str(plan_path)]
+
+
+@pytest.mark.parametrize(("argv", "end_command", "expected"), [
+    (["plan"], END_COMMAND, f"{BY_HAND} platform-upgrade <tag>"),
+    (["apply"], END_COMMAND, f"{BY_HAND} platform-upgrade <tag>"),
+    (["run"], END_COMMAND, f"{BY_HAND} platform-upgrade <tag>"),
+    (["plan", "-h"], END_COMMAND, f"{BY_HAND} platform-upgrade <tag>"),
+    (["plan", TAG, "--no-such-option"], END_COMMAND, f"{BY_HAND} platform-upgrade <tag>"),
+    (["plan", "latest"], END_COMMAND, f"{BY_HAND} platform-upgrade <tag>"),
+    (["run", "v1.2.3 --force"], END_COMMAND, f"{BY_HAND} platform-upgrade <tag>"),
+    (["plan", TAG], None, f"{NOT_ENDED}<your end command> {SCOPE}"),
+    (["run", TAG], "end-approval --note 'unbalanced", f"{NOT_ENDED}end-approval --note 'unbalanced {SCOPE}"),
+    (["plan", TAG], "no-such-end-program-installed", f"{NOT_ENDED}no-such-end-program-installed {SCOPE}"),
+    (a_plan_that_cannot_be_read, END_COMMAND, f"{BY_HAND} platform-upgrade <tag>"),
+    (a_plan_that_changed, END_COMMAND, f"{BY_HAND} platform-upgrade <tag>"),
+], ids=["plan-without-tag", "apply-without-plan", "run-without-tag", "help", "unknown-option", "tag-not-a-release",
+        "tag-with-a-space", "end-command-unset", "end-command-unbalanced", "end-command-not-installed",
+        "plan-file-unreadable", "plan-file-changed"])
+def test_every_exit_of_a_command_before_the_scope_is_set_prints_the_line_that_ends_the_approval_by_hand(
+    tmp_path: Path, monkeypatch, capsys, argv, end_command, expected: str
+) -> None:
+    """Defect: a person who approved, whose command stops on an argument, a setting or a plan file before it sets
+    the scope, and who learns nothing about the approval: it stays open until it expires and nothing says so."""
+    env = apply_env(tmp_path)
+    (tmp_path / "values.yaml").write_text("private: values\n")
+    if end_command is None:
+        del env["EVERMATTER_UPGRADE_END_COMMAND"]
+    else:
+        env["EVERMATTER_UPGRADE_END_COMMAND"] = end_command
+    given = argv(tmp_path) if callable(argv) else argv
+    runner = Recorded(tmp_path)
+    capsys.readouterr()
+
+    try:
+        code = through_main(monkeypatch, given, env, runner)
+    except SystemExit as stopped:
+        code = stopped.code
+
+    err = capsys.readouterr().err
+    assert (code == 0) == ("-h" in given)  # `-h` is the one exit that is no error; it prints the line as well
+    assert approval_lines(err) == [expected]
+    assert not any(call[0] == "end-approval" for call in runner.calls) and runner.calls == []
+    assert all(name not in os.environ for name in pu.SCOPE_ENVS)
+
+
+def a_plan_to_apply(tmp_path: Path) -> list[str]:
+    _, _, plan_path = plan_upgrade(tmp_path)
+    return ["apply", str(plan_path)]
+
+
+@pytest.mark.parametrize(("argv", "change", "said"), [
+    (["plan", TAG], {"EVERMATTER_UPGRADE_DIR": None}, "settings: set EVERMATTER_UPGRADE_DIR"),
+    (["plan", TAG], {"EVERMATTER_PLATFORM_VALUES": None}, "settings: set EVERMATTER_PLATFORM_VALUES"),
+    (["plan", TAG, "--from", "latest"], {}, "settings: --from latest: not a release tag"),
+    (["plan", TAG], {"EXOMEM_UPGRADE_DIR": "/elsewhere"}, "settings: EVERMATTER_UPGRADE_DIR and EXOMEM_UPGRADE_DIR"),
+    (["run", TAG, "--from", "latest"], {}, "settings: --from latest: not a release tag"),
+    (["run", TAG], {"EVERMATTER_UPGRADE_DIR": None}, "settings: set EVERMATTER_UPGRADE_DIR"),
+    (a_plan_to_apply, {"EVERMATTER_UPGRADE_DIR": None}, "settings: set EVERMATTER_UPGRADE_DIR"),
+    (a_plan_to_apply, {"EXOMEM_UPGRADE_DIR": "/elsewhere"}, "settings: EVERMATTER_UPGRADE_DIR and EXOMEM_UPGRADE_DIR"),
+], ids=["plan-dir-unset", "plan-values-unset", "plan-from-latest", "plan-conflicting-names", "run-from-latest",
+        "run-dir-unset", "apply-dir-unset", "apply-conflicting-names"])
+def test_a_stop_in_the_settings_after_the_scope_is_set_runs_the_end_command_once(
+    tmp_path: Path, monkeypatch, capsys, argv, change: dict, said: str
+) -> None:
+    """Defect: a command that sets the scope, then stops on a setting before its first child process, and leaves
+    the approval open because the settings were read before the approval, where no end command could run."""
+    env = apply_env(tmp_path)
+    (tmp_path / "values.yaml").write_text("private: values\n")
+    given = argv(tmp_path) if callable(argv) else argv
+    for name, value in change.items():
+        if value is None:
+            del env[name]
+        else:
+            env[name] = value
+    runner = Recorded(tmp_path)
+    capsys.readouterr()
+
+    assert through_main(monkeypatch, given, env, runner) == 1
+
+    printed = capsys.readouterr()
+    assert said in printed.err
+    assert runner.calls == [END_CALL] and runner.scopes == [(SCOPE, SCOPE)]
+    assert f"approval: the approval is ended ({SCOPE})" in printed.out and "not ended" not in printed.err
+    assert all(name not in os.environ for name in pu.SCOPE_ENVS)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGHUP and SIGTERM semantics are POSIX")
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
+def test_a_signal_before_the_scope_is_set_prints_the_line_and_exits_with_the_signals_status(
+    tmp_path: Path, monkeypatch, capsys, number: int
+) -> None:
+    """Defect: a SIGTERM or SIGHUP in the first moments of a command, where Python's default action ends the
+    process with no word on the approval that the person holds."""
+    monkeypatch.setattr(pu, "require_end_command", lambda env: os.kill(os.getpid(), number))
+    runner = Recorded(tmp_path)
+    before = signal.getsignal(number)
+
+    with pytest.raises(SystemExit) as stopped:
+        through_main(monkeypatch, ["plan", TAG], apply_env(tmp_path), runner)
+
+    assert stopped.value.code == 128 + number
+    assert approval_lines(capsys.readouterr().err) == [f"{BY_HAND} {SCOPE}"]
+    assert runner.calls == [] and signal.getsignal(number) is before
+
+
+def test_an_end_command_that_returns_after_its_bound_never_puts_the_scope_back_into_the_environment(
+    monkeypatch, capsys
+) -> None:
+    """Defect: an end command that outlives its bound, whose thread sets the scope again as it ends: the scope
+    returns to the process after the approval removed it, and every later child process carries it."""
+    for name in pu.SCOPE_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(pu, "END_COMMAND_SIGNAL_SECONDS", 0.2)
+    release = threading.Event()
+
+    def runner(argv, cwd, stdin):
+        release.wait(10)
+        return pu.Completed(0)
+
+    before = set(threading.enumerate())
+    with approved({pu.END_COMMAND_ENV: "end-approval"}, runner):
+        pass
+    assert "the approval may still be open" in capsys.readouterr().err
+    assert all(name not in os.environ for name in pu.SCOPE_ENVS)
+
+    release.set()
+    for late in set(threading.enumerate()) - before:
+        late.join(10)
+
+    assert all(name not in os.environ for name in pu.SCOPE_ENVS)
+
+
+def test_the_wait_for_the_canary_starts_no_child_with_a_scope_even_when_the_shell_exported_one(
+    tmp_path: Path, monkeypatch, no_waiting
+) -> None:
+    """Defect: a wait that reads GitHub under the write grant it no longer needs: a scope that the person exported
+    in their shell earlier, or one that the run left behind, reaches every `gh` child of the wait."""
+    for name in pu.SCOPE_ENVS:
+        monkeypatch.setenv(name, "platform-upgrade v0.1.0")
+
+    result, runner = run_release(tmp_path, deploy_polls=2)
+
+    assert result == 0
+    assert_the_wait_follows_the_end(runner)
+    assert len(runner.calls) - runner.calls.index(END_CALL) > 2  # the wait read GitHub more than once
+    assert [os.environ[name] for name in pu.SCOPE_ENVS] == ["platform-upgrade v0.1.0"] * 2  # the person's own value
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGTERM semantics are POSIX")
@@ -2406,7 +2632,7 @@ def test_an_end_command_that_hangs_after_a_finished_step_holds_the_process_only_
 
     started = time.monotonic()
     try:
-        with pu.approval({pu.END_COMMAND_ENV: "end-approval"}, runner, SCOPE):
+        with approved({pu.END_COMMAND_ENV: "end-approval"}, runner):
             pass
         elapsed = time.monotonic() - started
     finally:
@@ -2443,7 +2669,7 @@ def test_a_signal_while_the_end_command_runs_after_a_finished_step_stops_the_pro
 
     threading.Thread(target=signal_when_ready, daemon=True).start()
     try:
-        with pytest.raises(SystemExit) as stopped, pu.approval({pu.END_COMMAND_ENV: "end-approval"}, runner, SCOPE):
+        with pytest.raises(SystemExit) as stopped, approved({pu.END_COMMAND_ENV: "end-approval"}, runner):
             pass
         moments["left"] = time.monotonic()
     finally:
@@ -2588,7 +2814,7 @@ def test_a_second_signal_while_the_end_command_runs_after_a_first_signal_runs_it
         os.kill(os.getpid(), signal.SIGTERM)
 
     threading.Thread(target=first_signal, daemon=True).start()
-    with pytest.raises(SystemExit) as stopped, pu.approval({pu.END_COMMAND_ENV: "end-approval"}, runner, SCOPE):
+    with pytest.raises(SystemExit) as stopped, approved({pu.END_COMMAND_ENV: "end-approval"}, runner):
         time.sleep(10)
 
     assert stopped.value.code == 128 + signal.SIGTERM
