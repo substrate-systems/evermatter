@@ -581,7 +581,30 @@ class Arm:
             span, used = history[-1][0] - history[0][0], history[-1][1] - history[0][1]
             if span >= window and used / span < share:
                 return now - started
+        busy = self.busy_threads(window)
+        # The job log names the busy threads; the run's scratch, with the worker's own log, is gone afterwards.
+        print(f"arm-not-quiescent arm={self.name} share={used / span:.2f} threads="
+              + ",".join(f"{name}:{seconds:.1f}s" for name, seconds in busy), file=sys.stderr, flush=True)
         raise MeasurementRefused("arm-not-quiescent", phase="quiescence")
+
+    def busy_threads(self, window: float, top: int = 6) -> list[tuple[str, float]]:
+        """The worker's threads that used the most CPU over `window` seconds, by thread name."""
+        def sample() -> dict[str, float]:
+            used: dict[str, float] = {}
+            for task in Path(f"/proc/{self.worker.pid}/task").iterdir():
+                try:
+                    name, rest = task.joinpath("stat").read_text().split("(", 1)[1].rsplit(")", 1)
+                except (OSError, ValueError):
+                    continue  # a thread that exited between the listing and the read
+                fields = rest.split()
+                used[name] = used.get(name, 0.0) + (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+            return used
+
+        before = sample()
+        time.sleep(window)
+        after = sample()
+        spent = {name: after[name] - before.get(name, 0.0) for name in after}
+        return sorted(((name, seconds) for name, seconds in spent.items() if seconds > 0), key=lambda item: -item[1])[:top]
 
     def tool(self, name: str, arguments: dict) -> dict:
         """One unmeasured call; a refusal stops the run with a closed code, its detail in the log.
