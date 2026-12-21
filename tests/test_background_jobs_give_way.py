@@ -28,6 +28,8 @@ from evermatter import (
     lexstore,
     media_engines,
     media_jobs,
+    media_processing,
+    media_worker,
     original_pool,
     server_runtime,
 )
@@ -142,25 +144,33 @@ def _owed(root: Path) -> int:
         return reader.execute("SELECT count(*) FROM store_derivation_queue").fetchone()[0]
 
 
-def test_the_startup_media_reconcile_gives_way_to_a_recall(
-    vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811 - the imported fixture
-) -> None:
-    """The start-up reconcile walks every governed binary and writes its sidecar and job."""
-    monkeypatch.setenv(media_engines.RUNTIME_DISABLE_ENV, "1")  # no worker: the reconcile alone runs
-    # A pooled vault binds each original to its note, which is the walk over a vault's notes that took the time.
+def _pooled_media_vault(root: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Fill ``root`` with ``NOTES`` notes and four audio originals in an original pool; return their names.
+
+    A pooled vault binds each original to its note, which is the walk over a vault's notes that took the time.
+    """
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
-    original_pool.enable(vault)
-    notes = vault / "Knowledge Base" / "Notes"
+    original_pool.enable(root)
+    notes = root / "Knowledge Base" / "Notes"
     notes.mkdir(parents=True, exist_ok=True)
     for index in range(NOTES):
         (notes / f"note-{index:04d}.md").write_text(
             f"---\ntitle: Note {index}\ntype: note\n---\nBody {index}\n", encoding="utf-8"
         )
-    audio = vault / "Knowledge Base" / "Evidence" / "Audio"
+    audio = root / "Knowledge Base" / "Evidence" / "Audio"
     audio.mkdir(parents=True, exist_ok=True)
     names = [f"clip-{index:03d}.m4a" for index in range(4)]
     for name in names:
         (audio / name).write_bytes(b"\x00\x00\x00\x18ftypM4A " + name.encode())
+    return names
+
+
+def test_the_startup_media_reconcile_gives_way_to_a_recall(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811 - the imported fixture
+) -> None:
+    """The start-up reconcile walks every governed binary and writes its sidecar and job."""
+    monkeypatch.setenv(media_engines.RUNTIME_DISABLE_ENV, "1")  # no worker: the reconcile alone runs
+    names = _pooled_media_vault(vault, monkeypatch)
     quiet = _quiet_seconds()
     begun, stop = threading.Event(), foreground_priority.StopEvent()
 
@@ -177,6 +187,29 @@ def test_the_startup_media_reconcile_gives_way_to_a_recall(
     assert {Path(row["sidecar_path"]).name for row in media_jobs.status(vault)["jobs"]} == {
         f"{name}.md" for name in names
     }
+
+
+def test_the_startup_media_scan_gives_way_to_a_recall(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811 - the imported fixture
+) -> None:
+    """The start-up scan walks every managed file and every unplaced original to queue owed media work."""
+    _pooled_media_vault(vault, monkeypatch)
+    worker = media_worker.MediaWorker(vault)
+    monkeypatch.setattr(worker, "start", lambda: None)  # the scan alone: no supervisor claims jobs
+    monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _root: worker)
+    # The reconcile before the scan has its own test above; here it would share the probe with the scan.
+    monkeypatch.setattr(media_processing, "reconcile_all_media", lambda *_args, **_kwargs: None)
+    quiet = _quiet_seconds()
+    begun, stop = threading.Event(), foreground_priority.StopEvent()
+
+    def job() -> None:
+        begun.set()
+        assert server_runtime._start_media_worker(vault, stop=stop) is worker
+
+    beside, still_running, thread = _beside(job, begun)
+    thread.join(60)
+    assert not thread.is_alive(), "the scan did not finish"
+    _assert_gives_way(max(quiet, _quiet_seconds()), beside, still_running)
 
 
 def test_a_derivation_turn_gives_way_to_a_recall(stored: Path, store_thread: StoreThread, monkeypatch: pytest.MonkeyPatch) -> None:

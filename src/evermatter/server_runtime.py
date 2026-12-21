@@ -1636,7 +1636,12 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
     except Exception as exc:  # noqa: BLE001 - media must never deny the core service
         log.warning("media worker startup requeue failed: %s", exc)
     try:
-        worker.scan_pending()
+        # The scan walks every managed file and every unplaced original, minutes on a large vault: as a
+        # bulk pass its per-file yields park for a recall in flight.
+        with foreground_priority.bulk(stop=stop):
+            worker.scan_pending()
+    except foreground_priority.BulkCancelled:
+        log.info("media worker startup scan stopped by shutdown; the next start finishes it")
     except Exception as exc:  # noqa: BLE001 - startup scan is best-effort
         log.warning("media worker startup scan failed: %s", exc)
     return worker
