@@ -3261,7 +3261,9 @@ def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path
         _send(record, vault, call)
     assert direct.value.code == "COLLECTION_NOT_FOUND"
     assert commands.refusal_before_queueing(record, vault, call) is None
-    assert commands.declared_refusal_before_queueing(record, call, vault) is None
+    # The collection that the key's own refusal would have outranked is refused as the direct call refuses it.
+    declared = commands.declared_refusal_before_queueing(record, call, vault)
+    assert (declared.code, declared.message) == (direct.value.code, direct.value.message)
 
 
 @pytest.mark.parametrize(("command", "operation", "parameter", "patched", "call"), [
