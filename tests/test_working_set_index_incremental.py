@@ -12,6 +12,8 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -277,12 +279,23 @@ def test_an_update_racing_another_writer_leaves_one_vault_states_rows(
     assert f"{KB}/Notes/Journal/tuesday.md" not in names
 
 
-def test_a_store_mode_update_after_each_save_leaves_the_rows_a_first_build_leaves_without_a_whole_read(
-    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """In store mode an update lists again only the pages the store's change log names, and diffs
-    against the rows it last wrote. A save the log misses, a move that keeps one path's rows, or a
-    projection that moves a page's file time would each leave rows that a first build does not."""
+@dataclass
+class StoreIndex:
+    """A seeded vault in store mode with its activation index built, and the means to change it."""
+
+    vault: Path
+    index: working_set_index.WorkingSetIndex
+    save: Callable[..., None]
+    put: Callable[[str, str], None]
+    project: Callable[[], None]
+    #: The rows a build from nothing leaves now, numbered because each one keeps its own sidecar.
+    from_nothing: Callable[[int], dict[str, list[tuple]]]
+    #: One entry for each corpus walk that an update has run.
+    walks: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+def store(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> StoreIndex:
     from test_vault_store_availability import LEASE_ENV, _enter_store_mode
 
     from evermatter import find_corpus
@@ -326,6 +339,26 @@ def test_a_store_mode_update_after_each_save_leaves_the_rows_a_first_build_leave
             # The reference walk must not hand the next update a listing it did not keep itself.
             working_set_index._PAGE_MEMO.clear()
             working_set_index._PAGE_MEMO.update(held)
+
+    built = StoreIndex(vault, index, save, put, project, from_nothing)
+    real_walk = working_set_index._walk_page_entries
+    monkeypatch.setattr(
+        working_set_index, "_walk_page_entries", lambda *a, **kw: built.walks.append("walk") or real_walk(*a, **kw)
+    )
+    return built
+
+
+def test_a_store_mode_update_after_each_save_leaves_the_rows_a_first_build_leaves_without_a_whole_read(
+    store: StoreIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In store mode an update lists again only the pages the store's change log names, and diffs
+    against the rows it last wrote. A save the log misses, a move that keeps one path's rows, or a
+    projection that moves a page's file time would each leave rows that a first build does not."""
+    from evermatter import find_corpus
+    from evermatter.vault_store import write
+
+    vault, index = store.vault, store.index
+    save, put, project, from_nothing = store.save, store.put, store.project, store.from_nothing
 
     whole_reads: list[str] = []
     derived: list[str] = []
@@ -381,3 +414,164 @@ def test_a_store_mode_update_after_each_save_leaves_the_rows_a_first_build_leave
         assert report.get("unchanged", False) is (after == before), label
         assert (index.generation() > generation) is (after != before), label
         before = after
+
+
+# What the stamp-only update (`WorkingSetIndex._carry_unchanged`) must never do: take the store's word for an
+# input that the store's change log does not name.
+
+
+def _commit_outside_the_walk(store: StoreIndex, name: str) -> None:
+    """A commit that moves the store revision, which the freshness key is made of, and names no page the index lists:
+    the store holds pages in the trash that the knowledge-base walk skips."""
+    from evermatter.vault_store import write
+
+    page = b"---\ntype: note\n---\n\n# Trashed\n\nA page the walk skips.\n"
+    store.save(puts=(write.PagePut(f"{KB}/_trash/{name}.md", page),))
+
+
+def test_a_commit_that_names_no_knowledge_base_page_only_stamps_the_index(
+    store: StoreIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every store commit moves the freshness key, so a warm-up that walked the corpus for each one never
+    left the slot idle, though the rows it found were the rows it held."""
+    from evermatter import working_set_runtime
+    from evermatter.vault_store import read
+
+    def revision() -> int:
+        with read.snapshot(store.vault) as view:
+            return view.revision
+
+    generation, rows, before = store.index.generation(), _rows(store.vault), revision()
+    _commit_outside_the_walk(store, "Elsewhere")
+    stamp = f"store-revision-{revision()}"
+    assert revision() != before  # the commit moved what the freshness key is made of
+
+    report = store.index.update(freshness_stamp=stamp)
+
+    assert report["unchanged"] is True
+    assert store.walks == []
+    assert (store.index.generation(), store.index.freshness_stamp(), _rows(store.vault)) == (generation, stamp, rows)
+    scheduled: list[str] = []
+    monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *a, **kw: scheduled.append("build"))
+    state, _index, stale = working_set_runtime.ensure_index(store.vault, freshness_stamp=stamp)
+    assert (state, stale, scheduled) == (working_set_runtime.READY, False, [])
+
+
+def test_a_page_saved_after_a_stamp_only_update_lands_as_a_first_build_leaves_it(store: StoreIndex) -> None:
+    """The stamp-only update moves the point the change log is read from: a later page must still be named,
+    and a page saved between two such commits must not be skipped with them."""
+    _commit_outside_the_walk(store, "First")
+    assert store.index.update(freshness_stamp="one")["unchanged"] is True
+    store.put("Notes/Insights/ferry-slots.md", "---\ntype: insight\n---\n\n# Ferry slots\n\nBooked through [[Ada Lindqvist]].\n")
+    _commit_outside_the_walk(store, "Second")
+    generation = store.index.generation()
+
+    report = store.index.update(freshness_stamp="two")
+
+    assert "unchanged" not in report
+    assert store.walks == ["walk"]
+    assert store.index.generation() > generation
+    assert _rows(store.vault) == store.from_nothing(1)
+    # The update that followed the page's own update is stamp-only again.
+    walked = len(store.walks)
+    _commit_outside_the_walk(store, "Third")
+    assert store.index.update(freshness_stamp="three")["unchanged"] is True
+    assert len(store.walks) == walked
+
+
+def test_an_encoder_that_became_resident_still_gets_its_vectors_after_a_commit_the_log_does_not_name(
+    store: StoreIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored vectors depend on the resident encoder, which no commit names: a stamp-only update that
+    ignored it would leave the anchors without vectors until the catalogue next changed."""
+    from test_working_set_index_vectors import _Encoder
+
+    from evermatter import embeddings, readiness
+
+    fake = _Encoder(resident=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr(embeddings, "embed_activation_passages_if_loaded", lambda texts: fake.passages(texts) if fake.resident else None)
+    monkeypatch.setattr(embeddings, "activation_fingerprint", lambda: fake.fingerprint if fake.resident else None)
+    monkeypatch.setattr(readiness, "should_defer", lambda component: False)
+    store.index.rebuild()  # no encoder is resident: the anchors have no vectors
+    _commit_outside_the_walk(store, "First")
+    assert store.index.update(freshness_stamp="cold")["unchanged"] is True  # nothing can be encoded either way
+    fake.resident = True
+    _commit_outside_the_walk(store, "Second")
+
+    report = store.index.update(freshness_stamp="resident")
+
+    assert report["vectors"] > 0
+    conn = sqlite3.connect(store.index.path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM anchor_vectors").fetchone()[0] == report["vectors"]
+    finally:
+        conn.close()
+
+
+def _edit_the_project_registry(store: StoreIndex) -> None:
+    held = (store.vault / KB / "_Schema" / "project-keys.yaml").read_text(encoding="utf-8")
+    store.put("_Schema/project-keys.yaml", held + "  tide-tables:\n    folder: Tide Tables\n    category: logistics\n")
+
+
+def _edit_the_conventions(store: StoreIndex) -> None:
+    store.put("_Schema/activation-conventions.yaml", "schema_version: 1\nanchors:\n  add_skip_folders: [Journal]\n")
+
+
+def _edit_the_semantic_registry(store: StoreIndex) -> None:
+    store.put(
+        "_Schema/semantic-language-registry.yaml",
+        "schema_version: 1\ncategories:\n  depot_rule:\n    description: Rules of the winter depot\n"
+        "    aliases: [depot rules]\nkinds: {}\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [_edit_the_project_registry, _edit_the_conventions, _edit_the_semantic_registry],
+    ids=["project registry", "activation conventions", "semantic registry"],
+)
+def test_an_input_that_the_change_log_does_not_name_still_gets_a_whole_update(store: StoreIndex, edit) -> None:
+    """The change log names Markdown pages; the registries and the conventions are stored YAML that it leaves
+    out. A stamp-only update that took the log's word for them would leave rows that a first build does not."""
+    from evermatter import activation_conventions
+
+    edit(store)
+    activation_conventions.clear_cache()
+
+    store.index.update(freshness_stamp="after-the-edit")
+
+    assert store.walks == ["walk"]
+    assert _rows(store.vault) == store.from_nothing(1)
+
+
+def test_a_collection_the_change_log_does_not_name_still_gets_a_whole_update(
+    store: StoreIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collection commit leaves no row for a page, so only a fresh read of the collections can say that a list
+    appeared. The fixture vault holds no collection store, so what discovery returns stands for that commit."""
+    ledger = working_set_index._Candidate(
+        anchor_id=f"{KB}/Records/Ledger/_collection.md",
+        path=f"{KB}/Records/Ledger/_collection.md",
+        ref=None,
+        title="Ledger",
+        kind="collection",
+        lifecycle="active",
+        signature="ledger",
+        aliases=(),
+        terms=("ledger",),
+        categories=("fact",),
+        source_signature="one",
+    )
+    discovered = working_set_index._collection_candidates
+    monkeypatch.setattr(
+        working_set_index,
+        "_collection_candidates",
+        lambda *a, **kw: (lambda records, plans: ([*records, ledger], plans))(*discovered(*a, **kw)),
+    )
+    _commit_outside_the_walk(store, "Elsewhere")
+
+    store.index.update(freshness_stamp="after-the-collection")
+
+    assert store.walks == ["walk"]
+    assert "collection" in {row.kind for row in store.index.anchors()}
