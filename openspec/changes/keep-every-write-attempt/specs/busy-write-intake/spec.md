@@ -663,7 +663,7 @@ Only one redeem of a row SHALL run at a time, under an identity derived from the
 
 ### Requirement: A redeemed edit applies only to the version it was kept on
 
-An `update` row SHALL record its resolved target and guard values. A redeem that resolves to that target SHALL send them in the entry's guard paths, dropping what each path replaces, or check them just before dispatch where the leaf has no guard; one that resolves to another row SHALL run as a new edit of it. The redeem SHALL be refused when the target changed since, when the overrides state another version of it, or, outside collection rows, when no value was recorded and the target exists.
+An `update` row SHALL record its resolved target and guard values. A redeem that resolves to that target SHALL send them in the entry's guard paths, dropping what each path replaces, or check them just before dispatch where the leaf has no guard; one that resolves to another row SHALL run as a new edit of it. The redeem SHALL be refused when the target changed since, when the overrides state another version of it, or, outside collection rows, when no value was recorded.
 
 #### Scenario: A redeem of an edit whose target changed refuses
 
