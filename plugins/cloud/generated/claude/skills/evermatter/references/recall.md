@@ -187,8 +187,9 @@ effort; if refresh is unavailable, keep ordinary reads within their bounds.
 A hook installed with an explicit memory binding reports a checkpoint controller: its arguments, an
 opaque `scope_id`, the limits and the coverage.
 
-1. Send the declaration on standard input through `controller.argv` and `controller.declare_args`.
-   Expect a checkpoint association.
+1. Send `controller.declare_input` as JSON on standard input through `controller.argv` and
+   `controller.declare_args`. Change its `task_revision` or `source_versions` only when they changed.
+   Expect a checkpoint association; a refusal names the field to change.
 2. Make the memory reads the gap needs. Expect each covered read to reserve its allowance first.
 3. End with `scope_id` and `checkpoint_id` through `controller.argv` and `controller.end_args`.
    Expect the association to clear; totals do not renew.

@@ -77,6 +77,7 @@ tests/test_incident_warmup.py
 tests/test_install_hook.py
 tests/test_learning_fresh_session_journey.py
 tests/test_lifecycle_checkpoint_host_contract.py
+tests/test_lifecycle_checkpoint_replay.py
 tests/test_lifecycle_routing_journey.py
 tests/test_lme_adapter.py
 tests/test_lme_basic_memory_direct.py
