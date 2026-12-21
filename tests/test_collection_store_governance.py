@@ -1681,7 +1681,7 @@ def test_a_restricted_bulk_upsert_cannot_write_the_marker_over_a_rows_hidden_lin
 
     refused = send("Row beside [withheld].\n")
     assert refused["committed"] is False and refused["rows"][0]["code"] == "WRITE_REFUSED"
-    assert "leaves those links in place" in refused["rows"][0]["message"]
+    assert "Leave the text around those links as it is" in refused["rows"][0]["message"]
     assert _stored_row_body(store) == "Row beside [[quiet-plan]].\n"
 
     send("Row still beside [[quiet-plan]].\n")
@@ -1703,3 +1703,40 @@ def test_a_restricted_update_keeps_a_rows_hidden_link_and_changes_its_other_fiel
         send({"title": "Second beside [withheld]"})
     send({"count": 2})
     assert json.loads(store._item(CID, OTHER)["values_json"]) == {"title": title, "count": 2}
+
+
+def test_a_restricted_file_mode_update_says_why_it_cannot_replace_a_hidden_link(tmp_path, monkeypatch):
+    """The page write refuses it inside the publication, which would otherwise answer only that it did not commit."""
+    import re
+    from types import SimpleNamespace
+
+    from record_fixtures import copy_vehicle_maintenance_fixture
+
+    from evermatter import record_formats, records
+
+    root = tmp_path / "vault"
+    fixture = copy_vehicle_maintenance_fixture(root)
+    (root / "Knowledge Base/log.md").write_text("# Activity\n", encoding="utf-8")
+    hidden = root / "Knowledge Base/Notes/Private/quiet-plan.md"
+    hidden.parent.mkdir(parents=True)
+    hidden.write_text("---\ntype: insight\n---\nWithheld.\n", encoding="utf-8")
+    item = fixture / "Events/released/2026-06-01-oil.md"
+    stored = re.sub("(?m)^provider: .*$", 'provider: "[[quiet-plan]]"', item.read_text(encoding="utf-8"))
+    item.write_text(stored, encoding="utf-8")
+    write_scope(root, paths="Notes/Private/**")
+    write_rule(root, ceiling=0)
+    writer = _record_writer(SimpleNamespace(root=root), tmp_path, monkeypatch)
+    # A file-mode record write also appends to the activity log.
+    scope = root / "Knowledge Base/_Governance/scopes/record-writes.yaml"
+    scope.write_text(scope.read_text().replace('["Records/**"]', '["Records/**", "log.md"]'), encoding="utf-8")
+    manifest = collections.load_manifest(root, fixture / "_collection.md")
+    snapshot = record_formats.load_adapter(root, manifest).read()
+    record = next(row for row in snapshot.records if row.values.get("provider") == "[[quiet-plan]]")
+
+    with request_scope(writer), pytest.raises(OpError) as refusal:
+        record_memory(root, action="update", collection=manifest.path, item_key=record.identity.key,
+                      changes={"provider": "[withheld]"}, why="update", expected_item_version=record.source.hash,
+                      expected_container_hash=records.lifecycle_guards(manifest, snapshot)["expected_container_hash"])
+
+    assert refusal.value.code == "WRITE_REFUSED" and "leave that field out" in refusal.value.remediation
+    assert item.read_text(encoding="utf-8") == stored

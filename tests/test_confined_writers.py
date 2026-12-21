@@ -237,6 +237,27 @@ def test_a_confined_writer_reads_a_hidden_link_as_withheld_and_cannot_write_over
     assert "own edited text, see [[private]]." in (vault / OWN_PAGE).read_text()
 
 
+def test_a_confined_writer_cannot_write_over_a_hidden_link_that_yaml_spells_differently(confined, vault):
+    """YAML may fold or escape a link, so the page's raw text need not hold what the read gates in the parsed value."""
+    _, authenticate = confined
+    writer = authenticate("writer")
+    stored = '---\nproject: own-matter\nsummary: "see [[priv\\x61te]]"\n---\nown text\n'
+    (vault / OWN_PAGE).write_text(stored, encoding="utf-8")
+
+    def write(summary):
+        return _call(vault, writer, "manage_memory_file", operation="create", path=OWN_PAGE, overwrite=True,
+                     content=f"---\nproject: own-matter\nsummary: {summary}\n---\nown text\n")
+
+    summary = _call(vault, writer, "read_memory", path=OWN_PAGE)["frontmatter"]["summary"]
+    assert summary == f"see {egress.WITHHELD_REFERENCE}"
+    refused = write(json.dumps(summary))
+    assert refused["message"].startswith("WRITE_REFUSED: this page links pages you cannot read"), refused
+    assert (vault / OWN_PAGE).read_text() == stored
+
+    respelled = write('"see [[private]]"')
+    assert "__error__" not in respelled, respelled
+
+
 @pytest.mark.parametrize("detail", ["compact", "full"])
 def test_a_confined_observation_ack_and_exact_unit_read_keep_their_parent(confined, vault, detail):
     """A committed unit reference must survive terminal shaping and remain readable without revision history."""

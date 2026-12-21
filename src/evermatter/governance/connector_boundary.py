@@ -1105,7 +1105,9 @@ def _require_owner_removal(root: Path, path: str, content: bytes) -> None:
 #: what to send instead.
 HIDDEN_REFERENCE_REFUSAL = "this page links pages you cannot read, shown to you as [withheld]."
 HIDDEN_REFERENCE_REMEDY = (
-    "Change it with an edit that leaves those links in place, such as an append or a replacement of other text.")
+    "Leave the text around those links as it is: on a page, append or replace other text; in a record, leave that "
+    "field out of the changes. Only the vault's owner can change that text."
+)
 
 
 class HiddenReferenceRefused(ValueError):
@@ -1113,6 +1115,34 @@ class HiddenReferenceRefused(ValueError):
 
     def __init__(self) -> None:
         super().__init__(f"WRITE_REFUSED: {HIDDEN_REFERENCE_REFUSAL} {HIDDEN_REFERENCE_REMEDY}")
+
+
+def reference_text(values: object, body: str | None) -> str:
+    """The strings of a page's or row's `values`, one a line, then its body: the text whose references a read gates."""
+    from . import egress
+
+    return "\n".join([*egress._artifact_texts(values, True), body or ""])
+
+
+def _page_reference_text(text: str) -> str:
+    """`reference_text` of a page. YAML may fold, quote or escape a link, so its raw text can hide one that the read
+    gates in the parsed value. Frontmatter that does not parse is compared as raw text."""
+    from .. import vault
+
+    try:
+        frontmatter, body, _ = vault.parse_frontmatter(text, reject_invalid_values=True)
+    except vault.FrontmatterError:
+        return text
+    return reference_text(frontmatter, body)
+
+
+def page_drops_hidden_references(root: Path, stored: str, proposed: str) -> bool:
+    """`drops_hidden_references` for the text of one page."""
+    from . import egress
+
+    if stored == proposed or not egress.caller_restricted(Path(root)):
+        return False  # The owner's write parses nothing here.
+    return drops_hidden_references(root, [(_page_reference_text(stored), _page_reference_text(proposed))])[0]
 
 
 def drops_hidden_references(root: Path, changes: Sequence[tuple[str, str]]) -> list[bool]:
@@ -1150,7 +1180,7 @@ def _require_hidden_references_kept(root: Path, path: str, content: bytes) -> No
         before, after = stored.decode("utf-8"), content.decode("utf-8")
     except UnicodeDecodeError:
         return  # Text that is not UTF-8 holds no reference that the gate reads.
-    if any(drops_hidden_references(root, [(before, after)])):
+    if page_drops_hidden_references(root, before, after):
         raise HiddenReferenceRefused()
 
 

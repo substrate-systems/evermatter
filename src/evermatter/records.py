@@ -1277,21 +1277,20 @@ def bulk_argument_refusals(rows: Sequence[object], source: object) -> list[dict[
     return refusals
 
 
-def require_hidden_references_kept(root: Path, stored: str, proposed: str) -> None:
-    """Refuse a collection write whose text drops a reference that the writer reads as `[withheld]`, as a page write
-    of that text is refused."""
+def hidden_reference_refused() -> collections.CollectionError:
+    """The refusal of a collection write that drops a reference the writer reads as `[withheld]`."""
     from .governance import connector_boundary
 
-    if any(connector_boundary.drops_hidden_references(root, [(stored, proposed)])):
-        raise collections.CollectionError("WRITE_REFUSED", connector_boundary.HIDDEN_REFERENCE_REFUSAL,
-                                          {"remediation": connector_boundary.HIDDEN_REFERENCE_REMEDY})
+    return collections.CollectionError("WRITE_REFUSED", connector_boundary.HIDDEN_REFERENCE_REFUSAL,
+                                       {"remediation": connector_boundary.HIDDEN_REFERENCE_REMEDY})
 
 
-def row_text(values: Mapping[str, Any], body: str | None) -> str:
-    """A row's strings, one a line: what the reference gate reads of its page."""
-    from .governance import egress
+def require_manifest_references_kept(root: Path, stored: str, proposed: str) -> None:
+    """Refuse a manifest text that drops a reference withheld from the writer, as a write of its page is refused."""
+    from .governance import connector_boundary
 
-    return "\n".join([*egress._artifact_texts(values, True), body or ""])
+    if connector_boundary.page_drops_hidden_references(root, stored, proposed):
+        raise hidden_reference_refused()
 
 
 def _bulk_error_row(index: int, error: collections.CollectionError, **extra: Any) -> dict[str, Any]:
@@ -2831,7 +2830,7 @@ def _validate_collection_revision_for_profile(
 
     # The commit's own keep of each SQL view whose statement is withheld from the writer (`_lifecycle_mutation`).
     manifest_text = sql_views.kept_text(root, sql_views.withheld_views(root, None, current), current, manifest_text)
-    require_hidden_references_kept(root, current_text, manifest_text)
+    require_manifest_references_kept(root, current_text, manifest_text)
     proposed = _validate_revision_manifest(
         root,
         current,
@@ -3151,7 +3150,7 @@ def _lifecycle_mutation(
             # and changes, a SQL view's statement.
             manifest_text = sql_views.kept_text(
                 root, sql_views.withheld_views(root, None, current), current, manifest_text)
-            require_hidden_references_kept(root, current_text, manifest_text)
+            require_manifest_references_kept(root, current_text, manifest_text)
             proposed = _validate_revision_manifest(
                 root,
                 current,
@@ -6170,6 +6169,10 @@ def _expect_hash(expected: str | None, actual: str, kind: str) -> None:
 
 
 def _publication_error(error: Exception) -> collections.CollectionError:
+    from .governance import connector_boundary
+
+    if isinstance(error, connector_boundary.HiddenReferenceRefused):
+        return hidden_reference_refused()
     if isinstance(error, vault.PathGuardError):
         if error.code in {"BATCH_RESIDUE_LIMIT", "BATCH_RESIDUE_UNSAFE"}:
             return collections.CollectionError(

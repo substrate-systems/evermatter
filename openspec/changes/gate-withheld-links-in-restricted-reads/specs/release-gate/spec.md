@@ -35,6 +35,11 @@ A restricted writer's write of a page SHALL keep each reference of the stored pa
 - **WHEN** the same writer replaces other text of the page
 - **THEN** the edit is written and the page keeps the link
 
+#### Scenario: The stored page spells the link differently in YAML
+
+- **WHEN** a frontmatter value of the page folds, quotes or escapes a link to a withheld page, and the writer sends back the value that its read showed
+- **THEN** the write is refused and the stored page keeps the link
+
 ### Requirement: A restricted collection write keeps the references it cannot read
 
 A manifest revise and its validation, a record update, and each row that a bulk upsert replaces SHALL keep the references withheld from a restricted writer, as its page write does. A call that would drop or rewrite one SHALL be refused with `WRITE_REFUSED`; a bulk upsert SHALL reject that row and name the reason in its outcome.

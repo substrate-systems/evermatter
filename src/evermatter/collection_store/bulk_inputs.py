@@ -279,8 +279,8 @@ def _keep_hidden_references(root, candidates):
         return  # The owner's bulk write collects no row text.
     replaced = [candidate for candidate in candidates if candidate.error is None and candidate.before is not None]
     dropped = connector_boundary.drops_hidden_references(root, [
-        (records.row_text(candidate.prior, candidate.before["body"]),
-         records.row_text(candidate.values, candidate.before["body"] if candidate.body is None else candidate.body))
+        (connector_boundary.reference_text(candidate.prior, candidate.before["body"]),
+         connector_boundary.reference_text(candidate.values, candidate.before["body"] if candidate.body is None else candidate.body))
         for candidate in replaced])
     for candidate, drops in zip(replaced, dropped, strict=True):
         if drops:

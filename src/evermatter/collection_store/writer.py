@@ -3931,7 +3931,7 @@ class CollectionWriter:
         (stored,) = self.connection.execute(
             "SELECT m.manifest_text FROM collection_manifests m JOIN collections c ON c.collection_id=m.collection_id "
             "AND c.manifest_version=m.manifest_version WHERE c.collection_id=?", (current.collection_id,)).fetchone()
-        records.require_hidden_references_kept(self.root, stored, manifest_text)
+        records.require_manifest_references_kept(self.root, stored, manifest_text)
         proposed = collections.parse_manifest_bytes(
             self.root, current.path, manifest_text.encode()
         )
