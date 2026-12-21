@@ -21,6 +21,27 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/evermatter_tool_result.py",
+              "--client",
+              "claude",
+              "--hook-home-env",
+              "CLAUDE_PLUGIN_DATA",
+              "--activation-mode",
+              "mcp"
+            ],
+            "timeout": 5
+          }
+        ],
+        "matcher": "mcp__.*(?:[Ee]vermatter|[Ee]xomem).*"
+      }
+    ],
     "Stop": [
       {
         "hooks": [

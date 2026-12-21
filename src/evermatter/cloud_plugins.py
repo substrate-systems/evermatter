@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import jsonschema
 import yaml
 
-from . import package_skills, workflow_skills
+from . import client_config, package_skills, workflow_skills
 from .vault_skills import DESCRIPTION_MAX_CHARS
 
 _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
@@ -29,14 +29,30 @@ _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
 # second, unauthenticated connection to the wrong account there. The server edition is a
 # template: hooks, skills and a server at the placeholder origin its definition names (a
 # reserved `.invalid` host), which each self-hosted server replaces with its own before
-# serving it (`self_hosted_plugin`).
+# serving it (`self_hosted_plugin`). The Codex edition carries the same hooks for Codex. It ships
+# through this repository's Codex marketplace, because OpenAI's directory takes no hooks.
 _EDITIONS = {
     "claude": ("claude", False, True),
     "claude-hooks": ("claude", True, True),
     "claude-connector-hooks": ("claude", True, False),
     "claude-server": ("claude", True, True),
     "openai": ("openai", False, True),
+    "codex-hooks": ("codex", True, True),
 }
+# Codex reads a marketplace from `.agents/plugins/marketplace.json` in a repository. The root file lists the
+# `codex-hooks` edition from its generated folder, so a marketplace pinned to a tag serves that tag's hooks.
+CODEX_MARKETPLACE = Path(".agents/plugins/marketplace.json")
+_GENERATED = "plugins/cloud/generated"
+# One account-level setting decides how often the hooks ask; each hooked edition's readme says so in these words.
+_HOOK_CADENCE = (
+    "The hooks learn the involvement level of your Evermatter account when the assistant reads "
+    "your instructions or settings, and keep it for a day. Until then they use `balanced`. At "
+    "`balanced` the capture check runs after a turn that lands work (a commit, push, merge, "
+    "pull request or a file handed over). At `maximal` it runs after each substantial reply, "
+    "within a short per-session cooldown, and a few typed turns are enough to ask for an "
+    "episode record even when nothing landed."
+)
+_CODEX_EDITION = "codex-hooks"
 # An edition whose definition says `packaged` ships inside the Python package, because
 # the wheel, the sdist and the container images take only `src/` as input. It is outside
 # the marketplace, and it keeps the release placeholder in its skills and manifest so a
@@ -277,11 +293,17 @@ def _validate_claude_directory(package: Path, max_text_bytes: int | None = None)
         raise ValueError("Claude directory edition must not declare hooks")
 
 
-def _claude_hooks(root: Path, target: Path) -> None:
-    """Register release-owned hooks without implementing provider behaviour."""
+def _write_hooks(root: Path, target: Path, provider: str) -> None:
+    """Register release-owned hooks without implementing provider behaviour.
+
+    Claude takes the exec form and expands `CLAUDE_PLUGIN_ROOT` itself. Codex takes a shell command
+    that reads `PLUGIN_ROOT`, with a Windows command beside it.
+    """
+    from . import install_hook
+
     hooks = target / "hooks"
     hooks.mkdir()
-    for stem in ("retrieve-nudge", "capture-nudge", "continuation-checkpoint"):
+    for stem in ("retrieve-nudge", "capture-nudge", "continuation-checkpoint", "tool-result"):
         # The registrations use Python exec form; local-install shell launchers
         # are unused here and their computed paths block directory validation.
         filename = f"evermatter_{stem.replace('-', '_')}.py"
@@ -289,35 +311,112 @@ def _claude_hooks(root: Path, target: Path) -> None:
     # The self-hosted credential module reads local credentials and builds the
     # authenticated REST requests. The hooks load it only when it is deployed,
     # so the Cloud archive omits it.
+    codex = provider == "codex"
     events = (
         ("UserPromptSubmit", "retrieve-nudge", None),
+        # Synchronous: its marks must land before the Stop hook reads them.
+        ("PostToolUse", "tool-result", client_config.TOOL_RESULT_MATCHER),
         ("Stop", "capture-nudge", None),
-        ("PreCompact", "continuation-checkpoint", "manual|auto"),
-        ("SessionEnd", "continuation-checkpoint", None),
-        ("SessionStart", "continuation-checkpoint", "compact|resume"),
+        *(
+            (event, "continuation-checkpoint", matcher)
+            for event, matcher in install_hook._CONTINUATION_EVENTS[provider]
+        ),
+    )
+    root_variable, data_variable = (
+        ("PLUGIN_ROOT", "PLUGIN_DATA") if codex else ("CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA")
     )
     registrations = {}
     for event, stem, matcher in events:
-        args = [
-            f"${{CLAUDE_PLUGIN_ROOT}}/hooks/evermatter_{stem.replace('-', '_')}.py",
-            "--client",
-            "claude",
-            "--hook-home-env",
-            "CLAUDE_PLUGIN_DATA",
-        ]
+        script = f"evermatter_{stem.replace('-', '_')}.py"
+        arguments = ["--client", provider, "--hook-home-env", data_variable]
         if stem != "continuation-checkpoint":
-            args.extend(("--activation-mode", "mcp"))
-        group = {"hooks": [{"type": "command", "command": "python3", "args": args, "timeout": 5}]}
+            arguments.extend(("--activation-mode", "mcp"))
+        if codex:
+            tail = " ".join(arguments)
+            handler = {
+                "type": "command",
+                "command": (
+                    f'python3 {install_hook._CODEX_PYTHON_FLAGS} "${{{root_variable}}}/hooks/{script}" {tail}'
+                ),
+                # `py -3` finds the Windows launcher; the Windows shell expands the plugin variables itself. Forward
+                # slashes are valid for Python on Windows; a JSON-escaped backslash path reads as a UNC share to the
+                # public-artifact privacy gate.
+                "commandWindows": (
+                    f"py -3 {install_hook._CODEX_WINDOWS_PYTHON_FLAGS} "
+                    f'"%{root_variable}%/hooks/{script}" {tail}'
+                ),
+                "timeout": 5,
+            }
+        else:
+            handler = {
+                "type": "command",
+                "command": "python3",
+                "args": [f"${{{root_variable}}}/hooks/{script}", *arguments],
+                "timeout": 5,
+            }
+        group = {"hooks": [handler]}
         if matcher:
             group["matcher"] = matcher
         registrations[event] = [group]
-    (hooks / "hooks.json").write_bytes(
-        _json_bytes(
-            {
-                "description": "Canonical Evermatter MCP activation, governed capture and local continuation.",
-                "hooks": registrations,
-            }
-        )
+    document = {"hooks": registrations}
+    if not codex:
+        document = {
+            "description": "Canonical Evermatter MCP activation, governed capture and local continuation.",
+            **document,
+        }
+    (hooks / "hooks.json").write_bytes(_json_bytes(document))
+
+
+def _codex_manifest(definition: dict, identity: dict, display_name: str) -> dict:
+    """The `.codex-plugin/plugin.json` of the hooked Codex edition.
+
+    Codex loads `skills/`, `.mcp.json` and `hooks/hooks.json` from the plugin root.
+    """
+    interface = {
+        "displayName": display_name,
+        "shortDescription": definition["short_description"],
+        "longDescription": definition["description"],
+        "developerName": definition["author"]["name"],
+        "category": "Productivity",
+        "defaultPrompt": definition["default_prompts"],
+        "capabilities": ["Read", "Write"],
+        "websiteURL": definition["homepage"],
+        "supportURL": definition["support"],
+        "privacyPolicyURL": definition["privacy"],
+        "termsOfServiceURL": definition["terms"],
+        "composerIcon": "./assets/icon-small.png",
+        "logo": "./assets/icon.png",
+    }
+    return {
+        "name": definition["name"],
+        "version": identity["version"],
+        "description": definition["description"],
+        "author": definition["author"],
+        "homepage": definition["homepage"],
+        "repository": definition["repository"],
+        "license": definition["license"],
+        "keywords": definition["keywords"],
+        "skills": "./skills/",
+        "mcpServers": "./.mcp.json",
+        "interface": interface,
+    }
+
+
+def _codex_marketplace(definition: dict) -> bytes:
+    """The repository's Codex marketplace. A `local` source keeps the plugin at the marketplace's own ref."""
+    return _json_bytes(
+        {
+            "name": definition["codex_marketplace"]["name"],
+            "interface": {"displayName": definition["display_name"]},
+            "plugins": [
+                {
+                    "name": definition["name"],
+                    "source": {"source": "local", "path": f"./{_GENERATED}/{_CODEX_EDITION}"},
+                    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+                    "category": "Productivity",
+                }
+            ],
+        }
     )
 
 
@@ -359,6 +458,13 @@ def _build_gemini_edition(definition: dict, version: str, target: Path) -> None:
     # ships as in the other editions.
     _write_skills(target / "skills", None)
     shutil.copyfile(package_skills.APACHE_LICENSE, target / "LICENSE")
+
+
+def _numbered(steps: list[str], version: str) -> str:
+    """A numbered list of imperative steps, with the release in each `{version}` slot."""
+    return "".join(
+        f"{number}. {step.replace('{version}', version)}\n" for number, step in enumerate(steps, 1)
+    ) + "\n"
 
 
 def build_packages(
@@ -428,7 +534,9 @@ def build_packages(
                 else ""
             )
             + (
-                f"{identity_override['getting_started']} "
+                _numbered(identity_override["getting_started_steps"], identity["version"])
+                if identity_override.get("getting_started_steps")
+                else f"{identity_override['getting_started']} "
                 if identity_override.get("getting_started")
                 else "Install the plugin and connect your Evermatter account. Check the account "
                 "shown on the sign-in page before approving access. "
@@ -464,12 +572,22 @@ def build_packages(
             "## Surface support\n\n"
             "Skills and the remote MCP connector carry the portable operating contract. "
             + (
-                "Trusted lifecycle hooks support Claude Code and Cowork; they do not "
+                "Trusted lifecycle hooks support Codex. Hooks request native MCP activation "
+                "rather than injecting a context packet.\n\n"
+                if provider == "codex"
+                else "Trusted lifecycle hooks support Claude Code and Cowork; they do not "
                 "run in Claude Chat. Hooks request native MCP activation rather than "
                 "injecting a context packet.\n\n"
                 if hooked
                 else "This public directory package contains skills and a remote MCP "
                 "connection, without lifecycle hooks.\n\n"
+            )
+            + (
+                "Automatic recall and capture in Codex need lifecycle hooks, which OpenAI's directory "
+                "does not admit. The `codex-hooks` edition of this repository carries them: "
+                f"[Codex setup]({definition['repository']}/tree/v{identity['version']}/{_GENERATED}/{_CODEX_EDITION}).\n\n"
+                if provider == "openai"
+                else ""
             )
             + (
                 "Lifecycle hooks are available in the full Evermatter plugin. They add "
@@ -488,39 +606,78 @@ def build_packages(
         )
         (target / "README.md").write_text(readme, encoding="utf-8", newline="\n")
         if hooked:
-            _claude_hooks(root, target)
+            _write_hooks(root, target, "codex" if provider == "codex" else "claude")
             with (target / "README.md").open("a", encoding="utf-8", newline="\n") as stream:
-                # A packaged edition is outside every marketplace, so it has no install line.
-                install = (
-                    ""
-                    if packaged
-                    else f"To install this plugin in Claude Code, {claude_code_install}. "
-                    if not listed
-                    else "To install this plugin in Claude Code, run "
-                    f"`/plugin install {identity_override.get('name', definition['name'])} "
-                    f"--marketplace {repository}`. "
+                if provider == "codex":
+                    stream.write(
+                        "\n## Codex lifecycle hooks\n\n"
+                        "Codex asks you to trust each hook in `/hooks` the first time, and again after "
+                        "every update. The hooks invoke canonical Python scripts directly and "
+                        "require a real `python3` executable (`py -3` on Windows) on the "
+                        "execution host; Python dependencies are not installed by this package. "
+                        "Hooks use only the admitted MCP connection. Retrieval requests context "
+                        "activation; capture asks the assistant to preserve governed outcomes. "
+                        "Neither bypasses the live server's write policy. A tool-result hook reads "
+                        "each Evermatter tool result to learn your saved involvement level and to "
+                        "see which saves landed, including saves made from a code-mode script. "
+                        "Local hooks inspect the client transcript and workspace metadata for "
+                        "cadence and structural continuation, keeping bounded state in "
+                        "`PLUGIN_DATA`, not inside the versioned package. Hook logs contain "
+                        "metadata only, not prompt or assistant snippets.\n\n"
+                        + _HOOK_CADENCE
+                        + "\n\n## Updating\n\n"
+                        + _numbered(identity_override["update_steps"], identity["version"])
+                    )
+                else:
+                    # A packaged edition is outside every marketplace, so it has no install line.
+                    install = (
+                        ""
+                        if packaged
+                        else f"To install this plugin in Claude Code, {claude_code_install}. "
+                        if not listed
+                        else "To install this plugin in Claude Code, run "
+                        f"`/plugin install {identity_override.get('name', definition['name'])} "
+                        f"--marketplace {repository}`. "
+                    )
+                    stream.write(
+                        "\n## Claude lifecycle hooks\n\n"
+                        + install
+                        + "On supported Cowork/Claude Code surfaces, trust the plugin's command "
+                        "hooks through the normal client approval flow. They invoke canonical "
+                        "Python scripts directly and require a real `python3` executable on "
+                        "the execution host; Python dependencies are not installed "
+                        "by this package. Hooks use only the admitted MCP connection. "
+                        "Retrieval requests context activation; capture "
+                        "asks the assistant to preserve governed outcomes. Neither bypasses "
+                        "the live server's write policy. A tool-result hook reads each Evermatter "
+                        "tool result to learn your saved involvement level and to see which saves "
+                        "landed. Local hooks inspect the client "
+                        "transcript and workspace metadata for cadence and structural "
+                        "continuation, keeping bounded state in `CLAUDE_PLUGIN_DATA`, not "
+                        "inside the versioned package. Hook logs contain metadata only, "
+                        "not prompt or assistant snippets. Hooks do not execute in Claude Chat. "
+                        + _HOOK_CADENCE
+                        + "\n"
+                    )
+        if provider == "codex":
+            shutil.copyfile(root / "plugins/cloud/assets/icon-small.png", assets / "icon-small.png")
+            codex_manifest = target / ".codex-plugin/plugin.json"
+            codex_manifest.parent.mkdir()
+            codex_manifest.write_bytes(_json_bytes(_codex_manifest(definition, identity, display_name)))
+            # Codex reads the same fixed HTTP connection as Claude; OAuth runs through the client.
+            (target / ".mcp.json").write_bytes(
+                _json_bytes(
+                    {
+                        "mcpServers": {
+                            identity_override.get("server_key", definition["server_key"]): {
+                                "type": "http",
+                                "url": identity_override.get("resource", definition["resource"]),
+                            }
+                        }
+                    }
                 )
-                stream.write(
-                    "\n## Claude lifecycle hooks\n\n"
-                    + install
-                    + "On supported Cowork/Claude Code surfaces, trust the plugin's command "
-                    "hooks through the normal client approval flow. They invoke canonical "
-                    "Python scripts directly and require a real `python3` executable on "
-                    "the execution host; Python dependencies are not installed "
-                    "by this package. Hooks use only the admitted MCP connection. "
-                    "Retrieval requests context activation; capture "
-                    "asks the assistant to preserve governed outcomes. Neither bypasses "
-                    "the live server's write policy. Local hooks inspect the client "
-                    "transcript and workspace metadata for cadence and structural "
-                    "continuation, keeping bounded state in `CLAUDE_PLUGIN_DATA`, not "
-                    "inside the versioned package. Hook logs contain metadata only, "
-                    "not prompt or assistant snippets. Hooks do not execute in Claude Chat. "
-                    "By default the capture check runs after a turn that lands work (a commit, "
-                    "push, merge, pull request or a file handed over). To check after each "
-                    "substantial reply instead, within a short per-session cooldown, set "
-                    "`EVERMATTER_PROMINENCE=maximal` in the session's environment.\n"
-                )
-        if provider == "claude":
+            )
+        elif provider == "claude":
             manifest = {
                 "name": identity_override.get("name", definition["name"]),
                 "displayName": display_name,
@@ -595,7 +752,7 @@ def build_packages(
                         },
                         "publication": {
                             "countries": [],
-                            "release_notes": definition["release_notes"][provider],
+                            "release_notes": definition["release_notes"][edition],
                         },
                     }
                 },
@@ -627,6 +784,8 @@ def build_packages(
     if output is None:
         # The gallery crawler reads the root manifest; it is the archive's manifest, byte for byte.
         shutil.copyfile(gemini / GEMINI_MANIFEST, root / GEMINI_MANIFEST)
+        (root / CODEX_MARKETPLACE).parent.mkdir(parents=True, exist_ok=True)
+        (root / CODEX_MARKETPLACE).write_bytes(_codex_marketplace(definition))
     staging.cleanup()
     files = {
         path.relative_to(destination).as_posix(): _sha256(path.read_bytes())
@@ -708,6 +867,11 @@ def check_packages(root: Path, output: Path | None = None, *, published: bool = 
                 issues.append(f"missing: {GEMINI_MANIFEST}")
             elif published.read_bytes() != (expected / "gemini" / GEMINI_MANIFEST).read_bytes():
                 issues.append(f"drift: {GEMINI_MANIFEST}")
+            marketplace = root / CODEX_MARKETPLACE
+            if not marketplace.is_file():
+                issues.append(f"missing: {CODEX_MARKETPLACE.as_posix()}")
+            elif marketplace.read_bytes() != _codex_marketplace(_definition(root)):
+                issues.append(f"drift: {CODEX_MARKETPLACE.as_posix()}")
         # Release recovery uploads each named archive; a name for a file the build does
         # not make would fail only when a release is cut.
         definition = _definition(root)

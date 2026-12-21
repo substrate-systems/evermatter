@@ -712,15 +712,13 @@ def _record_hook_cadence(block) -> None:
         core = _state_core()
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         return
-    if block.get("source") == core.HOOK_CADENCE_NONE:
-        # The service says no saved level is in force: the stored one stops outranking the config file.
-        document = {"source": core.HOOK_CADENCE_NONE, "received_at": int(time.time())}
-    elif block.get("source") in core.HOOK_CADENCE_SOURCES and _canonical_level(block.get("level")):
-        document = {"level": _canonical_level(block.get("level")), "source": block["source"], "received_at": int(time.time())}
-    else:
-        return
     try:
-        core.write_nudge_file(core.hook_cadence_path(_hook_home()), json.dumps(document).encode("utf-8"))
+        if block.get("source") == core.HOOK_CADENCE_NONE:
+            # The service says no saved level is in force: the stored one stops outranking the config file.
+            document = {"source": core.HOOK_CADENCE_NONE, "received_at": int(time.time())}
+            core.write_nudge_file(core.hook_cadence_path(_hook_home()), json.dumps(document).encode("utf-8"))
+        elif block.get("source") in core.HOOK_CADENCE_SOURCES and _canonical_level(block.get("level")):
+            core.save_hook_cadence(_hook_home(), _canonical_level(block.get("level")), block["source"])
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         pass
 
@@ -5924,6 +5922,21 @@ def _session_start_context(data: dict) -> str:
     return context
 
 
+def _mark_typed_turn(data: dict, prompt: str) -> None:
+    """Leave this session's next Stop a mark that a person typed the turn, for the `maximal` episode ask.
+
+    The Stop hook sees no prompt, so it cannot tell a typed turn from a harness message; this hook can
+    (`_is_typed_text`). Recorded at every level above `off`, because the saved level may be learned during
+    the turn itself. Never raises.
+    """
+    try:
+        session_id = str(data.get("session_id") or data.get("sessionId") or "")
+        if session_id and _is_typed_text(prompt):
+            _state_core().add_nudge_mark(_hook_home(), _hook_client(), session_id, "typed")
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        pass
+
+
 def _prompt_context(data: dict) -> str:
     """The `additionalContext` this prompt's retrieval nudge adds; `""` when the hook stays silent."""
     if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE"):
@@ -5939,6 +5952,9 @@ def _prompt_context(data: dict) -> str:
 
     if _is_task_control_event(data):
         return ""
+
+    # Before the length and control gates below: a short typed turn still counts for the episode ask.
+    _mark_typed_turn(data, prompt)
 
     # Explicit env still wins; the prominence level only moves the default.
     mode = _inject_mode()

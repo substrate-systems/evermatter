@@ -17,7 +17,13 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import cloud_plugins, package_skills, workflow_skills
+from evermatter import (
+    client_config,
+    cloud_plugins,
+    install_hook,
+    package_skills,
+    workflow_skills,
+)
 from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,6 +116,7 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
         )
         assert set(hooks) == {
             "UserPromptSubmit",
+            "PostToolUse",
             "Stop",
             "PreCompact",
             "SessionEnd",
@@ -132,12 +139,13 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
                         "--hook-home-env",
                         "CLAUDE_PLUGIN_DATA",
                     ]
-                    if event in {"Stop", "UserPromptSubmit"}:
+                    if event in {"Stop", "UserPromptSubmit", "PostToolUse"}:
                         assert args[5:] == ["--activation-mode", "mcp"]
         for filename in (
             "evermatter_retrieve_nudge.py",
             "evermatter_capture_nudge.py",
             "evermatter_continuation_checkpoint.py",
+            "evermatter_tool_result.py",
         ):
             assert (
                 archive.read("hooks/" + filename)
@@ -146,6 +154,75 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
     for unhooked in ("claude.zip", "openai.zip"):
         with zipfile.ZipFile(tmp_path / unhooked) as archive:
             assert not any(name.startswith("hooks/") for name in archive.namelist())
+
+
+@pytest.fixture(scope="module")
+def codex_build(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    output = tmp_path_factory.mktemp("codex-build")
+    cloud_plugins.build_packages(ROOT, output)
+    return output
+
+
+def test_codex_edition_carries_the_cloud_server_skills_and_hooks(codex_build: Path) -> None:
+    # Catch Codex users getting the Cloud tools without the hooks that make recall and saves automatic.
+    definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
+    package = codex_build / "codex-hooks"
+    manifest = json.loads((package / ".codex-plugin/plugin.json").read_text())
+    assert manifest["skills"] == "./skills/" and manifest["mcpServers"] == "./.mcp.json"
+    assert "hooks" not in manifest  # the default hooks/hooks.json loads once
+    assert json.loads((package / ".mcp.json").read_text()) == {
+        "mcpServers": {"evermatter": {"type": "http", "url": definition["resource"]}}
+    }
+    assert {path.name for path in (package / "skills").iterdir()} == {
+        path.name for path in (codex_build / "claude-hooks/skills").iterdir()
+    }
+    hooks = json.loads((package / "hooks/hooks.json").read_text())["hooks"]
+    assert set(hooks) == {"UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionStart"}
+    for event, groups in hooks.items():
+        for group in groups:
+            for handler in group["hooks"]:
+                script = re.search(r"hooks/(\w+\.py)", handler["command"]).group(1)
+                assert (package / "hooks" / script).read_bytes() == (
+                    ROOT / "src/evermatter/_hooks" / script
+                ).read_bytes()
+                assert "--client codex --hook-home-env PLUGIN_DATA" in handler["command"]
+                assert handler["commandWindows"].startswith("py -3 ")
+                assert ("--activation-mode mcp" in handler["command"]) == (
+                    event in {"UserPromptSubmit", "PostToolUse", "Stop"}
+                )
+    assert hooks["PostToolUse"][0]["matcher"] == client_config.TOOL_RESULT_MATCHER
+
+
+def test_codex_readme_names_the_pinned_install_and_the_retrust_step(codex_build: Path) -> None:
+    release = (codex_build / "codex-hooks/.codex-plugin/plugin.json").read_text()
+    version = json.loads(release)["version"]
+    readme = (codex_build / "codex-hooks/README.md").read_text()
+    assert (
+        f"codex plugin marketplace add substrate-systems/evermatter --ref v{version} "
+        "--sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks"
+    ) in readme
+    assert "/hooks" in readme and "trust the hooks again" in readme
+    assert "without lifecycle hooks" not in readme
+    # The directory edition stays hook-free, and points Codex users at the edition that has them.
+    directory = (codex_build / "openai/README.md").read_text()
+    assert "without lifecycle hooks" in directory
+    assert f"/tree/v{version}/plugins/cloud/generated/codex-hooks" in directory
+
+
+def test_codex_marketplace_entry_and_the_local_hook_skip_follow_the_built_plugin() -> None:
+    # The install-hook skip reads the plugin's key from Codex's config, so a rename of the built
+    # plugin or its marketplace has to move that key too.
+    definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
+    marketplace = json.loads((ROOT / ".agents/plugins/marketplace.json").read_text())
+    (entry,) = marketplace["plugins"]
+    assert entry["source"] == {"source": "local", "path": "./plugins/cloud/generated/codex-hooks"}
+    manifest = json.loads(
+        (ROOT / "plugins/cloud/generated/codex-hooks/.codex-plugin/plugin.json").read_text()
+    )
+    assert entry["name"] == manifest["name"]
+    assert marketplace["name"] == definition["codex_marketplace"]["name"]
+    key = f"{manifest['name']}@{marketplace['name']}"
+    assert client_config.ours_plugin_id(key, install_hook._CODEX_HOOK_PLUGIN_NAMES)
 
 
 def test_connector_edition_adds_hooks_to_an_existing_connection_without_a_server(
@@ -342,7 +419,8 @@ def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_pat
         (
             "Stop",
             {"last_assistant_message": "We settled the adapter boundary."},
-            "Evermatter capture check",
+            # At maximal the typed prompt above is enough for the episode ask, without a landing.
+            "Evermatter episode check",
         ),
         ("PreCompact", {"trigger": "manual"}, ""),
         ("SessionEnd", {}, ""),
@@ -623,6 +701,15 @@ def test_gemini_manifest_check_rejects_a_changed_address_or_a_missing_manifest(
     shutil.copy(ROOT / "pyproject.toml", root / "pyproject.toml")
     cloud_plugins.build_packages(root)
     assert cloud_plugins.check_packages(root) == {"ok": True, "issues": []}
+    marketplace = root / ".agents/plugins/marketplace.json"
+    published = marketplace.read_bytes()
+    marketplace.write_text(marketplace.read_text().replace("codex-hooks", "somewhere-else"))
+    assert cloud_plugins.check_packages(root)["issues"] == ["drift: .agents/plugins/marketplace.json"]
+    marketplace.unlink()
+    assert cloud_plugins.check_packages(root)["issues"] == [
+        "missing: .agents/plugins/marketplace.json"
+    ]
+    marketplace.write_bytes(published)
     manifest = root / "gemini-extension.json"
     manifest.write_text(manifest.read_text().replace("mcp.evermatter.ai", "mcp.example.test"))
     assert cloud_plugins.check_packages(root)["issues"] == ["drift: gemini-extension.json"]

@@ -8,7 +8,8 @@
     "claude": "Ships skills and the remote MCP connection for Claude Chat, Cowork and Claude Code, without command hooks or local scripts. Connect an existing Evermatter account through OAuth. The full Evermatter plugin adds lifecycle hooks.",
     "claude-hooks": "Updates the Evermatter icon and memory workflow guidance. Trusted lifecycle hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations. Claude Chat uses the MCP connection and skills without command hooks.",
     "claude-connector-hooks": "Adds Evermatter's lifecycle hooks and skills to an Evermatter connection your account already has, such as a self-hosted server or a separately added connector, without bundling a second MCP server. Hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations.",
-    "claude-server": "Served by your own Evermatter server: one upload brings the connection to that server, Evermatter's skills and its lifecycle hooks. Hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations."
+    "claude-server": "Served by your own Evermatter server: one upload brings the connection to that server, Evermatter's skills and its lifecycle hooks. Hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations.",
+    "codex-hooks": "Brings Evermatter's memory and knowledge skills and tools to Codex, with trusted lifecycle hooks for automatic recall, governed capture and local continuation. Connect an existing Evermatter account through OAuth. Trust the hooks in `/hooks` after each install or update."
   },
   "default_prompts": [
     "Where did we leave off on this project, and what changed?",
@@ -58,6 +59,24 @@
       "resource": "https://server.invalid/mcp",
       "lead": "For your own Evermatter server at server.invalid: connects Claude to it and adds automatic recall and capture.",
       "getting_started": "Upload this file as a plugin in Claude, open the plugin's Connectors tab, connect Evermatter and sign in on the page that your server at server.invalid opens. If you added this server as a custom connector or installed the Evermatter (self-hosted) plugin, remove it first, so Claude does not hold two connections or run each hook twice."
+    },
+    "codex-hooks": {
+      "display_name": "Evermatter",
+      "lead": "For an Evermatter account: connects Codex to Evermatter and adds automatic recall and capture.",
+      "getting_started_steps": [
+        "Remove any Evermatter MCP server entry from your Codex `config.toml`.",
+        "Remove the Evermatter plugin from the OpenAI directory, if you installed it, so Codex holds one connection.",
+        "If you ran `install-hook --client codex`, run `uvx evermatter@{version} install-hook --client codex --uninstall`.",
+        "Run `codex plugin marketplace add substrate-systems/evermatter --ref v{version} --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`.",
+        "Run `codex plugin add evermatter@evermatter`.",
+        "Start Codex, open `/hooks` and trust the Evermatter hooks.",
+        "Sign in to your Evermatter account when Codex asks. Check the account shown on the sign-in page before approving access."
+      ],
+      "update_steps": [
+        "Run `codex plugin marketplace remove evermatter`.",
+        "Repeat the `marketplace add` and `plugin add` steps above with the newest release tag.",
+        "Open `/hooks` and trust the hooks again, because Codex asks for trust after every update."
+      ]
     }
   },
   "author": {
@@ -78,5 +97,8 @@
     "notes"
   ],
   "short_description": "Memory and knowledge for AI",
-  "claude_tagline": "Living memory and knowledge, grounded in sources"
+  "claude_tagline": "Living memory and knowledge, grounded in sources",
+  "codex_marketplace": {
+    "name": "evermatter"
+  }
 }

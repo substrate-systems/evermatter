@@ -26,6 +26,8 @@ MCP tool arguments, including user turns sent to `recall_context`, reach the aut
 
 Skills and the remote MCP connector carry the portable operating contract. This public directory package contains skills and a remote MCP connection, without lifecycle hooks.
 
+Automatic recall and capture in Codex need lifecycle hooks, which OpenAI's directory does not admit. The `codex-hooks` edition of this repository carries them: [Codex setup](https://github.com/substrate-systems/evermatter/tree/v0.255.1/plugins/cloud/generated/codex-hooks).
+
 ## Release notes
 
 Brings Evermatter's memory and knowledge skills and tools to ChatGPT. Connect an existing Evermatter account through OAuth. Includes skills and the remote MCP connection, without lifecycle hooks or local service credentials.
