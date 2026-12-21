@@ -4067,8 +4067,9 @@ class EmbeddingIndex:
                 if self._unit_reach_loading is None:
                     self._unit_reach_changed(token)
                 pending = True
-        # One write behind is served, not dropped to words: admission rereads every hit from its page, so an edited
-        # or removed unit is never served, and `pending` names the writes the matrix does not hold yet.
+        # One write behind is served, not dropped to words: admission rereads every hit from its page, so a removed unit
+        # is not served and an edited one is served with its current text at its old rank, and in its old list until the
+        # refresh. `pending` names the writes the matrix does not hold yet.
         self._hits += 1
         return resident, pending
 

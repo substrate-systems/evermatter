@@ -20,14 +20,14 @@ A write that adds or replaces a unit carrying `standing` or `position` SHALL ret
 - **THEN** the reply says `when_relevant`, not `over_bound`
 
 ### Requirement: A Save That Cannot Tell Says Unknown
-A save SHALL return `unknown` when the check could not run or finish, as when the stance is turned off or could not be compiled in the save's time. It SHALL also return `unknown` when the written page is a stance page or the global profile that the catalogue still lists as pending, and when a concurrent edit replaced the saved text.
+A save SHALL return `unknown` when the check could not run or finish, as when the stance is turned off or could not be compiled in the save's time. It SHALL also return `unknown` when the written page is a stance page or the global profile that the catalogue does not yet hold as ready, because it is pending or not yet listed, and when a concurrent edit replaced the saved text.
 
 #### Scenario: A global profile the catalogue does not hold yet
-- **WHEN** an agent saves a line on a global profile that it has just created, and the catalogue still lists the page as pending
+- **WHEN** an agent saves a line on a global profile that it has just created, and the catalogue does not yet hold the page as ready
 - **THEN** the reply says `unknown` and carries no call
 
 ### Requirement: The Ready Call Goes Only Where The Stance Does Not Read
-For `when_relevant`, the reply SHALL carry the ready call that saves the line on the global profile only when the line is not on a page the stance reads, the writer may edit the global profile, and the catalogue owes no pending global profile, so that the call never creates a second one. `unknown` SHALL carry no call.
+For `when_relevant`, the reply SHALL carry the ready call that saves the line on the global profile only when the line is not on a page the stance reads, the writer may edit the global profile, and, when no global profile is ready, the catalogue owes no pending one, so that the call never creates a second one. `unknown` SHALL carry no call.
 
 #### Scenario: A dropped line on the global profile
 - **WHEN** a line on the global profile is expired or refuted, so that admission drops it from the stance
