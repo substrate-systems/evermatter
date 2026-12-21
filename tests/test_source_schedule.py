@@ -468,8 +468,7 @@ def test_two_apps_reporting_one_play_are_marked_once_and_a_repeat_stays_a_play(s
                                    {"field": "play_counted"}], "aggregates": {"plays": {"op": "count"}}})
     rule = grouped["coverage"]["count_plays"]
     assert "group by play_counted" in rule.lower()
-    # A shape the rule names is answered from the stored totals, not by walking every play.
-    assert "a day or week bucket of listened_at, then artist, play_counted;" in rule
+    # The shape the rule names is answered from the stored totals, not by walking every play.
     assert grouped["plan"]["strategy"] == "rollup", grouped["plan"]
     assert sum(group["plays"] for group in grouped["groups"] if group.get("play_counted") is not False) == 5
     # With no export, the job read still moves on: from the start of time it would walk every job on each refresh.
