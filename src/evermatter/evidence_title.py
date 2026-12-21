@@ -16,13 +16,17 @@ MARKER_VALUE = "capture"
 
 # Sentence punctuation is a closed set of marks, not a vocabulary: it decides where text ends, never what it means.
 _SENTENCE_END = ".!?"
+#: A mark ends a sentence only after this many words. A shorter fragment is an abbreviation or a heading ("Dr.",
+#: "e.g."), and any list of abbreviations would miss one: the shape of the fragment decides, in every language.
+_MIN_SENTENCE_WORDS = 3
 
 
 def first_sentence(text: str | None) -> str | None:
     """The first sentence of `text` as one line within `MAX_TITLE_CHARS`, cut at a word boundary, or None.
 
-    A sentence ends at `.`, `!` or `?` that is followed by white space or the end, or at a blank line. A
-    decimal point or a dotted abbreviation inside a word does not end it. The closing mark `.` is dropped.
+    A sentence ends at `.`, `!` or `?` that is followed by white space or the end, or at a blank line, once at least
+    `_MIN_SENTENCE_WORDS` words precede the mark. A decimal point, a dotted abbreviation and a one-word heading do not
+    end it. A closing `.` is dropped.
     """
     if text is None or not text.strip():
         return None
@@ -31,6 +35,8 @@ def first_sentence(text: str | None) -> str | None:
     end = len(flat)
     for index, char in enumerate(flat):
         if char in _SENTENCE_END and (index + 1 == len(flat) or flat[index + 1] == " "):
+            if index + 1 < len(flat) and len(flat[:index].split()) < _MIN_SENTENCE_WORDS:
+                continue
             end = index + 1 if char != "." else index
             break
     sentence = flat[:end].strip()

@@ -277,6 +277,7 @@
           "type": "array"
         },
         "domain": {
+          "maxLength": 80,
           "type": "string",
           "description": "The subject domain, an open key such as meals; it joins the page's topics."
         },
@@ -1601,6 +1602,7 @@
           "description": "For one file: a line that says what it shows; else the description's first sentence. Several files keep their names."
         },
         "domain": {
+          "maxLength": 80,
           "type": "string",
           "description": "The subject domain, an open key such as meals; it joins the page's topics."
         },

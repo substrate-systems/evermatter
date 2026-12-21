@@ -11590,8 +11590,15 @@ def op_preserve_artifacts(
             if reason is not None:
                 raise ValueError(f"INVALID_PRESERVE: {reason}")
         _content, caption, _text, warnings = preserve_module.redact_capture_text(description=description)
+        # The hold keeps the title as it keeps the caption, so neither holds a card number or a credential.
+        title, title_warnings = preserve_module.redacted_title(title) if title else (title, [])
+        warnings = [*warnings, *title_warnings]
         # Refused at issue, as the arrival would refuse it, so a refused call never leaves a claim behind.
         evidence_title_module.capture_title(title, caption)
+        try:
+            preserve_module.resolve_domain(vault_root, domain)
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
         checked_sensitivity = _checked_sensitivity(vault_root, sensitivity)
         if type(raw_protection) is not bool:
             raise ValueError("INVALID_PRESERVE: raw_protection must be true or false")

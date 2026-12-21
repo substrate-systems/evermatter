@@ -703,7 +703,7 @@ def redacted_title(title: str) -> tuple[str, list[str]]:
     return redaction.text, ([capture_redaction.warning("title", redaction.removed)] if redaction.removed else [])
 
 
-def _resolve_domain(
+def resolve_domain(
     vault_root: Path, domain: str | None,
 ) -> tuple[list[str], source_taxonomy.TaxonomyPlan | None, list[str]]:
     """The page topics for a capture's `domain`, the registration that introduces it, and its warnings.
@@ -795,7 +795,7 @@ def preserve(
     title_warnings: list[str] = []
     if title is not None:
         title, title_warnings = redacted_title(title)
-    topics, topic_plan, topic_warnings = _resolve_domain(vault_root, domain)
+    topics, topic_plan, topic_warnings = resolve_domain(vault_root, domain)
     missing: list[str] = []
     reasons: list[str] = []
 

@@ -42,6 +42,7 @@ from evermatter import (
     client_artifacts,
     commands,
     held_uploads,
+    private_state,
     public_tools,
     server_transfer,
     source_imports,
@@ -285,6 +286,34 @@ def test_the_reply_leads_with_the_outcome_and_carries_the_ticket_only_in_the_lin
     assert ticket not in json.dumps({key: value for key, value in reply.items() if key != "send"})
     assert reply["diagnostics"]["status"].startswith("upload-")
     assert reply["diagnostics"]["filename"] == "photo.jpg"
+
+
+def test_an_upload_names_its_title_and_domain_so_the_arrival_titles_and_files_the_page(upload_env):  # noqa: F811
+    # Failure caught: the one-call door dropped `title` and `domain`, or kept a title that held a credential
+    # on an append-only page while the caption was redacted.
+    vault, *_ = upload_env
+    payload = b"a photo of the receipt"
+    reply = _save_evidence(
+        upload_env, upload={"path": "/data/receipt.png"}, domain="purchases",
+        description="Paid at the counter", title="Blender receipt, api_key=Zm9vYmFyYmF6cXV4MTIzNDU2",
+    )
+    assert any("title" in warning for warning in reply["warnings"])
+    # The ticket's record holds the arguments until the file arrives; they hold no credential, as the caption holds none.
+    store = private_state.store(vault, upload_handoff.STORE_DIRNAME)
+    assert "Zm9vYmFyYmF6cXV4MTIzNDU2" not in "".join(p.read_text(encoding="utf-8") for p in store.glob("*.json"))
+
+    sent = _send(upload_env, _ticket(reply), payload, name="receipt.png")
+    assert sent.status_code == 201, sent.text
+    page = next(p for p in vault.rglob("*.md") if "Evidence" in p.parts and "receipt" in p.name).read_text(encoding="utf-8")
+    assert "Zm9vYmFyYmF6cXV4MTIzNDU2" not in page
+    assert "Blender receipt" in page and "[credential removed" in page
+    assert "purchases" in page.split("---")[1]
+
+
+def test_an_upload_with_an_unusable_domain_is_refused_before_a_claim_is_issued(upload_env):  # noqa: F811
+    # Failure caught: a bad `domain` was checked only on arrival, after the file was sent and the ticket spent.
+    with pytest.raises(ValueError, match="domain"):
+        _save_evidence(upload_env, upload={"path": "/data/receipt.png"}, domain="!!!")
 
 
 @pytest.mark.parametrize(

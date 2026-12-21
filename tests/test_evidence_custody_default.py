@@ -19,6 +19,7 @@ from fastmcp import FastMCP
 from evermatter import (
     auth_sessions,
     commands,
+    evidence_title,
     held_uploads,
     server_auth,
     server_transfer,
@@ -307,6 +308,16 @@ def test_a_one_file_evidence_page_is_titled_by_its_title_then_its_caption_then_i
     assert by_caption == "A bowl of chicken salad on the kitchen table"
     assert "label" in by_name and by_name not in (by_title, by_caption)
     assert row["state"] == "stored"
+
+
+@pytest.mark.parametrize(("caption", "title"), [
+    ("Dr. Lee's x-ray of the left knee. Taken in March.", "Dr. Lee's x-ray of the left knee"),
+    ("e.g. a receipt for a blender. Kept for the warranty.", "e.g. a receipt for a blender"),
+    ("Receipt for the blender, paid 4.50 in cash! Kept.", "Receipt for the blender, paid 4.50 in cash!"),
+])
+def test_a_caption_title_does_not_end_at_an_abbreviation(caption, title):
+    # Failure caught: a caption that opened with an abbreviation was titled "Dr" or "e.g", so the page was found by neither.
+    assert evidence_title.first_sentence(caption) == title
 
 
 def test_several_files_keep_their_names_and_a_title_is_named_as_not_used(upload_env):

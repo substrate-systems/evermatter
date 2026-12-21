@@ -30,6 +30,7 @@ from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIEL
 from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
 from .semantic_authoring import LINK_NAMED_IDENTITIES_GUIDANCE
+from .source_taxonomy import MAX_DOMAIN_CHARS
 from .speech_tracks import MAX_TRACKS
 
 
@@ -494,7 +495,9 @@ class CreateNote(Wire):
     projects: list[str] | None = Field(default=None, description="The note's project keys; a new one registers itself.")
     sources: list[str] | None = Field(default=None, description="Page titles, or the path a save_source reply gave.")
     tags: list[str] | None = None
-    domain: str | None = Field(default=None, description="The subject domain, an open key such as meals; it joins the page's topics.")
+    domain: str | None = Field(
+        default=None, max_length=MAX_DOMAIN_CHARS,
+        description="The subject domain, an open key such as meals; it joins the page's topics.")
     fields: dict[str, Any] | None = Field(default=None, description="Type-specific metadata, such as severity or hypothesis.")
     unlinked_reason: str | None = _UNLINKED
     vocabulary_decision: VocabularyDecision | None = Field(
@@ -1000,7 +1003,9 @@ class SaveEvidence(Wire):
     description: str | None = None
     title: str | None = Field(default=None, max_length=MAX_TITLE_CHARS, description=(
         "For one file: a line that says what it shows; else the description's first sentence. Several files keep their names."))
-    domain: str | None = Field(default=None, description="The subject domain, an open key such as meals; it joins the page's topics.")
+    domain: str | None = Field(
+        default=None, max_length=MAX_DOMAIN_CHARS,
+        description="The subject domain, an open key such as meals; it joins the page's topics.")
     sensitivity: list[str] | None = _SENSITIVITY
     options: dict[str, Any] | None = Field(default=None, description="Rare settings: raw_protection, transcriptions, archive.")
     detail: Detail | None = _DETAIL
