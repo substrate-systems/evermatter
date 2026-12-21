@@ -579,6 +579,15 @@ def test_a_write_keeps_a_saved_view_and_changes_its_description(bakery):
     assert stored_views(bakery)["yield"]["sql"] == YIELD
 
 
+@pytest.mark.parametrize("name", ["_collection.md", "_Collection.md", "_COLLECTION.MD"])
+def test_a_manifest_named_in_any_case_withholds_its_saved_views(name):
+    # A case-insensitive vault (Windows, macOS) opens the manifest under any spelling of its name; each must withhold.
+    from evermatter.query_engine import sql_views
+
+    assert sql_views.on_manifest(f"Records/Batches/{name}")
+    assert not sql_views.on_manifest("Records/Batches/notes.md")
+
+
 def test_a_plain_notes_views_field_is_its_own_to_edit(bakery):
     """Defect: the saved-view checks read the `views` of any page, so a note that lists the boards it tracks, each
     with the query behind it, could not change a query in a field edit: only records.save_view could write one."""

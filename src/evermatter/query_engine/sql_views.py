@@ -815,7 +815,9 @@ def on_manifest(path: object) -> bool:
 
     from ..structured_collections import MANIFEST_FILENAME
 
-    return path is None or PurePosixPath(str(path)).name == MANIFEST_FILENAME
+    # Case folds: a case-insensitive vault serves the manifest under any spelling of its name, so an exact match
+    # would let `_Collection.md` skip the withholding.
+    return path is None or PurePosixPath(str(path)).name.casefold() == MANIFEST_FILENAME.casefold()
 
 
 def _holds_sql_view(frontmatter) -> bool:

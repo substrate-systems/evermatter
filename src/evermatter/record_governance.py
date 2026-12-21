@@ -2405,7 +2405,7 @@ def _measured_names(
         return {name: declared[name] for name in result.columns if name in declared}
     function, _, column = str(result.query.get("aggregate") or "").partition(":")
     function, column = function.strip(), column.strip()
-    # nosemgrep: ep-word-membership -- the aggregate functions the typed query grammar declares, a closed set.
+    # nosemgrep: ep-word-membership -- the typed grammar's aggregates whose result keeps its column's unit, a closed set.
     if function in {"min", "max", "sum", "avg"}:
         return {function: declared[column]} if column in declared else {}
     row = result.aggregate.get("row") if function == "latest" and isinstance(result.aggregate, Mapping) else None

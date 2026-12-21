@@ -1099,7 +1099,7 @@ def _require_views_kept(root: Path, path: str, content: bytes | None) -> None:
     from .. import vault
     from ..query_engine import sql_views
 
-    if content is None or PurePosixPath(path).name != collections.MANIFEST_FILENAME:
+    if content is None or not sql_views.on_manifest(path):
         return
     try:
         stored, _guard = vault.read_guarded_bytes(Path(root), Path(root) / path)
