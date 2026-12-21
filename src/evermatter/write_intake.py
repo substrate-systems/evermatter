@@ -4666,7 +4666,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                                   "AND intake.superseded_at IS NULL AND COALESCE(intake.told_at, 0) <= ?"
                                   f"{announced}")
                     kept_rows += conn.execute(
-                        f"SELECT {columns}, intake.redeem_fill, "
+                        f"SELECT {columns}, "
                         f"{write_intake_kept.offer_sql('intake')}, "
                         f"{write_intake_kept.overrides_not_kept_sql('intake')} AS overrides_not_kept "
                         f"{kept_source}{titles} {kept_where} "
@@ -4957,7 +4957,7 @@ def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict
         return {}
     marks = ", ".join("?" for _ in sequences)
     return {kept["seq"]: kept for kept in conn.execute(
-        "SELECT seq, attempt_count, superseded_at, redeem_fill, kept_custody, "
+        "SELECT seq, attempt_count, superseded_at, kept_custody, "
         f"{offer_sql('intake')}, {overrides_not_kept_sql('intake')} AS overrides_not_kept, "
         "argument_digest IS NOT NULL AS holds, arguments IS NOT NULL AS input_kept, "
         "json_extract(outcome, '$.settled_by_resend') AS own_call "

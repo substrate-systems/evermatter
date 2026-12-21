@@ -91,7 +91,7 @@ Each covered operation SHALL declare on its operation entry that it keeps its in
 
 ### Requirement: A refused save's reply names its kept reference
 
-The reply to a refused covered save SHALL lead with "Not saved: <reason>." and say that a copy is kept for recovery and not retried on its own; its text SHALL NOT carry the reference. It SHALL carry `kept` with that reference and the complete `review.redeem_save` call, leaving a key-named edit's `record` or `plan_item` override for the row's current `id`. It SHALL NOT say the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
+The reply to a refused covered save SHALL lead with "Not saved: <reason>." and say that a copy is kept for recovery and not retried on its own; its text SHALL NOT carry the reference. It SHALL carry `kept` with that reference and each `review.redeem_save` call that can land, leaving a key-named edit's `record` or `plan_item` override for the row's current `id`. It SHALL NOT say the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
 
 #### Scenario: A note refusal on an idle vault names the kept input
 
@@ -724,6 +724,7 @@ A kept edit that named its row by a key alone, such as a record id, stated no ve
 #### Scenario: The reply leaves the row id for the agent to fill
 
 - **WHEN** an `edit_record` that named its row by its record id is refused and kept
+- **AND** the keep recorded the row's target and version
 - **THEN** the reply's `kept.redeem` names the `record` override as the slot to fill and says where the row's current `id` is
 - **AND** the reply offers no call that still sends the key in `record`
 
@@ -743,6 +744,23 @@ A kept edit that named its row by a key alone, such as a record id, stated no ve
 - **WHEN** another save changed the row after the edit was kept
 - **AND** the agent redeems it with `record` set to the row's current versioned id
 - **THEN** nothing is written, and the reply says that the row changed after the save was kept and shows its current values
+
+### Requirement: A kept row edit offers only a redeem that can land
+
+A reply SHALL offer a redeem of a kept edit of a collection row, with or without the row id slot, only when the keep recorded the row's target and version. Otherwise `kept`, the `unsettled_writes` entry and the queued-write read SHALL offer no redeem, and the reply SHALL say to send a new edit that sets the `record` or `plan_item` override to the row's current `id`. It SHALL say that this edit replaces the kept save only when the keep recorded the row's target.
+
+#### Scenario: A kept edit whose row the keep did not record names a new edit
+
+- **WHEN** an `edit_record` is refused and kept, and the keep did not record the row's target or version
+- **THEN** the reply's `kept` carries its reference and no redeem
+- **AND** the reply says to send a new edit with `record` set to the row's current `id`, and where that `id` is
+- **AND** a new edit that names the row by its `id` commits
+
+#### Scenario: The new edit replaces a kept save whose target was recorded
+
+- **WHEN** an `edit_record` is refused and kept, and the keep recorded the row's target but not its version
+- **THEN** the reply says that the new edit replaces the kept save
+- **AND** a new edit of that row that commits supersedes the kept row
 
 ### Requirement: A refused redeem shows the current values
 
@@ -1314,7 +1332,7 @@ Every recall reply, and every reply to a save the intake admits, to an owner cal
 
 ### Requirement: The unsettled block names how to clear a failed save
 
-Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `failed` one with `committed: false`, SHALL name its `review.redeem_save` call, leaving a key-only edit's `record` or `plan_item` override to fill, or with no arguments ask for one resend. An outcome-unknown row SHALL ask for a landing check, then the settlement. A personal install SHALL name `evermatter intake dismiss <ref>`. A Cloud cell SHALL name no local command and, while its switch is off, ask for the check alone.
+Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `failed` one with `committed: false`, SHALL name its `review.redeem_save` call, leaving a key-only edit's `record` or `plan_item` override to fill, or with no arguments ask for one resend. A kept row edit whose keep did not record the row's target and version SHALL name no redeem: it SHALL name a new edit of the row by its `id`. An outcome-unknown row SHALL ask for a landing check, then the settlement. A personal install SHALL name `evermatter intake dismiss <ref>`. A Cloud cell SHALL name no local command and, while its switch is off, ask for the check alone.
 
 #### Scenario: A login with a failed save learns how it is cleared
 
@@ -1325,6 +1343,7 @@ Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `faile
 #### Scenario: A key-only edit's entry leaves its row id to fill
 
 - **WHEN** a login's kept `edit_record` named its row by a record id
+- **AND** the keep recorded the row's target and version
 - **THEN** that login's replies name its `review.redeem_save` call with the `record` override left to fill
 - **AND** they say where the row's current `id` is
 

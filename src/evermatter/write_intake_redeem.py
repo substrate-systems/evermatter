@@ -346,8 +346,7 @@ class _Taken:
         self.arguments = json.loads(row["arguments"])
         self.tool = (json.loads(row["surface"]) if row["surface"] else {}).get("tool")
         self.attempts = int(row["attempt_count"] or 0)
-        self.fill = row["redeem_fill"]
-        self.offer = write_intake_kept.offer_flags(row)
+        self.offer = write_intake_kept.offer_fields(row)
         self.title = row["title"]
         self.read_first = bool(row["read_first"])
         self.target = (row["target_collection"], row["target_item"])
@@ -440,7 +439,7 @@ def _take(
                          if titled else "NULL")
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
-                    "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, "
+                    "redeem_key, outcome, kept_custody, owner_attempt, target_collection, "
                     f"target_item, resolved_target, {write_intake_kept.offer_sql('intake')}, "
                     f"scope, file_states, resolved_guard, {title} AS title, {write_intake_kept.unknown_columns(conn)}"
                     # A superseded unknown save keeps its unknown code in the `kept` state: no redeem runs it either.
@@ -833,7 +832,7 @@ def _kept(error: Exception, intake_id: str, row: _Taken, overrides: Any) -> Exce
     if not write_intake.refuses_login(error):
         write_intake_kept.mark(
             error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1, **row.offer),
-            fill=row.fill, overrides=overrides,
+            overrides=overrides,
         )
     return error
 
