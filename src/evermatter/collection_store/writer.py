@@ -87,6 +87,8 @@ BULK_UPSERT_MAX_ROWS = 500
 _LOOKUP_KEYS = 500
 #: The parent's items-mode row ceiling; summary mode is bounded by the store instead.
 ITEMS_MODE_MAX_ROWS = 100_000
+#: Collections whose unit-check answers one writer handle keeps; the least recently revised one is dropped.
+HELD_ANSWER_COLLECTIONS = 16
 
 
 class _RecoveryOnly(Exception):
@@ -3977,8 +3979,8 @@ class CollectionWriter:
         record_formats.validate_storage_contract(proposed)
         reference_declarations.require_declarations(self._operation, proposed, current)
         link_declarations.require_relations(self.root, proposed, current)
-        unit_declarations.require_units(self.root, proposed, current,
-                                        populated=unit_declarations.ever_held(self.connection, current.collection_id))
+        unit_declarations.require_units(self.root, proposed, current, populated=unit_declarations.ever_held(
+            self.connection, current.collection_id, self._held_answers(current.collection_id)))
         if declared.kind == "intended":
             planning.require_planning_profile(proposed)
         newly_required = records._newly_required(current, proposed)
@@ -4018,6 +4020,21 @@ class CollectionWriter:
         """Read the selected declarations under one release snapshot, without inspecting row subjects."""
         with self.read_snapshot():
             return self._operation.released_manifests(collection_ids, store_id=store_id, limit=limit)
+
+    def _held_answers(self, collection_id: str) -> dict[str, bool]:
+        """The unit check's answers kept for the collection's rows and history as they stand now.
+
+        Every write advances the collection's generation and audit head (`_advance`), so answers kept under the same
+        pair still hold, and a revise reuses those its validate pass read.
+        """
+        stamp = tuple(self.connection.execute(
+            "SELECT generation,audit_head FROM collections WHERE collection_id=?", (collection_id,)).fetchone())
+        kept = self.handle.ever_held
+        cached = kept.pop(collection_id, None)
+        kept[collection_id] = cached = cached if cached is not None and cached[0] == stamp else (stamp, {})
+        while len(kept) > HELD_ANSWER_COLLECTIONS:
+            kept.pop(next(iter(kept)))
+        return cached[1]
 
     def validate_revision(self, collection, *, manifest_text):
         """Return current guards for a valid proposal without writer admission or side effects."""

@@ -8,7 +8,6 @@ An author may write the unit's exact symbol instead (`mm`); `with_unit_keys` sto
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -131,22 +130,26 @@ def require_units(root: Path, proposed: collections.CollectionManifest,
         )
 
 
-def ever_held(conn, collection_id: str) -> Callable[[str], bool]:
-    """`require_units`'s `populated` for a store collection: it reads every version once, on the first question.
+def ever_held(conn, collection_id: str, answers: dict[str, bool] | None = None) -> Callable[[str], bool]:
+    """`require_units`'s `populated` for a store collection: each field's history is read once, when first asked.
 
-    History it cannot read counts as holding every field.
+    `answers` keeps each answer for a later caller that reads the same rows and history, such as a revise after its
+    validate pass. History it cannot read counts as holding every field.
     """
     # Imported here: the storage module loads the SQL toolkit, which `records` (and so every CLI call) must not.
     from . import typed_storage
 
-    @functools.cache
-    def names() -> frozenset[str] | None:
-        try:
-            return frozenset(typed_storage.fields_ever_held(conn, collection_id))
-        except typed_storage.TypedStorageError:
-            return None
+    known = {} if answers is None else answers
 
-    return lambda field: names() is None or field in names()
+    def held(field: str) -> bool:
+        if field not in known:
+            try:
+                known[field] = typed_storage.field_ever_held(conn, collection_id, field)
+            except typed_storage.TypedStorageError:
+                return True  # Not kept: a layout a migration has yet to publish reads on the next ask.
+        return known[field]
+
+    return held
 
 
 def _key_for(root: Path, named: str) -> str | None:

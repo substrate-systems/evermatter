@@ -30,10 +30,14 @@ from test_governance_egress import write_rule, write_scope
 
 from evermatter import automatic_collection, commands, measurement_units, writer_lease
 from evermatter.cli_ops import OpError
+from evermatter.collection_store import typed_storage, unit_declarations
 from evermatter.governance.principal import request_scope
+from evermatter.query_engine import sql_policy
 from evermatter.vocabulary import registry
 
 CHILD = "Drying runs"
+#: SQL and its describe run only where SQLite refuses a misspelled double-quoted name, which Python 3.11 cannot ask.
+needs_sql = pytest.mark.skipif(not sql_policy.STRICT_NAMES, reason="the SQL mode needs Python 3.12 or later")
 
 
 def refusal(root, **arguments) -> dict:
@@ -233,6 +237,7 @@ def test_a_path_through_a_reference_names_the_unit_of_the_field_it_reads_in_the_
     assert reply["units"] == {"weighing.salted_gross": "g"}
 
 
+@needs_sql
 def test_a_sql_result_names_the_unit_of_a_bare_column_and_none_of_a_computed_one(served):
     # Defect: a column that SQL computes from grams (doubled, summed) kept the unit as if it were still grams.
     cid = weighed(served)
@@ -248,6 +253,7 @@ def test_a_sql_result_names_the_unit_of_a_bare_column_and_none_of_a_computed_one
     assert "units" not in statement(served, f"SELECT run, max(salted_gross) AS top FROM {relation}")
 
 
+@needs_sql
 @pytest.mark.parametrize("other", ["net", "slice", "trays"], ids=["kilograms", "millimetres", "a-plain-number"])
 def test_a_union_names_no_unit_where_another_branch_reads_another_unit_or_none(served, other):
     # Defect: SQLite gives a UNION column one branch's declared type, so kilograms, millimetres or a bare count
@@ -263,6 +269,7 @@ def test_a_union_names_no_unit_where_another_branch_reads_another_unit_or_none(s
     assert "mass" not in mixed.get("units", {})
 
 
+@needs_sql
 @pytest.mark.parametrize("sql", [
     'SELECT salted_gross AS mass FROM {t} UNION ALL SELECT salted_gross * 1000 FROM {t}',
     'SELECT salted_gross AS mass FROM {t} UNION ALL SELECT count(*) FROM {t}',
@@ -281,6 +288,7 @@ def test_a_union_names_no_unit_where_another_branch_computes_its_value(served, s
     assert mixed["rows"] and "mass" not in mixed.get("units", {})
 
 
+@needs_sql
 def test_a_sql_describe_shows_the_unit_of_each_measured_column(served):
     # Defect: an agent writing SQL against a measured column could not see its unit before running.
     cid = weighed(served)
@@ -323,6 +331,7 @@ def test_a_unit_written_by_a_name_that_is_not_its_symbol_is_refused_with_the_key
     assert error["code"] == "UNKNOWN_MEASUREMENT_UNIT" and "'gram'" in error["message"]
 
 
+@needs_sql
 def test_a_unit_the_vocabulary_no_longer_holds_is_reported_as_unresolved_never_as_a_symbol(served, monkeypatch):
     # Defect: a declared unit key shown where a symbol belongs, so the reader takes an unknown unit for a known one.
     cid = weighed(served)
@@ -340,6 +349,18 @@ def test_a_unit_the_vocabulary_no_longer_holds_is_reported_as_unresolved_never_a
         (None, {"salted_gross": "gram"})] * 2
     assert [column.get("unresolved_unit") for column in described["relation"]["columns"]
             if column["name"] == "salted_gross"] == ["gram"]
+
+
+def once_published(root, **arguments) -> dict:
+    """A Records call on a collection a served create just made, which refuses as busy until its publication ends."""
+    for _ in range(200):
+        try:
+            return served_call(root, "record_memory", **arguments)
+        except OpError as busy:
+            if busy.as_public_dict().get("code") != "COLLECTION_STORE_BUSY":
+                raise
+            time.sleep(0.1)
+    return served_call(root, "record_memory", **arguments)
 
 
 def readings(root, count: str, *values) -> None:
@@ -443,6 +464,42 @@ def test_a_unit_is_not_added_to_a_field_that_holds_values_even_when_its_units_li
 
     assert refused.value.as_public_dict()["code"] == "UNIT_CHANGE_REFUSED"
     assert count_unit(served) is None
+
+
+def test_a_unit_field_that_new_fields_adds_reads_its_history_once_and_decodes_none_of_it(served, monkeypatch):
+    # Scale defect: the unit check decoded every current row and every version of the collection, once in the validate
+    # pass that reads the silent add's guards and again in its revise, so a long history slowed every measured add.
+    cid = create_child(served, {"run": "r1", "note": "first"})["collection_id"]
+    for note in ("second", "third"):
+        [row] = once_published(served, action="query", collection=cid)["rows"]
+        once_published(served, action="update", collection=cid, item_id=row["id"], why=WHY, changes={"note": note})
+    questions = []
+    real_ever_held, real_decode = unit_declarations.ever_held, typed_storage.decode_row
+
+    def ever_held(conn, collection_id, *args, **options):
+        held = real_ever_held(conn, collection_id, *args, **options)
+
+        def question(field):
+            statements, decoded = [], []
+            conn.set_trace_callback(statements.append)
+            try:
+                with pytest.MonkeyPatch.context() as patch:
+                    patch.setattr(typed_storage, "decode_row",
+                                  lambda *a, **k: decoded.append(field) or real_decode(*a, **k))
+                    return held(field)
+            finally:
+                conn.set_trace_callback(None)
+                questions.append({"field": field, "statements": len(statements), "decoded": len(decoded)})
+        return question
+
+    monkeypatch.setattr(unit_declarations, "ever_held", ever_held)
+    receipt = once_published(served, action="append", collection=cid, why=WHY, new_fields=["mass"],
+                             item={"run": "r2", "mass": {"value": 5, "unit": "g"}})
+
+    assert receipt["outcome"] == "committed" and asked(served, cid)["units"] == {"mass": "g"}
+    assert [(question["field"], question["decoded"]) for question in questions] == [("mass", 0), ("mass", 0)]
+    # The revise reuses the answer its validate pass read, since no write came between them.
+    assert questions[0]["statements"] > 0 and questions[1]["statements"] == 0
 
 
 def test_a_case_variant_of_a_symbol_never_reaches_another_unit():
