@@ -184,6 +184,44 @@ def test_a_records_aggregate_leaves_out_a_row_that_binds_a_withheld_source(serve
     assert released != everything and json.dumps(released) != json.dumps({}), "the caller reads the other rows"
 
 
+def test_a_class_policy_decides_a_summary_once_for_each_kind_of_row(served, writer, monkeypatch):  # noqa: F811
+    """Defect: under a class policy, a Records query decides each row several times and visits it twice, so a large
+    summary collection times out for a restricted caller and exceeds the visit limit for its owner."""
+    from test_records_contention_drill import create_store_records
+
+    from evermatter.collection_store import governance
+    from evermatter.query_engine import runtime
+
+    restrict_external(served, HEALTH)
+    walk = "Knowledge Base/Sources/Harbour Scan.md"
+    commit(writer, {SCAN: scan(LABELS["inherited"]),
+                    walk: note(f"title: Harbour Scan\ntype: source\nexomem_id: {memory_refs.new_id()}\n")})
+    with request_scope(OWNER):
+        summary = create_store_records(writer, "Clinic Log")
+        after = writer.inspect_collection(summary)["lifecycle_guards"]["expected_container_hash"]
+        for source, titles in ((SCAN, ("Withheld 0", "Withheld 1")), (walk, [f"Open {n}" for n in range(6)])):
+            after = writer.bulk_upsert_records(
+                summary, rows=[{"item": {"title": title, "count": n}} for n, title in enumerate(titles)],
+                why="capture", source=source, expected_container_hash=after,
+            )["after_container_hash"]
+    settle_rows(served, writer)
+    decided = []
+    decide = governance.OperationAuthorization.decision
+    monkeypatch.setattr(governance.OperationAuthorization, "decision", lambda self, subject, **options: (
+        decided.append(subject) if subject.basis.domain == "row" else None, decide(self, subject, **options))[1])
+    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 8)  # the collection's own rows
+
+    answers = {}
+    for name, caller in (("owner", OWNER), ("external", EXTERNAL)):
+        decided.clear()
+        with request_scope(caller):
+            found = record_memory(served, "query", collection=summary, columns=["title"], limit=8)
+        answers[name] = sorted(row["title"] for row in found["rows"])
+        assert len({subject.row_id for subject in decided}) <= 2, "the rows are of two kinds"
+    assert answers["external"] == [f"Open {n}" for n in range(6)]
+    assert answers["owner"] == [*answers["external"], "Withheld 0", "Withheld 1"]
+
+
 @pytest.mark.parametrize("variant", sorted(LABELS))
 def test_the_collection_history_page_names_no_row_that_binds_a_withheld_source(
     served, writer, monkeypatch, variant,  # noqa: F811

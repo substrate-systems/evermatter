@@ -560,6 +560,36 @@ def keyed_values(conn, collection_id: str, keys) -> list[tuple[str, dict[str, An
     return found
 
 
+def selected_current_rows(conn, layout: Layout, row_ids, selection, *, max_bytes, check) -> dict[int, dict]:
+    """`selected_current_values` of many rows, by row id, with one statement for each batch of dense rows.
+
+    ``check`` runs before each batch and raises to stop the read.
+    """
+    prepared, values = None, {}
+    if layout.encoding == TYPED_V2:
+        from . import native_rows
+
+        prepared = native_rows.prepare_dense_selection(conn, layout, selection, max_bytes=max_bytes, check=check)
+    for offset in range(0, len(row_ids), _HYDRATE_BATCH):
+        check()
+        batch = row_ids[offset:offset + _HYDRATE_BATCH]
+        if prepared is not None:
+            columns, decode, _ = prepared
+            for row in conn.execute(
+                    f"SELECT {','.join(columns)} FROM {layout.items} i "  # noqa: S608 - fixed names, bound ids
+                    f"LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id "
+                    f"WHERE i.collection_id=? AND i.row_id IN ({','.join('?' * len(batch))})",
+                    (layout.collection_id, *batch)):
+                if (decoded := decode(row)) is not None:
+                    values[row[0]] = decoded
+        # A row that the dense decoder leaves, and one that is missing, take the read that streams or refuses it.
+        for row_id in batch:
+            if row_id not in values:
+                values[row_id] = selected_current_values(conn, layout, row_id, selection, max_bytes=max_bytes,
+                                                         check=lambda: None)
+    return values
+
+
 def hydrate(conn, rows: list[dict[str, Any]], *, fetch=None, check=None) -> list[dict[str, Any]]:
     """Give ``items`` row dicts their canonical ``values_json`` text without storing it.
 

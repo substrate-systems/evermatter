@@ -175,7 +175,7 @@ class Catalogue:
             return None
         alias = f"ref:{cid}"
         try:
-            with session._manifest(cid, visit_rows=False) as (manifest, _basis, _subjects, _uniform):
+            with session._manifest(cid, visit_rows=False) as (manifest, _basis, _uniform):
                 plan = session._field_plans[cid]
         except QueryError as error:
             if error.code != "COLLECTION_NOT_FOUND":
