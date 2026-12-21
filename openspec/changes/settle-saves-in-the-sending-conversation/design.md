@@ -41,7 +41,7 @@ A failure still clears only by its own call, a redeem, a settlement or the perso
 
 Inside the window, the one-link dismissal offer goes with the names. After the window, when any counted save can be gathered, the count line keeps the offer: the queued-write review route and one sentence that at wrap-up the agent prepares one dismissal for the handled saves. The sentence is the existing gather constant or derived from it, not a copy. Without it, wrap-up preparation, which usually comes well after 15 minutes, would silently stop.
 
-The window length is read once from an environment variable with the 15-minute default, so the outcome runner can shorten it; no owner setting exposes it.
+The window length is read from an environment variable with the 15-minute default, so the outcome runner can shorten it; no owner setting exposes it.
 
 ### The queued-then-failed row is diagnosed under the existing contract
 

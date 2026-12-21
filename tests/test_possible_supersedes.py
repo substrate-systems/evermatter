@@ -1,5 +1,6 @@
 """A save of a standing choice names the earlier ones still in force on its subject, for the caller's own view."""
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,13 @@ from test_write_intake import (
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 
-from evermatter import commands, lexstore, public_surface, supersession_candidates
+from evermatter import (
+    commands,
+    context_catalogue,
+    lexstore,
+    public_surface,
+    supersession_candidates,
+)
 from evermatter.commands import op_remember
 from evermatter.governance import egress, principal
 from evermatter.writer_lease import invoke_command
@@ -121,6 +128,45 @@ def test_the_list_holds_three_at_most_and_never_a_rule_already_replaced(vault: P
     assert "The old kiln rule fires at cone zero" not in lines
 
 
+def test_a_non_empty_list_comes_with_the_step_to_take_and_an_empty_one_does_not(vault: Path) -> None:
+    """A reply that only listed the earlier choice left the agent asking the person for a go-ahead instead of superseding."""
+    page = _kiln_vault(vault)
+
+    observed = _call(vault, "add_observation", {
+        "note": page, "category": "decision", "text": "Weekends are allowed with a sitter present.", "preview": True,
+    })
+    saved = _call(vault, "create_note", _decision_note("Kiln weekend firing", "Fire on any day with a sitter present.", domain="kilns"))
+    unrelated = _call(vault, "create_note", _decision_note("Bean bed", "Plant the beans in the east bed.", domain="garden"))
+
+    # The step leads the reply's own next action, which a save already carries, and stands alone where it has none.
+    assert "supersede_observation" in saved["next_action"] and saved["next_action"] != supersession_candidates.NEXT_STEP
+    assert observed["next_action"] == supersession_candidates.NEXT_STEP
+    assert "possible_supersedes" not in unrelated
+    assert "supersede_observation" not in str(unrelated.get("next_action"))
+
+
+def test_the_list_leads_with_the_rule_that_shares_the_save_s_words(vault: Path) -> None:
+    """The agent reads the first candidate first; recall's own order puts the rule that the new choice is about at the top."""
+    _taxonomy(vault)
+    _page(vault, "kiln-bisque", "topics: [kilns]\n", f"- [decision] {OTHER} ^bisque\n")
+    _page(vault, "kiln-glaze", "topics: [kilns]\n", f"- [decision] {EARLIER} ^glaze\n")
+    _ready(vault)
+
+    reply = _call(vault, "create_note", {
+        **_decision_note("Kiln weekend firing", "The kiln fires glaze loads on any day with a sitter present.", domain="kilns"),
+        "preview": True,
+    })
+
+    assert [item["line"] for item in reply["possible_supersedes"]] == [EARLIER, OTHER]
+
+
+def _listed_for(vault: Path, caller: Any, save: dict[str, Any]) -> dict[str, Any] | None:
+    """The additions a save would get as `caller`, without the save: the read, then the checks the reply passes."""
+    with principal.request_scope(caller), principal.invocation_scope():
+        reading = supersession_candidates.read(vault, "remember", save)
+        return None if reading is None else reading.reply("remember", save)
+
+
 def test_a_page_the_caller_may_not_read_is_never_listed_and_the_owner_still_sees_it(vault: Path) -> None:
     """A restricted connector learned a hidden decision's text from the list that its own save returned."""
     page = _kiln_vault(vault)
@@ -130,13 +176,53 @@ def test_a_page_the_caller_may_not_read_is_never_listed_and_the_owner_still_sees
         "content": "## Observations\n\n- [decision] Fire on any day with a sitter present.\n",
     }
 
-    with principal.request_scope(_external()):
-        guest = supersession_candidates.additions(vault, "remember", save)
-    with principal.request_scope(principal.owner_principal(surface="mcp")):
-        owner = supersession_candidates.additions(vault, "remember", save)
+    guest = _listed_for(vault, _external(), save)
+    owner = _listed_for(vault, principal.owner_principal(surface="mcp"), save)
 
     assert guest is None
     assert [item["line"] for item in owner["possible_supersedes"]] == [EARLIER]
+
+
+def test_a_rule_line_holding_a_credential_is_blocked_in_the_list_as_it_is_in_recall(vault: Path) -> None:
+    """The list is built after the reply's own filter ran, so a secret in an earlier rule went out in the save's reply."""
+    secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    _taxonomy(vault)
+    _page(vault, SUBJECT_PAGE, "topics: [kilns]\n", f"- [decision] The kiln controller logs in with {secret} ^weekdays\n")
+    _ready(vault)
+
+    reply = _call(vault, "create_note", {**_decision_note("Kiln login", "Rotate the kiln controller login monthly.", domain="kilns"), "preview": True})
+
+    assert secret not in json.dumps(reply)
+
+
+def test_a_subject_with_more_pages_than_one_read_covers_says_it_was_only_partly_checked(vault: Path) -> None:
+    """The oldest page of a busy subject fell outside the read, and the reply showed an empty list as if none existed."""
+    _taxonomy(vault)
+    _page(vault, "kiln-oldest-rule", "topics: [kilns]\nupdated: 2020-01-01\n", f"- [decision] {EARLIER} ^weekdays\n")
+    for index in range(supersession_candidates.MAX_SUBJECT_PAGES + 5):
+        _page(vault, f"kiln-fact-{index}", "topics: [kilns]\nupdated: 2024-06-01\n", f"- [fact] The kiln has {index} shelves ^shelves\n")
+    _ready(vault)
+
+    reply = _call(vault, "create_note", {**_decision_note("Kiln cone", "Fire the kiln at cone five.", domain="kilns"), "preview": True})
+
+    assert "possible_supersedes" not in reply
+    assert supersession_candidates.UNCHECKED_WARNING in reply["warnings"]
+
+
+def test_the_read_names_the_pages_of_the_subject_without_loading_every_catalogue_entry(vault: Path, monkeypatch) -> None:
+    """A save paid for a scan of the whole catalogue and its topic join, whatever its subject."""
+    _kiln_vault(vault)
+    _page(vault, "garden-rule", "topics: [garden]\n", "- [decision] Water the beds at dawn ^dawn\n")
+    _ready(vault)
+
+    def whole_catalogue(self, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the read loaded every catalogue entry")
+
+    monkeypatch.setattr(context_catalogue.ContextCatalogue, "entries", whole_catalogue)
+
+    reply = _call(vault, "create_note", {**_decision_note("Kiln cone", "Fire the kiln at cone five.", domain="kilns"), "preview": True})
+
+    assert [item["line"] for item in reply["possible_supersedes"]] == [EARLIER]
 
 
 def test_a_save_queued_behind_a_long_write_returns_the_candidates_in_its_receipt(vault: Path, managers, drainer) -> None:

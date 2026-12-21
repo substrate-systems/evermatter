@@ -255,17 +255,18 @@ def in_force(
 ) -> dict[str, Any]:
     """The rules in force on the pages `leads` maps (vault path to ref) that this caller may see, ranked for `query`.
 
-    The block a recall serves for its turn, read for pages a save chose instead. It is neither pinned nor guarded: the
-    caller of this function puts nothing of it on a recall's wire, and applies the caller's own view to what it names.
-    It raises what `_compile` raises; the recall's own entry (`compile_block`) is the one that turns a fault into a state.
+    The block a recall serves for its turn, read for pages a save chose instead. It is pinned as `compile_block` pins its
+    block, and the caller serves it only through `guard_block`, as terminal egress does a recall's. It raises what
+    `_compile` raises; the recall's own entry (`compile_block`) is the one that turns a fault into a state.
     """
     slice_block: dict[str, Any] = (
         {"state": "ready", "items": [{"path": path, "ref": ref} for path, ref in leads.items()]}
         if leads else {"state": "empty"}
     )
-    block, _served, _counted = _compile(
+    block, served, counted = _compile(
         root, caller, slice_block=slice_block, query=query, snapshot=snapshot, today=today or date.today(), about=False,
     )
+    positions.pin(root, caller, block, served, counted, name=NAME)
     return block
 
 

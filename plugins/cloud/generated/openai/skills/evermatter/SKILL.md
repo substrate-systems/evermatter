@@ -116,7 +116,7 @@ Before the first operation, load live state as "Loading the tools" says, and hon
 `engagement.envelope` and `available_product_tools`. If the applicable local procedure
 cannot be read, obtain the portable compact contract; do not improvise a write.
 
-A file that shows a row of one of the person's collections, such as a meal or a purchase, brings that row: find the collection with `query_records` and add the row in the same turn, beside the file, whether you saved it with `save_evidence` or `save_source`. A venue named for an event stays with the event, in its row or its note line. Preview a standing choice (a decision or rule that holds until replaced) with `preview=true`; when `possible_supersedes` lists an earlier choice that the new one replaces, supersede it on its own page with `edit_note(action="supersede_observation")`, and name an unsure candidate to the person. A claim shown to be false keeps its verdict.
+A file that shows a row of one of the person's collections is saved with its row, and a standing choice (a decision or rule that holds until replaced) that replaces an earlier one is superseded: the capture workflow and [supersession](references/supersession.md#a-standing-choice) give the steps.
 
 Do not invoke tools absent from `available_product_tools`; use the live capability list even when a bundled workflow mentions a withheld operation.
 

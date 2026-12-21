@@ -33,3 +33,8 @@ For a one-file call, `save_evidence` SHALL accept an optional `title`. The page 
 
 - **WHEN** capture set no title and extraction produces a caption
 - **THEN** extraction may set the title once
+
+#### Scenario: The one-call upload holds a redacted title and refuses an unusable domain at issue
+
+- **WHEN** an agent calls `save_evidence` with `upload`, a `title` that holds a credential and a `domain` that no key can come from
+- **THEN** the call is refused before any ticket is issued, and a usable `domain` with the same `title` holds the title with the credential removed, as the caption is held

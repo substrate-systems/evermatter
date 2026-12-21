@@ -2,19 +2,14 @@
 
 ### Requirement: A replaced standing choice is superseded on its own page
 
-The agent SHALL preview a standing choice. One that replaces an earlier `standing` unit SHALL be written with `edit_note` `supersede_observation` on that unit's own page, in place of a new unit, with no new argument and no `supersedes` link. A replacement learned from a committed save's reply SHALL still be superseded there, and the note keeps its copy. Where the page is not writable or the replacement is unsure, the agent SHALL name the candidate to the person.
+The agent SHALL save a standing choice and read `possible_supersedes` in the reply. When the new choice replaces a listed `standing` unit, the agent SHALL write the replacement with `edit_note` `supersede_observation` on that unit's own page, with no new argument and no `supersedes` link. The saved note keeps its copy. Where the page is not writable or the replacement is unsure, the agent SHALL name the candidate to the person.
 
-#### Scenario: A previewed decision is written as a supersession
+#### Scenario: A saved decision is superseded on the earlier page
 
-- **WHEN** an agent previews a decision and the preview lists a decision unit in force on another page that the new one replaces
+- **WHEN** an agent saves a decision and the reply lists a decision unit in force on another page that the new one replaces
 - **THEN** the agent calls `edit_note` with `supersede_observation` on the older unit's page, in place of a new unit
-- **AND** recall serves the new rule with what it replaced, and not the old unit as in force
-
-#### Scenario: A replacement learned after the save is still superseded
-
-- **WHEN** a committed save's reply lists a decision that the new one replaces
-- **THEN** the agent supersedes the older unit on its own page
 - **AND** the note that the save produced keeps its copy of the rule
+- **AND** recall serves the new rule with what it replaced, and not the old unit as in force
 
 #### Scenario: An unwritable page leaves the choice to the person
 
@@ -28,13 +23,19 @@ The agent SHALL preview a standing choice. One that replaces an earlier `standin
 
 ### Requirement: A save of a standing choice lists the earlier ones still in force
 
-A `create_note` or `add_observation` save whose category carries the registry trait `standing` SHALL list up to three in-force `standing` units on pages sharing a domain, project or topic, as `possible_supersedes` with a reference and one line each. Candidates SHALL come only from the caller's admitted view, ranked by recall's relevance score. A `preview` SHALL return the same list without writing. No code SHALL name a category in place of the trait.
+A `create_note` or `add_observation` save whose category has the `standing` trait SHALL list up to three in-force `standing` units on pages sharing a domain, project or topic, as `possible_supersedes`: the caller's admitted view, through the egress filter, strongest match first, with a reference and one line each. A non-empty list SHALL come with a `next_action` that says what to do with it. A reading that did not cover the subject SHALL say so in `warnings`, never as an empty list.
 
 #### Scenario: A newer decision lists the older one
 
 - **WHEN** an agent saves a decision on a domain for which an earlier decision is in force on another page of that domain
 - **THEN** the reply carries `possible_supersedes` with that decision's reference and one line
 - **AND** the earlier decision stays in force until the agent supersedes it
+
+#### Scenario: A non-empty list says what to do with it
+
+- **WHEN** a save's reply lists at least one candidate
+- **THEN** its `next_action` says to supersede a replaced candidate on its own page with `edit_note` `supersede_observation`, or to name the candidate to the person when unsure which
+- **AND** a reply with no list carries no such step
 
 #### Scenario: A preview lists the candidates and writes nothing
 
@@ -66,6 +67,17 @@ A `create_note` or `add_observation` save whose category carries the registry tr
 
 - **WHEN** a standing save is answered with a busy-intake receipt
 - **THEN** `possible_supersedes` was computed at call time and the reply carries it
+
+#### Scenario: A rule line holding a credential is blocked
+
+- **WHEN** an earlier decision on the shared subject holds a credential-shaped token
+- **THEN** the list shows that line as blocked, as recall's standing rules do, and never the token
+
+#### Scenario: A subject larger than one reading says so
+
+- **WHEN** the shared subject holds more pages than one reading covers
+- **THEN** the reply carries a warning that the earlier choices were only partly checked, or not checked
+- **AND** it does not carry an empty list as if none existed
 
 #### Scenario: Two decisions that both hold are left alone
 

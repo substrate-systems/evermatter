@@ -627,6 +627,26 @@ class ContextCatalogue:
             conn, "SELECT e.path FROM declared_topics_raw t JOIN entries e ON e.entry_id = t.entry_id", "t.raw", values,
         )}
 
+    def entries_sharing(
+        self, accepts: Callable[[str], bool], *, projects: Iterable[str] = (), reached: Iterable[tuple[str, str]] = (),
+    ) -> tuple[Entry, ...] | None:
+        """The entries that declare a topic `accepts` takes, name one of `projects`, or are filed by a carrier in `reached`.
+
+        `reached` holds `(kind, match)` pairs as `reached_ids` takes them. Each read uses an index (`raw`, `project_key`,
+        `tag`), so a lookup costs its matches and not the catalogue. A relation to a page that joins a topic, and a home,
+        file nothing here. None when the catalogue is unreadable.
+        """
+        conn = self._connect()
+        if conn is None:
+            return None
+        declared = (str(row[0]) for row in conn.execute("SELECT DISTINCT raw FROM declared_topics_raw"))
+        values = [value for value in declared if accepts(value)]
+        ids = {str(row[0]) for row in _selected(conn, "SELECT entry_id FROM declared_topics_raw", "raw", values)}
+        ids.update(str(row[0]) for row in _selected(conn, "SELECT entry_id FROM entry_projects", "project_key", list(projects)))
+        for kind, match in reached:
+            ids.update(self.reached_ids(kind, match))
+        return _load(conn, ids=sorted(ids))
+
     def reached_ids(self, kind: str, match: str) -> list[str]:
         """The ids of the entries one carrier reaches: a project key, a folder (by `folder_reaches`) or a tag form."""
         conn = self._connect()
