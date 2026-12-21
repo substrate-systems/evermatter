@@ -3428,7 +3428,8 @@ def _agent_reply(
             pass
         elif not isinstance(own_step, str):
             # Only the terminal guard can decide which profile previews the caller may use.
-            hint = "If the rule applies across topics, check reach for a profile preview first. " if reply.get("reach") else ""
+            offers = any(isinstance(entry, Mapping) and entry.get("call") for entry in reply.get("reach") or ())
+            hint = "If the rule applies across topics, check reach for a profile preview first. " if offers else ""
             reply["next_action"] = hint + CAPTURE_SWEEP_NEXT
         elif len(own_step.split()) == 1:
             reply["capture_next"] = CAPTURE_SWEEP_NEXT

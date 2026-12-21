@@ -40,6 +40,7 @@ def test_public_save_offers_a_preview_of_the_right_global_profile(stance_vault, 
     saved = _public(mcp, "add_observation", note=note, category=categories, text=text)
     (reach,) = saved["reach"]
     assert reach["state"] == "when_relevant" and "meant this line for every turn" in reach["say"]
+    assert "profile preview" in saved["next_action"]
     call = reach["call"]
     assert call["tool"] == ("add_observation" if existing else "create_note")
     if existing:
@@ -58,6 +59,8 @@ def test_public_save_offers_a_preview_of_the_right_global_profile(stance_vault, 
     assert "error" not in copied, copied
     (copied_reach,) = copied["reach"]
     assert copied_reach["state"] == ("every_turn" if existing else "unknown")
+    # A line that the stance already serves, or whose reach is unknown, offers no preview to check.
+    assert "profile preview" not in str(copied.get("next_action") or "")
     (profile_path,) = (stance_vault / PROFILE).parent.glob("*.md")
     profile = semantic_index.current_parent_index_state(stance_vault, profile_path)
     (unit,) = [unit for unit in profile.document.units if unit.content == text]
