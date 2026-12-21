@@ -244,9 +244,6 @@ def test_a_vault_with_no_readable_catalogue_reports_eligible_as_unread(tmp_path)
 # One real vault
 # --------------------------------------------------------------------------- #
 
-LIBRARY = {
-    "plate.png": {"kind": "png", "text": "Photo - dinner plate\nSlow braise with buttery mash."}
-}
 TURN = "My stomach is unsettled after the braise and the cream dessert I had yesterday evening."
 COLLECTION = {
     "id": "log",
@@ -281,7 +278,8 @@ STEPS = [
         "title": "Photo: dinner plate on {day-1}",
         "source_kind": "photo",
         "domain": "food",
-        "file": "plate.png",
+        # Authored text, not a drawn image: the PR tier has no media extra, and any Source shows the mechanism.
+        "content": "Photo - dinner plate. Slow braise with buttery mash.",
         "age_hours": 20,
     },
     {
@@ -308,19 +306,14 @@ STEPS = [
 @pytest.fixture(scope="module")
 def stages(tmp_path_factory) -> dict:
     """One vault planted through the arm, indexed and recalled once; the reader's stages for each planted page."""
-    pytest.importorskip("PIL")  # the media extra draws the photograph fixture
     root = tmp_path_factory.mktemp("stages")
     vault = fresh_vault(root, REPO_ROOT)
     work = root / "work"
     work.mkdir()
-    from membench.outcome.incidents.fixtures import build_files
-
-    build_files(LIBRARY, work)
     arm_side = lambda *args, **kwargs: incidents.run_arm_side(REPO_ROOT, root, *args, **kwargs)  # noqa: E731
     case = {
         "id": "stage-reader-probe",
         "transport": "http",
-        "files": LIBRARY,
         "continuity": {
             "prior": STEPS,
             "gold": [
