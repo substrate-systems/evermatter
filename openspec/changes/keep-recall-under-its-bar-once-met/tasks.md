@@ -16,7 +16,7 @@
 - [x] 3.1 Add the per-door check to `qualify()` beside `gate_acceptance`, with the armed tag's instrument, the reruns, `met`-only reuse and the release-page note for `unknown`; verify the scenarios of the spec with recorded verdicts and tags.
 - [x] 3.2 Add `recall-ratchet-arm.yml` in the `latency-ratchet` environment: arm, move armed doors, harness-only re-arm, delete; verify on a test tag namespace.
 - [x] 3.3 Add the `recall_override_reason` controller input with its release-page note; verify that the next cut faces the ratchet again.
-- [ ] 3.4 Protect `refs/tags/recall-ratchet/*` in the "release tags" ruleset and create the `latency-ratchet` environment with the owner as required reviewer.
+- [x] 3.4 Protect `refs/tags/recall-ratchet/*` in the "release tags" ruleset and create the `latency-ratchet` environment with the owner as required reviewer.
 - [x] 3.5 Update `AGENTS.md` and the workflow header comments to state the one release refusal that latency now has.
 
 ## 4. Installed summary
