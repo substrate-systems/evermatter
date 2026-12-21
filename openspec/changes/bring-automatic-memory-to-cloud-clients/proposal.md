@@ -10,7 +10,7 @@ A person on Evermatter Cloud sets involvement to `maximal` and saving without as
 
 - Add a hooked Codex edition to the Cloud plugin build, installed from a release-pinned marketplace line. It bundles the Cloud MCP server, the skills and the hooks.
 - Add an `antigravity` edition (an Agent Plugin with the Cloud MCP server, the skills and native hooks) and a `grok` edition (a Grok Build plugin with the same hook set), each installed from this repository at a release. The OpenAI directory edition keeps no hooks and links Codex users to the hooked edition.
-- The Claude and OpenAI listing text describes every tool that sends, deletes, uploads or downloads, and states how recordings of other people are handled.
+- The Claude and OpenAI listing text describes every tool that saves, edits, deletes, shares or exports, uploads or downloads, and states how recordings of other people are handled.
 - A new `PostToolUse` hook on the Evermatter tools reads the saved level from the agent's own `read_instructions` or `memory_settings` result, and records the agent's Evermatter writes for the Stop hook. Cloud hooks no longer fall back to `balanced`, and Codex code-mode saves stop being invisible.
 - At `maximal` the episode ask counts typed person turns without a landing, with a backoff after unanswered asks. Below `maximal` the landing rule stays.
 - Setup documentation names the hooked edition for Codex, Antigravity and Grok Build on Cloud, with each client's limits stated.

@@ -54,11 +54,15 @@ The Cloud plugin build SHALL produce an `antigravity` edition: an Agent Plugin w
 
 ### Requirement: Antigravity carries the activation text on every person turn
 
-The `antigravity` edition SHALL carry the activation text in an always-on plugin rule generated from the hook script's text, and its `Stop` hook SHALL act only in the root conversation.
+The `antigravity` edition SHALL carry a level-neutral activation text, generated from the hook script, in an always-on plugin rule that never instructs more than the saved level allows, and its `Stop` hook SHALL act only in the root conversation.
 
 #### Scenario: A turn with several model calls
 - **WHEN** one person message leads to three model calls
 - **THEN** the turn sees the activation text through the rule, and the root conversation's Stop records one turn mark
+
+#### Scenario: A person who saved off
+- **WHEN** the saved level is `off` and the person asks a work question without asking for memory
+- **THEN** the agent neither recalls nor saves
 
 #### Scenario: A subagent's save
 - **WHEN** a subagent saves through an Evermatter tool
