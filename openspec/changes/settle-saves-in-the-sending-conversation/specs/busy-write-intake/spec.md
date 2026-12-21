@@ -118,7 +118,7 @@ The `unsettled_writes` block of "Unsettled saves stay on every reply until their
 
 ### Requirement: After the window the unsettled block keeps an exact count
 
-After the window the `unsettled_writes` block SHALL drop the titles and references of failed and kept rows past their window, and keep an exact count of them per login scope. The count SHALL never show 0, and the block SHALL never be dropped, while a failure is open and still counted; the seven-day retirement that `land-every-valid-save` sets still ends the counting. An unreadable count SHALL be a visible unknown. The block SHALL keep the `list_review_items` route and, when a counted save can be gathered, the gather offer.
+After the window the `unsettled_writes` block SHALL drop the titles and references of failed and kept rows past their window, and keep an exact count of them per login scope. The count SHALL never show 0, and the block SHALL never be dropped, while a failure is open and still counted; the seven-day retirement that `land-every-valid-save` sets still ends the counting.
 
 #### Scenario: The block keeps counts after the window
 
@@ -141,3 +141,18 @@ After the window the `unsettled_writes` block SHALL drop the titles and referenc
 
 - **WHEN** the count cannot be read within the block's read bound
 - **THEN** the block marks the count unknown and does not show 0
+
+### Requirement: The unsettled block keeps the way to every counted failure
+
+After the window, the `unsettled_writes` block SHALL keep the `list_review_items` route and, when a counted save can be gathered, the gather offer, so a fresh conversation reaches every name in one call. An unreadable count SHALL be a visible unknown, never 0.
+
+#### Scenario: A fresh conversation reaches every failure
+
+- **WHEN** a cloud login's recall comes after the window
+- **THEN** its block carries the count and the `list_review_items` route
+- **AND** `list_review_items` names every counted failure
+
+#### Scenario: An unreadable count is unknown
+
+- **WHEN** the count cannot be read
+- **THEN** the block says the count is unknown and does not show 0
