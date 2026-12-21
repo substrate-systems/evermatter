@@ -13,7 +13,7 @@ from io import BytesIO
 
 import httpx
 import pytest
-from _curl_send import curl_request
+from _send_request import send_request
 from fastmcp import FastMCP
 
 from evermatter import auth_sessions, held_uploads, server_auth, server_transfer
@@ -1545,7 +1545,7 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
                 "upload_files", {"lane": "source", "expected_sha256": digest})).structured_content
             attachments, send, save = reply["next"]
             assert "files" in attachments["text"] and "save_source" in attachments["text"]
-            url, request = curl_request(send["shell"], token=reply["token"], file=str(original))
+            url, request = send_request(reply["send"], original, lane=reply["lane"])
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver)) as http:
                 sent = await http.post(url, **request)
             assert sent.status_code == 201, sent.text

@@ -693,3 +693,30 @@ def test_a_120_mib_file_goes_in_four_parts_and_a_cut_send_resumes_after_its_tick
     assert cell.gateway.requests["PATCH", SESSION] - sent_before == 3
     assert cell.gateway.largest_part == 32 * MIB < 101 * MIB
     assert _stored(cell.vault, digest)
+
+
+# A path that the egress filter would rewrite is the agent's own argument now, not a value in the reply.
+
+#: A mixed-case run that the egress scrubber treats as a secret when it stands alone.
+RANDOM_SEGMENT = "Qx7Lm2Vb9Tr4Kp8Zw1Ns6Hd3Fj5Gc0Ya2Ue7IoP"
+
+
+@needs_shell
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_path_with_quotes_and_a_random_looking_folder_reaches_the_block_and_saves(
+        upload_env, monkeypatch, tmp_path, shell):  # noqa: F811
+    from evermatter.governance import scrubber
+
+    assert scrubber.scrub_text(f"/data/{RANDOM_SEGMENT}/x")[1]
+    payload = b"board pack bytes \x00\xff\n"
+    folder = tmp_path / RANDOM_SEGMENT
+    folder.mkdir()
+    file = folder / "it's a, b.bin"
+    file.write_bytes(payload)
+
+    with _personal(upload_env, monkeypatch, tmp_path, shell=shell) as server:
+        rc, output = server.sandbox.send(server.save(file), file)
+
+    assert rc == TOOK, output
+    assert _body(output)["outcome"] == SAVED
+    assert _stored(server.vault, payload)

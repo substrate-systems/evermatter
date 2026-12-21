@@ -798,3 +798,29 @@ def test_a_hand_edited_copy_of_the_upload_block_fails_the_check_and_names_the_fi
     assert upload_block.stale_copies(tmp_path / "plugins", built) == ["two/references/upload-block.md"]
     committed = upload_block.stale_copies(ROOT / "plugins", built)
     assert committed == []
+
+
+def test_a_changed_protocol_constant_reaches_the_block_in_every_edition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The block's source holds placeholders only, so a part size that the server changes must reach every shipped copy
+    # and its digest with no edit to the reference.
+    from evermatter import upload_block, upload_sessions
+
+    old_part = upload_sessions.PART_BYTES
+    cloud_plugins.build_packages(ROOT, tmp_path / "before")
+    monkeypatch.setattr(upload_sessions, "PART_BYTES", old_part // 2)
+    cloud_plugins.build_packages(ROOT, tmp_path / "after")
+
+    editions = [path.name for path in (tmp_path / "after").iterdir() if path.is_dir()]
+    assert {"claude", "claude-hooks", "claude-connector-hooks", "openai", "gemini"} <= set(editions)
+    for edition in editions:
+        copies = sorted((tmp_path / "after" / edition).rglob("upload-block.md"))
+        assert copies, edition
+        for copy in copies:
+            text = copy.read_text(encoding="utf-8")
+            old = (tmp_path / "before" / copy.relative_to(tmp_path / "after")).read_text(encoding="utf-8")
+            assert f"PART={old_part // 2}\n" in text
+            assert f"PART={old_part}\n" not in text
+            assert upload_block.digest(text) in text
+            assert upload_block.digest(old) not in text

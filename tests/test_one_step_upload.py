@@ -1,8 +1,9 @@
-"""A save with `upload={path}` keeps a disk file in one call and one served shell line.
+"""A save with `upload={path}` keeps a disk file in one call and returns two send values.
 
-The workflow tests call the save over MCP and run the reply's `send.shell` byte for byte, as an agent does, under
-each POSIX shell present. The line fetches the sender from the server and runs it on the file; the exit status and
-the first printed line are what the agent acts on.
+The workflow tests call the save over MCP, build the line that the earlier release served from the reply's values
+and run it, under each POSIX shell present. That line fetches the sender from the server and runs it on the file,
+and the sender stays for one release (return-upload-values-not-commands D3). The upload block that a current agent
+runs has its own proof in `test_upload_block.py`.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from _earlier_line import cloud_line, sender_line
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
@@ -102,8 +104,13 @@ def _released_status(upload_env, name):  # noqa: F811
 
 
 def _ticket(reply: dict) -> str:
-    """The save-bound ticket the personal line carries; the reply names it nowhere else."""
-    return re.search(r"T='(" + re.escape(upload_handoff.TOKEN_PREFIX) + "[0-9a-f]{64})", reply["send"]["shell"])[1]
+    """The save-bound ticket that the reply's `send` carries; the reply names it nowhere else."""
+    return reply["send"]["ticket"]
+
+
+def _line(reply: dict, file) -> str:
+    """The line that the earlier release served for this reply and file, which the kept sender still has to run."""
+    return sender_line(reply["send"]["url"], str(file), reply["send"]["ticket"], cloud=False)
 
 
 def _over_mcp(upload_env, monkeypatch, tmp_path, tool: str, arguments: dict) -> dict:  # noqa: F811
@@ -215,7 +222,7 @@ def test_a_compound_source_with_an_import_id_gets_no_ticket(upload_env, source_s
         _save_source(upload_env, source_schema, import_identity="record-1", upload={"path": "/data/records.asice"})
 
 
-def test_the_status_of_a_parked_bound_parts_save_names_its_own_send_line(upload_env, source_schema):  # noqa: F811
+def test_the_status_of_a_parked_bound_parts_save_names_the_same_upload_values(upload_env, source_schema):  # noqa: F811
     reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.wav"})
     name = reply["diagnostics"]["status"]
     opened = _open_session(upload_env, _ticket(reply), upload_sessions.ticket_request_max_bytes() + 1)
@@ -225,7 +232,7 @@ def test_the_status_of_a_parked_bound_parts_save_names_its_own_send_line(upload_
     status = _status(upload_env, name)
 
     assert status["state"] == "waiting"
-    assert "run the same send line" in status["retry"].lower()
+    assert "send the file again with the same upload values" in status["retry"]
 
 
 def test_an_open_parts_session_keeps_its_status_before_the_first_part(upload_env, source_schema, monkeypatch):  # noqa: F811
@@ -526,9 +533,9 @@ def test_the_served_line_saves_a_small_file(
     with _listening(upload_env[-1]) as listener:
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, tool, {**arguments, "upload": {"path": str(file)}})
-        rc, output = _run_line(reply["send"]["shell"], tmp_path, shell=shell)
+        rc, output = _run_line(_line(reply, file), tmp_path, shell=shell)
         # An agent that runs the line again learns that the ticket is spent and where the outcome is read.
-        again, repeated = _run_line(reply["send"]["shell"], tmp_path, shell=shell)
+        again, repeated = _run_line(_line(reply, file), tmp_path, shell=shell)
 
     assert rc == 0, output
     sentence, diagnostics = output.splitlines()
@@ -559,7 +566,7 @@ def test_a_preclaim_room_refusal_names_its_reason_and_leaves_the_line_usable(upl
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Room test", "source_kind": "session", "upload": {"path": str(file)},
         })
-        line = reply["send"]["shell"]
+        line = _line(reply, file)
         with monkeypatch.context() as refused:
             refused.setattr(media_capacity, "require_room", no_room)
             rc, output = _run_line(line, tmp_path)
@@ -602,9 +609,9 @@ def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upl
     with _listening(upload_env[-1]) as listener:
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         first = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {"title": "Board pack", **upload})
-        first_rc, first_output = _run_line(first["send"]["shell"], tmp_path)
+        first_rc, first_output = _run_line(_line(first, file), tmp_path)
         second = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {"title": "Board pack draft", **upload})
-        rc, output = _run_line(second["send"]["shell"], tmp_path)
+        rc, output = _run_line(_line(second, file), tmp_path)
         third = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {"title": "Board pack draft", **upload})
         with monkeypatch.context() as during_reply:
             disclose = upload_handoff.visible_saved_receipt
@@ -615,7 +622,7 @@ def test_a_second_save_of_a_kept_file_answers_already_saved_as_the_kept_page(upl
                 return disclose(vault, receipt, record=record)
 
             during_reply.setattr(upload_handoff, "visible_saved_receipt", withhold_reply)
-            withheld_rc, withheld_output = _run_line(third["send"]["shell"], tmp_path)
+            withheld_rc, withheld_output = _run_line(_line(third, file), tmp_path)
 
     assert first_rc == 0, first_output
     kept_page = json.loads(first_output.splitlines()[1].removeprefix("diagnostics: "))["page"]
@@ -680,7 +687,7 @@ def test_the_served_line_sends_a_file_over_the_one_request_cap_in_parts(upload_e
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Large recording", "source_kind": "session", "upload": {"path": str(file), "filename": file.name}})
-        rc, output = _run_line(reply["send"]["shell"], tmp_path, shell=shell)
+        rc, output = _run_line(_line(reply, file), tmp_path, shell=shell)
 
     assert rc == 0, output
     sentence, diagnostics = output.splitlines()
@@ -727,7 +734,7 @@ def test_missing_parts_receipt_directs_the_agent_to_the_saved_status(
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
-        rc, output = _run_line(reply["send"]["shell"], tmp_path)
+        rc, output = _run_line(_line(reply, file), tmp_path)
 
     assert rc == (1 if outcome_lost else 0), output
     sentence = NOT_KNOWN if outcome_lost else "Saved Large recording."
@@ -764,18 +771,18 @@ def test_a_cut_parts_send_checks_the_file_before_resuming(upload_env, monkeypatc
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
-        first, cut_output = _run_line(reply["send"]["shell"], tmp_path, shell=shell, tools=tools)
+        first, cut_output = _run_line(_line(reply, file), tmp_path, shell=shell, tools=tools)
         if change == "prefix":
             file.write_bytes(bytes((payload[0] ^ 0xff,)) + payload[1:])
         if change == "size":
             file.write_bytes(payload.ljust(cap + 1, b"\0"))
-        rc, output = _run_line(reply["send"]["shell"], tmp_path, shell=shell, tools=tools)
+        rc, output = _run_line(_line(reply, file), tmp_path, shell=shell, tools=tools)
         if change is not None:
             assert rc != 0 and output.splitlines()[0] == "Not kept this time: the file changed after its upload began.", output
             assert upload_handoff._READ_STATUS in output.splitlines()
             assert not _stored(upload_env[0], payload) and not _stored(upload_env[0], file.read_bytes())
             file.write_bytes(payload)
-            rc, output = _run_line(reply["send"]["shell"], tmp_path, shell=shell, tools=tools)
+            rc, output = _run_line(_line(reply, file), tmp_path, shell=shell, tools=tools)
 
     assert first != 0 and cut.exists(), cut_output
     assert cut_output.splitlines()[0].startswith("Not sent: a part of the file could not be sent."), cut_output
@@ -810,7 +817,7 @@ def test_a_lost_parts_open_reply_can_resume_with_the_same_line(upload_env, monke
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_evidence", {
             "scope": "Test", "category": "Audio", "upload": {"path": str(file)},
         })
-        line = reply["send"]["shell"]
+        line = _line(reply, file)
         first, _ = _run_line(line, tmp_path)
         assert first != 0 and not _stored(upload_env[0], payload)
         second, output = _run_line(line, tmp_path)
@@ -855,7 +862,7 @@ def test_a_parts_send_whose_save_did_not_commit_names_the_status_read(
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
         _replace_leaf(monkeypatch, "capture_source", leaf)
-        rc, output = _run_line(reply["send"]["shell"], tmp_path)
+        rc, output = _run_line(_line(reply, file), tmp_path)
 
     assert rc != 0, output
     assert output.splitlines()[:2] == [first_line, upload_handoff._READ_STATUS], output
@@ -1471,7 +1478,7 @@ def test_an_untrusted_resume_folder_receives_no_credentials(upload_env, monkeypa
         if symlink:
             workspace.symlink_to(public, target_is_directory=True)
 
-        rc, output = _run_line(reply["send"]["shell"], tmp_path)
+        rc, output = _run_line(_line(reply, file), tmp_path)
 
     assert rc != 0 and output.splitlines()[0] == upload_handoff._SENT_FOLDER, output
     assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "not_received"
@@ -1495,7 +1502,7 @@ def test_a_rerun_while_the_first_run_lives_stops_and_spends_nothing(upload_env, 
             lock = workspace / "lock"
             lock.mkdir()
             (lock / "pid").write_text(f"{first_run.pid}\n")
-            rc, output = _run_line(reply["send"]["shell"], tmp_path)
+            rc, output = _run_line(_line(reply, file), tmp_path)
         finally:
             first_run.kill()
             first_run.wait()
@@ -1503,7 +1510,7 @@ def test_a_rerun_while_the_first_run_lives_stops_and_spends_nothing(upload_env, 
         assert _status(upload_env, reply["diagnostics"]["status"])["state"] == "not_received"
 
         # Once that run is gone, the same line takes its lock over and sends the file.
-        rc, output = _run_line(reply["send"]["shell"], tmp_path)
+        rc, output = _run_line(_line(reply, file), tmp_path)
     assert rc == 0 and output.splitlines()[0] == "Saved Held recording.", output
 
 
@@ -1523,10 +1530,10 @@ def test_a_first_run_killed_mid_parts_is_resumed_by_the_rerun(upload_env, monkey
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
-        first, _ = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
+        first, _ = _run_line(_line(reply, file), tmp_path, tools=tools)
         assert first != 0 and killed.exists()
         assert (_resume_folder(tmp_path, _ticket(reply)) / "lock" / "pid").exists()
-        rc, output = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
+        rc, output = _run_line(_line(reply, file), tmp_path, tools=tools)
 
     assert rc == 0, output
     assert output.splitlines()[0] == "Saved Large recording.", output
@@ -1551,14 +1558,14 @@ def test_a_resume_check_refused_with_401_keeps_the_personal_upload(upload_env, m
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
-        first, _ = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
+        first, _ = _run_line(_line(reply, file), tmp_path, tools=tools)
         state = _resume_folder(tmp_path, _ticket(reply)) / "state"
         kept = state.read_bytes()
         with monkeypatch.context() as patched:
             patched.setattr(upload_sessions, "open_session", refused)
-            refused_rc, refused_output = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
+            refused_rc, refused_output = _run_line(_line(reply, file), tmp_path, tools=tools)
         assert refused_rc != 0 and state.read_bytes() == kept, refused_output
-        rc, output = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
+        rc, output = _run_line(_line(reply, file), tmp_path, tools=tools)
 
     assert first != 0 and cut.exists()
     assert rc == 0 and output.splitlines()[0] == "Saved Large recording.", output
@@ -1572,7 +1579,7 @@ def test_a_missing_file_is_named_and_the_ticket_still_works(upload_env, monkeypa
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Held recording", "source_kind": "session", "upload": {"path": str(tmp_path / "absent.bin")}})
-        rc, output = _run_line(reply["send"]["shell"], tmp_path)
+        rc, output = _run_line(_line(reply, tmp_path / "absent.bin"), tmp_path)
     assert rc != 0
     # The first line is what the agent repeats: the person's terms, with no path, step or call in it.
     assert output.splitlines() == ["Not kept this time: the file could not be read.", upload_handoff._READ_STATUS], output
@@ -1587,7 +1594,7 @@ def test_a_missing_local_file_does_not_contradict_its_earlier_save(upload_env, m
     with _listening(upload_env[-1]) as listener:
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _save_evidence(upload_env, upload={"path": str(file)})
-        line = reply["send"]["shell"]
+        line = _line(reply, file)
         first, output = _run_line(line, tmp_path)
         assert first == 0, output
         file.unlink()
@@ -1609,7 +1616,7 @@ def test_an_over_cap_rerun_does_not_contradict_its_earlier_save(upload_env, monk
     with _listening(upload_env[-1]) as listener:
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _save_evidence(upload_env, upload={"path": str(file)})
-        line = reply["send"]["shell"]
+        line = _line(reply, file)
         first, output = _run_line(line, tmp_path)
         assert first == 0, output
         file.write_bytes(_payload(65))
@@ -1661,7 +1668,7 @@ def test_an_upgraded_sender_points_a_repeat_to_its_confirmed_save(upload_env, tm
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Held recording", "source_kind": "session", "upload": {"path": str(file)},
         })
-        line = reply["send"]["shell"]
+        line = _line(reply, file)
         first, output = _run_line(line, tmp_path)
         assert first == 0, output
         changed = True
@@ -1690,12 +1697,12 @@ def test_a_malformed_receipt_does_not_confirm_a_save(upload_env, tmp_path, monke
     with _listening(app) as listener:
         base = "http://{}:{}".format(*listener)
         if cloud:
-            line = upload_handoff._cloud_line(base + "/upload", str(file), 100, "sample-ticket")
+            line = cloud_line(base + "/upload", str(file), 100, "sample-ticket")
         else:
             _serve_at(monkeypatch, base)
             reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
                 "title": "Held recording", "source_kind": "session", "upload": {"path": str(file)}})
-            line = reply["send"]["shell"]
+            line = _line(reply, file)
         rc, output = _run_line(line, tmp_path)
 
     assert rc != 0
@@ -1711,7 +1718,7 @@ def test_a_truncated_cloud_receipt_does_not_confirm_a_save(tmp_path):
     curl = tools / "curl"
     curl.write_text("#!/bin/sh\nprintf '%s' '{\"outcome\":\"Saved recording.\",#201/saved'\nexit 18\n")
     curl.chmod(0o755)
-    line = upload_handoff._cloud_line("https://capture.example/upload", str(file), 100, "sample-ticket")
+    line = cloud_line("https://capture.example/upload", str(file), 100, "sample-ticket")
 
     rc, output = _run_line("set -e; " + line, tmp_path, tools=tools)
 
@@ -1742,7 +1749,7 @@ def test_a_sender_that_cannot_be_fetched_is_never_run_and_the_line_says_why(
     file.write_bytes(b"recording bytes\n")
     reply = _save_source_line(upload_env, monkeypatch, tmp_path, file)
     if answer == "unreachable":
-        line = reply["send"]["shell"].replace("https://capture.example", f"http://127.0.0.1:{_closed_port()}")
+        line = _line(reply, file).replace("https://capture.example", f"http://127.0.0.1:{_closed_port()}")
         rc, output = _run_line("set -e; " + line, tmp_path)
     elif answer in ("proxy-refused", "tls-proxy"):
         # An egress proxy that refuses the CONNECT makes curl exit before any byte reaches Evermatter.
@@ -1750,20 +1757,20 @@ def test_a_sender_that_cannot_be_fetched_is_never_run_and_the_line_says_why(
         tools.mkdir()
         (tools / "curl").write_text(f"#!/bin/sh\nexit {exit_code}\n")
         (tools / "curl").chmod(0o755)
-        done = subprocess.run([shutil.which("sh"), "-c", reply["send"]["shell"]], capture_output=True, text=True,
+        done = subprocess.run([shutil.which("sh"), "-c", _line(reply, file)], capture_output=True, text=True,
                               timeout=60, env={"PATH": str(tools), "TMPDIR": str(tmp_path)})
         rc, output = done.returncode, done.stdout + done.stderr
     elif answer == "no-curl":
         bare = tmp_path / "no-curl-bin"
         bare.mkdir()
-        done = subprocess.run([shutil.which("sh"), "-c", reply["send"]["shell"]], capture_output=True, text=True,
+        done = subprocess.run([shutil.which("sh"), "-c", _line(reply, file)], capture_output=True, text=True,
                               timeout=60, env={"PATH": str(bare), "TMPDIR": str(tmp_path)})
         rc, output = done.returncode, done.stdout + done.stderr
     else:
         status, text = {"refused": (403, "Forbidden"), "foreign": (200, "<html>hi</html>"),
                         "forged": (200, upload_handoff.SENDER_MARKER + '\necho "ran with $T"')}[answer]
         with _listening(_sender_app(status, text)) as listener:
-            line = reply["send"]["shell"].replace("https://capture.example", "http://{}:{}".format(*listener))
+            line = _line(reply, file).replace("https://capture.example", "http://{}:{}".format(*listener))
             rc, output = _run_line(line, tmp_path)
     assert rc != 0
     assert output.splitlines() == [sentence, f"diagnostics: curl exit {exit_code}", upload_handoff._READ_STATUS], output
@@ -1792,7 +1799,7 @@ def test_a_connection_lost_before_the_answer_says_what_it_proves(upload_env, mon
         _curl_wrapper(tools, f'for a in "$@"; do [ "$a" = "{base}/upload" ] && printf "000 {uploaded}" && exit 56; done')
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Held recording", "source_kind": "session", "upload": {"path": str(file)}})
-        rc, output = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
+        rc, output = _run_line(_line(reply, file), tmp_path, tools=tools)
     assert rc != 0
     assert output.splitlines()[0] == first_line, output
 
@@ -1815,7 +1822,7 @@ def test_a_personal_201_without_an_outcome_asks_for_status(upload_env, monkeypat
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Held recording", "source_kind": "session", "upload": {"path": str(file)}})
-        rc, output = _run_line(reply["send"]["shell"], tmp_path)
+        rc, output = _run_line(_line(reply, file), tmp_path)
 
     assert rc != 0, output
     assert output.splitlines()[:2] == [NOT_KNOWN, upload_handoff._READ_STATUS], output
@@ -1830,9 +1837,9 @@ def test_a_refused_send_says_why_and_the_same_line_sends_again(upload_env, monke
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Held recording", "source_kind": "session", "upload": {"path": str(file)}})
         monkeypatch.setattr(held_uploads, "HOLD_MAX_COUNT", 0)
-        rc, output = _run_line(reply["send"]["shell"], tmp_path)
+        rc, output = _run_line(_line(reply, file), tmp_path)
         monkeypatch.setattr(held_uploads, "HOLD_MAX_COUNT", 16)
-        again, sent = _run_line(reply["send"]["shell"], tmp_path)
+        again, sent = _run_line(_line(reply, file), tmp_path)
     assert rc != 0 and output.startswith("Not sent:") and "still works" in output.splitlines()[0], output
     assert again == 0 and sent.splitlines()[0] == "Saved Held recording.", sent
 
@@ -1852,7 +1859,7 @@ def test_a_line_in_a_sandbox_without_a_digest_tool_says_so_and_sends_nothing(
         _serve_at(monkeypatch, "http://{}:{}".format(*listener))
         reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
             "title": "Small recording", "source_kind": "session", "upload": {"path": str(file)}})
-        rc, output = _run_line("set -e; " + reply["send"]["shell"], tmp_path, tools=tools)
+        rc, output = _run_line("set -e; " + _line(reply, file), tmp_path, tools=tools)
     assert rc != 0
     assert output.splitlines() == ["Not kept this time: this sandbox has no sha256sum or shasum.", "diagnostics: curl exit 0",
                                    upload_handoff._READ_STATUS], output

@@ -19,8 +19,8 @@ from contextlib import contextmanager
 import httpx
 import jwt
 import pytest
-from _curl_send import curl_request
 from _public_call import public_call
+from _send_request import send_request
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from jsonschema import Draft202012Validator
@@ -272,15 +272,14 @@ def test_agent_handoff_cli_upload_and_capture_keep_exact_bytes_for_one_login(cel
     assert (vault / receipt["stored_path"]).read_bytes() == ORIGINAL
 
 
-def test_the_replys_own_send_line_holds_the_file_through_the_gateway(cell, tmp_path):
+def test_the_replys_own_send_values_hold_the_file_through_the_gateway(cell, tmp_path):
     # The cell's egress scrubber rewrote a bearer token written into the line, and the gateway refused the header.
     key, app, _ = cell
     descriptor = _run(app, lambda client: _tool(
         client, "upload_files", _prepare_arguments(), _mcp_origin(key, LOGIN_A)))
     (tmp_path / "original.bin").write_bytes(ORIGINAL)
-    send = next(step for step in descriptor["next"] if step["step"] == "send")
 
-    url, request = curl_request(send["shell"], token=descriptor["token"], file=str(tmp_path / "original.bin"))
+    url, request = send_request(descriptor["send"], tmp_path / "original.bin", lane=descriptor["lane"])
     with httpx.Client(transport=_Gateway(key, app)) as gateway:
         sent = gateway.post(url, **request)
 
