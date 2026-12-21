@@ -334,13 +334,19 @@ OPENING = ("this collection lives in the collection store, which the running Eve
 #: What it hears once that open failed, with the code the store refused with. The service keeps retrying the open.
 _NOT_OPEN = ("this collection lives in the collection store, which the running Evermatter service could not open "
              "({code}) and keeps retrying; send the same call again later")
+#: What it hears when the refusal waits on a step that only the owner takes (`admission.OWNER_ONLY_REFUSALS`), which a
+#: retry never clears.
+_OWNER_MUST_ACT = ("this collection lives in the collection store, which the running Evermatter service could not "
+                   "open ({code}); only the owner of this vault can clear that, so do not send the call again")
 # Only the code varies, and only in an error code's shape, so the notice stays a fixed text that the egress filter
 # can recognise: a refusal's free-text reason could carry a path or differ between the reply's two filter passes.
-_NOT_OPEN_SHAPE = re.compile(re.escape(_NOT_OPEN).replace(re.escape("{code}"), "[A-Z][A-Z0-9_]*"))
+_NOT_OPEN_SHAPE = re.compile("|".join(
+    re.escape(template).replace(re.escape("{code}"), "[A-Z][A-Z0-9_]*") for template in (_NOT_OPEN, _OWNER_MUST_ACT)))
 
 
 def unserved_notice(vault_root) -> str:
     """The notice this process gives a store collection it cannot read, by whether and how a service here serves it."""
+    from .admission import OWNER_ONLY_REFUSALS
     from .runtime import opening_refusal
 
     refusal = opening_refusal(vault_root)
@@ -349,7 +355,7 @@ def unserved_notice(vault_root) -> str:
     tried, code = refusal
     if not tried:
         return OPENING
-    notice = _NOT_OPEN.format(code=code)
+    notice = (_OWNER_MUST_ACT if code in OWNER_ONLY_REFUSALS else _NOT_OPEN).format(code=code)
     # A refusal whose code has no error code's shape would fail the egress filter's check and drop the collection.
     return notice if is_unserved_notice(notice) else _NOT_OPEN.format(code=collections.STORE_UNAVAILABLE)
 

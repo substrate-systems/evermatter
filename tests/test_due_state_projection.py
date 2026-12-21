@@ -1062,6 +1062,8 @@ def test_removing_the_opt_in_fallback_fails_this_module(
     monkeypatch.setattr(
         attention_module, "_item_by_ref_fallback", lambda *a, **k: None
     )
+    # The page's own check answers a ref it published first; this test is about the whole-vault path.
+    monkeypatch.setattr(attention_module, "_item_from_projection", lambda *a, **k: None)
 
     make(vault)
     due_state_module.reconcile(vault, today=TODAY)
@@ -1102,6 +1104,8 @@ def test_the_fallback_does_not_move_a_default_union_items_identity(
     item = _review_surface_item(vault, rel)
     _assert_own_row(item)
 
+    # The page's own check answers a ref it published first; this test is about the whole-vault path.
+    monkeypatch.setattr(attention_module, "_item_from_projection", lambda *a, **k: None)
     with_fallback = attention_module.item_by_ref(vault, item.ref, today=TODAY)
 
     monkeypatch.setattr(

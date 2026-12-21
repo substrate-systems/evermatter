@@ -4403,8 +4403,9 @@ def publish_corpus_files_changed_classified(
     exits (anything that is not an ``Exception``) are never turned into a
     result; they propagate as before.
 
-    ``populate_on_miss=False`` leaves a cold cache cold. The watcher passes it
-    because its consumers' apply follows this publication, and calls
+    ``populate_on_miss=False`` leaves a cold cache cold, and one that this
+    publication evicted for config drift. The watcher passes it because its
+    consumers' apply follows this publication, and calls
     :func:`populate_cold_corpus_context` once that apply has landed.
     """
     guards = tuple(observed)
@@ -4460,7 +4461,9 @@ def publish_corpus_files_changed_classified(
             return CorpusPublicationFailure(CORPUS_PUBLICATION_PROJECTION_PATCH, error)
     # Outside the update lock on purpose: the populate walks and parses the
     # whole vault, and the publisher advances freshness under that same lock.
-    if disposition == _CORPUS_PATCH_MISS and populate_on_miss:
+    # An evicted entry refills too: a publication whose own write drifts the census (a registry save logs
+    # to a page the census covers) is followed by no watcher populate, and a reader must not meet the gap.
+    if disposition in (_CORPUS_PATCH_MISS, _CORPUS_PATCH_EVICTED) and populate_on_miss:
         _populate_corpus_context_after_miss(root)
     return None
 
@@ -4489,9 +4492,10 @@ def _patch_corpus_files_changed_locked(
     must NOT happen inside this lock (see
     :func:`_populate_corpus_context_after_miss`). ``"evicted"`` is the
     config-census drift pop: a drifted config makes the stored context
-    unusable, not merely absent. The patch only evicts. Publishers populate only
-    on a miss, so only the watcher's deferred populate, which checks for an empty
-    slot, refills an evicted entry.
+    unusable, not merely absent. The patch only evicts. A publisher that
+    populates after its own publication refills an evicted entry as it does a
+    missed one; so does the watcher's deferred populate, which checks for an
+    empty slot.
     """
     root = Path(vault_root)
     cache_key = _corpus_cache_key(root)

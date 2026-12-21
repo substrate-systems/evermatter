@@ -1172,10 +1172,14 @@ def _require_no_pending_migration(root):
             raise export_pending()
 
 
+ADOPTION_REQUIRED = "COLLECTION_STORE_ADOPTION_REQUIRED"
+RETIRED = "COLLECTION_STORE_RETIRED"
+
+
 def adoption_required():
     """The refusal for a routed vault whose coordinator never enrolled its store (a copy or a new coordinator)."""
     return CollectionStoreError(
-        "COLLECTION_STORE_ADOPTION_REQUIRED",
+        ADOPTION_REQUIRED,
         "this coordinator never enrolled this vault's collection store, as when the vault was copied or its "
         "coordinator replaced; "
         + _owner_step(f"continuing it is the owner's offline step: run {ADOPTION_COMMAND}"))
@@ -1186,7 +1190,7 @@ def unenrolled(fence):
     if fence.generation == 0:
         return adoption_required()
     return CollectionStoreError(
-        "COLLECTION_STORE_RETIRED",
+        RETIRED,
         f"the coordinator retired this vault's collection store at fence generation {fence.generation}, so "
         "the store marker on this host is stale; this host serves the vault again once its export to files "
         "reaches this host")
@@ -1195,6 +1199,9 @@ def unenrolled(fence):
 COORDINATION_REQUIRED = "COLLECTION_STORE_COORDINATION_REQUIRED"
 COORDINATION_SETUP = ("configure the single-host writer-lease coordinator, as docs/deployment.md describes under "
                       "\"Single-host writer lease\"")
+#: The refusals of opening the store that no retry clears: each waits on a step that only the owner takes.
+#: RETIRED is not one: it clears by itself once the vault's export reaches this host.
+OWNER_ONLY_REFUSALS = frozenset({ADOPTION_REQUIRED, COORDINATION_REQUIRED})
 
 
 def coordination_required(operation):

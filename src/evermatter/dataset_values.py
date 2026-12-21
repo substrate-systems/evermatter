@@ -933,6 +933,30 @@ def search(
     admit_path: Callable[[str], bool] | None,
     limit: int,
 ) -> Lane:
+    """Value hits for `query` over the datasets this request may see, best first (`_search`).
+
+    In a managed process the lane never waits for the private-identity inventory's background build. Until a
+    starting or promoted process has built it, the lane answers warming at once instead of refusing the search.
+    """
+    # Each card and original read checks the inventory. In a managed process that check waits on the
+    # background build up to the request's budget and then refuses the whole search.
+    try:
+        with reserved_paths.without_identity_catalogue_wait():
+            return _search(vault_root, query=query, scope=scope, admit_path=admit_path, limit=limit)
+    except Exception as error:
+        if not reserved_paths.is_identity_warming(error):
+            raise
+        return Lane(warming=(LANE,))
+
+
+def _search(
+    vault_root: Path,
+    *,
+    query: str,
+    scope: str,
+    admit_path: Callable[[str], bool] | None,
+    limit: int,
+) -> Lane:
     """Value hits for `query` over the datasets this request may see, best first.
 
     A record matches when one small part of it holds the query's distinctive words and at

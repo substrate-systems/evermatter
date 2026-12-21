@@ -630,10 +630,23 @@ def test_a_saved_adoption_manifest_logs_into_a_stored_log_that_no_file_projects_
     assert b"Saved existing-vault adoption manifest" in read.owned_bytes(served, LOG)
 
 
-def test_a_folder_holding_one_page_does_not_take_the_single_page_settlement():
-    """Defect: a one-page folder's manifest has one item, so the folder entered the bounded page path."""
-    from evermatter.vault_store import governed
+@pytest.mark.parametrize(("what", "indexes_settle_it"), [("page", True), ("folder", False)])
+def test_a_recovered_folder_holding_one_page_is_not_told_that_its_indexes_will_settle_it(
+    served, monkeypatch, what, indexes_settle_it
+):
+    """Defect: a one-page folder's manifest has one item, so the folder entered the bounded page path and was
+    told, as a page is, that its indexes would settle it, when only reconcile settles a folder."""
+    [page] = store_folder(served, 1, folder="Knowledge Base/Projects/Solo")
+    govern(served, page)
+    if what == "page":
+        trash_path = delete_file.delete_file(served, path=page, confirm=True, force_orphan=True).trash_path
+    else:
+        trash_path = delete_directory.delete_directory(
+            served, path=str(Path(page).parent), confirm=True, recursive=True, force_orphan=True
+        ).trash_path
+    monkeypatch.setattr(lifecycle, "finish_recovery", lambda *_args, **_kwargs: False)
 
-    page = {"source_path": "Notes/a.md", "trash_path": ".trash/Notes/a.md"}
-    assert governed._page("Notes/a.md", ".trash/Notes/a.md", [page]) == "Notes/a.md"
-    assert governed._page("Notes", ".trash/Notes", [page]) is None
+    warnings = recover_from_trash.recover_from_trash(served, trash_path=trash_path).warnings
+
+    assert any("Recovery is staged" in warning for warning in warnings) is indexes_settle_it
+    assert (lifecycle.RECOVERY_NOT_EXACT in warnings) is not indexes_settle_it
