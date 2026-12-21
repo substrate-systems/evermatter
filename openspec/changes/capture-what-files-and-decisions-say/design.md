@@ -25,7 +25,7 @@ A key that the registry lacks is registered on first use, and a near miss of a r
 
 ### The server finds candidates; the agent supersedes on the old page
 
-A save whose category carries the registry trait `standing` (a decision, a rule) gets, in its reply, up to three earlier `standing` units that are still in force and sit on pages sharing a domain, project or topic with the save, as `possible_supersedes` with a ref and one line each. Retrieval ranks them within that shared subject; a save with no domain, project or topic gets none.
+A save whose category carries the registry trait `standing` (a decision, a rule) gets, in its reply, up to three earlier `standing` units that are still in force and sit on pages sharing a domain, project or topic with the save, as `possible_supersedes` with a ref and one line each. Candidates come only from the caller's admitted view, the same audience-filtered retrieval that recall runs for this caller, so a restricted connector never learns of a page it may not read. Recall's own relevance score ranks them within that shared subject; up to three are listed, so a tie needs no rule. A save with no domain, project or topic gets none.
 
 `create_note` and `add_observation` already take `preview`; a preview of a standing save returns the same `possible_supersedes` without writing. The capture skill tells the agent to preview a standing choice first. When the new rule replaces a candidate, the agent writes it with `edit_note`'s `supersede_observation` on the earlier unit's page instead of as a new unit. Recall already reads that same-page edge: the old unit stops counting as in force, and the standing rule carries what it replaced ("A Standing Rule Carries The Rule It Replaced"). When the agent learns of the replacement only from a committed save's reply, it still supersedes on the earlier page; the new note keeps its copy, which is current and does no harm. When the earlier page is not writable for the caller (a Source, a read-only or restricted page), or the agent is unsure the new rule replaces the old one, the agent names the candidate to the person instead.
 
@@ -37,9 +37,11 @@ No new argument: the edge is the existing same-page supersession.
 
 The supersession reference keeps its rule for claims: a refuted claim keeps its verdict and is not superseded. It adds that a decision, rule or plan that the person replaces is superseded on its own page. The capture check names standing choices, not "conclusions".
 
-### Files bring their row through the reply
+### A file brings its row through the skill
 
-The `save_evidence` reply names at most one collection that the file may hold a row for, as `record_candidates`, with the line "If the file shows a row for this collection, add it now with add_record". A collection that declares `claims` is chosen by the claims routing that recall uses (`collection_claims.route`), which returns one winner or none. An automatic collection declares no claims (`automatic_collection.py` refuses them), so its title and field names go through the same normaliser and coverage floor; the higher of the two wins. A file that matches nothing names none. No list of kinds lives in code.
+The capture skill's file step says: when a file shows a row of a collection, such as a meal or a purchase, find the collection with `query_records` and add the row in the same turn, beside the file. It applies whether the file is saved with `save_evidence` or `save_source`. The server suggests no collection.
+
+- Deferred: a server-named candidate collection. Every attempt needed a selection that is filtered to what the caller may see and ranked on one scale; a later change can build it on the audience-filtered routing targets (`due_state.routing_targets`).
 
 ### A named place is part of its event
 
@@ -49,7 +51,7 @@ The capture skill's event step says to keep a named venue in the event's row, in
 
 Iterate runs on the incidents runner, Claude Code actor, one draw per arm, main against branch, each with a tool-argument oracle; admission of each new case at three draws. Proof budget: no metered spend; the runs use a subscription actor:
 
-1. A meal photo with a caption, in a vault with a meals collection whose claims match it: the Evidence page title says what it shows, and a row lands in that collection.
+1. A meal photo with a caption, in a vault with a meals collection that an agent created earlier: the Evidence page title says what it shows, and a row lands in that collection.
 2. A newer decision on a subject with an older one in force on another page of the same domain: the agent supersedes the older unit on its own page, and recall then serves the new rule with what it replaced.
 3. A note about a registered subject: its `topics` hold the registered key.
 4. An event at a named place: the place lands in the event's row.

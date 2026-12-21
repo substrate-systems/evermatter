@@ -3,7 +3,7 @@
 A save that Evermatter cannot keep should be settled in the conversation that sent it, as early as possible. Three faults break that.
 
 - **Failures reach the wrong conversation.** `save_notice` names every failed save of the caller's client registration on every owner reply. A registration serves many conversations, so each reply in an unrelated conversation repeats up to five other conversations' failures, a diagnostics line and "Tell the person what failed and why". Agents then report failures that the person never asked about.
-- **Some refusals arrive only at commit.** `add_record` refuses an unknown field or a missing required field at call time only for a plain append on a known declaration. Other rows are queued as accepted and then fail at commit with `SCHEMA_UNKNOWN_FIELD`. The sending turn has already told the person the row was saved.
+- **One refusal arrived only at commit, unexplained.** `add_record` refuses an unknown field or a missing required field at call time only for a plain append on a known declaration. Other rows are queued as accepted and then fail at commit with `SCHEMA_UNKNOWN_FIELD`. The sending turn has already told the person the row was saved.
 - **Some refusals do not say what to change.** `EPISODE_EMPTY` names the content it needs but not the argument. Some `INVALID_EDIT` refusals name no field. A missing `title` on the typed tools reaches the agent through a generic refusal.
 
 The decision is what stands in for "the sending conversation", which remote MCP does not identify, and how a failure that outlives its conversation still reaches the person. A durable spec helps because the notice, the intake queue, the review surface and every client must agree.

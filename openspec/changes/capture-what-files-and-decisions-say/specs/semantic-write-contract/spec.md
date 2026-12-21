@@ -28,7 +28,7 @@ The agent SHALL preview a standing choice. One that replaces an earlier `standin
 
 ### Requirement: A save of a standing choice lists the earlier ones still in force
 
-When a `create_note` or `add_observation` save's category carries the registry trait `standing`, its reply SHALL list up to three earlier `standing` units in force on pages that share a domain, project or topic with the save, as `possible_supersedes`, each with a reference and one line, ranked by retrieval. A `preview` of the save SHALL return the same list without writing. A save with no domain, project or topic SHALL get none. No code SHALL name a category in place of the trait.
+A `create_note` or `add_observation` save whose category carries the registry trait `standing` SHALL list up to three in-force `standing` units on pages sharing a domain, project or topic, as `possible_supersedes` with a reference and one line each. Candidates SHALL come only from the caller's admitted view, ranked by recall's relevance score. A `preview` SHALL return the same list without writing. No code SHALL name a category in place of the trait.
 
 #### Scenario: A newer decision lists the older one
 
@@ -57,31 +57,12 @@ When a `create_note` or `add_observation` save's category carries the registry t
 - **WHEN** four earlier decisions on the shared subject are in force and one is already superseded
 - **THEN** `possible_supersedes` holds at most three, none of them the superseded one
 
+#### Scenario: A page the caller may not read is never listed
+
+- **WHEN** an earlier decision in force sits on a page that the caller's connector may not read
+- **THEN** `possible_supersedes` does not list it
+
 #### Scenario: Two decisions that both hold are left alone
 
 - **WHEN** the agent receives `possible_supersedes` and the new decision does not replace the old
 - **THEN** the agent supersedes nothing and both stay in force
-
-### Requirement: A file save names the collection its row may belong to
-
-The `save_evidence` reply SHALL name at most one collection the file may hold a row for, as `record_candidates`, with the line "If the file shows a row for this collection, add it now with add_record". A collection with `claims` SHALL be chosen by `collection_claims.route`. An automatic collection, which declares none, SHALL be matched by title and field names through the same normaliser and coverage floor. The higher match SHALL win; no match names none. No list of kinds SHALL live in code.
-
-#### Scenario: A meal photo names the collection whose claims match it
-
-- **WHEN** an agent saves a photo with a description of a meal and a meals collection declares claims that match it
-- **THEN** the reply carries `record_candidates` naming that one collection and the line to add the row now
-
-#### Scenario: An automatic collection is matched by its title and fields
-
-- **WHEN** an agent saves a file and an automatic collection that the agent created has a title and field names that match it above the coverage floor
-- **THEN** the reply carries `record_candidates` naming that collection
-
-#### Scenario: The higher match wins
-
-- **WHEN** a collection with claims and an automatic collection both match the file
-- **THEN** the reply names only the one with the higher score
-
-#### Scenario: A file that matches nothing names none
-
-- **WHEN** an agent saves a file that matches no collection's claims, title or field names above the floor
-- **THEN** the reply carries no `record_candidates`

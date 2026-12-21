@@ -16,12 +16,12 @@ The capture skill, its references and the capture check SHALL tell the agent tha
 
 ### Requirement: The capture skill keeps a file's row and an event's named place
 
-When a file shows a row that one of the person's collections expects, the capture skill SHALL tell the agent to add the row in the same turn, using `record_candidates` where the `save_evidence` reply lists it. A venue named for an event SHALL stay in the event's row, in a declared field or `new_fields`, or in the event's note line. Every generated copy of the skill SHALL carry both rules.
+When a file shows a row of one of the person's collections, the capture skill SHALL tell the agent to find the collection with `query_records` and add the row in the same turn, whether the file goes through `save_evidence` or `save_source`. The server SHALL suggest no collection. A venue named for an event SHALL stay in the event's row, in a declared field or `new_fields`, or in the event's note line. Every generated copy of the skill SHALL carry both rules.
 
 #### Scenario: A photo that shows a row brings its row
 
-- **WHEN** the person shares a photo of a meal and the reply lists their meals collection in `record_candidates`
-- **THEN** the agent adds the row in the same turn
+- **WHEN** the person shares a photo of a meal and a meals collection exists
+- **THEN** the agent finds the collection with `query_records` and adds the row in the same turn
 
 #### Scenario: A named venue stays with its event
 

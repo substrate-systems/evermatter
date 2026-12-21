@@ -8,7 +8,7 @@ Sources: Letta's "Evaluating Memory in Production Agents" separates memory use f
 
 ### Time, not session, scopes the names
 
-A failed save is named in full on owner replies for 15 minutes after its failure is recorded, and on the reply to any call that resends or settles it. After that, every owner reply carries one count line instead: how many saves did not land, and that `list_review_items` names them. The count line carries no title, reference, diagnostics or instruction to tell the person.
+A failed save is named in full on owner replies for 15 minutes after its failure is first shown, and on the reply to any call that resends or settles it. After that, every owner reply carries one count line instead: how many saves did not land, and that `list_review_items` names them. The count line carries no title, reference, diagnostics or instruction to tell the person.
 
 The window applies to failed saves. It starts when the failure is first shown: a kept row that its grace period hides (`write_intake_kept.py`) starts its window when the grace ends. A save whose outcome is not confirmed keeps today's naming and its settle step, because the person has to settle it. The cached notice count expires at the window's edge, as `retire_at` does.
 
