@@ -258,6 +258,24 @@ def test_a_union_names_no_unit_where_another_branch_reads_another_unit_or_none(s
     assert "mass" not in mixed.get("units", {})
 
 
+@pytest.mark.parametrize("sql", [
+    'SELECT salted_gross AS mass FROM {t} UNION ALL SELECT salted_gross * 1000 FROM {t}',
+    'SELECT salted_gross AS mass FROM {t} UNION ALL SELECT count(*) FROM {t}',
+    'SELECT salted_gross AS mass FROM {t} UNION ALL SELECT length(run) FROM {t}',
+    'SELECT salted_gross AS mass FROM {t} UNION SELECT salted_gross * 1000 FROM {t} ORDER BY 1',
+    'SELECT mass FROM (SELECT salted_gross AS mass FROM {t} UNION ALL SELECT salted_gross * 1000 FROM {t})',
+    'WITH RECURSIVE m(mass) AS (SELECT salted_gross FROM {t} UNION ALL SELECT mass * 2 FROM m LIMIT 6) '
+    'SELECT mass FROM m',
+], ids=["arithmetic", "a-count", "a-function-of-text", "ordered", "in-a-subquery", "recursive"])
+def test_a_union_names_no_unit_where_another_branch_computes_its_value(served, sql):
+    # Defect: the other branch read only grams, or no number field, so its computed numbers were labelled grams.
+    grams = weighed(served)
+
+    mixed = statement(served, sql.format(t=f'"ref:{grams}"'))
+
+    assert mixed["rows"] and "mass" not in mixed.get("units", {})
+
+
 def test_a_sql_describe_shows_the_unit_of_each_measured_column(served):
     # Defect: an agent writing SQL against a measured column could not see its unit before running.
     cid = weighed(served)

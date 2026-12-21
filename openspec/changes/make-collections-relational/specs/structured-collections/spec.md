@@ -124,12 +124,12 @@ A query reply SHALL carry a `units` map from each returned field, SQL column or 
 - **WHEN** an agent groups rows and asks for the sum of `salted_gross` and the count of rows
 - **THEN** the `units` map gives the sum the symbol `g` and gives the count no unit
 
-### Requirement: A statement of several SELECTs keeps a unit only when it reads one
+### Requirement: A statement that combines SELECTs names no unit
 
-In a SQL statement of more than one SELECT, a column SHALL keep its unit only when every number field that the statement reads declares that one unit, because a compound column takes the declared type of one arm only.
+A column of a SQL statement that combines SELECTs, with `UNION`, `INTERSECT`, `EXCEPT` or a recursive common table expression, in the statement itself or in a saved view that it reads, SHALL carry no unit, because SQLite types such a column from one SELECT only and the engine cannot see what the others compute.
 
-#### Scenario: A union of two units names neither
-- **WHEN** a SQL statement selects a field in `gram` and, with `UNION ALL`, a field in `millimetre`, in `kilogram` or with no unit into the same column
+#### Scenario: A union names no unit
+- **WHEN** a SQL statement selects a field in `gram` and, with `UNION ALL`, a field in `kilogram`, a field with no unit, or a computed value such as `salted_gross * 1000`, `count(*)` or `length(run)` into the same column
 - **THEN** the `units` map gives that column no unit
 
 ### Requirement: A declared unit changes only where no value depends on it

@@ -227,7 +227,7 @@ def _decode(line: str, method: str) -> dict | None:
             if not selects or width != policy.PROGRAM_COLUMNS:
                 return reply
             match reply:
-                case {"shape": _, "reads": list()}:
+                case {"shape": _, "reads": list(), "compound": bool()}:
                     return reply
         case "execute", {"outcome": "refused", "refusal": refusal}:
             match refusal:
@@ -377,6 +377,7 @@ class _Worker:
         reads.extend(policy.program_reads(conn, program, tables))
         reply["reads"] = reads
         reply["shape"] = _shape(conn, statement)
+        reply["compound"] = _compound(conn, statement)
         return reply
 
     def execute(self, *, job: dict, cpu_ms: float, wall_ms: float, **_clock) -> dict:
@@ -428,6 +429,21 @@ def _shape(conn, statement: str):
         # outlive one compile, or the next would find it, or a relation of that name would resolve to it.
         conn.execute('DROP VIEW IF EXISTS temp."__shape"')
     return [[row[1], row[2]] for row in described]
+
+
+#: The query-plan lines by which SQLite marks SELECTs combined into one result: a compound, the merge it becomes
+#: with ORDER BY, and the two parts of a recursive common table expression. This is SQLite's own plan vocabulary,
+#: not a reading of the statement; the tests that run each kind of compound pin it against the shipped SQLite.
+_COMBINED_PLAN = ("COMPOUND QUERY", "MERGE (", "SETUP", "RECURSIVE STEP")
+
+
+def _compound(conn, statement: str) -> bool:
+    """Whether the statement combines SELECTs anywhere, which SQLite types from one of them only."""
+    try:
+        plan = conn.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
+    except (sqlite3.Error, sqlite3.Warning):
+        return True  # a plan SQLite cannot show proves no column's unit
+    return any(str(row[-1]).startswith(_COMBINED_PLAN) for row in plan)
 
 
 class _Run:
