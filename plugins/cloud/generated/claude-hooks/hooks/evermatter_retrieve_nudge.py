@@ -3276,6 +3276,8 @@ def _subject_records_lines(block: object) -> tuple[list[str], int]:
         text = str(entry.get("summary") or "")
         if text and measure.get("description"):
             text += f" {measure.get('field') or ''}: {measure['description']}"
+        if text:
+            text += _views_and_units_text(entry)
         text = text or (
             f"{anchor.get('title') or anchor.get('ref') or ''} in {collection.get('title') or ''}: "
             f"{entry.get('reason') or ''}")
@@ -3589,6 +3591,29 @@ def _record_row_text(row: dict) -> str:
     return f"{label}: {values}{facts}" if values else f"{label}{facts}"
 
 
+def _views_and_units_text(entry: dict) -> str:
+    """An entry's saved views, each with the call that runs it, and the unit of each value it serves.
+
+    A description is the collection's own text, so it is JSON-quoted, as a row's string value is.
+    """
+    views = [view for view in entry.get("views") or () if isinstance(view, dict)]
+    text = ""
+    if views:
+        text += " Saved views: " + " | ".join(
+            f"{view.get('name') or ''} ({json.dumps(str(view.get('description') or ''), ensure_ascii=False)}): "
+            f"{view.get('call') or ''}" for view in views) + "."
+    if type(entry.get("views_left")) is int and entry["views_left"] > 0:
+        text += f" {entry['views_left']} more saved views not shown."
+    units = entry.get("units") if isinstance(entry.get("units"), dict) else {}
+    if units:
+        text += " Units: " + ", ".join(f"{name} {symbol}" for name, symbol in units.items()) + "."
+    unknown = entry.get("unresolved_units") if isinstance(entry.get("unresolved_units"), dict) else {}
+    if unknown:
+        text += " Units the vocabulary no longer holds: " + ", ".join(
+            f"{name} ({key})" for name, key in unknown.items()) + "."
+    return text
+
+
 def _records_lines(block: object) -> tuple[list[str], int]:
     """The packet's current rows, one whole line per collection, and the collections no line names.
 
@@ -3612,6 +3637,7 @@ def _records_lines(block: object) -> tuple[list[str], int]:
         left = entry.get("left_out") if isinstance(entry.get("left_out"), dict) else {}
         if left:
             text += f" Not shown here: {left.get('rows', 0)} rows, {left.get('fields', 0)} fields."
+        text += _views_and_units_text(entry)
         state = str(entry.get("state") or "")
         lines.append(_packet_line("records" if state == "ready" else f"records ({state})", text,
                                   str(collection.get("ref") or "")))

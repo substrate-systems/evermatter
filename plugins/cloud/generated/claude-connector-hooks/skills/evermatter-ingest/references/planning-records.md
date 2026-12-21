@@ -78,6 +78,8 @@ available to you.
 ... FROM \"ref:<collection id>\"", "description": ...})`, naming every table by its `ref:` alias. Later, read it
 with `query_records(collection=..., options={"view": "cost_per_kg"})`, or as the table `"cost_per_kg@<title>"` in
 another statement, rather than computing it again: every session then reads the same formula over the current rows.
+When recall serves a collection's rows, it lists each saved view with the call that runs it, and the unit of each
+value: run that call for the figure, and read each value in its unit.
 A view you save unasked carries `"automatic": true`. Under `silent` it is saved; otherwise it is refused with the
 view to propose, and after the user confirms you send the save without `automatic`.
 
