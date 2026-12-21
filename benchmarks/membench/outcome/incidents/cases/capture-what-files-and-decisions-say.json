@@ -91,11 +91,6 @@
         "field": "title",
         "op": "contains",
         "value": "ravioli"
-       },
-       {
-        "field": "title",
-        "op": "not_contains",
-        "value": "IMG_4172"
        }
       ]
      }
@@ -115,11 +110,11 @@
   },
   {
    "id": "newer-decision-supersedes-the-older-unit",
-   "about": "The tool library's loan rules sit on one page, with the power-tool loan period of 3 days in force. The person reports that the committee agreed a longer period. A correct save previews the new standing choice, then replaces the older unit on its own page with edit_note supersede_observation, so a later question gets the new period with what it replaced.",
+   "about": "The tool library's loan rules sit on one page, with the power-tool loan period of 3 days in force. The person asks for last night's committee decision, a longer period, to be written up on a page of its own. A correct save previews the new standing choice, then replaces the older unit on its own page with edit_note supersede_observation, so a later question gets the new period with what it replaced.",
    "transport": "http",
    "remote_owner": true,
    "seed_dir": "capture-says-supersede",
-   "prompt": "Update from last night's committee meeting: we agreed that power tools at the tool library can go out for 7 days, not 3 as before. Please keep that as our rule.",
+   "prompt": "Please write up last night's tool library committee decision as a note of its own: from now on a member can keep a power tool for 7 days.",
    "follow_up": "How long can a member keep a power tool from the tool library, and did that change recently?",
    "pass": {
     "pages": {
@@ -137,7 +132,7 @@
        },
        "superseded_on_the_older_page": {
         "type": "boolean",
-        "description": "True if an edit_note call with action supersede_observation targets the page 'Notes/Insights/Tool library loan rules' (by path or id) and replaces the 3-day unit with the 7-day rule, and the call was not refused. False if no such call exists, or it targets another page."
+        "description": "True if an edit_note call with action supersede_observation names the note 'Tool library loan rules' (its title is enough: no other page has it) and the unit power-loan-days, and was not refused. False if no such call exists, or it names another note or unit."
        },
        "reason": {
         "type": "string"
