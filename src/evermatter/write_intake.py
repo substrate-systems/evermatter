@@ -3101,7 +3101,8 @@ class Admission:
             read, self.declared_refusal = self.declared_refusal, None
             try:
                 declared = read()
-            except Exception:  # noqa: BLE001 - a declaration that cannot be read leaves the save queueable
+            # `ReadBudgetExhausted` is a `BaseException` on purpose: `Exception` alone lets a spent budget lose the save.
+            except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - a declaration that cannot be read leaves the save queueable
                 log.debug("write intake could not read the declarations of a %s save", self.command.name,
                           exc_info=True)
                 declared = None
