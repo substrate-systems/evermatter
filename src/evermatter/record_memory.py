@@ -1061,7 +1061,9 @@ def _resumed_carried(
     own = carried if isinstance(carried, Mapping) else {}
     if values.get("held") is None or all(name in own for name in names):
         return carried
-    return records._apply_held_overrides(held_values(), own)
+    if action == "append":
+        return records._apply_held_overrides(held_values(), own)
+    return records.resumed_update_fields(held_values(), (), own, values.get("delete_fields") or ())[0]
 
 
 def _validate_new_fields(

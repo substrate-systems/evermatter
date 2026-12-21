@@ -278,8 +278,8 @@ def update(writer, row, manifest, declared, arguments):
             raise records._held_not_found()
         if changes is not None and not isinstance(changes, Mapping):
             raise collections.CollectionError("INVALID_RECORD_CHANGES", "changes must be a non-empty object")
-        changes = records._apply_held_overrides(value.get("changes", {}), {} if changes is None else changes)
-        delete_fields = delete_fields or tuple(value.get("delete_fields", ()))
+        changes, delete_fields = records.resumed_update_fields(
+            value.get("changes", {}), value.get("delete_fields", ()), {} if changes is None else changes, delete_fields)
         body = value.get("body") if body is None else body
     if changes is None and corrects is not None:
         changes = {}  # A correction may only re-date the point it corrects.

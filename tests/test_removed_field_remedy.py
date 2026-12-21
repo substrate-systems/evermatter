@@ -231,3 +231,24 @@ def test_a_planning_refusal_names_the_update_that_sets_the_field_to_null(store):
     guards = store.validate_revision(CID, manifest_text=removed)["lifecycle_guards"]
     store.revise_collection(CID, manifest_text=removed, why="drop legacy", **guards)
     assert "legacy" not in stored(store, key(1))
+
+
+@pytest.mark.parametrize(("resume", "expected"), [
+    ({"changes": {"legacy": 3}, "delete_fields": ["note"]}, {"title": "Item 1", "legacy": 3}),
+    ({"changes": {"legacy": 3, "note": "kept"}}, {"title": "Item 1", "legacy": 3, "note": "kept"}),
+], ids=["deletes-a-held-value", "sets-a-held-deletion"])
+def test_a_resumed_update_takes_its_own_names_over_the_held_ones(store, resume, expected):
+    """Defect: a resume that deletes a field which the held candidate sets reported success and stored the value."""
+    declared = manifest_text("records")[: -len("---\n")] + "    legacy: {type: integer}\n    note: {type: string}\n---\n"
+    store.create_collection(manifest_path("records"), declared, why="capture", scaffold=False)
+    first = store.append_record(CID, item={"title": "Item 1", "note": "old"}, item_key=key(1), why="capture")
+    held = {"changes": {"legacy": "many", "note": "new"}} if "delete_fields" in resume else {
+        "changes": {"legacy": "many"}, "delete_fields": ["note"]}
+    call = dict(action="update", collection=CID, item_key=key(1), expected_container_hash=guard(store),
+                expected_item_version=first["after_item_hash"], why="correct the item")
+    with pytest.raises(OpError) as refused:
+        record_tool(store, **call, **held)
+
+    record_tool(store, **call, **resume, held=refused.value.details["held"]["held_id"])
+
+    assert stored(store, key(1)) == expected

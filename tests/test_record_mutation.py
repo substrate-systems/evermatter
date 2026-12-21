@@ -168,6 +168,27 @@ def test_the_records_tool_removes_an_optional_field_from_a_file_item_and_refuses
     assert b"services:" not in after and b"status: scheduled" in after
 
 
+def test_a_resumed_file_update_deletes_a_field_that_the_held_candidate_sets(tmp_path: Path) -> None:
+    from evermatter import records
+
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    _activity_log(tmp_path)
+    manifest = _manifest(tmp_path, fixture)
+    parsed = record_formats.load_adapter(tmp_path, manifest).read()
+    record = next(item for item in parsed.records if item.identity.key.startswith("14d2bdca"))
+    path = tmp_path / record.source.path
+    call = dict(item_key=record.identity.key, expected_container_hash=parsed.snapshot,
+                expected_item_version=record.source.hash, why="correct the item")
+    with pytest.raises(collections.CollectionError) as refused:
+        records.update_record(tmp_path, manifest.path, changes={"status": 7, "services": record.values["services"]}, **call)
+
+    records.update_record(tmp_path, manifest.path, changes={"status": "completed"}, delete_fields=("services",),
+                          held=refused.value.details["held"]["held_id"], **call)
+
+    after = path.read_bytes()
+    assert b"services:" not in after and b"status: completed" in after
+
+
 def test_dataset_mutation_refuses_without_writing(tmp_path: Path) -> None:
     from evermatter import records
 

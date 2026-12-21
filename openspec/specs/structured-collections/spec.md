@@ -1072,11 +1072,17 @@ name the declaration as invalid rather than absent.
 
 ### Requirement: A Records update can remove fields from an item
 
-The Records update SHALL accept `delete_fields`, a list of declared field names, and SHALL remove those fields from the item with the ordinary update guards and history. It SHALL refuse a name that the schema does not declare, and an update that would leave a required field absent.
+The Records update SHALL accept `delete_fields`, a list of declared field names, and SHALL remove those fields from the item with the ordinary update guards and history. It SHALL refuse a name that the schema does not declare, and an update that would leave a required field absent. When an update resumes a held candidate, a name in the call's own `delete_fields` or `changes` SHALL win over the same name in the candidate.
 
 #### Scenario: An update removes an optional field
 - **WHEN** a caller updates an item with `delete_fields` naming an optional field that the item holds as an empty string
 - **THEN** the item reads back without the field, with its other values unchanged and a new audited version
+
+#### Scenario: A resumed update removes a field that the held candidate sets
+
+- **GIVEN** a refused update that is held and sets an optional field `note`
+- **WHEN** an update resumes it with a correction and `delete_fields: ["note"]`
+- **THEN** the item holds the correction and no `note`
 
 #### Scenario: An update cannot remove a required field
 - **WHEN** a caller updates an item with `delete_fields` naming a required field
