@@ -18,7 +18,7 @@ When recall serves Records rows, in the `records` block or a `subject_records` l
 
 ### Requirement: Saved views never crowd rows out of recall
 
-Recall SHALL place every listed entry's rows, fields and a ledger's newest rows first, as it would with no saved view. An entry's saved views SHALL then take only the room those rows left, in lead order: their fullest form that fits, else without descriptions, else each view's name with the first view's call, else none.
+Recall SHALL place every listed entry's rows, fields and a ledger's newest rows first, as it would with no saved view, beside `views_left`, the count of the entry's saved views. An entry's saved views SHALL then take only the room those rows left, in lead order: their fullest form that fits, else without descriptions, else each view's name with the first view's call, else the count alone.
 
 #### Scenario: Five long descriptions beside two rows
 - **WHEN** a turn names a collection with two rows and five saved views whose descriptions run to 200 characters, and the room holds the rows and a smaller form of the views
@@ -26,11 +26,11 @@ Recall SHALL place every listed entry's rows, fields and a ledger's newest rows 
 
 #### Scenario: No room beside the rows
 - **WHEN** the `records` block's room holds that collection's rows but no form of its views
-- **THEN** recall serves the same rows it serves with no saved view, and names no view
+- **THEN** recall serves the same rows it serves with no saved view, names no view, and gives `views_left` as 5
 
 #### Scenario: Several collections
 - **WHEN** a turn names three collections that each hold one saved view, and the room is tight
-- **THEN** each collection gets the rows it gets with no saved view, and only room left over names views
+- **THEN** each collection gets the rows it gets with no saved view and counts its view, and only room left over names views
 
 #### Scenario: A ledger with two entries
 - **WHEN** a turn names two people in a ledger whose collection holds five saved views

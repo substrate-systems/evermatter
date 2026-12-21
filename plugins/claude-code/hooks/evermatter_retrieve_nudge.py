@@ -3605,7 +3605,7 @@ def _views_and_units_text(entry: dict) -> str:
             + (f" ({json.dumps(str(view['description']), ensure_ascii=False)})" if view.get("description") else "")
             + (f": {view['call']}" if view.get("call") else "") for view in views) + "."
     if type(entry.get("views_left")) is int and entry["views_left"] > 0:
-        text += f" {entry['views_left']} more saved views not shown."
+        text += f" {entry['views_left']} {'more ' if views else ''}saved views not shown."
     units = entry.get("units") if isinstance(entry.get("units"), dict) else {}
     if units:
         text += " Units: " + ", ".join(f"{name} {symbol}" for name, symbol in units.items()) + "."

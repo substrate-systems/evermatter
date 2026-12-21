@@ -484,13 +484,22 @@ def recalled_sentence(members: Mapping[str, Any]) -> str:
     return f"Saved views over these rows: {names}; run one rather than computing its figure again."
 
 
+def recalled_count(members: Mapping[str, Any]) -> int:
+    """How many saved views ``members`` (`recalled_members`) stand for: those it lists and those it counts."""
+    return len(members.get("views") or ()) + int(members.get("views_left") or 0)
+
+
 def without_views(entry: Mapping[str, Any]) -> dict[str, Any]:
-    """``entry`` without its saved views or the sentence that names them, which closes its summary."""
-    sentence = recalled_sentence(entry)
+    """``entry`` with only the count of its saved views, in ``views_left``: no view and no sentence naming one.
+
+    The count stays because an entry that dropped its views silently reads as a collection with none saved, and the
+    agent then computes the figure a view already holds.
+    """
+    sentence, count = recalled_sentence(entry), recalled_count(entry)
     out = {key: value for key, value in entry.items() if key not in ("views", "views_left")}
     if sentence and isinstance(out.get("summary"), str):
         out["summary"] = out["summary"].removesuffix(sentence).rstrip()
-    return out
+    return {**out, "views_left": count} if count else out
 
 
 def recalled_forms(members: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -499,7 +508,7 @@ def recalled_forms(members: Mapping[str, Any]) -> list[dict[str, Any]]:
     when there are none.
 
     A recall entry takes the first of these that fits in the room its rows left (`records_digest._forms`,
-    `subject_records._forms`), and none when none fits: a view's name and one call are enough to run any of them.
+    `subject_records._forms`), and only their count when none fits: a view's name and one call run any of them.
     The sentence stays the same in every form, so it never names a view that a form left out.
     """
     views = members.get("views")

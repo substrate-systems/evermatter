@@ -226,7 +226,8 @@ def _attach(packet: dict[str, Any], block: Block) -> dict[str, set[tuple[str, st
 
 def _forms(entry: dict[str, Any]) -> list[list[dict[str, Any]]]:
     """An entry's forms, one group per shape: itself, its sums without `newest`, and its stub. Each group holds that
-    shape with its saved views from the fullest form to the smallest (`sql_views.recalled_forms`), then without them.
+    shape with its saved views from the fullest form to the smallest (`sql_views.recalled_forms`), then with only
+    their count (`sql_views.without_views`).
     """
     if entry["state"] == "omitted":
         return [[entry]]

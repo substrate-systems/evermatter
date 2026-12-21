@@ -700,7 +700,7 @@ def _views(item: _Item) -> tuple[str, list[dict[str, Any]]]:
 
 def _forms(item: _Item, now: dt.datetime, settings: _Settings, day: record_currency.Day) -> list[list[dict[str, Any]]]:
     """An entry's forms, one group per shape from the most rows to the header. Each group holds that shape with its
-    saved views from the fullest form to the smallest (`sql_views.recalled_forms`), then without them.
+    saved views from the fullest form to the smallest (`sql_views.recalled_forms`), then with only their count.
     """
     read = item.read
     if item.state == "omitted":
@@ -709,16 +709,19 @@ def _forms(item: _Item, now: dt.datetime, settings: _Settings, day: record_curre
         return [[_header(item, _WEAK_REASONS[item.reach.route])]]
     sentence, views = _views(item)
     listed = [(sentence, members) for members in views if members]
+    # Without its views an entry still counts them, so a block with no room to name one never reads as "none saved".
+    counted = ("", {"views_left": sql_views.recalled_count(views[0])} if listed else {})
     if read.state in (records_rows.HEADER, records_rows.UNAVAILABLE):
         return [[*(_header(item, read.reason, read.state, views=each) for each in listed),
-                 _header(item, read.reason, read.state)]]
+                 _header(item, read.reason, read.state, views=counted)]]
     wide = max((len(row.values) for row in read.rows), default=0)
     shapes = [(count, wide) for count in range(len(read.rows), 0, -1)]
     shapes += [(1, fields) for fields in (6, 3, 1, 0) if fields < wide and read.rows]
     groups = [[*(_rows_entry(item, now, count, fields, wide, day, each) for each in listed),
-               _rows_entry(item, now, count, fields, wide, day, ("", {}))]
+               _rows_entry(item, now, count, fields, wide, day, counted)]
               for count, fields in dict.fromkeys(shapes or [(0, 0)])]
-    return [*groups, [*(_header(item, _NO_ROOM_ROWS, views=each) for each in listed), _header(item, _NO_ROOM_ROWS)]]
+    return [*groups, [*(_header(item, _NO_ROOM_ROWS, views=each) for each in listed),
+                      _header(item, _NO_ROOM_ROWS, views=counted)]]
 
 
 def _served_row(row: records_rows.Row, fields: int) -> dict[str, Any]:

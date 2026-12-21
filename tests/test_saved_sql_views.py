@@ -727,6 +727,7 @@ def test_five_saved_views_with_long_descriptions_never_crowd_the_rows_out_of_rec
     sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
     [plain] = _activate(store.root, turn="How are the Batches?")["records"]["entries"]
     assert "views" not in plain and viewed["rows"] and viewed["rows"] == plain["rows"]
+    assert viewed.get("views") or viewed.get("views_left") == len(names)
 
 
 def test_saved_views_on_several_collections_never_cost_another_collections_rows(store, monkeypatch, sql_config):
@@ -751,11 +752,18 @@ def test_saved_views_on_several_collections_never_cost_another_collections_rows(
         packet = {"turn_slice": {"items": leads}, "budget": {"limit_chars": 6000, "used_chars": 0}}
         with request_scope(OWNER):
             records_digest.for_packet(store.root, packet)
-        return [(entry["state"], entry.get("rows")) for entry in packet["records"]["entries"]]
+        return packet["records"]
 
-    viewed = rows()
+    block = rows()
+    viewed = [(entry["state"], entry.get("rows")) for entry in block["entries"]]
+    # An entry with no room to name its view still counts it, so the agent never reads "no calculation saved".
+    assert all(entry.get("views") or entry.get("views_left") == 1 for entry in block["entries"])
+    line = hook()._format_records_block(block, 6000)
+    assert "1 saved views not shown." in line or "Saved views: tally" in line
     sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
-    assert viewed == rows() and viewed[0][1]
+    plain = rows()["entries"]
+    assert viewed == [(entry["state"], entry.get("rows")) for entry in plain] and viewed[0][1]
+    assert not any("views_left" in entry or "views" in entry for entry in plain)
 
 
 def test_saved_views_never_cost_a_second_ledger_entry_its_newest_rows(store, monkeypatch, corpus_cache_on, sql_config):
@@ -767,11 +775,13 @@ def test_saved_views_never_cost_a_second_ledger_entry_its_newest_rows(store, mon
 
     def newest():
         block = _activate(store.root, turn="what do Mara and Ivel owe me", max_chars=6000)["subject_records"]
-        return [(entry["state"], entry.get("newest")) for entry in block["entries"]]
+        return block["entries"]
 
-    viewed = newest()
+    entries = newest()
+    viewed = [(entry["state"], entry.get("newest")) for entry in entries]
+    assert all(entry.get("views") or entry.get("views_left") == 5 for entry in entries)
     sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
-    assert len(viewed) == 2 and viewed == newest() and viewed[1][1]
+    assert len(viewed) == 2 and viewed == [(entry["state"], entry.get("newest")) for entry in newest()] and viewed[1][1]
 
 
 def test_five_saved_views_with_long_descriptions_never_crowd_the_newest_rows_out_of_a_ledger(
