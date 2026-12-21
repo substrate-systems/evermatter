@@ -1481,7 +1481,9 @@ def value_refusal(
     (`write_intake_kept.person_parts_on`), a collection that the store serves also gets the writer's
     own first refusal for an undeclared or missing required field, and an edit by `item_id` gets the
     binder's refusal of a row the snapshot does not hold or a version it shows changed; a bound row
-    then has its values checked as the plain update it stands for.
+    then has its values checked as the plain update it stands for. A file-backed collection's edit by `item_id` is
+    refused only for an undeclared field, and only once its row is bound in the file snapshot
+    (`collection_refs.file_row_binding`); the binder's refusals and every other value refusal stay the replay's.
     """
     from . import write_intake_kept
     from .collection_store import preview, timeline
@@ -1529,23 +1531,32 @@ def value_refusal(
         call = dict(arguments)
         del call["action"]
         call.pop("item_id", None)
+        file_call = arguments
         if item_id is not None:
             if not served:
-                return None
-            refused, bound = collection_refs.snapshot_row_refusal(
-                root, selector, item_id, profile="records")
-            if refused is not None or bound is None:
-                return refused
-            call.update(bound)
+                # The binder's own refusals, and every other refusal of the row's values, stay the replay's.
+                bound = collection_refs.file_row_binding(root, manifest, item_id, profile="records")
+                if bound is None:
+                    return None
+                file_call = {**arguments, **bound}
+                del file_call["item_id"]
+            else:
+                refused, bound = collection_refs.snapshot_row_refusal(
+                    root, selector, item_id, profile="records")
+                if refused is not None or bound is None:
+                    return refused
+                call.update(bound)
         if not served:
             if timeline.given(arguments):
                 return None  # The facade's timeline refusal precedes every file-backed write.
             if expected is None and not snapshot_checks:
                 return None
             try:
-                first = records.file_save_value_refusal(root, manifest, action, arguments)
+                first = records.file_save_value_refusal(root, manifest, action, file_call)
             except CollectionError as error:
                 first = error
+            if item_id is not None and first is not None and first.code not in records.DECLARED_NAME_CODES:
+                return None  # An edit by id is refused before queueing only for a field that the collection does not declare.
         elif expected is None and not snapshot_checks:
             return None
         else:

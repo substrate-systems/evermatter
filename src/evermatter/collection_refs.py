@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 from collections.abc import Callable, Container, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
@@ -115,25 +116,30 @@ def unknown_title_refusal(
 def unmanifested_path_refusal(
     vault_root: Path, selector: object, budget: request_budget.RequestBudget, *, profile: str,
 ) -> OpError | None:
-    """The refusal of a collection path whose last part is no manifest name, as the commit gives it, or None where that
-    is not certain.
+    """The refusal of a collection path that names no collection, as the commit gives it, or None where that is not certain.
 
     A path such as a collection's folder is no manifest path whatever the vault holds, so the commit refuses it with
     `INVALID_COLLECTION_PATH`; what it holds decides only the remediation, which names the folder's manifest where one
-    exists. This resolves the path as the commit does, beside the store thread, and gives that refusal. It answers None
-    for a title, a reference, a UUID or a manifest path, which the vault decides. It does not say whether a queued
-    save can bring a manifest into being: the caller decides that (`commands._unknown_collection_title_refusal`).
+    exists. A manifest path that names no file is refused with `COLLECTION_NOT_FOUND`, and only that: a manifest that
+    is there, readable or not, is the vault's to judge. This resolves the path as the commit does, beside the store
+    thread, and gives that refusal. It answers None for a title, a reference or a UUID. It does not say whether a
+    queued save can bring a manifest into being: the caller decides that (`commands._unknown_collection_title_refusal`).
     """
     if not isinstance(selector, str) or "/" not in selector or not names_a_manifest(selector.strip()):
         return None
-    if memory_refs.names_reference(selector.strip()) or Path(selector.strip()).name == collections.MANIFEST_FILENAME:
+    if memory_refs.names_reference(selector.strip()):
         return None
+    is_manifest = Path(selector.strip()).name == collections.MANIFEST_FILENAME
+    # Only the check of a name that no file holds pays for a resolution: the usual save names a manifest that exists.
+    if is_manifest and os.path.lexists(Path(vault_root) / selector.strip()):
+        return None
+    refused_code = "COLLECTION_NOT_FOUND" if is_manifest else "INVALID_COLLECTION_PATH"
 
     def refused() -> OpError | None:
         try:
             record_governance.resolve_collection_without_receipt(vault_root, selector)
         except collections.CollectionError as error:
-            if error.code == "INVALID_COLLECTION_PATH":
+            if error.code == refused_code:
                 return OpError(error.code, error.reason, collections.collection_remediation(error))
         return None
 
@@ -419,6 +425,35 @@ def snapshot_row_refusal(
     except OpError as error:
         return (error if error.code in (ROW_NOT_FOUND, ROW_STALE) else None), None
     return None, bound
+
+
+def file_row_binding(
+    vault_root: Path, manifest: collections.CollectionManifest, item_id: str, *, profile: str,
+) -> dict[str, str] | None:
+    """The binding that `item_id` stands for in a file-backed collection's snapshot, or None.
+
+    The leaf binds such an id by a query of the collection (`bind_item`), which records what it reads. This reads
+    the collection as the file writer does and answers only the clean case: one readable row of the id's head,
+    at the version that the id names. Every refusal of the binder, a missing, stale or ambiguous row, is left to
+    the save, so it answers None for each of them.
+    """
+    try:
+        named = row_reference(item_id, profile=profile)
+    except OpError:
+        return None
+    from . import record_formats
+
+    snapshot = record_formats.load_adapter(
+        vault_root, manifest, authorize_path=record_governance.full_release_filter(vault_root),
+    ).read()
+    head = id_head(named)
+    found = [record for record in snapshot.records if page_ids.part_head(record.identity.key) == head]
+    if len(found) != 1 or found[0].ambiguous:
+        return None
+    key, version = found[0].identity.key, found[0].source.hash
+    if page_ids.part_id(key, version) != named:
+        return None
+    return {"item_key": key, "expected_item_version": version, "expected_container_hash": snapshot.snapshot}
 
 
 class DeclaredValueError(OpError):
