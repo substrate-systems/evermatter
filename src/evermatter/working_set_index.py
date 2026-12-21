@@ -1600,9 +1600,9 @@ def _patched_listing(
                 return None
             reached, changed = named
             revision = view.revision
-            moved = bool(changed) and (
-                not changed.isdisjoint(meta.path for meta in held.pages) or any(map(listed, changed))
-            )
+            # `held` was listed by this same test under the same walk context (both callers check it), so a
+            # page it holds and a commit changed passes `listed` too: no scan of `held.pages` is needed.
+            moved = any(map(listed, changed))
             metas = view.page_metas(sorted(changed)) if moved else {}
     except (connection.CollectionStoreError, sqlite3.Error):
         log.debug("activation index could not read the store's change log", exc_info=True)
@@ -2269,7 +2269,8 @@ _REJECTED_CACHE: dict[Path, tuple[tuple[int, int, int], int]] = {}
 #: The catalogue rows each sidecar holds, as this process last wrote or read them (`_AppliedCatalogue`).
 _APPLIED: dict[Path, _AppliedCatalogue] = {}
 #: What each sidecar's last write read (`_BuildInputs`), valid while the sidecar's token is the one it holds.
-_BUILT: dict[Path, _BuildInputs] = {}
+#: Bounded like `_PAGE_MEMO`, whose listing each entry also keeps alive: an evicted sidecar gets a whole update.
+_BUILT: OrderedDict[Path, _BuildInputs] = OrderedDict()
 
 
 # --------------------------------------------------------------------------- #
@@ -3646,6 +3647,9 @@ class WorkingSetIndex:
         )
         with _CACHE_LOCK:
             _BUILT[self.path] = built
+            _BUILT.move_to_end(self.path)
+            while len(_BUILT) > MANIFEST_REGISTRY_VAULTS:
+                _BUILT.popitem(last=False)
 
     def _settle_unchanged(
         self, conn: sqlite3.Connection, base: _AppliedCatalogue, freshness_stamp: str | None, store_unread: bool
@@ -3721,6 +3725,7 @@ class WorkingSetIndex:
         with _CACHE_LOCK:
             if _BUILT.get(self.path) is held:  # a write that ran meanwhile left a memo of its own
                 _BUILT[self.path] = replace(held, listing=listing)
+                _BUILT.move_to_end(self.path)
         # The next walk reads the change log from here, not from the point it last ended on.
         with _PAGE_MEMO_LOCK:
             walked = _PAGE_MEMO.get(_vault_key(root))

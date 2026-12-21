@@ -479,6 +479,22 @@ def test_a_page_saved_after_a_stamp_only_update_lands_as_a_first_build_leaves_it
     assert len(store.walks) == walked
 
 
+def test_the_memo_of_what_builds_read_holds_no_more_sidecars_than_the_page_memo_does(
+    store: StoreIndex, tmp_path: Path
+) -> None:
+    """A process that builds the sidecar of every vault it has served would keep each one's page listing and
+    collection anchors alive for good."""
+    for number in range(working_set_index.MANIFEST_REGISTRY_VAULTS + 2):
+        other = working_set_index.WorkingSetIndex(store.vault)
+        other._path = tmp_path / f"other-{number}.sqlite"
+        try:
+            other.rebuild()
+        finally:
+            other.close()
+
+    assert len(working_set_index._BUILT) <= working_set_index.MANIFEST_REGISTRY_VAULTS
+
+
 def test_an_encoder_that_became_resident_still_gets_its_vectors_after_a_commit_the_log_does_not_name(
     store: StoreIndex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
