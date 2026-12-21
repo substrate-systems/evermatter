@@ -826,10 +826,13 @@ _GATEWAY_ANSWERS = (
 
 
 def _gateway_arms(pattern: Callable[[int, _GatewayAnswer], str], action: Callable[[_GatewayAnswer], str],
-                  separator: str = "") -> str:
-    """The shell case arms for the gateway's own answers: `pattern` matches one status, `action` runs on a match."""
+                  separator: str = "", *, carried: bool | None = None) -> str:
+    """The shell case arms for the gateway's own answers: `pattern` matches one status, `action` runs on a match.
+
+    `carried` keeps only the answers whose `carried` is that value; None keeps them all.
+    """
     return separator.join("|".join(pattern(status, answer) for status in answer.statuses) + f"){action(answer)};;"
-                          for answer in _GATEWAY_ANSWERS)
+                          for answer in _GATEWAY_ANSWERS if carried in (None, answer.carried))
 
 
 #: Where a personal server serves the sender; deployments already pass `GET /upload/sessions/*`.
@@ -962,9 +965,11 @@ def _sender_line(endpoint: str, path: str, credential: str, *, cloud: bool) -> s
     if cloud:
         # The sender names this folder from the same ticket: the prefix and SHA-256 of the whole ticket string.
         kept = f'"${{TMPDIR:-/tmp}}"/{UPLOAD_FOLDER}{hashlib.sha256(credential.encode()).hexdigest()}/{KEPT_SENDER}'
+        # The fetch writes its status after a `#`: a refusal's status picks the gateway's own sentence (as 22/429),
+        # and the `#` comes off the sender's bytes before they are hashed.
         fetch = (f"T={_sh(credential)};k(){{ {hashed}}};s=$(cat {kept} 2>/dev/null);k;case $h in {digest}*);;*)"
-                 f"s=$(printf 'Authorization: Bearer %s\\n' \"$T\"|curl -fsm60 -H@- \"$b\"{SENDER_PATH} 2>&1)"
-                 "||x=$?;k;esac;")
+                 f"s=$(printf 'Authorization: Bearer %s\\n' \"$T\"|curl -fsm60 -w'#%{{http_code}}' -H@- "
+                 f"\"$b\"{SENDER_PATH} 2>&1)||x=$?;c=${{s##*#}};s=${{s%#*}};[ $x = 22 ]&&x=22/$c;k;esac;")
         run = f'S=$s T=$T sh -c "$s" s {_shell_path(path)} "$b"'
     else:
         fetch = f's=$(curl -fsm60 "$b"{SENDER_PATH} 2>&1)||x=$?;{hashed}'
@@ -972,7 +977,11 @@ def _sender_line(endpoint: str, path: str, credential: str, *, cloud: bool) -> s
     return (f"(b={_sh(base)};x=0;{fetch}case $x/$h in "
             f"0/{digest}*){run};exit;;"
             f"0/)m={_sh(_NO_DIGEST)};;127/*)m={_sh(_NO_CURL)};;[67]/*|28/*|35/*|56/*)m={_sh(_NO_REACH)};;"
-            f"0/*|22/*)m={_sh(_REFUSED)};;*)m={_sh(_UNFINISHED)};esac;"
+            # On Cloud a gateway answer that is no refusal of the ticket or file, such as busy, takes its sentence from
+            # the Cloud lines' one table; the refusals read as Evermatter's refusal below.
+            + (_gateway_arms(lambda status, _: f"22/{status}/*", lambda answer: f"m={_sh(answer.sentence.rstrip('.'))}",
+                             carried=False) if cloud else "")
+            + f"0/*|22/*)m={_sh(_REFUSED)};;*)m={_sh(_UNFINISHED)};esac;"
             f"! printf {report} \"$m\" $x {_sh(_READ_STATUS)})")
 
 
