@@ -44,7 +44,7 @@ After its count line, the `save_notice` of an owner reply, read or write, SHALL 
 #### Scenario: An idle sender's failure is not named hours later to another conversation
 
 - **WHEN** a sender goes idle after a save fails
-- **AND** an unrelated conversation of another client replies hours later
+- **AND** another conversation of the same login replies hours later
 - **THEN** that reply carries only the count line and names no save
 
 #### Scenario: A save that is not confirmed keeps its naming
@@ -118,7 +118,7 @@ The `unsettled_writes` block of "Unsettled saves stay on every reply until their
 
 ### Requirement: After the window the unsettled block keeps an exact count
 
-After the window the `unsettled_writes` block SHALL drop titles, references and its lead sentence, and keep an exact count per login scope. The count SHALL never show 0, and the block SHALL never be dropped, while a failure is open. An unreadable count SHALL be a visible unknown. The block SHALL keep the `list_review_items` route and, when a counted save can be gathered, the gather offer.
+After the window the `unsettled_writes` block SHALL drop the titles and references of failed and kept rows past their window, and keep an exact count of them per login scope. The count SHALL never show 0, and the block SHALL never be dropped, while a failure is open and still counted; the seven-day retirement that `land-every-valid-save` sets still ends the counting. An unreadable count SHALL be a visible unknown. The block SHALL keep the `list_review_items` route and, when a counted save can be gathered, the gather offer.
 
 #### Scenario: The block keeps counts after the window
 
@@ -126,9 +126,15 @@ After the window the `unsettled_writes` block SHALL drop titles, references and 
 - **THEN** a recall or save reply's `unsettled_writes` carries the count per login scope and no title, reference or lead sentence
 - **AND** it carries the `list_review_items` route and the gather offer when a counted save can be gathered
 
+#### Scenario: Rows that stay named keep their lead
+
+- **WHEN** the block holds a failure past its window and a save whose outcome is not confirmed
+- **THEN** the failure is counted without its title or reference
+- **AND** the unconfirmed save keeps its reference, next step and the lead sentence
+
 #### Scenario: An open failure never shows zero
 
-- **WHEN** a failure is open and past its window
+- **WHEN** a failure is open, past its window and within its seven days
 - **THEN** the block is present and its count is at least one
 
 #### Scenario: An unreadable count is unknown
