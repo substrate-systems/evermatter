@@ -1438,7 +1438,13 @@ def test_an_identical_records_edit_closes_its_not_confirmed_row_with_no_second_c
     reply = test_write_intake._send(record, vault, edit, principal=sender)
 
     assert write_intake_settle.SECOND_COPY[0] not in json.dumps(reply), reply
-    rows = test_write_intake._send(record, vault, {"action": "query", "collection": collection})["rows"]
+    # A resend can answer `applying` and commit after its reply, so the read waits for the edit to land.
+    deadline = time.monotonic() + test_write_intake._LAND_SECONDS
+    while True:
+        rows = test_write_intake._send(record, vault, {"action": "query", "collection": collection})["rows"]
+        if reply.get("state") != "applying" or rows[0]["status"] == "published" or time.monotonic() > deadline:
+            break
+        time.sleep(0.1)
     assert [row["status"] for row in rows] == ["published"], reply
     assert _not_confirmed(vault, sender) == []
 

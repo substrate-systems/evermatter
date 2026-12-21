@@ -425,6 +425,43 @@ def file_add_value_refusal(
     return None
 
 
+def file_add_unknown_field_refusal(
+    vault_root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any],
+    *, why: object, body: object, plan_id: str | None,
+) -> CollectionError | None:
+    """The `SCHEMA_UNKNOWN_FIELD` that a file-backed add of a field the plan does not declare gets from the writer, or None.
+
+    `add` judges the item's Planning values and the visible hierarchy before the writer reaches the manifest's
+    fields, so this answers only where those leave the add alone and the item names no parent and no area: another
+    item that an open save changes cannot then give the add an earlier refusal. The manifest and the item's own
+    names decide it, so the caller treats it as the declaration's (`plan_memory.value_refusal`).
+    """
+    require_planning_profile(manifest, "add")
+    record_governance.require_mutation_visibility(vault_root, manifest)
+    _validate_public_text(why, "why")
+    _validate_public_text(body, "body")
+    try:
+        normalized, _ = _checked_new_item(vault_root, manifest, values)
+    except CollectionError:
+        return None
+    if normalized.get("parent") is not None or normalized.get("area") is not None:
+        return None
+    if new_item_parent_refusal(vault_root, manifest, values) is not None:
+        return None
+    snapshot = record_formats.load_adapter(
+        vault_root, manifest, authorize_path=record_governance.full_release_filter(vault_root),
+    ).read()
+    try:
+        _validate_relationships(vault_root, manifest, snapshot.records, plan_id or "__new__", normalized)
+        records.file_save_value_refusal(
+            vault_root, manifest, "append",
+            {"item": normalized, "item_key": plan_id, "why": why, "body": body if isinstance(body, str) else ""})
+    except CollectionError as refusal:
+        if refusal.code in records.DECLARED_NAME_CODES and refusal.details.get("field") in normalized:
+            return refusal
+    return None
+
+
 def new_item_parent_refusal(
     vault_root: Path, manifest: collections.CollectionManifest, supplied: Mapping[str, Any]
 ) -> CollectionError | None:

@@ -5522,6 +5522,16 @@ def op_edit(
             msg += f" (candidates: {e.candidates})"
         raise ValueError(msg) from e
     payload = result.as_dict()
+    if field is not None:
+        # A field edit reads the field back as a page read would show it, before and after: the value it wrote holds
+        # each saved SQL view it carried forward as stored.
+        from .query_engine import sql_views
+
+        for key in ("old_value", "new_value"):
+            if key in payload:
+                payload[key] = sql_views.released_field(
+                    vault_root, payload.get("path") or path, field, payload[key], principal_module.effective_principal()
+                )
     if field is not None and working_set_index_module.LEARNED_ALIASES_FIELD in patch_fields:
         _warn_on_skipped_learned_aliases(
             vault_root, patch_fields[working_set_index_module.LEARNED_ALIASES_FIELD], payload
@@ -10357,7 +10367,7 @@ def op_observe_memory(
         `after_hash` as the next `expected_hash`.
     """
     raw_path = str(path or "").strip()
-    if (outside := _observation_absolute_path_refusal(raw_path)) is not None:
+    if (outside := _observation_path_refusal(raw_path)) is not None:
         raise outside
 
     refusal = observe_memory_module.argument_refusal({
@@ -17427,6 +17437,7 @@ def op_record_memory(
         "history",
         "refresh_source",
         "deliver_list",
+        "save_view",
     ],
     collection: str | None = None,
     title: str | None = None,
@@ -17472,11 +17483,15 @@ def op_record_memory(
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
     new_fields: _NewFieldNames = None,
+    references: dict[str, str] | None = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
     connection: dict[str, Any] | None = None,
+    name: str | None = None,
+    sql: str | None = None,
+    description: str | None = None,
     schedule: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
@@ -17508,13 +17523,17 @@ def op_record_memory(
         query: v1 query object; grammar via describe.
         item_id: Update or retract: the row `id` a query returned; stands for item_key and both guards, read under the writer lease. History: names the row at any version.
         natural_key: History only: the natural-key field values, e.g. {"asset_tag": "L-17"}; finds a retracted row too. History takes exactly one of item_key, item_id, natural_key.
-        automatic: Create only: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named.
-        new_collection: Append only, {"natural_key": [item fields]}: a title that names no collection is created from the row under the automatic bounds, then the row is appended.
+        automatic: Create: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named. save_view: true for a view saved unasked; outside silent capture refused with the view to propose.
+        new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. A {value, unit} value types its field as a number in that unit.
         new_fields: Append or update: names in item/changes, or in the held candidate that `held` resumes, the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
+        references: With new_fields: {added field: collection title or ref}; the added field refers to that existing collection.
         effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
         corrects: Update only: the transition_id of the write whose point this update replaces.
         timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.
         connection: refresh_source {provider, account?}: fetch new items into the connected collection; account once. deliver_list {provider, destination?, description?} with title and rows.
+        name: save_view: the view's name, an identifier of at most 64 characters; statements read it as "<name>@ref:<collection id>".
+        sql: save_view: one SQL SELECT naming each relation as ref:<id> and each view as "<view>@ref:<id>"; compiled under your admission.
+        description: save_view: what the view reports, in one sentence.
         schedule: refresh_source only: {every: "1h"} also refreshes on a schedule, at least 15m; {} takes the default; "off" stops it; resend to resume a paused one.
     """
     result = record_memory_module.record_memory(
@@ -17564,11 +17583,15 @@ def op_record_memory(
         automatic=automatic,
         new_collection=new_collection,
         new_fields=new_fields,
+        references=references,
         natural_key=natural_key,
         effective_at=effective_at,
         corrects=corrects,
         timeline=timeline,
         connection=connection,
+        name=name,
+        sql=sql,
+        description=description,
         schedule=schedule,
     )
     if action == "query" and isinstance(result, dict):
@@ -18427,8 +18450,11 @@ def save_custody(command: Command, arguments: Mapping[str, Any]) -> operation_en
     return operations.custody(action, arguments)
 
 
-def _observation_absolute_path_refusal(raw_path: str) -> ValueError | None:
-    """The refusal for an `observe_memory` path that names a place outside the KB, from the spelling alone."""
+def _observation_path_refusal(raw_path: str) -> ValueError | None:
+    """The refusal for an `observe_memory` path that names a place outside the KB, or a reference that names
+    no page, from the spelling alone."""
+    if (not_a_note := page_names_module.non_page_reference_refusal(raw_path)) is not None:
+        return not_a_note
     if (
         raw_path.startswith(("/", "\\"))
         or Path(raw_path).is_absolute()
@@ -18459,7 +18485,7 @@ def _arguments_with_defaults(operation: Callable[..., Any], arguments: Mapping[s
 
 def _observation_argument_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
     arguments = _arguments_with_defaults(op_observe_memory, arguments)
-    if (outside := _observation_absolute_path_refusal(str(arguments.get("path") or "").strip())) is not None:
+    if (outside := _observation_path_refusal(str(arguments.get("path") or "").strip())) is not None:
         return outside
     error = observe_memory_module.argument_refusal(arguments, vault_root=vault_root)
     if error is None:
@@ -19358,9 +19384,10 @@ def _unknown_collection_title_refusal(profile: str) -> Callable[[Path, Mapping[s
     path that is no manifest path.
 
     The commit resolves the collection before it reads anything else of the save, and refuses a title that names no
-    collection with `INVALID_COLLECTION_PATH` (`collection_refs.unknown_title_refusal`), and a path that ends in no
-    manifest name with the same code (`collection_refs.unmanifested_path_refusal`). A save that names its
-    collection by reference or id, or by a manifest path, costs nothing here. A save that starts a collection or adds
+    collection with `INVALID_COLLECTION_PATH` (`collection_refs.unknown_title_refusal`), a path that ends in no
+    manifest name with the same code, and a manifest path that names no file with `COLLECTION_NOT_FOUND`
+    (`collection_refs.unmanifested_path_refusal`). A save that names its collection by reference or id, or by a
+    manifest path that a file holds, costs nothing here. A save that starts a collection or adds
     fields, and an edit by `item_id`, whose binder answers first, are left to the replay. The refusal stands only while
     no save open at the mark, accepted since it or in flight may bring a collection into being
     (`write_intake.collection_titles_given`): for a title, a save that gives another title does not count, and one
