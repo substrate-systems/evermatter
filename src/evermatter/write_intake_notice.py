@@ -19,7 +19,7 @@ each change, whichever process makes it: the receipt counts, the kept totals and
 outcome-unknown counts. So the serving process records no transition itself and never recounts
 rows. Each count is one range aggregate over the caller's client registration, however many scopes
 it holds. The process caches each caller's counts with the grace deadlines of its kept rows, and reads
-them again only after `PRAGMA data_version` shows a commit. A kept row joins the failed group when its
+them again after `PRAGMA data_version` shows a commit, when a cached save reaches its retirement mark, or soon after a read dropped its names. A kept row joins the failed group when its
 grace ends with no store read. A read is a few aggregates, one read of the kept rows still in their
 grace (which the kept caps bound) and the names, under a time bound. A read whose names do not
 finish inside the bound keeps its counts and goes without names.
