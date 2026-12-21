@@ -25,6 +25,7 @@ import http.server
 import json
 import math
 import os
+import posixpath
 import random
 import secrets
 import shutil
@@ -36,14 +37,25 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from release_arm import MeasurementRefused, extract_release, latest_release_tag, prepare_tag_runtime
+# Run with `python -I`, the instrument puts only its own directory on the path, never the caller's.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from release_arm import (  # noqa: E402
+    MeasurementRefused,
+    extract_release,
+    latest_release_tag,
+    prepare_tag_runtime,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILE_PATH = ROOT / "benchmarks/recall-doors/profile.json"
-CONTRACT_PATH = ROOT / "src/evermatter/request_latency_contract.json"
+PROFILE_FILE = "benchmarks/recall-doors/profile.json"
+CONTRACT_FILE = "src/evermatter/request_latency_contract.json"
+PROFILE_PATH = ROOT / PROFILE_FILE
+CONTRACT_PATH = ROOT / CONTRACT_FILE
 SERIES_REFERENCE = "recall-door-series"
 HOOK_SCRIPT = Path("src/evermatter/_hooks/evermatter_retrieve_nudge.py")
 #: The hook's own budget constant, read from the instrument tree's hook script.
@@ -56,6 +68,12 @@ VERDICTS = (MET, MISSED, UNKNOWN)
 #: The read engine switch of the served service (design D1); unset means the service default.
 READ_ENGINES = ("off", "shadow", "on")
 SCHEMA_VERSION = 1
+#: The harness files of the instrument; a harness-only re-arm may change these and nothing else (design D3).
+HARNESS_FILES = ("scripts/recall_door_series.py", "scripts/synth_vault.py", "scripts/release_arm.py")
+#: The service's documented error code for a search index that is still warming (find.py).
+WARMING_CODE = "RETRIEVAL_INDEX_WARMING"
+#: Exit status of a local run: every judged door met, any door missed, any door unknown.
+EXIT_MET, EXIT_MISSED, EXIT_UNKNOWN = 0, 1, 2
 
 
 # --- The instrument: contract, profile and cases ------------------------------
@@ -79,7 +97,7 @@ def load_instrument(root: Path = ROOT) -> dict[str, Any]:
         "bars": bars,
         "profile": profile,
         "hook_budget_seconds": hook_budget_constant(root / HOOK_SCRIPT),
-        "digest": instrument_digest(root),
+        "digest": instrument_digest(tree_reader(root)),
     }
 
 
@@ -97,14 +115,28 @@ def hook_budget_constant(script: Path) -> float | None:
     return None
 
 
-def instrument_digest(root: Path) -> str:
-    """One digest over the files that judge a door, so a verdict names the instrument it came from."""
+def tree_reader(root: Path) -> Callable[[str], bytes | None]:
+    """Read a repository-relative file from the tree at `root`; None when it is absent."""
+    return lambda relative: (root / relative).read_bytes() if (root / relative).is_file() else None
+
+
+def instrument_data_files(read: Callable[[str], bytes | None]) -> tuple[str, ...]:
+    """The data that judges a door: the door profile and the reference profile and cases it names."""
+    profile = json.loads(read(PROFILE_FILE) or b"{}")
+    base = posixpath.dirname(PROFILE_FILE)
+    named = (profile.get(key) for key in ("reference_profile", "case_file"))
+    return (PROFILE_FILE, *(posixpath.normpath(posixpath.join(base, name)) for name in named if name))
+
+
+def instrument_digest(read: Callable[[str], bytes | None]) -> str:
+    """One digest over the harness, the contract and the data that judge a door, so a verdict names its instrument.
+
+    The release cut recomputes it from the armed commit with this same function, so the two never drift apart.
+    """
     digest = hashlib.sha256()
-    for relative in (Path(__file__).relative_to(ROOT) if Path(__file__).is_relative_to(ROOT) else Path(
-            "scripts/recall_door_series.py"), PROFILE_PATH.relative_to(ROOT), CONTRACT_PATH.relative_to(ROOT)):
-        path = root / relative
-        digest.update(relative.as_posix().encode() + b"\0")
-        digest.update(path.read_bytes() if path.is_file() else b"")
+    for relative in (*HARNESS_FILES, CONTRACT_FILE, *instrument_data_files(read)):
+        digest.update(relative.encode() + b"\0")
+        digest.update(read(relative) or b"")
     return digest.hexdigest()
 
 
@@ -184,19 +216,32 @@ def door_bars(instrument: dict, door: str) -> list[dict]:
             for bar_id in entry.get("live_bars", ())]
 
 
-def judge(instrument: dict, door: str, samples: list[dict], *, fault: str | None = None) -> dict[str, Any]:
+def sample_test(samples: list[dict], *, minimum: int, factor: float, confidence: float, share_ratio: float,
+                fault: str | None = None) -> dict[str, Any]:
+    """The tail test over recorded samples of one run, or of two runs pooled to confirm a first miss.
+
+    Every sample was timed after both arms were served. A failed reference call is an instrument fault, so the
+    door is `unknown`. A failed or timed-out candidate call counts as a call above T x factor: a candidate is
+    never judged better for failing than for being slow.
+    """
+    if fault is None and any(sample["arm"] == "reference" and sample["outcome"] != "ok" for sample in samples):
+        fault = "reference-call-failed"
+    reference = [sample["elapsed_ms"] for sample in samples if sample["arm"] == "reference"]
+    candidate = [sample["elapsed_ms"] if sample["outcome"] == "ok" else math.inf
+                 for sample in samples if sample["arm"] == "candidate"]
+    verdict = tail_verdict(reference, candidate, minimum=minimum, factor=factor, confidence=confidence,
+                           share_ratio=share_ratio, fault=fault)
+    verdict["candidate_failed"] = sum(value == math.inf for value in candidate)
+    return verdict
+
+
+def judge(instrument: dict, door: str, samples: list[dict], *, fault: str | None = None,
+          minimum: int | None = None) -> dict[str, Any]:
     """The verdict block of one door's verdict document, from its recorded samples."""
     series = instrument["series"]
     arms = {arm: [sample for sample in samples if sample["arm"] == arm] for arm in ("reference", "candidate")}
-    if fault is None and any(sample["outcome"] != "ok" for sample in samples):
-        # A refused or failed call is an instrument fault, not a fast or slow sample.
-        fault = "call-failed"
-    verdict = tail_verdict(
-        [sample["elapsed_ms"] for sample in arms["reference"] if sample["outcome"] == "ok"],
-        [sample["elapsed_ms"] for sample in arms["candidate"] if sample["outcome"] == "ok"],
-        minimum=series["minimum_samples"], factor=instrument["factor"], confidence=instrument["confidence"],
-        share_ratio=series["miss_share_ratio"], fault=fault,
-    )
+    verdict = sample_test(samples, minimum=minimum or series["minimum_samples"], factor=instrument["factor"],
+                          confidence=instrument["confidence"], share_ratio=series["miss_share_ratio"], fault=fault)
     after_write = [sample for sample in samples if sample.get("after_write")]
     return {
         **verdict,
@@ -204,6 +249,19 @@ def judge(instrument: dict, door: str, samples: list[dict], *, fault: str | None
         "bars": door_bars(instrument, door),
         "after_write_share": len(after_write) / len(samples) if samples else None,
     }
+
+
+def read_verdict(document: Any) -> dict[str, Any]:
+    """A verdict document as agents and the release cut read it: `met` passes, `missed` fails, `unknown` is unjudged.
+
+    A document of another schema, or with no door or verdict from the closed set, reads as `unknown` for its door,
+    never as a pass.
+    """
+    if not isinstance(document, dict) or not isinstance(document.get("door"), str):
+        return {"door": None, "verdict": UNKNOWN, "reason": "unreadable"}
+    if document.get("schema_version") != SCHEMA_VERSION or document.get("verdict") not in VERDICTS:
+        return {"door": document["door"], "verdict": UNKNOWN, "reason": "unreadable"}
+    return document
 
 
 # --- MCP over HTTP, stdlib only ----------------------------------------------------
@@ -288,7 +346,7 @@ def tool_outcome(result: dict) -> tuple[str, dict]:
     error = data.get("error")
     if data.get("success") is False or isinstance(error, dict):
         code = error.get("code") if isinstance(error, dict) else None
-        return ("warming" if code and "WARMING" in str(code) else "refused"), data
+        return ("warming" if code == WARMING_CODE else "refused"), data
     return "ok", data
 
 
@@ -839,12 +897,16 @@ def time_door(arms: dict[str, Arm], door: str, cases: list[dict], instrument: di
         # Only the arm being timed runs; the other is stopped so it cannot take the runner's CPU.
         for other, arm in arms.items():
             (arm.resume if other == name else arm.pause)()
+        started = time.perf_counter()
         try:
             if entry["surface"] == "hook":
                 return hooks[name].call(case)
             elapsed, result = arms[name].client.call(entry["tool"], case)
         except (TimeoutError, OSError) as error:
-            raise MeasurementRefused(f"door-call-{type(error).__name__}", phase="measure") from error
+            if name != "candidate":
+                raise MeasurementRefused(f"door-call-{type(error).__name__}", phase="measure") from error
+            # Both arms are served: a candidate that times out or drops the call is timed as a failed call.
+            return (time.perf_counter() - started) * 1000, f"call-{type(error).__name__}", {}
         outcome, data = tool_outcome(result)
         return elapsed, outcome, sample_fields(data)
 
@@ -923,8 +985,8 @@ def server_summary(samples: list[dict]) -> dict[str, Any]:
 
 
 def verdict_document(instrument: dict, door: str, header: dict, samples: list[dict],
-                     *, fault: str | None = None, phase: str | None = None) -> dict:
-    judged = judge(instrument, door, samples, fault=fault)
+                     *, fault: str | None = None, phase: str | None = None, minimum: int | None = None) -> dict:
+    judged = judge(instrument, door, samples, fault=fault, minimum=minimum)
     return {
         "schema_version": SCHEMA_VERSION, "door": door, "verdict": judged.pop("verdict"),
         **header, "fault_phase": phase if fault else None, "test": judged,
@@ -941,13 +1003,16 @@ def run_series(args: argparse.Namespace, emit) -> list[dict]:
         raise SystemExit(f"unknown door: {', '.join(unknown)}")
     profile = instrument["profile"]
     candidate_source = (args.candidate_source or ROOT).resolve()
+    # A local run judges at its own, smaller sample count; its documents say so and never count for a cut.
+    minimum = args.samples if args.local else None
     header = {
         "instrument": {"digest": instrument["digest"], "contract_revision": instrument["contract_revision"],
                        "tag": args.instrument_tag, "hook_budget_constant_s": instrument["hook_budget_seconds"]},
         "candidate": candidate_identity(candidate_source),
-        "reference": {"tag": args.reference_tag, "commit": None},
+        "reference": {"tag": args.reference, "commit": None},
         "read_engine": args.read_engine,
-        "reduced": bool(args.pages or args.samples),
+        "local": bool(args.local),
+        "reduced": bool(args.pages or args.samples or args.local),
         "runner": {"cpus": len(os.sched_getaffinity(0)), "python": sys.version.split()[0]},
     }
     import contextlib
@@ -959,7 +1024,7 @@ def run_series(args: argparse.Namespace, emit) -> list[dict]:
         arms: dict[str, Arm] = {}
         try:
             # The candidate checkout holds the tags; an armed instrument runs from an extracted tree without them.
-            reference_tag = args.reference_tag or latest_release_tag(candidate_source)
+            reference_tag = args.reference or latest_release_tag(candidate_source)
             header["reference"] = {"tag": reference_tag,
                                    "commit": git_text(candidate_source, "rev-list", "-n", "1", reference_tag)}
             base = extract_release(candidate_source, reference_tag, scratch)
@@ -989,8 +1054,8 @@ def run_series(args: argparse.Namespace, emit) -> list[dict]:
         except MeasurementRefused as refused:
             for arm in arms.values():
                 arm.stop()
-            refusals = [verdict_document(instrument, door, header, [], fault=refused.code, phase=refused.phase)
-                        for door in doors]
+            refusals = [verdict_document(instrument, door, header, [], fault=refused.code, phase=refused.phase,
+                                         minimum=minimum) for door in doors]
             for document in refusals:
                 emit(document)
             return refusals
@@ -1004,10 +1069,10 @@ def run_series(args: argparse.Namespace, emit) -> list[dict]:
                                         warmup=profile["warmup_calls"])
                 except MeasurementRefused as refused:
                     documents.append(verdict_document(instrument, door, header, [], fault=refused.code,
-                                                      phase=refused.phase))
+                                                      phase=refused.phase, minimum=minimum))
                     emit(documents[-1])
                     continue
-                documents.append(verdict_document(instrument, door, header, samples))
+                documents.append(verdict_document(instrument, door, header, samples, minimum=minimum))
                 emit(documents[-1])
                 progress(f"door-done door={door} verdict={documents[-1]['verdict']}")
                 for arm in arms.values():
@@ -1018,10 +1083,49 @@ def run_series(args: argparse.Namespace, emit) -> list[dict]:
     return documents
 
 
+LOCAL_HELP = """\
+Local mode (--local) is the scoreboard an agent climbs while it works. One command judges the
+working tree against a reference for one door (--door, repeatable) or every door, and writes
+the same verdict documents as CI to --output: `verdict` is `met` (pass), `missed` (fail) or
+`unknown` (not judged), under a `schema_version` field. The reference is --reference (a tag or
+a commit), or by default each door's armed tag `recall-ratchet/<door>`, or the latest release
+for a door that is not armed. A local run is short: it takes the profile's `local` pages and
+samples, judges at that sample count, and marks each document `local`, so a release cut never
+counts it. Exit status: 0 when every door met, 1 when any door missed, 2 when any door is
+unknown and none missed.
+
+  .venv/bin/python -I scripts/recall_door_series.py --local --door read_page --output /tmp/doors
+"""
+
+
+def local_groups(args: argparse.Namespace, doors: list[str]) -> dict[str | None, list[str]]:
+    """The doors of a local run grouped by reference: the named one, else each door's armed reference."""
+    if args.reference:
+        return {args.reference: doors}
+    import recall_ratchet  # the one reader of the armed tags; the armed instrument itself never needs it
+
+    armed = recall_ratchet.armed_doors((args.candidate_source or ROOT).resolve())
+    groups: dict[str | None, list[str]] = {}
+    for door in doors:
+        groups.setdefault((armed.get(door) or {}).get("reference"), []).append(door)
+    return groups
+
+
+def exit_status(documents: list[dict]) -> int:
+    """A local run's exit status, read with the parser the release cut uses."""
+    verdicts = [read_verdict(document)["verdict"] for document in documents]
+    if MISSED in verdicts:
+        return EXIT_MISSED
+    return EXIT_UNKNOWN if UNKNOWN in verdicts or not verdicts else EXIT_MET
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog=LOCAL_HELP,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--door", action="append", help="a door to time; repeat for more (default: every door)")
-    parser.add_argument("--reference-tag", help="the reference release (default: the latest release)")
+    parser.add_argument("--reference", "--reference-tag", dest="reference",
+                        help="the reference arm, a tag or a commit (default: the latest release; "
+                             "in local mode, each door's armed tag)")
     parser.add_argument("--instrument-tag", help="the armed tag this instrument came from, recorded in each verdict")
     parser.add_argument("--candidate-source", type=Path, help="the candidate tree (default: this checkout)")
     parser.add_argument("--candidate-python", help="the candidate's interpreter (default: this one)")
@@ -1030,27 +1134,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True, help="directory for one <door>.json per door")
     parser.add_argument("--scratch", type=Path, help="parent directory of the run's scratch")
     parser.add_argument("--keep-scratch", action="store_true", help="keep the arms' roots and logs after the run")
+    parser.add_argument("--local", action="store_true",
+                        help="a short local run for the working tree, with an exit status per verdict (see below)")
     parser.add_argument("--pages", type=int, help="reduced run: base pages instead of the profile's")
     parser.add_argument("--samples", type=int, help="reduced run: samples per door instead of the profile's")
     args = parser.parse_args(argv)
+    instrument_doors = list(load_instrument(ROOT)["doors"])
+    doors = args.door or instrument_doors
+    if args.local:
+        local = load_instrument(ROOT)["profile"]["local"]
+        args.pages, args.samples = args.pages or local["pages"], args.samples or local["samples"]
     args.output.mkdir(parents=True, exist_ok=True)
     # A job timeout sends SIGTERM: exit through the arms' cleanup and leave a verdict for every door.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    written: set[str] = set()
+    written: dict[str, dict] = {}
 
     def emit(document: dict) -> None:
-        (args.output / f"{document['door']}.json").write_text(json.dumps(document, indent=1), encoding="utf-8")
-        written.add(document["door"])
-        print(f"{document['door']}: {document['verdict']}", flush=True)
+        path = args.output / f"{document['door']}.json"
+        path.write_text(json.dumps(document, indent=1), encoding="utf-8")
+        written[document["door"]] = document
+        print(f"{document['door']}: {document['verdict']} ({path})", flush=True)
 
     try:
-        run_series(args, emit)
+        groups = local_groups(args, doors) if args.local else {args.reference: doors}
+        for reference, group in groups.items():
+            run_series(argparse.Namespace(**{**vars(args), "door": group, "reference": reference}), emit)
     finally:
-        for door in args.door or list(load_instrument(ROOT)["doors"]):
+        for door in doors:
             if door not in written:
-                emit({"schema_version": SCHEMA_VERSION, "door": door, "verdict": UNKNOWN,
+                emit({"schema_version": SCHEMA_VERSION, "door": door, "verdict": UNKNOWN, "local": bool(args.local),
                       "fault_phase": "terminated", "test": {"reason": "terminated"}, "samples": []})
-    return 0
+    return exit_status([written[door] for door in doors]) if args.local else 0
 
 
 if __name__ == "__main__":

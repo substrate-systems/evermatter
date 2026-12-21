@@ -144,6 +144,26 @@ corpus is 198 chunk vectors — so treat the absolute ms as a floor, not a
 representative production figure; the per-lane curve below shows how cost grows
 with corpus size.
 
+## Recall door scoreboard
+
+`scripts/recall_door_series.py` times the six recall doors over HTTP: the candidate tree against a reference arm,
+call by call on one machine. Each door gets one verdict document, `<door>.json`. The `verdict` field is `met`
+(pass), `missed` (fail) or `unknown` (not judged), and `schema_version` names the document's shape. The release
+cut, the nightly series and agents read the documents with the same parser, `read_verdict`.
+
+To score your working tree against the armed reference:
+
+1. Run `uv sync` in the worktree.
+2. Run `.venv/bin/python -I scripts/recall_door_series.py --local --door read_page --output <directory>`.
+3. Read the exit status: 0 when every door met, 1 when any door missed, 2 when any door is unknown and none missed.
+
+Expected result: one `<door>.json` per door in the output directory, each marked `"local": true`.
+
+Leave out `--door` to score every door. Add `--reference <tag or commit>` to choose the reference arm. Without it,
+each door uses the reference of its `recall-ratchet/<door>` tag, or the latest release when the door is not armed.
+A local run takes the profile's smaller `local` page and sample counts, so it is quicker and less certain than the
+nightly run. The release cut rejects a local document. `--help` lists every option.
+
 ## Per-lane latency vs. corpus scale
 
 The aggregate latency in the results table is measured on the ~200-vector fixture

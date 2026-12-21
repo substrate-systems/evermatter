@@ -80,14 +80,55 @@ def test_too_few_samples_is_unknown_even_when_the_candidate_is_far_slower():
     assert verdict["reason"] == "too-few-samples"
 
 
-def test_a_failed_call_makes_the_door_unknown_not_fast():
-    # A refused call returns quickly; counting it as a sample would make a broken candidate look fast.
+def test_candidate_calls_that_only_time_out_are_a_miss_not_unknown():
+    # A timed-out call ends fast in the record; judged as `unknown`, a candidate that hangs would ship.
     count = MINIMUM + 40
     samples = recorded(service_latencies(count, seed=9), service_latencies(count, seed=10))
-    samples[1]["outcome"] = "refused"
+    for row in samples[1::12]:
+        row.update(outcome="call-TimeoutError", elapsed_ms=1.0)
+    verdict = series.judge(INSTRUMENT, "query_records", samples)
+    assert verdict["verdict"] == series.MISSED
+    assert verdict["candidate_failed"] == len(samples[1::12])
+
+
+def test_a_failed_candidate_call_weighs_as_much_as_a_slow_one():
+    count = MINIMUM + 40
+    failed = recorded(service_latencies(count, seed=9), service_latencies(count, seed=10))
+    slow = [dict(row) for row in failed]
+    failed[1].update(outcome="call-ConnectionResetError", elapsed_ms=1.0)
+    slow[1].update(elapsed_ms=10 ** 6)
+    left, right = series.judge(INSTRUMENT, "read_page", failed), series.judge(INSTRUMENT, "read_page", slow)
+    assert left["share_candidate_above_t_factor"] == right["share_candidate_above_t_factor"]
+    assert left["verdict"] == right["verdict"]
+
+
+def test_a_failed_reference_call_is_unknown_since_it_breaks_t():
+    count = MINIMUM + 40
+    samples = recorded(service_latencies(count, seed=9), service_latencies(count, seed=10))
+    samples[0]["outcome"] = "call-TimeoutError"
     verdict = series.judge(INSTRUMENT, "query_records", samples)
     assert verdict["verdict"] == series.UNKNOWN
-    assert verdict["reason"] == "call-failed"
+    assert verdict["reason"] == "reference-call-failed"
+
+
+@pytest.mark.parametrize("change", [{"schema_version": 0}, {"verdict": "pass"}, {"door": None}])
+def test_a_document_of_another_schema_reads_as_unknown_never_as_a_pass(change):
+    document = series.verdict_document(INSTRUMENT, "read_page", {}, [], fault="worker-exited") | {"verdict": "met"}
+    assert series.read_verdict(document)["verdict"] == series.MET
+    assert series.read_verdict(document | change)["verdict"] == series.UNKNOWN
+
+
+def test_a_local_run_exits_on_the_worst_door_it_judged():
+    # Agents branch on the exit status; a missed door must not hide behind an unknown one, and no verdict is no pass.
+    def documents(*verdicts):
+        return [{"schema_version": series.SCHEMA_VERSION, "door": f"door-{index}", "verdict": verdict}
+                for index, verdict in enumerate(verdicts)]
+
+    assert series.exit_status(documents(series.MET, series.MET)) == series.EXIT_MET
+    assert series.exit_status(documents(series.MET, series.UNKNOWN)) == series.EXIT_UNKNOWN
+    assert series.exit_status(documents(series.UNKNOWN, series.MISSED)) == series.EXIT_MISSED
+    assert series.exit_status([]) == series.EXIT_UNKNOWN
+    assert series.exit_status([{"door": "read_page", "verdict": series.MET}]) == series.EXIT_UNKNOWN
 
 
 def test_a_failed_start_is_unknown_with_its_phase():

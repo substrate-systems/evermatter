@@ -71,5 +71,9 @@
     "read_page": 220,
     "bootstrap": 220,
     "query_records": 220
+  },
+  "local": {
+    "pages": 500,
+    "samples": 120
   }
 }
