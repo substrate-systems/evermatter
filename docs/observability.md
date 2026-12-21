@@ -641,9 +641,11 @@ which is exactly the visibility that makes the unsynced append safe.
 ### Rotation
 
 Unlike `queries.jsonl` and its siblings, the ledger keeps a bounded live file:
-past `EVERMATTER_CALL_LEDGER_ROTATE_BYTES` (default 8MB) the oldest rows beyond
-`EVERMATTER_CALL_LEDGER_KEEP_ROWS` (default 2000) move byte-exact into a
-content-addressed `ledger-archive/ledger-<hash>.jsonl`. `sequence` does not
+past `EVERMATTER_CALL_LEDGER_ROTATE_BYTES` (default 8MB) the oldest rows move
+byte-exact into a content-addressed `ledger-archive/ledger-<hash>.jsonl`. The
+newest rows stay, at most `EVERMATTER_CALL_LEDGER_KEEP_ROWS` (default 2000) and
+only while they fit in half the size limit, so the next call does not rotate
+again. `sequence` does not
 reset and the chain spans the boundary. Archive filenames are content-addressed,
 so they say nothing about age — every reader orders segments by the `sequence`
 the rows carry. Archives are not pruned automatically.
