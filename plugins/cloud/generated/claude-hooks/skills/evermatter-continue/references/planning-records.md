@@ -73,6 +73,14 @@ holds only the rows you may read and cannot show whether others exist: never tel
 or offer a readable row as the one they asked about, and when an entry they ask for does not appear, say it is not
 available to you.
 
+**A calculation that is asked for again.** Save it once as a view on the collection it is about:
+`manage_memory(operation="records.save_view", arguments={"collection": ..., "name": "cost_per_kg", "sql": "SELECT
+... FROM \"ref:<collection id>\"", "description": ...})`, naming every table by its `ref:` alias. Later, read it
+with `query_records(collection=..., options={"view": "cost_per_kg"})`, or as the table `"cost_per_kg@<title>"` in
+another statement, rather than computing it again: every session then reads the same formula over the current rows.
+A view you save unasked carries `"automatic": true`. Under `silent` it is saved; otherwise it is refused with the
+view to propose, and after the user confirms you send the save without `automatic`.
+
 An empty ordinary search does not establish that no matching Record exists. If inspection or a query refuses,
 report that unavailable boundary, not absence. The server checks the row version and the collection state, and a
 stale id refuses with the current one. Preserve provenance and verify the updated row. Do not infer that a
