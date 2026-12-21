@@ -10357,7 +10357,7 @@ def op_observe_memory(
         `after_hash` as the next `expected_hash`.
     """
     raw_path = str(path or "").strip()
-    if (outside := _observation_absolute_path_refusal(raw_path)) is not None:
+    if (outside := _observation_path_refusal(raw_path)) is not None:
         raise outside
 
     refusal = observe_memory_module.argument_refusal({
@@ -18424,8 +18424,11 @@ def save_custody(command: Command, arguments: Mapping[str, Any]) -> operation_en
     return operations.custody(action, arguments)
 
 
-def _observation_absolute_path_refusal(raw_path: str) -> ValueError | None:
-    """The refusal for an `observe_memory` path that names a place outside the KB, from the spelling alone."""
+def _observation_path_refusal(raw_path: str) -> ValueError | None:
+    """The refusal for an `observe_memory` path that names a place outside the KB, or a reference that names
+    no page, from the spelling alone."""
+    if (not_a_note := page_names_module.non_page_reference_refusal(raw_path)) is not None:
+        return not_a_note
     if (
         raw_path.startswith(("/", "\\"))
         or Path(raw_path).is_absolute()
@@ -18456,7 +18459,7 @@ def _arguments_with_defaults(operation: Callable[..., Any], arguments: Mapping[s
 
 def _observation_argument_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
     arguments = _arguments_with_defaults(op_observe_memory, arguments)
-    if (outside := _observation_absolute_path_refusal(str(arguments.get("path") or "").strip())) is not None:
+    if (outside := _observation_path_refusal(str(arguments.get("path") or "").strip())) is not None:
         return outside
     error = observe_memory_module.argument_refusal(arguments, vault_root=vault_root)
     if error is None:

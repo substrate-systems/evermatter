@@ -254,6 +254,21 @@ def test_a_save_during_a_long_hold_comes_back_queued_and_lands_once_after_it(
     assert len(_pages_titled(vault, "Queued save 1")) == 1
 
 
+def test_a_queued_create_note_answer_names_the_note_by_the_title_the_caller_gave(
+    vault: Path, managers, drainer
+) -> None:
+    """Defect: the answer carried only the queued reference, so a caller holding several receipts could not tell
+    which note each one was for."""
+    _writer, holder = managers
+    with _Hold(holder, vault):
+        first = _send(_command("remember"), vault, _remember_kwargs(vault, 1))
+        second = _send(_command("remember"), vault, _remember_kwargs(vault, 2), scope="principal:session-b")
+    assert [first["queued_write"]["title"], second["queued_write"]["title"]] == ["Queued save 1", "Queued save 2"]
+    assert "\u201cQueued save 1\u201d" in first["user_summary"]
+    _wait_for_state(vault, first["queued_write"]["ref"], "applied")
+    _wait_for_state(vault, second["queued_write"]["ref"], "applied")
+
+
 def test_a_stop_during_a_replay_that_waits_on_a_busy_boundary_ends_promptly_and_loses_nothing(
     vault: Path, managers, drainer
 ) -> None:
@@ -3373,6 +3388,30 @@ def test_an_observation_of_an_unknown_note_is_refused_behind_a_queued_note_that_
         with pytest.raises((ValueError, OpError)) as refused:
             _send(_command("observe_memory"), vault, call, scope="principal:session-b")
         assert _code_and_message(refused.value)[0] == _code_and_message(committed.value)[0] == "NOT_FOUND"
+        assert [item["ref"] for item in _queue_listing(vault)] == [note]
+    finally:
+        paused.set()
+    _wait_for_state(vault, note, "applied")
+
+
+def test_an_observation_that_names_a_queued_save_by_its_reference_is_refused_as_not_a_note_and_never_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the reference a queued create_note answers with, passed as the observation's note, was answered
+    NOT_FOUND ("no note has that title or path") or queued to fail so, though the caller had the note's reference
+    kind wrong. It is refused at the call as INVALID_REFERENCE and names the input that names a note."""
+    _writer, holder = managers
+    _warm_the_corpus(vault)
+    note, paused = _queue_a_note_and_hold_the_replay(vault, holder, monkeypatch, 8)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command("observe_memory"), vault, {**_ADD_TO_THE_FLAG_PAGE, "path": note},
+                  scope="principal:session-b")
+        code, message = _code_and_message(refused.value)
+        assert code == "INVALID_REFERENCE"
+        assert "queued save's reference, not a note" in message
+        assert "evermatter://memory/<id> (read_page returns it), its title or its path" in message
+        assert "wait until its receipt says it is applied" in message
         assert [item["ref"] for item in _queue_listing(vault)] == [note]
     finally:
         paused.set()
