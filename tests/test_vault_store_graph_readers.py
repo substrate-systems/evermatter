@@ -2054,14 +2054,14 @@ def test_stored_dimension_resolves_an_unreturned_author_without_parsing_its_page
     real_span = call_spans.span
 
     @contextlib.contextmanager
-    def observing_span(name, fields=None):
+    def observing_span(name, fields=None, **options):
         nonlocal phase, prepared
         family = name in {"dimension.prepare", "dimension.display"}
         if family:
             phase += 1
             prepared += 1
         try:
-            with real_span(name, fields) as measured:
+            with real_span(name, fields, **options) as measured:
                 yield measured
         finally:
             if family:

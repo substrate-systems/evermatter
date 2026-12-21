@@ -528,8 +528,8 @@ intervals than it keeps carries `unspanned_unknown`, the number of such runs, an
 leaves their time out of `unspanned_ms`. `command.leaf` carries `outside_body_ms`:
 the leaf's milliseconds outside its `command.body`, the dispatcher's own share. A
 retried leaf counts each body once. Other recorded spans, such as
-`lexical.publication_wait`, never carry the field, so its absence there says
-nothing about the deadline.
+`lexical.publication_wait`, never carry `past_deadline_ms`, so its absence there
+says nothing about the deadline.
 Nested stage measurements overlap; do not add them. These fields do not change
 public wall-time diagnostics. Outside MCP, recall does not sample this CPU clock.
 Missing CPU fields leave consumption unknown.
