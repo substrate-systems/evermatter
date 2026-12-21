@@ -26,5 +26,5 @@ A person on Evermatter Cloud sets involvement to `maximal` and saving without as
 ## Impact
 
 - `src/evermatter/cloud_plugins.py`, `plugins/cloud/definition.json`, `plugins/cloud/generated/`, the marketplace files, `README.md`, `docs/ai-assistant-guide.md`, `docs/cloud-plugin-distribution.md`, `src/evermatter/install_hook.py`.
-- `plugins/claude-code/hooks/evermatter_retrieve_nudge.py`, `evermatter_capture_nudge.py`, `evermatter_continuation_checkpoint.py` (the hook scripts shared by every edition).
-- Real-client proof: fresh Codex sessions with only the shipped edition, before merge, against Cloud with a test account.
+- `plugins/claude-code/hooks/evermatter_retrieve_nudge.py`, `evermatter_capture_nudge.py`, `evermatter_continuation_checkpoint.py`, `evermatter_tool_result.py` (the hook scripts shared by every edition), and `src/evermatter/command_surface.py` as the source of the listing tool lines.
+- Real-client proof before merge, against the Cloud canary test account, with only the shipped edition: Codex, the Antigravity CLI and Grok Build on the laptop, and one Claude Code session.

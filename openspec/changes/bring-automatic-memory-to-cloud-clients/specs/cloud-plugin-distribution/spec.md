@@ -42,7 +42,7 @@ The README, the assistant guide and the Cloud plugin distribution guide SHALL na
 
 #### Scenario: A Grok Build Cloud user follows the README
 - **WHEN** a person reads the Grok Build section for Evermatter Cloud
-- **THEN** it gives the pinned install step with `--trust`, and says that recall rests on the skill and the server's instructions while the hooks check saves
+- **THEN** it gives the pinned install step with `--trust`, the enable step, and says that recall rests on the skill and the server's instructions while the hooks check saves
 
 ### Requirement: Antigravity has a Cloud plugin
 
@@ -52,25 +52,21 @@ The Cloud plugin build SHALL produce an `antigravity` edition: an Agent Plugin w
 - **WHEN** a person installs the `antigravity` edition at a release
 - **THEN** the hooks that run are that release's hooks
 
-### Requirement: Antigravity injects the activation text once per person turn
+### Requirement: Antigravity carries the activation text on every person turn
 
-The `antigravity` edition SHALL inject the activation text once per person turn of a root conversation, and never in a subagent's conversation.
+The `antigravity` edition SHALL carry the activation text in an always-on plugin rule generated from the hook script's text, and its `Stop` hook SHALL act only in the root conversation.
 
 #### Scenario: A turn with several model calls
 - **WHEN** one person message leads to three model calls
-- **THEN** only the first carries the activation text
+- **THEN** the turn sees the activation text through the rule, and the root conversation's Stop records one turn mark
 
-#### Scenario: An identical repeated message
-- **WHEN** the person sends the same message twice in a row
-- **THEN** each of the two turns carries the activation text once
-
-#### Scenario: A subagent
-- **WHEN** the agent starts a subagent
-- **THEN** the subagent's model calls carry no activation text and its Stop asks nothing
+#### Scenario: A subagent's save
+- **WHEN** a subagent saves through an Evermatter tool
+- **THEN** the write counts for the root conversation, and the subagent's Stop asks nothing
 
 #### Scenario: A cancelled turn
-- **WHEN** the person cancels a turn and sends a new message
-- **THEN** the cancelled turn's Stop asks nothing, and the new turn carries the activation text once
+- **WHEN** the person cancels a turn
+- **THEN** its Stop records no turn mark and asks nothing
 
 ### Requirement: Grok Build has a Cloud plugin
 
@@ -82,8 +78,8 @@ The Cloud plugin build SHALL produce a `grok` edition: a Grok Build plugin with 
 
 ### Requirement: Directory listings describe what the tools do
 
-The Claude and OpenAI directory editions SHALL describe every tool that saves, edits, deletes, shares or exports, uploads or downloads, and SHALL state how recordings of other people are handled.
+The Claude and OpenAI directory editions SHALL describe every tool that saves, edits, deletes, shares or exports, uploads or downloads, generated from the command surface, and SHALL state how recordings and enrolled voices of other people are handled.
 
 #### Scenario: A reviewer reads the listing
 - **WHEN** a store reviewer reads the README, manifest or connector text
-- **THEN** each tool that sends or deletes is named with what it does, and the recordings statement is present
+- **THEN** each tool that saves, edits, deletes, shares or exports, uploads or downloads is named with what it does, and the recordings and voice-enrolment statement is present
