@@ -486,7 +486,8 @@ def test_a_busy_undeclared_record_value_is_kept_without_a_candidate_and_never_qu
         paused.set()
     _wait_for_state(vault, first, "applied")
     assert (refused.value.code, "held" in refused.value.details) == ("SCHEMA_ENUM", False)
-    assert "nothing is held" not in refused.value.remediation
+    # The direct call's remediation, which this refusal carries, may be none: the message names the declared values.
+    assert "nothing is held" not in (refused.value.remediation or "")
     assert [(row["command"], row["arguments"]) for row in _kept_rows(vault)] == [("record_memory", call)]
 
 
