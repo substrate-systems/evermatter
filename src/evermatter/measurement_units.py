@@ -9,6 +9,7 @@ the number the field stores, rounded once by the one rule in `_round`.
 
 from __future__ import annotations
 
+import difflib
 import math
 import sys
 from collections.abc import Mapping
@@ -24,6 +25,11 @@ PACK = "measurement-units.yaml"
 #: Digits kept below the source's last digit, converted: a conversion cannot know more than its source, but two more
 #: keep a round trip through a coarser unit from losing what the source said.
 EXTRA_DIGITS = 2
+#: The most units an unknown unit's refusal offers as what the writer may have meant.
+NEAR_MATCHES = 3
+#: How a writer gets a unit that the vocabulary lacks; every refusal of an unknown unit ends with it.
+ADD_UNIT = (f"a unit the vocabulary lacks is added to the vault overlay _Schema/{PACK} with its symbol, quantity, "
+            "factor and offset")
 
 
 class UnitError(ValueError):
@@ -43,6 +49,12 @@ class Unit:
     offset: Fraction
     label: str
     aliases: tuple[str, ...]
+    spellings: tuple[str, ...] = ()
+
+    @property
+    def exact(self) -> tuple[str, ...]:
+        """What names this unit only as written, case and all: its symbol and its other spellings."""
+        return (self.symbol, *self.spellings)
 
 
 def registry_path(root: Path) -> Path:
@@ -59,22 +71,51 @@ def _rational(value: object, name: str) -> Fraction:
             f"INVALID_MEASUREMENT_UNIT: {name} {value!r} is not a rational such as \"1/1000\"") from None
 
 
+def _short_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and value == value.strip() and len(value) <= 16
+
+
+def _exact(entry: registry.Entry) -> tuple[str, ...]:
+    spellings = entry.attributes.get("spellings") or ()
+    return (entry.attributes.get("symbol"), *(spellings if isinstance(spellings, list) else ()))
+
+
+def _folded(names) -> set[str]:
+    return {token for token in map(registry.token, names) if token}
+
+
 def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None:
     attributes = entry.attributes
-    symbol, quantity = attributes.get("symbol"), attributes.get("quantity")
-    if not isinstance(symbol, str) or not symbol.strip() or symbol != symbol.strip() or len(symbol) > 16:
+    symbol, quantity, spellings = attributes.get("symbol"), attributes.get("quantity"), attributes.get("spellings", [])
+    if not _short_text(symbol):
         raise registry.RegistryError("INVALID_MEASUREMENT_UNIT: symbol is short text without surrounding spaces")
+    if not isinstance(spellings, list) or not all(_short_text(spelling) for spelling in spellings):
+        raise registry.RegistryError("INVALID_MEASUREMENT_UNIT: spellings is a list of short texts, such as [mL]")
     if not isinstance(quantity, str) or not registry.token(quantity) or len(quantity) > 64:
         raise registry.RegistryError("INVALID_MEASUREMENT_UNIT: quantity names what the unit measures, such as mass")
     if _rational(attributes.get("factor"), "factor") <= 0:
         raise registry.RegistryError("INVALID_MEASUREMENT_UNIT: factor is greater than zero")
     _rational(attributes.get("offset"), "offset")
-    # Symbols are compared exactly, so `mg` and `Mg` are two units; the folded tokens of keys and aliases are the
-    # registry's own collision check.
-    other = next((key for key, found in entries.items()
-                  if key != entry.key and found.attributes.get("symbol") == symbol), None)
-    if other is not None:
-        raise registry.RegistryError(f"INVALID_MEASUREMENT_UNIT: symbol {symbol!r} is already the symbol of {other}")
+    # A symbol or spelling matches only exactly, so `mg` and `Mg` are two units. A name matches folded, so no alias
+    # may fold onto any symbol or spelling (`mL` as an alias would take `ML`, a megalitre), and no key or label onto
+    # another unit's: a case variant of a symbol belongs in `spellings`. The registry checks names against names.
+    own, aliases, names = _exact(entry), _folded(entry.aliases), _folded((entry.key, entry.label))
+    for key, other in entries.items():
+        if key == entry.key:
+            continue
+        taken = set(own) & set(_exact(other))
+        if taken:
+            raise registry.RegistryError(
+                f"INVALID_MEASUREMENT_UNIT: {sorted(taken)[0]!r} is already a symbol or spelling of {key}")
+        if (aliases | names) & _folded(_exact(other)) or _folded(own) & _folded(
+                (*other.aliases, other.key, other.label)):
+            raise registry.RegistryError(
+                f"INVALID_MEASUREMENT_UNIT: {entry.key} has a name that folds onto a symbol or spelling of {key}, or "
+                f"the reverse; write a case variant of a symbol in spellings")
+    if aliases & _folded(own):
+        raise registry.RegistryError(
+            f"INVALID_MEASUREMENT_UNIT: an alias of {entry.key} folds onto its own symbol or spelling, so every case "
+            "variant of that symbol would match it; write the variant in spellings")
 
 
 SPEC = registry.RegistrySpec(
@@ -83,7 +124,7 @@ SPEC = registry.RegistrySpec(
     overlay=registry_path,
     adapter=registry.FixedPackAdapter(PACK, lambda: SPEC, _check),
     fields=frozenset({"label", "description", "aliases", "status", "attributes"}),
-    attributes=frozenset({"symbol", "quantity", "factor", "offset"}),
+    attributes=frozenset({"symbol", "quantity", "factor", "offset", "spellings"}),
     # Stored values were converted with these, so changing one would silently change what every stored value means.
     immutable=frozenset({"attributes.symbol", "attributes.quantity", "attributes.factor", "attributes.offset"}),
     # Agents meet units through a field's declaration and a refusal's candidates, not through the bootstrap.
@@ -94,7 +135,8 @@ SPEC = registry.RegistrySpec(
 def _unit(entry: registry.Entry) -> Unit:
     attributes = entry.attributes
     return Unit(entry.key, attributes["symbol"], attributes["quantity"], _rational(attributes["factor"], "factor"),
-                _rational(attributes["offset"], "offset"), entry.label or entry.key, tuple(entry.aliases))
+                _rational(attributes["offset"], "offset"), entry.label or entry.key, tuple(entry.aliases),
+                tuple(attributes.get("spellings") or ()))
 
 
 def units(vault_root: Path | None) -> Mapping[str, Unit]:
@@ -128,16 +170,17 @@ def shown(vault_root: Path | None, declared: Mapping[str, str]) -> dict[str, dic
 
 
 def resolve(vault_root: Path | None, named: object) -> Unit:
-    """The unit that a writer names: an exact symbol first, then a key, label or alias after folding.
+    """The unit that a writer names: an exact symbol or spelling first, then a key, label or alias after folding.
 
     A symbol never matches folded: `Mg` is not `mg`, and `K` is not `k`. A name that folds onto two units is
-    ambiguous and refused with both, never guessed.
+    ambiguous and refused with both, never guessed. An unknown unit is refused with the units whose names are
+    spelled closest and with how to add one.
     """
     if not isinstance(named, str) or not named.strip():
         raise UnitError("UNIT_INVALID", "unit is a unit's symbol or name, such as \"g\" or \"gram\"")
     found = units(vault_root)
     text = named.strip()
-    exact = [item for item in found.values() if item.symbol == text]
+    exact = [item for item in found.values() if text in item.exact]
     if len(exact) == 1:
         return exact[0]
     wanted = registry.token(text)
@@ -150,7 +193,23 @@ def resolve(vault_root: Path | None, named: object) -> Unit:
     if matches:
         raise UnitError("UNIT_AMBIGUOUS", f"unit {text!r} could mean several units: name one by its symbol",
                         tuple(sorted(item.symbol for item in matches)))
-    raise UnitError("UNIT_UNKNOWN", f"unit {text!r} is not a known unit")
+    near = _near(found, wanted)
+    # Closeness of spelling, not of meaning: the writer picks, so a calorie is never taken for a kilocalorie here.
+    meant = f"; the closest known units are {', '.join(f'{item.key} ({item.symbol})' for item in near)}" if near else ""
+    raise UnitError("UNIT_UNKNOWN", f"unit {text!r} is not a known unit{meant}; {ADD_UNIT}",
+                    tuple(item.symbol for item in near))
+
+
+def _near(found: Mapping[str, Unit], wanted: str) -> tuple[Unit, ...]:
+    """The units whose symbol, spelling or name folds closest to `wanted`, closest first."""
+    if not wanted:
+        return ()
+    named: dict[str, list[Unit]] = {}
+    for item in found.values():
+        for name in _folded((*item.exact, item.key, item.label, *item.aliases)):
+            named.setdefault(name, []).append(item)
+    close = difflib.get_close_matches(wanted, list(named), n=NEAR_MATCHES * 2)
+    return tuple(dict.fromkeys(item for name in close for item in named[name]))[:NEAR_MATCHES]
 
 
 def _source_decimal(value: object) -> Decimal:
@@ -298,8 +357,10 @@ def convert_values(vault_root: Path | None, fields: Mapping[str, object], values
             continue
         declared = getattr(spec, "unit", None)
         if declared is None:
-            raise UnitError("UNIT_NOT_DECLARED", f"field {name} declares no unit, so it takes a bare number; "
-                                                 "add `unit` to the field with a revise to write values with units")
+            raise UnitError("UNIT_NOT_DECLARED", f"field {name} declares no unit, so it takes a bare number; to keep "
+                                                 "this value with its unit, add a new field for it with `new_fields`, "
+                                                 "which takes the unit from `{value, unit}`, since a field that holds "
+                                                 "values never takes a unit")
         target = unit(vault_root, declared)
         if target is None:
             raise UnitError("UNIT_UNKNOWN", f"field {name} declares unit {declared!r}, which the vocabulary no longer holds")
@@ -310,8 +371,8 @@ def convert_values(vault_root: Path | None, fields: Mapping[str, object], values
             result = convert(value["value"], resolve(vault_root, value["unit"]), target,
                              integer=spec.type == "integer")
         except UnitError as error:
-            raise UnitError(error.code, f"field {name} holds {target.quantity} in {target.symbol}: {error.reason}",
-                            error.candidates) from None
+            raise UnitError(error.code, f"field {name} holds {target.quantity} in {target.key} ({target.symbol}): "
+                                        f"{error.reason}", error.candidates) from None
         converted[name] = result.stored
         if result.from_unit.key != target.key:
             notes.append(f"{name}: {result.note}")

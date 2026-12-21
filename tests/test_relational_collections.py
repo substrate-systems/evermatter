@@ -8,12 +8,15 @@ facade on a served store, the way `add_record` and `edit_record` reach it.
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import pytest
+import yaml
 from test_automatic_collection import WHY
 from test_automatic_collection import (
     silent_capture as silent_capture,  # noqa: F401 - autouse: capture is silent
 )
+from test_collection_store_governance import _record_writer
 from test_collection_store_s1_gate import A_PATH
 from test_collection_store_service import _retitle
 from test_collection_store_service import call as served_call
@@ -22,9 +25,12 @@ from test_collection_store_sqlite_only import PATH as SQLITE_PATH
 from test_collection_store_sqlite_only import READINGS
 from test_collection_store_sqlite_only import SQLITE as SQLITE_MANIFEST
 from test_collection_store_writer import CID
+from test_governance_egress import write_rule, write_scope
 
-from evermatter import automatic_collection, measurement_units
+from evermatter import automatic_collection, commands, measurement_units, writer_lease
 from evermatter.cli_ops import OpError
+from evermatter.governance.principal import request_scope
+from evermatter.vocabulary import registry
 
 CHILD = "Drying runs"
 
@@ -391,3 +397,158 @@ def test_a_unit_is_not_added_to_a_field_that_holds_values_even_when_its_units_li
 
     assert refused.value.as_public_dict()["code"] == "UNIT_CHANGE_REFUSED"
     assert count_unit(served) is None
+
+
+def test_a_case_variant_of_a_symbol_never_reaches_another_unit():
+    # Defect: the alias mL folded, so ML, a megalitre, was stored as millilitres, a billion times off.
+    assert [measurement_units.resolve(None, text).key for text in ("ml", "mL", "l", "L")] == [
+        "millilitre", "millilitre", "litre", "litre"]
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, "ML")
+
+    assert refused.value.code == "UNIT_UNKNOWN"
+
+
+@pytest.mark.parametrize("named", ["Calorie", "calorie"])
+def test_a_calorie_is_never_taken_for_a_kilocalorie(named):
+    # Defect: Calorie folded onto kilocalorie, and a calorie is a thousandth of a kilocalorie.
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, named)
+
+    assert refused.value.code == "UNIT_UNKNOWN"
+    assert {measurement_units.resolve(None, text).key for text in ("kcal", "kilocalorie")} == {"kilocalorie"}
+
+
+@pytest.mark.parametrize(("named", "key"), [("cup", "us-cup"), ("tbsp", "us-tablespoon"), ("tsp", "us-teaspoon"),
+                                            ("gallons", "us-gallon"), ("fl oz", "us-fluid-ounce")])
+def test_a_measure_that_differs_by_country_is_refused_bare_with_the_us_measure_it_could_mean(named, key):
+    # Defect: a bare cup or gallon was stored as a US one, and a UK or Australian measure differs by up to a third.
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, named)
+
+    assert refused.value.code == "UNIT_UNKNOWN" and key in refused.value.reason
+    assert measurement_units.resolve(None, measurement_units.units(None)[key].symbol).key == key
+
+
+def overlay(root, entries) -> None:
+    path = measurement_units.registry_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({"schema_version": 1, "entries": entries}, allow_unicode=True), encoding="utf-8")
+    registry.invalidate(root)
+
+
+STONE = {"label": "Stone", "attributes": {"symbol": "st", "quantity": "mass", "factor": "635029318/100000000",
+                                          "offset": "0"}}
+
+
+def test_a_vault_adds_a_unit_that_converts_like_a_shipped_one(tmp_path):
+    overlay(tmp_path, {"stone": STONE, "megalitre": {"label": "Megalitre", "attributes": {
+        "symbol": "ML", "quantity": "volume", "factor": "1000000", "offset": "0"}}})
+
+    assert registry.load(measurement_units.SPEC, tmp_path).findings == ()
+    stone = measurement_units.convert(2, measurement_units.resolve(tmp_path, "st"),
+                                      measurement_units.resolve(tmp_path, "kg"))
+    assert stone.stored == 12.7
+    assert [measurement_units.resolve(tmp_path, text).key for text in ("ML", "mL")] == ["megalitre", "millilitre"]
+
+
+@pytest.mark.parametrize(("entry", "taken"), [
+    ({"attributes": {**STONE["attributes"], "symbol": "g"}}, "gram"),
+    ({"attributes": {**STONE["attributes"], "spellings": ["mL"]}}, "millilitre"),
+    ({"aliases": ["KG"], "attributes": STONE["attributes"]}, "kilogram"),
+    ({"aliases": ["ST"], "attributes": STONE["attributes"]}, "stone"),
+], ids=["symbol", "spelling", "alias-folds-onto-another-symbol", "alias-folds-onto-its-own-symbol"])
+def test_an_overlay_unit_that_would_take_a_symbol_is_refused_and_the_pack_stays(tmp_path, entry, taken):
+    # A second unit on one symbol, or a name that folds onto one, would store a value in a unit the writer never meant.
+    overlay(tmp_path, {"stone": {"label": "Stone", **entry}})
+
+    findings = registry.load(measurement_units.SPEC, tmp_path).findings
+    assert len(findings) == 1 and taken in findings[0]["detail"]
+    assert "stone" not in measurement_units.units(tmp_path)
+    assert measurement_units.resolve(tmp_path, "g").key == "gram"
+
+
+def test_a_name_that_two_units_answer_to_is_refused_with_both(tmp_path):
+    # A vault unit labelled like a shipped one must not let the write pick either: the two differ by a factor of 7000.
+    overlay(tmp_path, {"grain": {"label": "Pound", "attributes": {
+        "symbol": "gr", "quantity": "mass", "factor": "6479891/100000000000", "offset": "0"}}})
+
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(tmp_path, "pound")
+
+    assert (refused.value.code, refused.value.candidates) == ("UNIT_AMBIGUOUS", ("gr", "lb"))
+
+
+@pytest.mark.parametrize("attribute", ["symbol", "quantity", "factor", "offset"])
+def test_a_units_meaning_never_changes_once_it_exists(tmp_path, attribute):
+    # Stored values were converted with these attributes, so a change would silently change what each one means.
+    overlay(tmp_path, {"stone": STONE})
+    snapshot = registry.load(measurement_units.SPEC, tmp_path)
+    changed = {**STONE, "attributes": {**STONE["attributes"], attribute: {"symbol": "stn", "quantity": "weight",
+                                                                          "factor": "6", "offset": "1"}[attribute]}}
+
+    with pytest.raises(registry.RegistryError, match="IMMUTABLE_REGISTRY_MEANING"):
+        registry.apply_delta(measurement_units.SPEC, snapshot, {"upsert": {"stone": changed}})
+    with pytest.raises(registry.RegistryError, match="IMMUTABLE_REGISTRY_MEANING: gram"):
+        registry.apply_delta(measurement_units.SPEC, snapshot, {"upsert": {"gram": changed}})
+
+
+def test_an_integer_field_refuses_a_conversion_that_leaves_a_fraction(served):
+    readings(served, "{type: integer, unit: gram}")
+
+    error = refusal(served, action="append", collection=READINGS, why=WHY,
+                    item={"title": "r1", "count": {"value": "1.2345", "unit": "kg"}})
+
+    assert error["code"] == "UNIT_FRACTION" and "1234.5" in error["message"]
+    assert rows(served, READINGS) == []
+
+
+def test_an_unknown_unit_on_an_append_or_update_names_the_fields_unit_and_how_to_add_one(served):
+    # Defect: only the silent create said how to add a unit; an append or update named the symbol g alone, and stopped.
+    readings(served, "{type: number, unit: gram}")
+    appended = served_call(served, "record_memory", action="append", collection=READINGS, why=WHY,
+                           item={"title": "r1", "count": 5})
+    measured = {"value": 3, "unit": "smidgen"}
+
+    errors = [refusal(served, action="append", collection=READINGS, why=WHY, item={"title": "r2", "count": measured}),
+              refusal(served, action="update", collection=READINGS, item_key="r1", why=WHY, changes={"count": measured},
+                      expected_container_hash=appended["after_container_hash"],
+                      expected_item_version=appended["after_item_hash"])]
+
+    for error in errors:
+        assert error["code"] == "UNIT_UNKNOWN"
+        assert "gram (g)" in error["message"] and "_Schema/measurement-units.yaml" in error["message"]
+
+
+def test_a_unit_on_a_field_without_one_points_to_a_new_field(served):
+    # Defect: the refusal advised a revise adding `unit`, which a field that holds values refuses: a dead end.
+    readings(served, "{type: number}", 5)
+
+    error = refusal(served, action="append", collection=READINGS, why=WHY,
+                    item={"title": "r9", "count": {"value": 3, "unit": "g"}})
+
+    assert error["code"] == "UNIT_NOT_DECLARED" and "new field" in error["message"]
+
+
+def test_a_reference_to_an_existing_collection_the_caller_cannot_read_is_refused_like_a_missing_one(
+        served, tmp_path, monkeypatch):
+    # The refusal must not tell a writer that a collection it cannot read exists.
+    write_scope(served, paths="Records/Work/**")
+    write_rule(served, ceiling=0)
+    author = _record_writer(SimpleNamespace(root=served), tmp_path, monkeypatch)
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
+    errors = []
+    for target in ("Work", "No such collection"):
+        with request_scope(author), pytest.raises(OpError) as refused:
+            writer_lease.invoke_command(command, served, action="append", collection=CHILD, why=WHY,
+                                        item={"run": "r1", "batch": "Canonical"},
+                                        new_collection={"natural_key": ["run"], "references": {"batch": target}})
+        public = refused.value.as_public_dict()
+        errors.append({name: value for name, value in public.items() if name not in ("details", "request_id")}
+                      | {"details": {name: value for name, value in (refused.value.details or {}).items()
+                                     if name not in ("received", "request_id")}})
+
+    withheld, missing = errors
+    assert withheld["code"] == "INVALID_REFERENCE_TARGET"
+    assert withheld == {**missing, "message": missing["message"].replace("No such collection", "Work")}
+    assert CID not in str(withheld)

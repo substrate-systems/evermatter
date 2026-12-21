@@ -7,7 +7,7 @@
 
 ## 2. Measurement units (PR A)
 
-- [x] 2.1 Add the `measurement-units` registry: pack file, registry spec, symbol uniqueness, immutable attributes, overlay additions.
+- [x] 2.1 Add the `measurement-units` registry: pack file, registry spec, unique symbols and spellings, no name that folds onto a symbol, country-keyed measures, immutable attributes, overlay additions.
 - [x] 2.2 Red: conversion and the one rounding rule (kg to g, lb to g, °F to °C, decimal-string source), wrong quantity, unknown and ambiguous unit, integer fraction, receipt text, bare number unchanged.
 - [x] 2.3 Implement `unit` parsing, write conversion, the `units` reply map (rows, aggregates, SQL results), describe and SQL describe, and the revise rules.
 - [x] 2.4 Silent path: `{value, unit}` and `{value: null, unit}` type a new field.

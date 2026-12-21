@@ -3,7 +3,11 @@ registry: measurement-units
 # The units that a Records number or integer field can declare as its `unit`, and that a write can
 # name in `{value, unit}`. A key is the unit's name, because registry keys fold case and
 # punctuation and a symbol such as °C, % or µg cannot be one. `symbol` is the exact,
-# case-sensitive symbol; no two entries share one. `quantity` is what the unit measures, and
+# case-sensitive symbol, and `spellings` lists its other exact, case-sensitive forms (mL beside
+# ml); no two entries share a symbol or spelling. Keys, labels and aliases match with case and
+# punctuation folded, so none of them may fold onto a symbol or spelling: ML is a megalitre, not
+# a millilitre. A measure that differs by country is keyed by its country (us-cup), so a bare
+# "cup" is refused rather than read as one country's cup. `quantity` is what the unit measures, and
 # two units convert only when their quantities are equal. `factor` and `offset` convert a value
 # to the quantity's reference unit as `value × factor + offset`, written as exact rationals
 # ("1/1000", "5/9"). The reference unit of a quantity has factor 1 and offset 0. A vault adds
@@ -69,40 +73,40 @@ entries:
     attributes: {symbol: mi, quantity: length, factor: "1609344/1000", offset: "0"}
   litre:
     label: Litre
-    aliases: [litres, liter, liters, L]
-    attributes: {symbol: l, quantity: volume, factor: "1", offset: "0"}
+    aliases: [litres, liter, liters]
+    attributes: {symbol: l, spellings: [L], quantity: volume, factor: "1", offset: "0"}
   decilitre:
     label: Decilitre
-    aliases: [decilitres, deciliter, deciliters, dL]
-    attributes: {symbol: dl, quantity: volume, factor: "1/10", offset: "0"}
+    aliases: [decilitres, deciliter, deciliters]
+    attributes: {symbol: dl, spellings: [dL], quantity: volume, factor: "1/10", offset: "0"}
   centilitre:
     label: Centilitre
-    aliases: [centilitres, centiliter, centiliters, cL]
-    attributes: {symbol: cl, quantity: volume, factor: "1/100", offset: "0"}
+    aliases: [centilitres, centiliter, centiliters]
+    attributes: {symbol: cl, spellings: [cL], quantity: volume, factor: "1/100", offset: "0"}
   millilitre:
     label: Millilitre
-    aliases: [millilitres, milliliter, milliliters, mL]
-    attributes: {symbol: ml, quantity: volume, factor: "1/1000", offset: "0"}
-  teaspoon:
+    aliases: [millilitres, milliliter, milliliters]
+    attributes: {symbol: ml, spellings: [mL], quantity: volume, factor: "1/1000", offset: "0"}
+  us-teaspoon:
     label: Teaspoon (US)
-    aliases: [teaspoons, tsp]
-    attributes: {symbol: tsp, quantity: volume, factor: "492892159375/100000000000000", offset: "0"}
-  tablespoon:
+    aliases: [US teaspoons]
+    attributes: {symbol: US tsp, quantity: volume, factor: "492892159375/100000000000000", offset: "0"}
+  us-tablespoon:
     label: Tablespoon (US)
-    aliases: [tablespoons, tbsp]
-    attributes: {symbol: tbsp, quantity: volume, factor: "1478676478125/100000000000000", offset: "0"}
-  fluid-ounce:
+    aliases: [US tablespoons]
+    attributes: {symbol: US tbsp, quantity: volume, factor: "1478676478125/100000000000000", offset: "0"}
+  us-fluid-ounce:
     label: Fluid ounce (US)
-    aliases: [fluid ounces, fl oz]
-    attributes: {symbol: fl oz, quantity: volume, factor: "295735295625/10000000000000", offset: "0"}
-  cup:
+    aliases: [US fluid ounces]
+    attributes: {symbol: US fl oz, quantity: volume, factor: "295735295625/10000000000000", offset: "0"}
+  us-cup:
     label: Cup (US)
-    aliases: [cups]
-    attributes: {symbol: cup, quantity: volume, factor: "2365882365/10000000000", offset: "0"}
-  gallon:
+    aliases: [US cups]
+    attributes: {symbol: US cup, quantity: volume, factor: "2365882365/10000000000", offset: "0"}
+  us-gallon:
     label: Gallon (US)
-    aliases: [gallons]
-    attributes: {symbol: gal, quantity: volume, factor: "3785411784/1000000000", offset: "0"}
+    aliases: [US gallons]
+    attributes: {symbol: US gal, quantity: volume, factor: "3785411784/1000000000", offset: "0"}
   kelvin:
     label: Kelvin
     aliases: [kelvins]
@@ -153,7 +157,7 @@ entries:
     attributes: {symbol: kJ, quantity: energy, factor: "1000", offset: "0"}
   kilocalorie:
     label: Kilocalorie
-    aliases: [kilocalories, kcal, food calorie, Calorie]
+    aliases: [kilocalories, food calorie]
     attributes: {symbol: kcal, quantity: energy, factor: "4184", offset: "0"}
   kilowatt-hour:
     label: Kilowatt-hour

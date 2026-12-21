@@ -211,8 +211,7 @@ def _field_type(value: Any, vault_root: Path | None = None) -> str | dict[str, A
             return {"type": "number", "unit": measurement_units.resolve(vault_root, value["unit"]).key}
         except measurement_units.UnitError as error:
             raise collections.CollectionError(
-                error.code, f"{error.reason}; name a unit by its symbol, such as g, or add it to the vocabulary",
-                {"candidates": list(error.candidates)} if error.candidates else {},
+                error.code, error.reason, {"candidates": list(error.candidates)} if error.candidates else {},
             ) from None
     if isinstance(value, bool):
         return "boolean"

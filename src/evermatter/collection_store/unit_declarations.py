@@ -18,11 +18,11 @@ from .. import structured_collections as collections
 
 
 def with_unit_keys(root: Path, manifest_text: str) -> str:
-    """`manifest_text` with each field `unit` written as a unit's exact symbol replaced by that unit's key.
+    """`manifest_text` with each field `unit` written as a unit's exact symbol or spelling replaced by its key.
 
     Agents write `unit: mm` more readily than `unit: millimetre`, and a refusal there made one drop units altogether.
-    Only an exact symbol is taken, never a folded name or alias: the registry keeps symbols unique and immutable, so
-    the stored key means what the author wrote. Every other byte is kept; a manifest this cannot read is returned as
+    Only an exact symbol or spelling is taken, never a folded name or alias: the registry keeps them unique and the
+    symbol immutable, so the stored key means what the author wrote. Every other byte is kept; a manifest this cannot read is returned as
     it is, and the parse that follows refuses it with its own error.
     """
     try:
@@ -31,7 +31,7 @@ def with_unit_keys(root: Path, manifest_text: str) -> str:
     except (yaml.YAMLError, ValueError, TypeError):
         return manifest_text
     known = measurement_units.units(root)
-    by_symbol = {unit.symbol: key for key, unit in known.items()}
+    by_symbol = {written: key for key, unit in known.items() for written in unit.exact}
     spans: list[tuple[int, int, str]] = []
 
     def visit(node: Any) -> None:

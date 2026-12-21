@@ -27,7 +27,7 @@ Collection schemas SHALL support required and optional open-vocabulary fields wi
 
 ### Requirement: Measurement units are vocabulary
 
-The shipped vocabulary SHALL include a `measurement-units` registry whose entries are keyed by name and carry a case-sensitive `symbol`, a `quantity`, and a `factor` and `offset` to the quantity's reference unit as rational strings. A vault SHALL add units through the vocabulary overlay. The registry SHALL refuse two entries with one symbol, and SHALL keep `symbol`, `quantity`, `factor` and `offset` fixed once an entry exists. Code SHALL NOT name a unit or a quantity.
+The shipped vocabulary SHALL include a `measurement-units` registry whose entries are keyed by name and carry a case-sensitive `symbol`, optional case-sensitive `spellings`, a `quantity`, and a `factor` and `offset` to the quantity's reference unit as rational strings. A vault SHALL add units through the vocabulary overlay. The registry SHALL refuse two entries that share a symbol or spelling, and SHALL keep `symbol`, `quantity`, `factor` and `offset` fixed once an entry exists. A written unit SHALL match a symbol or spelling exactly, and a key, label or alias after case folding; the registry SHALL refuse an alias that folds onto any symbol or spelling, and a key or label that folds onto another entry's. A name that matches two units SHALL be refused with both. A measure whose size differs by country SHALL be keyed by its country, so that a bare name for it is refused with the keys it may mean. Code SHALL NOT name a unit or a quantity.
 
 #### Scenario: A vault adds a unit
 - **WHEN** an owner adds `stone` with symbol `st`, quantity `mass` and factor `635029318/100000000` to the overlay
@@ -36,6 +36,14 @@ The shipped vocabulary SHALL include a `measurement-units` registry whose entrie
 #### Scenario: A symbol cannot be taken twice
 - **WHEN** an overlay entry declares a symbol that another entry already has
 - **THEN** the save is refused naming the other entry
+
+#### Scenario: A case variant of a symbol is not another unit
+- **WHEN** a row writes `{value: 2, unit: "ML"}` and no unit has the symbol or spelling `ML`
+- **THEN** the write is refused, and `ML` is never stored as millilitres
+
+#### Scenario: A measure that differs by country is not guessed
+- **WHEN** a row writes `{value: 1, unit: "cup"}`
+- **THEN** the write is refused and the refusal names `us-cup` among the closest known units
 
 ### Requirement: A quantity has one reference unit
 
@@ -62,7 +70,7 @@ A top-level `number` or `integer` field MAY declare `unit`, a key of the `measur
 - **THEN** the write is refused, naming `gram` as the field's unit and mass as its quantity
 
 ### Requirement: A declared unit may be written as its exact symbol
-A field's `unit` MAY name a unit by its exact registry symbol instead of its key. Create, validate and revise SHALL store the key that the symbol names. A folded name or an alias SHALL be refused with the key it names, because only symbols are unique and fixed in the registry.
+A field's `unit` MAY name a unit by its exact registry symbol or spelling instead of its key. Create, validate and revise SHALL store the key that the symbol names. A folded name or an alias SHALL be refused with the key it names, because only symbols and spellings are unique in the registry.
 
 #### Scenario: A unit declared by its exact symbol is stored as its key
 - **WHEN** a manifest declares a number field with `unit: g`
@@ -95,6 +103,10 @@ A write SHALL be refused when its unit measures another quantity, is unknown, is
 #### Scenario: An unknown unit
 - **WHEN** a row writes `{value: 3, unit: "smidgen"}` to a field with unit `gram`
 - **THEN** the write is refused, naming `gram` and how to add a unit
+
+#### Scenario: A unit on a field that declares none
+- **WHEN** a row writes `{value: 3, unit: "g"}` to a populated number field without a `unit`
+- **THEN** the write is refused, and the refusal says to add a new field for the value with its unit
 
 ### Requirement: Units stay with the values that a reply returns
 
