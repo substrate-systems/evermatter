@@ -25,6 +25,7 @@ from test_agent_upload_handoff import (  # noqa: F401 - `upload_env` is the fixt
 )
 from test_cloud_upload_bridge import (  # noqa: F401 - `cell` is the fixture
     LOGIN_A,
+    TOKEN,
     _mcp_origin,
     _run,
     _tool,
@@ -179,13 +180,15 @@ def test_every_personal_upload_reply_and_the_tool_text_hold_values_and_no_comman
             refused = [await _reply(client, "upload_files", arguments) for arguments in (
                 {"lane": lane, "expected_sha256": "not a digest"}, {"lane": lane, "size_bytes": 10**9, "filename": "a.bin"})]
             goals = [await _reply(client, "read_instructions", {"topic": topic})
-                     for topic in ("upload_files", "save_source", "transfer_artifact", "download_files")]
+                     for topic in ("upload_files", "save_source", "save_evidence", "download_files", "imports.file", "imports.scan",
+                                       "imports.status", "uploads.status", "inspect_memory", "manage_memory")]
             return tools, prepared, saved, refused, goals
 
     tools, prepared, saved, refused, goals = asyncio.run(calls())
 
     assert _is_send(prepared["send"]) and _is_send(saved["send"]), (prepared, saved)
     assert all("error" in reply for reply in refused), refused
+    assert not [goal for goal in goals if "error" in goal], goals
     assert all(_is_data_only(part) for part in (prepared, saved, refused, tools, goals)), [
         finding for part in (prepared, saved, refused, tools, goals) for finding in _command_findings(part)]
 
@@ -201,7 +204,11 @@ def test_every_cloud_upload_reply_holds_values_and_no_command(cell, monkeypatch,
     digest = hashlib.sha256(b"exact original\n").hexdigest()
 
     async def calls(client):
-        return [
+        listed = await client.post(
+            "/mcp", json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+            headers={"accept": "application/json, text/event-stream", "content-type": "application/json",
+                     "mcp-protocol-version": "2025-11-25", "authorization": f"Bearer {TOKEN}", **origin})
+        return [listed.json()["result"]["tools"]] + [
             await _tool(client, "upload_files", {"lane": lane, "expected_sha256": digest}, origin)
             for lane in ("source", "evidence", "import")
         ] + [
@@ -215,9 +222,10 @@ def test_every_cloud_upload_reply_holds_values_and_no_command(cell, monkeypatch,
 
     replies = _run(app, calls)
 
+    assert replies[0], "the cell lists tools"
     findings = [finding for reply in replies for finding in _command_findings(reply)]
     assert not findings, findings
-    sends = [reply["send"] for reply in replies if "send" in reply]
+    sends = [reply["send"] for reply in replies if isinstance(reply, dict) and "send" in reply]
     assert sends and all(_is_send(send) for send in sends), replies
     # No reply points at the kept sender: not its address, and not its digest.
     assert not [reply for reply in replies if any(

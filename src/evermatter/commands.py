@@ -14883,8 +14883,8 @@ def op_observe_transfer(
     It only reads. It never returns file contents or a link to a single file.
 
     1. import_handoff: the open import (one at a time) and the ways to send files, as ordered
-       routes. A `cli` route takes a folder or a zip file with the skill's Cloud import steps; it
-       needs a shell, the age tool and a browser sign-in. A `browser` route uses the Home link in
+       routes. A cli route takes a folder or a zip file with the skill's Cloud import steps; it
+       needs a shell, the age tool and a browser sign-in. A browser route uses the Home link in
        a desktop browser: folders only, in one page visit; phones cannot upload folders. Files
        attached in a chat or on a phone go through save_evidence or save_source.
     2. status: the latest import, or the one import_id names, and the export. Check again until

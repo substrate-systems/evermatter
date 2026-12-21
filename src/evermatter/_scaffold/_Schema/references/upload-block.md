@@ -1,7 +1,7 @@
 # The upload block
 
 Use this block for every file that Evermatter asks you to send: a reply from `save_source` or `save_evidence` with
-`upload`, `upload_files`, or `transfer_artifact` with `operation` `upload`. Each such reply holds a `send` object with
+`upload`, or `upload_files`. Each such reply holds a `send` object with
 two values, `url` and `ticket`. The upload reply names a file by its path on this machine. The block moves the file
 in one request, or in parts when it is large, and prints the server's answer.
 
@@ -32,7 +32,7 @@ f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' 
 - `URL` and `TICKET` are the reply's `send.url` and `send.ticket`.
 - The third value is the file's absolute path. Quote it too. A path that holds a single quote needs the
   shell's own quoting for it: write `'` as `'\''`.
-- A reply that holds a top-level `lane`, as `upload_files` and `transfer_artifact` give, needs two more words after
+- A reply that holds a top-level `lane`, as `upload_files` gives, needs two more words after
   the path: the reply's `lane`, then the file's name as the person gives it. The block keeps the file under that
   name. A save with `upload` takes only the three values.
 

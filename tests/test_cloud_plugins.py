@@ -812,8 +812,7 @@ def test_a_changed_protocol_constant_reaches_the_block_in_every_edition(
     monkeypatch.setattr(upload_sessions, "PART_BYTES", old_part // 2)
     cloud_plugins.build_packages(ROOT, tmp_path / "after")
 
-    editions = [path.name for path in (tmp_path / "after").iterdir() if path.is_dir()]
-    assert {"claude", "claude-hooks", "claude-connector-hooks", "openai", "gemini"} <= set(editions)
+    editions = ["claude", "claude-hooks", "claude-connector-hooks", "openai", "gemini"]
     for edition in editions:
         copies = sorted((tmp_path / "after" / edition).rglob("upload-block.md"))
         assert copies, edition

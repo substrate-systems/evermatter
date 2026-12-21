@@ -1659,8 +1659,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           # One file on disk goes through the save's `upload` field, which measures and hashes it for the agent;
           # naming the digest fields first here led agents to hash a single file themselves before every save.
           "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. "
-          "Send each file with the skill's upload block and the reply's `send` values; a skill that asks for `send.shell` is out "
-          "of date and the plugin needs an update. Evidence with scope and category saves on arrival. "
+          "Send each file with the skill's upload block and the reply's `send` values; a skill that expects a command in the reply is out "
+          "of date; update the plugin. Evidence with scope and category saves on arrival. "
           "One file: save_source or save_evidence with upload={path}.",
           UploadFiles, "write", _upload_files,
           [Route("transfer_artifact", when={"operation": "upload"},

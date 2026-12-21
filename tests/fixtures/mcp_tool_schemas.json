@@ -1916,7 +1916,7 @@
     }
   },
   "upload_files": {
-    "description": "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. Send each file with the skill's upload block and the reply's `send` values; a skill that asks for `send.shell` is out of date and the plugin needs an update. Evidence with scope and category saves on arrival. One file: save_source or save_evidence with upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. Send each file with the skill's upload block and the reply's `send` values; a skill that expects a command in the reply is out of date; update the plugin. Evidence with scope and category saves on arrival. One file: save_source or save_evidence with upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "lane": {

@@ -650,7 +650,7 @@ _FILE_GUIDE = (
     "with `upload={path}`, the file's absolute path, and the save's usual arguments, then send the file with the "
     "skill's upload block, giving it the reply's `send.url` and `send.ticket` and the file's path. The block sends the file, "
     "in parts when it is large, and the file is saved on arrival with the call's arguments. It prints the server's answer: "
-    "repeat that answer's `outcome` to the person. A skill that asks for `send.shell` is out of date: the plugin needs an update. "
+    "repeat that answer's `outcome` to the person. A skill that expects a command in the reply is out of date: the plugin needs an update. "
     "If your client blocks the shell before the block runs, answer only: 'I couldn't save the file because this client blocked the upload.' "
     "If the outcome is unknown or an earlier attempt may have saved the file, read `inspect_memory` operation "
     "`uploads.status` with the reply's `diagnostics.status` before you answer. Leave out the steps "

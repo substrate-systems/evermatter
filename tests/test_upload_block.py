@@ -680,7 +680,7 @@ def test_an_unreadable_session_record_answers_busy_and_the_block_keeps_its_uploa
         with monkeypatch.context() as patched:
             patched.setattr(Path, "read_text", failing)
             rc, output = cell.sandbox.send(reply, file)
-        assert rc == NOT_KEPT and output.splitlines() == [NOT_KNOWN], output
+        assert rc == NOT_KEPT and _body(output)["code"] == "UPLOAD_SESSION_UNREADABLE", output
         assert (record / "state").read_bytes() == state
         rc, output = cell.sandbox.send(reply, file)
 
