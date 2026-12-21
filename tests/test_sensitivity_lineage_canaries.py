@@ -575,11 +575,25 @@ def test_a_binary_citation_inherits_from_the_page_that_embeds_it(served, writer,
 
 def test_a_trash_and_a_recovery_in_one_derivation_batch_keep_the_citer_classified(served, writer, monkeypatch):  # noqa: F811
     """Defect: one derivation batch that sees the cited page leave for the trash and come back drops the class of
-    the note that cites it.
+    the note that cites it. No policy covers the page while it leaves and comes back, so its deletion is not
+    governed and the recovery goes ahead inside the held batch; the policy that reads the class comes after."""
+    commit(writer, {CLINIC: clinic("sensitivity: [Health]\n"), SUMMARY: CITING, OPEN: WALK})
 
-    A served recovery is refused while its deletion's derived rows still wait in the batch, so the page leaves and
-    comes back in two batches here. A change that lets a recovery overtake a pending deletion restores the one-batch
-    form, and must keep this class."""
+    with monkeypatch.context() as waiting:
+        waiting.setattr(derivation, "committed", lambda *_arguments: None)  # both commits wait for one batch
+        with request_scope(OWNER):
+            trashed = commands.op_delete(served, CLINIC, confirm=True, force_orphan=True)
+            commands.op_recover_from_trash(served, trashed["trash_path"])
+    derivation.drain(served, writer)
+    restrict_external(served, HEALTH)
+
+    assert stored_body(served, CLINIC) == clinic("sensitivity: [Health]\n")
+    assert withheld_from_external(served, [CLINIC, SUMMARY, OPEN]) == {CLINIC, SUMMARY}
+
+
+def test_a_governed_recovery_after_its_deletion_settles_keeps_the_citer_classified(served, writer, monkeypatch):  # noqa: F811
+    """A governed recovery is refused while its deletion's derived rows still wait in the batch, so the page leaves
+    and comes back in two batches. The retry after the batch must keep the class of the note that cites it."""
     restrict_external(served, HEALTH)
     commit(writer, {CLINIC: clinic("sensitivity: [Health]\n"), SUMMARY: CITING, OPEN: WALK})
 
