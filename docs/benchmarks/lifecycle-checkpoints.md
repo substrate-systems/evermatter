@@ -45,7 +45,10 @@ change made to a case after a run.
 - Hook input carries no input-origin field. `input_origin` stays `unavailable`.
 - `--resume` fires `SessionStart` with source `resume`. The hook then reports `association_cleared`
   and records a `continuation_restore` boundary. The next prompt opens a new scope, which offers the
-  restore declaration. After a compaction, the same turn continues, so `SessionStart` offers it at once.
+  restore declaration.
+- The cases never compact, so compaction is read from the host contract, not observed. After an
+  automatic compaction, the hook expects the same turn to continue and offers the declaration at once.
+  After a manual `/compact`, the next prompt offers it.
 
 ## Defects the real-client runs found, now fixed
 
@@ -60,8 +63,8 @@ change made to a case after a run.
    most 64 KiB of input. The bound now applies to tool and lifecycle events only.
 5. A restore offer landed on the scope from before the restore, so a declaration made from it
    bounded no read. The turn after a restore now carries the restore boundary and offers it.
-6. After a resume, `SessionStart` still offered a declaration for the scope that the resume ended. It
-   now says the next prompt offers it.
+6. After a resume or a manual `/compact`, `SessionStart` still offered a declaration for the scope that
+   had ended. It now says the next prompt offers it.
 7. Every chat-only turn after a resume was offered a restore declaration until one was used. Only the
    first turn after the restore is offered one now.
 

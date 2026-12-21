@@ -5014,7 +5014,7 @@ def _refresh_load(state, client: str, home: Path, session_id: str) -> dict:
     value = json.loads(raw)
     if (
         not isinstance(value, dict)
-        or set(value)
+        or set(value) - {"compaction_trigger"}
         != {
             "schema_version",
             "client",
@@ -5023,6 +5023,7 @@ def _refresh_load(state, client: str, home: Path, session_id: str) -> dict:
             "observed_at_ns",
             "scopes",
         }
+        or value.get("compaction_trigger", "auto") not in {"auto", "manual"}
         or type(value["schema_version"]) is not int
         or value["schema_version"] != 1
         or value["client"] != client
@@ -5366,15 +5367,20 @@ def _refresh_process(
                                 -_REFRESH_MAX_BOUNDARIES:
                             ]
                             entry = {**_refresh_summary(scope, "restored"), "boundary": boundary}
-                            # A compaction continues this scope's turn, so a declaration on it bounds reads.
-                            # A resume ends it: the next prompt opens a new scope and offers the declaration.
-                            if data.get("source") == "compact":
+                            # Only an automatic compaction continues this scope's turn, so only then does a
+                            # declaration on it bound reads. A resume or a manual /compact ends the turn: the
+                            # next prompt opens a new scope, which carries the boundary and offers it.
+                            if data.get("source") == "compact" and state.get("compaction_trigger") == "auto":
                                 entry["declare_input"] = _refresh_declare_input(
                                     scope, "continuation_restore", [boundary["id"]]
                                 )
                             else:
                                 entry["declare_input"] = "unavailable: the next prompt offers it"
                             restored.append(entry)
+                if event == "PreCompact":
+                    state["compaction_trigger"] = data["trigger"]
+                else:
+                    state.pop("compaction_trigger", None)
                 result = {
                     "status": "association_cleared",
                     "restored_scopes": restored,

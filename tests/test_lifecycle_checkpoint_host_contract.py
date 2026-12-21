@@ -1076,6 +1076,27 @@ def test_only_the_first_turn_after_a_resume_is_offered_a_restore_checkpoint(tmp_
     assert later["controller"]["declare_input"]["basis"] == "task_transition"
 
 
+def test_only_an_automatic_compaction_is_offered_a_restore_checkpoint_at_once(tmp_path):
+    report = install(tmp_path / "profile", "claude", refresh_max_operations=1)
+    invoke(report, envelope("claude", "UserPromptSubmit", prompt="Start on the depot."))
+    restart = {"hook_event_name": "SessionStart", "session_id": "session-one", "source": "compact"}
+
+    invoke(report, envelope("claude", "PreCompact", trigger="auto"))
+    automatic = metadata(invoke(report, restart))["restored_scopes"][0]["declare_input"]
+    assert controller(report, "declare", automatic)["status"] == "associated"
+    assert metadata(invoke(report, envelope("claude", "PreToolUse", call="one")))["status"] == "reserved"
+
+    # A manual /compact runs between turns, so the next prompt's new scope is the one a declaration must bound.
+    invoke(report, envelope("claude", "PreCompact", trigger="manual"))
+    manual = metadata(invoke(report, restart))["restored_scopes"][0]["declare_input"]
+    assert not isinstance(manual, dict)
+    later = {"prompt_id": "correlation-two"}
+    offered = metadata(invoke(report, envelope("claude", "UserPromptSubmit", prompt="Continue.", **later)))
+    assert offered["controller"]["declare_input"]["basis"] == "continuation_restore"
+    assert controller(report, "declare", offered["controller"]["declare_input"])["status"] == "associated"
+    assert metadata(invoke(report, envelope("claude", "PreToolUse", call="two", **later)))["status"] == "reserved"
+
+
 def test_repeating_an_ended_checkpoint_says_that_reads_are_not_bounded(tmp_path):
     report = install(tmp_path / "profile", "claude")
     prompt = invoke(report, envelope("claude", "UserPromptSubmit", prompt="A fixture prompt."))
