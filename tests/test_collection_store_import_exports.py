@@ -634,6 +634,26 @@ def test_listed_members_import_in_path_order_so_the_later_path_wins(store):
     assert stored(store.connection)[("samples", "2026-11-01T07:00:00Z")]["value"] == 0.2
 
 
+def test_an_export_into_an_items_mode_collection_stops_at_its_row_limit_and_keeps_the_rows_before(
+        store, monkeypatch):
+    """An import must not carry an items-mode collection past its row limit, which only the writer enforces."""
+    from evermatter.collection_store import writer
+
+    collection(store)
+    monkeypatch.setattr(writer, "ITEMS_MODE_MAX_ROWS", 2)
+    monkeypatch.setattr(importer, "MAX_BATCH_ROWS", 1)
+    lines = [{"t": f"2026-11-0{day}T09:00:00Z", "v": day} for day in (1, 2, 3)]
+    manifest, _ = preserve_export(store, "first", {"samples/1.jsonl": b"".join(
+        json.dumps(line).encode() + b"\n" for line in lines)})
+    job = agent(store, mode="start", source_ref=manifest, format="ndjson", members="samples/*", mapping={
+        "fields": {"series": {"const": "samples"}, "value": "v"}, "time": {"from": [{"instant": "t"}], **TIMES}})
+
+    status = finish(store, job)
+
+    assert (status["state"], status["error"]["code"]) == ("failed", "COLLECTION_ITEM_LIMIT"), status
+    assert sorted(at for _series, at in stored(store.connection)) == ["2026-11-01T09:00:00Z", "2026-11-02T09:00:00Z"]
+
+
 def test_a_member_identical_to_an_earlier_one_in_the_same_job_still_wins_by_path(store):
     """A skip that counts the job's own log rows drops a later member whose bytes an earlier one had."""
     collection(store)

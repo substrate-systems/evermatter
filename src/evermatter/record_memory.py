@@ -132,6 +132,7 @@ def record_memory(
     name: str | None = None,
     sql: str | None = None,
     description: str | None = None,
+    schedule: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
     """Describe, validate, inspect, create, query, append, bulk_upsert, update, retract, revise, rebaseline, discard or import Records.
 
@@ -242,6 +243,9 @@ def record_memory(
             and every other view as "<view>@ref:<collection id>". It is compiled under your admission and
             refused with governed SQL's own repair when it does not compile.
         description: save_view only: what the view reports, in one plain sentence.
+        schedule: refresh_source only: {every: "1h"} refreshes the connection on a schedule, after one refresh
+            now ({} takes the service default; at least 15m); "off" stops it. Send it again to resume a paused
+            schedule.
         timeline: query only, store-routed collections only: list one field's spans, each a value with the
             effective times it held from and to, over the rows that `filters` select. Give
             `{"field": ..., "value": {"op": ..., "value": ...}, "at": ...}` or `from` and `to`, and
@@ -326,17 +330,18 @@ def record_memory(
         "name": name,
         "sql": sql,
         "description": description,
+        "schedule": schedule,
     }
     _validate_arguments(action, values)
     if action == "refresh_source":
         from . import source_refresh
 
-        return source_refresh.refresh(vault_root, connection)
+        return source_refresh.refresh(vault_root, connection, schedule)
     if action == "deliver_list":
         from . import list_delivery
 
         return list_delivery.deliver(vault_root, connection, title, rows)
-    del values["connection"]
+    del values["connection"], values["schedule"]
     # A leaf takes only the arguments it declares, and these two are the facade's alone.
     del values["new_collection"], values["new_fields"], values["references"]
     _require_row_guards(action, values)

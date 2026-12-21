@@ -17491,6 +17491,7 @@ def op_record_memory(
     name: str | None = None,
     sql: str | None = None,
     description: str | None = None,
+    schedule: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
 
@@ -17531,6 +17532,7 @@ def op_record_memory(
         name: save_view: the view's name, an identifier of at most 64 characters; statements read it as "<name>@ref:<collection id>".
         sql: save_view: one SQL SELECT naming each relation as ref:<id> and each view as "<view>@ref:<id>"; compiled under your admission.
         description: save_view: what the view reports, in one sentence.
+        schedule: refresh_source only: {every: "1h"} also refreshes on a schedule, at least 15m; {} takes the default; "off" stops it; resend to resume a paused one.
     """
     result = record_memory_module.record_memory(
         vault_root,
@@ -17587,7 +17589,16 @@ def op_record_memory(
         name=name,
         sql=sql,
         description=description,
+        schedule=schedule,
     )
+    if action == "query" and isinstance(result, dict):
+        from . import source_refresh
+
+        # A connected collection's query answer says how complete the collection is (connected-sources coverage), on
+        # the first page of a read; a page read with a cursor continues one.
+        page = query.get("page") if isinstance(query, dict) else None
+        later = bool(continuation) or (isinstance(page, dict) and page.get("after") is not None)
+        result = source_refresh.with_coverage(vault_root, result, later_page=later)
     # An item write answers `outcome: committed`; a bulk upsert answers `committed: true`. An import starts a job whose
     # batches commit later, outside this call, so the write log does not attribute them (method-use-evidence spec).
     committed = isinstance(result, dict) and (result.get("outcome") == "committed" or result.get("committed") is True)

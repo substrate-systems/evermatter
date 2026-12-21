@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import bisect
 import logging
 import random
 import sqlite3
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 log = logging.getLogger(__name__)
 
@@ -85,24 +87,18 @@ def ensure_sidecar_parent(target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
 
 
-def file_block(keys: list[str], rel_path: str) -> tuple[int, int]:
-    """Locate `rel_path`'s contiguous row block in a sorted key list."""
-    lo = hi = None
-    for i, k in enumerate(keys):
-        if k == rel_path:
-            if lo is None:
-                lo = i
-            hi = i + 1
-        elif hi is not None:
-            break
-    if lo is not None:
-        return lo, hi
-    ins = len(keys)
-    for i, k in enumerate(keys):
-        if k > rel_path:
-            ins = i
-            break
-    return ins, ins
+def file_block(
+    keys: Sequence[Any], rel_path: str, *, key: Callable[[Any], str] | None = None
+) -> tuple[int, int]:
+    """Locate `rel_path`'s contiguous row block in a list sorted by path.
+
+    Returns `(lo, hi)`, or for a path with no rows the empty block at its insertion point. `key` reads the
+    path from a row, so a caller whose rows are `(path, chunk)` pairs searches them without building a
+    path list. Bisection touches O(log rows) rows. A walk over every row held the interpreter lock for each
+    path it located, which a request on another thread waited out.
+    """
+    lo = bisect.bisect_left(keys, rel_path, key=key)
+    return lo, bisect.bisect_right(keys, rel_path, lo=lo, key=key)
 
 
 def ensure_meta_table(
