@@ -2381,6 +2381,8 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             ) is not None:
                 # The commit gate marks an attempt before validation, so the marker alone proves nothing. The
                 # refusal stored for this receipt and generation was raised before any effect: the save failed.
+                # Kept beside the record writer's definite rejection (`rolled_back_error`), which only a record
+                # save raises: every other kind that marks its gate first and then refuses ends failed here.
                 return (FAILED, str(retained["code"]), retained, True)
             # A prerequisite or pre-dispatch failure cannot prove the requested write committed.
             unknown = _unproved_replay_effect()
