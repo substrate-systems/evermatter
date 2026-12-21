@@ -353,7 +353,7 @@ The Cloud gateway SHALL answer each upload refusal that it makes itself with a J
 
 ### Requirement: A download reply carries no command
 
-A Cloud download reply SHALL drop `next_step` and keep `link`, which a Cloud cell with uploads on already sets. The skill text SHALL give the person that link and no command. Where no link exists, on a personal server or a cell with uploads off, the reply SHALL name the artifact and say that the person can open it in their own client. No server reply and no plugin text in this change SHALL carry a download command.
+A Cloud download reply SHALL drop `next_step` and keep `link`, which a Cloud cell with uploads on already sets. The skill text SHALL give the person that link and no command. Where a Cloud cell sets no link, the reply SHALL name the artifact and say that the person can open it in their own client. A personal server SHALL keep its native MCP blob and HTTPS delivery unchanged. No server reply and no plugin text in this change SHALL carry a download command.
 
 #### Scenario: A Cloud cell with uploads on
 
@@ -362,7 +362,7 @@ A Cloud download reply SHALL drop `next_step` and keep `link`, which a Cloud cel
 
 #### Scenario: No link exists
 
-- **WHEN** an agent asks a personal server, or a Cloud cell with uploads off, for an original
+- **WHEN** an agent asks a Cloud cell with uploads off for an original
 - **THEN** the reply names the artifact and says that the person can open it in their own client, and it carries no command
 
 ### Requirement: Cloud imports name a pinned command in skill text

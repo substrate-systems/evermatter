@@ -36,7 +36,7 @@ The release that carries this change must ship by 2026-12-24.
 
 The served sender script and its routes stay in this release, so a line issued before a cell moves keeps working. A follow-up change removes them after the fleet runs this release.
 
-Deferred to the next batch: a browser page that sends in parts, for clients with no shell. It spans another repository and would miss the date. A connector-only agent with no skill gets no command and no route for a file on its disk on Cloud until that page ships. Such a client keeps `files` and `page` as today. A follow-up change extends the gateway's download ticket to the owner's MCP login, with its own credentials review. Until then an agent cannot download into a sandbox.
+Deferred to the next batch: a browser page that sends in parts, for clients with no shell. It spans another repository and would miss the date. A connector-only agent with no skill gets no command and no route for a file on its disk on Cloud until that page ships. Such a client keeps `files` and `page` as today. A follow-up change extends the gateway's download ticket to the owner's MCP login, with its own credentials review. Until then no agent on Cloud can download an original, on the person's machine or in a sandbox; the person downloads through the reply's link. Agents on a personal server keep downloads.
 
 ## Capabilities
 
