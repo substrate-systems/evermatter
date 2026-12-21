@@ -906,7 +906,7 @@ class SaveSource(Wire):
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     upload: UploadFile | None = Field(default=None, description=(
         "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes "
-        "it, so you do not. Send it with the skill's upload block and the reply's `send` values; it saves the file on arrival. A skill that asks for `send.shell` is out of date: the plugin needs an update. "
+        "it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. "
         "Excludes files, content and the options passages, "
         "adoption, archive and transcriptions."))
     domain: str | None = None
@@ -971,7 +971,7 @@ class SaveEvidence(Wire):
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     upload: UploadFile | None = Field(default=None, description=(
         "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes "
-        "it, so you do not. Send it with the skill's upload block and the reply's `send` values; it saves the file on arrival. A skill that asks for `send.shell` is out of date: the plugin needs an update. "
+        "it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. "
         "Excludes files, text and the options passages, "
         "adoption, archive and transcriptions."))
     description: str | None = None
@@ -1659,7 +1659,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           # One file on disk goes through the save's `upload` field, which measures and hashes it for the agent;
           # naming the digest fields first here led agents to hash a single file themselves before every save.
           "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. "
-          "Send each file with the skill's upload block and the reply's `send` values. Evidence with scope and category saves on arrival. "
+          "Send each file with the skill's upload block and the reply's `send` values; a skill that asks for `send.shell` is out "
+          "of date and the plugin needs an update. Evidence with scope and category saves on arrival. "
           "One file: save_source or save_evidence with upload={path}.",
           UploadFiles, "write", _upload_files,
           [Route("transfer_artifact", when={"operation": "upload"},

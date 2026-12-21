@@ -10,6 +10,7 @@ The run command hashes the agent's private copy of the block and runs it only on
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 
 from markdown_it import MarkdownIt
 
@@ -62,6 +63,20 @@ def block(markdown: str) -> str:
     return found[0].replace("\r", "").rstrip("\n") + "\n"
 
 
+def prose(markdown: str) -> str:
+    """The reference without the block's fence; the text unchanged when it holds none.
+
+    The block names wire tokens (the upload header and the ticket prefixes) in the spelling that the server
+    still reads and writes, so a check that keeps a former name out of a listing reads the prose around the block.
+    """
+    lines = markdown.splitlines(keepends=True)
+    for token in sorted((t for t in MarkdownIt().parse(markdown)
+                         if t.type == "fence" and t.info.strip() == BLOCK_INFO and t.map),
+                        key=lambda t: t.map[0], reverse=True):
+        del lines[token.map[0]:token.map[1]]
+    return "".join(lines)
+
+
 def digest(markdown: str) -> str:
     """The SHA-256 that the run command checks: the block's normal form, as the run command hashes it."""
     return hashlib.sha256(block(markdown).encode("utf-8")).hexdigest()
@@ -80,3 +95,24 @@ def fill(markdown: str) -> str:
     if "@@" in markdown:
         raise RuntimeError("the upload block holds a placeholder that no constant fills")
     return markdown
+
+
+#: The reference's file name; every shipped copy of the block lives in a file of this name.
+REFERENCE_NAME = "upload-block.md"
+
+
+def stale_copies(root: Path, built: str) -> list[str]:
+    """Each copy of the reference under `root` whose block differs from `built`, as a path relative to `root`.
+
+    `built` is the filled reference of this build. A copy that holds no block, or two, is stale too.
+    """
+    expected = block(built)
+    stale = []
+    for path in sorted(Path(root).rglob(REFERENCE_NAME)):
+        try:
+            current = block(path.read_text(encoding="utf-8"))
+        except (RuntimeError, UnicodeDecodeError):
+            current = None
+        if current != expected:
+            stale.append(path.relative_to(root).as_posix())
+    return stale

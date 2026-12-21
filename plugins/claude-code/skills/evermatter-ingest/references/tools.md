@@ -93,11 +93,19 @@ import keep the `upload_files` sequence below.
 1. Call `save_source` or `save_evidence` with `upload={path}` and the save arguments you would pass
    for a kept file: `title` and `source_kind` for `save_source`, `scope` and `category` for
    `save_evidence`. `path` is the file's absolute path, starting with `/`; expand `~` yourself.
-2. Run `send.shell` exactly as given, in `sh` or `bash` with a long timeout. Follow `send.run` until
-   you can report the final outcome and the reason for any refusal. If the outcome is unknown or an
-   earlier attempt may have saved the file, read `inspect_memory(operation="uploads.status",
-   arguments={"status": "<diagnostics.status>"})` before you answer. Leave out the steps, the
-   command, and the file's hash and size. Do not measure or hash the file yourself.
+2. Send the file with the upload block, which [upload-block](upload-block.md) holds with its run command. The
+   reply carries `send.url` and `send.ticket` and no command. Copy the block once to a private file,
+   then run the run command with those two values in single quotes and the file's absolute path.
+   Add the file name only when the reply gives a lane. Repeat the `outcome` of the answer that the
+   block prints, and name no step. If the block exits 3, say that Evermatter could not be reached. If it
+   exits 4, say that this server cannot take a file this large yet. If the outcome is unknown or an earlier
+   attempt may have saved the file, read `inspect_memory(operation="uploads.status",
+   arguments={"status": "<diagnostics.status>"})` before you answer. Do not measure or hash the file
+   yourself, and leave the file's hash and size out of the answer.
+
+A reply with no `send.ticket` comes from a server that needs an update: tell the person so and send
+nothing. When the client blocks the shell, answer only that you could not save the file because the
+client blocked the upload, and name no step.
 
 For one file, use the sequence below only when an older server refuses the `upload` argument.
 A held upload works on a personal server and on Evermatter Cloud.
@@ -111,23 +119,20 @@ A held upload works on a personal server and on Evermatter Cloud.
    `expected_sha256`. Give no top-level `filename` or `size_bytes` with it. Lane, `scope` and `category`
    apply to all. The reply lists one ticket per file in `tickets`, in the order given, or issues none
    and says why, such as too little room for the files together.
-4. Save the reply as JSON, for example `handoff.json`. Its token is a secret: never print it or put it
-   in a message. Send within fifteen minutes; each token works once.
-5. Send the bytes. With the CLI, run `evermatter attach <file> --handoff-file handoff.json --root <dir>`
-   (CLI only); for a batch, list the files in the order of `tickets`. A sandbox can install it with
-   `pip install evermatter==0.255.2`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
-   from the file into a shell variable, such as
-   `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
-   For a batch, that line sends every file: read `<token N>` from `tickets[N-1]` and put each file's path
-   at `<file N>`. A batch with a file larger than one request has no batch line: each ticket carries its own steps. Add no other field: the service refuses it. A refusal that says the upload still works
-   means nothing was kept and the ticket came back: fix the cause and send again, up to five sends. A
-   refusal that says the upload is used, or any send after the file arrived, needs a new `upload_files`
-   call.
-   A file larger than one request gets `open`, `send` and `check` steps instead, which send it in
-   parts: run their `shell` lines in order. Proof with `scope` and `category`, and a Source without
-   `hold`, is saved as its last part arrives: read the `status` step until it says `saved`, or
-   `check` until it says `committed`, and skip step 6. Otherwise the committed `receipt` stands for
-   the send reply, and the step 6 save of a large file can take a while.
+4. The reply's `send.ticket` is a secret: never print it or put it in a message. It works for one
+   send within fifteen minutes; a file sent in parts resumes from the block's private record after that.
+5. Send the bytes with the upload block ([upload-block](upload-block.md)): the reply's `send.url` and
+   `send.ticket` in single quotes, the file's absolute path, then the reply's `lane` and the file's name
+   as the person gives it. For a batch, send each file with its own `tickets` entry, in the order given.
+   With the CLI, `evermatter attach <file> --handoff-file handoff.json --root <dir>` (CLI only) takes
+   the reply saved as JSON; a sandbox can install it with `pip install evermatter==0.255.2`.
+   A file larger than one request goes in parts, which the block does by itself. Add no other field:
+   the service refuses it. A refusal that says the upload still works means nothing was kept and the
+   ticket came back: fix the cause and send again, up to five sends. A refusal that says the upload is
+   used, or any send after the file arrived, needs a new `upload_files` call. Proof with `scope` and
+   `category`, and a Source without `hold`, is saved as its last part arrives: read the reply's `status`
+   until it says `saved`, and skip step 6. Otherwise the block's answer carries the held `file` or the
+   committed `receipt`, and the step 6 save of a large file can take a while.
 6. Check that each send reply says `held`, with the digest and size of the file, or that the committed
    receipt carries the same digest and size. Then pass its `file`
    object unchanged, in the same session and within the hour:
@@ -226,8 +231,8 @@ downloads only what the provider rows allow, and you download nothing here.
 2. Give the person the reply's link. A personal server's link opens in any browser. On Evermatter
    Cloud the link opens while the person is signed in: if it asks for sign-in, they sign in, and
    only if the download does not start do they open the link again.
-3. When the reply carries no link, run its `next_step` command (CLI only), which keeps the file
-   only when its size and SHA-256 match.
+3. When the reply carries no link, name the page and tell the person that they can open the original in
+   their own client. Give no download command.
 4. Before you say the file is back, compare its size and SHA-256 with the reply.
 
 To look at an image, use `media.image` instead; it needs no download.

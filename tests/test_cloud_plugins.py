@@ -209,6 +209,27 @@ def test_claude_directory_validation_rejects_hooks_and_scripts(
         cloud_plugins._validate_claude_directory(tmp_path / "claude")
 
 
+@pytest.mark.parametrize("line", ["Run `uvx evermatter` to retry.", "Use `uvx exomem@latest` to retry."])
+def test_every_claude_edition_refuses_an_unpinned_install_and_admits_the_pinned_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    # Public-skill reviewers reject a mutable install in any edition; the Claude ones carried no such check.
+    real = cloud_plugins.skill_files
+    key = "evermatter/references/importing.md"
+
+    def with_line(text: str):
+        return lambda release, **kwargs: {
+            name: (content + "\n" + text + "\n" if name == key else content)
+            for name, content in real(release, **kwargs).items()
+        }
+
+    monkeypatch.setattr(cloud_plugins, "skill_files", with_line(line))
+    with pytest.raises(ValueError, match=r"Claude edition must not install code from a mutable source: .*importing\.md"):
+        cloud_plugins.build_packages(ROOT, tmp_path / "unpinned")
+    monkeypatch.setattr(cloud_plugins, "skill_files", with_line("Run `uvx evermatter@1.2.3 cloud import`."))
+    cloud_plugins.build_packages(ROOT, tmp_path / "pinned")
+
+
 @pytest.mark.parametrize(
     ("override", "message"),
     [
@@ -757,3 +778,23 @@ def test_cloud_openai_schema_and_public_archives(tmp_path: Path) -> None:
         archives,
         labels={path: f"plugins/cloud/generated/{path.name}" for path in archives},
     )
+
+
+def test_a_hand_edited_copy_of_the_upload_block_fails_the_check_and_names_the_file(tmp_path: Path) -> None:
+    # The block's digest pins its bytes in the run command, so a copy edited by hand would stop every agent at the digest.
+    from evermatter import upload_block
+
+    built = package_skills.render_shipped_markdown(
+        (ROOT / "src/evermatter/_scaffold/_Schema/references/upload-block.md").read_text(encoding="utf-8")
+    )
+    good = tmp_path / "plugins/one/references"
+    edited = tmp_path / "plugins/two/references"
+    for folder in (good, edited):
+        folder.mkdir(parents=True)
+    (good / "upload-block.md").write_text(built, encoding="utf-8")
+    block_text = upload_block.block(built)
+    (edited / "upload-block.md").write_text(built.replace(block_text, block_text.replace("sleep", "sleep 1;", 1)), encoding="utf-8")
+
+    assert upload_block.stale_copies(tmp_path / "plugins", built) == ["two/references/upload-block.md"]
+    committed = upload_block.stale_copies(ROOT / "plugins", built)
+    assert committed == []
