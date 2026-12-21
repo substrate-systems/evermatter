@@ -649,19 +649,21 @@ def upgrade_at_start(vault_root: Path) -> None:
 
 
 def _create_store(vault_root: Path) -> None:
-    """Create the vault's intake store under the store's own timeout, before a keep's bound starts.
+    """Create the vault's intake store before a keep's bound starts, waiting for a lock no longer than that bound.
 
     Creating it commits twice with a full flush, which on a slow disk takes the whole kept-write bound:
-    charged to the bound, a vault's first refused save lost its input. Only a save creates the store, so
-    this runs in the first keep, not at start (`upgrade_at_start`). A failure here leaves the bounded
-    path to try again and to count the miss.
+    charged to the bound, a vault's first refused save lost its input. So the creation's work gets the store's
+    own timeout, but a wait for another process's lock gets only the kept-write bound: a peer that holds the
+    new store must not stretch the busy answer. Only a save creates the store, so this runs in the first keep,
+    not at start (`upgrade_at_start`). A failure here leaves the bounded path to try again and to count the miss.
     """
     from . import write_intake
 
     try:
-        deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
+        started = time.monotonic()
         store = write_intake._write  # noqa: SLF001
-        with store(vault_root, create=True, deadline=deadline, work_deadline=deadline) as conn:
+        with store(vault_root, create=True, deadline=started + WRITE_BOUND_SECONDS,
+                   work_deadline=started + write_intake._STORE_TIMEOUT_SECONDS) as conn:  # noqa: SLF001
             _index_empty_store(conn)
     except Exception:  # noqa: BLE001 - the bounded keep below tries again and counts its miss
         log.warning("the intake store could not be created before a keep", exc_info=True)

@@ -1058,7 +1058,7 @@ While a caller's scope or its cell is at a kept cap, the caller's `save_notice` 
 
 ### Requirement: Keeping an input fails open within a bound
 
-The kept write SHALL have its own wait bound within the write budget. A write that misses it SHALL reply `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count the miss and alert the operator. Under the measured load, misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL first create its intake store under the store timeout, up to 5 s, before that bound starts.
+The kept write SHALL have its own wait bound within the write budget. A write that misses it SHALL reply `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count the miss and alert the operator. Under the measured load, misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL first create its intake store before that bound starts, waiting for a lock no longer than that bound.
 
 #### Scenario: A kept write that misses its bound says so
 
@@ -1069,7 +1069,7 @@ The kept write SHALL have its own wait bound within the write budget. A write th
 #### Scenario: A vault's first refused save creates the store before the bound starts
 
 - **WHEN** a vault has no intake store and a covered save is refused
-- **THEN** the call first creates the store, waiting up to the store timeout of 5 s
+- **THEN** the call first creates the store, waiting for another process's lock no longer than the kept-write bound, and its writes may take up to the store timeout
 - **AND** the kept write then has its own bound, and once creation succeeds, a later refused save of that vault waits for no store creation
 
 ### Requirement: Kept content lasts until the owner dismisses it
