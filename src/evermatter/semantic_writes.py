@@ -3335,7 +3335,10 @@ def _records_routing_from_terms(
         targets = store_runtime.read_served(
             vault_root,
             lambda: due_state.routing_targets(
-                vault_root, projected=True, require_visible_claims=require_visible_claims
+                vault_root,
+                projected=True,
+                require_visible_claims=require_visible_claims,
+                page_facets=facets or {},
             ),
             queue=True,
         )

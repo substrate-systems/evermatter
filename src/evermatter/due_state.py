@@ -1563,7 +1563,7 @@ def _recompute_claims(
 def _observed_claim_counts(
     manifest: Any, items: list[dict[str, Any]]
 ) -> dict[str, dict[str, int]]:
-    from . import collection_claims
+    from . import collection_claims, record_governance
 
     counts: dict[str, dict[str, int]] = {}
     for item in items:
@@ -1586,6 +1586,8 @@ def _observed_claim_counts(
             else:
                 continue
             field_counts = counts.setdefault(name, {})
+            if spec.type == "string" and len(field_counts) > record_governance.MAX_DERIVED_VALUES:
+                continue  # `effective_claims` derives nothing from such a field, and free text is dear to normalise.
             seen: set[tuple[str, ...]] = set()
             for value in candidates:
                 if type(value) not in {str, int, float, bool}:
@@ -1640,6 +1642,7 @@ def routing_targets(
     projected: bool = False,
     require_visible_claims: bool = False,
     manifests: Mapping[str, Any] | None = None,
+    page_facets: Mapping[str, Iterable[object]] | None = None,
 ) -> list[Any]:
     """Recompose routing targets after filtering every supporting item.
 
@@ -1650,7 +1653,10 @@ def routing_targets(
     `require_visible_claims` raises where a fault would otherwise skip a collection this caller may
     read, so a save's reply can mark its route unknown instead of reporting no route.
     `manifests` are manifests by path that this caller's read already released; the others load here.
+    `page_facets` keeps only the collections that `route_page` can name for a page with these facets.
+    Deciding and normalising the items of every other collection made a save's cost grow with the vault.
     """
+    from . import collection_claims
     from . import structured_collections as collections_module
     from .collection_store import ownership
 
@@ -1682,6 +1688,12 @@ def routing_targets(
             if require_visible_claims and keep(manifest_path) and (root / manifest_path).exists():
                 raise
             continue
+    if page_facets is not None:
+        observed = collection_claims.normalize_match(page_facets)
+        manifests = {
+            path: manifest for path, manifest in manifests.items()
+            if collection_claims.held_predicates(collection_claims.normalize_match(manifest.claim_match), observed)
+        }
     # Naming the pages lets the store decide every store-owned one in one request, not one per page.
     # Only a page under a collection placement can be store-owned, and routing each other page costs time.
     named: list[str] = []
@@ -1706,12 +1718,10 @@ def _routing_targets(
     from . import collection_claims, record_governance
 
     targets: list[collection_claims.RoutingTarget] = []
-    for manifest_path, row in sorted(rows.items()):
-        if type(manifest_path) is not str or not isinstance(row, Mapping) or not keep(manifest_path):
+    for manifest_path in sorted(manifests):
+        if not keep(manifest_path):
             continue
-        manifest = manifests.get(manifest_path)
-        if manifest is None:
-            continue
+        manifest, row = manifests[manifest_path], rows[manifest_path]
         writer = selected_writer(root, manifest)
         if (
             manifest.semantic_profile != "records"

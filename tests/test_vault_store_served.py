@@ -1532,6 +1532,81 @@ def test_write_reply_and_replay_withhold_records_advice_after_revocation(stored,
     assert f"not filed in {title}" not in released["user_summary"]
 
 
+def test_each_saves_route_follows_what_its_caller_may_read_at_that_moment(stored, tmp_path, monkeypatch):
+    """Defect: a route computed for an earlier save names a collection, or counts the value of a row, that the
+    release plane has withheld since, or that it withholds from the caller of the next save."""
+    from granted_writer import grant_writer
+    from test_save_advice_scale import append, reconcile
+
+    from evermatter.governance import lifecycle
+    from evermatter.vocabulary import instances
+
+    worker_writes(monkeypatch)
+    govern(stored, "Knowledge Base/Records/Elsewhere/**")
+    folder = stored / "Knowledge Base/_Governance"
+    scope, rule = folder / "scopes/lifecycle.yaml", folder / "rules/lifecycle.yaml"
+    unscoped, shown = scope.read_text(), rule.read_text()
+    access = stored / "Knowledge Base/_access.yaml"
+    external = grant_writer(
+        stored, tmp_path, monkeypatch, writable_paths=["Notes/**"],
+        capture_paths=["Knowledge Base/Notes"], config_dir=tmp_path.parent,
+    )("external")
+    owner = owner_principal(surface="mcp")
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+
+    def withhold(path):
+        scope.write_text(unscoped.replace("Records/Elsewhere/**", path))
+        rule.write_text(shown.replace("ceiling: 4", "ceiling: 0"))
+
+    def release():
+        scope.write_text(unscoped)
+        rule.write_text(shown)
+        access.write_text("excluded: []\n")
+
+    def save(slug, principal=external):
+        with request_scope(principal):
+            reply = writer_lease.invoke_command(
+                command, stored, **{**QUOKKA, "status": "active", "title": f"Quokka census meadow {slug}",
+                                    "content": "## Observations\n\n- [finding] The quokka population grew.\n",
+                                    "relation_disposition": "reviewed_none",
+                                    "relation_review_reason": "The census stands on its own."},
+                idempotency_key=slug, idempotency_principal_scope=principal.audience_id)
+        assert "sync" not in reply, (slug, reply["sync"])
+        assert "records_routing" in reply or work not in json.dumps(reply), slug
+        return reply.get("records_routing", {}).get("matched_terms")
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        # "meadow" is a claim of the collection only while two of its rows have the same words.
+        (_, _), (_, row) = rows = append(stored, work, [{"title": "Meadow walk"}, {"title": "Walk, meadow"}]).items()
+        reconcile(stored, work, [key for key, _path in rows])
+        everything = ["census", "meadow", "quokka"]
+        assert save("first") == everything
+
+        withhold(row.removeprefix("Knowledge Base/"))
+        assert save("row-withheld") == ["census", "quokka"]
+        assert save("row-withheld-owner", owner) == everything
+        release()
+        assert save("row-released") == everything
+
+        withhold(work.removeprefix("Knowledge Base/"))
+        assert save("manifest-withheld-owner", owner) == everything
+        assert save("manifest-withheld") is None
+        release()
+        assert save("manifest-released") == everything
+
+        access.write_text(f"excluded: [{work.removeprefix('Knowledge Base/')}]\n")
+        assert save("manifest-excluded") is None
+        release()
+        assert save("manifest-readmitted") == everything
+
+        with monkeypatch.context() as forgotten:
+            tombstones = lifecycle.tombstoned_paths
+            forgotten.setattr(lifecycle, "tombstoned_paths", lambda root: tombstones(root) | {work})
+            assert save("manifest-tombstoned") is None
+
+
 def test_a_routing_fault_costs_a_save_only_its_routing_advice(stored, monkeypatch):
     """Defect: a routing fault discarded every advice block of the save, such as the names it
     links that no page declares, and marked the whole advice failed."""
