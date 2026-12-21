@@ -91,6 +91,8 @@ def test_a_kept_unit_id_cannot_rebind_the_changed_parent(vault, monkeypatch, cha
     if changed_parent:
         assert reply.get("error", {}).get("code") == "KEPT_SAVE_TARGET_CHANGED", reply
         assert "retry" not in reply["error"]
+        # No save superseded the row, and its keep recorded the target that a new edit matches.
+        assert "A new edit of the row replaces it." in reply["error"]["message"]
         assert page.read_text(encoding="utf-8") == current_source
         assert _retained(vault) == (state, attempts, guard)
     else:
