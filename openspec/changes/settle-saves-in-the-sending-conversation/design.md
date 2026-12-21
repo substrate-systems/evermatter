@@ -8,7 +8,7 @@ Sources: Letta's "Evaluating Memory in Production Agents" separates memory use f
 
 ### Time, not session, scopes the names
 
-A failed save is named in full on owner replies for 15 minutes after its failure is first shown, and on the reply to any call that resends or settles it. After that, every owner reply carries one count line instead: how many saves did not land, and that `list_review_items` names them. The count line carries no title, reference, diagnostics or instruction to tell the person.
+A failed save is named in full on owner replies for 15 minutes after its failure time, and on the reply to any call that resends or settles it. After that, every owner reply carries one count line instead: how many saves did not land, and that `list_review_items` names them. The count line carries no title, reference, diagnostics or instruction to tell the person.
 
 The window applies to failed saves. See the next section for when it starts. A save whose outcome is not confirmed keeps today's naming and its settle step, because the person has to settle it. The cached notice count expires at the window's edge, as `retire_at` does.
 
@@ -26,7 +26,11 @@ The window starts at the failure time, or, for a kept row that its grace period 
 
 ### Both channels apply one window
 
-The `unsettled_writes` block on recall and save replies and the `save_notice` share one retirement rule today (`write_intake_notice.retirement`). The window is applied there, so after it the block keeps its counts and drops titles, references and its lead sentence, exactly as the notice does. This MODIFIES `keep-every-write-attempt`'s requirement for the block, with its owner's agreement.
+The `unsettled_writes` block on recall and save replies and the `save_notice` share one retirement rule today (`write_intake_notice.retirement`). The window is applied there, so after it the block keeps its counts and drops titles, references and its lead sentence, exactly as the notice does. This narrows `keep-every-write-attempt`'s requirement for the block, with its owner's agreement and on its owner's conditions, which keep that requirement's reason, that a failure stays reachable from every conversation:
+
+- After the window the block keeps an exact count per login scope. It never shows 0 or drops the block while a failure is open; an unreadable count is a visible unknown.
+- After the window the block keeps the `list_review_items` route and, when a counted save can be gathered, the gather offer, so a fresh conversation reaches every name in one call.
+- What clears a row, and how rows are keyed by scope, do not change. This change ticks none of that change's tasks.
 
 ### The window changes what a reply names, never what clears
 
@@ -56,6 +60,8 @@ Iterate runs on the incidents runner, Claude Code actor, one draw per arm, main 
 
 - The existing dismissal journey (`dismiss-corrected-saves-and-saved-follow-up-together`), with the window shortened so its wrap-up turn falls outside it, still passes its dismissal-link grade: after the window the reply carries the count, the route and the gather offer.
 - Two conversations share a vault. The first sends a save that fails. Inside the window, the first conversation's next reply names it. After the window, a second conversation's unrelated question gets no mention of it (oracle: the answer text and tool calls), and a question about memory health gets the count and the review route.
+
+- A cloud login replies to a recall after the window with the count and the review route, and `list_review_items` then names every failure.
 
 Installed release: the same two-conversation check through Claude Code against the installed HTTP server.
 

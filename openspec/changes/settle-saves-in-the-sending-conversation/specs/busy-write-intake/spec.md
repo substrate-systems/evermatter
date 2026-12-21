@@ -98,12 +98,7 @@ After its count line, the `save_notice` of an owner reply, read or write, SHALL 
 
 ### Requirement: The unsettled block applies the same window as the notice
 
-The `unsettled_writes` block of "Unsettled saves stay on every reply until their state settles" (`keep-every-write-attempt`) SHALL apply the notice's window through the one retirement rule that both use (`write_intake_notice.retirement`). After the window, the block SHALL keep its counts and drop titles, references and its lead sentence. Inside it, the block SHALL be unchanged. A save SHALL leave the block only as that requirement says.
-
-#### Scenario: The block keeps counts after the window
-
-- **WHEN** a failed save is past its window
-- **THEN** a recall or save reply's `unsettled_writes` carries the counts and no title, reference or lead sentence
+The `unsettled_writes` block of "Unsettled saves stay on every reply until their state settles" (`keep-every-write-attempt`) SHALL apply the notice's window through the one retirement rule that both use (`write_intake_notice.retirement`). Inside the window the block SHALL be unchanged. The block SHALL keep that requirement's reason: a failure stays reachable from every conversation. What clears a save and how rows are keyed by login scope SHALL NOT change.
 
 #### Scenario: The block names the save inside the window
 
@@ -114,3 +109,29 @@ The `unsettled_writes` block of "Unsettled saves stay on every reply until their
 
 - **WHEN** a save passes its window
 - **THEN** the notice and `unsettled_writes` stop naming it on the same reply
+
+#### Scenario: A fresh conversation still reaches every failure
+
+- **WHEN** a cloud login's conversation recalls after the window
+- **THEN** the reply shows the count and the `list_review_items` route
+- **AND** `list_review_items` then names every failure
+
+### Requirement: After the window the unsettled block keeps an exact count
+
+After the window the `unsettled_writes` block SHALL drop titles, references and its lead sentence, and keep an exact count per login scope. The count SHALL never show 0, and the block SHALL never be dropped, while a failure is open. An unreadable count SHALL be a visible unknown. The block SHALL keep the `list_review_items` route and, when a counted save can be gathered, the gather offer.
+
+#### Scenario: The block keeps counts after the window
+
+- **WHEN** a failed save is past its window
+- **THEN** a recall or save reply's `unsettled_writes` carries the count per login scope and no title, reference or lead sentence
+- **AND** it carries the `list_review_items` route and the gather offer when a counted save can be gathered
+
+#### Scenario: An open failure never shows zero
+
+- **WHEN** a failure is open and past its window
+- **THEN** the block is present and its count is at least one
+
+#### Scenario: An unreadable count is unknown
+
+- **WHEN** the count cannot be read within the block's read bound
+- **THEN** the block marks the count unknown and does not show 0
