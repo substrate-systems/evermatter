@@ -2913,7 +2913,7 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
         "rejections": rejections,
         **({"columns": progress["columns"]} if progress.get("columns") is not None else {}),
         "error": error,
-        "activity": _activity(writer, job, checkpoint["byte"], total),
+        "activity": _activity(writer, job, checkpoint["byte"], total, running=state == "running"),
         "resumable": state == "partial" and reason in _RESUMABLE,
         "cancellable": job.state == "running" or (job.state == "partial" and job.reason in _RESUMABLE),
         **({"status": _status_call(job)} if state == "running" else {}),
@@ -3865,9 +3865,11 @@ def _between(writer, job_id: str) -> None:
                                                 read_ms=None)
 
 
-def _activity(writer, job: _Job, consumed: int, total: int) -> dict[str, Any]:
+def _activity(writer, job: _Job, consumed: int, total: int, *, running: bool) -> dict[str, Any]:
     """Status's view of the job's activity on this host: every value null where this host timed nothing."""
-    current = writer.handle.import_telemetry.get(job.id)
+    # The store thread drops a job's timings only after its stopping commit, so a status read in that gap
+    # still finds them: the reported state, not the timings' presence, decides that a stopped job shows none.
+    current = writer.handle.import_telemetry.get(job.id) if running else None
     view = _view(current or _Activity(since=0), consumed, total)
     return view if current is not None else dict.fromkeys(view)
 
