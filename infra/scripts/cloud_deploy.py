@@ -76,6 +76,12 @@ FAILING_ALERT = "cloud-deploy-failing"
 # A release gets two days for its rollout and any platform upgrade it needs before the fleet counts as behind.
 RELEASE_BEHIND_DEFAULT_HOURS = 48
 PAUSED_STOP = "ROLLOUT_PAUSED"
+# The stops that say how the canary ended, and the line prefix that carries a run's stop. The platform upgrade
+# command reads the last such line of a run's log (infra/scripts/platform_upgrade.py).
+CANARY_ON_TARGET = "CANARY_ON_TARGET"
+CANARY_WAIT_TIMEOUT = "CANARY_WAIT_TIMEOUT"
+CELL_IMAGE_CURRENT = "CELL_IMAGE_CURRENT"
+OUTCOME_PREFIX = "cloud-deploy: "
 # The failing stops that name their cause in an alert of their own, so `cloud-deploy-failing` stays quiet for them.
 # cellctl raises cloud-rollout-paused for a pause, so the pause stop counts as having its own alert.
 OWN_ALERT_STOPS = (PLATFORM_NEEDED_ALERT, BARRIER_ALERT, PAUSED_STOP)
@@ -638,7 +644,7 @@ def deploy(settings: Settings, tools: Tools, *, gate: Gate, barriers: dict) -> N
     # D1 step 4: already the fleet's image, by digest or by release tag, before any
     # gate, so a release the fleet runs never raises a platform alert.
     if view.get("cell_image") == image or view.get("release") == tag:
-        raise Stop("CELL_IMAGE_CURRENT", ok=True)
+        raise Stop(CELL_IMAGE_CURRENT, ok=True)
 
     # D2 and D3: the platform gate, then the barriers.
     deployment = github.newest_platform_deployment()
@@ -686,9 +692,9 @@ def deploy(settings: Settings, tools: Tools, *, gate: Gate, barriers: dict) -> N
         view = substrate.rollout()
         refuse_paused(view)
         if view.get("canary_on_target") is True:
-            raise Stop("CANARY_ON_TARGET", ok=True)
+            raise Stop(CANARY_ON_TARGET, ok=True)
         if tools.monotonic() >= deadline:
-            raise Stop("CANARY_WAIT_TIMEOUT", ok=False)
+            raise Stop(CANARY_WAIT_TIMEOUT, ok=False)
         tools.sleep(settings.poll_interval)
 
 
@@ -702,7 +708,7 @@ def refuse_paused(view: dict) -> None:
 def finish(stop: Stop) -> int:
     """Print the single line a stopped run shows, a code and the detail it chose to show, and return its exit code."""
 
-    print(f"cloud-deploy: {stop.code}" + (f" {stop.detail}" if stop.detail else ""))
+    print(f"{OUTCOME_PREFIX}{stop.code}" + (f" {stop.detail}" if stop.detail else ""))
     return 0 if stop.ok else 1
 
 
