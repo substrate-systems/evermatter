@@ -377,7 +377,8 @@ def test_a_read_waits_for_a_save_until_its_caller_holds_the_receipt_and_not_afte
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             saving = pool.submit(_slow_save, root, "read-meets-receipt")
-            _wait_for(lambda: server._running is not None and server._running.client_write)
+            # Queued behind other store-thread work counts too: the read waits for a queued client save as for a running one.
+            _wait_for(lambda: any(r is not None and r.client_write for r in (server._running, *server._requests)))
             with pytest.raises(OpError) as held:
                 read()  # the save's caller has not been answered, so the save still holds the read
             receipt = saving.result(timeout=15)

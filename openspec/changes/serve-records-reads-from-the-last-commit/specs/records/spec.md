@@ -37,18 +37,18 @@ A read-only invocation routed to a collection store, such as a Records, Planning
 
 #### Scenario: A save whose caller left with an open receipt is still running
 
-- **WHEN** a save of the owner's login outlasts its caller's wait, so the caller leaves with an open receipt and the save keeps running on the store thread
+- **WHEN** a save of the owner's login outlasts its caller's wait, so the caller leaves with an open receipt that this save settles and the save keeps running on the store thread
 - **AND** the owner queries the collection that the save writes over the same login
 - **THEN** the query answers from the last commit without waiting for the save
 - **WHEN** the query starts before that caller has been answered
 - **THEN** the save still holds the query as in the scenario above
-- **WHEN** the caller left on `MUTATION_ACKNOWLEDGEMENT_PENDING` with no receipt
+- **WHEN** the caller left on `MUTATION_ACKNOWLEDGEMENT_PENDING` with no receipt, or with a receipt that this save does not settle
 - **THEN** the save still holds the query as in the scenario above
 
 #### Scenario: A background filer's save is still running
 
-- **WHEN** the import filer or a link acquisition files a save for the owner's login on the store thread, and the call names no collection
-- **AND** the owner queries any collection over the same login
+- **WHEN** the import filer or a link acquisition files a save for the owner's login on the store thread, whether or not the filing names the queried collection
+- **AND** the owner queries a collection over the same login
 - **THEN** the query answers from the last commit without waiting for the filing
 
 #### Scenario: Derivation lags
