@@ -1117,21 +1117,3 @@ def test_the_session_start_entry_outlasts_its_own_budget(tmp_path):
     assert installer.check_hooks(
         clients=("claude",), hook_dir=hooks, settings_path=settings, activation_mode="mcp"
     )["success"]
-
-
-@pytest.mark.parametrize("mode", ["mcp", "working-set"])
-def test_an_install_removes_the_retired_question_check_entry(tmp_path, mode):
-    """An earlier build wrote a `PreToolUse` entry that this build's hook no longer serves; it must not stay behind."""
-    settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
-    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
-    data = json.loads(settings.read_text(encoding="utf-8"))
-    (start,) = [h for g in data["hooks"]["SessionStart"] for h in g["hooks"] if "--session-start" in h["command"].split()]
-    retired = {**start, "command": start["command"].replace("--session-start", "--question-check")}
-    data["hooks"]["PreToolUse"] = [{"matcher": "AskUserQuestion", "hooks": [retired]}]
-    settings.write_text(json.dumps(data), encoding="utf-8")
-
-    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode=mode)
-
-    remaining = json.loads(settings.read_text(encoding="utf-8"))["hooks"].get("PreToolUse", [])
-    assert not [h for g in remaining for h in g["hooks"] if "--question-check" in h["command"].split()]
-    assert len(_fetch_entries(settings, "SessionStart", "--session-start")) == (1 if mode == "mcp" else 0)

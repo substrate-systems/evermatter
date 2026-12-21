@@ -25,7 +25,7 @@
 #### Scenario: A level that recalls unprompted carries the decision instruction
 - **WHEN** the effective prominence is `balanced` or `maximal`
 - **THEN** the offered text holds the decision instruction between the skills instruction and the learning instruction
-- **AND** the decision instruction says, in the person's words, what the `recall_context` description says about decision points
+- **AND** the decision instruction asks the agent to recall at each decision point, to apply and cite with its date a decision that settles a routine choice unless the person is reconsidering it, and to ask about money, production, irreversible steps and anything made public
 
 #### Scenario: Uninstall removes only the marked span
 - **WHEN** the user removes Exomem's client integration

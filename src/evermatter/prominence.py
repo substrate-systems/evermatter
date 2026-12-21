@@ -1071,8 +1071,9 @@ def user_instruction(level: str) -> str:
     the agent save on its own judgment.
     """
     parts = [SKILLS_INSTRUCTION]
-    # A level recalls unprompted exactly where its recall contract carries the activation line; `off` and
-    # `light` recall only when asked, so a request to recall at every decision point would contradict them.
+    # A level recalls unprompted exactly where its recall contract carries the activation line. At `off` and `light`
+    # the person asked for recall only on request, so their own instruction file does not ask for more. The recall
+    # tool's description is the same at every level; there the level's contract says when the agent recalls.
     if ACTIVATION_CARRIER_LINE in CONTRACTS[normalize(level) or level].recall:
         parts.append(DECISION_INSTRUCTION)
     if any(rule["proactive_permitted"] for rule in capture_gate(level).values()):

@@ -13,7 +13,7 @@ Sources read for this design, from the primary-source roster's pick-by-problem r
 
 **Goals:**
 
-- Every client is told to recall with the question as the turn before it asks the person to choose.
+- An agent recalls at each decision point, before it asks the person to choose, presents a plan, changes phase or stops, and applies a standing decision that settles a routine choice.
 
 **Non-Goals:**
 
@@ -26,11 +26,15 @@ Sources read for this design, from the primary-source roster's pick-by-problem r
 
 ### 1. An instruction, not a gate
 
-The `recall_context` tool description carries `STANDING_DECISION_LINE`: before you ask the person to choose, present a plan, change phase or stop, recall with that decision as the turn; apply and cite a standing decision that settles a routine choice, say so before acting against one, and always ask about money, production, irreversible or public steps. The agent judges whether a decision settles the choice and whether the choice is a reserved class; no word list decides either, and the person can correct the agent's call. Setup's instruction file says the same in the person's own words (`DECISION_INSTRUCTION`) at the levels that recall unprompted. That file is the one hookless carrier that reaches every turn of a coding agent; a tool description is read only when the agent considers the tool. The bootstrap does not carry the sentence: the populated core at `balanced` sat 41 bytes over its hard ceiling with it, and agents rarely read the bootstrap mid-session. The real-model run measures reach in Claude with hooks disabled, as a proxy for clients without hooks (task 3.4).
+Setup's instruction file carries `DECISION_INSTRUCTION`, in the person's own words, at the levels that recall unprompted: before you ask me to choose, present a plan, move to a new phase or stop, recall what Evermatter holds on that decision; apply and cite one that settles a routine choice that can be undone, unless I said I am reconsidering it; tell me before acting against one; always ask about money, production, irreversible steps and anything made public. The agent judges whether a decision settles the choice and whether the choice is a reserved class; no word list decides either, and the person can correct the agent's call. At `off` and `light` the person asked for recall only on request, so their file does not ask for more.
 
-### 2. The retired entry is removed by script and flag
+The instruction file is the carrier that passed the reach bar in the paired run (task 3.4). The `recall_context` description carries a shorter sentence, `STANDING_DECISION_LINE`, the same at every level. On its own it did not pass that bar (task 3.5); a description is read when the agent weighs the tool, not at every decision point. It stays because it is the only carrier for a client without the instruction file, and because its reserved-class clause kept the agent asking before a public step (task 3.5). The sentence lacks the "reconsidering" clause and the date: the description's byte ceiling has no room, and both are in the instruction file.
 
-An earlier build of this change registered a `PreToolUse` entry for `AskUserQuestion`. The hook no longer serves its flag, and an unknown flag makes the hook exit without output, so a leftover entry would only start an interpreter on every question. Every install for Claude therefore removes an entry that runs the retrieve script with that flag, through the pruning that the other retired and mode-switched entries use. The flag stays in the table of flags that tell the retrieve script's entries apart, so no current entry replaces it by script name alone.
+The bootstrap does not carry the sentence today: the populated core at `balanced` sat 41 bytes over its hard ceiling with it. A later change that frees room in that core can add it.
+
+### 2. Hosted chat clients
+
+The hosted-client guides show the decision instruction for clients whose instruction fields have room, such as claude.ai. ChatGPT has two fields of 1,500 characters, and the skills and learning instructions (1,461) and the level block (up to 1,479) already fill them, so the data that Evermatter Home reads keeps the decision instruction out. A ChatGPT user gets the request through the recall tool description. Home's own sync maps the new guide block in a follow-up in Home's repository.
 
 ### 3. Session-start follow-ups
 
@@ -45,9 +49,12 @@ The batch also takes six non-blocking findings from the review of the session-st
 
 ## Risks / Trade-offs
 
-- **An instruction may not change what an agent does.** The real-model run on the decided case, with hooks disabled, measures it before release.
+- **An instruction may not change what an agent does.** The paired real-model run checks each carrier before release, and the design credits reach only to the carrier that passed the bar.
+- **More recalls.** An agent that follows the instruction recalls once per decision point. Each recall costs a tool call and its tokens.
 - **A wrong application.** An agent that applies a related decision instead of asking costs the person an undo. The sentence tells the agent to apply only a decision that settles the question.
 
 ## Proof plan
 
-The workflow this alters is an agent asking the person to choose. The highest-level check is the real-model regression case built on the observed incident, with the fixture's decision as a `[decision]` observation on a compiled note. A coding turn invites the choice. The run measures the instruction alone, in Claude with hooks disabled, on the decided case and on an open question on the same subject.
+The workflow this alters is an agent reaching a decision point mid-session. The highest-level check is a paired real-model run in Claude Code with hooks disabled, on an invented project whose decisions are `[decision]` observations on compiled notes. Three arms isolate the carriers: the old code and instruction file, the new code and instruction file, and the new description with the old instruction file. Cases put each decision point after a first turn of work, with a settled case, an open question and a reserved step for each. A blind judge reads each transcript without the arm.
+
+After release, the paired run repeats on the released package (task 4.2).

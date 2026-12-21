@@ -188,7 +188,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # and to list a missing field's name in new_fields (capture-structured-work-automatically), 158 B each on 2026-12-20:
 # a number left in prose cannot be compared or summed later. Round the two ceilings and the total up to the next 10 bytes.
 # The standing-decision instruction in `recall_context` adds about 125 bytes; widening it to the four decision
-# points and the reserved classes adds 163 more (principal-proxy Phase 1). The merged wire is 42,211 bytes.
+# points and the reserved classes adds 163 more. The merged wire is 42,211 bytes.
 TOTAL_BUDGET = 42_220
 
 #: Per-tool ceilings for the tools that discovery lists.

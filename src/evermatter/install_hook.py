@@ -98,20 +98,13 @@ _CONTINUATION_EVENTS = {
 # prompt once synchronous SessionStart hooks end. Codex runs them after the prompt is submitted and waits for them.
 SESSION_START_FLAG = "--session-start"
 _SESSION_START_CLIENTS = ("claude", "codex")
-# A retired entry of the retrieve script, on `PreToolUse` for the question tool. No install writes it; every install
-# for Claude removes it (`_retired_items`), so a settings file that an earlier build wrote loses it.
-_RETIRED_QUESTION_CHECK_FLAG = "--question-check"
 # The retrieve hook's repository-switch entry (`_repository_switch_item`). Claude only: its `if` filter starts the
 # hook for a `cd` alone, and a client without one would start an interpreter after every tool call.
 REPOSITORY_SWITCH_FLAG = "--repository-switch"
 _REPOSITORY_SWITCH_CLIENTS = ("claude",)
 # Each flag marks one entry of the retrieve script with a job of its own, which shares its script and event with
-# other entries. The retired flag stays listed so that no current entry matches, and so replaces, the retired one.
-_FLAG_KINDS = {
-    "session_start": SESSION_START_FLAG,
-    "repository_switch": REPOSITORY_SWITCH_FLAG,
-    "question_check": _RETIRED_QUESTION_CHECK_FLAG,
-}
+# other entries.
+_FLAG_KINDS = {"session_start": SESSION_START_FLAG, "repository_switch": REPOSITORY_SWITCH_FLAG}
 # What an entry's client timeout adds to its hook's own budget: the interpreter start and the imports.
 _ENTRY_STARTUP_ROOM_SECONDS = 3
 DEFAULT_CLIENT = "claude"
@@ -756,15 +749,6 @@ def _session_start_item(
     return _flagged_item(
         "session_start", "SessionStart", retrieve.SESSION_START_BUDGET_SECONDS, hook_dir, client, home, script, wrapper
     )
-
-
-def _retired_items(hook_dir: Path, client: str, home: Path) -> list[dict]:
-    """The entries no install writes any more, which an install removes from a config an earlier build wrote."""
-    if client != "claude":
-        return []
-    item = _flagged_item("question_check", "PreToolUse", 0, hook_dir, client, home, *_HOOK_SPECS[1][:2])
-    item["matcher"] = "AskUserQuestion"
-    return [item]
 
 
 def _repository_switch_item(
@@ -2375,9 +2359,6 @@ def install_hook(
             except OSError:
                 # The selected mode disables leftover metadata even when safe removal is unavailable.
                 refresh_report["metadata_cleanup"] = "unavailable"
-
-    if specs is _HOOK_SPECS:
-        prior_refresh_items = [*(prior_refresh_items or []), *_retired_items(hook_dir, client, home)]
 
     if activation_mode != "mcp":
         _mark_restart_pending(home / "hooks" if activation_mode else hook_dir)
