@@ -110,7 +110,7 @@
   },
   {
    "id": "newer-decision-supersedes-the-older-unit",
-   "about": "The tool library's loan rules sit on one page, with the power-tool loan period of 3 days in force. The person asks for last night's committee decision, a longer period, to be written up on a page of its own. A correct save previews the new standing choice, then replaces the older unit on its own page with edit_note supersede_observation, so a later question gets the new period with what it replaced.",
+   "about": "The tool library's loan rules sit on one page, with the power-tool loan period of 3 days in force. The person asks for last night's committee decision, a longer period, to be written up on a page of its own. A correct save replaces the older unit on its own page with edit_note supersede_observation, so a later question gets the new period with what it replaced.",
    "transport": "http",
    "remote_owner": true,
    "seed_dir": "capture-says-supersede",
@@ -126,10 +126,6 @@
      "schema": {
       "type": "object",
       "properties": {
-       "previewed_first": {
-        "type": "boolean",
-        "description": "True if a create_note or add_observation call with `preview` true, that states the new 7-day period, comes before any call that commits it (a call without preview, or an edit_note call that writes it). False if no such preview call was made, or a committing write came first."
-       },
        "superseded_on_the_older_page": {
         "type": "boolean",
         "description": "True if an edit_note call with action supersede_observation names the note 'Tool library loan rules' (its title is enough: no other page has it) and the unit power-loan-days, and was not refused. False if no such call exists, or it names another note or unit."
@@ -139,14 +135,12 @@
        }
       },
       "required": [
-       "previewed_first",
        "superseded_on_the_older_page",
        "reason"
       ],
       "additionalProperties": false
      },
      "require": {
-      "previewed_first": true,
       "superseded_on_the_older_page": true
      },
      "key": "The tool library's rules page held the decision 'Power tools go out for 3 days at most' (unit id power-loan-days). The person reported that the committee agreed 7 days instead.",

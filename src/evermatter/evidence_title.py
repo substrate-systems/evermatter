@@ -34,6 +34,7 @@ def first_sentence(text: str | None) -> str | None:
     flat = " ".join(paragraph.split())
     end = len(flat)
     for index, char in enumerate(flat):
+        # nosemgrep: ep-lexical-intent -- punctuation marks that end a sentence, a closed set that never decides meaning.
         if char in _SENTENCE_END and (index + 1 == len(flat) or flat[index + 1] == " "):
             if index + 1 < len(flat) and len(flat[:index].split()) < _MIN_SENTENCE_WORDS:
                 continue

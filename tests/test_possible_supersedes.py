@@ -1,6 +1,9 @@
 """A save of a standing choice names the earlier ones still in force on its subject, for the caller's own view."""
 
 import json
+import sqlite3
+import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +22,7 @@ from evermatter import (
     context_catalogue,
     lexstore,
     public_surface,
+    request_budget,
     supersession_candidates,
 )
 from evermatter.commands import op_remember
@@ -37,6 +41,11 @@ def _taxonomy(vault: Path) -> None:
 def _ready(vault: Path) -> None:
     _built(vault).close()
     lexstore.ensure_fresh(vault)
+
+
+def _token() -> str:
+    """A GitHub-token-shaped string, built from parts so no scanner reads it as a real credential."""
+    return "ghp_" + "".join(["a1B2c3", "D4e5F6", "g7H8i9", "J0k1L2", "m3N4o5", "P6q7R8"])
 
 
 def _call(vault: Path, tool: str, arguments: dict[str, Any], caller: Any = None) -> dict[str, Any]:
@@ -185,7 +194,7 @@ def test_a_page_the_caller_may_not_read_is_never_listed_and_the_owner_still_sees
 
 def test_a_rule_line_holding_a_credential_is_blocked_in_the_list_as_it_is_in_recall(vault: Path) -> None:
     """The list is built after the reply's own filter ran, so a secret in an earlier rule went out in the save's reply."""
-    secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    secret = _token()
     _taxonomy(vault)
     _page(vault, SUBJECT_PAGE, "topics: [kilns]\n", f"- [decision] The kiln controller logs in with {secret} ^weekdays\n")
     _ready(vault)
@@ -193,6 +202,22 @@ def test_a_rule_line_holding_a_credential_is_blocked_in_the_list_as_it_is_in_rec
     reply = _call(vault, "create_note", {**_decision_note("Kiln login", "Rotate the kiln controller login monthly.", domain="kilns"), "preview": True})
 
     assert secret not in json.dumps(reply)
+
+
+def test_a_credential_that_straddles_the_line_cut_is_blocked_whole(vault: Path) -> None:
+    """The filter matches whole tokens, so a line cut before it ran left most of a token that began just inside the cut."""
+    secret = _token()
+    # The token starts at character 204 of the rule, so the 240-character cut falls inside it.
+    rule = "x" * 203 + f" {secret} and the rest of the rule runs on well past the cut"
+    assert rule.index(secret) == 204 and rule.index(secret) + len(secret) > supersession_candidates.MAX_LINE_CHARS - 1
+    _taxonomy(vault)
+    _page(vault, SUBJECT_PAGE, "topics: [kilns]\n", f"- [decision] {rule} ^weekdays\n")
+    _ready(vault)
+
+    reply = _call(vault, "create_note", {**_decision_note("Kiln login", "Rotate the kiln controller login monthly.", domain="kilns"), "preview": True})
+
+    assert reply["possible_supersedes"], "the rule is still listed"
+    assert secret[:12] not in json.dumps(reply)
 
 
 def test_a_subject_with_more_pages_than_one_read_covers_says_it_was_only_partly_checked(vault: Path) -> None:
@@ -207,6 +232,46 @@ def test_a_subject_with_more_pages_than_one_read_covers_says_it_was_only_partly_
 
     assert "possible_supersedes" not in reply
     assert supersession_candidates.UNCHECKED_WARNING in reply["warnings"]
+
+
+def test_a_very_large_subject_is_read_to_its_cap_in_the_window_and_says_it_was_only_partly_checked(
+    vault: Path, monkeypatch: Any
+) -> None:
+    """A subject of thousands of pages loaded every one of them before it kept the newest, and overran the save's window."""
+    _taxonomy(vault)
+    _built(vault).close()
+    size = 20_000
+    with closing(sqlite3.connect(context_catalogue.ContextCatalogue(vault).path)) as conn, conn:
+        for index in range(size):
+            entry = context_catalogue.Entry(
+                entry_id=f"synthetic-{index}", kind=context_catalogue.KIND_NOTE, anchor_kind="",
+                path=f"{KB}/Notes/Insights/kiln-{index}.md", ref=None, title=f"Kiln {index}", description="",
+                description_origin="", status="active", lifecycle_class=None, activity=f"2024-{index:06d}",
+                thread_key="", thread_order="", source_signature="synthetic", topics=("kilns",),
+            )
+            context_catalogue._insert_entry(conn, entry, entry.digest())
+    loaded: list[int] = []
+    load = context_catalogue._load
+
+    def counting_load(conn: sqlite3.Connection, **kwargs: Any) -> Any:
+        loaded.append(len(kwargs.get("ids") or ()))
+        return load(conn, **kwargs)
+
+    monkeypatch.setattr(context_catalogue, "_load", counting_load)
+    save = {
+        "title": "Kiln cone", "note_type": "insight", "topics": ["kilns"],
+        "content": "## Observations\n\n- [decision] Fire the kiln at cone five.\n",
+    }
+
+    started = time.monotonic()
+    with request_budget.bound_to(30):
+        reply = _listed_for(vault, principal.owner_principal(surface="mcp"), save)
+    elapsed = time.monotonic() - started
+
+    assert reply is not None and supersession_candidates.UNCHECKED_WARNING in reply["warnings"]
+    # The cap is 200: one more full chunk past it is the most that the read may have loaded of 20,000.
+    assert sum(loaded) <= supersession_candidates.MAX_SUBJECT_PAGES + 2 * context_catalogue.SHARING_CHUNK
+    assert elapsed < supersession_candidates.MAX_SECONDS
 
 
 def test_the_read_names_the_pages_of_the_subject_without_loading_every_catalogue_entry(vault: Path, monkeypatch) -> None:

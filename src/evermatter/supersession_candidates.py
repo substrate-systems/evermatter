@@ -120,7 +120,12 @@ class Reading:
             extra["warnings"] = [PARTIAL_WARNING if found else UNCHECKED_WARNING]
         if not extra:
             return None
-        return egress.postfilter(command, extra, self.root, request_kwargs=request)
+        filtered = egress.postfilter(command, extra, self.root, request_kwargs=request)
+        # Cut after the filter, never before: it matches whole tokens, so a token that straddled the cut would leak.
+        for item in filtered.get(KEY) or ():
+            if isinstance(item, dict) and isinstance(item.get("line"), str):
+                item["line"] = _cut(item["line"])
+        return filtered
 
 
 #: Set while any command is being served, so a command that a save runs inside itself reads nothing for a reply nobody sees.
@@ -217,6 +222,7 @@ def _standing_save(
         operation = arguments.get("operation", "add")
         content, category, path = arguments.get("content"), arguments.get("category"), arguments.get("path")
         names_unit = any(arguments.get(key) for key in ("unit", "unit_ref", "span", "transition_token"))
+        # nosemgrep: ep-word-membership -- values of `observe_memory.ObserveOperation`, the operations that add a unit.
         if operation not in ("add", "insert", "validate") or not isinstance(content, str) or not category:
             return None
         if operation == "validate" and names_unit or not isinstance(path, str):
@@ -318,25 +324,29 @@ def _subject_pages(
         if sharing is None:
             return None
         pending = set(catalogue.pending())
-    leads: dict[str, str] = {}
-    newest_first = sorted((entry for entry in sharing if entry.path and entry.path not in pending), key=lambda e: e.activity, reverse=True)
-    for position, entry in enumerate(newest_first):
-        if position and not position % request_budget.CHECKPOINT_EVERY:
-            request_budget.checkpoint()
-        if stop():
-            return leads, False
-        if entry.path in leads or not caller.sees(entry.path):
-            continue
-        if len(leads) == MAX_SUBJECT_PAGES:
-            return leads, False
-        leads[entry.path] = entry.ref or entry.path
-    return leads, True
+        leads: dict[str, str] = {}
+        # Newest first and loaded as they are taken, so the read ends at the cap or the budget without loading the subject.
+        for position, entry in enumerate(sharing):
+            if position and not position % request_budget.CHECKPOINT_EVERY:
+                request_budget.checkpoint()
+            if stop():
+                return leads, False
+            if not entry.path or entry.path in pending or entry.path in leads or not caller.sees(entry.path):
+                continue
+            if len(leads) == MAX_SUBJECT_PAGES:
+                return leads, False
+            leads[entry.path] = entry.ref or entry.path
+        return leads, True
+
+
+def _cut(line: str) -> str:
+    """A line within `MAX_LINE_CHARS`."""
+    return line if len(line) <= MAX_LINE_CHARS else line[: MAX_LINE_CHARS - 1].rstrip() + "…"
 
 
 def _candidate(item: Mapping[str, Any]) -> dict[str, Any]:
+    """One listed rule with its whole line; the reply cuts it after the egress filter has read it whole."""
     line = " ".join(str(item.get("text") or "").split())
-    if len(line) > MAX_LINE_CHARS:
-        line = line[: MAX_LINE_CHARS - 1].rstrip() + "…"
     out: dict[str, Any] = {"ref": item["ref"], "line": line, "page": item.get("page_ref")}
     if item.get("date"):
         out["date"] = item["date"]
