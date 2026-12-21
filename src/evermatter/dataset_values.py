@@ -935,8 +935,8 @@ def search(
 ) -> Lane:
     """Value hits for `query` over the datasets this request may see, best first (`_search`).
 
-    The lane never waits for the private-identity inventory. Until a starting or promoted process has
-    built it, the lane answers warming at once and the search keeps its page hits.
+    In a managed process the lane never waits for the private-identity inventory's background build. Until a
+    starting or promoted process has built it, the lane answers warming at once instead of refusing the search.
     """
     # Each card and original read checks the inventory. In a managed process that check waits on the
     # background build up to the request's budget and then refuses the whole search.
