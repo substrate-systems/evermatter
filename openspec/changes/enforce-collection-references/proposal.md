@@ -4,7 +4,7 @@
 
 A reference between Records collections is always soft. An owner cannot declare one-to-one, and cannot protect a row that other rows depend on. A retract of a parent row leaves its children naming nothing, and the only signal is a warning.
 
-A child whose natural key is its reference field holds at most one row for each stored value of that field. A canonical row ref and the parent's key string are two stored values that name one parent, so two child rows can still name one parent.
+One-to-one is declared today only by making the reference field the child's natural key, and a natural key cannot change after create. `unique` gives one-to-one on a reference field that is not the natural key, added by a revise. It compares one stored form at a time: a row ref and the parent's key string remain two values, so an agent that writes both forms can still give one parent two children. The agent guidance writes the key form. This supersedes the sentence in `make-collections-relational`'s design that `unique` closes the two-form gap.
 
 A filter, select or ordering through a reference runs on the base-row path, with a Python lookup per base row. Governed SQL already joins a child to its parent, so a typed row page can run the same path in SQL instead of a Python lookup per row; it stays within the same row-visit budget.
 
@@ -18,7 +18,7 @@ This change was split from `make-collections-relational`, so that silent-path re
 
 ## What Changes
 
-- **`unique` on a reference.** At most one current row holds a given normalised value, checked through an index on the declaring collection alone, like a Postgres UNIQUE index. Nothing of the target is read.
+- **`unique` on a single-valued, single-field reference.** At most one current row holds a given value, compared in a canonical form computed from the value alone, through a partial unique index on the declaring collection's projection, like a Postgres UNIQUE index. Rows with no reference are exempt. Nothing of the target is read.
 - **`on_retract: "refuse"` on a reference.** A retract of a target row that current rows resolve to is refused, and so is a re-key while a referrer holds the old key. Declaring it needs write authority on the target collection. The refusal names only what the writer could read as an inverse.
 - **`referred_by` on a row read.** Each readable referring collection, its field and its count of readable referring rows; an unreadable referrer adds nothing.
 - **A path through a reference as one SQL join.** A typed row page's filter, select or ordering through a single-valued reference may run as one join under the caller's own admission. Every aggregate stays on the row scan. This modifies the canonical rule that a path runs "not as SQL joins".

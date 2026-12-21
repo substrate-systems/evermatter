@@ -2,11 +2,19 @@
 
 ### Requirement: A unique reference holds each value on at most one row
 
-A create or revise MAY declare `unique: true` on a reference. Create, append, update, `bulk_upsert`, import and a revival SHALL then refuse a row whose value, after the field type's normalisation, another current row holds, naming that row. The check SHALL read only the declaring collection, through an index on its native projection, and nothing of the target. A key string and a row ref SHALL be different values.
+A create or revise MAY declare `unique: true` on a single-valued, single-field reference. Covered writes (create, append, update, `bulk_upsert`, import, revival) SHALL then refuse a row whose value's canonical form another current row holds, naming that row. The canonical form SHALL be computed from the value alone: a parsed row ref's canonical text, else NFC text. A row with no value SHALL be exempt. Nothing of the target SHALL be read.
 
 #### Scenario: A second row for one parent
 - **WHEN** `batch` declares a unique reference and an agent appends a second row whose `batch` holds the value an existing row holds
 - **THEN** the append is refused, naming the field, the value and the existing row
+
+#### Scenario: Two children with no parent yet
+- **WHEN** `batch` declares a unique reference and an agent appends two rows whose `batch` is empty
+- **THEN** both appends commit
+
+#### Scenario: Two spellings of one row ref
+- **WHEN** one row holds a parent's row ref under one URI scheme and an agent appends a row holding the same ref under the other scheme
+- **THEN** the append is refused
 
 #### Scenario: A withheld or missing parent tells nothing
 - **WHEN** a writer who cannot read the parents collection appends rows to a collection with a unique reference to it
@@ -14,7 +22,7 @@ A create or revise MAY declare `unique: true` on a reference. Create, append, up
 
 ### Requirement: Uniqueness is declared only where it can be checked
 
-A collection without a published native projection SHALL refuse `unique`, naming the projection. A revise that adds `unique` to a reference whose current rows repeat a value SHALL be refused with the count of repeated values. The automatic create path SHALL declare no `unique` or `on_retract`.
+A many-valued, member or composite reference, or a collection without a published native projection, SHALL refuse `unique`, naming why. A revise that adds `unique` over current rows that repeat a value SHALL be refused with the count of repeated values. Until the new index is built, covered writes SHALL be refused as retryable, naming the build.
 
 #### Scenario: Adding uniqueness over duplicates
 - **WHEN** an owner revises a reference to add `unique: true` and two current rows hold one value
