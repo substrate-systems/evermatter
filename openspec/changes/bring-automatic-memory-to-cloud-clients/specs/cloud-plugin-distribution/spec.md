@@ -30,7 +30,7 @@ Each hooked Cloud edition's getting-started text SHALL tell the person to remove
 
 ### Requirement: Cloud setup documentation names the hooked editions
 
-The README, the assistant guide and the Cloud plugin distribution guide SHALL name the `codex-hooks` edition as the Cloud setup for Codex, give Antigravity the current Cloud MCP address and the standing-instruction block for its global instruction file, and state that Antigravity has no Evermatter hooks yet.
+The README, the assistant guide and the Cloud plugin distribution guide SHALL name the `codex-hooks` edition as the Cloud setup for Codex, give Antigravity the current Cloud MCP address and the standing-instruction block as an always-on rule file, and state that Antigravity has no Evermatter hooks yet.
 
 #### Scenario: A Codex Cloud user follows the README
 - **WHEN** a person reads the Codex section for Evermatter Cloud
@@ -38,4 +38,4 @@ The README, the assistant guide and the Cloud plugin distribution guide SHALL na
 
 #### Scenario: An Antigravity Cloud user follows the README
 - **WHEN** a person reads the Antigravity section for Evermatter Cloud
-- **THEN** it gives the current Cloud address, the instruction block for `~/.gemini/GEMINI.md`, and says that no hook checks the instruction
+- **THEN** it gives the current Cloud address, says to replace an older Evermatter entry, gives the instruction block as an always-on rule file, says that recall and episode saves happen only when the agent follows it and nothing asks for an episode, and marks sign-in at the current address as unverified

@@ -12,7 +12,7 @@ A person on Evermatter Cloud sets involvement to `maximal` and saving without as
 - Antigravity gets a documented instruction setup in this change; its hooks follow in a later change that starts from a real Antigravity session. The OpenAI directory edition keeps no hooks and links Codex users to the hooked edition.
 - A new `PostToolUse` hook on the Evermatter tools reads the saved level from the agent's own `read_instructions` or `memory_settings` result, and records the agent's Evermatter writes for the Stop hook. Cloud hooks no longer fall back to `balanced`, and Codex code-mode saves stop being invisible.
 - At `maximal` the episode ask counts typed person turns without a landing, with a backoff after unanswered asks. Below `maximal` the landing rule stays.
-- Setup documentation for Codex and Antigravity on Cloud names the hooked editions and keeps the standing-instruction block as the fallback for clients without hooks.
+- Setup documentation names the `codex-hooks` edition for Codex on Cloud, and gives Antigravity an instruction setup with its limits stated.
 
 ## Capabilities
 

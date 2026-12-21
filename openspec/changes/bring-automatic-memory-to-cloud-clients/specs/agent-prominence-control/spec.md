@@ -18,7 +18,7 @@ A `PostToolUse` hook matched to the Evermatter tools SHALL read the top-level `e
 
 ### Requirement: Only a structured Evermatter tool result supplies the level
 
-The hooks SHALL take a level only from the structured result of an Evermatter tool, never from transcript text, user text or assistant text.
+Within a conversation, a hook SHALL take a level only from the structured result of an Evermatter tool, never from transcript, user or assistant text. The environment, the configuration and the REST session fetch keep their places in the precedence.
 
 #### Scenario: Text that imitates the block is ignored
 - **WHEN** a user message, a page the agent quoted or a script's printed output contains an `engagement` block naming `maximal`

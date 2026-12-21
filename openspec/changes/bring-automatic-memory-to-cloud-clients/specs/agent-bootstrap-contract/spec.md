@@ -38,8 +38,7 @@ At `maximal`, typed person turns not continued by a Stop hook, whose reply meets
 the substantive length where the client exposes it, SHALL make the episode ask
 due without a landing. A record seen in the transcript or in the
 session state SHALL reset the count. Each ask answered without a record SHALL
-double the turns needed before the next ask, up to the cap that the level's
-cadence preset names.
+double the turns needed before the next ask, up to 24 turns.
 
 #### Scenario: A conversation at maximal is asked without a landing
 
