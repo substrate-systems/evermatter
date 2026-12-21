@@ -889,28 +889,39 @@ def _item_by_ref_fallback(
 
 
 def _item_from_projection(
-    vault_root: Path, wanted: str, expected_fingerprint: str, *, today=None
+    vault_root: Path, wanted: str, expected_fingerprint: str | None, *, today=None
 ) -> AttentionItem | None:
-    """The due signal a due-state row published, from its stored entry and its page.
+    """The review item a due-state row published, from its stored entry and its page.
 
-    Separate and named so it is a mechanism a test can remove. A caller that
-    round-trips the fingerprint a due-state row published asks for that one
-    signal, which the whole-vault path also answers (`item_by_ref` narrows to
-    the matching component), but only after attention, activation and a wider
+    Separate and named so it is a mechanism a test can remove. The whole-vault
+    path answers the same item, but only after attention, activation and a wider
     attention pass: whole-vault audits for one item, so no agent could act on a
-    due item before its client timed out.
+    due item before its client timed out, and a lookup on a large vault ended in
+    `REVIEW_QUEUES_WARMING` for as long as no review pass was held.
 
-    It answers only when the expected fingerprint is the stored entry's and the
-    page's own re-check reproduces that entry exactly: the same id, one
-    category, the same fingerprint. Anything else returns None, and the caller
-    takes the whole-vault path.
+    The stored entry names the page. A caller that round-trips the fingerprint a
+    due row published asks for that one signal (`item_by_ref` narrows to the
+    matching component on the whole-vault path); a caller with the bare ref asks
+    for the item the review surface lists, and `expected_fingerprint=None` takes
+    the item as its page stands now, because a ref that a page-level check
+    partitions per finding is shared with no other queue.
+
+    It answers only when the page's own re-check reproduces the stored entry's
+    id and one category, and the fingerprint a caller expects. Anything else
+    returns None, and the caller takes the whole-vault path. A page that this
+    caller may not see is not read: the caller's own whole-vault lookup answers,
+    as it did before.
     """
     from . import due_state
+    from .governance import egress
 
     stored = due_state.stored_identity(vault_root, wanted)
-    if stored is None or stored[0] != expected_fingerprint:
+    if stored is None or (expected_fingerprint and stored[0] != expected_fingerprint):
         return None
     fingerprint, category, rel_path = stored
+    visible = egress.visible_page_filter(Path(vault_root))
+    if visible is not None and not visible(rel_path):
+        return None
     now = dt.datetime.now(dt.UTC)
     today = today or now.date()
     findings = due_state.recheck_page(vault_root, category, rel_path, today=today, now=now)
@@ -933,7 +944,8 @@ def _item_from_projection(
     )
     for item in report.items:
         if item.item_id == wanted and item.categories == [category]:
-            return item if item.fingerprint == fingerprint else None
+            # A bare ref asks for the item as the page stands now, as the whole-vault path answers it.
+            return item if expected_fingerprint is None or item.fingerprint == fingerprint else None
     return None
 
 
@@ -952,7 +964,11 @@ def entity_candidate_by_ref(
     state/fingerprint machinery.
     """
     wanted = review_state_module.parse_review_ref(reference)
-    with _whole_lookup():
+    # An entity candidate's id is partitioned by its identity, so a ref that a page's own check
+    # reproduces is no candidate: say so without the whole-vault pass that would say the same.
+    if _item_from_projection(vault_root, wanted, None, today=today) is not None:
+        raise _no_entity_candidate(reference)
+    with _whole_lookup(vault_root):
         return _entity_candidate(vault_root, wanted, reference, expected_fingerprint, today)
 
 
@@ -976,9 +992,11 @@ def _entity_candidate(
                 f"work item and inspect {item.ref} again"
             )
         return item
-    raise ValueError(
-        f"REVIEW_ITEM_NOT_FOUND: no current entity candidate for {reference}"
-    )
+    raise _no_entity_candidate(reference)
+
+
+def _no_entity_candidate(reference: str) -> ValueError:
+    return ValueError(f"REVIEW_ITEM_NOT_FOUND: no current entity candidate for {reference}")
 
 
 def pages_of_item(vault_root: Path, reference: str) -> list[str] | None:
@@ -1028,7 +1046,7 @@ def item_by_ref(
     today=None,
 ) -> AttentionItem:
     """Resolve one current review item by its stable review reference, within the request budget."""
-    with _whole_lookup():
+    with _whole_lookup(vault_root):
         return _resolve_item_by_ref(
             vault_root, reference, expected_fingerprint=expected_fingerprint, today=today
         )
@@ -1046,7 +1064,7 @@ def continue_unit_referrers(vault_root: Path, reference: str, continuation: str)
         owner = egress.unrestricted_content_access(vault_root, effective_principal())
         family = audit_module.RELATIONSHIP_ORPHAN
         excluded, _ = _excluded_families(_review_state_payload(vault_root), requested={family}, state="all")
-        with _whole_lookup(), read.request_snapshot(vault_root), read.snapshot(vault_root) as snapshot:
+        with _whole_lookup(vault_root), read.request_snapshot(vault_root), read.snapshot(vault_root) as snapshot:
             if not referrer_review.ready(snapshot.connection):
                 raise OpError(read.DERIVED_BEHIND, "the unit references are being derived", "Retry this review read.")
             page = next(referrer_review.pages(
@@ -1076,7 +1094,7 @@ def continue_unit_referrers(vault_root: Path, reference: str, continuation: str)
 
 
 @contextmanager
-def _whole_lookup() -> Iterator[None]:
+def _whole_lookup(vault_root: Path) -> Iterator[None]:
     """Run a lookup of one item over the review queues inside the request budget, or refuse it.
 
     With no held review pass a lookup reads every queue itself. A lookup whose read the deadline
@@ -1095,21 +1113,84 @@ def _whole_lookup() -> Iterator[None]:
             with request_budget.checking_budget(lookup):
                 yield
         except request_budget.ReadBudgetExhausted:
-            raise _queues_warming() from None
+            raise _queues_warming(vault_root) from None
         except ValueError:
             if lookup.yielded():
-                raise _queues_warming() from None
+                raise _queues_warming(vault_root) from None
             raise
         if lookup.yielded():
-            raise _queues_warming()
+            raise _queues_warming(vault_root)
 
 
-def _queues_warming() -> OpError:
+def _about(seconds: float) -> str:
+    """A wait in the unit a person reads: minutes up to two hours, then hours."""
+    minutes = round(seconds / 60)
+    if minutes < 1:
+        return "under a minute"
+    if minutes < 120:
+        return f"{minutes} minute{'' if minutes == 1 else 's'}"
+    return f"{round(seconds / 3600)} hours"
+
+
+def _queues_warming(vault_root: Path) -> OpError:
+    """The retryable refusal of a lookup that could not read every queue, with what is true of the review pass.
+
+    A retry advice is promised only where a retry can find the lookup faster: a pass runs or is due
+    within the retry wait, or no pass serves this call and its lookup is its own. After a failed or
+    abandoned pass the next one may be hours away, and the refusal says so instead.
+    """
+    reading = review_pass.status(vault_root)
+    pass_state: dict[str, object] = {
+        "state": reading.state,
+        "serves_this_caller": reading.serves_caller,
+        "limit_seconds": round(reading.limit),
+    }
+    if reading.running_for is not None:
+        pass_state["running_for_seconds"] = round(reading.running_for)
+    if reading.next_pass_in is not None:
+        pass_state["next_pass_in_seconds"] = round(reading.next_pass_in)
+        pass_state["next_pass_at"] = (
+            (dt.datetime.now(dt.UTC) + dt.timedelta(seconds=reading.next_pass_in))
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z")
+        )
+    lead = "This review item could not be opened in time, so nothing was decided."
+    coming = reading.running_for is not None or (
+        reading.next_pass_in is not None and reading.next_pass_in * 1000 <= _QUEUES_WARMING_RETRY_MS
+    )
+    if not reading.serves_caller or reading.state in (review_pass.UNAVAILABLE, review_pass.HELD):
+        # No pass answers this call, so its own lookup is all there is, as before.
+        why = "No review pass answered this call, so it read every page itself."
+        summary, fix, retry = (
+            "That review item could not be opened in time.",
+            "Retry the same call with the same arguments.",
+            True,
+        )
+    elif coming:
+        why = "A review pass is running or due now, and the lookup answers at once when it finishes."
+        summary = "That review item could not be opened yet. A background review of your memory is under way."
+        fix, retry = "Retry the same call with the same arguments.", True
+    else:
+        wait = _about(reading.next_pass_in or 0.0)
+        ended = {
+            review_pass.ABANDONED: "The last review pass was abandoned at its time limit",
+            review_pass.FAILED: "The last review pass failed",
+        }.get(reading.state, "No review pass is held")
+        why = f"{ended}. The next can start in about {wait}."
+        summary = (
+            "That review item could not be opened yet. "
+            f"The next background review of your memory can start in about {wait}."
+        )
+        fix, retry = "Retry the same call with the same arguments after that time.", False
     return OpError(
         "REVIEW_QUEUES_WARMING",
-        "This call could not read every review queue in its time, so it decided nothing.",
-        "Retry the same call shortly with the same arguments.",
-        details={"retry_after_ms": _QUEUES_WARMING_RETRY_MS},
+        f"{lead} {why}",
+        fix,
+        details={
+            "user_summary": summary,
+            "diagnostics": {"review_pass": pass_state},
+            **({"retry_after_ms": _QUEUES_WARMING_RETRY_MS} if retry else {}),
+        },
     )
 
 
@@ -1130,23 +1211,19 @@ def _resolve_item_by_ref(
     dismiss. Widening the search only after a miss buys that without moving a
     single existing item's identity.
 
-    A caller holding the fingerprint a due-state row published gets that signal
-    from its stored entry first (`_item_from_projection`): the same item the
-    component narrowing below returns, without the whole-vault passes.
+    A ref that a due-state row published names one page, and its item comes from
+    that page's own check first (`_item_from_projection`): the same item the
+    whole-vault passes below return, without them. Only a ref no stored entry
+    names, or one whose page no longer reproduces the entry, takes those passes.
     """
     if context_refs.parse_ref(reference, HOLD_REVIEW_NAMESPACE) is not None:
         from .domain_packs import held
 
         return held_pack_item(vault_root, held.lookup(vault_root, reference).finding(), today=today)
     wanted = review_state_module.parse_review_ref(reference)
-    if expected_fingerprint:
-        # Only a due row's own fingerprint selects the due signal alone; a bare
-        # ref keeps resolving the item the review surface lists, fused or not.
-        bounded = _item_from_projection(
-            vault_root, wanted, expected_fingerprint, today=today
-        )
-        if bounded is not None:
-            return bounded
+    bounded = _item_from_projection(vault_root, wanted, expected_fingerprint, today=today)
+    if bounded is not None:
+        return bounded
     found: AttentionItem | None = None
     for resolver in (attention, activation):
         # A scan to resolve ONE reference. Stamping it would record a first
