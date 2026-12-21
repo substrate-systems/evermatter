@@ -9,8 +9,10 @@ A save is standing when a category it carries has the registry trait `standing`;
 are the standing-rules block that recall reads for its turn (`standing_rules`), over the pages of the subject that the
 catalogue's indexes name, for the caller's own view. The block is pinned when it is read and guarded and filtered when
 the reply is built, as a recall's block is at terminal egress, so a page the caller may not read, or a line holding a
-credential, is never named. The list is read before the save runs, so it cannot list the save itself and a queued save
-carries it too. A reading that did not cover the whole subject says so on the reply, never as an empty list.
+credential, is never named, and each unit decided is receipted. A save's list is read before the save runs or queues, so
+it cannot list the save itself and a queued save's receipt carries it. A preview, which writes nothing, is read by the
+dispatcher inside its own read-only scope (`read_preview`). A reading that did not cover the whole subject says so on the
+reply, never as an empty list.
 """
 
 from __future__ import annotations
@@ -19,8 +21,8 @@ import contextvars
 import logging
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import ExitStack, closing, contextmanager
-from dataclasses import dataclass
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -91,18 +93,39 @@ class Reading:
     block: dict[str, Any] | None
     #: Whether the reading covered the whole subject: every page of it, within the bounds.
     whole: bool
+    #: A save's decisions while it read, which its reply's receipt records; a preview's are in the dispatcher's own.
+    decided: egress.DisclosureCollector | None = None
 
     def reply(self, command: str, request: Mapping[str, Any]) -> dict[str, Any] | None:
         """The reply keys for the save, after the checks a recall's block passes at terminal egress; None when it adds nothing.
 
-        The pinned block is decided again for the caller (`standing_rules.guard_block`), then the keys go through
-        the same egress filter as the reply's own fields. It never raises: a save runs whether or not its list could
-        be read. A list that could not be read is a warning, never an empty list, because an unread subject is not a
-        subject with no earlier choice.
+        The pinned block is decided again for the caller (`standing_rules.guard_block`), recording each decision in
+        the disclosure boundary that is open, then the keys go through the same egress filter as the reply's own
+        fields. A list that could not be read is a warning, never an empty list, because an unread subject is not a
+        subject with no earlier choice. It raises only what the dispatcher converts, such as a spent read budget.
         """
         try:
             return self._reply(command, request)
-        except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - an aid on a save must not fail the save it rides on
+        except Exception:  # noqa: BLE001 - an aid on a save must not fail the save it rides on
+            log.warning("possible supersessions unavailable", exc_info=True)
+            return {"warnings": [UNCHECKED_WARNING]}
+
+    def receipted_reply(self, command: str, request: Mapping[str, Any]) -> dict[str, Any] | None:
+        """`reply` for a save, in a disclosure boundary of its own whose receipt records each unit that it decides.
+
+        A save's dispatcher holds no disclosure boundary, and a queued save never reaches it, so the reply holds its
+        own, and its receipt also records what the reading decided before the save. It runs after the save, outside the
+        dispatcher, so nothing may raise here. A list whose receipt cannot be written is not released: the reply says
+        that the subject was not checked.
+        """
+        try:
+            with egress.disclosure_boundary(self.root, command) as collector:
+                if self.decided is not None:
+                    collector.adopt(self.decided)
+                extra = self.reply(command, request)
+                egress.emit_boundary_receipt(collector)
+            return extra
+        except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the save ran; its own reply stands
             log.warning("possible supersessions unavailable", exc_info=True)
             return {"warnings": [UNCHECKED_WARNING]}
 
@@ -132,59 +155,111 @@ class Reading:
 _SERVING: contextvars.ContextVar[bool] = contextvars.ContextVar("possible_supersedes_serving", default=False)
 
 
+@dataclass(slots=True)
+class _Preview:
+    """A preview of a save that the dispatcher reads inside its own read-only scope; `taken` once it has."""
+
+    command: str
+    request: Mapping[str, Any]
+    arguments: Mapping[str, Any]
+    taken: bool = False
+
+
+#: The preview of the call being served, for its dispatcher; a command that the call runs inside itself sees None.
+_PREVIEW: contextvars.ContextVar[_Preview | None] = contextvars.ContextVar("possible_supersedes_preview", default=None)
+
+
 @contextmanager
 def serving(
     command: Any, injected: tuple[Any, ...], request: Mapping[str, Any], arguments: Mapping[str, Any],
 ) -> Iterator[Callable[[], dict[str, Any] | None]]:
-    """Read a call's additions before it runs; yields the function that returns them, for the reply the call ends in.
+    """Read a save's additions before it runs; yields the function that returns them, for the reply the call ends in.
 
     Only the outermost call of a request reads, and never the intake's own replay of a queued save, whose caller was
-    answered when the save queued. `request` is the call's own keyword arguments, which the egress filter reads;
-    `arguments` are the leaf arguments that the save is made of.
+    answered when the save queued. A call that the dispatcher counts read-only (a preview) is left to the dispatcher,
+    which reads it in the call's one request snapshot and disclosure boundary (`read_preview`), so the function then
+    adds nothing, or the not-checked warning if the dispatcher never read it. `request` is the call's own keyword
+    arguments, which the egress filter reads; `arguments` are the leaf arguments that the save is made of.
     """
     from . import write_intake
     from .governance.egress import is_vault_root
 
-    reading = None
-    with ExitStack() as scope:
-        if (
-            not _SERVING.get() and injected and command.name in (REMEMBER, OBSERVE)
-            and is_vault_root(injected[0]) and not write_intake.intake_replay_running()
-        ):
-            root = Path(injected[0])
-            reading = _read_in_request_snapshot(scope, root, command, request, arguments)
-        token = _SERVING.set(True)
-        try:
-            yield lambda: None if reading is None else reading.reply(command.name, request)
-        finally:
-            _SERVING.reset(token)
+    reading: Reading | None = None
+    preview: _Preview | None = None
+    if (
+        not _SERVING.get() and injected and command.name in (REMEMBER, OBSERVE)
+        and is_vault_root(injected[0]) and not write_intake.intake_replay_running()
+    ):
+        if _read_only(command, arguments):
+            preview = _Preview(command.name, request, arguments)
+        else:
+            reading = _read_before_save(Path(injected[0]), command.name, arguments)
+    serving_token, preview_token = _SERVING.set(True), _PREVIEW.set(preview)
+    try:
+        yield lambda: _additions(command.name, request, reading, preview)
+    finally:
+        _PREVIEW.reset(preview_token)
+        _SERVING.reset(serving_token)
 
 
-def _read_in_request_snapshot(
-    scope: ExitStack, root: Path, command: Any, request: Mapping[str, Any], arguments: Mapping[str, Any]
-) -> Reading | None:
-    """Read the candidates, inside the request snapshot that the dispatcher would open for this call.
+def read_preview(command: str, root: Any) -> Callable[[Any], Any] | None:
+    """For the dispatcher's read-only path: read a preview's candidates now, in the call's own request snapshot.
 
-    A call that the dispatcher counts read-only (a preview) reads one store snapshot for the whole request, and that
-    snapshot waits for the rows of every save acknowledged before it. This read runs before the dispatcher, so it opens
-    that same snapshot with the dispatcher's arguments, and the dispatcher's own scope joins it. A save keeps its own
-    snapshots, which its commit must not wait behind. When the snapshot cannot open, the call goes on without the
-    candidates, and the dispatcher reports the store's error through the call's own error path.
+    Returns the step that adds them to the reply. The dispatcher runs it in its terminal filter, before that filter
+    and inside its disclosure boundary, so each unit is decided live and receipted as recall's block is. None for any
+    other call. It raises only what the dispatcher converts.
     """
-    from .commands import invocation_dispatches_write, invocation_is_read_only
-    from .vault_store import read as store_read
+    preview = _PREVIEW.get()
+    if preview is None or preview.taken or preview.command != command:
+        return None
+    preview.taken = True
+    reading = read(Path(root), preview.command, preview.arguments)
+    if reading is None:
+        return None
+    return lambda result: merge(result, reading.reply(preview.command, preview.request))
+
+
+def _read_only(command: Any, arguments: Mapping[str, Any]) -> bool:
+    """Whether the dispatcher counts the call read-only, by its own classifier; a call it refuses counts as a save."""
+    from .commands import invocation_is_read_only
+    from .governance.egress import SelectorCoverageError
 
     try:
-        call = dict(request)
-        if invocation_is_read_only(command, call) and not invocation_dispatches_write(command, call):
-            scope.enter_context(store_read.request_snapshot(root, catch_up=True, holder=command.name))
-    except Exception:  # noqa: BLE001 - the candidates are an addition; the call itself reports the store's state
-        return None
-    return read(root, command.name, arguments)
+        return invocation_is_read_only(command, dict(arguments))
+    except SelectorCoverageError:
+        return False
+
+
+def _read_before_save(root: Path, command: str, arguments: Mapping[str, Any]) -> Reading | None:
+    """A save's reading, before the save runs or queues: outside the dispatcher, so it never raises.
+
+    Its decisions are collected apart from the save's own, for the reply's receipt (`Reading.receipted_reply`).
+    """
+    try:
+        with egress.disclosure_boundary(root, command) as decided:
+            reading = read(root, command, arguments)
+    except request_budget.ReadBudgetExhausted:
+        # No dispatcher runs yet to convert it, and the aid must not fail its save: the subject is unread.
+        log.warning("possible supersessions unavailable", exc_info=True)
+        return Reading(root, None, None, False)
+    return None if reading is None else replace(reading, decided=decided)
+
+
+def _additions(
+    command: str, request: Mapping[str, Any], reading: Reading | None, preview: _Preview | None,
+) -> dict[str, Any] | None:
+    if preview is not None:
+        # The dispatcher merged a preview's list into its reply. A preview that it never read was not checked.
+        return None if preview.taken else {"warnings": [UNCHECKED_WARNING]}
+    return None if reading is None else reading.receipted_reply(command, request)
 
 
 def read(root: Path, command: str, arguments: Mapping[str, Any]) -> Reading | None:
-    """The reading that a save of a standing choice gets, or None when the call is not one. It never raises."""
+    """The reading that a save of a standing choice gets, or None when the call is not one or its subject has no page.
+
+    A fault is an unread reading, whose reply says that the subject was not checked. It raises only what the dispatcher
+    converts, such as a spent read budget.
+    """
     try:
         registry = semantic_language_registry.load_admitted(root) or semantic_language_registry.core_registry()
         save = _standing_save(root, registry, command, arguments)

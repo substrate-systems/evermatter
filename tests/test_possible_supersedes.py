@@ -1,5 +1,6 @@
 """A save of a standing choice names the earlier ones still in force on its subject, for the caller's own view."""
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -7,8 +8,9 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from granted_writer import grant_writer
 from test_context_catalogue import KB, _built, _page, _write
-from test_governance_egress import _external
+from test_governance_egress import _external, _receipt_records
 from test_working_set_withheld_twins import _withhold
 from test_write_intake import _command, _Hold, _send
 from test_write_intake import (
@@ -167,6 +169,57 @@ def test_the_list_leads_with_the_rule_that_shares_the_save_s_words(vault: Path) 
     })
 
     assert [item["line"] for item in reply["possible_supersedes"]] == [EARLIER, OTHER]
+
+
+def test_a_subject_that_cannot_be_read_says_it_was_not_checked(vault: Path, monkeypatch: Any) -> None:
+    """A read that failed gave a reply with no list and no warning, which the agent took as no earlier choice in force."""
+    _kiln_vault(vault)
+
+    def unreadable(*_args: Any, **_kwargs: Any) -> Any:
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(context_catalogue.ContextCatalogue, "entries_sharing", unreadable)
+    note = _decision_note("Kiln weekend firing", "Fire on any day with a sitter present.", domain="kilns")
+
+    preview = _call(vault, "create_note", {**note, "preview": True})
+    saved = _call(vault, "create_note", note)
+
+    for reply in (preview, saved):
+        assert "possible_supersedes" not in reply
+        assert supersession_candidates.UNCHECKED_WARNING in reply["warnings"]
+    assert saved["path"], "the save itself still lands"
+
+
+def test_a_restricted_caller_s_receipt_names_the_candidates_it_was_shown(
+    vault: Path, tmp_path: Path, monkeypatch: Any,
+) -> None:
+    """The list was decided outside the call's disclosure boundary, so a connector's receipt never named the rules it got."""
+    page = _kiln_vault(vault)
+    writer = grant_writer(
+        vault, tmp_path, monkeypatch, writable_paths=["Notes/Inbox/**"], capture_paths=[f"{KB}/Notes/Inbox"],
+        assign_public_vocabulary=True,
+    )("external")
+    note = _decision_note("Kiln weekend firing", "Fire on any day with a sitter present.", domain="kilns")
+
+    preview = _call(vault, "create_note", {**note, "preview": True}, caller=writer)
+    previewed = _released(vault)
+    saved = _call(vault, "create_note", note, caller=writer)
+
+    for reply in (preview, saved):
+        assert [item["line"] for item in reply["possible_supersedes"]] == [EARLIER]
+    # A receipt names a released page by the hash of its bytes, never by its path.
+    shown = hashlib.sha256((vault / page).read_bytes()).hexdigest()
+    assert shown in previewed
+    assert _released(vault).count(shown) > previewed.count(shown), "the save's own reply receipts it again"
+
+
+def _released(vault: Path) -> list[str]:
+    """The content hash of each page that a disclosure receipt records as released, in receipt order."""
+    return [
+        outcome["content_hash"]
+        for record in _receipt_records(vault) if record["event_type"] == "disclosure"
+        for outcome in record["outcomes"] if outcome.get("decision") == "released"
+    ]
 
 
 def _listed_for(vault: Path, caller: Any, save: dict[str, Any]) -> dict[str, Any] | None:
