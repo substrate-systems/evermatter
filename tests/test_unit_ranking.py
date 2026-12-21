@@ -143,6 +143,30 @@ def test_a_matrix_one_write_behind_still_ranks_by_meaning_and_says_a_write_is_pe
     assert [ref.rpartition("#")[2] for _path, ref in ranked.rules] == ["sitter"]
 
 
+@pytest.mark.skipif(not lexstore.fts5_available(), reason="unit word ranking needs FTS5")
+def test_an_unreadable_vector_publication_ranks_by_words(tmp_path, monkeypatch):
+    """A vector store that is busy for a moment must not fail the search that words can still answer."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
+    index = embeddings.get_embedding_index(tmp_path)
+    vector = np.zeros(embedding_index.VECTOR_DIM, dtype=np.float32)
+    vector[0] = 1
+    page = _page(tmp_path, "Knowledge Base/Notes/garden.md", "insight", "- [constraint] Oil the kiln hinge ^hinge")
+    state = semantic_index.build_parent_index_state(tmp_path, page)
+    index.upsert_semantic_units(state, np.stack((vector,)), page.stat().st_mtime)
+    loader = index.prepare_unit_reach()
+    assert loader is not None
+    loader.join(timeout=5)
+    _publish_words(tmp_path, (page,))
+    monkeypatch.setattr(embedding_index.sidecar_store, "peek_sidecar_token", lambda *_args, **_kwargs: None)
+
+    with principal.request_scope(principal.owner_principal(surface="library")):
+        ranked = unit_ranking.rank(tmp_path, "kiln hinge", "")
+
+    assert ranked.search == "words"
+    assert [ref.rpartition("#")[2] for _path, ref in ranked.rules] == ["hinge"]
+
+
 @pytest.mark.parametrize("search", ["meaning", "words"])
 def test_tied_units_keep_their_order_when_one_page_moves(tmp_path, monkeypatch, search):
     if search == "words" and not lexstore.fts5_available():

@@ -179,11 +179,15 @@ def rank(root: Path, turn: str, focus: str) -> Ranked:
     rankings = None
     if memory_allowed():
         from . import embeddings
+        from .embedding_index import RecallSpaceUnread
 
         index = embeddings.peek_embedding_index(root)
         if index is not None:
             try:
                 matrix, pending = index.resident_unit_reach()
+            except RecallSpaceUnread:
+                # A publication token that cannot be read yet means the matrix is not ready: rank by words.
+                matrix = None
             except (OSError, sqlite3.Error):
                 checkpoint()
                 raise
