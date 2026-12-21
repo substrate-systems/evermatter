@@ -4125,16 +4125,42 @@ def test_a_released_page_and_its_search_excerpt_name_no_withheld_page(vault: Pat
     with request_scope(_external()):
         page = call("read_memory", path=visible, include_raw=True, links=True, units=True)
         found = call("find", query="rollback stance", limit=5)
-    answer = json.dumps(page) + json.dumps(found)
+        units = call("find", query="rollback stance", limit=5, result_level="unit", detail="full")
+    answer = json.dumps(page) + json.dumps(found) + json.dumps(units)
     assert f"See {egress.WITHHELD_REFERENCE} for the rollback stance." in page["body"]
     assert "content" not in page
     assert [hit["excerpt"] for hit in found if hit["path"] == visible] == [
         f"- [decision] See {egress.WITHHELD_REFERENCE} for the rollback stance. ^stance"
     ]
+    assert f"See {egress.WITHHELD_REFERENCE} for the rollback stance." in [hit.get("content") for hit in units]
     assert "kill-switch" not in answer and "the stance page" not in answer
     with library_scope():
         owner = call("read_memory", path=visible)
     assert link in owner["body"]
+
+
+def test_a_guest_on_an_ungoverned_vault_cannot_write_its_gated_view_back(vault: Path) -> None:
+    """A guest reads a protected source reference as the marker on a vault with no policy, so it has no write
+    ceiling; writing that read back must still leave the owner's reference in the file."""
+    from evermatter.governance.principal import request_scope
+    from evermatter.writer_lease import invoke_command
+
+    def call(name: str, **kwargs):
+        command = next(c for c in (*commands.PRODUCT_COMMANDS, *commands.COMMANDS) if c.name == name)
+        return invoke_command(command, vault, **kwargs)
+
+    page = "Knowledge Base/Notes/Insights/raw-reference.md"
+    raw = "Sources/__exomem_raw_v1__deadbeef/contract.pdf"
+    (vault / page).parent.mkdir(parents=True, exist_ok=True)
+    (vault / page).write_text(f"---\ntype: insight\n---\nIntro line.\nOriginal: {raw}\nOutro line.\n", encoding="utf-8")
+    _reset_caches()
+    with request_scope(_external()):
+        read = call("read_memory", path=page)
+        with pytest.raises(ValueError, match="WRITE_REFUSED: this page links pages you cannot read"):
+            call("edit_memory", path=page, why="Add a closing line.", operation={
+                "kind": "replace_body", "new_body": read["body"] + "More.\n", "expected_hash": read["content_hash"]})
+    assert egress.WITHHELD_REFERENCE in read["body"] and raw not in json.dumps(read)
+    assert f"Original: {raw}" in (vault / page).read_text(encoding="utf-8")
 
 
 def test_a_visible_page_that_shares_a_withheld_pages_filename_keeps_its_own_path(vault: Path) -> None:

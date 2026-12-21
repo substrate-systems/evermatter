@@ -1001,6 +1001,7 @@ def require_write(
     never for a whole write.
     """
     from ..vocabulary import instances
+    from . import egress
     from .principal import effective_principal
 
     if not registry_authoring and (registry := instances.cross_registry_storage(Path(root), path)) is not None:
@@ -1009,7 +1010,13 @@ def require_write(
     ceiling = write_ceiling(root, who)
     current = ceiling.current if ceiling is not None else snapshot(root)
     folder = _capture_destination(current, path) if current is not None else None
+    # The same question the gated read asks: whoever reads a reference as the marker must not write the marker back,
+    # with or without a write ceiling.
+    keeps_hidden = content is not None and path.lower().endswith(".md") and egress.caller_restricted(
+        Path(root), principal=who)
     if ceiling is None and folder is None:
+        if keeps_hidden:
+            _require_hidden_references_kept(root, path, content, who)
         return
     refused = target_unavailable()
     # Portable aliases could expose hidden collision state. All writers use
@@ -1027,7 +1034,7 @@ def require_write(
     compiled = ceiling.compiled if ceiling is not None else policy.load(root)
     if content is not None and compiled.class_scope_ids and path.lower().endswith(".md"):
         _require_owner_removal(root, path, content)
-    if content is not None and ceiling is not None and path.lower().endswith(".md"):
+    if keeps_hidden:
         _require_hidden_references_kept(root, path, content, who)
 
     def admitted(target: str, *, authored: bool = False, **evidence) -> bool:

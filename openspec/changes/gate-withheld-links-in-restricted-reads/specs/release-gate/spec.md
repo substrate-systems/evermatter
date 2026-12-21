@@ -23,7 +23,7 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 
 ### Requirement: A restricted writer keeps the references it cannot read
 
-A restricted writer's write of a page SHALL keep each reference of the stored page that the reference gate withholds from that writer, at least as many times as the stored page holds it. A write that drops or rewrites one SHALL be refused with `WRITE_REFUSED` and a message that tells the writer to keep those links, before anything is written.
+A restricted writer's write of a page SHALL keep each reference of the stored page that the reference gate withholds from that writer, at least as many times as the stored page holds it. A restricted writer is every caller whose reads the gate restricts, with or without a write ceiling. A write that drops or rewrites one SHALL be refused with `WRITE_REFUSED` and a message that tells the writer to keep those links, before anything is written.
 
 #### Scenario: A writer writes its gated read back
 

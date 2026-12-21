@@ -7539,10 +7539,15 @@ def _without_withheld_outbound(vault_root: Path, result: Any, *, purpose: str | 
 
 
 def _without_changed_raw(original: Any, gated: Any) -> Any:
-    """`gated` without a raw `content` that the gate changed: raw text that is not the file's is not raw."""
+    """`gated` without a raw `content` that the gate changed: raw text that is not the file's is not raw.
+
+    A page's raw `content` travels beside `content_hash`, the hash of those bytes; a unit's `content` is released prose
+    with no such hash, so it stays and carries the marker.
+    """
     if isinstance(original, Mapping) and isinstance(gated, dict):
         for key in list(gated):
-            if key == "content" and isinstance(original.get(key), str) and gated[key] != original[key]:
+            if (key == "content" and "content_hash" in original and isinstance(original.get(key), str)
+                    and gated[key] != original[key]):
                 del gated[key]
             elif key in original:
                 gated[key] = _without_changed_raw(original[key], gated[key])

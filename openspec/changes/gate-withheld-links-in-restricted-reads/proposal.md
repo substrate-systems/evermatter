@@ -24,6 +24,8 @@ The chosen option read: "show a link to a withheld page as its visible text only
 
 The marker tells a restricted reader that a link points at a page it cannot read, but not which page. The requirement "Link resolution for restricted readers follows their view" answers such a link as unresolved, exactly as in a vault without the withheld page. The marker differs from that twin: a link that no page answers keeps its text. A restricted writer can therefore write a guessed name as a link into its own page and read the page back, and the marker confirms that a withheld page answers the name. Released excerpts below full release give the same signal today. This change does not close it. Marking every link that answers no visible page would close it, at the cost of hiding the dangling links of every restricted read, and stays deferred.
 
+Two further guess checks stay open the same way. A restricted answer keeps `content_hash`, the hash of the stored file, which an edit needs; a caller can rebuild the file with a guessed name and compare hashes. The write check counts each withheld reference, so a writer that guesses a name can add it elsewhere and drop the owner's link at its place. Both need a correct guess and are deferred with the marker's signal.
+
 ## Capabilities
 
 ### Modified Capabilities
