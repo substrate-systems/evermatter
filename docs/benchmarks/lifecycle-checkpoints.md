@@ -1,3 +1,5 @@
+<!-- authority:non-specification -->
+
 # Lifecycle checkpoints on a real client
 
 This report covers OpenSpec task 6.26 of `close-memory-loop`. It records what the native checkpoint
