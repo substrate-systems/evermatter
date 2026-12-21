@@ -1416,7 +1416,8 @@ def test_a_typed_row_names_no_version_to_a_connector_that_may_not_see_its_link(
     monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(boundary))
     rows = {row["label"]: row for row in query_page(build, 1, principal=owner_principal(surface="rest"))["rows"]}
     assert rows["r1"]["changed"] == record_currency.WITHHELD and not {"id", "person"} & set(rows["r1"])
-    assert rows["r2"] == owners["r2"] and rows["r2"]["id"]
+    # A limiting connector gets no edit id on any row (`records_rows.edits_whole`); its readable row is otherwise whole.
+    assert owners["r2"]["id"] and rows["r2"] == {k: v for k, v in owners["r2"].items() if k != "id"}
 
 
 def test_a_file_collection_query_says_its_rows_ages_are_unknown(vault):

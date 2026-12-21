@@ -274,7 +274,7 @@ _CORRECTION_CAPTURE = (
 #: `say`, because a hook installed before `rules` existed renders `say` within 1,600 characters. It says not to
 #: search: without that, an agent holding every row read page after page for a newer note.
 _STALE_ROW_CAPTURE = (
-    "If the person or a note you already read shows a Records row out of date, fix it under "
+    "If the person or a note you read shows a Records row out of date, fix it under "
     "proactive_capture: edit_record, citing it in why; do not search for one."
 )
 
@@ -337,12 +337,11 @@ _STRUCTURED_WORK_CAPTURE = (
 #: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
 #: matches.
 _PLANNING_CAPTURE = (
-    "Put stated commitments in Planning even without a date. Use dated Records for booked events when a "
-    "collection fits. If saving is allowed but no plan collection exists, start with plans.create using the "
-    "planning example from records.describe. Set window_start and window_end for a stated day or period. "
-    "Use the declared due field for deadlines, else window_end alone. In the inbox keep the commitment "
-    "as item text. Invent no date or parent. Put items awaited from others in waiting. "
-    "Update items the person reports done, dropped or moved."
+    "Stated commitments go in Planning even without a date; booked events in a fitting dated Records "
+    "collection. If saving is allowed and no plan collection exists, call plans.create with records.describe's "
+    "planning example. Set window_start and window_end for a stated day or period. A deadline goes in the "
+    "declared due field, else window_end alone. Keep an inbox commitment as item text. Invent no date or "
+    "parent. Put items awaited from others in waiting. Update items reported done, dropped or moved."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
