@@ -88,6 +88,11 @@ _LOOKUP_KEYS = 500
 ITEMS_MODE_MAX_ROWS = 100_000
 
 
+def row_limit(view_mode: str) -> int | None:
+    """The most rows a collection of `view_mode` holds: the items-mode ceiling, or None, for no row limit."""
+    return ITEMS_MODE_MAX_ROWS if view_mode == "items" else None
+
+
 class _RecoveryOnly(Exception):
     """Unwind business work while allowing authorized foreign-input recovery to commit."""
 
@@ -1023,11 +1028,7 @@ class CollectionWriter:
                      "diagnostics": record_governance._diagnostics_summary(json.loads(candidate[3]))}
                     for candidate in held[:record_governance._HELD_REFERENCE_LIMIT]
                 ],
-                "unreflected": len(observations["unreflected"]),
-                "unreflected_refs": list(observations["unreflected"])[:20],
-                "pending": len(observations["pending"]),
-                "pending_refs": list(observations["pending"])[:20],
-                "state": "blocked" if held else "unknown" if not observations["complete"] else "partial" if observations["unreflected"] else "complete",
+                **record_governance.observation_coverage(manifest, observations, held=len(held)),
             },
             "projection": {"pending_views": pending, "held_view_corrections": len(corrections)},
             **self._timeline_inspection(manifest, field_plan.manifest),
@@ -3177,7 +3178,7 @@ class CollectionWriter:
     def _write_item(self, manifest, key, values, body, path, txn, before, resumed, sources,
                     *, ordinal=0, queue_log=True, scope=None):
         revived = _revived(before)
-        if (before is None or revived) and manifest.view_mode == "items":
+        if (before is None or revived) and row_limit(manifest.view_mode) is not None:
             self._require_items_capacity(manifest.collection_id)
         if _renders_rows(manifest):
             self._publication.capture_previous(path)

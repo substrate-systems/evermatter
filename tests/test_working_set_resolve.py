@@ -179,17 +179,17 @@ def test_lexical_overlap_needs_the_pinned_term_band() -> None:
     assert "b" not in by_id
 
 
-def test_claims_match_delegates_to_collection_claims_route(monkeypatch) -> None:
+def test_claims_match_delegates_to_collection_claims_route_turn(monkeypatch) -> None:
     from evermatter import collection_claims
 
     calls: list[tuple] = []
-    real_route = collection_claims.route
+    real_route = collection_claims.route_turn
 
     def spy(terms, targets):
         calls.append((tuple(terms), tuple(targets)))
         return real_route(terms, targets)
 
-    monkeypatch.setattr(collection_claims, "route", spy)
+    monkeypatch.setattr(collection_claims, "route_turn", spy)
 
     rows = (
         resolve_module.AnchorFacts(
@@ -214,7 +214,7 @@ def test_claims_match_delegates_to_collection_claims_route(monkeypatch) -> None:
     analysis = resolve_module.analyze_turn("how much depot stock is left for the sled")
     candidates = resolve_module.candidates_for(analysis, rows, routing_targets=(target,))
 
-    assert calls, "claims_match must be computed by collection_claims.route, not re-implemented"
+    assert calls, "claims_match must be computed by collection_claims.route_turn, not re-implemented"
     assert "claims_match" in candidates[0].evidence
 
 

@@ -138,7 +138,8 @@ def test_generic_client_can_discover_validate_create_inspect_and_append_from_emp
             "created_automatically": False,
             "committed": 0,
             "held": 0,
-            "unreflected": 0,
+            # The example declares no `claims.match`, so no page is compared with it.
+            "unreflected": None,
         }
     ]
     assert inventory["legacy_trackers"] == []

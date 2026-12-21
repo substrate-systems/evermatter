@@ -2375,7 +2375,7 @@ def _candidate_file_proof(
         with reserved_paths.without_identity_catalogue_wait():
             yield unavailable
     except OpError as error:
-        if error.code != "MUTATION_WARMING" or error.details.get("warming_component") != reserved_paths.IDENTITY_WARMING_COMPONENT:
+        if not reserved_paths.is_identity_warming(error):
             raise
         unavailable()
 
@@ -7870,6 +7870,10 @@ def postfilter(
             from ..record_governance import finish_query_fragment
 
             value = finish_query_fragment(value)
+            from ..source_refresh import attach_coverage
+
+            # A connected collection's coverage joins the reply only now, after its sealed bytes were released.
+            value = attach_coverage(value)
         request_budget.checkpoint()
         if reprove_aggregate:
             # Filtering cannot remove a withheld page's contribution from aggregate counts.

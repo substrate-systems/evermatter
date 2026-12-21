@@ -2091,7 +2091,7 @@ def op_bootstrap(
                 "structure_suggestion_authority": "advisory only; the runtime measures and asks, and never writes",
                 "records_routing": (
                     "a committed note or Evidence write may name one Records collection whose "
-                    "claims or claims.match cover it; never append from the advisory alone. Its "
+                    "claims.match fits it; never append from the advisory alone. Its "
                     "disposition carries its own instruction"
                 ),
                 "records_routing_handling": (
@@ -13790,11 +13790,7 @@ def _effect_block(
     projection = due_state.load(vault_root)
     for category, pages in ((projection or {}).get("categories") or {}).items():
         if isinstance(pages, dict):
-            current[str(category)] = {
-                due_state._ref_id(str(entry.get("ref") or ""))
-                for entries in pages.values()
-                for entry in due_state._unbucket(entries)
-            }
+            current[str(category)] = due_state.standing_ids(vault_root, projection, str(category))
     extra: list[tuple[str, str, str, dt.datetime]] = []
     unknown: dict[str, str] = {}
     view, refusal = dreamer_store.read_view_or_refusal(vault_root)
@@ -17508,6 +17504,7 @@ def op_record_memory(
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
     connection: dict[str, Any] | None = None,
+    schedule: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
 
@@ -17544,6 +17541,7 @@ def op_record_memory(
         corrects: Update only: the transition_id of the write whose point this update replaces.
         timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.
         connection: refresh_source {provider, account?}: fetch new items into the connected collection; account once. deliver_list {provider, destination?, description?} with title and rows.
+        schedule: refresh_source only: {every: "1h"} also refreshes on a schedule, at least 15m; {} takes the default; "off" stops it; resend to resume a paused one.
     """
     result = record_memory_module.record_memory(
         vault_root,
@@ -17596,7 +17594,16 @@ def op_record_memory(
         corrects=corrects,
         timeline=timeline,
         connection=connection,
+        schedule=schedule,
     )
+    if action == "query" and isinstance(result, dict):
+        from . import source_refresh
+
+        # A connected collection's query answer says how complete the collection is (connected-sources coverage), on
+        # the first page of a read; a page read with a cursor continues one.
+        page = query.get("page") if isinstance(query, dict) else None
+        later = bool(continuation) or (isinstance(page, dict) and page.get("after") is not None)
+        result = source_refresh.with_coverage(vault_root, result, later_page=later)
     # An item write answers `outcome: committed`; a bulk upsert answers `committed: true`. An import starts a job whose
     # batches commit later, outside this call, so the write log does not attribute them (method-use-evidence spec).
     committed = isinstance(result, dict) and (result.get("outcome") == "committed" or result.get("committed") is True)
@@ -19372,30 +19379,40 @@ _OWN_ROUTE_FIELDS = ("item_id", "new_fields", "new_collection")  # nosemgrep: ep
 
 
 def _unknown_collection_title_refusal(profile: str) -> Callable[[Path, Mapping[str, Any], Any], Exception | None]:
-    """The busy check of a record or plan save whose `collection` is a title that the catalogue does not hold.
+    """The busy check of a record or plan save whose `collection` is a title that the catalogue does not hold, or a
+    path that is no manifest path.
 
     The commit resolves the collection before it reads anything else of the save, and refuses a title that names no
-    collection with `INVALID_COLLECTION_PATH` (`collection_refs.unknown_title_refusal`). A save that names its
-    collection by path, reference or id costs nothing here. A save that starts a collection or adds fields, and
-    an edit by `item_id`, whose binder answers first, are left to the replay. The refusal stands only while no save
-    open at the mark, accepted since it or in flight may bring a collection with that title into being
-    (`write_intake.collection_titles_given`): a save that gives another title does not count, and one whose title
-    cannot be read does. An edit of an ordinary page does not count either (`_declaration_unchanged_since`).
+    collection with `INVALID_COLLECTION_PATH` (`collection_refs.unknown_title_refusal`), and a path that ends in no
+    manifest name with the same code (`collection_refs.unmanifested_path_refusal`). A save that names its
+    collection by reference or id, or by a manifest path, costs nothing here. A save that starts a collection or adds
+    fields, and an edit by `item_id`, whose binder answers first, are left to the replay. The refusal stands only while
+    no save open at the mark, accepted since it or in flight may bring a collection into being
+    (`write_intake.collection_titles_given`): for a title, a save that gives another title does not count, and one
+    whose title cannot be read does; for a path, any save that may change a declaration counts, because the queue keeps
+    no path. An edit of an ordinary page does not count either (`_declaration_unchanged_since`).
     """
 
     def refusal_of(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
         from . import collection_refs, save_answer, write_intake
 
         collection = arguments.get("collection")
-        if not collection_refs.names_a_title(collection) or any(arguments.get(name) is not None for name in _OWN_ROUTE_FIELDS):
+        if not isinstance(collection, str) or any(arguments.get(name) is not None for name in _OWN_ROUTE_FIELDS):
+            return None
+        titled = collection_refs.names_a_title(collection)
+        if not titled and "/" not in collection:
             return None
         marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
         if marker is None:
             return None
-        refusal = collection_refs.unknown_title_refusal(vault_root, collection, budget, profile=profile)
-        key = vault.title_key(collection)
+        key = vault.title_key(collection) if titled else None
+        refusal = (
+            collection_refs.unknown_title_refusal(vault_root, collection, budget, profile=profile) if titled
+            else collection_refs.unmanifested_path_refusal(vault_root, collection, budget, profile=profile)
+        )
         if refusal is None or budget.remaining() <= 0 or any(
-            entry.declares and (entry.titles is None or key in entry.titles) for entry in save_answer.others_in_flight()
+            entry.declares and (key is None or entry.titles is None or key in entry.titles)
+            for entry in save_answer.others_in_flight()
         ):
             return None
         return refusal if _declaration_unchanged_since(vault_root, marker, budget, title_key=key) else None

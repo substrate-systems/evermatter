@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import tempfile
 import time
 import tomllib
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -223,7 +225,19 @@ def changelog_changes(start: str, end: str) -> list[dict]:
     return json.loads(output)
 
 
-def schedule(caller: str | None = None) -> dict:
+def min_hours() -> float:
+    """RELEASE_MIN_HOURS, the least age of the last release before the next cut; 0 turns it off."""
+    raw = os.environ.get("RELEASE_MIN_HOURS") or "10"
+    try:
+        hours = float(raw)
+    except ValueError:
+        hours = math.nan
+    if not math.isfinite(hours) or hours < 0:
+        raise SystemExit(f"RELEASE_MIN_HOURS must be a number of hours, 0 or more; it is {raw!r}")
+    return hours
+
+
+def schedule(caller: str | None = None, urgent: bool = False) -> dict:
     """Whether a scheduled run should start a cut now, and from which source.
 
     It never starts a cut while a controller run is unfinished, resumes an open cut that no run
@@ -287,6 +301,22 @@ def schedule(caller: str | None = None) -> dict:
             "reason": "no change since the last release would appear in its changelog",
             **picked,
         }
+    # RELEASE_MIN_HOURS spaces releases out (the workflow passes the repository variable); an
+    # urgent dispatch skips it. The evidence callback can start a decision at any hour, so the
+    # spacing lives in the decision, not in the cron trigger.
+    hours = min_hours()
+    if hours > 0 and not urgent:
+        landed = datetime.fromisoformat(
+            git("log", "-1", "--format=%cI", previous["reconciliation_commit"])
+        )
+        due = landed + timedelta(hours=hours)
+        if datetime.now(UTC) < due:
+            return {
+                "cut": False,
+                "reason": f"the last release landed at {landed.isoformat()}; the next cut waits"
+                f" until {due.isoformat()} (RELEASE_MIN_HOURS={hours:g})",
+                **picked,
+            }
     return {
         "cut": True,
         "reason": f"{len(changes)} changelog change(s) since the last release",
@@ -1200,12 +1230,13 @@ def main() -> None:
     parser.add_argument("--trusted-main")
     parser.add_argument("--head")
     parser.add_argument("--caller")
+    parser.add_argument("--urgent", action="store_true")
     args = parser.parse_args()
     os.environ["GH_REPO"] = os.environ.get("GH_REPO") or os.environ["GITHUB_REPOSITORY"]
     if args.operation == "pick-source":
         print(json.dumps(pick_source()))
     elif args.operation == "schedule":
-        print(json.dumps(schedule(args.caller or None)))
+        print(json.dumps(schedule(args.caller or None, urgent=args.urgent)))
     elif args.operation == "prepare":
         if not args.source:
             parser.error("prepare requires --source")

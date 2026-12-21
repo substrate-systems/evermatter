@@ -14,8 +14,18 @@ from evermatter import structured_collections as collections
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance import authorization_custody, connector_boundary, policy, schema_v4, tool
 from evermatter.governance import store as authority_store
-from evermatter.governance.principal import ClientBinding, OriginSessionBinding, RequestPrincipal, owner_principal, request_scope
+from evermatter.governance.principal import (
+    ClientBinding,
+    OriginSessionBinding,
+    RequestPrincipal,
+    owner_principal,
+    request_scope,
+)
 from evermatter.record_memory import record_memory
+
+#: A collection that has a count: no page is compared with one that declares no `claims.match`.
+DECLARED = manifest_text().replace("lifecycle: active\n",
+                                   "lifecycle: active\nclaims:\n  match: {tags: [private]}\n")
 
 
 @pytest.mark.parametrize("profile", ["records", "planning"])
@@ -354,12 +364,12 @@ def test_raw_source_cannot_enter_guest_provenance_without_policy(request):
 
 def test_inspection_coverage_omits_withheld_observation_refs(store):
     """Observation coverage cannot disclose a restricted ancillary page."""
-    from evermatter import due_state
+    from evermatter import audit, due_state
 
-    create(store)
+    store.create_collection(manifest_path(), DECLARED, why="capture", scaffold=False)
     manifest = store.root / manifest_path()
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(manifest_text())
+    manifest.write_text(DECLARED)
     source = "Knowledge Base/Notes/private.md"
     page = store.root / source
     page.parent.mkdir(parents=True)
@@ -372,7 +382,8 @@ def test_inspection_coverage_omits_withheld_observation_refs(store):
         "categories": {"unreflected_observations": {manifest_path(): {"open": [{
             "component": {"family": "unreflected_observations", "kind": "backfill",
                           "collection": manifest_path(), "collection_id": CID,
-                          "claims_signal": "sample-claims", "pages": [{"path": source, "ref": ref}]},
+                          "claims_signal": "sample-claims", "rule": audit.BACKFILL_RULE,
+                          "pages": [{"path": source, "ref": ref}]},
             "due_since": "2026-01-01",
         }]}}},
     })
@@ -1311,7 +1322,7 @@ def test_manifest_grant_uses_its_own_basis_and_does_not_release_a_row(store, mon
     from evermatter.collection_store import governance
     from evermatter.governance import egress
 
-    create(store)
+    store.create_collection(manifest_path(), DECLARED, why="capture", scaffold=False)
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
     who = session(store, monkeypatch, paths="Records/**")
     with preview_store(store.root, store.handle), request_scope(who):
@@ -1336,7 +1347,7 @@ def test_manifest_grant_uses_its_own_basis_and_does_not_release_a_row(store, mon
         redeem(store, who, token)
         projected = store.root / manifest_path()
         projected.parent.mkdir(parents=True, exist_ok=True)
-        projected.write_text(manifest_text())
+        projected.write_text(DECLARED)
         due_state.save(store.root, {
             "version": due_state.SCHEMA_VERSION,
             "claims": {manifest_path(): {"complete": True, "manifest_hash": manifest.basis.manifest_hash}},

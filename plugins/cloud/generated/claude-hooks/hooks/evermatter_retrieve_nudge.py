@@ -4815,37 +4815,56 @@ def _refresh_sources(value: object) -> list[dict] | None:
     return [canonical[key] for key in sorted(canonical)]
 
 
+class _DeclarationError(ValueError):
+    """A refused declaration, end or status request. Its text is fixed and content-free, so the controller shows it."""
+
+
+_DECLARATION_KEYS = (
+    "schema_version",
+    "kind",
+    "scope_id",
+    "task_revision",
+    "basis",
+    "boundary_ids",
+    "source_versions",
+)
+
+
 def _refresh_declaration(value: object) -> dict:
-    if (
-        not isinstance(value, dict)
-        or set(value)
-        != {
-            "schema_version",
-            "kind",
-            "scope_id",
-            "task_revision",
-            "basis",
-            "boundary_ids",
-            "source_versions",
-        }
-        or type(value["schema_version"]) is not int
-        or value["schema_version"] != 1
-        or value["kind"] != "checkpoint"
-        or not _refresh_identifier(value["scope_id"])
-        or not _refresh_uint(value["task_revision"])
-        or value["basis"] not in _REFRESH_BASES
-    ):
-        raise ValueError("invalid content-free checkpoint declaration")
+    # Each refusal names the one thing to change: an agent that guessed the shape retries from the reason.
+    if not isinstance(value, dict) or set(value) != set(_DECLARATION_KEYS):
+        raise _DeclarationError(
+            "send one JSON object on standard input with exactly the keys "
+            + ", ".join(_DECLARATION_KEYS)
+            + "; start from controller.declare_input"
+        )
+    if type(value["schema_version"]) is not int or value["schema_version"] != 1:
+        raise _DeclarationError("schema_version must be the integer 1")
+    if value["kind"] != "checkpoint":
+        raise _DeclarationError('kind must be "checkpoint"')
+    if not _refresh_identifier(value["scope_id"]):
+        raise _DeclarationError("scope_id must be the scope_id the hook reported")
+    if not _refresh_uint(value["task_revision"]):
+        raise _DeclarationError(
+            "task_revision must be a non-negative integer; raise it only when the task changes"
+        )
+    if value["basis"] not in _REFRESH_BASES:
+        raise _DeclarationError("basis must be one of " + ", ".join(sorted(_REFRESH_BASES)))
     boundaries = value["boundary_ids"]
     if (
         not isinstance(boundaries, list)
         or len(boundaries) > _REFRESH_MAX_BOUNDARIES
         or any(not _refresh_identifier(identifier) for identifier in boundaries)
     ):
-        raise ValueError("invalid or oversized boundary identifiers")
+        raise _DeclarationError(
+            f"boundary_ids must be a list of at most {_REFRESH_MAX_BOUNDARIES} boundary ids the hook reported"
+        )
     sources = _refresh_sources(value["source_versions"])
     if sources is None:
-        raise ValueError("invalid or oversized source versions")
+        raise _DeclarationError(
+            f"source_versions must be a list of at most {_REFRESH_MAX_SOURCES} objects with ref, version and "
+            "version_basis (" + ", ".join(sorted(_REFRESH_VERSION_BASES)) + "); use [] when no source changed"
+        )
     return {**value, "boundary_ids": sorted(set(boundaries)), "source_versions": sources}
 
 
@@ -4926,7 +4945,8 @@ def _refresh_valid_scope(scope: object) -> bool:
         return False
     if any(
         not isinstance(boundary, dict)
-        or set(boundary) != {"id", "kind"}
+        or set(boundary) - {"carried"} != {"id", "kind"}
+        or boundary.get("carried", True) is not True
         or not _refresh_identifier(boundary["id"])
         or boundary["kind"] not in {"external_evidence", "continuation_restore"}
         for boundary in boundaries
@@ -4994,7 +5014,7 @@ def _refresh_load(state, client: str, home: Path, session_id: str) -> dict:
     value = json.loads(raw)
     if (
         not isinstance(value, dict)
-        or set(value)
+        or set(value) - {"compaction_trigger"}
         != {
             "schema_version",
             "client",
@@ -5003,6 +5023,7 @@ def _refresh_load(state, client: str, home: Path, session_id: str) -> dict:
             "observed_at_ns",
             "scopes",
         }
+        or value.get("compaction_trigger", "auto") not in {"auto", "manual"}
         or type(value["schema_version"]) is not int
         or value["schema_version"] != 1
         or value["client"] != client
@@ -5046,7 +5067,7 @@ def _refresh_summary(scope: dict, status: str) -> dict:
 def _refresh_associate(scope: dict, declaration: dict) -> dict:
     boundaries = {boundary["id"]: boundary["kind"] for boundary in scope["boundaries"]}
     if any(identifier not in boundaries for identifier in declaration["boundary_ids"]):
-        raise ValueError("boundary identifier was not observed in this scope")
+        raise _DeclarationError("boundary_ids may name only boundaries the hook reported in this scope")
     basis = declaration["basis"]
     if basis == "external_evidence" and (
         not declaration["boundary_ids"]
@@ -5055,7 +5076,7 @@ def _refresh_associate(scope: dict, declaration: dict) -> dict:
             for identifier in declaration["boundary_ids"]
         )
     ):
-        raise ValueError("external evidence needs an observed external boundary")
+        raise _DeclarationError("basis external_evidence needs at least one external_evidence boundary id from this scope")
     if basis == "continuation_restore" and (
         not declaration["boundary_ids"]
         or any(
@@ -5063,11 +5084,11 @@ def _refresh_associate(scope: dict, declaration: dict) -> dict:
             for identifier in declaration["boundary_ids"]
         )
     ):
-        raise ValueError("restoration needs an observed restoration boundary")
+        raise _DeclarationError("basis continuation_restore needs the continuation_restore boundary id the hook reported")
     if basis == "source_correction" and not any(
         source["version"] is not None for source in declaration["source_versions"]
     ):
-        raise ValueError("source correction needs a caller-visible source version")
+        raise _DeclarationError("basis source_correction needs a source_versions entry with a version")
     for checkpoint in scope["checkpoints"]:
         if (
             checkpoint["task_revision"] == declaration["task_revision"]
@@ -5077,6 +5098,11 @@ def _refresh_associate(scope: dict, declaration: dict) -> dict:
                 scope["active_checkpoint_id"] = checkpoint["checkpoint_id"]
             result = _refresh_summary(scope, "deduplicated")
             result["checkpoint_id"] = checkpoint["checkpoint_id"]
+            if checkpoint["ended"]:
+                result["association"] = (
+                    "none: this checkpoint has ended, so reads are not bounded; declare again only "
+                    "with a raised task_revision or a changed source version"
+                )
             result["deduplication"] = (
                 "partial"
                 if any(source["version"] is None for source in declaration["source_versions"])
@@ -5084,14 +5110,14 @@ def _refresh_associate(scope: dict, declaration: dict) -> dict:
             )
             return result
     if len(scope["checkpoints"]) >= _REFRESH_MAX_CHECKPOINTS:
-        raise ValueError("checkpoint identity bound reached; totals remain unchanged")
+        raise _DeclarationError("this scope has reached its checkpoint bound; totals remain unchanged")
     if (
         basis == "task_transition"
         and scope["checkpoints"]
         and declaration["task_revision"]
         <= max(checkpoint["task_revision"] for checkpoint in scope["checkpoints"])
     ):
-        raise ValueError("task transition needs an increased caller-declared revision")
+        raise _DeclarationError("basis task_transition needs a task_revision above every earlier one in this scope")
     checkpoint = {
         key: declaration[key]
         for key in ("task_revision", "basis", "boundary_ids", "source_versions")
@@ -5140,10 +5166,33 @@ def _refresh_returned_chars(response: object) -> int | None:
     return value if _refresh_uint(value, 1_000_000) else None
 
 
+def _refresh_declare_input(scope: dict, basis: str, boundary_ids: list[str]) -> dict:
+    """A declaration the agent can send unchanged; it edits task_revision or source_versions only when they changed."""
+    revisions = [checkpoint["task_revision"] for checkpoint in scope["checkpoints"]]
+    revision = (max(revisions) + 1 if basis == "task_transition" else max(revisions)) if revisions else 1
+    return {
+        "schema_version": 1,
+        "kind": "checkpoint",
+        "scope_id": scope["scope_id"],
+        "task_revision": revision,
+        "basis": basis,
+        "boundary_ids": boundary_ids,
+        "source_versions": [],
+    }
+
+
 def _refresh_native(scope: dict, data: dict, metadata: dict) -> dict:
     event = data["hook_event_name"]
     if event == "UserPromptSubmit":
-        return _refresh_summary(scope, "ready")
+        restore = [b["id"] for b in scope["boundaries"] if b["kind"] == "continuation_restore"]
+        return {
+            **_refresh_summary(scope, "ready"),
+            "_declare_input": (
+                _refresh_declare_input(scope, "continuation_restore", restore[-1:])
+                if restore
+                else _refresh_declare_input(scope, "task_transition", [])
+            ),
+        }
     operation, read_only = _refresh_operation(metadata, data["tool_name"])
     result = _refresh_summary(scope, "unassociated")
     result["coverage"] = "static_read" if read_only else "uncovered"
@@ -5222,9 +5271,16 @@ def _refresh_native(scope: dict, data: dict, metadata: dict) -> dict:
             )
         elif operation is None and event == "PostToolUse":
             boundary = {"id": data["tool_use_id"], "kind": "external_evidence"}
+            # The gap guidance is shown once per scope: later evidence in the same turn repeats only its status.
+            first = not any(item["kind"] == "external_evidence" for item in scope["boundaries"])
             if boundary not in scope["boundaries"]:
                 scope["boundaries"] = [*scope["boundaries"], boundary][-_REFRESH_MAX_BOUNDARIES:]
-            result.update(status="evidence_observed", boundary=boundary)
+            result.update(
+                status="evidence_observed",
+                boundary=boundary,
+                _declare_input=_refresh_declare_input(scope, "external_evidence", [boundary["id"]]),
+                _guidance=first,
+            )
         # Any operation in an explicit memory namespace suppresses invitations,
         # including new unknown leaves and mixed operations outside static coverage.
     return result
@@ -5241,18 +5297,16 @@ def _refresh_process(
     action: str | None = None,
 ) -> dict:
     safe = _state_core()
-    if (
-        not _refresh_identifier(session_id)
-        or not _refresh_identifier(actor_id, nullable=True)
-        or not isinstance(data, dict)
-    ):
+    if not _refresh_identifier(session_id) or not _refresh_identifier(actor_id, nullable=True):
         raise ValueError("invalid or oversized native identity")
+    if not isinstance(data, dict):
+        raise ValueError("invalid native input")
     if action == "declare":
         data = _refresh_declaration(data)
     elif action in {"end", "status"}:
         required = {"scope_id", "checkpoint_id"} if action == "end" else {"scope_id"}
         if set(data) != required or any(not _refresh_identifier(value) for value in data.values()):
-            raise ValueError("invalid checkpoint identity")
+            raise _DeclarationError("send scope_id and checkpoint_id for end, or scope_id alone for status")
     with safe._session_lock(home, client, session_id, create=True) as directory:
         safe._cleanup_temporaries(directory)
         state = _refresh_load(directory, client, home, session_id)
@@ -5266,7 +5320,7 @@ def _refresh_process(
                 None,
             )
             if scope is None:
-                raise ValueError("scope is unavailable for this profile, session and actor")
+                raise _DeclarationError("scope_id is not a scope of this session and actor")
             if action == "declare":
                 result = _refresh_associate(scope, data)
             elif action == "end":
@@ -5279,7 +5333,7 @@ def _refresh_process(
                     None,
                 )
                 if checkpoint is None:
-                    raise ValueError("checkpoint is unavailable in this scope")
+                    raise _DeclarationError("checkpoint_id is not a checkpoint of this scope")
                 checkpoint["ended"] = True
                 if scope["active_checkpoint_id"] == checkpoint["checkpoint_id"]:
                     scope["active_checkpoint_id"] = None
@@ -5312,9 +5366,21 @@ def _refresh_process(
                             scope["boundaries"] = [*scope["boundaries"], boundary][
                                 -_REFRESH_MAX_BOUNDARIES:
                             ]
-                            restored.append(
-                                {**_refresh_summary(scope, "restored"), "boundary": boundary}
-                            )
+                            entry = {**_refresh_summary(scope, "restored"), "boundary": boundary}
+                            # Only an automatic compaction continues this scope's turn, so only then does a
+                            # declaration on it bound reads. A resume or a manual /compact ends the turn: the
+                            # next prompt opens a new scope, which carries the boundary and offers it.
+                            if data.get("source") == "compact" and state.get("compaction_trigger") == "auto":
+                                entry["declare_input"] = _refresh_declare_input(
+                                    scope, "continuation_restore", [boundary["id"]]
+                                )
+                            else:
+                                entry["declare_input"] = "unavailable: the next prompt offers it"
+                            restored.append(entry)
+                if event == "PreCompact":
+                    state["compaction_trigger"] = data["trigger"]
+                else:
+                    state.pop("compaction_trigger", None)
                 result = {
                     "status": "association_cleared",
                     "restored_scopes": restored,
@@ -5341,6 +5407,23 @@ def _refresh_process(
                 if scope is None:
                     if len(state["scopes"]) >= _REFRESH_MAX_SCOPES:
                         raise ValueError("scope identity bound reached; prior totals retained")
+                    # A restore lands on the scope that was live before it; the turn after the restore
+                    # opens a new scope, so a restore boundary still last in the actor's previous scope
+                    # moves with it. Otherwise the offered restore declaration would bound nothing.
+                    previous = [s for s in state["scopes"] if s["actor_id"] == actor_id]
+                    # Only once: a turn that let a carried boundary go unused was not a restore, nor is the next.
+                    carried = (
+                        [{**previous[-1]["boundaries"][-1], "carried": True}]
+                        if previous
+                        and previous[-1]["boundaries"]
+                        and previous[-1]["boundaries"][-1]["kind"] == "continuation_restore"
+                        and not previous[-1]["boundaries"][-1].get("carried")
+                        and not any(
+                            previous[-1]["boundaries"][-1]["id"] in checkpoint["boundary_ids"]
+                            for checkpoint in previous[-1]["checkpoints"]
+                        )
+                        else []
+                    )
                     scope = {
                         "scope_id": secrets.token_urlsafe(18),
                         "actor_id": actor_id,
@@ -5349,7 +5432,7 @@ def _refresh_process(
                         "reserved_activation_chars": 0,
                         "active_checkpoint_id": None,
                         "checkpoints": [],
-                        "boundaries": [],
+                        "boundaries": carried,
                         "reservations": [],
                     }
                     state["scopes"].append(scope)
@@ -5430,6 +5513,8 @@ def _refresh_main(args, data: object, deadline: float) -> bool:
     }
     try:
         if not isinstance(data, dict):
+            if args.refresh == "declare":
+                raise _DeclarationError("send one JSON object on standard input; start from controller.declare_input")
             raise ValueError("native input must be a JSON object")
         if (
             metadata is not None
@@ -5451,9 +5536,15 @@ def _refresh_main(args, data: object, deadline: float) -> bool:
             )
             if metadata is not None:
                 result["limits"] = metadata["limits"]
-    except (OSError, ValueError, TypeError, TimeoutError):
+    except (OSError, ValueError, TypeError, TimeoutError) as error:
         result["status"] = "invalid_declaration" if args.refresh else "accounting_unavailable"
-        result["reason"] = "invalid, oversized or unavailable local checkpoint state or identity"
+        result["reason"] = (
+            str(error)
+            if isinstance(error, _DeclarationError)
+            else "invalid, oversized or unavailable local checkpoint state or identity"
+        )
+    declare_input = result.pop("_declare_input", None)
+    guidance = result.pop("_guidance", True)
     if args.refresh:
         print(json.dumps(result))
         return True
@@ -5485,18 +5576,27 @@ def _refresh_main(args, data: object, deadline: float) -> bool:
         result["controller"] = {"argv": argv, "end_args": ["--refresh", "end"]}
         if result["status"] in {"ready", "evidence_observed", "association_cleared"}:
             result["controller"]["declare_args"] = ["--refresh", "declare"]
+            if declare_input is not None:
+                result["controller"]["declare_input"] = declare_input
+        # A tool event repeats only what changed: the prompt's own report already carries the unchanged
+        # capabilities and the controller command, and a degraded classification is still shown here.
+        if event in {"PreToolUse", "PostToolUse", "PostToolUseFailure"}:
+            if result["capabilities"]["classification"] == "available":
+                del result["capabilities"]
+            if "declare_args" not in result["controller"] and result["status"] != "exhausted":
+                del result["controller"]
     context = json.dumps(result, sort_keys=True)
+    if event == "UserPromptSubmit":
+        # The binding adds accounting to the ordinary prompt hook and removes none of its session context,
+        # capture policy or activation guidance. Native correlation still says nothing about human origin.
+        prompt_context = _prompt_context(data)
+        if prompt_context:
+            context += "\n" + prompt_context
     if (
-        event == "UserPromptSubmit"
-        and not os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE")
+        result["status"] in {"evidence_observed", "association_cleared"}
+        and guidance
         and _prominence() != "off"
     ):
-        prompt = _prompt(data)
-        # Native correlation says nothing about meaning or human origin. The
-        # agent decides initial activation; legacy prompt heuristics stay separate.
-        if prompt.strip():
-            context += "\n" + _mcp_activation_context()
-    if result["status"] in {"evidence_observed", "association_cleared"} and _prominence() != "off":
         context += "\n" + _REFRESH_GAP_GUIDANCE
     if event == "UserPromptSubmit":
         for extra in (_deferred_capture_reminder(data), _stale_hooks_line(data, deadline)):
@@ -5815,11 +5915,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # Native results can be large. Beyond this existing structural-state bound,
         # report uncovered accounting rather than parse or retain result prose.
-        refresh_input = (
-            args.refresh
-            or args.refresh_event
-            or _inject_mode() == _MCP_MODE
-            and os.path.lexists(Path(__file__).with_name(REFRESH_METADATA_NAME))
+        # A prompt is read whole, as the plain hook reads it: the bound guards tool results and
+        # declarations, and a long pasted prompt must keep its session context.
+        refresh_input = args.refresh or (
+            args.refresh_event is not None and args.refresh_event != "UserPromptSubmit"
         )
         raw = (
             sys.stdin.read(_state_core().MAX_CHECKPOINT_BYTES + 1)

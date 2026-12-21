@@ -2110,24 +2110,68 @@ def _require_same_area_side(before: Mapping[str, Any], after: Mapping[str, Any])
         raise CollectionError("INVALID_PLAN", "plans cannot cross the area boundary")
 
 
+_SYSTEM_FIELDS = frozenset({"type", "collection_id", "plan_id", "schema_version", "item_version", "plan_audit"})
+
+
+def declared_changes_refusal(
+    manifest: collections.CollectionManifest, changes: Mapping[str, Any]
+) -> CollectionError | None:
+    """The refusal of an update's own changes by the declaration alone: a field it does not declare, or a required one deleted.
+
+    `_normalize_changes` raises it, and a busy file-backed update gets it before it queues
+    (`file_update_value_refusal`), so the two cannot disagree.
+    """
+    if set(changes) - set(manifest.schema.fields):
+        return CollectionError("INVALID_PLAN", "changes include an undeclared field")
+    for name, value in changes.items():
+        spec = manifest.schema.fields.get(name)
+        if value is None and name not in _OPTIONAL and (spec is None or spec.required):
+            return CollectionError("INVALID_PLAN", "required fields cannot be deleted")
+    return None
+
+
+def file_update_value_refusal(
+    vault_root: Path, manifest: collections.CollectionManifest, *, plan_id: str, changes: Mapping[str, Any],
+    why: object, body: object,
+) -> CollectionError | None:
+    """The refusal that a file-backed update's own changes get from the manifest, in `update`'s order, or None.
+
+    `update` reads the item before it judges its changes, so an item that the file does not hold leaves the
+    refusal to the commit, as does any refusal of the changes that comes first (a system field, a value the
+    schema cannot coerce). Guards come after the changes, so they never hide this one.
+    """
+    require_planning_profile(manifest, "update")
+    record_governance.require_mutation_visibility(vault_root, manifest)
+    _validate_public_text(why, "why")
+    _validate_public_text(body, "body")
+    snapshot = record_formats.load_adapter(
+        vault_root, manifest, authorize_path=record_governance.full_release_filter(vault_root),
+    ).read()
+    matches = [record for record in snapshot.records if record.identity.key == plan_id]
+    if len(matches) != 1 or matches[0].ambiguous or not isinstance(changes, Mapping):
+        return None
+    try:
+        supplied, _ = coerce_supplied(manifest, changes)
+    except CollectionError:
+        return None
+    if set(supplied) & _SYSTEM_FIELDS:
+        return None
+    return declared_changes_refusal(manifest, supplied)
+
+
 def _normalize_changes(
     manifest: collections.CollectionManifest, changes: Mapping[str, Any]
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     if not isinstance(changes, Mapping):
         raise CollectionError("INVALID_PLAN_ARGUMENTS", "changes must be an object")
-    system = {"type", "collection_id", "plan_id", "schema_version", "item_version", "plan_audit"}
-    if set(changes) & system:
+    if set(changes) & _SYSTEM_FIELDS:
         raise CollectionError("INVALID_PLAN", "system fields cannot be changed")
-    unknown = set(changes) - set(manifest.schema.fields)
-    if unknown:
-        raise CollectionError("INVALID_PLAN", "changes include an undeclared field")
+    if refusal := declared_changes_refusal(manifest, changes):
+        raise refusal
     deleted: list[str] = []
     values: dict[str, Any] = {}
     for name, value in changes.items():
         if value is None:
-            spec = manifest.schema.fields.get(name)
-            if name not in _OPTIONAL and (spec is None or spec.required):
-                raise CollectionError("INVALID_PLAN", "required fields cannot be deleted")
             deleted.append(name)
         else:
             values[name] = value

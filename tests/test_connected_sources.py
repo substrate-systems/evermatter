@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from test_collection_store_s1_gate import _until
 from test_collection_store_service import (  # noqa: F401 - the served vault fixture
+    OWNER,
     call,
     published,
     service,
@@ -33,6 +34,7 @@ from test_collection_store_service import (  # noqa: F401 - the served vault fix
 from evermatter import client_artifacts, connected_sources, envelope, prominence
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import importer
+from evermatter.governance.principal import request_scope
 from evermatter.structured_collections import CollectionError
 from evermatter.vocabulary import registry
 
@@ -64,6 +66,13 @@ class Origin:
         self.expires_at = int(time.time()) + 86_400
         #: While set, each GET waits here before it answers, as a provider that keeps a request open does.
         self.stall: threading.Event | None = None
+        #: The count requests, kept apart from the listens requests, and the answers to give them first.
+        self.counts: list[str] = []
+        self.count_next: list[tuple[int, dict[str, str], bytes]] = []
+        #: The count the provider reports; None reports how many listens it holds.
+        self.count: int | None = None
+        #: The oldest listen time the provider names; None names its oldest held listen.
+        self.oldest: int | None = None
 
     def page(self, query: dict[str, list[str]]) -> bytes:
         count = int(query.get("count", ["25"])[0])
@@ -74,7 +83,15 @@ class Origin:
         else:
             chosen = sorted(self.listens, key=lambda item: -item["listened_at"])[:count]
         chosen = sorted(chosen, key=lambda item: -item["listened_at"])
-        return json.dumps({"payload": {"count": len(chosen), "user_id": ACCOUNT, "listens": chosen}}).encode()
+        # The provider names its oldest listen on every page, and 0 when the account has none.
+        times = [item["listened_at"] for item in self.listens if isinstance(item.get("listened_at"), int)]
+        oldest = min(times, default=0) if self.oldest is None else self.oldest
+        return json.dumps({"payload": {"count": len(chosen), "user_id": ACCOUNT, "listens": chosen,
+                                       "oldest_listen_ts": oldest}}).encode()
+
+    def listen_count(self) -> bytes:
+        count = len(self.listens) if self.count is None else self.count
+        return json.dumps({"payload": {"count": count}, "user_id": ACCOUNT}).encode()
 
 
 @pytest.fixture
@@ -85,7 +102,9 @@ def origin(tmp_path, monkeypatch):
     certificate = (
         x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
         .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(minutes=1))
-        .not_valid_after(now + datetime.timedelta(hours=1))
+        # A day, not an hour: the listening scale probe drives this origin for longer than an hour, and an expired
+        # certificate fails every later refresh as an unreadable provider.
+        .not_valid_after(now + datetime.timedelta(days=1))
         .add_extension(x509.SubjectAlternativeName(
             [x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
         .sign(key, hashes.SHA256()))
@@ -108,6 +127,14 @@ def origin(tmp_path, monkeypatch):
             self.wfile.write(body)
 
         def do_GET(self):  # noqa: N802 - http.server's handler name
+            if urlsplit(self.path).path.endswith("/listen-count"):
+                served.counts.append(self.path)
+                if served.count_next:
+                    status, headers, payload = served.count_next.pop(0)
+                    self._answer(status, payload, headers)
+                else:
+                    self._answer(200, served.listen_count())
+                return
             served.requests.append(self.path)
             if served.stall is not None:
                 served.stall.wait(60)
@@ -146,6 +173,7 @@ def origin(tmp_path, monkeypatch):
     local = tuple(
         dataclasses.replace(
             row, url=row.url.replace(f"https://{row.host}", f"https://localhost:{served.port}"), host="localhost",
+            count_url=row.count_url.replace(f"https://{row.host}", f"https://localhost:{served.port}"),
             port=served.port, interval_ms=0, **({"page_size": 3, "max_pages": 2, "overlap_seconds": 25}
                                                 if row.role == "source" else {}))
         for row in shipped)
@@ -331,51 +359,93 @@ def test_a_listen_stamped_far_ahead_does_not_hide_later_listens(service, origin,
     assert "later" in {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
 
 
-def test_a_busy_store_mid_refresh_answers_retry_later_and_a_resend_finishes(service, origin, silent, monkeypatch):
+def refuse_import_starts(monkeypatch, code):
+    """Refuse every import start with `code`, after the steps before it ran; returns the undo."""
     from evermatter import writer_lease
 
+    invoke = writer_lease.invoke_command
+
+    def refusing(command, vault_root, **arguments):
+        if arguments.get("action") == "import" and (arguments.get("import_request") or {}).get("mode") == "start":
+            raise OpError(code, "the import was refused", "Try again shortly.")
+        return invoke(command, vault_root, **arguments)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", refusing)
+    return lambda: monkeypatch.setattr(writer_lease, "invoke_command", invoke)
+
+
+def test_a_busy_store_mid_refresh_answers_retry_later_and_a_resend_finishes(service, origin, silent, monkeypatch):
     origin.listens = [listen(T0, "seed")]
     created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
     origin.listens.append(listen(T0 + 10, "new"))
-    invoke = writer_lease.invoke_command
+    undo = refuse_import_starts(monkeypatch, "COLLECTION_STORE_BUSY")
 
-    def busy_import(command, vault_root, **arguments):
-        if arguments.get("action") == "import" and (arguments.get("import_request") or {}).get("mode") == "start":
-            raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Try again shortly.")
-        return invoke(command, vault_root, **arguments)
-
-    monkeypatch.setattr(writer_lease, "invoke_command", busy_import)
     reply = refresh(service.root, provider="listenbrainz")
 
     # The Evidence file was kept before the import start was refused, so something was saved.
     assert (reply["outcome"], reply["saved_to_vault"], reply["more_available"]) == ("retry_later", True, True), reply
-    monkeypatch.setattr(writer_lease, "invoke_command", invoke)
+    # Coverage is built after the run is recorded, so it shows this attempt, not the one before.
+    assert reply["coverage"]["last_attempt"]["outcome"] == "retry_later"
+    undo()
     assert refresh(service.root, provider="listenbrainz")["outcome"] == "refreshed"
     assert "new" in {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
 
 
-def test_a_resend_after_its_receipts_lapsed_finishes_the_refresh(service, origin, silent, monkeypatch):
+def kept_without_receipt(root, origin, monkeypatch):
+    """Connect, then keep the Evidence file of a new listen whose import start was busy, and let its receipts lapse.
+
+    Returns the collection; the kept file is the newest in `evidence`.
+    """
     from evermatter import writer_lease
 
     origin.listens = [listen(T0, "seed")]
-    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    created = refresh(root, provider="listenbrainz", account=ACCOUNT)
     origin.listens.append(listen(T0 + 10, "new"))
-    invoke = writer_lease.invoke_command
-
-    def busy_import(command, vault_root, **arguments):
-        if arguments.get("action") == "import" and (arguments.get("import_request") or {}).get("mode") == "start":
-            raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Try again shortly.")
-        return invoke(command, vault_root, **arguments)
-
-    monkeypatch.setattr(writer_lease, "invoke_command", busy_import)
-    assert refresh(service.root, provider="listenbrainz")["outcome"] == "retry_later"
-    monkeypatch.setattr(writer_lease, "invoke_command", invoke)
+    undo = refuse_import_starts(monkeypatch, "COLLECTION_STORE_BUSY")
+    assert refresh(root, provider="listenbrainz")["outcome"] == "retry_later"
+    undo()
     # The kept file outlives the receipt of the call that kept it, as it does for a resend from another client.
     monkeypatch.setattr(writer_lease, "_EXPLICIT_RETRY_TTL_SECONDS", 0.5)
     time.sleep(1.0)
+    return created["collection"]
+
+
+def test_a_resend_after_its_receipts_lapsed_finishes_the_refresh(service, origin, silent, monkeypatch):
+    collection = kept_without_receipt(service.root, origin, monkeypatch)
 
     assert refresh(service.root, provider="listenbrainz")["outcome"] == "refreshed"
-    assert "new" in {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
+    assert "new" in {msid for _at, msid, _artist, _mbid in plays(service.root, collection)}
+
+
+def test_a_kept_evidence_file_changed_by_hand_names_itself_until_it_is_moved(service, origin, silent, monkeypatch):
+    collection = kept_without_receipt(service.root, origin, monkeypatch)
+    kept = evidence(service.root)[-1]
+    kept.write_bytes(kept.read_bytes().replace(b'"new"', b'"edited"'))
+
+    error = refused(refresh, service.root, provider="listenbrainz")
+
+    # Before: a raw append-only refusal that told the caller to pick a filename it cannot set.
+    where = kept.relative_to(service.root).as_posix()
+    assert error.code == "ARTIFACT_EXISTS" and where in error.message and where in error.remediation, error
+    aside = service.root / "Knowledge Base/Evidence/set-aside"
+    aside.mkdir()
+    for path in (kept, kept.with_name(kept.name + ".md")):
+        path.rename(aside / path.name)
+    assert refresh(service.root, provider="listenbrainz")["outcome"] == "refreshed"
+    assert "new" in {msid for _at, msid, _artist, _mbid in plays(service.root, collection)}
+
+
+def test_a_refusal_after_earlier_steps_saved_says_what_stays_saved(service, origin, silent, monkeypatch):
+    origin.listens = [listen(T0, "seed")]
+    refuse_import_starts(monkeypatch, "INVALID_ARGUMENT")
+
+    error = refused(refresh, service.root, provider="listenbrainz", account=ACCOUNT)
+
+    # Before: the nested step's own `committed: false`, though the collection and the Evidence file were saved.
+    (kept,) = evidence(service.root)
+    title = connected_sources.provider("listenbrainz", "source").collection_title
+    assert error.code == "INVALID_ARGUMENT" and error.details["committed"] is True, error
+    assert error.message.startswith("the import was refused") and kept.name in error.message and title in error.message
 
 
 @pytest.mark.parametrize("operation", ["refresh", "deliver"])
@@ -391,7 +461,7 @@ def test_a_caller_who_is_not_the_owner_sends_nothing(service, origin, silent, mo
     assert (origin.requests, origin.posts) == ([], [])
 
 
-@pytest.mark.parametrize("account", ["\ud800", "river\rlistener", "river\x00listener"])
+@pytest.mark.parametrize("account", ["\ud800", "river\rlistener", "river\x00listener", "river\u2028listener"])
 def test_an_account_with_a_control_character_is_refused_before_any_request(service, origin, silent, account):
     error = refused(refresh, service.root, provider="listenbrainz", account=account)
 
@@ -597,6 +667,7 @@ def test_a_refresh_sent_again_after_its_import_failed_starts_it_again(service, o
     again = refresh(service.root, provider="listenbrainz")  # no new listen: the same fetch and the same file
 
     assert first["outcome"] in {"import_failed", "importing"}, first
+    assert first["coverage"]["last_attempt"]["outcome"] == first["outcome"]
     assert again["outcome"] == "refreshed", again
     assert len(plays(service.root, created["collection"])) == 2 and len(evidence(service.root)) == 2
 
@@ -637,7 +708,9 @@ def test_a_file_collection_with_the_template_title_is_refused_with_its_fix(servi
     assert error.code == "CONNECTED_SOURCE_NEEDS_STORE" and "Retitle" in error.remediation
 
 
-def test_new_items_past_the_collection_ceiling_are_refused_whole(service, origin, silent, monkeypatch):
+def test_a_store_collection_past_the_items_ceiling_keeps_saving_and_states_no_row_limit(
+        service, origin, silent, monkeypatch):
+    """Only an items-mode collection has a row limit; a connected collection lives in the store, in summary mode."""
     from evermatter.collection_store import writer
 
     origin.listens = [listen(T0, "seed")]
@@ -645,9 +718,57 @@ def test_new_items_past_the_collection_ceiling_are_refused_whole(service, origin
     monkeypatch.setattr(writer, "ITEMS_MODE_MAX_ROWS", 2)
     origin.listens += [listen(T0 + 10, "a"), listen(T0 + 20, "b")]
 
-    error = refused(refresh, service.root, provider="listenbrainz")
+    reply = refresh(service.root, provider="listenbrainz")
 
-    assert error.code == "COLLECTION_ITEM_LIMIT" and len(plays(service.root, created["collection"])) == 1
+    assert reply["outcome"] == "refreshed" and len(plays(service.root, created["collection"])) == 3, reply
+    # Every row is counted, past the items ceiling, and the limit reads as none, never as a number.
+    assert (reply["coverage"]["rows_used"], reply["coverage"]["row_limit"]) == (3, None)
+    coverage = call(service.root, "record_memory", action="query", collection=created["collection"],
+                    query={"version": 1, "select": ["listened_at"], "page": {"limit": 1}})["coverage"]
+    assert (coverage["rows_used"], coverage["row_limit"]) == (3, None)
+
+
+def test_only_the_first_page_of_a_query_read_computes_coverage(service, origin, silent):
+    from evermatter import source_refresh
+
+    origin.listens = [listen(T0, "p0"), listen(T0 + 60, "p1")]
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    query = {"version": 1, "select": ["listened_at"], "order_by": [{"field": "listened_at"}], "page": {"limit": 1}}
+
+    first = call(service.root, "record_memory", action="query", collection=created["collection"], query=query)
+    later = call(service.root, "record_memory", action="query", collection=created["collection"],
+                 query={**query, "page": {"limit": 1, "after": first["next_cursor"]}})
+
+    assert first["coverage"]["rows_used"] == 2
+    # Each page of a long read would read the collection again for the same block; it says where the block is.
+    assert later["coverage"] == source_refresh.ON_FIRST_PAGE and len(later["rows"]) == 1
+
+
+def test_coverage_withholds_row_counts_from_a_reader_who_cannot_see_every_row(service, origin, silent):
+    from test_governance_egress import write_rule, write_scope
+
+    from evermatter.collection_store import connection
+
+    origin.listens = [listen(T0 + 60 * n, f"w{n}") for n in range(3)]
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    query = {"version": 1, "select": ["listened_at"], "page": {"limit": 100}}
+    whole = call(service.root, "record_memory", action="query", collection=created["collection"], query=query)
+    collection_id = whole["source"]["ref"]
+    with connection.open_reader(connection.store_path(service.root)) as reader:
+        key = reader.execute("SELECT item_key FROM items WHERE collection_id=? ORDER BY item_key LIMIT 1",
+                             (collection_id,)).fetchone()[0]
+    write_scope(service.root, paths="Unrelated/**")
+    scope = service.root / "Knowledge Base" / "_Governance" / "scopes" / "patterns.yaml"
+    scope.write_text(scope.read_text() + f"refs: [exomem://record/{collection_id}/{key}]\n")
+    write_rule(service.root, ceiling=0, audience="owner")
+
+    ruled = call(service.root, "record_memory", action="query", collection=created["collection"], query=query)
+
+    assert whole["coverage"]["stored"] == 3
+    # The count would tell the reader that a row it cannot see exists.
+    assert len(ruled["rows"]) == 2
+    assert ruled["coverage"]["stored"] == ruled["coverage"]["rows_used"] == "withheld"
+    assert ruled["coverage"]["missing_at_least"] in ("withheld", "unknown") or "missing_at_least" not in ruled["coverage"]
 
 
 def test_a_different_account_is_refused_and_nothing_is_fetched(service, origin, silent):
@@ -767,6 +888,98 @@ def test_a_vault_without_a_collection_store_is_refused_before_any_request(tmp_pa
     assert error.code == "CONNECTED_SOURCE_NEEDS_STORE" and origin.requests == []
 
 
+# --- The query shape ------------------------------------------------------------------------------------------------
+
+
+def declared(root, collection):
+    """The collection's front matter and the hash of its manifest, read as a refresh reads them."""
+    from evermatter import source_refresh
+
+    with request_scope(OWNER):
+        front, _text, version = source_refresh._saved(root, collection)
+    return front, version
+
+
+def test_a_new_connection_reads_last_played_from_its_index_and_top_albums_from_its_rollup(service, origin, silent):
+    origin.listens = [listen(T0, "a1"), listen(T0 + 300, "a2"), listen(T0 + 600, "b1", artist="Second Harbour")]
+
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+
+    row = connected_sources.provider("listenbrainz", "source")
+    front = declared(service.root, created["collection"])[0]
+    assert set(front["indexes"]) == {"listenbrainz_newest", "listenbrainz_oldest", *row.indexes}
+    assert set(front["rollups"]) == set(row.rollups)
+    top = call(service.root, "record_memory", action="query", collection=created["collection"], query={
+        "version": 1, "group_by": [{"field": "listened_at", "bucket": "day", "from": "2025-12-06", "to": "2025-12-06"},
+                                   {"field": "artist"}, {"field": "release"}, {"field": "play_counted"}],
+        "aggregates": {"plays": {"op": "count"}}})
+    assert (top["plan"]["strategy"], top["plan"]["rollup"]) == ("rollup", "release_daily"), top
+    assert sorted((group["artist"], group["release"], group["plays"]) for group in top["groups"]) == [
+        ("Second Harbour", "Almanac", 1), ("The Tide Tables", "Almanac", 2)]
+    newest = {"version": 1, "where": {"field": "artist", "op": "eq", "value": "The Tide Tables"},
+              "select": ["recording_msid"], "order_by": [{"field": "listened_at", "direction": "desc"}],
+              "page": {"limit": 1}}
+    last = call(service.root, "record_memory", action="query", collection=created["collection"], query=newest)
+    assert [item["recording_msid"] for item in last["rows"]] == ["a2"]
+    # The artist's own index answers with one row; the cursor index would walk every play newest first.
+    plan = call(service.root, "record_memory", action="query", collection=created["collection"],
+                query={**newest, "mode": "explain"})["plan"]
+    assert (plan["access"], plan["index"]) == ("index", "by_artist"), plan
+    # Coverage reads the oldest stored play on every reply; without its own index that read walks every play.
+    first = call(service.root, "record_memory", action="query", collection=created["collection"], query={
+        "version": 1, "mode": "explain", "select": ["listened_at"], "order_by": [{"field": "listened_at"}],
+        "page": {"limit": 1}})["plan"]
+    assert (first["access"], first["index"]) == ("index", "listenbrainz_oldest"), first
+
+
+def test_a_connection_made_before_the_query_shape_gains_it_once_and_keeps_its_rows(
+        service, origin, silent, monkeypatch):
+    shipped = connected_sources.rows()
+    earlier = tuple(dataclasses.replace(row, indexes=None, rollups=None) for row in shipped)
+    monkeypatch.setattr(connected_sources, "rows", lambda: earlier)
+    origin.listens = [listen(T0, "m0"), listen(T0 + 60, "m1")]
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    assert "rollups" not in declared(service.root, created["collection"])[0]
+    monkeypatch.setattr(connected_sources, "rows", lambda: shipped)  # the release that declares them
+    origin.listens.append(listen(T0 + 120, "m2"))
+
+    reply = refresh(service.root, provider="listenbrainz")
+
+    assert reply["outcome"] == "refreshed", reply
+    row = connected_sources.provider("listenbrainz", "source")
+    front, revised = declared(service.root, created["collection"])
+    assert set(front["indexes"]) == {"listenbrainz_newest", "listenbrainz_oldest", *row.indexes}
+    assert set(front["rollups"]) == set(row.rollups)
+    assert [play[1] for play in plays(service.root, created["collection"])] == ["m0", "m1", "m2"]
+    assert refresh(service.root, provider="listenbrainz")["outcome"] == "up_to_date"
+    assert declared(service.root, created["collection"])[1] == revised  # no second revise
+
+
+def test_a_collection_with_no_room_left_gains_what_fits_and_still_refreshes(service, origin, silent):
+    from evermatter import automatic_collection
+
+    row = connected_sources.provider("listenbrainz", "source")
+    fields = dict(row.item_schema["fields"])
+    front = automatic_collection._minimal_front(
+        row.collection_title, automatic_collection.memory_refs.new_id(), "sqlite", row.item_schema["natural_key"], fields)
+    grouped = [name for name, spec in fields.items() if spec["type"] in {"string", "boolean"}][:8]
+    # The person's own: the most rollups a collection holds, and indexes that leave room for two beside the cursor's.
+    front["rollups"] = {f"own_{name}": {"bucket": "day", "timestamp": "listened_at", "group_by": [name]}
+                        for name in grouped}
+    front["indexes"] = {f"own_{name}": {"keys": [{"field": name, "direction": "desc"}]} for name in grouped[:5]}
+    path = automatic_collection.manifest_path("Music Plays")
+    existing_plays(service.root, path, front)
+    origin.listens = [listen(T0, "m0")]
+
+    reply = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+
+    assert reply["outcome"] == "refreshed" and len(plays(service.root, path)) == 1, reply
+    kept = declared(service.root, path)[0]
+    assert kept["rollups"] == front["rollups"]
+    cursor = {"listenbrainz_newest", "listenbrainz_oldest"}
+    assert set(kept["indexes"]) == {*front["indexes"], *cursor, next(iter(row.indexes))}
+
+
 # --- The pack and the time basis ------------------------------------------------------------------------------------
 
 
@@ -867,6 +1080,10 @@ def test_an_unknown_destination_name_is_refused_with_its_fix(service, origin):
     {"shareUrl": "https:///import/abc", "expiresAt": None},  # no host; expiry filled in below
     {"shareUrl": "https://elsewhere.example/import/abc", "expiresAt": None},  # not the destination's host
     {"shareUrl": "https://user:secret@localhost/import/abc", "expiresAt": None},
+    # A browser opens each of these on elsewhere.example, though the parsed host ends in the destination's.
+    {"shareUrl": "https://elsewhere.example\\.localhost/import/abc", "expiresAt": None},
+    {"shareUrl": "https://elsewhere.example%2f.localhost/import/abc", "expiresAt": None},
+    {"shareUrl": "https://elsewhere.example\u2028.localhost/import/abc", "expiresAt": None},
     {"shareUrl": "https://localhost/import/abc\nOpen the other site instead", "expiresAt": None},
     {"shareUrl": "https://localhost/" + "a" * 4000, "expiresAt": None},
 ])

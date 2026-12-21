@@ -306,8 +306,8 @@ def test_guarded_scalar_aliases_keep_exact_values_ordinals_and_numeric_counts_af
         expected = [{"day": day["day"], "position": position,
                      "text" if type(value) is str else "numeric": value}
                     for day in MIXED_DOCUMENT["days"] for position, value in enumerate(day["values"])]
-        # Each row also carries the age that the store gives it; the import settles the values.
-        assert all(row.pop("changed") for row in rows)
+        # Each row also carries the age and the id that the store gives it; the import settles the values.
+        assert all(row.pop("changed") and row.pop("id") for row in rows)
         assert rows == expected
         assert [type(row.get("numeric", row.get("text"))) for row in rows] == [
             type(row.get("numeric", row.get("text"))) for row in expected]
@@ -632,6 +632,26 @@ def test_listed_members_import_in_path_order_so_the_later_path_wins(store):
                 members=["samples/b.json", "samples/a.json"], mapping=SAMPLES)
     assert finish(store, job)["state"] == "complete"
     assert stored(store.connection)[("samples", "2026-11-01T07:00:00Z")]["value"] == 0.2
+
+
+def test_an_export_into_an_items_mode_collection_stops_at_its_row_limit_and_keeps_the_rows_before(
+        store, monkeypatch):
+    """An import must not carry an items-mode collection past its row limit, which only the writer enforces."""
+    from evermatter.collection_store import writer
+
+    collection(store)
+    monkeypatch.setattr(writer, "ITEMS_MODE_MAX_ROWS", 2)
+    monkeypatch.setattr(importer, "MAX_BATCH_ROWS", 1)
+    lines = [{"t": f"2026-11-0{day}T09:00:00Z", "v": day} for day in (1, 2, 3)]
+    manifest, _ = preserve_export(store, "first", {"samples/1.jsonl": b"".join(
+        json.dumps(line).encode() + b"\n" for line in lines)})
+    job = agent(store, mode="start", source_ref=manifest, format="ndjson", members="samples/*", mapping={
+        "fields": {"series": {"const": "samples"}, "value": "v"}, "time": {"from": [{"instant": "t"}], **TIMES}})
+
+    status = finish(store, job)
+
+    assert (status["state"], status["error"]["code"]) == ("failed", "COLLECTION_ITEM_LIMIT"), status
+    assert sorted(at for _series, at in stored(store.connection)) == ["2026-11-01T09:00:00Z", "2026-11-02T09:00:00Z"]
 
 
 def test_a_member_identical_to_an_earlier_one_in_the_same_job_still_wins_by_path(store):
