@@ -1,0 +1,92 @@
+# The recall door ratchet for one release cut: the release controller dispatches this on the cut branch.
+# Each door job runs that door's armed instrument, extracted from the tag `recall-ratchet/<door>`,
+# against the cut's source. The tag's commit is the reference arm, so the cut's own tree never
+# judges itself. release_cuts.py reads the verdict artifacts; this workflow refuses nothing itself.
+# Runner cost: one ubuntu-24.04 job per armed door, about 25 to 40 minutes each at 220 samples
+# per arm (an estimate; the nightly door jobs record the measured elapsed time).
+name: recall ratchet
+
+on:
+  workflow_dispatch:
+    inputs:
+      doors:
+        description: Comma-separated armed doors to judge, as release_cuts.py requests them
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recall-ratchet-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: recall ratchet doors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      doors: ${{ steps.doors.outputs.doors }}
+    steps:
+      - name: Read the requested doors
+        id: doors
+        env:
+          DOORS: ${{ inputs.doors }}
+        # The cut asks only for armed doors; the door job refuses a door that has no tag.
+        run: echo "doors=$(jq -cn --arg d "$DOORS" '$d | split(",") | map(select(test("^[a-z_]+$")))')" >> "$GITHUB_OUTPUT"
+
+  door:
+    name: recall ratchet (${{ matrix.door }})
+    needs: [plan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        door: ${{ fromJSON(needs.plan.outputs.doors) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - name: Extract the armed instrument
+        env:
+          DOOR: ${{ matrix.door }}
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          git fetch --quiet --force "$REPOSITORY_URL" "+refs/tags/recall-ratchet/*:refs/tags/recall-ratchet/*"
+          git rev-parse --verify "refs/tags/recall-ratchet/$DOOR^{commit}"
+          mkdir "$RUNNER_TEMP/instrument"
+          git archive "recall-ratchet/$DOOR" | tar -x -C "$RUNNER_TEMP/instrument"
+      - name: Prepare the candidate runtime
+        env:
+          UV_PYTHON: /usr/bin/python3
+          UV_PYTHON_DOWNLOADS: never
+        run: uv sync --frozen --no-default-groups --extra embeddings-onnx
+      - name: Cache the served encoder
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: recall-ratchet-encoder-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+      - name: Time the door with its armed instrument
+        # Stop under the job budget so the verdict upload still runs.
+        timeout-minutes: 70
+        env:
+          DOOR: ${{ matrix.door }}
+        run: >-
+          .venv/bin/python "$RUNNER_TEMP/instrument/scripts/recall_door_series.py"
+          --door "$DOOR" --reference-tag "recall-ratchet/$DOOR" --instrument-tag "recall-ratchet/$DOOR"
+          --candidate-source "$GITHUB_WORKSPACE" --candidate-python "$GITHUB_WORKSPACE/.venv/bin/python"
+          --output "$RUNNER_TEMP/verdicts"
+      - name: Upload the door verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recall-ratchet-verdict-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.door }}
+          path: ${{ runner.temp }}/verdicts/${{ matrix.door }}.json
+          if-no-files-found: warn

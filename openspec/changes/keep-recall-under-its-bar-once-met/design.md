@@ -13,7 +13,7 @@ The release cut (`scripts/release_cuts.py`) runs four times a day. `qualify()` a
 ## Goals / Non-Goals
 
 **Goals:**
-- Time the five core read doors as clients reach them, on a served service.
+- Time the six core read doors as clients reach them, on a served service.
 - Report every night.
 - Arm a refusal per door the first time the installed service meets that door's bar, so that the door cannot regress past it.
 - Make the refusal independent of runner speed. A slow runner must never refuse a release.
@@ -25,20 +25,23 @@ The release cut (`scripts/release_cuts.py`) runs four times a day. `qualify()` a
 
 ## Decisions
 
-### D1. Five doors over HTTP, with a harness that imports nothing from evermatter
+### D1. Six doors over HTTP, with a harness that imports nothing from evermatter
 
 The series starts a served service for each arm, warms it and times these doors:
 - `recall_context` over MCP with a turn from a fixed turn set;
 - the hook's per-prompt session fetch. The series runs the candidate's hook script as a client does: its `main()` reads the hook JSON from stdin, and the series times the whole call. The script runs with an extended session budget, so the series sees latency past the hook's cut-off;
 - `search_memory` over MCP;
 - `read_page` over MCP;
-- `bootstrap` over MCP.
+- `bootstrap` over MCP;
+- `query_records` over MCP, on the reference vault's Records collections.
+
+A run may set the served service's read engine, `EVERMATTER_READ_ENGINE` (`off`, `shadow` or `on`), on both arms. Unset means the service default. Each verdict records the setting, so one instrument measures both read engines. Each sample keeps the door wall time, the filter and the receipt as top-level fields when the service returns them.
 
 The harness reaches the service through HTTP, the CLI and the hook script only. It imports nothing from `evermatter`. An internal refactor therefore cannot break an armed harness; only a change to a public interface can. The harness reuses the release extraction, runtime preparation, CPU pinning and arm alternation of `scripts/recall_latency_gate.py`.
 
 A writer saves pages through the public write commands during the run, at a rate that the profile declares. The verdict reports the share of timed reads that followed a write.
 
-The reference vault extends `governed-reference`. It adds skills, Records collections with rows, marked pages and domain profiles with repository goals, all through the public write commands, so the store routing and release paths are the real ones. The counts are a declared generic shape.
+The reference vault extends `governed-reference`. It adds skills, Records collections with rows, marked pages and domain profiles with repository goals, all through the public write commands, so the store routing and release paths are the real ones. The counts are a declared generic shape. The domains and project keys that the profiles name are the exception: no public command writes them, so the harness writes them into the vault's schema files before the service starts, as an owner edits them.
 
 The rejected alternative extends `tests/test_latency_gate.py` in process. It skips transport, store routing and the hook's request shape, and it passes today while served recall misses the bar.
 
@@ -80,7 +83,7 @@ A maintainer dispatches `recall-ratchet-arm` with the door, the release tag and 
 - the series on that release gave a run that was not `unknown`, which records the reference;
 - the dispatch states that the installed service met the door's live bar over at least 24 hours:
   - `recall_context`: `activation-live-warm`, and `programme-public-warm` for that operation;
-  - `search_memory`, `read_page` and `bootstrap`: `programme-public-warm` for that operation;
+  - `search_memory`, `read_page`, `bootstrap` and `query_records`: `programme-public-warm` for that operation;
   - the hook door: the hook's per-prompt fetch was ready within its budget on at least 95% of prompts, read from the hook's own outcomes.
 
 The live numbers stay with the owner. The dispatch carries only the outcome. The arm workflow runs in the `latency-ratchet` environment.
@@ -95,7 +98,7 @@ This gate needs a person because shipping above the bar, or moving it, is the ow
 
 ### D7. The installed summary reports
 
-The installed canary gains a daily summary for the five doors: each door's p95 and sample count from the service's own retained calls, and the hook's ready share from the hook's own outcome log. It reports and never gates, because the release that it measures has already shipped. The summary stays on the owner's machine.
+The installed canary gains a daily summary for the six doors: each door's p95 and sample count from the service's own retained calls, and the hook's ready share from the hook's own outcome log. It reports and never gates, because the release that it measures has already shipped. The summary stays on the owner's machine.
 
 ### D8. Cost
 

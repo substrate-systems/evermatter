@@ -813,8 +813,16 @@ def test_working_set_compiler_stays_bounded_at_scale(tmp_path: Path, model_free)
 # activation stays under a second at p95 with it. Live-cell latency is owned by
 # its own lane and is not claimed here: a request WITHOUT a conversation does no
 # conversation work and records no `working_set.conversation` span.
-CEIL_CONVERSATION_STAGE_P95_MS = 60.0
-CEIL_WARM_ACTIVATION_P95_MS = 1000.0
+def _contract_threshold_ms(bar_id: str) -> float:
+    """A bar's threshold from the request latency contract, so the gate never holds a second copy."""
+    contract = json.loads(
+        (Path(__file__).resolve().parents[1] / "src/evermatter/request_latency_contract.json").read_text(encoding="utf-8")
+    )
+    return float(next(bar["threshold_ms"] for bar in contract["bars"] if bar["id"] == bar_id))
+
+
+CEIL_CONVERSATION_STAGE_P95_MS = _contract_threshold_ms("conversation-stage-ci")
+CEIL_WARM_ACTIVATION_P95_MS = _contract_threshold_ms("conversation-activation-ci")
 CONVERSATION_GATE_SAMPLES = 20
 
 _GATE_WORDS = (

@@ -131,6 +131,7 @@ import configparser
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import secrets
@@ -343,6 +344,9 @@ _MIN_RUNG_SECONDS = 0.5
 # own: far under the packet's and above `_MIN_RUNG_SECONDS`. A service whose empty-turn answer takes longer
 # never delivers session context; the back-off below stops each prompt waiting for it.
 SESSION_CONTEXT_BUDGET_SECONDS = 0.8
+# The recall door series times the fetch past that cut-off, so it alone sets this. `install-hook` never writes it:
+# a client that waits longer for session context waits on every prompt.
+SESSION_BUDGET_ENV = "EVERMATTER_RETRIEVE_SESSION_BUDGET_SECONDS"
 # A service that cannot answer inside that budget made every prompt wait it out and get nothing, so a session
 # that timed out twice in a row pauses the fetch, then tries once. The pause starts short and doubles: a service
 # that is only briefly slow (a cold start) reaches the session within a minute or two, while one that stays slow
@@ -5535,6 +5539,15 @@ def _cadence_refresh_due() -> bool:
         return True
 
 
+def _session_budget_seconds() -> float:
+    """The session fetch's wall budget: the shipped constant unless a positive override is set."""
+    try:
+        override = float(os.environ.get(SESSION_BUDGET_ENV, ""))
+    except ValueError:
+        return SESSION_CONTEXT_BUDGET_SECONDS
+    return override if math.isfinite(override) and override > 0 else SESSION_CONTEXT_BUDGET_SECONDS
+
+
 def _bounded_session_fetch(
     session_id: str, cwd: str, continuity: str, max_chars: int, started: float, timeouts_path, timeouts,
     *, refresh_off: bool = False, budget: float | None = None, transcript_path: str = "",
@@ -5543,7 +5556,7 @@ def _bounded_session_fetch(
 
     `budget` defaults to the prompt budget; a `None` `timeouts_path` records nothing. `transcript_path` is the
     session's transcript, read for the repositories the session touched (`_session_context_packet`)."""
-    deadline = started + (SESSION_CONTEXT_BUDGET_SECONDS if budget is None else budget)
+    deadline = started + (_session_budget_seconds() if budget is None else budget)
     request = (session_id, cwd, continuity, max_chars, deadline)
 
     def fetch():

@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "seed": 11,
+  "reference_profile": "../recall-latency/profile.json",
+  "case_file": "../recall-latency/cases.json",
+  "extension": {
+    "domains": 4,
+    "profile_lines": 6,
+    "repositories_per_domain": 1,
+    "skills": 12,
+    "marked_pages": 24,
+    "marked_units": 3,
+    "records": {
+      "collections": 6,
+      "rows": 600,
+      "skew": 1.1,
+      "minimum_rows": 20,
+      "title": "Register",
+      "fields": [
+        {
+          "name": "slug",
+          "type": "string",
+          "key": true
+        },
+        {
+          "name": "category",
+          "type": "string",
+          "distinct": 6
+        },
+        {
+          "name": "amount",
+          "type": "integer",
+          "range": [
+            1,
+            500
+          ]
+        },
+        {
+          "name": "logged_on",
+          "type": "date",
+          "span_days": 365,
+          "from": "2026-01-01"
+        }
+      ]
+    },
+    "fixture_types": {
+      "profile_type": "profile",
+      "profile_category": "goal",
+      "marked_type": "insight",
+      "marked_folder": "Knowledge Base/Notes/Insights",
+      "marked_category": "preference",
+      "skill_folder": "Knowledge Base/Skills",
+      "writer_type": "insight",
+      "repository_host": "github.com/example",
+      "source_kind": "ledger"
+    }
+  },
+  "writer": {
+    "interval_seconds": 3.0,
+    "paragraph_words": 60
+  },
+  "warmup_calls": 10,
+  "start_seconds": 2400,
+  "quiesce_seconds": 900,
+  "hook_budget_seconds": 30.0,
+  "query_records_limit": 20,
+  "samples": {
+    "recall_context": 220,
+    "hook_session": 220,
+    "search_memory": 220,
+    "read_page": 220,
+    "bootstrap": 220,
+    "query_records": 220
+  }
+}

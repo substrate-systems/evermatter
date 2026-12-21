@@ -8,20 +8,22 @@ The product owner's goal: once a core read is under its bar, it stays there. A r
 
 ## What Changes
 
-- A new nightly door series starts a served service and times five doors over HTTP:
+- A new nightly door series starts a served service and times six doors over HTTP:
   - `recall_context` over MCP with a turn;
   - the Claude Code hook's per-prompt session fetch, made by running the hook script as a client runs it;
   - `search_memory` over MCP;
   - `read_page` over MCP;
-  - `bootstrap` over MCP.
+  - `bootstrap` over MCP;
+  - `query_records` over MCP.
 
   A writer saves pages during the series, so reads after a write are measured. The reference vault gets skills, Records collections with rows, marked pages and domain profiles with repository goals through the public write commands.
 - The harness imports nothing from `evermatter`. It talks to the service through HTTP, the CLI and the hook script only.
+- A run can set the served service's read engine (`EVERMATTER_READ_ENGINE`: `off`, `shadow` or `on`), so both read engines are measured with one instrument. Each verdict records the setting.
 - Each run interleaves two arms on one runner: the armed reference release and the candidate tree. Each door gets a verdict, `met`, `missed` or `unknown`, from a tail test: the share of each arm's calls above the reference arm's own p95.
 - Each door arms on its own. When the installed service meets that door's live bar for a release, a maintainer workflow tags the release `recall-ratchet/<door>`. The tag fixes the harness, profile, cases and bars that judge every later cut for that door.
 - An armed cut refuses a source whose verdict for an armed door is a confirmed `missed`. An `unknown` never refuses. It marks the release page, and three nights in a row open one issue.
 - The owner can override one cut, re-arm a door, or re-arm the harness only. Each runs in an environment that requires the owner's approval, and the release page states it.
-- The installed recall canary gains a daily summary of all five doors from the service's own calls and the hook's own outcomes. It reports and never gates.
+- The installed recall canary gains a daily summary of all six doors from the service's own calls and the hook's own outcomes. It reports and never gates.
 
 ## Capabilities
 

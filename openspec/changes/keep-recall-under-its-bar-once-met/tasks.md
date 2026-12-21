@@ -1,13 +1,13 @@
 ## 1. Reference vault and door series
 
 - [ ] 1.1 Extend the reference profile with skills, Records collections with rows, marked pages, domain profiles with repository goals and a writer rate, as generic counts; verify that the generator creates them through the public write commands.
-- [ ] 1.2 Build the door harness: start and warm a served service per arm, time the five doors over HTTP, run the hook script through its entry point with an extended budget, interleave writes; verify that the harness imports nothing from `evermatter`.
+- [ ] 1.2 Build the door harness: start and warm a served service per arm, time the six doors over HTTP, with a read engine option recorded in each verdict, run the hook script through its entry point with an extended budget, interleave writes; verify that the harness imports nothing from `evermatter`.
 - [ ] 1.3 Write the per-door verdict document with the tail test (T, both shares, the 1.1 factor, the two-proportion test), CPU, waiting and spans; verify `met`, `missed` and `unknown` on recorded samples, including a uniform slowdown of both arms (never `missed`) and a tail-only regression (`missed`).
 - [ ] 1.4 Make `tests/test_latency_gate.py` read its ceilings from the contract instead of copying them.
 
 ## 2. Nightly report
 
-- [ ] 2.1 Add one job per door to `latency-measurements.yml`, report-only, sized to its timeout, with the measured runner minutes in the header comment; verify one dispatched run on main uploads five verdicts.
+- [ ] 2.1 Add one job per door to `latency-measurements.yml`, report-only, sized to its timeout, with the measured runner minutes in the header comment; verify one dispatched run on main uploads six verdicts.
 - [ ] 2.2 Open or update one `recall-ratchet` issue after three consecutive `unknown` nights for a door; verify with recorded verdicts.
 - [ ] 2.3 Calibrate on the current release: the series reproduces the live stage ranking and misses; record the comparison as private evidence.
 
@@ -21,4 +21,4 @@
 
 ## 4. Installed summary
 
-- [ ] 4.1 Add the daily five-door summary and the hook ready share to the installed canary; verify on the installed service that it reports and does nothing else.
+- [ ] 4.1 Add the daily six-door summary and the hook ready share to the installed canary; verify on the installed service that it reports and does nothing else.

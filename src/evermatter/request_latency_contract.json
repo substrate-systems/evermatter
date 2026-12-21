@@ -45,6 +45,7 @@
         "whole_saves_by_reason": {"stage": "S2"}
       }
     },
+    "recall-door-series": {"scope": "served doors, paired against the armed reference on one runner", "paired_from": "governed-reference", "minimum_samples": 200, "miss_share_ratio": 2, "unknown_nights_issue": 3, "live_hours_min": 24, "doors": [{"id": "recall_context", "surface": "mcp", "tool": "recall_context", "ledger": {"tool": "activate_context", "rendering": null}, "live_bars": ["activation-live-warm", "programme-public-warm"]}, {"id": "hook_session", "surface": "hook", "ledger": {"tool": "activate_context", "rendering": null}, "live_ready_share": 0.95, "ready_states": ["ready", "unchanged", "cadence"]}, {"id": "search_memory", "surface": "mcp", "tool": "search_memory", "ledger": {"tool": "ask_memory", "rendering": "search_memory"}, "live_bars": ["programme-public-warm"]}, {"id": "read_page", "surface": "mcp", "tool": "read_page", "ledger": {"tool": "read_memory", "rendering": "read_page"}, "live_bars": ["programme-public-warm"]}, {"id": "bootstrap", "surface": "mcp", "tool": "read_instructions", "ledger": {"tool": "bootstrap", "rendering": "read_instructions"}, "live_bars": ["programme-public-warm"]}, {"id": "query_records", "surface": "mcp", "tool": "query_records", "ledger": {"tool": "record_memory", "rendering": "query_records"}, "live_bars": ["programme-public-warm"]}]},
     "not-established": {}
   },
   "bars": [

@@ -1,6 +1,7 @@
 # Latency measurements against the latest release, nightly and on demand.
 # They do not gate a pull request or release evidence: the Full run in ci.yml
-# does not wait for them. A regression is fixed forward on main. Dispatch this
+# does not wait for them. The one latency refusal is elsewhere: a release cut
+# refuses a confirmed tail miss on an armed recall door (recall-ratchet.yml). A regression is fixed forward on main. Dispatch this
 # on a branch to measure that branch: its paired recall series compare it with
 # its merge base on the default branch instead of the latest release.
 name: Latency measurements
@@ -252,6 +253,97 @@ jobs:
             recall-latency-paired-${{ matrix.series }}.json
             paired-fragments/
           if-no-files-found: warn
+
+  # The recall door series (scripts/recall_door_series.py): one report-only job per door, each pairing
+  # the latest release with this checkout on one runner. Estimated cost: 25 to 40 runner-minutes per door
+  # at 220 samples per arm, so about 3 runner-hours a night for six doors (an estimate;
+  # replace with the measured minutes after the first nights). Nothing here gates a release: a cut refuses
+  # only for an armed door, in recall-ratchet.yml.
+  recall-doors:
+    name: recall door series doors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      doors: ${{ steps.doors.outputs.doors }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the doors from the contract
+        id: doors
+        run: echo "doors=$(jq -c '[.references["recall-door-series"].doors[].id]' src/evermatter/request_latency_contract.json)" >> "$GITHUB_OUTPUT"
+
+  recall-door:
+    name: recall door series (${{ matrix.door }})
+    needs: [recall-doors]
+    runs-on: ubuntu-24.04
+    timeout-minutes: &recall-door-timeout 75
+    strategy:
+      fail-fast: false
+      matrix:
+        door: ${{ fromJSON(needs.recall-doors.outputs.doors) }}
+    steps:
+      - name: Record door workload start
+        run: date +%s > "$RUNNER_TEMP/recall-door-job-start"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
+      - name: Prepare the candidate runtime
+        env:
+          UV_PYTHON: /usr/bin/python3
+          UV_PYTHON_DOWNLOADS: never
+        run: uv sync --frozen --no-default-groups --extra embeddings-onnx
+      - name: Cache the served encoder
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: recall-ratchet-encoder-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+      - name: Time the door against the latest release
+        # Stop under the job budget so the verdict upload still runs.
+        timeout-minutes: 70
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOOR: ${{ matrix.door }}
+        run: >-
+          .venv/bin/python scripts/recall_door_series.py --door "$DOOR"
+          --candidate-python "$GITHUB_WORKSPACE/.venv/bin/python" --output "$RUNNER_TEMP/verdicts"
+      - name: Record elapsed door workload
+        if: always()
+        env:
+          DOOR: ${{ matrix.door }}
+          JOB_TIMEOUT_MINUTES: *recall-door-timeout
+        run: python3 -c 'import json,os,pathlib,time; start=int((pathlib.Path(os.environ["RUNNER_TEMP"])/"recall-door-job-start").read_text()); pathlib.Path(os.environ["RUNNER_TEMP"],"verdicts").mkdir(exist_ok=True); pathlib.Path(os.environ["RUNNER_TEMP"],"verdicts","elapsed-"+os.environ["DOOR"]+".txt").write_text(json.dumps({"elapsed_seconds":time.time()-start,"job_budget_seconds":60*int(os.environ["JOB_TIMEOUT_MINUTES"])}))'
+      - name: Upload the door verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recall-door-verdict-${{ matrix.door }}
+          path: ${{ runner.temp }}/verdicts/
+          if-no-files-found: warn
+
+  recall-door-issue:
+    name: recall door series unknown streaks
+    needs: [recall-door]
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download tonight's door verdicts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: recall-door-verdict-*
+          path: door-verdicts
+      - name: Open or update the issue for doors unknown three nights in a row
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/recall_ratchet.py nightly-issue --current door-verdicts
 
   governance-projection-wire:
     name: governance projected wire characterization (${{ matrix.route }})

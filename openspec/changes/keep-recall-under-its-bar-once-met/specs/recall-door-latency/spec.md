@@ -2,12 +2,13 @@
 
 ### Requirement: A nightly series times the core read doors over HTTP
 
-The latency measurements SHALL include a door series that starts a warmed, served service and times five doors:
+The latency measurements SHALL include a door series that starts a warmed, served service and times six doors:
 - `recall_context` over MCP with a turn;
 - the hook's per-prompt session fetch, run through the hook script's own entry point as a client runs it;
 - `search_memory` over MCP;
 - `read_page` over MCP;
-- `bootstrap` over MCP.
+- `bootstrap` over MCP;
+- `query_records` over MCP.
 
 The series harness SHALL import nothing from `evermatter`. It SHALL reach the service only through HTTP, the CLI and the hook script.
 
@@ -16,9 +17,19 @@ The series harness SHALL import nothing from `evermatter`. It SHALL reach the se
 - **THEN** it runs the hook script with the hook's JSON input on stdin and times the whole call
 - **AND** the script's session budget is extended, so latency past the hook's cut-off is recorded
 
+
+### Requirement: A run can measure a chosen read engine
+
+A run MAY set the served service's read engine to `off`, `shadow` or `on` on both arms. Each verdict SHALL record the setting, or that it was unset.
+
+#### Scenario: A run measures a chosen read engine
+- **WHEN** a run sets the read engine to `shadow`
+- **THEN** both arms' services run with that read engine
+- **AND** each verdict document states `shadow`
+
 ### Requirement: The reference vault and the writer exercise the real paths
 
-The reference vault SHALL hold skills, Records collections with rows, marked pages and domain profiles with repository goals. These SHALL be created through the public write commands, at counts that the declared reference profile sets, and SHALL never be copied from a real vault. A writer SHALL save pages during the series at the rate that the profile declares.
+The reference vault SHALL hold skills, Records collections with rows, marked pages and domain profiles with repository goals. These SHALL be created through the public write commands, except the domain and project-key schema files that no public command writes, at counts that the declared reference profile sets, and SHALL never be copied from a real vault. A writer SHALL save pages during the series at the rate that the profile declares.
 
 #### Scenario: Reads after a write are in the sample
 - **WHEN** the series runs
@@ -47,7 +58,7 @@ Each run SHALL interleave the reference arm and the candidate arm on one runner.
 
 ### Requirement: Each verdict document states its evidence
 
-Each verdict document SHALL state the door, the candidate tree, the reference, the sample counts, both shares, T, each arm's p50 and p95, request-thread CPU, waiting and stage spans.
+Each verdict document SHALL state the door, the candidate tree, the reference, the read engine setting, the sample counts, both shares, T, each arm's p50 and p95, request-thread CPU, waiting and stage spans. Each sample SHALL keep the door wall time, the filter and the receipt as top-level fields when the service returns them.
 
 #### Scenario: A verdict can be checked from its document
 - **WHEN** a door's verdict is `missed`
@@ -107,7 +118,7 @@ The arm workflow SHALL create a door's tag only when the series on that release 
 
 The live bar of each door SHALL be:
 - `recall_context`: `activation-live-warm`, and `programme-public-warm` for that operation;
-- `search_memory`, `read_page` and `bootstrap`: `programme-public-warm` for that operation;
+- `search_memory`, `read_page`, `bootstrap` and `query_records`: `programme-public-warm` for that operation;
 - the hook door: a ready share of at least 95% of prompts within the hook's budget, read from the hook's own outcomes.
 
 #### Scenario: The hook door's live bar reads the hook's own outcomes
@@ -130,7 +141,7 @@ With the owner's approval, a maintainer SHALL be able to override one armed refu
 
 ### Requirement: The installed canary summarises the doors
 
-The installed recall canary SHALL report once a day, for each of the five doors, the p95 and sample count of the service's own retained calls. It SHALL also report the share of prompts on which the hook's per-prompt fetch was ready within its budget, read from the hook's own outcomes. The canary SHALL report and SHALL NOT gate.
+The installed recall canary SHALL report once a day, for each of the six doors, the p95 and sample count of the service's own retained calls. It SHALL also report the share of prompts on which the hook's per-prompt fetch was ready within its budget, read from the hook's own outcomes. The canary SHALL report and SHALL NOT gate.
 
 #### Scenario: A live miss is reported, not hidden
 - **WHEN** a door's retained calls for the day miss its live bar

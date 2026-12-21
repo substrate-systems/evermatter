@@ -468,6 +468,32 @@ empty account and an outage read the same in public.
 To release without acceptance, set `RELEASE_ACCEPTANCE` to `off` and retry the cut. It then proceeds, and the release
 page says that acceptance is unavailable and what its runs left unsettled. A source with a failed journey still stops.
 
+### When the recall ratchet stops a cut
+
+A recall door is armed when the tag `recall-ratchet/<door>` exists. For each armed door, a cut starts
+`.github/workflows/recall-ratchet.yml` beside Full. Each door job runs the door's instrument from its tag against the
+cut's source. A door with a `met` verdict proceeds. A first `missed` gets one confirming run, and `unknown` gets up to
+three runs. A final `unknown` proceeds, and the release page says that recall latency is unverified for that door.
+Only a confirmed `missed` stops the cut. The controller's error names the door, both shares and T:
+
+| The error says | Do this |
+|---|---|
+| `recall latency missed for <door>` | Read the door's verdict artifact. Land the fix on `main`, close the cut PR, and select a later source. |
+| `recall ratchet evidence is pending` | Retry the same source when the ratchet run ends. |
+| `did not start the recall ratchet run` | Retry the same source. |
+| `a recall override needs this run's approved latency-ratchet job` | Dispatch the controller again with the reason, and approve its `Approve recall override` job. |
+
+To ship one cut above an armed door's bar:
+
+1. Dispatch `release evidence automation` with the same `source` and a `recall_override_reason`.
+2. Approve the `Approve recall override` job in the `latency-ratchet` environment.
+
+Expected result: the cut lands, and its release page states the override and the reason. The next cut faces the ratchet again.
+
+To arm, move or disarm a door, or to take a newer harness for an armed door with the same bars, dispatch
+`recall ratchet arm` on `main` and approve it in the `latency-ratchet` environment. Its header comment states the
+conditions for each action. To disarm every door, delete each tag with that workflow.
+
 ### Migration and rollback
 
 Deploy the controller between releases and close the stale main release proposal.

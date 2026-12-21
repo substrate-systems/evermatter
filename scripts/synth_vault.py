@@ -429,6 +429,7 @@ def gen_collection_fixture(profile: dict) -> dict:
             "id": identity, "title": title, "manifest_path": f"Knowledge Base/Records/{title}/_collection.md",
             **_manifest_source("records", identity, title, fields, key, "Entries"),
             "items": [_record_item(records_spec["fields"], rng, f"{index:02d}-{row:04d}") for row in range(size)],
+            "source_title": f"{title} rows", "source_kind": kinds["source_kind"],
         })
     governed = planning_spec["governed_fields"]
     if set(governed) - set(registry.fields()):
@@ -567,3 +568,86 @@ def gen_note_cases(root: Path, rels: list[str], profile: dict, fixture: dict) ->
                       "arguments": {"turn": title},
                       "expected": {"outcome": "ok", "response_schema": recall_schema}})
     return cases
+
+
+# --- Recall door fixture -----------------------------------------------------------
+#
+# `gen_door_extension` turns the `extension` block of benchmarks/recall-doors/profile.json
+# into the writes that the door series sends through a served service's public commands:
+# skills, marked pages, domain profiles bound to repositories, and Records collections.
+# It is stdlib plus yaml, so the door harness can call it without importing evermatter.
+
+#: Namespace of the door fixture's collection ids; changing it changes every id.
+_DOOR_NAMESPACE = uuid.UUID("0f8e2c71-4a5d-4c9b-8e3f-6b1d2a7c9e40")
+
+
+def gen_door_extension(profile: dict, words: list[str]) -> dict:
+    """The door fixture's schema entries and writes, all derived from the profile and the prose."""
+    spec, kinds = profile["extension"], profile["extension"]["fixture_types"]
+    rng = random.Random(f"{profile['seed']}:doors")
+    words = plain_words(words)
+
+    def passage(count: int) -> str:
+        start = rng.randrange(len(words))
+        return " ".join(words[(start + j) % len(words)] for j in range(count))
+
+    domains = [{"key": f"area-{index:02d}", "label": f"Area {index:02d}"} for index in range(spec["domains"])]
+    projects = [
+        {"key": f"work-{index:02d}-{repo:02d}", "folder": f"Work {index:02d} {repo:02d}", "domain": domain["key"],
+         "repository": f"{kinds['repository_host']}/work-{index:02d}-{repo:02d}"}
+        for index, domain in enumerate(domains) for repo in range(spec["repositories_per_domain"])
+    ]
+    profiles = [
+        {"type": kinds["profile_type"], "title": f"{domain['label']} profile", "fields": {"topics": [domain["key"]]},
+         "unlinked_reason": "a generated profile page",
+         "content": "".join(f"- [{kinds['profile_category']}] {passage(14)}. ^goal{line:02d}\n"
+                            for line in range(spec["profile_lines"]))}
+        for domain in domains
+    ]
+    skills = [
+        {"path": f"{kinds['skill_folder']}/skill-{index:02d}/SKILL.md",
+         "frontmatter": {"name": f"skill-{index:02d}", "description": passage(16) + "."},
+         "content": "".join(f"{step}. {passage(12)}.\n" for step in range(1, 5))}
+        for index in range(spec["skills"])
+    ]
+    marked = [
+        {"path": f"{kinds['marked_folder']}/marked-{index:03d}.md",
+         "frontmatter": {"type": kinds["marked_type"], "title": f"Marked {index:03d}", "stance": True},
+         "content": "".join(f"- [{kinds['marked_category']}] {passage(14)}. ^m{index:03d}u{unit}\n"
+                            for unit in range(spec["marked_units"]))}
+        for index in range(spec["marked_pages"])
+    ]
+    records_spec = spec["records"]
+    key = next(field["name"] for field in records_spec["fields"] if field.get("key"))
+    fields = {field["name"]: {"type": field["type"], **({"required": True} if field.get("key") else {})}
+              for field in records_spec["fields"]}
+    records = []
+    for index, size in enumerate(_skewed_sizes(records_spec, rng)):
+        title = f"{records_spec['title']} {index:02d}"
+        identity = str(uuid.uuid5(_DOOR_NAMESPACE, f"{profile['seed']}:records:{index}"))
+        records.append({
+            "id": identity, "title": title, "manifest_path": f"Knowledge Base/Records/{title}/_collection.md",
+            **_manifest_source("records", identity, title, fields, key, "Entries"),
+            "items": [_record_item(records_spec["fields"], rng, f"{index:02d}-{row:04d}") for row in range(size)],
+            "source_title": f"{title} rows", "source_kind": kinds["source_kind"],
+        })
+    return {"domains": domains, "projects": projects, "profiles": profiles, "skills": skills,
+            "marked": marked, "records": records}
+
+
+def plain_words(words: list[str]) -> list[str]:
+    """Prose tokens without Markdown or unit markup: a stray `[`, `^` or `|` would change a line's syntax."""
+    return [word for word in words if all(char.isalnum() or char in ".,;:'-" for char in word)]
+
+
+def door_writer_note(profile: dict, words: list[str], ordinal: int) -> dict:
+    """The page the series writer saves on its `ordinal`-th tick; deterministic per run."""
+    rng = random.Random(f"{profile['seed']}:writer:{ordinal}")
+    words = plain_words(words)
+    start = rng.randrange(len(words))
+    count = profile["writer"]["paragraph_words"]
+    kinds = profile["extension"]["fixture_types"]
+    text = " ".join(words[(start + j) % len(words)] for j in range(count))
+    return {"type": kinds["writer_type"], "title": f"Series write {ordinal:05d}",
+            "content": f"## Observations\n\n- [{kinds['marked_category']}] {text}.\n",
+            "unlinked_reason": "a generated series page"}

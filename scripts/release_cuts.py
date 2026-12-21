@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
+import recall_ratchet as ratchet
 import release_evidence as evidence
 from check_release_pr_files import _extra_files, unreleased_changes, version_updates
 
@@ -614,6 +615,84 @@ def gate_acceptance(pr: dict, intent: dict) -> dict:
     raise ValueError("acceptance evidence is pending; retry the same source after its run completes")
 
 
+def ratchet_runnable(source: str) -> bool:
+    """Whether ``source`` holds the ratchet workflow; a commit from before the ratchet does not."""
+    return bool(git("ls-tree", "--name-only", source, "--", ratchet.WORKFLOW))
+
+
+def request_ratchet(pr: dict, intent: dict, doors: list[str], runs: int) -> None:
+    """Start one ratchet run on the cut branch for ``doors``, unless an earlier request is not listed yet."""
+    if intent.get("ratchet_requests", 0) > runs:
+        return
+    # Persist before dispatch, as acceptance does, so a controller that dies here starts no second run.
+    intent["ratchet_requests"] = runs + 1
+    save_intent(pr, intent)
+    try:
+        evidence.command(
+            "gh", "workflow", "run", Path(ratchet.WORKFLOW).name, "--ref", intent["branch"],
+            "-f", f"doors={','.join(doors)}",
+            env={**os.environ, "GH_TOKEN": os.environ.get("RELEASE_ACTIONS_TOKEN", os.environ["GH_TOKEN"])},
+        )
+    except subprocess.SubprocessError as error:
+        intent["ratchet_requests"] = runs
+        save_intent(pr, intent)
+        raise ValueError("GitHub did not start the recall ratchet run; retry the same source") from error
+
+
+def ratchet_state(intent: dict) -> tuple[dict[str, str], list[dict], bool, int]:
+    """The armed doors, each door's decision from its verdicts for this source, pending, and the runs seen."""
+    ratchet.fetch_tags(Path.cwd())
+    armed = ratchet.armed_doors(Path.cwd())
+    tree = evidence.api(f"commits/{intent['source']}")["commit"]["tree"]["sha"]
+    documents, pending = ratchet.select_verdicts(intent["source"], intent["branch"], os.environ["GH_REPO"])
+    # A run's document that did not judge this tree with the armed instrument (a terminated job, a stale tag)
+    # counts as `unknown`: it uses one of the door's runs and can neither pass nor refuse the cut.
+    decisions = [
+        ratchet.door_decision(door, [
+            document if ratchet.judged_pair(document, tree=tree, door=door, commit=commit) else {"verdict": "unknown"}
+            for document in documents if document.get("door") == door], limit=ACCEPTANCE_RUNS)
+        for door, commit in sorted(armed.items())
+    ]
+    runs = max((len([document for document in documents if document.get("door") == door]) for door in armed),
+               default=0)
+    return armed, decisions, pending, runs
+
+
+def start_ratchet(pr: dict, intent: dict) -> None:
+    """Start the first ratchet run beside Full when a door is armed and no verdict exists for this source."""
+    if not ratchet_runnable(intent["source"]):
+        return
+    armed, decisions, pending, runs = ratchet_state(intent)
+    if armed and runs == 0 and not pending:
+        request_ratchet(pr, intent, sorted(armed), runs)
+
+
+def gate_ratchet(pr: dict, intent: dict) -> dict:
+    """The cut's recall ratchet result; raises, naming the door, both shares and T, on a confirmed miss.
+
+    Only a door with a ``recall-ratchet/<door>`` tag can refuse. An owner-approved override in this
+    controller run lets a confirmed miss ship, and the release page says so.
+    """
+    if pr.get("merged"):
+        return intent.get("recall_ratchet") or {"doors": [], "statements": []}
+    if not ratchet_runnable(intent["source"]):
+        return {"doors": [], "statements": []}
+    reason = (os.environ.get("RECALL_OVERRIDE_REASON") or "").strip() or None
+    if reason and not ratchet.override_approved(os.environ["GH_REPO"]):
+        raise ValueError("a recall override needs this run's approved latency-ratchet job; dispatch it again")
+    for _ in range(ACCEPTANCE_POLLS):
+        armed, decisions, pending, runs = ratchet_state(intent)
+        result = ratchet.cut_decision(decisions, override_reason=reason)
+        if result["final"]:
+            if result["proceed"]:
+                return result
+            raise ValueError(f"{result['refusal']}; see docs/release.md, When the recall ratchet stops a cut")
+        if not pending:
+            request_ratchet(pr, intent, [entry["door"] for entry in decisions if not entry["final"]], runs)
+        time.sleep(ACCEPTANCE_POLL_SECONDS)
+    raise ValueError("recall ratchet evidence is pending; retry the same source after its run completes")
+
+
 def release_statement(record: dict) -> str | None:
     """The acceptance sentence a release page carries; None for a release from before the gate."""
     acceptance = record.get("acceptance")
@@ -624,15 +703,18 @@ def release_statement(record: dict) -> str | None:
 
 
 def annotate_release(record: dict) -> None:
-    """Add the acceptance statement to the published release page once, before reconcile copies its notes."""
-    statement = release_statement(record)
-    if statement is None:
+    """Add the acceptance and recall ratchet statements to the release page once, before reconcile copies its notes."""
+    statements = [statement for statement in (release_statement(record),
+                                              *(record.get("recall_ratchet") or {}).get("statements", ()))
+                  if statement]
+    if not statements:
         return
     release = evidence.api(f"releases/tags/{record['tag']}")
     body = release.get("body") or ""
-    if statement in body:
+    missing = [statement for statement in statements if statement not in body]
+    if not missing:
         return
-    write_api("PATCH", f"releases/{release['id']}", {"body": f"{body.rstrip()}\n\n{statement}\n"})
+    write_api("PATCH", f"releases/{release['id']}", {"body": body.rstrip() + "".join(f"\n\n{s}" for s in missing) + "\n"})
 
 
 def qualify(cut: dict, *, evidence_only: bool = False) -> dict:
@@ -670,14 +752,16 @@ def qualify(cut: dict, *, evidence_only: bool = False) -> dict:
         "policy": evidence.release_pr_check_policy(),
         "fallback_requested": bool(checkpoint and checkpoint.get("fallback_requested")),
         "acceptance_requests": int((checkpoint or {}).get("acceptance_requests", 0)),
+        "ratchet_requests": int((checkpoint or {}).get("ratchet_requests", 0)),
     }
-    for kept in ("evidence", "acceptance"):
+    for kept in ("evidence", "acceptance", "recall_ratchet"):
         if checkpoint and checkpoint.get(kept):
             intent[kept] = checkpoint[kept]
     if not pr.get("merged"):
         evidence.release_pr(pr["number"], source, head)
         save_intent(pr, intent)
         start_acceptance(pr, intent)
+        start_ratchet(pr, intent)
     if intent.get("evidence"):
         intent["evidence"] = authenticate_evidence(source, intent["evidence"])
     else:
@@ -712,6 +796,7 @@ def qualify(cut: dict, *, evidence_only: bool = False) -> dict:
                 "Full evidence is pending; retry the same source after its producer completes"
             )
     intent["acceptance"] = gate_acceptance(pr, intent)
+    intent["recall_ratchet"] = gate_ratchet(pr, intent)
     if evidence_only and not pr.get("merged"):
         return {**cut, "predecessor": previous, "policy": intent["policy"]}
     for _ in range(evidence.CHECK_POLLS):
@@ -777,6 +862,8 @@ def make_origin(pr: dict, intent: dict) -> dict:
         "predecessor": intent["predecessor"],
         # Absent from a cut that predates the acceptance gate.
         **({"acceptance": intent["acceptance"]} if intent.get("acceptance") else {}),
+        # Absent from a cut that predates the recall ratchet or had no armed door.
+        **({"recall_ratchet": intent["recall_ratchet"]} if (intent.get("recall_ratchet") or {}).get("doors") else {}),
     }
 
 

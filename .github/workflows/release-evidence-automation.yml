@@ -17,6 +17,10 @@ on:
         description: Exact Full producer attempt
         required: false
         type: string
+      recall_override_reason:
+        description: Ship this one cut above an armed recall door's bar, with this reason on the release page; the owner approves it in the latency-ratchet environment
+        required: false
+        type: string
 
 permissions:
   actions: write
@@ -32,8 +36,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The one-cut recall override (scripts/recall_ratchet.py): the owner's approval of this job is the
+  # authority, and the cut checks this run's approval before it honours the reason.
+  approve-recall-override:
+    name: Approve recall override
+    if: ${{ inputs.source != '' && inputs.recall_override_reason != '' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: latency-ratchet
+    permissions: {}
+    steps:
+      - name: State the override
+        env:
+          REASON: ${{ inputs.recall_override_reason }}
+        run: printf 'Recall override approved for this cut: %s\n' "$REASON"
+
   cut:
-    if: ${{ inputs.source != '' && github.ref == 'refs/heads/main' }}
+    needs: [approve-recall-override]
+    # A skipped override job is the ordinary cut; a rejected or failed approval stops the cut.
+    if: ${{ !cancelled() && inputs.source != '' && github.ref == 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.approve-recall-override.result) }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     environment: release
@@ -111,12 +132,15 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: python3 scripts/release_cuts.py push-generated --candidate candidate
-      # Also starts the acceptance journeys on the cut branch and waits for their evidence (release_cuts.py gate_acceptance).
+      # Also starts the acceptance journeys and the recall ratchet on the cut branch and waits for their
+      # evidence (release_cuts.py gate_acceptance, gate_ratchet). A confirmed miss of an armed recall door
+      # is the one latency result that refuses a release.
       - name: Retain authentic evidence before minting the landing token
         if: env.LAND == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ACTIONS_TOKEN: ${{ github.token }}
+          RECALL_OVERRIDE_REASON: ${{ inputs.recall_override_reason }}
         run: python3 scripts/release_cuts.py evidence
       - name: Mint a fresh release App token after Full qualification
         if: env.LAND == 'true'

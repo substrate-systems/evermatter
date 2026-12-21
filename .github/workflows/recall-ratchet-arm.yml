@@ -1,0 +1,102 @@
+# The only writer of the recall ratchet's tags, refs/tags/recall-ratchet/<door>. A tag arms its door:
+# every later release cut runs that door's instrument from the tag and refuses a confirmed tail miss.
+# The owner approves each dispatch in the latency-ratchet environment; only then does the write job,
+# in the release environment, mint the release App token and create, move or delete the tag.
+# Actions: arm (create), move (an armed door to a newer release), harness-only (keep the bars, take a
+# newer harness), delete (disarm). Arm and move need the owner's statement of the installed service's
+# live outcome and a nightly series run on that release that was not unknown.
+name: recall ratchet arm
+
+on:
+  workflow_dispatch:
+    inputs:
+      door:
+        # A string, not a choice: the contract's recall-door-series reference is the one list of doors.
+        description: The door to arm, move or disarm, as the request latency contract names it
+        required: true
+        type: string
+      action:
+        description: What to do with the door's tag
+        required: true
+        type: choice
+        options: [arm, move, harness-only, delete]
+      release_tag:
+        description: The release to arm at, such as v1.2.3 (not used by delete)
+        required: false
+        type: string
+      live_bar_met:
+        description: The installed service met this door's live bar (arm and move only)
+        required: false
+        type: boolean
+        default: false
+      live_hours:
+        description: Hours over which the installed service met the live bar (arm and move only)
+        required: false
+        type: number
+        default: 0
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+concurrency:
+  group: recall-ratchet-arm
+  cancel-in-progress: false
+
+jobs:
+  approve:
+    name: Approve recall ratchet ${{ inputs.action }} for ${{ inputs.door }}
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: latency-ratchet
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the dispatch against the arming conditions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOOR: ${{ inputs.door }}
+          ACTION: ${{ inputs.action }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          LIVE_MET: ${{ inputs.live_bar_met && '--live-met' || '' }}
+          LIVE_HOURS: ${{ inputs.live_hours }}
+        run: >-
+          python3 scripts/recall_ratchet.py arm-check --door "$DOOR" --action "$ACTION"
+          --release-tag "$RELEASE_TAG" $LIVE_MET --live-hours "$LIVE_HOURS"
+
+  write-tag:
+    name: Write the recall ratchet tag
+    needs: [approve]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    steps:
+      - name: Mint the release App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+      - name: Recheck and write the tag
+        # The check runs again on the tags as they are now, so an approval cannot act on a stale state.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOOR: ${{ inputs.door }}
+          ACTION: ${{ inputs.action }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          LIVE_MET: ${{ inputs.live_bar_met && '--live-met' || '' }}
+          LIVE_HOURS: ${{ inputs.live_hours }}
+        run: >-
+          python3 scripts/recall_ratchet.py arm-write --door "$DOOR" --action "$ACTION"
+          --release-tag "$RELEASE_TAG" $LIVE_MET --live-hours "$LIVE_HOURS"

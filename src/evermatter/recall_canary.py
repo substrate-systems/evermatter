@@ -759,6 +759,19 @@ def run_cli(args) -> int:
     )
     # The report file carries the check verdict, so settle it before the write.
     _canary_verdict(report)
+    if args.door_summary:
+        # Added after the verdict: the summary reports and never changes what the canary decides.
+        from .recall_door_summary import summarize
+
+        try:
+            ledger = args.ledger
+            if ledger is None:
+                from .call_ledger import ledger_path
+
+                ledger = ledger_path()
+            report["door_summary"] = summarize(ledger, args.hook_log)
+        except Exception:  # noqa: BLE001 - a summary failure is a visible state, never a canary failure
+            report["door_summary"] = {"mode": "recall-door-summary", "state": "failed"}
     if args.report_file:
         try:
             _write_report(args.report_file, report)
@@ -789,6 +802,11 @@ def add_arguments(parser, *, source_group=None, selectable_check: bool = True) -
     )
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--report-file", type=Path, help="atomic owner-only latest report")
+    parser.add_argument("--door-summary", action="store_true",
+                        help="add the daily recall door summary from the call ledger and hook logs; never gates")
+    parser.add_argument("--ledger", type=Path, help="the service's ledger.jsonl for --door-summary")
+    parser.add_argument("--hook-log", type=Path, action="append", default=[],
+                        help="a hook outcome log for --door-summary; repeat for each client home")
     if selectable_check:
         parser.add_argument("--check", choices=("availability", "acceptance"), default="acceptance")
 
