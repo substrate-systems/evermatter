@@ -1891,7 +1891,8 @@ def test_the_reply_to_a_resend_or_a_settle_of_a_failed_save_names_it_after_its_w
     with write_intake.receipt_delivery():
         resent = test_write_intake._send(record, vault, stale, principal=sender)
         resend_notice = _notice_for(vault, sender)
-    with write_intake.receipt_delivery():
+    # The owner who sent the save prepares its dismissal; prepare reads the bound principal.
+    with write_intake.receipt_delivery(), request_scope(sender):
         write_intake_settle.prepare(vault, ref, "dismiss", None, "the person dropped it")
         settle_notice = _notice_for(vault, sender)
     elsewhere = _notice_for(vault, sender)
