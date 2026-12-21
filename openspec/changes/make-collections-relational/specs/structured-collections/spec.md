@@ -110,8 +110,20 @@ A query reply SHALL carry a `units` map from each returned field, SQL column or 
 
 ### Requirement: A declared unit changes only where no value depends on it
 
-A revise SHALL add `unit` to a field only when the field stores no value, or when its `units` list holds exactly the symbol of that unit. A revise SHALL NOT change a declared `unit` on a field that stores a value. Each refusal SHALL say to add a new field instead.
+A revise SHALL add, change or remove a field's `unit` only while the field stores no value. On a field that stores a value, each of these SHALL be refused with `UNIT_CHANGE_REFUSED`, and the refusal SHALL say to add a new field instead. A field's `units` list SHALL NOT allow a unit on a field that stores values, because any revise rewrites that list. Where a writer cannot tell cheaply whether a field stores values, the field SHALL count as storing them.
 
-#### Scenario: A populated field without a matching units list
-- **WHEN** a revise adds unit `gram` to a field that stores values and declares no `units`
+#### Scenario: A populated field without a unit
+- **WHEN** a revise adds unit `gram` to a field that stores values, whether or not its `units` list holds `g`
 - **THEN** the revise is refused, and the refusal says to add a new field with that unit
+
+#### Scenario: A populated field's unit is removed
+- **WHEN** a revise removes unit `gram` from a field that stores values
+- **THEN** the revise is refused, and the refusal says to add a new field
+
+#### Scenario: A unit removed and then added back in two revises
+- **WHEN** one revise removes unit `gram` from a field that stores 5 and sets its `units` list to `[kg]`, and a second revise declares unit `kilogram`
+- **THEN** both revises are refused, and the field still reads 5 g
+
+#### Scenario: An empty field takes a unit
+- **WHEN** a revise adds unit `gram` to a field that stores no value
+- **THEN** the revise is stored, and a later `{value: 0.002, unit: "kg"}` stores 2

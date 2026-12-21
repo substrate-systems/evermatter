@@ -63,7 +63,7 @@ An integer field refuses a converted value that still has a fraction after round
 
 On the silent path, a first value `{value, unit}` types the new field as `number` with that `unit`. `{value: null, unit}` types it and stores null. A plain null still cannot type a field.
 
-Adding `unit` by revise is allowed only on a field with no stored values, or on a field whose legacy `units` list holds exactly the symbol of that unit. Otherwise the existing values may be in another unit, and the refusal says to add a new field. Changing a declared `unit` on a populated field is refused.
+A revise adds, changes or removes a field's `unit` only while the field stores no value. On a populated field each is refused with `UNIT_CHANGE_REFUSED`, and the refusal says to add a new field. A removal counts too: otherwise one revise could drop `unit: gram` and a second could add `kilogram`, and 5 g would read as 5 kg. The legacy `units` list does not vouch for stored values, because any revise rewrites it. A file collection cannot tell cheaply whether a field stores values, so its fields count as populated.
 
 ### 4. A formula is a saved SQL view on its host collection
 

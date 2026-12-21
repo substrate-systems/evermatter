@@ -310,3 +310,83 @@ def test_a_unit_the_vocabulary_no_longer_holds_is_reported_as_unresolved_never_a
         (None, {"salted_gross": "gram"})] * 2
     assert [column.get("unresolved_unit") for column in described["relation"]["columns"]
             if column["name"] == "salted_gross"] == ["gram"]
+
+
+def readings(root, count: str, *values) -> None:
+    """Readings whose `count` field is declared as `count`, holding one row per value."""
+    text = SQLITE_MANIFEST.replace("    count: {type: integer}\n", f"    count: {count}\n")
+    served_call(root, "record_memory", action="create", manifest_path=SQLITE_PATH, manifest_text=text, why=WHY)
+    for index, value in enumerate(values):
+        for _ in range(200):
+            try:
+                served_call(root, "record_memory", action="append", collection=READINGS, why=WHY,
+                            item={"title": f"r{index}", "count": value})
+                break
+            except OpError as busy:
+                if busy.as_public_dict().get("code") != "COLLECTION_STORE_BUSY":
+                    raise
+                time.sleep(0.1)
+
+
+def revise_count(root, count: str) -> dict:
+    """Revise Readings so its `count` field is declared as `count`, every other byte as created."""
+    text = SQLITE_MANIFEST.replace("    count: {type: integer}\n", f"    count: {count}\n")
+    guards = inspected(root, READINGS)["lifecycle_guards"]
+    return served_call(root, "record_memory", action="revise", collection=READINGS, manifest_text=text, why=WHY,
+                       **guards)
+
+
+def count_unit(root) -> str | None:
+    return asked(root, READINGS).get("units", {}).get("count")
+
+
+@pytest.mark.parametrize("count", ["{type: number, unit: kilogram}", "{type: number}",
+                                   "{type: number, units: [kg]}"], ids=["change", "remove", "remove-to-a-list"])
+def test_a_populated_fields_unit_is_never_changed_or_removed(served, count):
+    # Defect: removing `unit` was never checked, so a field of grams could lose its unit and then take kilograms.
+    readings(served, "{type: number, unit: g}", 5)
+
+    with pytest.raises(OpError) as refused:
+        revise_count(served, count)
+
+    error = refused.value.as_public_dict()
+    assert error["code"] == "UNIT_CHANGE_REFUSED" and "add a new field" in error["message"]
+    assert count_unit(served) == "g"
+
+
+def test_a_unit_removed_and_then_added_back_in_two_revises_never_reaches_the_stored_values(served):
+    # The critic's two-step: grams to no unit with a units list naming kg, then kilogram. 5 g must never read as 5 kg.
+    readings(served, "{type: number, unit: g}", 5)
+    refused = []
+    for count in ("{type: number, units: [kg]}", "{type: number, unit: kilogram}"):
+        try:
+            revise_count(served, count)
+        except OpError as error:
+            refused.append(error.as_public_dict()["code"])
+
+    assert refused == ["UNIT_CHANGE_REFUSED", "UNIT_CHANGE_REFUSED"]
+    assert count_unit(served) == "g" and [row["count"] for row in rows(served, READINGS)] == [5]
+
+
+@pytest.mark.parametrize("count", ["{type: number}", "{type: number, units: [g]}"], ids=["bare", "units-list"])
+def test_a_unit_is_added_to_a_field_only_while_it_holds_no_value(served, count):
+    # A units list is free text that any revise rewrites, so it never vouches for the unit of stored values.
+    readings(served, count)
+    revise_count(served, "{type: number, unit: gram}")
+    assert served_call(served, "record_memory", action="append", collection=READINGS, why=WHY,
+                       item={"title": "r0", "count": {"value": 0.002, "unit": "kg"}})["conversions"] == [
+        "count: stored 2 g from 0.002 kg"]
+
+    with pytest.raises(OpError) as refused:
+        revise_count(served, "{type: number, unit: kilogram}")
+    assert refused.value.as_public_dict()["code"] == "UNIT_CHANGE_REFUSED"
+
+
+def test_a_unit_is_not_added_to_a_field_that_holds_values_even_when_its_units_list_names_it(served):
+    readings(served, "{type: number, units: [g]}", 5)
+
+    with pytest.raises(OpError) as refused:
+        revise_count(served, "{type: number, unit: gram}")
+
+    assert refused.value.as_public_dict()["code"] == "UNIT_CHANGE_REFUSED"
+    assert count_unit(served) is None

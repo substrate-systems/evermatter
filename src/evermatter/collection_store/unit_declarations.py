@@ -1,7 +1,7 @@
 """The author's check of the measurement unit a manifest's number fields declare, run by create and revise.
 
 A number or integer field may declare `unit`, a `measurement-units` registry key. A stored value means a number in
-that unit, so a revise may add a unit only where no stored value can mean something else, and never changes one.
+that unit, so a revise adds, changes or removes a field's unit only while the field holds no value.
 An author may write the unit's exact symbol instead (`mm`); `with_unit_keys` stores the key it names.
 """
 
@@ -60,20 +60,33 @@ def with_unit_keys(root: Path, manifest_text: str) -> str:
 def require_units(root: Path, proposed: collections.CollectionManifest,
                   current: collections.CollectionManifest | None = None, *,
                   populated: Callable[[str], bool] | None = None) -> None:
-    """Refuse a new or changed `unit` of `proposed` that the registry does not hold or stored values contradict.
+    """Refuse a `unit` of `proposed` that the registry does not hold, and any added, changed or removed `unit` of a
+    field that holds values.
 
     `populated(field)` says whether a current row holds a value in the field. None means the caller cannot tell
     cheaply (a file collection), and the field counts as holding values: a wrong guess costs one new field, while the
-    opposite guess would make stored numbers mean another unit.
+    opposite guess would make stored numbers mean another unit. A legacy `units` list vouches for nothing, because
+    any revise rewrites it: grams to no unit with `units: [kg]`, then kilograms, would turn 5 g into 5 kg.
     """
     held = {} if current is None else {name: spec for name, spec in current.schema.fields.items()}
     named = {name: spec for name, spec in proposed.schema.fields.items()
-             if spec.unit is not None and (name not in held or held[name].unit != spec.unit)}
+             if name in held and held[name].unit != spec.unit or name not in held and spec.unit is not None}
     if not named:
         return
     known = measurement_units.units(root)
     for name, spec in named.items():
         at = f"item_schema.fields.{name}.unit"
+        before = held.get(name)
+        if spec.unit is None:
+            # Only a field this revise keeps reaches here without a unit: its stored unit would be lost.
+            if before is not None and (True if populated is None else populated(name)):
+                raise collections.CollectionError(
+                    "UNIT_CHANGE_REFUSED",
+                    f"field {name} stores values in {before.unit}, so its unit cannot be removed; add a new field for "
+                    "values in another unit or with none, and keep this one",
+                    {"field": at, "received": None, "current": before.unit},
+                )
+            continue
         declared = known.get(spec.unit)
         if declared is None:
             hint = _key_for(root, spec.unit)
@@ -83,24 +96,21 @@ def require_units(root: Path, proposed: collections.CollectionManifest,
                 + (f"; the unit it names is {hint!r}" if hint else "; add the unit to the vocabulary overlay first"),
                 {"field": at, "received": spec.unit, "example": f"{name}: {{type: {spec.type}, unit: {hint or 'gram'}}}"},
             )
-        before = held.get(name)
-        if before is None:
+        if before is None or not (True if populated is None else populated(name)):
             continue
-        has_values = True if populated is None else populated(name)
-        if before.unit is not None and has_values:
+        if before.unit is not None:
             raise collections.CollectionError(
                 "UNIT_CHANGE_REFUSED",
                 f"field {name} stores values in {before.unit}, so its unit cannot change; add a new field with unit "
                 f"{spec.unit} instead",
                 {"field": at, "received": spec.unit, "current": before.unit},
             )
-        if before.unit is None and has_values and tuple(before.units) != (declared.symbol,):
-            raise collections.CollectionError(
-                "UNIT_CHANGE_REFUSED",
-                f"field {name} already stores values whose unit nothing records, so it cannot take unit {spec.unit}; "
-                f"add a new field with unit {spec.unit} instead",
-                {"field": at, "received": spec.unit},
-            )
+        raise collections.CollectionError(
+            "UNIT_CHANGE_REFUSED",
+            f"field {name} already stores values whose unit nothing records, so it cannot take unit {spec.unit}; "
+            f"add a new field with unit {spec.unit} instead",
+            {"field": at, "received": spec.unit},
+        )
 
 
 def _key_for(root: Path, named: str) -> str | None:
