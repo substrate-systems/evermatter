@@ -7,6 +7,7 @@ The check was built and then withdrawn after task 3.3 failed its bar. Tasks 1.1 
 - [-] 1.3 ~~Register the `PreToolUse` entry for Claude in native mode.~~ Removed.
 - [x] 1.4 Add one sentence to the client instructions: recall with the question as the turn before asking the person to choose.
 - [x] 1.5 Remove a retired question-check entry from the settings on every install for Claude.
+- [x] 1.6 Widen the sentence to the four decision points and the reserved classes, carry it in the recall tool description and in setup's instruction file, and take it out of the bootstrap.
 
 ## 2. Session-start follow-ups (after that change merges)
 
@@ -20,7 +21,7 @@ The check was built and then withdrawn after task 3.3 failed its bar. Tasks 1.1 
 - [-] 3.1 ~~Unit tests for the question check.~~ Removed with the check. The installer's removal of the retired entry has its own test.
 - [x] 3.2 Move the regression fixture's decision to a `[decision]` observation on a compiled note, among a dozen other standing units on the subject.
 - [x] 3.3 Real-model run of the question check on the open-question case. Result: failed its bar. The check fired on 10 of 10 open-question runs, against a limit of one wrong fire in ten, because it denies whenever the `standing_rules` block holds units and the block admits units that only share terms with the turn. The check was withdrawn.
-- [ ] 3.4 Real-model run of the instruction alone, in Claude with hooks disabled, on the decided case and on an open question on the same subject.
+- [ ] 3.4 Real-model run of the instruction alone, in Claude with hooks disabled: paired, with and without the widened sentence, at each decision point mid-session, with the bars set before the run.
 
 ## 4. Delivery
 

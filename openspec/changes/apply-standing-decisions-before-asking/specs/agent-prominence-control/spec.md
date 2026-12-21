@@ -1,12 +1,12 @@
 ## ADDED Requirements
 
-### Requirement: Agents are told to recall with the question before asking the person to choose
-The balanced recall contract and the `recall_context` tool description SHALL each carry the sentence "Before you ask the person to choose, recall with the question as the turn and apply a standing decision that settles it." The sentence SHALL be absent from the `light` and `off` recall contracts.
+### Requirement: Agents are told to consult standing decisions at each decision point
+The `recall_context` tool description SHALL tell the agent to recall with the decision as the turn before it asks the person to choose, presents a plan, changes phase or stops; to apply and cite a standing decision that settles a routine choice; to say so before acting against one; and to always ask about money, production, irreversible or public steps. The agent SHALL judge which case applies; no word list SHALL decide it. The bootstrap recall contracts SHALL NOT carry the sentence.
 
-#### Scenario: Balanced carries the sentence
-- **WHEN** a client reads the balanced recall contract or the `recall_context` description
-- **THEN** both hold the sentence
+#### Scenario: The recall tool description carries the sentence
+- **WHEN** a client lists the tools
+- **THEN** the `recall_context` description holds the sentence
 
-#### Scenario: Light and off omit it
-- **WHEN** a client reads the `light` or `off` recall contract
-- **THEN** the sentence is absent
+#### Scenario: A reserved class still goes to the person
+- **WHEN** a standing decision seems to settle a step that spends money, changes production, cannot be undone or makes something public
+- **THEN** the sentence tells the agent to ask the person about it
