@@ -264,6 +264,34 @@ def test_a_deleted_page_loses_its_vectors_and_its_stamp(stored, writer, encoder)
     assert BETA not in hit_paths(stored, "lighthouse keeper tide")
 
 
+def test_recovery_timing_excludes_the_review_intent_but_rejects_an_unrelated_commit(stored, writer, encoder):
+    """The recovery door records a review intent in its own revision before moving both paths."""
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    from evermatter import relation_review
+    from evermatter.collection_store import connection
+
+    prepared = relation_review.lifecycle_prepared_path(stored, "c358aa35-7e66-4a07-9d65-bd4b68a72b3a")
+    rel = prepared.relative_to(stored).as_posix()
+    catch_up(stored)
+    with closing(sqlite3.connect(connection.store_path(stored))) as store, closing(
+        sqlite3.connect(index_of(stored).path)
+    ) as side:
+        observer = rehearsal.DrainProbe(store, side, MOVED, 0, time.monotonic(), rel)
+        observer.head = observer.audit_head()
+        commit(writer, b"{}", rel)
+        assert not observer.poll({}) and observer.commit is None
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "restore", moves=(write.PageMove(BETA, MOVED),)))
+        assert not observer.poll({}) and observer.commit is not None
+        catch_up(stored)
+        sample = {}
+        assert observer.poll(sample) and sample["vector_interval"]
+        other = rehearsal.DrainProbe(store, side, MOVED, observer.head, time.monotonic(), rel)
+        commit(writer, HARBOUR)
+        with pytest.raises(ValueError, match="one revision"):
+            other.poll({})
+
+
 def test_a_moved_page_takes_its_vectors_to_the_new_path_without_a_model_call(
     stored, writer, encoder
 ):
@@ -610,6 +638,7 @@ def test_picture_rows_cut_with_older_picture_terms_are_withheld_then_recut_alone
     assert any("Summer trip" in text for text in chunk_texts(stored, picture))
     monkeypatch.setattr(picture_terms, "PICTURE_TERMS_VERSION", picture_terms.PICTURE_TERMS_VERSION + 1)
 
+    assert picture not in vectors.current_page_hashes(stored, index_of(stored), {picture, ALPHA})
     assert picture not in hit_paths(stored, "summer trip day")
     assert ALPHA in hit_paths(stored, "lighthouse keeper tide"), "pages that are not pictures stay"
     recut = catch_up(stored)
@@ -617,6 +646,7 @@ def test_picture_rows_cut_with_older_picture_terms_are_withheld_then_recut_alone
 
     assert recut.embedded == 1, "only the picture page is cut again"
     assert picture in hit_paths(stored, "summer trip day")
+    assert set(vectors.current_page_hashes(stored, index_of(stored), {picture, ALPHA})) == {picture, ALPHA}
     assert again.embedded == 0
 
 

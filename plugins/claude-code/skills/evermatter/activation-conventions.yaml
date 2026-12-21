@@ -52,7 +52,7 @@
 #     profiles_max_chars: 2400                     # all profiles served in one response, 0..8000
 #     domain_registers_max_chars: 1200             # the registers of the served domains, 0..8000
 #     profile_semantic_floor: 0.5                  # a profile page's best chunk score that selects it, 0..1
-#     profile_lexical_floor: 8.5                   # a profile page's keyword score that selects it, 0..100
+#     profile_lexical_floor: 8.5                   # the keyword score that selects a page with no chunk score, 0..100
 #     profile_domains_max: 2                       # domains whose profile one turn selects, 1..8
 #     profile_subject_domains_max: 2               # a bound project's domains whose profile is also served, 0..8 (0 = off)
 #     positions_max_chars: 4000                    # recorded positions per turn, 0..8000
@@ -149,8 +149,9 @@ resolution:
 # (0..8000) and `profiles_max_chars` all the profiles that one response serves (0..8000).
 # `domain_registers_max_chars` caps the registers of those domains: the vocabulary keys tied to them (0..8000).
 # A turn selects a domain's profile page when its best chunk scores at least `profile_semantic_floor`
-# against the turn (0..1) or its keyword score reaches `profile_lexical_floor` (0..100). At most
-# `profile_domains_max` domains (1..8) are selected, and each is followed by its parent domains.
+# against the turn (0..1). A page with no chunk score (edited since the last embedding pass, or no encoder is
+# resident) is selected when its keyword score reaches `profile_lexical_floor` (0..100). At most
+# `profile_domains_max` domains (1..8) are selected, strongest first, and each is followed by its parent domains.
 # The domains of the project that a request works on (its bound repository, or the project that its workspace
 # names) are served in addition, up to `profile_subject_domains_max` (0..8; 0 turns them off).
 # `positions_max_chars` caps the person's recorded positions that a turn's leads reach

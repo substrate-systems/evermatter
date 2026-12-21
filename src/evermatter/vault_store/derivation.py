@@ -468,6 +468,27 @@ def pending_paths(conn: Connection, paths: list[str]) -> set[str]:
     return found
 
 
+def outcomes(conn: Connection, paths: list[str]) -> dict[str, tuple[str, str]]:
+    """``outcome`` of each of ``paths`` on its own, in one query per key batch rather than one per path."""
+    found: dict[str, tuple[int, str | None]] = {}
+    for start in range(0, len(paths), read.KEYS_PER_QUERY):
+        batch = paths[start : start + read.KEYS_PER_QUERY]
+        found.update((path, (attempts, code)) for path, attempts, code in conn.execute(
+            "SELECT path, MAX(attempts), MAX(failed_code) FROM store_derivation_queue "
+            f"WHERE path IN ({', '.join('?' * len(batch))}) GROUP BY path",
+            batch,
+        ))
+    return {path: _outcome_of(found.get(path)) for path in paths}
+
+
+def _outcome_of(worst: tuple[int, str | None] | None) -> tuple[str, str]:
+    if worst is None:
+        return "completed", "store_derivation"
+    if worst[0] >= ATTEMPTS:
+        return "failed", f"store_derivation_{worst[1] or FAILED}"
+    return "deferred", "store_derivation_queue"
+
+
 def outcome(conn: Connection, paths: list[str]) -> tuple[str, str]:
     """The derived state of ``paths`` as an index outcome and its code, from the queue.
 
@@ -484,11 +505,7 @@ def outcome(conn: Connection, paths: list[str]) -> tuple[str, str]:
         ).fetchone()
         if found is not None and (worst is None or found[0] > worst[0]):
             worst = found
-    if worst is None:
-        return "completed", "store_derivation"
-    if worst[0] >= ATTEMPTS:
-        return "failed", f"store_derivation_{worst[1] or FAILED}"
-    return "deferred", "store_derivation_queue"
+    return _outcome_of(worst)
 
 
 def _queue_rows(conn: Connection, sql: str, parameters: tuple = ()) -> list[tuple] | None:

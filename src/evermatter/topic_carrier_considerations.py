@@ -97,9 +97,20 @@ def bucket(count: int) -> int:
 
 def permitted(vault_root: Path) -> bool:
     """Whether the caller may see considerations: the resolved owner, with no owner-only guard refusing."""
+    return _owner() and _aggregate_served(vault_root)
+
+
+def _owner() -> bool:
     who = effective_principal()
     try:
-        return who.resolved and is_owner(who) and egress.owner_only_aggregate(Path(vault_root)) is None
+        return who.resolved and is_owner(who)
+    except (ValueError, OSError):
+        return False
+
+
+def _aggregate_served(vault_root: Path) -> bool:
+    try:
+        return egress.owner_only_aggregate(Path(vault_root)) is None
     except (ValueError, OSError):
         return False
 
@@ -282,11 +293,11 @@ def after_write(vault_root: Path, path: str) -> WorkItem | None:
 
     Asks first whether a notice could be taken at all and skips carriers already declared or
     filed by construction. The remaining counts come from a cache that lasts about a session;
-    the carriers that missed it are counted over one load that leaves out filed entries. Never
-    ranks the vault.
+    the carriers that missed it are counted over one load that leaves out filed entries. The
+    owner-only aggregate guard is asked before a consideration is given. Never ranks the vault.
     """
     root = Path(vault_root)
-    if not permitted(root) or not vocabulary_notifications.may_offer(root, FAMILY, SIGNAL):
+    if not _owner() or not vocabulary_notifications.may_offer(root, FAMILY, SIGNAL):
         return None
     catalogue = _catalogue(root)
     if catalogue is None:
@@ -324,7 +335,9 @@ def after_write(vault_root: Path, path: str) -> WorkItem | None:
         counted = _cached_counts(root, catalogue, counting, filing) if counting else []
         open_ids = {found.identity: digest for found, digest in counted if found is not None}
         candidates = _without_covered_folders([found for found, _digest in counted if found is not None], open_ids)
-        if not candidates:
+        # The aggregate guard walks every collection view in a bound store, so it is asked last, and only when
+        # there is a consideration to give: nothing counted before it leaves this function.
+        if not candidates or not _aggregate_served(root):
             return None
         return item(root, min(candidates, key=lambda candidate: candidate.rank_key))
     finally:

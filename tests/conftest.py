@@ -491,14 +491,12 @@ def pytest_runtest_makereport(item, call):  # noqa: ANN001, ANN201
 
 @pytest.fixture
 def lineage_read_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give a crop's parent read time that a loaded runner keeps.
-
-    The product's 0.25 s allowance is not under test where a test asserts a `verified` crop; a busy
-    shared runner can overrun it, and the crop is then honestly filed as `declared`.
-    """
+    """Keep general lineage correctness checks independent of _VERIFY_SECONDS."""
     from evermatter import image_lineage
 
-    monkeypatch.setattr(image_lineage, "_VERIFY_SECONDS", 5.0)
+    # The scheduled latency job runs the same workflow under the actual save allowance.
+    if not os.environ.get("EVERMATTER_MEASURE_LINEAGE"):
+        monkeypatch.setattr(image_lineage, "_VERIFY_SECONDS", 5.0)
 
 
 @pytest.fixture

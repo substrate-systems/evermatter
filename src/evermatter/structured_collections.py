@@ -2028,7 +2028,7 @@ def discover_collections_with_errors(
 def _with_file_manifests(root, writer, proof, stored, store_errors, authorize_path, listing, *, max_candidates,
                          max_raw_candidates, reject_duplicates, semantic_profile, store_count):
     """Discovery's file half and its unserved rows, after the store pass found ``stored`` of ``store_count``."""
-    from .collection_store.preview import UNSERVED, store_notice
+    from .collection_store.preview import store_notice, unserved_notice
 
     kb = vault.kb_root(root)
     if not kb.is_dir():
@@ -2039,14 +2039,17 @@ def _with_file_manifests(root, writer, proof, stored, store_errors, authorize_pa
     unreadable: list[UnreadableManifest] = list(store_errors)
     visible = {manifest.collection_id for manifest in stored}
     reported = {error.path for error in store_errors}
+    message = None
     for entry in proof.entries:
         if entry["collection_id"] in visible or entry["manifest_path"] in reported:
             continue
         if writer is not None and entry["collection_id"] in proof.admitted:
             continue  # The writer already assessed release; an omitted manifest is withheld, not unreadable.
         if notice(entry["manifest_path"]):
+            # One notice for the whole pass: a store that opens or fails meanwhile must not mix two in one reply.
+            message = message or unserved_notice(root)
             unreadable.append(UnreadableManifest(entry["manifest_path"], STORE_UNAVAILABLE,
-                                                 UNSERVED, entry["semantic_profile"]))
+                                                 message, entry["semantic_profile"]))
     if store_count + len(unreadable) > max_raw_candidates:
         raise CollectionError("COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect")
     manifests.extend(discover_file_manifests(

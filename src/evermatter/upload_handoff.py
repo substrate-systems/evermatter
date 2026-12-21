@@ -82,6 +82,25 @@ def _unavailable() -> ValueError:
     return ValueError("UPLOAD_HANDOFF_UNAVAILABLE: " + UNAVAILABLE_REASON)
 
 
+def _no_web_session(save_command: str | None) -> ValueError:
+    """The refusal for a caller that cannot send a file's bytes over HTTP, written for the agent that receives it.
+
+    The server never opens a path itself, so the only way on for a text file is to send its text inline. The
+    agent cannot change its connection, so the text names the argument to use, by the public tool the agent called.
+    """
+    if save_command == "capture_source":
+        inline = "in `content` with save_source"
+    elif save_command == "preserve_artifacts":
+        inline = "in `text`, with the file name in `name`, with save_evidence"
+    else:
+        inline = "with save_source `content`, or with save_evidence `text` and `name`"
+    return ValueError(
+        "UPLOAD_HANDOFF_UNAVAILABLE: this connection cannot take a file by its path. "
+        f"For a text file, read it and send its whole text now {inline}. "
+        "A PDF, image or other binary file cannot be kept over this connection: "
+        "tell the user it is not saved, and that Evermatter's HTTP connection can keep it")
+
+
 def parse_ticket(value: object, *, resumable: bool = False) -> str | None:
     """Return the canonical nonce from an upload ticket, or None for any other shape."""
     prefix = RESUMABLE_PREFIX if resumable else TOKEN_PREFIX
@@ -807,10 +826,13 @@ _GATEWAY_ANSWERS = (
 
 
 def _gateway_arms(pattern: Callable[[int, _GatewayAnswer], str], action: Callable[[_GatewayAnswer], str],
-                  separator: str = "") -> str:
-    """The shell case arms for the gateway's own answers: `pattern` matches one status, `action` runs on a match."""
+                  separator: str = "", *, carried: bool | None = None) -> str:
+    """The shell case arms for the gateway's own answers: `pattern` matches one status, `action` runs on a match.
+
+    `carried` keeps only the answers whose `carried` is that value; None keeps them all.
+    """
     return separator.join("|".join(pattern(status, answer) for status in answer.statuses) + f"){action(answer)};;"
-                          for answer in _GATEWAY_ANSWERS)
+                          for answer in _GATEWAY_ANSWERS if carried in (None, answer.carried))
 
 
 #: Where a personal server serves the sender; deployments already pass `GET /upload/sessions/*`.
@@ -943,9 +965,11 @@ def _sender_line(endpoint: str, path: str, credential: str, *, cloud: bool) -> s
     if cloud:
         # The sender names this folder from the same ticket: the prefix and SHA-256 of the whole ticket string.
         kept = f'"${{TMPDIR:-/tmp}}"/{UPLOAD_FOLDER}{hashlib.sha256(credential.encode()).hexdigest()}/{KEPT_SENDER}'
+        # The fetch writes its status after a `#`: a refusal's status picks the gateway's own sentence (as 22/429),
+        # and the `#` comes off the sender's bytes before they are hashed.
         fetch = (f"T={_sh(credential)};k(){{ {hashed}}};s=$(cat {kept} 2>/dev/null);k;case $h in {digest}*);;*)"
-                 f"s=$(printf 'Authorization: Bearer %s\\n' \"$T\"|curl -fsm60 -H@- \"$b\"{SENDER_PATH} 2>&1)"
-                 "||x=$?;k;esac;")
+                 f"s=$(printf 'Authorization: Bearer %s\\n' \"$T\"|curl -fsm60 -w'#%{{http_code}}' -H@- "
+                 f"\"$b\"{SENDER_PATH} 2>&1)||x=$?;c=${{s##*#}};s=${{s%#*}};[ $x = 22 ]&&x=22/$c;k;esac;")
         run = f'S=$s T=$T sh -c "$s" s {_shell_path(path)} "$b"'
     else:
         fetch = f's=$(curl -fsm60 "$b"{SENDER_PATH} 2>&1)||x=$?;{hashed}'
@@ -953,7 +977,11 @@ def _sender_line(endpoint: str, path: str, credential: str, *, cloud: bool) -> s
     return (f"(b={_sh(base)};x=0;{fetch}case $x/$h in "
             f"0/{digest}*){run};exit;;"
             f"0/)m={_sh(_NO_DIGEST)};;127/*)m={_sh(_NO_CURL)};;[67]/*|28/*|35/*|56/*)m={_sh(_NO_REACH)};;"
-            f"0/*|22/*)m={_sh(_REFUSED)};;*)m={_sh(_UNFINISHED)};esac;"
+            # On Cloud a gateway answer that is no refusal of the ticket or file, such as busy, takes its sentence from
+            # the Cloud lines' one table; the refusals read as Evermatter's refusal below.
+            + (_gateway_arms(lambda status, _: f"22/{status}/*", lambda answer: f"m={_sh(answer.sentence.rstrip('.'))}",
+                             carried=False) if cloud else "")
+            + f"0/*|22/*)m={_sh(_REFUSED)};;*)m={_sh(_UNFINISHED)};esac;"
             f"! printf {report} \"$m\" $x {_sh(_READ_STATUS)})")
 
 
@@ -1418,7 +1446,7 @@ def prepare_upload(
         if who.client_binding is None or who.origin_session is None:
             if cloud:
                 raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this Evermatter Cloud request has no verified gateway origin")
-            raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this transport has no verified HTTP session; use a personal HTTP MCP connection")
+            raise _no_web_session(bound_save["command"] if bound_save else None)
         limit = ticket_limit(max_bytes)
         if limit <= 0:
             raise _unavailable()
@@ -1491,7 +1519,7 @@ def prepare_upload(
         else:
             base = personal_base(base_url)
             if not base:
-                raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this MCP session has no HTTP upload listener")
+                raise _no_web_session(bound_save["command"] if bound_save else None)
             endpoint = upload_endpoint(base + "/upload")
         binding = held_uploads.principal_binding(who)
         if binding is None:
