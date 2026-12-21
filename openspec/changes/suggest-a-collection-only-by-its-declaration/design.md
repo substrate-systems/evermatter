@@ -56,6 +56,8 @@ This replaces the rule that only `type` and `project` can contradict. For `tags`
 - **Grouped entries.** These are served without routing, and no recompute is scheduled, so waiting for one could keep a wrong group for long. The group gains a mark of the rule that found it. The served list, the counts and the recompute ignore a group without the mark. The recompute then drops the old cursor too and scans from the first page. `signal_version` does not change, so an earlier decision still holds.
 - **Decisions.** Step 1 does not change: the ranking, the matched words and the predicates stay. So the `signal_version` of an entry from a whole declaration stays, and a dismissed or snoozed entry stays so. For a part, the matched words that an entry reports and hashes also stay as today. Only the minimum counts declared words.
 
+- **Effect counts.** The effect block takes its current set from the same check as the served list. An entry that the list no longer shows, because a row now cites its page or its group has no mark, counts as cleared. `acted` stays unknown, as today.
+
 No page, record or manifest changes.
 
 ### 5. Coverage says unknown
@@ -64,7 +66,9 @@ Inspection reads a collection as complete when no page waits for a row. Without 
 
 Two places build this report: `record_governance.py` for a collection kept in files and `collection_store/writer.py` for one kept in the store. One shared function replaces the two state expressions, so they cannot differ.
 
-Both cases report null counts. Today an incomplete projection reports 0, which reads as a fact.
+Both cases report null counts. Today an incomplete projection reports 0, which reads as a fact. A collection whose items cannot be read reads as `incomplete` too, as it reads `unknown` today.
+
+Planning collections are never compared with pages, so they need no declaration and no page waits for them. They report 0 waiting and read as complete. Today one kept in files reads as `unknown`, because it has no claims row.
 
 ### 6. An action needs `matched_predicates`
 

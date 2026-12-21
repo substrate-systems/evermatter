@@ -22,6 +22,7 @@ from . import (
     call_spans,
     capabilities,
     collection_claims,
+    collection_profiles,
     context_refs,
     find_corpus,
     freshness,
@@ -2708,19 +2709,28 @@ def inspect_collection(
 
 
 def observation_coverage(
-    manifest: collections.CollectionManifest, observations: Mapping[str, Any], *, held: int
+    manifest: collections.CollectionManifest,
+    observations: Mapping[str, Any],
+    *,
+    held: int,
+    readable: bool = True,
 ) -> dict[str, Any]:
     """The coverage state, and the observations that still wait for a row.
 
     The one builder for a collection kept in files and for one kept in the
-    store. No page is compared with a collection that declares no
-    `claims.match`, and an incomplete projection may miss a page, so neither has
-    a count: both are null, also while held candidates block the collection.
+    store. No page is compared with a Records collection that declares no
+    `claims.match`, and an incomplete projection or an unreadable item set may
+    miss a page, so none of them has a count: each is null, also while held
+    candidates block the collection. Planning is never compared with pages, so
+    it needs no declaration and no page waits for it.
     """
+    compared = manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name
     unknown = (
         "no_declaration"
-        if not manifest.claim_match
-        else None if observations["complete"] is True else "incomplete"
+        if compared and not manifest.claim_match
+        else None
+        if readable and (not compared or observations["complete"] is True)
+        else "incomplete"
     )
     unreflected, pending = list(observations["unreflected"]), list(observations["pending"])
     state = (
@@ -2765,7 +2775,9 @@ def _collection_coverage(
     coverage: dict[str, Any] = {
         "committed": committed,
         "held": census.held,
-        **observation_coverage(manifest, observations, held=census.held),
+        **observation_coverage(
+            manifest, observations, held=census.held, readable=committed is not None
+        ),
     }
     if references:
         coverage["unreadable"] = census.unreadable
