@@ -47,17 +47,14 @@ def page(title: str, message: str, *, status_code: int) -> HTMLResponse:
 
 
 def review_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLResponse:
+    if "saves" in review:
+        return _dismissal_form(review, txn_id, csrf_token)
     action = "Dismiss kept save" if review["decision"] == write_intake_settle.DISMISS else (
         "Confirm save landed" if review["outcome"] == write_intake_settle.LANDED
         else "Confirm save did not land"
     )
     arguments = review["arguments"]
-    stored = (
-        '<details><summary>Stored arguments</summary>'
-        f'<pre style="white-space: pre-wrap; overflow-wrap: anywhere">{escape(arguments)}</pre>'
-        '</details>'
-        if arguments is not None else '<p>Input not kept</p>'
-    )
+    stored = _stored_arguments(arguments)
     current = review["target"]
     target_label = "Current target"
     if current is None:
@@ -80,14 +77,93 @@ def review_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLRes
         <dt>{target_label}</dt><dd>{target}</dd>
       </dl>
       {stored}
-      <form class="button-group" method="post" action="{write_intake_settle.CONFIRM_PATH}">
-        <input type="hidden" name="txn_id" value="{escape(txn_id)}">
-        <input type="hidden" name="csrf_token" value="{escape(csrf_token)}">
-        <button class="btn-primary" type="submit">{action}</button>
-      </form>
+      {_form(action, txn_id, csrf_token)}
     </main>
     """
     return _page(action, content, status_code=200)
+
+
+def _stored_arguments(arguments: str | None, *, shortened: bool = False, can_prepare: bool = False) -> str:
+    if arguments is None:
+        return "<p>Input not kept</p>"
+    label = "Stored arguments (shortened)" if shortened else "Stored arguments"
+    action = (
+        "<p>Ask your assistant to prepare this save alone to see all of it.</p>"
+        if shortened and can_prepare else ""
+    )
+    return (
+        f'<details><summary>{label}</summary>'
+        f'<pre style="white-space: pre-wrap; overflow-wrap: anywhere">{escape(arguments)}</pre>'
+        f'{action}</details>'
+    )
+
+
+def _form(action: str, txn_id: str, csrf_token: str) -> str:
+    return f"""
+      <form class="button-group" method="post" action="{write_intake_settle.CONFIRM_PATH}">
+        <input type="hidden" name="txn_id" value="{escape(txn_id)}">
+        <input type="hidden" name="csrf_token" value="{escape(csrf_token)}">
+        <button class="btn-primary" type="submit">{escape(action)}</button>
+      </form>
+    """
+
+
+def _dismissal_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLResponse:
+    entries = []
+    for save in review["saves"]:
+        title = escape(save["title"] or "Untitled save")
+        if save["later_save"] is None:
+            title += f' ({escape(save["ref"])})'
+        command = escape(save["command"] or "Unknown")
+        later_save = save["later_save"]
+        later = "Unknown" if later_save is None else ("Saved" if later_save else "None recorded")
+        follow_up = "<dt>Follow-up</dt><dd>Failed after saving</dd>" if save["follow_up_failed"] else ""
+        reason = escape(save["message"] or "No reason recorded")
+        can_prepare = save["reason"] is None
+        status = f'<dt>Status</dt><dd>{escape(save["reason"])}</dd>' if not can_prepare else ""
+        stored = _stored_arguments(save["arguments"], shortened=save["shortened"], can_prepare=can_prepare)
+        entries.append(f"""
+          <li>
+            <h2>{title}</h2>
+            <dl>
+              <dt>Command</dt><dd>{command}</dd>
+              <dt>Later save of the same target</dt><dd>{later}</dd>
+              {follow_up}
+              <dt>Refusal</dt><dd>{reason}</dd>
+              {status}
+            </dl>
+            {stored}
+          </li>
+        """)
+    count = sum(save["reason"] is None for save in review["saves"])
+    action = f"Remove {count} {'save' if count == 1 else 'saves'}"
+    content = f"""
+    <main class="container">
+      <h1>Review failed saves</h1>
+      <dl><dt>Reason</dt><dd>{escape(review["why"])}</dd></dl>
+      <ol style="text-align: left; overflow-wrap: anywhere">{"".join(entries)}</ol>
+      {_form(action, txn_id, csrf_token)}
+    </main>
+    """
+    return _page("Review failed saves", content, status_code=200)
+
+
+def review_result(result: dict[str, Any]) -> HTMLResponse:
+    title = "Decision complete"
+    if not result.get("left"):
+        return page(title, result["user_summary"], status_code=200)
+    entries = "".join(
+        f'<li>{escape(save["title"] or save["ref"])}. {escape(save["reason"])}.</li>'
+        for save in result["left"]
+    )
+    content = f"""
+    <main class="container">
+      <h1>{escape(result["user_summary"])}</h1>
+      <ul style="text-align: left; overflow-wrap: anywhere">{entries}</ul>
+      <p>Ask your assistant for a new link if you still want to remove these saves.</p>
+    </main>
+    """
+    return _page(title, content, status_code=200)
 
 
 def _page(title: str, content: str, *, status_code: int) -> HTMLResponse:

@@ -903,6 +903,17 @@ def intake_replay_running() -> bool:
     return _REPLAY.get() is not None
 
 
+#: Set while `background_call` runs a command, whose outcome its own handle names (a queued receipt, an import id or an acquisition ref).
+_BACKGROUND: contextvars.ContextVar[bool] = contextvars.ContextVar("exomem_background_call", default=False)
+
+
+def background_call_running() -> bool:
+    """Whether this call runs under `background_call`: a drainer replay or a filer's save, which a handle of its own names.
+
+    A link acquisition's client waits its own bounded wait for its filing and then holds the acquisition ref."""
+    return _BACKGROUND.get()
+
+
 def replay_stop_event() -> threading.Event | None:
     """The drainer's stop when this thread replays a queued save, else ``None``.
 
@@ -2381,6 +2392,8 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             ) is not None:
                 # The commit gate marks an attempt before validation, so the marker alone proves nothing. The
                 # refusal stored for this receipt and generation was raised before any effect: the save failed.
+                # Kept beside the record writer's definite rejection (`rolled_back_error`), which only a record
+                # save raises: every other kind that marks its gate first and then refuses ends failed here.
                 return (FAILED, str(retained["code"]), retained, True)
             # A prerequisite or pre-dispatch failure cannot prove the requested write committed.
             unknown = _unproved_replay_effect()
@@ -2447,13 +2460,17 @@ def background_call(principal: Any, descriptor: Any) -> Iterator[None]:
     from . import capabilities, writer_lease
     from .governance import principal as principal_module
 
-    with (
-        principal_module.request_scope(principal),
-        capabilities.active_surface(descriptor) if descriptor is not None else _nothing(),
-        principal_module.invocation_scope(),
-        writer_lease.caller_holds_no_request_worker(),
-    ):
-        yield
+    token = _BACKGROUND.set(True)
+    try:
+        with (
+            principal_module.request_scope(principal),
+            capabilities.active_surface(descriptor) if descriptor is not None else _nothing(),
+            principal_module.invocation_scope(),
+            writer_lease.caller_holds_no_request_worker(),
+        ):
+            yield
+    finally:
+        _BACKGROUND.reset(token)
 
 
 def invoke_in_background(principal: Any, descriptor: Any, command: Any, /, *args: Any, **kwargs: Any) -> Any:
@@ -3101,7 +3118,8 @@ class Admission:
             read, self.declared_refusal = self.declared_refusal, None
             try:
                 declared = read()
-            except Exception:  # noqa: BLE001 - a declaration that cannot be read leaves the save queueable
+            # `ReadBudgetExhausted` is a `BaseException` on purpose: `Exception` alone lets a spent budget lose the save.
+            except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - a declaration that cannot be read leaves the save queueable
                 log.debug("write intake could not read the declarations of a %s save", self.command.name,
                           exc_info=True)
                 declared = None
@@ -4449,11 +4467,21 @@ def _plural(count: int, one: str, many: str) -> str:
 
 
 def _listed_tool(command: str) -> str:
-    """The tool that the serving surface lists for a command, never the internal command name."""
+    """The tools that the serving surface lists for a command, never the internal command name.
+
+    A row keeps its command, not its operation, and a command can reach the person through several tools (a
+    relation decision and an entity creation share one). Naming only the first would label a creation with the
+    tool of the decision, so every carrier is named, as `capabilities.active_tools_text` does for prose.
+    """
     from . import capabilities
 
-    tools = capabilities.active_tools(command, "write")
-    return tools[0] if tools else capabilities.NO_LISTED_TOOL
+    return capabilities.active_tools_text(command, "write")
+
+
+_LATER_SAVE_CHECK = (
+    "Check the target against the person's latest requested result. A correction can change the failed save's values. "
+    "Send only what is missing from the requested result."
+)
 
 
 def _later_save_next_step(count: int) -> str:
@@ -4462,12 +4490,10 @@ def _later_save_next_step(count: int) -> str:
     from . import capabilities
 
     route = capabilities.active_call_text("review_memory", {"mode": MODE})
-    return (f"Read what {_plural(count, 'it', 'each one')} carried with {route} and its ref, check that the "
-            f"target holds it before you tell the user {_plural(count, 'it is', 'they are')} saved, and send "
-            "only what is missing again.")
+    return f"Read what {_plural(count, 'it', 'each one')} carried with {route} and its ref. {_LATER_SAVE_CHECK}"
 
 
-def _unsettled_sentence(names: list[str], own: int, own_failed: int,
+def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
                         later_names: Sequence[str] = (), later: int = 0) -> str:
     """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics."""
@@ -4503,11 +4529,10 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int,
         each = _plural(kept, "it", "each one")
         sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
                          f"named, then redeem {each} with the call in its entry.")
-    if own_failed and not cloud:
-        # The agent prepares a dismissal and only the person confirms it; the local command is in the diagnostics.
-        from .write_intake_settle import DISMISSAL_OFFER
+    if can_gather and not cloud:
+        from .write_intake_settle import DISMISSAL_GATHER
 
-        sentences.append(DISMISSAL_OFFER)
+        sentences.append(DISMISSAL_GATHER)
     return " ".join(sentences)
 
 
@@ -4586,6 +4611,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                       else write_intake_notice.Retirement.none(time.time()))
             failed_rows, queued_rows, kept_rows = [], [], []
             own_failed, own_queued, own_kept, own_later = 0, 0, 0, 0
+            # The caller's kept saves past their grace, retired ones too: the other-login count must not take them.
+            own_kept_all = 0
             # The caller's retired failed saves, those of them a later save answered, and its retired kept saves.
             retired_failed, retired_later, retired_kept = 0, 0, 0
             for scope in scopes:
@@ -4645,12 +4672,25 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                         "ORDER BY intake.seq DESC LIMIT ?",
                         (scope, told_before, *since, _UNSETTLED_LIMIT),
                     ).fetchall()
-                    own_kept += conn.execute(
+                    announced_kept = conn.execute(
                         f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before, *since),
+                    ).fetchone()[0]
+                    own_kept += announced_kept
+                    own_kept_all += announced_kept if not announced else conn.execute(
+                        f"SELECT COUNT(*) {kept_source} {kept_where.removesuffix(announced)}", (scope, told_before),
                     ).fetchone()[0]
             all_failed = conn.execute(
                 "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
             ).fetchone()[0]
+            # Another login's kept save past its grace waits on a sender who may never return, so it counts
+            # with the failed ones. The partial index holds only open kept rows, which the cell cap bounds.
+            all_kept = 0
+            if conn.execute("SELECT 1 FROM intake_receipt_counts WHERE state = ? AND n > 0", (KEPT,)).fetchone():
+                all_kept = conn.execute(
+                    "SELECT COUNT(*) FROM intake INDEXED BY intake_kept_grace "
+                    f"WHERE state = '{KEPT}' AND superseded_at IS NULL AND COALESCE(told_at, 0) <= ?",
+                    (told_before,),
+                ).fetchone()[0]
             older_own, older_unresolved = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
             own_failed += older_own
     except FileNotFoundError:
@@ -4658,7 +4698,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     except Exception:  # noqa: BLE001 - an unreadable intake is a visible unknown and never fails the reply
         log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
         return dict(_UNKNOWN_UNSETTLED)
-    others = max(0, all_failed - own_failed - older_unresolved)
+    others = max(0, all_failed - own_failed - older_unresolved) + max(0, all_kept - own_kept_all)
     # After `others`, which subtracts the caller's every failed save from the store's: a retired one is no other's.
     own_failed = max(0, own_failed - retired_failed)
     own_later = max(0, own_later - retired_later)
@@ -4671,8 +4711,14 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     rows = (sorted(failed_rows, key=lambda row: -row["seq"])
             + sorted(kept_rows, key=lambda row: -row["seq"])
             + sorted(queued_rows, key=lambda row: row["seq"]))
+    from .write_intake_settle import shared_dismissal_allowed
+
     saves = []
+    can_gather = False
     for row in rows[:_UNSETTLED_LIMIT]:
+        can_gather |= row["state"] in (FAILED, KEPT) and shared_dismissal_allowed(
+            row["error_code"], row["commit_reached"],
+        )
         save = {"ref": ref_for(row["id"]), "state": row["state"],
                 **({"title": row["title"]} if isinstance(row["title"], str) and row["title"].strip()
                    else {"command": _listed_tool(row["command"])})}
@@ -4705,7 +4751,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     summary = _unsettled_sentence(
         [names[save["ref"]] for save in saves
          if save["state"] != KEPT and not (later and save.get("later_save"))],
-        own - later, own_failed,
+        own - later, can_gather,
         [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
         later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
     )
@@ -5251,15 +5297,25 @@ class _ReceiptCountsUnavailable(Exception):
     """The transport must replace unproved signed status with unknown counts."""
 
 
-def withhold_receipt_counts(result: Any) -> dict[str, Any]:
+def withhold_receipt_counts(result: Any, delivery: ReceiptDelivery | None = None) -> dict[str, Any]:
     """Keep a status reply but report its receipt counts as unknown after a failed release check.
 
-    The reply loses its `save_notice` too: the login that its names would go to is the one the issuer could not
-    confirm, and every transport withholds the counts here, so none can leave the names in.
+    The login that a `save_notice`'s names would go to is the one the issuer could not confirm, so the
+    names go and the count line stays: the notice without names takes its place. A notice that `delivery`
+    holds no such copy for named nobody this login needs a check for, so it stays as it is. Without the
+    `delivery`, nothing tells a named notice from a nameless one, and the notice goes.
     """
-    from .write_intake_notice import NOTICE_KEY
+    from . import write_intake_notice
 
-    kept = {key: value for key, value in result.items() if key != NOTICE_KEY} if isinstance(result, Mapping) else {}
+    if not isinstance(result, Mapping):
+        return {"write_intake": {"state": "unknown"}}
+    kept = {key: value for key, value in result.items() if key != write_intake_notice.NOTICE_KEY}
+    notice = result.get(write_intake_notice.NOTICE_KEY)
+    if notice is not None and delivery is not None:
+        if delivery.notice_without_names is not None:
+            write_intake_notice.log_names_withheld("receipt_counts_unavailable")
+            notice = delivery.notice_without_names
+        kept[write_intake_notice.NOTICE_KEY] = notice
     return {**kept, "write_intake": {"state": "unknown"}}
 
 
@@ -5748,8 +5804,7 @@ def read(
                                "not kept.")
         if later:
             view.update(later_save=True)
-            summary = ("The queued save failed, and a later save wrote the same target. Check that the target holds "
-                       "what the arguments below carry, and send only what is missing.")
+            summary = f"The queued save failed, and a later save wrote the same target. {_LATER_SAVE_CHECK}"
         if view.get("fill") and view["state"] == KEPT:
             summary += f" {view['fill']}"
         if view["state"] == QUEUED and row["commit_reached"]:
@@ -5949,7 +6004,7 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
                     "`evermatter intake dismiss <ref> --effect-checked` before sending it again.",
                 )
             pins = write_intake_pins.held_by(conn, intake_id)
-            kept_inputs = delete_row(conn, intake_id)
+            kept_inputs = delete_rows(conn, intake_id)
     except FileNotFoundError:
         raise OpError(
             "QUEUED_WRITE_NOT_FOUND", f"no queued save {intake_id}", "List saves with `evermatter intake list`."
@@ -5960,11 +6015,13 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
     return {"dismissed": ref_for(intake_id)}
 
 
-def delete_row(conn: sqlite3.Connection, intake_id: str) -> bool:
-    """Delete one save inside the caller's write transaction.
+def delete_rows(conn: sqlite3.Connection, *intake_ids: str) -> bool:
+    """Delete the named saves inside the caller's write transaction.
 
     Returns True when kept originals may need release.
     """
+    if not intake_ids:
+        return False
     _add_retry_indexes(conn)
     kept_inputs = conn.execute(
         "SELECT 1 FROM sqlite_schema WHERE name = 'intake_input_preparations'"
@@ -5975,7 +6032,8 @@ def delete_row(conn: sqlite3.Connection, intake_id: str) -> bool:
         from .write_intake_inputs import install_release
 
         install_release(conn)
-    conn.execute("DELETE FROM intake WHERE id = ?", (intake_id,))
+    marks = ", ".join("?" for _ in intake_ids)
+    conn.execute(f"DELETE FROM intake WHERE id IN ({marks})", intake_ids)
     return kept_inputs
 
 

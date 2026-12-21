@@ -200,19 +200,8 @@ def _legacy_replace(
     stamp_iso = temporal.stamp(now)
 
     # Resolve + validate old_path.
-    old_resolved, rel_old_with_ext = _resolve_kb_path(vault_root, old_path)
+    old_resolved, rel_old_with_ext = _resolve_predecessor(vault_root, old_path)
     rel_old_no_ext = rel_old_with_ext.removesuffix(".md")
-
-    if "/Sources/" in "/" + rel_old_with_ext or "/Evidence/" in "/" + rel_old_with_ext:
-        raise ReplaceError(
-            code="INVALID_REPLACE",
-            missing=["old_path"],
-            reason=(
-                f"{rel_old_with_ext} is in Sources/ or Evidence/, which are "
-                "append-only (SKILL.md rule 2). Supersession only applies to "
-                "compiled material."
-            ),
-        )
 
     # Load one content version of the old page for both eligibility and CAS.
     old_bytes, old_text, _old_mtime = _read_replace_source(
@@ -536,13 +525,7 @@ def _load_predecessor(root: Path, old_path: str) -> tuple[Path, str, bytes, str,
 
     Refuses a missing, append-only or unreadable page, so the call and the commit refuse the same predecessor.
     """
-    old_resolved, rel_old_with_ext = _resolve_kb_path(root, old_path)
-    if "/Sources/" in "/" + rel_old_with_ext or "/Evidence/" in "/" + rel_old_with_ext:
-        raise ReplaceError(
-            "INVALID_REPLACE",
-            ["old_path"],
-            f"{rel_old_with_ext} is in an append-only tree",
-        )
+    old_resolved, rel_old_with_ext = _resolve_predecessor(root, old_path)
     old_bytes, old_text, old_mtime = _read_replace_source(root, rel_old_with_ext)
     old_parsed = find_module._parse_page(
         old_resolved,
@@ -556,9 +539,28 @@ def _load_predecessor(root: Path, old_path: str) -> tuple[Path, str, bytes, str,
     return old_resolved, rel_old_with_ext, old_bytes, old_text, old_parsed
 
 
+def _resolve_predecessor(root: Path, old_path: str) -> tuple[Path, str]:
+    from .vault import APPEND_ONLY_KB_SUBPATHS, in_append_only_tree
+
+    resolved, rel = _resolve_kb_path(root, old_path)
+    tree = in_append_only_tree(rel) or next(
+        (name for name in APPEND_ONLY_KB_SUBPATHS if f"/{name}/" in f"/{rel}"), None,
+    )
+    if tree is not None:
+        route = (
+            "Save the correction with save_evidence."
+            if tree == "Evidence" else "Capture a corrective source."
+        )
+        raise ReplaceError(
+            "INVALID_REPLACE", [],
+            f"{rel} is in {tree}/, which is append-only. {route} Supersede a downstream note to revise its framing.",
+        )
+    return resolved, rel
+
+
 def require_predecessor_page(vault_root: Path, old_path: str) -> None:
-    """Raise the `ReplaceError` that `replace` gives a predecessor that the vault does not hold (`OLD_NOT_FOUND`)."""
-    _resolve_kb_path(Path(vault_root), old_path)
+    """Apply the commit's path, visibility, and append-only checks without reading the full page."""
+    _resolve_predecessor(Path(vault_root), old_path)
 
 
 def predecessor_type(vault_root: Path, old_path: str) -> object | None:

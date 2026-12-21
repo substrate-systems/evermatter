@@ -235,6 +235,7 @@ _OPTIONAL_COMMANDS = frozenset(
         "transfer_artifact",
         "transfer_memory",
         "triage_memory",
+        "dismiss_saves",
         "viewer_map",  # The registered graph read uses graph_context's credential rule.
     }
 )

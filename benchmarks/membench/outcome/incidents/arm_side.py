@@ -177,12 +177,15 @@ def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
                 url=source.get("url"),
                 content=source.get("content"),
                 files=files,
+                domain=source.get("domain"),
             )
             if result.get("error") or result.get("summary", {}).get("failed"):
                 raise RuntimeError(
                     f"seeding {source['title']!r} failed: {json.dumps(result)[:300]}"
                 )
-            receipts.append({"title": source["title"], "path": result.get("path")})
+            # A file's page is the companion of the stored original; authored text has the page itself.
+            page = result["files"][0]["page"] if files else result["source"]["path"]
+            receipts.append({"title": source["title"], "path": result.get("path"), "page": page})
     return receipts
 
 

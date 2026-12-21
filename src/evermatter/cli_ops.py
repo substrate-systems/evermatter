@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -640,6 +640,19 @@ def _with_kept(payload: dict[str, Any], exc: BaseException) -> dict[str, Any]:
             "kept_diagnostics": exc.kept_diagnostics, **({"kept_lead": lead} if lead else {}),  # type: ignore[attr-defined]
             # The answer budget ended this save (`save_answer.busy_answer`): the reply gives it the busy form.
             **({"busy_answer": True} if getattr(exc, "busy_answer", False) else {})}
+
+
+def person_fate(err: Mapping[str, Any]) -> str | None:
+    """A refused save's fate for a person at a terminal: the shared sentence, then the reference it is kept under.
+
+    The sentence names no reference so that an agent does not repeat one; a person needs it to find the save.
+    """
+    fate = err.get("fate")
+    if not fate:
+        return None
+    kept = err.get("kept")
+    ref = kept.get("ref") if isinstance(kept, Mapping) else None
+    return f"{fate} Kept as {ref}." if ref else str(fate)
 
 
 def http_status_for(code: str) -> int:

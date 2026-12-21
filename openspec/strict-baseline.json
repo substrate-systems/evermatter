@@ -1344,7 +1344,6 @@
     "too-long spec/maintenance-jobs :: The owner follows and cancels a job",
     "too-long spec/managed-service-upgrades :: A promoted standby does not repeat the warm it already ran",
     "too-long spec/managed-service-upgrades :: A standby holds no state ownership until promotion",
-    "too-long spec/managed-service-upgrades :: A stopped worker's replacement is awaited under the cold-start budget",
     "too-long spec/managed-service-upgrades :: A waiting standby re-proves its graph snapshot",
     "too-long spec/managed-service-upgrades :: A worker that exits outside a transition is replaced in place",
     "too-long spec/managed-service-upgrades :: Managed upgrades preserve the public endpoint",

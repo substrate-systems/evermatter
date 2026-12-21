@@ -810,7 +810,7 @@ def _resolve_rendered(command, rendering, arguments, carried, tool_arguments, pa
     fields.pop(rendering.selector, None)
     rules.validate(variant.action, fields)
     unexpected = {key for key in set(fields) - variant.fields if fields[key] is not None}
-    missing = {key for key in variant.required if fields.get(key) is None}
+    missing = operation_entries.missing_boundary_fields(variant.action, variant.required, fields)
     if unexpected or missing:
         rules.refuse(argument_misfit_text(kind, unexpected, missing, variant.fields, variant.required))
     wrong = _type_errors(command, {**fields, **tool_arguments}, skip=rendering.selector, strict=strict)

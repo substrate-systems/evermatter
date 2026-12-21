@@ -5,6 +5,85 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.255.0](https://github.com/substrate-systems/evermatter/compare/v0.254.0...v0.255.0) (2026-12-21)
+
+
+### What's new
+
+- **Unknown fields are refused at once**
+
+  Evermatter again tells you straight away when a record has a field its collection does not have or lacks a required one\, instead of saving it for later and failing the save\.
+
+- **Dismiss failed saves together**
+
+  Your assistant can give you one link to review and dismiss several failed saves at once\.
+
+- **Failed saves say what to change**
+
+  When a save fails\, your assistant learns where to find it\, what to change and how to send text from a file it cannot reach by name\.
+
+- **Wrong or missing values are caught now**
+
+  A save with a value that is not allowed or a field it needs but lacks is now refused straight away and says what to change\, instead of looking saved and failing later\.
+
+- **Collections listed right after a start**
+
+  Asking for your collections in the first moments after Evermatter starts now lists them\, or names the ones that are not ready yet and says to ask again\, instead of saying you have none\.
+
+- **Record queries answer faster on a large memory**
+
+  Looking up records in a large memory now answers faster and runs out of time less often\.
+
+- **Saves reply sooner on a busy memory**
+
+  Saving to a large memory now replies sooner and is turned away less often when busy\, and a reply leaves out optional tips that would take too long\.
+
+- **A save sent while busy is not lost**
+
+  A save you send while Evermatter is busy now waits its turn or gets an answer\, instead of sometimes going missing without one\.
+
+- **Fewer unrelated preferences**
+
+  Your assistant now brings in your preferences for a subject less often just because one word in your message happens to match them\.
+
+- **Choose the detail in memory reports**
+
+  Choose plain language or technical detail when your assistant tells you what it saved\, found\, or could not finish\.
+
+- **Measured numbers get their own fields**
+
+  Agents are now asked to keep each measured number\, such as a weight or a temperature\, in its own number field named with its unit\, so your records can be compared and added up\.
+
+- **Memory reminders no longer repeat**
+
+  If you use the Evermatter plugin in Claude Code\, installing or updating Evermatter no longer adds a second copy of the save and recall reminders\, and removes one you already have\.
+
+- **Unconfirmed saves are reported as unknown**
+
+  When Evermatter cannot tell whether a change was saved\, your assistant now says the outcome is unknown and checks again\, instead of telling you it failed or reading out an internal reference\.
+
+
+### Features
+
+* **capture:** save durable material unasked and report it at the owner's chosen detail ([#4323](https://github.com/substrate-systems/evermatter/issues/4323)) ([e1e796d](https://github.com/substrate-systems/evermatter/commit/e1e796d33f6594e79cf0cbd9538d79143926213a))
+
+
+### Bug Fixes
+
+* **intake:** let the pre-queue field check read a store with many collections ([#4337](https://github.com/substrate-systems/evermatter/issues/4337)) ([a0e515c](https://github.com/substrate-systems/evermatter/commit/a0e515cb8d7fd522211d9af4f6bc4e8612600312))
+* **intake:** queue a save whose pre-queue check runs out of time instead of losing it ([#4336](https://github.com/substrate-systems/evermatter/issues/4336)) ([0f8bb3d](https://github.com/substrate-systems/evermatter/commit/0f8bb3ddf7dc65755d30e4487507256bdc184f58))
+* **profiles:** select a scored profile by its meaning, not an incidental word ([#4332](https://github.com/substrate-systems/evermatter/issues/4332)) ([cf70771](https://github.com/substrate-systems/evermatter/commit/cf707713a2785c75009a4d574b22e04aa8d775e1))
+* **saves:** keep failed saves actionable and preserve original downloads ([#4306](https://github.com/substrate-systems/evermatter/issues/4306)) ([5647e3f](https://github.com/substrate-systems/evermatter/commit/5647e3f293ee039b7afd1ca74849f451dba8e94a))
+
+
+### Performance
+
+* make record queries and saves answer faster on a large memory ([#4275](https://github.com/substrate-systems/evermatter/issues/4275)) ([231d7ce](https://github.com/substrate-systems/evermatter/commit/231d7ce86630d2263d824208a3d95f9a4218b765))
+* **search:** normalize each body-link target once in a family proposal ([#4333](https://github.com/substrate-systems/evermatter/issues/4333)) ([8e56cb3](https://github.com/substrate-systems/evermatter/commit/8e56cb3c2280f09ae59d6792d426f70521817fe6))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.254.0](https://github.com/substrate-systems/evermatter/compare/v0.253.2...v0.254.0) (2026-12-20)
 
 

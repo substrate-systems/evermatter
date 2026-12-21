@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -25,7 +27,10 @@ from test_write_intake_redeem import _kept_remember
 from test_write_no_loss import _command, _mcp, _mcp_call
 
 from evermatter import (
+    auth_sessions,
     cloud_cell,
+    commands,
+    public_surface,
     write_intake,
     write_intake_access,
     write_intake_redeem,
@@ -33,6 +38,8 @@ from evermatter import (
 )
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
+from evermatter.governance import authorization_transport, connector_boundary
+from evermatter.governance.authorization_request import AuthorizationContextUnavailable
 from evermatter.governance.principal import local_owner_principal, request_scope
 
 _SERVICE = "https://memory.example.test"
@@ -268,6 +275,39 @@ def test_the_owner_settles_a_save_as_landed_on_the_vaults_host(vault: Path) -> N
     assert _intake_main(["--vault", str(vault), "settle", ref, "--landed"]) == 0
 
     assert _row(vault) == ("applied", None, 0, 1)
+
+
+def test_the_owner_settles_landed_where_the_memory_cannot_take_confirmation(vault: Path, monkeypatch) -> None:
+    """Defect: `evermatter intake settle --landed` was refused where confirmation is off, although landed needs no
+    confirmation and the agent's own call settles it there."""
+    from evermatter.__main__ import _intake_main
+
+    monkeypatch.setattr(kept, "person_parts_on", lambda: False)
+    landed, missing = _unknown_remember(vault, 84), _unknown_remember(vault, 85)
+
+    assert _intake_main(["--vault", str(vault), "settle", landed, "--landed"]) == 0
+    assert _intake_main(["--vault", str(vault), "settle", missing, "--not-landed"]) == 1
+
+    assert _state(vault, landed)["state"] == "applied"
+    assert _state(vault, missing)["state"] == write_intake.FAILED
+
+def test_an_agent_call_with_no_bound_login_is_not_the_owner(vault: Path, monkeypatch) -> None:
+    """Defect: preparing and settling read the unbound principal as None, which skips the issuer check and
+    admits the owner's stored details, so a code path that forgot to bind a login acted on the owner's saves."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    kept_ref, unknown_ref = _kept_remember(vault, 82), _unknown_remember(vault, 83)
+
+    with pytest.raises(OpError):
+        write_intake_settle.prepare(vault, kept_ref, "dismiss", None, "the person asked to drop it")
+    with pytest.raises(OpError):
+        write_intake_settle.prepare_dismissals(vault, [kept_ref, unknown_ref], "the person asked to drop them")
+    with pytest.raises(OpError):
+        write_intake_settle.prepare(vault, unknown_ref, "settle", "landed", "the note holds the save")
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        rows = conn.execute("SELECT state, prepared_decision FROM intake ORDER BY id").fetchall()
+    assert all(prepared is None for _state, prepared in rows)
+    assert "applied" not in {state for state, _prepared in rows}
 
 
 # --------------------------------------------------------------------------- the agent's own settlements
@@ -516,3 +556,418 @@ def test_landed_completes_on_a_cloud_cell_whose_person_parts_are_off(
 
     assert settled["settled"] == {"ref": ref, "outcome": "landed"}
     assert _state(vault, ref)["state"] == "applied"
+
+
+def _failed_saves(vault: Path, count: int, *, who=None) -> list[str]:
+    sender = who or local_owner_principal(surface="mcp")
+    refs = [_keep_as(vault, sender, f"Sample save {number}") for number in range(1, count + 1)]
+    with write_intake._write(vault) as conn:
+        conn.executemany("UPDATE intake SET state = ? WHERE id = ?",
+                         [(write_intake.FAILED, ref.removeprefix(write_intake.REF_PREFIX)) for ref in refs])
+    return refs
+
+
+def _prepare_dismissals(vault: Path, refs: list[str], *, why="The person reviewed these saves.") -> dict:
+    return _send(_command("dismiss_saves"), vault, {"refs": refs, "why": why})
+
+
+def _intake_rows(vault: Path) -> dict[str, dict]:
+    with write_intake._store(vault, mode="read") as conn:
+        return {write_intake.ref_for(row["id"]): dict(row)
+                for row in conn.execute("SELECT * FROM intake")}
+
+
+def test_one_tool_call_prepares_five_saves_and_one_confirmation_clears_the_notice(
+    vault, managers, drainer, monkeypatch,
+):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    refs = _failed_saves(vault, 5)
+    with write_intake._write(vault) as conn:
+        conn.executemany("UPDATE intake SET later_save_at = 1 WHERE id = ?",
+                         [(ref.removeprefix(write_intake.REF_PREFIX),) for ref in refs[:3]])
+    before = _intake_rows(vault)
+    who = local_owner_principal(surface="mcp")
+    notice = _notice_for(vault, who)
+    assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
+    assert notice.count(write_intake_settle.DISMISSAL_OFFER) == 5
+    assert "5 saves failed" in notice
+    mcp = _mcp(monkeypatch)
+    help_reply = _mcp_call(mcp, "read_instructions", {"topic": "decide_review_item"})
+    assert help_reply["guide"] == write_intake_settle.DISMISSAL_GATHER
+
+    reply = _mcp_call(mcp, "decide_review_item",
+                      {"review_item": refs, "decision": "dismiss", "why": "The corrections are saved."})
+
+    assert reply["user_summary"] == "Prepared: one link for 5 failed saves. Nothing is removed until the person confirms it."
+    assert "A later save of the same target landed for 3 of them." in reply["for_the_person"]
+    assert "replaces any earlier link for these saves" in reply["for_the_person"]
+    after = _intake_rows(vault)
+    for ref, row in after.items():
+        assert row.pop("prepared_decision")
+        assert before[ref].pop("prepared_decision") is None
+        assert row == before[ref]
+    link = _link(reply)
+    assert write_intake_settle.preview(vault, link, details=False) == {}
+    preview = write_intake_settle.preview(vault, link, details=True)
+    assert [save["ref"] for save in preview["saves"]] == refs
+    assert [save["later_save"] for save in preview["saves"]] == [True, True, True, False, False]
+
+    result = write_intake_settle.confirm(vault, link)
+
+    assert result["dismissed"] == refs
+    assert _notice_for(vault, who) is None
+    with pytest.raises(OpError, match="CONFIRM_LINK_STALE"):
+        write_intake_settle.confirm(vault, link)
+    assert not _intake_rows(vault)
+
+
+@pytest.mark.parametrize(("stale_member", "action", "reason"), [
+    (0, "later", "Changed after this link was made"),
+    (1, "later", "Changed after this link was made"),
+    (0, "applied", "No longer open"),
+    (1, "superseded", "No longer open"),
+    (1, "replacement", "No longer covered by this link"),
+    (1, "removed", "Already removed"),
+])
+def test_shared_confirmation_checks_each_member_and_preserves_a_newer_link(
+    vault, monkeypatch, stale_member, action, reason,
+):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    refs = (
+        [_kept_remember(vault, 92), *_failed_saves(vault, 2)] if action == "applied"
+        else _failed_saves(vault, 3)
+    )
+    link = _link(_prepare_dismissals(vault, refs))
+    ref = refs[stale_member]
+    intake_id = ref.removeprefix(write_intake.REF_PREFIX)
+    replacement = None
+    if action == "replacement":
+        replacement = _link(_prepare(vault, ref, "dismiss"))
+    elif action == "removed":
+        write_intake.dismiss(vault, ref)
+    elif action == "applied":
+        redeemed = _send(_command("triage_memory"), vault, {
+            "ref": ref, "action": "redeem-save", "overrides": {"note_type": None},
+        })
+        assert redeemed["redeemed"]["state"] == "applied"
+    else:
+        with write_intake._write(vault) as conn:
+            if action == "later":
+                conn.execute("UPDATE intake SET later_save_at = 1, updated_at = updated_at + 1 WHERE id = ?",
+                             (intake_id,))
+            else:
+                conn.execute("UPDATE intake SET state = ?, kept_custody = 0, superseded_at = 1 WHERE id = ?",
+                             (kept.KEPT, intake_id))
+    original = _intake_rows(vault).get(ref)
+
+    preview = write_intake_settle.preview(vault, link, details=True)
+    assert preview["saves"][stale_member]["reason"] == reason
+    result = write_intake_settle.confirm(vault, link)
+
+    assert result["dismissed"] == [named for named in refs if named != ref]
+    assert [(save["ref"], save["reason"]) for save in result["left"]] == [(ref, reason)]
+    with pytest.raises(OpError, match="CONFIRM_LINK_STALE"):
+        write_intake_settle.confirm(vault, link)
+    rows = _intake_rows(vault)
+    if action == "removed":
+        assert rows == {}
+    else:
+        if replacement is None:
+            original["prepared_decision"] = None
+        assert rows == {ref: original}
+    if replacement:
+        assert write_intake_settle.confirm(vault, replacement)["dismissed"] == ref
+
+
+@pytest.mark.parametrize("invalidate", ["anchor removed", "anchor prepared again", "expiry", "member id"])
+def test_a_shared_link_with_an_unavailable_anchor_or_wrong_id_changes_nothing(vault, monkeypatch, invalidate):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    refs = _failed_saves(vault, 2)
+    link = _link(_prepare_dismissals(vault, refs))
+    if invalidate == "anchor removed":
+        write_intake.dismiss(vault, refs[0])
+    elif invalidate == "anchor prepared again":
+        _prepare(vault, refs[0], "dismiss")
+    elif invalidate == "expiry":
+        from time import time
+
+        cutoff = time() + write_intake_settle.LINK_SECONDS
+        monkeypatch.setattr(write_intake_settle.time, "time", lambda: cutoff)
+    else:
+        link = refs[1].removeprefix(write_intake.REF_PREFIX) + "." + link.split(".")[1]
+    before = _intake_rows(vault)
+
+    with pytest.raises(OpError, match="CONFIRM_LINK_STALE"):
+        write_intake_settle.preview(vault, link, details=False)
+    with pytest.raises(OpError, match="CONFIRM_LINK_STALE"):
+        write_intake_settle.confirm(vault, link)
+    assert _intake_rows(vault) == before
+
+
+def test_a_shared_refusal_lists_each_failure_without_overwriting_an_earlier_link(vault, signed_logins, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    sender = _login("login-a")
+    other = _login("login-b", client="client-two")
+    good, unconfirmed_commit = _failed_saves(vault, 2, who=sender)
+    hidden = _keep_as(vault, other, "Save from another registration")
+    unknown = _keep_as(vault, sender, "Unconfirmed save", unknown=True)
+    superseded, _ = _unknown_records_edit(vault, sender, versioned=False)
+    missing = write_intake.ref_for("missing")
+    with write_intake._write(vault) as conn:
+        conn.execute("UPDATE intake SET commit_reached = 1 WHERE id = ?",
+                     (unconfirmed_commit.removeprefix(write_intake.REF_PREFIX),))
+    with request_scope(sender):
+        write_intake_settle.prepare(vault, superseded, "settle", "superseded", "The person dropped it.")
+        first = write_intake_settle.prepare(vault, good, "dismiss", None, "The person dropped it.")
+        before = _intake_rows(vault)
+        with pytest.raises(OpError) as refused:
+            write_intake_settle.prepare_dismissals(
+                vault, [good, unconfirmed_commit, hidden, unknown, superseded, missing, "review-item"],
+                "The person dropped it.",
+            )
+    assert refused.value.message.startswith("Not prepared: 6 of the 7 saves")
+    errors = {save["ref"]: save["next_step"] for save in refused.value.details["saves"]}
+    assert errors[missing] == errors[hidden]
+    assert "Prepare this save alone" in errors[unconfirmed_commit]
+    for ref in (unknown, superseded):
+        assert "tell the person what it holds now" in errors[ref]
+    assert "Pass a kept save's ref" in errors["review-item"]
+    assert _intake_rows(vault) == before
+    assert write_intake_settle.preview(vault, _link(first), details=False) == {}
+
+
+def test_a_restricted_login_can_prepare_its_saves_without_learning_their_titles(vault, signed_logins, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    sender = _login("login-a")
+    first, second = _failed_saves(vault, 2, who=sender)
+    unknown = _keep_as(vault, sender, "Unconfirmed field notes", unknown=True)
+    restriction = connector_boundary.Snapshot(
+        revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+    )
+    monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: restriction)
+
+    with request_scope(sender):
+        receipt = write_intake.read(vault, ref=unknown, principal=sender)
+        assert "Unconfirmed field notes" not in json.dumps(receipt)
+        single = write_intake_settle.prepare_dismissals(vault, [first], "The person reviewed the save.")
+        shared = write_intake_settle.prepare_dismissals(vault, [first, second], "The person reviewed the saves.")
+        with pytest.raises(OpError, match="1 of the 2 saves") as refused:
+            write_intake_settle.prepare_dismissals(vault, [first, unknown], "The person reviewed the saves.")
+
+    assert single["prepared"]["ref"] == first and "Sample save 1" not in json.dumps(single)
+    assert [save["ref"] for save in shared["prepared"]["saves"]] == [first, second]
+    assert all(save["title"] is None for save in shared["prepared"]["saves"])
+    assert "Unconfirmed field notes" not in json.dumps(refused.value.details)
+    link = _link(shared)
+    assert write_intake_settle.preview(vault, link, details=False) == {}
+    preview = write_intake_settle.preview(vault, link, details=True)
+    assert [save["title"] for save in preview["saves"]] == ["Sample save 1", "Sample save 2"]
+
+
+@pytest.mark.parametrize("kind", ["single", "group", "refusal"])
+def test_prepared_titles_require_current_disclosure_at_delivery(vault, signed_logins, monkeypatch, kind):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    sender = _login("login-a")
+    first, second = _failed_saves(vault, 2, who=sender)
+    with request_scope(sender), write_intake.receipt_delivery() as delivery:
+        if kind == "refusal":
+            unknown = _keep_as(vault, sender, "Unconfirmed field notes", unknown=True)
+            with pytest.raises(OpError, match="1 of the 2 saves") as refused:
+                write_intake_settle.prepare_dismissals(vault, [first, unknown], "The person reviewed the saves.")
+            payload = refused.value.details
+            assert "Unconfirmed field notes" in json.dumps(payload)
+        else:
+            refs = [first] if kind == "single" else [first, second]
+            payload = write_intake_settle.prepare_dismissals(vault, refs, "The person reviewed the saves.")
+            assert "Sample save 1" in json.dumps(payload)
+
+        assert delivery.needs_release
+        restriction = connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+        )
+        monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: restriction)
+        with pytest.raises(AuthorizationContextUnavailable):
+            authorization_transport.release_receipt(
+                delivery, sender, payload,
+                check_boundary=lambda: authorization_transport.connector_release_view(
+                    vault, sender, require_details=delivery.stored_details,
+                ),
+                rewrite=lambda apply: apply(payload),
+            )
+
+
+def test_shared_preparation_checks_legacy_aliases_in_one_lookup(vault, signed_logins, monkeypatch):
+    """Preparing a group should hold the intake write transaction for one alias lookup."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    issuer = "mcp-oauth:test"
+    caller = replace(_login("current"), issuer_family=issuer)
+    old_logins = [replace(_login(f"previous-{i}"), issuer_family=issuer) for i in range(5)]
+    monkeypatch.setattr(auth_sessions, "current_receipt_family",
+                        lambda who: "current-family" if who == caller else None)
+    # Isolate exact lookup from the separate registration-wide permission.
+    monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *_args, **_kwargs: False)
+    refs = [_keep_as(vault, who, f"Save {i}") for i, who in enumerate(old_logins)]
+    records = [write_intake.principal_record(who) for who in old_logins]
+    with write_intake._write(vault) as conn:
+        write_intake_access.ensure_index(conn)
+        for record in records[:-1]:
+            write_intake_access.settle_legacy_alias(conn, record, "current-family", retry_at=None)
+            write_intake_access.advance_legacy_alias(conn, write_intake_access.recorded_scope(record))
+
+    before = _intake_rows(vault)
+    with request_scope(caller), pytest.raises(OpError, match="1 of the 5 saves") as refused:
+        write_intake_settle.prepare_dismissals(vault, refs, "The person reviewed the saves.")
+    assert [save["ref"] for save in refused.value.details["saves"]] == refs[-1:]
+    assert _intake_rows(vault) == before
+
+    write = write_intake._write
+    with write(vault) as conn:
+        write_intake_access.settle_legacy_alias(conn, records[-1], "current-family", retry_at=None)
+        write_intake_access.advance_legacy_alias(conn, write_intake_access.recorded_scope(records[-1]))
+    queries = []
+
+    @contextmanager
+    def trace(*args, **kwargs):
+        with write(*args, **kwargs) as conn:
+            conn.set_trace_callback(queries.append)
+            yield conn
+
+    monkeypatch.setattr(write_intake, "_write", trace)
+    with request_scope(caller):
+        prepared = write_intake_settle.prepare_dismissals(vault, refs, "The person reviewed the saves.")
+    assert len(prepared["prepared"]["saves"]) == 5
+    assert sum(query.startswith("SELECT") and "intake_legacy_aliases" in query for query in queries) == 1
+
+
+def test_limit_counts_distinct_saves_and_one_name_keeps_the_single_reply(vault, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    refs = _failed_saves(vault, 21)
+    with pytest.raises(OpError, match="one link covers at most 20 saves") as refused:
+        _prepare_dismissals(vault, refs)
+    assert refused.value.remediation == "Send the rest in a second call."
+    assert all(row["prepared_decision"] is None for row in _intake_rows(vault).values())
+    shared = _prepare_dismissals(vault, [*refs[:20], refs[0]])
+    assert len(shared["prepared"]["saves"]) == 20
+
+    single = _prepare(vault, refs[0], "dismiss")
+    from_list = _prepare_dismissals(vault, [refs[0]])
+    assert set(single["prepared"]) == set(from_list["prepared"])
+    assert single["user_summary"] == from_list["user_summary"]
+    assert from_list["prepared"]["ref"] == refs[0]
+    assert write_intake_settle.confirm(vault, _link(from_list))["dismissed"] == refs[0]
+
+
+@pytest.mark.parametrize("decision", ["accept", "settle"])
+def test_a_list_cannot_reach_another_review_decision(vault, monkeypatch, decision):
+    from evermatter import writer_lease
+
+    ref = _kept_remember(vault, 96)
+    before = _intake_rows(vault)
+    mcp = _mcp(monkeypatch)
+
+    def unexpected_dispatch(*args, **kwargs):
+        pytest.fail("A non-dismiss list reached a command")
+
+    monkeypatch.setattr(writer_lease, "invoke_command", unexpected_dispatch)
+    result = _mcp_call(mcp, "decide_review_item",
+                       {"review_item": [ref, ref], "decision": decision, "why": "Review checked."})
+    assert "A list of saves takes dismiss only." in result["error"]["message"]
+    assert _intake_rows(vault) == before
+
+
+def test_cloud_refuses_a_shared_dismissal(vault, monkeypatch):
+    refs = _failed_saves(vault, 2)
+    monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda: True)
+
+    with pytest.raises(OpError, match="KEPT_DECISION_UNAVAILABLE") as refused:
+        _prepare_dismissals(vault, refs)
+    help_reply = public_surface.help_for("decide_review_item", commands.PRODUCT_COMMANDS)
+    # The help refuses only what the server refuses: a landed settlement still runs on this cell
+    # (test_landed_completes_on_a_cloud_cell_whose_person_parts_are_off).
+    assert help_reply["guide"].startswith(refused.value.message)
+    assert "settle it as landed or superseded" in help_reply["guide"]
+    assert all(row["prepared_decision"] is None for row in _intake_rows(vault).values())
+
+
+def test_effect_checked_command_is_printed_only_for_the_confirmed_cleanup(vault, capsys, monkeypatch):
+    from evermatter.__main__ import _intake_main
+
+    monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
+    first, second, follow_up = _failed_saves(vault, 3)
+    with write_intake._write(vault) as conn:
+        conn.execute("UPDATE intake SET error_code = ?, commit_reached = 1 WHERE id = ?",
+                     (write_intake_access.CONFIRMED_CLEANUP, follow_up.removeprefix(write_intake.REF_PREFIX)))
+
+    reply = _prepare_dismissals(vault, [first, follow_up, second])
+
+    help_reply = public_surface.help_for("decide_review_item", commands.PRODUCT_COMMANDS)
+    assert "commands they can run on the machine that serves Evermatter" in help_reply["guide"]
+    assert reply["prepared"]["commands"] == [
+        f"evermatter intake dismiss {first} {second}",
+        f"evermatter intake dismiss {follow_up} --effect-checked",
+    ]
+    assert all(row["prepared_decision"] is None for row in _intake_rows(vault).values())
+    for command in reply["prepared"]["commands"]:
+        assert command in reply["for_the_person"]
+        assert _intake_main(["--vault", str(vault), *command.split()[2:]]) == 0
+    assert not _intake_rows(vault)
+    assert first in capsys.readouterr().out
+
+
+def test_local_dismiss_reports_each_result_even_when_one_save_is_applied(vault, capsys):
+    from evermatter.__main__ import _intake_main
+
+    first, applied, last = _failed_saves(vault, 3)
+    with write_intake._write(vault) as conn:
+        conn.execute("UPDATE intake SET state = ? WHERE id = ?",
+                     (write_intake.APPLIED, applied.removeprefix(write_intake.REF_PREFIX)))
+
+    assert _intake_main(["--vault", str(vault), "dismiss", first, applied, last]) == 1
+    results = json.loads(capsys.readouterr().out)
+    assert [result["ref"] for result in results] == [first, applied, last]
+    assert results[0]["dismissed"] == first and results[2]["dismissed"] == last
+    assert results[1]["code"] == "QUEUED_WRITE_NOT_FAILED"
+    assert list(_intake_rows(vault)) == [applied]
+
+
+def test_shared_confirmation_preserves_then_releases_a_staged_file(vault, managers, monkeypatch):
+    from test_write_intake_files import (
+        _OWNER,
+        _held_photo,
+        _kept_evidence_save,
+        _local_session,
+        _pinned_files,
+    )
+
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    _writer, holder = managers
+    with _local_session("session-a"):
+        (other,) = _failed_saves(vault, 1, who=_OWNER)
+        ref = _kept_evidence_save(vault, holder, monkeypatch, _held_photo(vault)["file"])
+        (pinned,) = _pinned_files(vault)
+        original = pinned.read_bytes()
+
+        prepared = _send(_command("dismiss_saves"), vault,
+                         {"refs": [ref, other], "why": "The person dropped both saves."}, principal=_OWNER)
+
+    assert pinned.read_bytes() == original
+    assert write_intake_settle.confirm(vault, _link(prepared))["dismissed"] == [ref, other]
+    assert _pinned_files(vault) == []
+
+
+def test_a_shared_link_opens_on_an_intake_store_without_the_later_save_column(vault, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    first, second = _failed_saves(vault, 2)
+    with write_intake._write(vault) as conn:
+        conn.execute("UPDATE intake SET superseded_at = 1 WHERE id = ?",
+                     (first.removeprefix(write_intake.REF_PREFIX),))
+        # Restore the table shape of a store from before the later-save projection.
+        for event in ("insert", "update", "delete"):
+            conn.execute(f"DROP TRIGGER intake_later_{event}")
+        conn.execute(f"DROP TABLE {kept.LATER_COUNTS}")
+        conn.execute("ALTER TABLE intake DROP COLUMN later_save_at")
+
+    prepared = _prepare_dismissals(vault, [first, second])
+    preview = write_intake_settle.preview(vault, _link(prepared), details=True)
+    assert [save["later_save"] for save in prepared["prepared"]["saves"]] == [True, False]
+    assert [save["later_save"] for save in preview["saves"]] == [True, False]

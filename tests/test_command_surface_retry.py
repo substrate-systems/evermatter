@@ -478,7 +478,7 @@ def test_replace_commit_rejects_when_predecessor_changed_after_preview(
     old = vault / old_path
     old.write_text(old.read_text(encoding="utf-8") + "\nConcurrent edit.\n", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="DRAFT_HASH_MISMATCH"):
+    with pytest.raises(ValueError, match="DRAFT_HASH_MISMATCH.*preview it again and send what that preview returns"):
         op_replace_memory(
             vault,
             draft_id=preview["draft_id"],

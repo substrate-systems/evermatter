@@ -486,43 +486,50 @@ def registration_range(scope: str) -> tuple[str, str] | None:
     return _prefix_range(parts[:_REGISTRATION_PARTS])
 
 
+def _binding_record(row: sqlite3.Row) -> Mapping[str, Any] | None:
+    try:
+        record = json.loads(row["principal"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return record if isinstance(record, Mapping) else None
+
+
 def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:
     if allowed is None:
         return True
-    try:
-        record = json.loads(row["principal"])
-        return isinstance(record, Mapping) and (
-            (scope := recorded_scope(record)) != _INVALID_SCOPE
-            and (scope in allowed or (prior_login is not None and prior_login(record)))
-        )
-    except (KeyError, TypeError, ValueError):
-        return False
+    record = _binding_record(row)
+    return record is not None and (
+        (scope := recorded_scope(record)) != _INVALID_SCOPE
+        and (scope in allowed or (prior_login is not None and prior_login(record)))
+    )
 
 
 def in_range(row: sqlite3.Row | None, span: tuple[str, str] | None) -> bool:
     """Whether the stored receipt `row` belongs to a scope in the key range `span` (`registration_range`)."""
     if row is None or span is None:
         return False
-    try:
-        record = json.loads(row["principal"])
-    except (KeyError, TypeError, ValueError):
-        return False
-    return isinstance(record, Mapping) and (scope := recorded_scope(record)) != _INVALID_SCOPE and span[0] <= scope < span[1]
+    record = _binding_record(row)
+    return record is not None and (scope := recorded_scope(record)) != _INVALID_SCOPE and span[0] <= scope < span[1]
 
 
 def same_legacy_family(
     conn: sqlite3.Connection, current: Mapping[str, Any], stored: Mapping[str, Any],
 ) -> bool:
     """Compare an issuer-derived alias with the currently verified family."""
-    family = current.get("receipt_family")
-    if (not isinstance(family, str) or stored.get("receipt_family") is not None
-            or not isinstance(_path_value(stored, "origin_session.session_id"), str)
-            or not all(_path_value(current, field) == _path_value(stored, field) for field in _BINDING_FIELDS)
-            or not _scope_schema_exists(conn)):
+    scope = _legacy_scope(current, stored)
+    if scope is None or not _scope_schema_exists(conn):
         return False
     proof = conn.execute("SELECT family_scope FROM intake_legacy_aliases WHERE access_scope = ? AND done = 1",
-                         (recorded_scope(stored),)).fetchone()
+                         (scope,)).fetchone()
     return proof is not None and proof[0] == recorded_scope(current)
+
+
+def _legacy_scope(current: Mapping[str, Any], stored: Mapping[str, Any]) -> str | None:
+    if (not isinstance(current.get("receipt_family"), str) or stored.get("receipt_family") is not None
+            or not isinstance(_path_value(stored, "origin_session.session_id"), str)
+            or not all(_path_value(current, field) == _path_value(stored, field) for field in _BINDING_FIELDS)):
+        return None
+    return recorded_scope(stored)
 
 
 def latest_scoped_retry_sequence(
@@ -675,6 +682,32 @@ def exact_lookup_matches(
         return False
     prior_login = None if current is None else lambda stored: same_legacy_family(conn, current, stored)
     return row_matches(row, allowed, prior_login=prior_login)
+
+
+def exact_lookup_matches_many(
+    conn: sqlite3.Connection, rows: Mapping[str, sqlite3.Row], current: Mapping[str, Any] | None, allowed: Scopes,
+) -> set[str]:
+    """Apply exact lookup authority to bounded named rows with one lookup of their legacy proofs."""
+    if allowed is None:
+        return set(rows)
+    matched = set()
+    pending: dict[str, str] = {}
+    for key, row in rows.items():
+        stored = _binding_record(row)
+        if stored is None or (scope := recorded_scope(stored)) == _INVALID_SCOPE:
+            continue
+        if scope in allowed:
+            matched.add(key)
+        elif current is not None and (legacy := _legacy_scope(current, stored)) is not None:
+            pending[key] = legacy
+    if current is None or not pending or not _scope_schema_exists(conn):
+        return matched
+    proven = {row[0] for row in conn.execute(
+        "SELECT access_scope FROM intake_legacy_aliases WHERE family_scope = ? AND done = 1 "
+        "AND access_scope IN (SELECT value FROM json_each(?))",
+        (recorded_scope(current), json.dumps(sorted(set(pending.values())))),
+    )}
+    return matched | {key for key, scope in pending.items() if scope in proven}
 
 
 def indexed(conn: sqlite3.Connection) -> bool:

@@ -788,7 +788,7 @@ def register_rest_facade(
                             preview_response = RestJSONResponse(success_reply(result))
                             check()
                     except write_intake._ReceiptCountsUnavailable:
-                        result = write_intake.withhold_receipt_counts(result)
+                        result = write_intake.withhold_receipt_counts(result, delivery)
                         preview_response = None
                         status_unavailable = True
                     except request_budget.ReadBudgetExhausted:
@@ -837,7 +837,7 @@ def register_rest_facade(
                         except write_intake._ReceiptCountsUnavailable:
                             if receipt_refusal is not None:
                                 return await refuse(authorization_request.AuthorizationContextUnavailable(), "OP_ERROR")
-                            response = RestJSONResponse(success_reply(write_intake.withhold_receipt_counts(result)))
+                            response = RestJSONResponse(success_reply(write_intake.withhold_receipt_counts(result, delivery)))
                             return observe_after_send(response, log_success)
                         except request_budget.ReadBudgetExhausted:
                             if check is None:
