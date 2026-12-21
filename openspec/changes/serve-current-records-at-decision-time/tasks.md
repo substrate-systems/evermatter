@@ -113,7 +113,7 @@
   - Check: `tests/test_scaffold_no_leak.py` passes.
 - [x] 5.2 Add one user note under `user-notes/`. Say in plain words that answers about tracked items may now carry a little more saved context, because that list gets its own room.
 - [x] 5.3 Run the scoped suites while building and the full corpus before review. Run a full blind review, with a second pass if the reviewer applies the risk lens, because the change decides what a field-limited audience is served.
-- [ ] 5.4 Release through the ordinary path, then check on an installed service with a separate vault:
+- [x] 5.4 Release through the ordinary path, then check on an installed service with a separate vault:
   - a strongly reached collection serves its rows or a `records_query` move at a `max_chars` of 3,500;
   - a passed renewal date carries its note.
 - [ ] 5.5 Synchronize the deltas and archive this change with `openspec archive`, after the changes that task 1.2 orders first. Run the strict gate before and after.
