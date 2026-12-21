@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.255.0](https://github.com/substrate-systems/evermatter/compare/v0.254.0...v0.255.0) (2026-12-21)
+
+
+### Features
+
+* **capture:** save durable material unasked and report it at the owner's chosen detail ([#4323](https://github.com/substrate-systems/evermatter/issues/4323)) ([e1e796d](https://github.com/substrate-systems/evermatter/commit/e1e796d33f6594e79cf0cbd9538d79143926213a))
+
+
+### Bug Fixes
+
+* **intake:** let the pre-queue field check read a store with many collections ([#4337](https://github.com/substrate-systems/evermatter/issues/4337)) ([a0e515c](https://github.com/substrate-systems/evermatter/commit/a0e515cb8d7fd522211d9af4f6bc4e8612600312))
+* **intake:** queue a save whose pre-queue check runs out of time instead of losing it ([#4336](https://github.com/substrate-systems/evermatter/issues/4336)) ([0f8bb3d](https://github.com/substrate-systems/evermatter/commit/0f8bb3ddf7dc65755d30e4487507256bdc184f58))
+* **profiles:** select a scored profile by its meaning, not an incidental word ([#4332](https://github.com/substrate-systems/evermatter/issues/4332)) ([cf70771](https://github.com/substrate-systems/evermatter/commit/cf707713a2785c75009a4d574b22e04aa8d775e1))
+* **saves:** keep failed saves actionable and preserve original downloads ([#4306](https://github.com/substrate-systems/evermatter/issues/4306)) ([5647e3f](https://github.com/substrate-systems/evermatter/commit/5647e3f293ee039b7afd1ca74849f451dba8e94a))
+
+
+### Performance
+
+* make record queries and saves answer faster on a large memory ([#4275](https://github.com/substrate-systems/evermatter/issues/4275)) ([231d7ce](https://github.com/substrate-systems/evermatter/commit/231d7ce86630d2263d824208a3d95f9a4218b765))
+* **search:** normalize each body-link target once in a family proposal ([#4333](https://github.com/substrate-systems/evermatter/issues/4333)) ([8e56cb3](https://github.com/substrate-systems/evermatter/commit/8e56cb3c2280f09ae59d6792d426f70521817fe6))
+
 ## [0.254.0](https://github.com/substrate-systems/evermatter/compare/v0.253.2...v0.254.0) (2026-12-20)
 
 
