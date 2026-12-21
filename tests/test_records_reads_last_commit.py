@@ -664,7 +664,7 @@ def test_a_read_does_not_wait_for_a_save_that_a_background_filer_runs(
     root, server = service.root, runtime._server(service.root)
 
     def file_in_background():
-        # As the import filer files a stored save: no intake replay, and a call that names no collection.
+        # As the import filer files a stored save through a background invocation; the read skips it whatever collection it names.
         with write_intake.replay_scope(stored) as principal:
             return write_intake.invoke_in_background(
                 principal, None, command, root, action="append", collection=CID,
