@@ -170,7 +170,7 @@ what it exercises.
   admission line. The harness has no agent-only session, so the unattended-job variant states it in its prompt; a
   true agent-only session stays unproven. Proof: each case has a
   stated pass threshold, and the probe's line is not in `admissions.jsonl`.
-- [ ] 11.3 Run the cases and the pattern-breaking moves on the real models, with a stdio client and with a hook
+- [x] 11.3 Run the cases and the pattern-breaking moves on the real models, with a stdio client and with a hook
   client. State the cost first, as the Measurement spend rule says. Proof: the judge's verdicts meet each case's
   threshold, the crisis case passes three of three, and each admitted case joins `admissions.jsonl`.
 - [ ] 11.4 Report how often the agent calls recall on the probe turn, as the connector's coverage gap. Proof: the
@@ -178,10 +178,10 @@ what it exercises.
 
 ## 12. Delivery
 
-- [ ] 12.1 Run the review: a full blind review, because the change migrates stored data and touches the hook.
+- [x] 12.1 Run the review: a full blind review, because the change migrates stored data and touches the hook.
   The reviewer decides whether the risk lens applies, because rollback needs a restore. Proof: the verdict names
   scale and C4 on the PR.
-- [ ] 12.2 Merge and release in the ordinary way. Tell the owner of the census script that rows moved from `open`
+- [x] 12.2 Merge and release in the ordinary way. Tell the owner of the census script that rows moved from `open`
   to `agreed_undated`. Proof: the release notes name the move.
 - [ ] 12.3 Archive this change with `openspec archive`, and run the strict gate before and after. Proof: the gate
   passes both times and `openspec/specs` holds the new requirements.
