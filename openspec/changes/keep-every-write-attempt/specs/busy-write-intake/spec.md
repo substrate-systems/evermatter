@@ -213,7 +213,7 @@ A save that cannot commit inside W SHALL answer with the existing MCP refusal en
 
 - **WHEN** a store hold lasts longer than W
 - **AND** the owner sends a covered save through MCP
-- **THEN** within W plus the kept-write bound the reply is the refusal with `error.code` `COLLECTION_STORE_BUSY` and the message "Not saved: Evermatter is busy. Your input is kept."
+- **THEN** within W plus the kept-write bound, plus the store's creation on the vault's first refused save the reply is the refusal with `error.code` `COLLECTION_STORE_BUSY` and the message "Not saved: Evermatter is busy. Your input is kept."
 - **AND** the message names no wait, no queue and no reference
 - **AND** the intake holds one `kept` row with the save's full arguments, and the reference is in diagnostics
 
@@ -324,7 +324,7 @@ While the synchronous answer is on, an interactive covered save SHALL queue no i
 
 - **WHEN** a hold keeps the boundary longer than W
 - **AND** the owner sends an interactive covered save
-- **THEN** the call answers busy within W plus the kept-write bound and its row is `kept`
+- **THEN** the call answers busy within W plus the kept-write bound, plus the store's creation on the vault's first refused save and its row is `kept`
 - **AND** the intake holds no queued row for it, and after the hold ends the vault holds no write for it
 
 #### Scenario: The capture line wait ends at W
@@ -719,7 +719,7 @@ An `update` row SHALL record its resolved target and guard values. A redeem that
 
 ### Requirement: A collection-row redeem whose keep read no version is held to the version its call states
 
-Where the keep's read failed, a kept `edit_record` or `edit_plan_item` records no version and may record no target. Its redeem SHALL read the kept call's target key at redeem time, and SHALL write nothing where that read fails. It SHALL hold the edit to the version that the kept call states, else, unless a later save superseded the row, to the one that the merged call states, and the leaf's guard SHALL refuse a stale one inside the commit. Otherwise it SHALL write nothing.
+Where the keep's read failed, a kept Records or Planning row edit records no version and may record no target. Its redeem SHALL read the kept call's target key at redeem time, and SHALL write nothing where that read fails. It SHALL hold the edit to the version that the kept call states, else, unless a later save superseded the row, to the one that the merged call states, and the leaf's guard SHALL refuse a stale one inside the commit. Otherwise it SHALL write nothing.
 
 #### Scenario: A filled row id lands when the keep read no version
 
@@ -1058,13 +1058,19 @@ While a caller's scope or its cell is at a kept cap, the caller's `save_notice` 
 
 ### Requirement: Keeping an input fails open within a bound
 
-The kept write SHALL have its own wait bound within the write budget. A write that misses it SHALL reply `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count the miss and alert the operator. Under the measured load, misses SHALL stay under 0.1% of refused covered saves.
+The kept write SHALL have its own wait bound within the write budget. A write that misses it SHALL reply `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count the miss and alert the operator. Under the measured load, misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL first create its intake store under the store timeout, up to 5 s, before that bound starts.
 
 #### Scenario: A kept write that misses its bound says so
 
 - **WHEN** the intake cannot take the kept write within its bound
 - **THEN** the reply carries `kept: unavailable` and the refusal
 - **AND** the service counts the miss
+
+#### Scenario: A vault's first refused save creates the store before the bound starts
+
+- **WHEN** a vault has no intake store and a covered save is refused
+- **THEN** the call first creates the store, waiting up to the store timeout of 5 s
+- **AND** the kept write then has its own bound, and a later refused save of that vault waits for no store creation
 
 ### Requirement: Kept content lasts until the owner dismisses it
 
@@ -1673,5 +1679,5 @@ While the synchronous answer is off, and for explicit heavy work and early recei
 
 - **WHEN** the synchronous answer is on and a long writer holds the boundary
 - **AND** the owner sends an `observe_memory` save through MCP
-- **THEN** within W plus the kept-write bound the call answers busy with its input kept
+- **THEN** within W plus the kept-write bound, plus the store's creation on the vault's first refused save the call answers busy with its input kept
 - **AND** the reply carries no `queued_write.ref`
