@@ -23,7 +23,7 @@ from test_agent_upload_handoff import (  # noqa: F401 - `upload_env` is the fixt
     _reply,
     upload_env,
 )
-from test_cloud_upload_bridge import _run, _tool
+from test_cloud_upload_bridge import _configure_cell, _run, _tool
 from test_cloud_upload_sessions import (
     CONTRACT,
     _ContractGateway,
@@ -34,7 +34,7 @@ from test_cloud_upload_sessions import (
 )
 from test_upload_sessions import _listening
 
-from evermatter import upload_handoff, upload_sessions, upload_tokens
+from evermatter import cloud_origin, server, upload_handoff, upload_sessions, upload_tokens
 
 SHELLS = [name for name in ("dash", "bash") if shutil.which(name)]
 needs_shell = pytest.mark.skipif(
@@ -44,6 +44,7 @@ needs_shell = pytest.mark.skipif(
 NOT_KNOWN = upload_handoff.SENT_UNKNOWN
 SAVED = "Saved Held recording."
 KIB = 1024
+MIB = 1024 * KIB
 # Exit codes of the block, as its reference names them.
 TOOK, NOT_KEPT, STOPPED, UNREACHED, TOO_LARGE = 0, 1, 2, 3, 4
 
@@ -60,8 +61,9 @@ def _payload(size: int) -> bytes:
     return b"".join(hashlib.sha256(index.to_bytes(4, "big")).digest() for index in range(size // 32 + 1))[:size]
 
 
-def _stored(vault, payload: bytes):
-    digest = hashlib.sha256(payload).hexdigest()
+def _stored(vault, payload: bytes | str):
+    """The files in `vault` whose bytes hash to the digest, or to the digest of `payload`."""
+    digest = payload if isinstance(payload, str) else hashlib.sha256(payload).hexdigest()
     return [p for p in vault.rglob("*") if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == digest]
 
 
@@ -484,6 +486,7 @@ class _CuttingGateway(_ContractGateway):
 
     def __init__(self, key, app):
         super().__init__(key, app)
+        self.largest_part = 0
         # `answers` of the contract double carry no body; a gateway that answers for itself also writes one.
         self.replies: dict[tuple[str, str], tuple[int, dict, bytes]] = {}
 
@@ -493,6 +496,8 @@ class _CuttingGateway(_ContractGateway):
         if (request.method, route) in self.replies:
             status, headers, body = self.replies[request.method, route]
             return httpx.Response(status, headers=headers, content=body)
+        if request.method == "PATCH":
+            self.largest_part = max(self.largest_part, len(request.content))
         if self.cut and request.method == "PATCH" and int(request.headers["upload-offset"]) > 0:
             self.requests["cut"] += 1
             return None
@@ -638,3 +643,53 @@ def test_a_small_file_is_saved_on_a_cell_with_parts_off_and_a_larger_one_exits_4
     assert not _stored(cell.vault, large)
     # The block asked for parts, was told there are none, and sent one request that the cell refused.
     assert cell.gateway.requests[("POST", CREATE)] == 1 and cell.gateway.requests[("POST", "/upload")] == 2
+
+
+# The proof at the sizes that the gateway sets: four parts of 32 MiB, each under its 101 MiB per request.
+
+@pytest.fixture
+def large_cell(vault, monkeypatch):
+    """A session cell with the packaged request and part sizes, behind a gateway double."""
+    key = _configure_cell(monkeypatch)
+    for name in ("EVERMATTER_UPLOAD_MAX_BYTES", "EVERMATTER_UPLOAD_EDGE_MAX_BYTES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(cloud_origin.UPLOAD_SESSIONS_ENV, "1")
+    mcp = server.build_server(require_auth=True)
+    app = mcp.http_app(stateless_http=True, json_response=True, middleware=server.http_middleware(mcp))
+    try:
+        yield key, app, vault
+    finally:
+        mcp._evermatter_local_runtime_activation._shutdown.set()
+
+
+@needs_shell
+def test_a_120_mib_file_goes_in_four_parts_and_a_cut_send_resumes_after_its_ticket_expired(
+        large_cell, monkeypatch, tmp_path):  # noqa: F811
+    size = 120 * MIB
+    file = tmp_path / "recording.bin"
+    block = _payload(MIB)
+    with file.open("wb") as handle:
+        for _ in range(size // MIB):
+            handle.write(block)
+    digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    assert upload_sessions.PART_BYTES == 32 * MIB
+
+    with _cloud(large_cell, monkeypatch, tmp_path, ttl=4) as cell:
+        reply = cell.save(file)
+        cell.gateway.cut = True
+        rc, output = cell.sandbox.send(reply, file)
+        assert rc == NOT_KEPT and output.splitlines() == [NOT_KNOWN], output
+        assert cell.gateway.requests[("POST", CREATE)] == 1
+        # The cut parts never reached the cell, so only the first part counts as sent.
+        sent_before = cell.gateway.requests["PATCH", SESSION]
+        assert sent_before == 1 and cell.gateway.requests["cut"] == 2
+        time.sleep(5)
+        cell.gateway.cut = False
+        rc, output = cell.sandbox.send(reply, file)
+
+    assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+    # The rerun made no second create and sent only the three parts that the session did not hold.
+    assert cell.gateway.requests[("POST", CREATE)] == 1
+    assert cell.gateway.requests["PATCH", SESSION] - sent_before == 3
+    assert cell.gateway.largest_part == 32 * MIB < 101 * MIB
+    assert _stored(cell.vault, digest)
