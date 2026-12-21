@@ -3483,6 +3483,33 @@ def test_the_intake_command_reads_the_vault_the_managed_service_serves(
     }
 
 
+def test_the_intake_list_while_the_service_holds_the_store_initialization_lock_says_to_try_again(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Defect: `evermatter intake list` while the service restarted ended in a traceback, `TimeoutError: idempotency
+    initialization lock timed out`. The service holds that lock through its store's creation, and every open of the
+    intake store waits on it, so the listing answers with the state and what to do within the lock's own wait."""
+    from evermatter.__main__ import _intake_main
+
+    created: list[Path] = []
+    real_guard = writer_lease._idempotency_initialization_guard
+    monkeypatch.setattr(writer_lease, "_idempotency_initialization_guard",
+                        lambda path: (created.append(path), real_guard(path))[1])
+    assert _intake_main(["--vault", str(vault), "list"]) == 0
+    capsys.readouterr()
+    (database,) = created
+    monkeypatch.setattr(writer_lease, "_idempotency_initialization_guard", real_guard)
+    monkeypatch.setattr(writer_lease, "_MANAGERS", {})  # a new process builds its store afresh
+    monkeypatch.setattr(writer_lease, "_IDEMPOTENCY_SQLITE_TIMEOUT_SECONDS", 0.3)
+    started = time.monotonic()
+    with real_guard(database):
+        assert _intake_main(["--vault", str(vault), "list"]) == 1
+    assert time.monotonic() - started < 5
+    error = json.loads(capsys.readouterr().err)
+    assert (error["code"], error["message"]) == ("SERVICE_STARTING", "Evermatter is starting; try again shortly.")
+    assert error["remediation"]
+
+
 def test_a_record_call_with_arguments_its_action_refuses_behind_the_queue_is_never_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -9763,4 +9790,5 @@ def test_public_read_and_edit_share_the_bare_filename_of_an_existing_page(vault,
 
     asyncio.run(run())
     assert edit["new_text"] in (vault / _FLAG_PAGE).read_text(encoding="utf-8")
+
 
