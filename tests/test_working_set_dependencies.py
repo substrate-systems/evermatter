@@ -331,12 +331,12 @@ def test_outgoing_discovery_discards_tentative_pointers_after_proof_loss(
 ) -> None:
     import time
 
-    from evermatter import unit_corrections
+    from evermatter import request_budget, unit_corrections
 
     root, _index, first, _second = exact_relations
     now = time.monotonic()
     clock = [now]
-    monkeypatch.setattr(unit_corrections.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(request_budget, "now", lambda: clock[0])
     admitted = []
 
     def accept(row):

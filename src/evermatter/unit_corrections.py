@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -85,12 +84,12 @@ def discover(
         return result("available")
     budget = request_budget.current()
     if deadline is None:
-        deadline = budget.deadline if budget else time.monotonic() + request_budget.ACTIVATION_DOOR_BUDGET_SECONDS
+        deadline = budget.deadline if budget else request_budget.now() + request_budget.ACTIVATION_DOOR_BUDGET_SECONDS
     elif budget is not None:
         deadline = min(deadline, budget.deadline)
 
     def check_deadline() -> None:
-        if time.monotonic() >= deadline:
+        if request_budget.now() >= deadline:
             raise TimeoutError
 
     conn = None
@@ -140,13 +139,13 @@ def discover(
                         return result("unavailable")
                     conn = index._open_read_snapshot(prove=epistemic_graph.SINGLE_FLIGHT)
                     if conn is not None:
-                        deadline = time.monotonic() + REPLACEMENT_SECONDS
+                        deadline = request_budget.now() + REPLACEMENT_SECONDS
             if conn is None:
                 return result("unavailable")
             instance = conn.execute("SELECT value FROM main.graph_meta WHERE key = 'instance'").fetchone()
             snapshot_instance = instance[0] if instance is not None else None
         # The shared SQL row cap bounds volume; the progress handler bounds work.
-        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        conn.set_progress_handler(lambda: int(request_budget.now() >= deadline), 1000)
         check_deadline()
         # Decision read: the references decide whether a correction or an edit may drop a unit, so the view
         # refuses during a parser pass.
@@ -322,7 +321,7 @@ def discover(
     except TimeoutError:
         return result("budget_exhausted")
     except sqlite3.Error:
-        return result("budget_exhausted" if time.monotonic() >= deadline else "unavailable")
+        return result("budget_exhausted" if request_budget.now() >= deadline else "unavailable")
     finally:
         if conn is not None:
             try:
@@ -340,7 +339,7 @@ def replaced_units(root: Path, predecessors: Mapping[str, tuple[str, str]]) -> f
     """
     if not predecessors:
         return frozenset()
-    found = discover(root, (), replacement_nodes=predecessors, deadline=time.monotonic() + REPLACEMENT_SECONDS)
+    found = discover(root, (), replacement_nodes=predecessors, deadline=request_budget.now() + REPLACEMENT_SECONDS)
     if found.get("replaced") is None:
         # The caller serves its whole block as unavailable; the status names the cause: time, graph currency or a cut lookup.
         log.warning("replacement coverage unproven: %s", found["status"])

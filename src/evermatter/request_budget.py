@@ -319,6 +319,11 @@ class RequestBudget:
         }
 
 
+def now() -> float:
+    """The clock every budget deadline is read on; compare a `deadline` only with this, never another module's clock."""
+    return time.monotonic()
+
+
 def current() -> RequestBudget | None:
     """The in-flight call's budget, or None off the MCP dispatch path."""
     return _BUDGET.get()
