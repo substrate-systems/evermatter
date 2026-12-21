@@ -206,6 +206,18 @@ SKILLS_INSTRUCTION = (
     "it, tell me before you go on."
 )
 
+#: The decision-point request in the person's own words, for the instruction file setup writes. It is the
+#: one hookless carrier that reaches a coding agent's first turn and every later one, which a tool description
+#: does not (the agent reads that only when it considers the tool).
+DECISION_INSTRUCTION = (
+    "I record my decisions in Evermatter so that you do not have to ask me again. Before you ask me to "
+    "choose, present a plan, move the work to a new phase or stop, recall what Evermatter holds on that "
+    "decision. When one of my decisions settles a routine choice that can be undone, and I have not said "
+    "I am reconsidering it, apply it and tell me which decision you applied and its date. When what you "
+    "plan goes against one, tell me before you act. Always ask me about spending money, changing "
+    "production systems, steps that cannot be undone and anything made public."
+)
+
 #: The activation carrier, at `balanced` and `maximal` only.
 #:
 #: Where the host exposes a prompt lifecycle, the retrieve hook injects the
@@ -231,14 +243,16 @@ ACTIVATION_CARRIER_LINE = (
 )
 
 
-#: The one sentence that makes an agent check standing decisions before it asks the person to choose.
-#: It lives here once; the `recall_context` tool description repeats it for a client that never reads the
-#: bootstrap, and a test keeps the two in step. It names no command, so the surface filter keeps it
-#: wherever recall is exported under another name. Served at `balanced` only: absent at `light` and `off` for
-#: the reason the carrier is, and left out of `maximal` for lack of ceiling room (see that contract).
+#: The sentence that makes an agent consult standing decisions at its decision points: before it asks the
+#: person to choose, presents a plan, changes phase or stops. The agent judges whether a decision settles the
+#: choice and whether the choice is a reserved class; no word list decides either. The `recall_context` tool
+#: description carries it, which every MCP client lists, and a test keeps the two in step. The bootstrap does not:
+#: the populated core at `balanced` has no room for it under its hard ceiling, and agents rarely read the bootstrap
+#: mid-session. `DECISION_INSTRUCTION` says the same to the agent in the person's own words.
 STANDING_DECISION_LINE = (
-    "Before you ask the person to choose, recall with the question as the turn "
-    "and apply a standing decision that settles it."
+    "Before you ask the person to choose, present a plan, change phase or stop, recall with that decision "
+    "as the turn. Apply and cite a standing decision that settles a routine choice, say so before acting "
+    "against one, and always ask about money, production, irreversible or public steps."
 )
 
 
@@ -553,8 +567,7 @@ CONTRACTS: dict[str, ProminenceContract] = {
         recall=(
             ACTIVATION_CARRIER_LINE + " "
             "Search memory for project, domain, entity, or conclusion context. "
-            "Skip chit-chat, control messages, and context-free fresh tasks. "
-            + STANDING_DECISION_LINE
+            "Skip chit-chat, control messages, and context-free fresh tasks."
         ),
         capture=(
             LINK_NAMED_IDENTITIES_LINE
@@ -586,9 +599,6 @@ CONTRACTS: dict[str, ProminenceContract] = {
             ACTIVATION_CARRIER_LINE + " "
             "Search memory before answering any substantive turn. Assume the knowledge base may hold "
             "something relevant until a search says otherwise. Skip only pure "
-            # No STANDING_DECISION_LINE here: the populated maximal core sits within bytes of its hard
-            # ceiling (`tests/test_bootstrap_core.py`), and this text already says to search before any
-            # substantive turn; the `recall_context` description carries the sentence at every level.
             "chit-chat and control messages."
         ),
         capture=(
@@ -1056,12 +1066,18 @@ def configuration_route(plain_settings: bool) -> str:
 def user_instruction(level: str) -> str:
     """The text setup places in a client's instruction file at ``level``.
 
-    The skills instruction at every level; the learning instruction after it only where
-    the level's capture gate lets the agent save on its own judgment.
+    The skills instruction at every level; the decision instruction where the level recalls
+    unprompted; the learning instruction after them only where the level's capture gate lets
+    the agent save on its own judgment.
     """
+    parts = [SKILLS_INSTRUCTION]
+    # A level recalls unprompted exactly where its recall contract carries the activation line; `off` and
+    # `light` recall only when asked, so a request to recall at every decision point would contradict them.
+    if ACTIVATION_CARRIER_LINE in CONTRACTS[normalize(level) or level].recall:
+        parts.append(DECISION_INSTRUCTION)
     if any(rule["proactive_permitted"] for rule in capture_gate(level).values()):
-        return f"{SKILLS_INSTRUCTION}\n\n{LEARNING_INSTRUCTION}"
-    return SKILLS_INSTRUCTION
+        parts.append(LEARNING_INSTRUCTION)
+    return "\n\n".join(parts)
 
 
 def custom_instructions_route() -> str:

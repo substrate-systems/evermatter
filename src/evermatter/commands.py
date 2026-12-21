@@ -7946,7 +7946,7 @@ def op_activate_context(
     repository: str | None = None,
     repositories: _TouchedRepositories = None,
 ) -> dict:
-    """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Before you ask the person to choose, recall with the question as the turn and apply a standing decision that settles it. records holds the newest rows it reached; for a header without rows, run its call.
+    """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Before you ask the person to choose, present a plan, change phase or stop, recall with that decision as the turn. Apply and cite a standing decision that settles a routine choice, say so before acting against one, and always ask about money, production, irreversible or public steps. records holds the newest rows it reached; for a header without rows, run its call.
 
     Args:
         turn: The current request to find context for, not the conversation.

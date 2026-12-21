@@ -187,8 +187,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `add_record` and `edit_record` say to keep each measured number in its own number field named with its unit
 # and to list a missing field's name in new_fields (capture-structured-work-automatically), 158 B each on 2026-12-20:
 # a number left in prose cannot be compared or summed later. Round the two ceilings and the total up to the next 10 bytes.
-# The standing-decision instruction in `recall_context` adds about 125 bytes. The merged wire is 42,153 bytes.
-TOTAL_BUDGET = 42_160
+# The standing-decision instruction in `recall_context` adds about 125 bytes; widening it to the four decision
+# points and the reserved classes adds 163 more (principal-proxy Phase 1). The merged wire is 42,211 bytes.
+TOTAL_BUDGET = 42_220
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -232,8 +233,8 @@ TOOL_CEILINGS: dict[str, int] = {
     "read_instructions": 780,
     "read_page": 800,
     # `repositories` took it to 3,206 B on 2026-12-17 (serve-the-profiles-of-the-work); the standing-decision
-    # instruction to 3,329 B.
-    "recall_context": 3330,
+    # instruction to 3,329 B, and its four decision points and reserved classes to 3,492 B.
+    "recall_context": 3500,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
