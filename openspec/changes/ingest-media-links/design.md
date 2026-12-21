@@ -196,13 +196,13 @@ Three earlier classes of finding have no mechanism here, only the stop above and
 
 Rejected: a guard in each caller, which is how some of them were missed. Also rejected: to leave the parts out of the page read. A real model then finds the saved video by search and cannot reach its comments.
 
-Deferred to the next batch. The last one gives a wrong state, and only after the person moves or deletes a page by hand:
+Deferred to the next batch:
 
 - An agent ranks albums by the likes of one comment instead of by the number of mentions.
 - A plain Source names the path of its owner-only discussion page, whose content stays closed.
 - The line that tells how to read a dataset is built at import.
 - A download of the captions that gives an empty or broken file fails the whole read, so the details that were already read are dropped. The reply says that the read failed.
-- A discussion page that the person moves or deletes still counts as present, because the Source's pointer stays. Its comments are not read again.
+- A repeat save does not follow a discussion page that the person moved by hand. It reads the comments again and attaches a new page.
 
 ## Risks
 
