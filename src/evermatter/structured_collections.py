@@ -4192,11 +4192,11 @@ def _parse_field_spec(value: object, depth: int = 0, at: str = "item_schema.fiel
     if any(not isinstance(name, str) or not name or len(name.encode()) > 128 for name in properties):
         raise CollectionError("INVALID_ITEM_SCHEMA", "invalid object property")
     unit = raw.get("unit")
-    if unit is not None and (type(unit) is not str or not unit.strip() or depth or kind not in _UNIT_FIELD_TYPES):
+    if unit is not None and (type(unit) is not str or not unit.strip() or depth or kind not in UNIT_FIELD_TYPES):
         raise CollectionError(
             "INVALID_ITEM_SCHEMA",
             "unit is a measurement-units registry key, and only a top-level number or integer field declares it",
-            {"field": f"{at}.unit", "received": unit if not depth and kind in _UNIT_FIELD_TYPES else f"a {kind} field",
+            {"field": f"{at}.unit", "received": unit if not depth and kind in UNIT_FIELD_TYPES else f"a {kind} field",
              "expected": "a top-level number or integer field with unit: <measurement-units key>",
              "example": "mass: {type: number, unit: gram}"},
         )
@@ -4247,7 +4247,7 @@ def _parse_field_reference(value: object, at: str) -> FieldReference | None:
 
 #: The field types whose values are numbers, the only ones a measurement unit applies to.
 # nosemgrep: ep-word-set -- the manifest schema's closed field types fix which fields hold numbers
-_UNIT_FIELD_TYPES = frozenset({"number", "integer"})
+UNIT_FIELD_TYPES = frozenset({"number", "integer"})
 
 #: The natural-key field types whose values one text value can match, which fixes what a reference may target.
 # nosemgrep: ep-word-set -- the manifest schema's closed field types fix which natural keys one text value can match

@@ -237,18 +237,19 @@ def test_a_sql_result_names_the_unit_of_a_bare_column_and_none_of_a_computed_one
     assert "units" not in statement(served, f"SELECT run, max(salted_gross) AS top FROM {relation}")
 
 
-def test_a_union_of_one_quantity_in_two_units_names_no_unit_for_it(served):
-    # Defect: SQLite gives a UNION column its leftmost branch's type, so kilograms were labelled grams.
+@pytest.mark.parametrize("other", ["net", "slice", "trays"], ids=["kilograms", "millimetres", "a-plain-number"])
+def test_a_union_names_no_unit_where_another_branch_reads_another_unit_or_none(served, other):
+    # Defect: SQLite gives a UNION column one branch's declared type, so kilograms, millimetres or a bare count
+    # from the other branch were labelled grams.
     grams = weighed(served)
-    kilos = create_child(served, {"run": "k1", "net": {"value": 2, "unit": "kg"}, "slice": {"value": 3, "unit": "mm"}},
-                         collection="Kilogram runs")["collection_id"]
+    others = create_child(served, {"run": "k1", "net": {"value": 2, "unit": "kg"}, "slice": {"value": 3, "unit": "mm"},
+                                   "trays": 4}, collection="Kilogram runs")["collection_id"]
 
     mixed = statement(served, f'SELECT salted_gross AS mass FROM "ref:{grams}" '
-                              f'UNION ALL SELECT net FROM "ref:{kilos}"')
-    beside = statement(served, f'WITH k AS (SELECT net, slice FROM "ref:{kilos}") SELECT net, slice FROM k')
+                              f'UNION ALL SELECT {other} FROM "ref:{others}"')
 
+    assert len(mixed["rows"]) == 4
     assert "mass" not in mixed.get("units", {})
-    assert beside["units"] == {"net": "kg", "slice": "mm"}
 
 
 def test_a_sql_describe_shows_the_unit_of_each_measured_column(served):

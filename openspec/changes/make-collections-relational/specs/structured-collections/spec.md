@@ -98,7 +98,7 @@ A write SHALL be refused when its unit measures another quantity, is unknown, is
 
 ### Requirement: Units stay with the values that a reply returns
 
-A query reply SHALL carry a `units` map from each returned field, SQL column or aggregate that keeps a declared `unit` to that unit's symbol. Sum, average, minimum, maximum and latest keep the field's unit; a count does not. Describe and SQL describe SHALL show each field's `unit`, and describe SHALL omit `units` when both exist. A computed SQL column SHALL carry no unit.
+A query reply SHALL carry a `units` map from each returned field, SQL column or aggregate that keeps a declared `unit` to that unit's symbol. Sum, average, minimum, maximum and latest keep the field's unit; a count does not. Describe and SQL describe SHALL show each field's `unit`, and describe SHALL omit `units` when both exist. A computed SQL column SHALL carry no unit. In a SQL statement of more than one SELECT, a column SHALL keep its unit only when every number field that the statement reads declares that one unit, because a compound column takes the declared type of one arm only.
 
 #### Scenario: A row read carries its units
 - **WHEN** an agent queries a collection whose `salted_gross` field has unit `gram`
@@ -107,6 +107,10 @@ A query reply SHALL carry a `units` map from each returned field, SQL column or 
 #### Scenario: A total keeps its unit and a count does not
 - **WHEN** an agent groups rows and asks for the sum of `salted_gross` and the count of rows
 - **THEN** the `units` map gives the sum the symbol `g` and gives the count no unit
+
+#### Scenario: A union of two units names neither
+- **WHEN** a SQL statement selects a field in `gram` and, with `UNION ALL`, a field in `millimetre`, in `kilogram` or with no unit into the same column
+- **THEN** the `units` map gives that column no unit
 
 ### Requirement: A declared unit changes only where no value depends on it
 

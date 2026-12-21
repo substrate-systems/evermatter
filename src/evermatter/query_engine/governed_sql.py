@@ -560,20 +560,19 @@ class _Remote:
         self._worker.call("ddl", sql=sql)
 
 
-def _one_unit_per_quantity(found: Catalogue, measured: list, selects: int, reads: list) -> list:
-    """Drop a result column's unit where a UNION branch could hold the same quantity in another unit.
+def _one_unit_per_read(found: Catalogue, measured: list, selects: int, reads: list) -> list:
+    """Drop every result column's unit where another SELECT could put numbers of another unit, or none, in it.
 
-    Neither the authorizer nor the program tells a compound SELECT from a subquery, so a statement of more than
-    one SELECT that reads two units of one quantity (g and kg) names no unit for that quantity: a gap, never the
-    leftmost branch's unit on rows held in another. Units of other quantities (mm beside g) stay.
+    Neither the authorizer nor the program tells a compound SELECT from a subquery, and SQLite gives a compound
+    column the declared type of one arm only. So in a statement of more than one SELECT a column keeps its unit only
+    when every number the statement reads from a field is in that one unit: grams beside kilograms, millimetres or
+    a plain number name none, a gap rather than one arm's unit on another arm's rows.
     """
     if selects <= 1 or not any(measured):
         return measured
-    read = {column.unit for table, name in reads if table in found.tables
-            for column in found.columns(table) if column.name == name and column.unit}
-    known = {key: getattr(measurement_units.unit(found.root, key), "quantity", key) for key in read}
-    mixed = {quantity for quantity in known.values() if sum(1 for other in known.values() if other == quantity) > 1}
-    return [None if unit is not None and known.get(unit, unit) in mixed else unit for unit in measured]
+    read = {column.unit for table, name in reads if table in found.tables for column in found.columns(table)
+            if column.name == name and (column.unit is not None or column.type in collections.UNIT_FIELD_TYPES)}
+    return measured if len(read) == 1 else [None] * len(measured)
 
 
 def discover(found: Catalogue, statement: str, worker: sql_worker.Worker, *, saving=()) -> Discovery:
@@ -593,7 +592,7 @@ def discover(found: Catalogue, statement: str, worker: sql_worker.Worker, *, sav
     declared_shape = None if reply["shape"] is None else [
         (name, tokens.get(declared, ("expression", None))) for name, declared in reply["shape"]]
     shape = None if declared_shape is None else [{"name": name, "type": kind} for name, (kind, _) in declared_shape]
-    measured = None if declared_shape is None else _one_unit_per_quantity(
+    measured = None if declared_shape is None else _one_unit_per_read(
         found, [unit for _, (_, unit) in declared_shape], reply["selects"], reply["reads"])
     needs: dict[str, Need] = {}
     for table, column in reply["reads"]:
