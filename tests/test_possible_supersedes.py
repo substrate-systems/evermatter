@@ -190,6 +190,23 @@ def test_a_subject_that_cannot_be_read_says_it_was_not_checked(vault: Path, monk
     assert saved["path"], "the save itself still lands"
 
 
+def test_a_preview_the_store_retries_still_lists_the_candidates(vault: Path, monkeypatch: Any) -> None:
+    """A store retry ran the preview's body a second time, and the reply it returned held neither the list nor a warning."""
+    _kiln_vault(vault)
+    first_attempt = supersession_candidates.read_preview
+
+    def retried(command: str, root: Any) -> Any:
+        first_attempt(command, root)  # the attempt whose commit moved; its result is discarded
+        return first_attempt(command, root)
+
+    monkeypatch.setattr(supersession_candidates, "read_preview", retried)
+    note = _decision_note("Kiln weekend firing", "Fire on any day with a sitter present.", domain="kilns")
+
+    preview = _call(vault, "create_note", {**note, "preview": True})
+
+    assert [item["line"] for item in preview["possible_supersedes"]] == [EARLIER]
+
+
 def test_a_restricted_caller_s_receipt_names_the_candidates_it_was_shown(
     vault: Path, tmp_path: Path, monkeypatch: Any,
 ) -> None:

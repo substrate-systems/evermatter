@@ -123,6 +123,9 @@ class Reading:
                 if self.decided is not None:
                     collector.adopt(self.decided)
                 extra = self.reply(command, request)
+                if not (isinstance(extra, Mapping) and KEY in extra):
+                    # Nothing was shown, so the receipt must not claim the reading's releases.
+                    collector.discard_release_outcomes()
                 egress.emit_boundary_receipt(collector)
             return extra
         except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the save ran; its own reply stands
@@ -210,7 +213,9 @@ def read_preview(command: str, root: Any) -> Callable[[Any], Any] | None:
     other call. It raises only what the dispatcher converts.
     """
     preview = _PREVIEW.get()
-    if preview is None or preview.taken or preview.command != command:
+    # `taken` is not checked here: a store retry runs the dispatcher body again, and each attempt has its own
+    # snapshot and boundary, so each reads again. `taken` only tells `_additions` that the dispatcher read it.
+    if preview is None or preview.command != command:
         return None
     preview.taken = True
     reading = read(Path(root), preview.command, preview.arguments)

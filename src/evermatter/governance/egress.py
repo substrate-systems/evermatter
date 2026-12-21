@@ -221,6 +221,8 @@ class DisclosureCollector:
         For a command that decides in two steps with other work between them, which must stay out of its receipt: a
         save's reading before the save runs, and its reply after.
         """
+        if earlier.vault_root != self.vault_root or earlier.command_name != self.command_name or earlier.sink:
+            raise RuntimeError("a disclosure boundary can adopt only an unemitted boundary of its own vault and command")
         self.outcomes[:0] = earlier.outcomes
         self.path_outcomes |= earlier.path_outcomes
         self.credential_redactions += earlier.credential_redactions
