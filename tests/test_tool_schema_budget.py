@@ -187,7 +187,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `add_record` and `edit_record` say to keep each measured number in its own number field named with its unit
 # and to list a missing field's name in new_fields (capture-structured-work-automatically), 158 B each on 2026-12-20:
 # a number left in prose cannot be compared or summed later. Round the two ceilings and the total up to the next 10 bytes.
-TOTAL_BUDGET = 42_040
+# The door operation `voice_prints.answer`, the owner's not-now, ignore or forget answer about a recurring unknown voice,
+# added 22 B to the write door's enum (name-voices-and-terms-in-recordings). Round the total and the manage_memory
+# ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 42_060
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -222,7 +225,8 @@ TOOL_CEILINGS: dict[str, int] = {
     # `records.refresh_source` and `records.deliver_list` joined it, and its description names them
     # (add-connected-sources): 3,108 B.
     # Its description names a skill's files (skill-lifecycle): 3,148 B.
-    "manage_memory": 3150,
+    # `voice_prints.answer` joined it (name-voices-and-terms-in-recordings): 3,170 B.
+    "manage_memory": 3170,
     "memory_settings": 1080,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
