@@ -187,7 +187,7 @@ def test_a_records_aggregate_leaves_out_a_row_that_binds_a_withheld_source(serve
 def test_a_class_policy_decides_a_summary_once_for_each_kind_of_row(served, writer, monkeypatch):  # noqa: F811
     """Defect: under a class policy, a Records query decides each row several times and visits it twice, so a large
     summary collection times out for a restricted caller and exceeds the visit limit for its owner."""
-    from test_records_contention_drill import create_store_records
+    from test_collection_store_summary import sqlite_text
 
     from evermatter.collection_store import governance
     from evermatter.query_engine import runtime
@@ -197,7 +197,9 @@ def test_a_class_policy_decides_a_summary_once_for_each_kind_of_row(served, writ
     commit(writer, {SCAN: scan(LABELS["inherited"]),
                     walk: note(f"title: Harbour Scan\ntype: source\nexomem_id: {memory_refs.new_id()}\n")})
     with request_scope(OWNER):
-        summary = create_store_records(writer, "Clinic Log")
+        summary = "7d3f0c52-1b7e-4c7a-9a55-2f6f3f1f0a11"
+        text = sqlite_text(manifest_text()).replace(CID, summary).replace("title: Work", "title: Clinic Log")
+        writer.create_collection("Knowledge Base/Records/Clinic Log/_collection.md", text, why="log", scaffold=False)
         after = writer.inspect_collection(summary)["lifecycle_guards"]["expected_container_hash"]
         for source, titles in ((SCAN, ("Withheld 0", "Withheld 1")), (walk, [f"Open {n}" for n in range(6)])):
             after = writer.bulk_upsert_records(
