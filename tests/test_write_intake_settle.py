@@ -295,14 +295,19 @@ def test_an_agent_call_with_no_bound_login_is_not_the_owner(vault: Path, monkeyp
     """Defect: preparing and settling read the unbound principal as None, which skips the issuer check and
     admits the owner's stored details, so a code path that forgot to bind a login acted on the owner's saves."""
     monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
-    kept_ref, unknown_ref = _kept_remember(vault, 82), _unknown_remember(vault, 83)
+    kept_ref, other_ref = _kept_remember(vault, 82), _kept_remember(vault, 84)
+    unknown_ref = _unknown_remember(vault, 83)
 
-    with pytest.raises(OpError):
-        write_intake_settle.prepare(vault, kept_ref, "dismiss", None, "the person asked to drop it")
-    with pytest.raises(OpError):
-        write_intake_settle.prepare_dismissals(vault, [kept_ref, unknown_ref], "the person asked to drop them")
-    with pytest.raises(OpError):
-        write_intake_settle.prepare(vault, unknown_ref, "settle", "landed", "the note holds the save")
+    # Each call must fail as a save the caller cannot see; any other refusal would pass without the fix.
+    for call in (
+        lambda: write_intake_settle.prepare(vault, kept_ref, "dismiss", None, "the person asked to drop it"),
+        lambda: write_intake_settle.prepare_dismissals(vault, [kept_ref, other_ref], "the person asked to drop them"),
+        lambda: write_intake_settle.prepare(vault, unknown_ref, "settle", "landed", "the note holds the save"),
+        lambda: write_intake_redeem.redeem(vault, kept_ref, None),
+    ):
+        with pytest.raises(OpError) as refused:
+            call()
+        assert refused.value.code == "QUEUED_WRITE_NOT_FOUND"
 
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         rows = conn.execute("SELECT state, prepared_decision FROM intake ORDER BY id").fetchall()

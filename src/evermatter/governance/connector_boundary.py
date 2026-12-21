@@ -1018,6 +1018,7 @@ def require_write(
     current = ceiling.current if ceiling is not None else snapshot(root)
     folder = _capture_destination(current, path) if current is not None else None
     if ceiling is None and folder is None:
+        _require_views_kept(root, path, content)
         return
     refused = target_unavailable()
     # Portable aliases could expose hidden collision state. All writers use
@@ -1035,6 +1036,8 @@ def require_write(
     compiled = ceiling.compiled if ceiling is not None else policy.load(root)
     if content is not None and compiled.class_scope_ids and path.lower().endswith(".md"):
         _require_owner_removal(root, path, content)
+    # Checked after the scope admission, so the refusal never tells a writer what a page outside its scopes holds.
+    _require_views_kept(root, path, content)
 
     def admitted(target: str, *, authored: bool = False, **evidence) -> bool:
         try:
@@ -1095,6 +1098,25 @@ def _require_owner_removal(root: Path, path: str, content: bytes) -> None:
         return  # A new path has no stored labels to remove.
     if stored is not None:
         sensitivity_classes.require_owner_removal(root, _labels(stored), _labels(content), item=path)
+
+
+def _require_views_kept(root: Path, path: str, content: bytes | None) -> None:
+    """Refuse a write of a collection manifest page that changes a saved SQL view whose statement is withheld from the
+    writer, or that writes a SQL view's statement or read set (`sql_views.require_page_kept`). Collection-store
+    edit-back adopts such a page as the owner's revise, so this admission is the only check that sees who wrote it."""
+    from .. import vault
+    from ..query_engine import sql_views
+
+    if content is None or not sql_views.on_manifest(path):
+        return
+    try:
+        stored, _guard = vault.read_guarded_bytes(Path(root), Path(root) / path)
+    except FileNotFoundError:
+        stored = None  # a new manifest page keeps no view, and may bring none that no save wrote
+    except (OSError, ValueError):
+        raise target_unavailable() from None  # a stored view that cannot be read cannot be shown to be kept
+    sql_views.require_page_kept(root, None if stored is None else stored.decode("utf-8", "replace"),
+                                content.decode("utf-8", "replace"))
 
 
 def requirement_relative_path() -> str:
