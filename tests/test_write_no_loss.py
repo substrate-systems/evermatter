@@ -39,6 +39,7 @@ from evermatter import (
     write_intake,
     write_intake_access,
     write_intake_capacity,
+    write_intake_guard,
     write_intake_target,
 )
 from evermatter import server as server_module
@@ -505,12 +506,19 @@ def _kept_edit(vault: Path, leaf: dict, *, wire: dict | None = None) -> OpError:
     return error
 
 
+def _a_row_key(vault: Path) -> str:
+    """The record key of a real row, whose target and version the keep reads: its redeem lands once its id is filled."""
+    guards, _row_id = test_write_intake._record_a_draft_entry(vault, _ledger_declaring_a_status(vault))
+    return guards["item_key"]
+
+
 def test_an_edit_kept_by_a_key_alone_leaves_the_row_override_to_fill_and_says_where_its_id_is(vault: Path) -> None:
     """Defect: a redeem call that carried no row id could only meet the key refusal again."""
-    key = "11111111-2222-4333-8444-555555555555"
-    wire = {"collection": "Records/Repairs", "record": key, "changes": {"colour": "green"}, "why": "repainted"}
-    leaf = {"action": "update", "collection": "Records/Repairs", "item_id": key, "changes": {"colour": "green"},
-            "why": "repainted"}
+    key = _a_row_key(vault)
+    wire = {"collection": LEDGER_COLLECTION_PATH, "record": key, "changes": {"status": "published"},
+            "why": "correct an entry"}
+    leaf = {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_id": key,
+            "changes": {"status": "published"}, "why": "correct an entry"}
 
     error = _kept_edit(vault, leaf, wire=wire)
 
@@ -519,32 +527,59 @@ def test_an_edit_kept_by_a_key_alone_leaves_the_row_override_to_fill_and_says_wh
     assert "set `record` to the row's current id" in error.kept_fate
 
 
-def test_an_edit_sent_with_its_record_key_lands_when_the_offered_redeem_names_the_row_id(
-    vault: Path, monkeypatch,
+def _no_read_left(*_args, **_kwargs):
+    raise request_budget.ReadBudgetExhausted
+
+
+@pytest.mark.parametrize("unread", ["version", "target"])
+def test_a_kept_edit_whose_row_the_keep_could_not_read_offers_only_a_route_that_lands(
+    vault: Path, monkeypatch, unread: str,
 ) -> None:
-    """Defect (21 Dec 2026): an edit that named its row by its record key was kept with a redeem that asked for
-    the row's id, and that redeem, sent as offered, was refused as unverified: the offered route could not land."""
+    """Defect (21 Dec 2026): an edit sent with its row's record key was kept with a redeem that asked for the row's id.
+    The keep had read the row but not its version, so that redeem, sent as offered, was refused as unverified."""
+    mcp = _mcp(monkeypatch)  # before the first save: its graph workers would still own the lifetime a later server binds
     collection = _ledger_declaring_a_status(vault)
     guards, row_id = test_write_intake._record_a_draft_entry(vault, collection)
-    mcp = _mcp(monkeypatch)
+    sent = {"collection": collection, "record": guards["item_key"], "changes": {"status": "published"},
+            "why": "correct an entry"}
 
-    refused = _mcp_call(mcp, "edit_record", {"collection": collection, "record": guards["item_key"],
-                                             "changes": {"status": "published"}, "why": "correct an entry"})["error"]
+    with monkeypatch.context() as loaded:
+        # The keep's share of the bound runs out, as on a loaded vault: after it reads the row's target, or before.
+        if unread == "version":
+            loaded.setattr(write_intake_guard, "_current", _no_read_left)
+        else:
+            loaded.setattr(kept, "_KEY_SHARE", 0.0)
+        refused = _mcp_call(mcp, "edit_record", sent)["error"]
+
     assert refused["code"] == "INVALID_ARGUMENT"
-    offered = refused["kept"]["redeem"]
-    sent = offered["arguments"]["arguments"]
-    overrides = {field: row_id if value == kept.ROW_ID_SLOT else value for field, value in sent["overrides"].items()}
-    reply = _mcp_call(mcp, offered["tool"], {**offered["arguments"], "arguments": {**sent, "overrides": overrides}})
-
+    ref = refused["kept"]["ref"]
+    offered = refused["kept"].get("redeem")
+    shown = write_intake.read(vault, ref=ref)
+    assert ("redeem" in shown["queued_write"]) == (offered is not None)
+    if offered is None:
+        # A new edit replaces the kept save only where the keep read the row it targets.
+        step = kept.new_edit_sentence("record", replaces=unread == "version")
+        assert step in refused["message"] and step in shown["user_summary"]
+        reply = _mcp_call(mcp, "edit_record", {**sent, "record": row_id})
+    else:
+        call = offered["arguments"]["arguments"]
+        overrides = {field: row_id if value == kept.ROW_ID_SLOT else value
+                     for field, value in call.get("overrides", {}).items()}
+        reply = _mcp_call(mcp, offered["tool"], {**offered["arguments"], "arguments": {**call, "overrides": overrides}})
     assert "error" not in reply, reply
     (row,) = _send(_command("record_memory"), vault, {"action": "query", "collection": collection})["rows"]
     assert row["status"] == "published"
+    view = write_intake.read(vault, ref=ref)["queued_write"]
+    if offered is not None:
+        assert view["state"] == "applied", view
+    else:
+        assert view["superseded"] or kept.NEW_EDIT_REPLACES not in refused["message"], view
 
 
 def test_a_leaf_edit_named_by_its_item_key_alone_still_leaves_the_row_id_to_fill(vault: Path) -> None:
     """An edit that names its row by `item_key` alone states no version, so its redeem needs the row's id."""
-    leaf = {"action": "update", "collection": "Records/Repairs", "item_key": "bike-1",
-            "changes": {"colour": "green"}, "why": "repainted"}
+    leaf = {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_key": _a_row_key(vault),
+            "changes": {"status": "published"}, "why": "correct an entry"}
 
     error = _kept_edit(vault, leaf)
 
@@ -575,12 +610,12 @@ def test_an_edit_that_stated_a_version_is_kept_with_a_redeem_that_needs_no_slot(
 
 
 def _key_alone_edit(vault: Path) -> tuple[dict, str]:
-    """A refused `edit_record` that named its row by a record key alone, kept as the seam does."""
-    key = "11111111-2222-4333-8444-555555555555"
-    wire = {"collection": "Records/Repairs", "record": key, "changes": {"colour": "green"},
-            "why": "repainted"}
-    leaf = {"action": "update", "collection": "Records/Repairs", "item_id": key,
-            "changes": {"colour": "green"}, "why": "repainted"}
+    """A refused `edit_record` that named a real row by its record key alone, kept as the seam does."""
+    key = _a_row_key(vault)
+    wire = {"collection": LEDGER_COLLECTION_PATH, "record": key, "changes": {"status": "published"},
+            "why": "correct an entry"}
+    leaf = {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_id": key,
+            "changes": {"status": "published"}, "why": "correct an entry"}
     return wire, _kept_edit(vault, leaf, wire=wire).kept["ref"]
 
 
@@ -663,10 +698,9 @@ def test_an_edit_kept_with_its_row_as_key_alone_json_text_leaves_the_row_id_to_f
 ) -> None:
     """Defect: JSON text with the row's key alone states no version, yet its redeem asked for
     none."""
-    key = "11111111-2222-4333-8444-555555555555"
-    leaf = {"action": "update", "collection": "Records/Repairs",
-            "item_id": json.dumps({"record_id": key}), "changes": {"colour": "green"},
-            "why": "repainted"}
+    leaf = {"action": "update", "collection": LEDGER_COLLECTION_PATH,
+            "item_id": json.dumps({"record_id": _a_row_key(vault)}), "changes": {"status": "published"},
+            "why": "correct an entry"}
 
     error = _kept_edit(vault, leaf)
 

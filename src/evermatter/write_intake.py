@@ -4546,7 +4546,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     its row stays.
     """
     from . import write_intake_kept, write_intake_notice
-    from .write_intake_kept import GRACE_SECONDS, KEPT, fill_sentence, redeem_call
+    from .write_intake_kept import GRACE_SECONDS, KEPT, redeem_call
     from .write_intake_settle import NOT_LANDED_CODE, input_not_kept, unknown_step
 
     drainer = drainer_for(vault_root)
@@ -4667,6 +4667,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                                   f"{announced}")
                     kept_rows += conn.execute(
                         f"SELECT {columns}, intake.redeem_fill, "
+                        f"{write_intake_kept.offer_sql('intake')}, "
                         f"{write_intake_kept.overrides_not_kept_sql('intake')} AS overrides_not_kept "
                         f"{kept_source}{titles} {kept_where} "
                         "ORDER BY intake.seq DESC LIMIT ?",
@@ -4725,10 +4726,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         if row["later"]:
             save["later_save"] = True
         if row["state"] == KEPT:
-            save["redeem"] = redeem_call(save["ref"], row["redeem_fill"])
-            if row["redeem_fill"]:
-                save["fill"] = fill_sentence(row["redeem_fill"])
-            save.update(write_intake_kept.overrides_not_kept(row["overrides_not_kept"]))
+            save.update(write_intake_kept.offered(save["ref"], row))
         elif row["unresolved"]:
             # Every cell gives the same step, picked by the stored mark; no stored arguments are read (decision 7).
             save["committed"] = None
@@ -4952,7 +4950,7 @@ def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict
     Only a store that holds such a row has them, so a store from the previous release is never
     asked for them.
     """
-    from .write_intake_kept import KEPT_STATES, overrides_not_kept_sql
+    from .write_intake_kept import KEPT_STATES, offer_sql, overrides_not_kept_sql
 
     sequences = [row["seq"] for row in rows if row["state"] in KEPT_STATES]
     if not sequences:
@@ -4960,7 +4958,7 @@ def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict
     marks = ", ".join("?" for _ in sequences)
     return {kept["seq"]: kept for kept in conn.execute(
         "SELECT seq, attempt_count, superseded_at, redeem_fill, kept_custody, "
-        f"{overrides_not_kept_sql('intake')} AS overrides_not_kept, "
+        f"{offer_sql('intake')}, {overrides_not_kept_sql('intake')} AS overrides_not_kept, "
         "argument_digest IS NOT NULL AS holds, arguments IS NOT NULL AS input_kept, "
         "json_extract(outcome, '$.settled_by_resend') AS own_call "
         f"FROM intake WHERE seq IN ({marks})", sequences,
@@ -5027,10 +5025,7 @@ def _view(
             # The mark is said once, beside the redeem it concerns.
             view["error"].pop(write_intake_kept.OVERRIDES_NOT_KEPT, None)
         if kept["holds"] and not (row["unresolved_effect"] or row["error_code"] == write_intake_access.UNKNOWN_EFFECT):
-            view["redeem"] = write_intake_kept.redeem_call(view["ref"], kept["redeem_fill"])
-            if kept["redeem_fill"]:
-                view["fill"] = write_intake_kept.fill_sentence(kept["redeem_fill"])
-            view.update(write_intake_kept.overrides_not_kept(kept["overrides_not_kept"]))
+            view.update(write_intake_kept.offered(view["ref"], kept, replaced=view["superseded"]))
         # A failed row can still store its call without offering a redeem; the superseded
         # summary reads this, not the redeem's digest.
         view["input_kept"] = bool(kept["input_kept"])
@@ -5778,6 +5773,9 @@ def read(
             REDEEMING: "Being redeemed now, not confirmed yet.",
         }
         summary = summaries[view["state"]]
+        if view["state"] == KEPT and "next_step" in view:
+            # No redeem of it can land (`write_intake_kept.offer_sql`): its step is a new edit of its row.
+            summary = f"Not saved: the save was refused, and its input is kept. {view['next_step']}"
         if view.get("superseded"):
             if row["error_code"] == write_intake_access.UNKNOWN_EFFECT:
                 summary = "Superseded: the save is closed."
@@ -5786,7 +5784,7 @@ def read(
             elif kept is not None and (not kept["kept_custody"] or kept["own_call"]):
                 # Its own call landed: a failed row is closed only by its own call, and the settle
                 # marks a kept row whose identical resend applied. Nothing is left to do for it.
-                if kept["holds"]:
+                if "redeem" in view:
                     summary = ("Replaced: a later save to the same target went through, so nothing is "
                                "left to do for this one. Its input is still kept; the call below "
                                "redeems it only to put this version back.")
@@ -5799,6 +5797,8 @@ def read(
             else:
                 summary = ("Not saved: a later save to the same target replaced this one. Its input "
                            "is still kept, and the call below redeems it.")
+                if "redeem" not in view and view.get("input_kept"):
+                    summary = "Not saved: a later save to the same target replaced this one. Its input is still kept."
                 if view.get("input_kept") is False:
                     summary = ("Not saved: a later save wrote the same target. This save's input was "
                                "not kept.")
