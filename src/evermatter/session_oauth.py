@@ -568,9 +568,7 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
             result = await run_in_threadpool(
                 write_intake_settle.confirm, vault_root, transaction.link,
             )
-            response = write_intake_confirmation.page(
-                "Decision complete", result["user_summary"], status_code=200,
-            )
+            response = write_intake_confirmation.review_result(result)
         except OpError as error:
             response = self._review_stale(error)
         self._clear_consent_state_for_transaction(request, response, txn_id, include_legacy=False)

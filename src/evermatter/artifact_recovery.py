@@ -314,13 +314,15 @@ def _release(root: Path, copied: reserved_paths.GenericFileCopy, who, *, byte_pr
 
 
 def require_revision(
-    root: Path, who, copied: reserved_paths.GenericFileCopy, expected: tuple, *, byte_proofs: dict
+    root: Path, who, copied: reserved_paths.GenericFileCopy, expected: tuple, *, byte_proofs: dict,
+    additional_release: Callable[[reserved_paths.GenericFileCopy], bool] | None = None,
 ) -> None:
-    current = Context().run(_admission_revision, root, who, copied)
+    current = Context().run(_admission_revision, root, who, copied, check_access=additional_release is not None)
     if current != expected:
         raise RecoveryUnavailable
     # Run full release after the asynchronous origin check: grant expiry and purpose are live authority too.
-    if _release(root, copied, who, byte_proofs=byte_proofs, allow_capture=False) != expected:
+    if _release(root, copied, who, byte_proofs=byte_proofs, allow_capture=False,
+                additional_release=additional_release) != expected:
         raise RecoveryUnavailable
 
 
@@ -343,6 +345,13 @@ def require_retained_binding(root: Path, copied: reserved_paths.GenericFileCopy,
     copied = replace(copied, deadline=request_deadline())
     return _release(root, copied, who, byte_proofs={}, allow_capture=True, selected=descriptor["path"],
                     revalidate_closed=True, expected_descriptor=descriptor)
+
+
+def permits_pixels(root: Path, who, copied: reserved_paths.GenericFileCopy) -> bool:
+    """Apply the independent access floors for image pixels to an admitted original."""
+    path = copied.relative_path
+    return (not access.refuse_if_excluded(root, path)
+            and egress.content_permits(root, path, who, derived=True, artifact_copy=copied))
 
 
 def permits_restore_notice(root: Path, path: str, who, *, derived: bool = False) -> bool:
@@ -445,16 +454,18 @@ def stage(
 
                 try:
                     # The hold hashes an ordinary file under the deadline, and `_descriptor` refuses bytes
-                    # that differ from the binding. A pin taken here, or by a caller that passes
-                    # `materialize=False`, has already fetched an evicted file.
-                    hold = (partial(media_store.hold_original, restore=restore)
-                            if materialize and (canonical or background) else reserved_paths.hold_generic_file)
+                    # that differ from the binding. A lineage proof reads local bytes with no durable pin.
+                    hold = (
+                        media_store.hold_local_proof if not materialize
+                        else partial(media_store.hold_original, restore=restore) if canonical or background
+                        else reserved_paths.hold_generic_file
+                    )
                     held = stack.enter_context(
                         hold(root, path, recorded_sha256=recorded, deadline=deadline, strict_exit=strict_exit)
                     )
                 except reserved_paths.ReservedPathLeafError as error:
                     # A background hold already read pooled bytes through `open_original`.
-                    if canonical or background or error.code != "MISSING":
+                    if not materialize or canonical or background or error.code != "MISSING":
                         raise
                     # A pooled filing keeps no file at its logical path, so only its shared object holds the bytes.
                     # Only an object the pool already holds is read: an ordinary file that went missing is
@@ -468,7 +479,7 @@ def stage(
                     held = stack.enter_context(
                         media_store.hold_original(
                             root, path, recorded_sha256=recorded, deadline=deadline, strict_exit=strict_exit,
-                            restore=restore if materialize else media_store.RESTORE_LOCAL_ONLY,
+                            restore=restore,
                         )
                     )
                 descriptor = _descriptor(path, metadata, held)
@@ -687,7 +698,11 @@ def _https_base() -> str | None:
 def _link(base: str, token: str, expires: int) -> str:
     # A short id the serving process resolves; the full grant only where none can.
     link = download_links.shorten(token, expires) or token
-    return f"{base}/download?grant={quote(link, safe='')}"
+    return _link_url(base, link)
+
+
+def _link_url(base: str, grant: str) -> str:
+    return f"{base}/download?grant={quote(grant, safe='')}"
 
 
 def _derivative_target(root: Path, selected: str):
@@ -703,19 +718,31 @@ def _derivative_target(root: Path, selected: str):
         raise RecoveryUnavailable
     try:
         path, metadata = _resolve(root, selected)
+        # A link that fails the original's download check would be unusable from the start.
+        with request_scope(who):
+            if not egress.release_allows_download(root, path, principal=who):
+                raise ValueError(NO_DOWNLOAD_REASON)
     except (reserved_paths.ReservedPathLeafError, vault.VaultPathError, vault.FrontmatterError, OSError, UnicodeError) as error:
         raise RecoveryUnavailable from error
-    # A link that fails the original's download check would be unusable from the start.
-    with request_scope(who):
-        if not egress.release_allows_download(root, path, principal=who):
-            raise ValueError(NO_DOWNLOAD_REASON)
     return root_key, base, who, _recorded_descriptor(path, metadata)
+
+
+@dataclass(frozen=True)
+class BoxLink:
+    url: str
+    grant: str
+    expires: int
+    short_id: str | None
+
+    def publish(self) -> None:
+        if self.short_id is not None:
+            download_links.publish(self.short_id, self.grant, self.expires)
 
 
 def box_links(
     root: Path, selected: str, original_sha256: str, derivatives: Sequence[dict],
-) -> list[tuple[str, int]]:
-    """HTTPS links to exact PNG cuts of one readable original, one per `DERIVATIVE_KEYS` set, in order (design D1).
+) -> list[BoxLink]:
+    """Prepare HTTPS links to exact PNG cuts of one readable original, one per `DERIVATIVE_KEYS` set, in order (design D1).
 
     A link needs what the whole original's HTTPS link needs: the private signing authority and an HTTPS base URL.
     The grants name the identity that the original's companion records, so this reads no byte of the original:
@@ -729,7 +756,9 @@ def box_links(
     if cloud_cell.cloud_mode_enabled():
         raise RecoveryUnavailable
     root_key, base, who, descriptor = _derivative_target(root, selected)
-    if descriptor["sha256"] != original_sha256:
+    with request_scope(who):
+        possible = egress.preview_may_materialize(root, descriptor["path"], who)
+    if not possible or descriptor["sha256"] != original_sha256:
         raise RecoveryUnavailable
     links = []
     for derivative in derivatives:
@@ -737,7 +766,8 @@ def box_links(
             root_key, who, descriptor, deployment=deployment(root), delivery=upload_tokens.ARTIFACT_HTTPS,
             derivative=derivative,
         )
-        links.append((_link(base, token, expires), max(0, int(expires - time.time()))))
+        short_id = download_links.short_id()
+        links.append(BoxLink(_link_url(base, short_id or token), token, expires, short_id))
     return links
 
 

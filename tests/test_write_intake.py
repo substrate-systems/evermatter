@@ -774,7 +774,8 @@ def test_collection_setup_cleanup_does_not_confirm_an_append(vault, managers, dr
             write_intake._apply(vault, claim)
     write_intake.stop(vault)
     write_intake.start(vault)
-    recovered = claim_head(vault)
+    # Startup maintenance can hold the intake store while the drainer's claim is paused.
+    recovered = write_intake._with_store_retry(lambda: claim_head(vault))
     assert recovered.generation == claim.generation and recovered.commit_reached
     write_intake._apply(vault, recovered)
 
@@ -1206,7 +1207,7 @@ def test_unsettled_saves_stay_on_every_reply_until_they_settle(vault: Path, mana
     assert later["unsettled_writes"]["failed"] == 1
     assert "1 save from earlier is not confirmed" in later["user_summary"]
     assert "before you tell the user it is saved." in later["user_summary"]
-    assert write_intake_settle.DISMISSAL_OFFER in later["user_summary"]
+    assert later["unsettled_writes"]["summary"].count(write_intake_settle.DISMISSAL_GATHER) == 1
     assert "evermatter" not in later["user_summary"].split("before you tell the user it is saved.")[1]
     assert later["unsettled_writes"]["diagnostics"]["dismiss_command"] == "evermatter intake dismiss <ref>"
     recalled = _send(_command("activate_context"), vault, {"turn": "What changed in the rollout plan?"}, scope=None)
@@ -1439,6 +1440,8 @@ def test_a_source_can_be_accepted_when_another_sign_ins_refusal_arrives_during_t
     vault, tmp_path, drainer, monkeypatch,
 ):
     """A refused identical save can become visible after the next caller has fetched the attachment."""
+    # The product's 0.15 s receipt limit is not under test here; a loaded CI runner overran it.
+    monkeypatch.setattr(write_intake, "_ATTACHMENT_RECEIPT_SQL_SECONDS", 5.0)
     earlier, _ = _remote_owner(tmp_path, monkeypatch)
     earlier_record = write_intake.principal_record(earlier)
     caller, retry = _remote_owner(tmp_path, monkeypatch)
@@ -3183,6 +3186,56 @@ def test_a_busy_add_record_refuses_a_short_held_id_now_and_queues_a_full_one(
     assert _wait_for_state(vault, queued["queued_write"]["ref"], "failed")["error"]["code"] == "HELD_NOT_FOUND"
 
 
+def test_a_busy_episode_save_with_an_unregistered_sensitivity_class_is_refused_now_and_a_registered_one_queues(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect (2026-12-18): a recap that named a sensitivity class the registry does not hold, such as a near
+    spelling of a registered one, came back queued while another save was open and failed only at its replay."""
+    _writer, holder = managers
+    schema = (schema_module.load_source_schema(vault),)
+    episode = _command("episode_memory")
+    call = {"action": "record", "subject": "Harbour review", "summary": "A synthetic recap.",
+            "decided": ["Keep the schedule."], "sensitivity": ["financ"]}
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(episode, vault, call, injected=schema)
+    assert "SENSITIVITY_CLASS_UNKNOWN" in str(committed.value)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(episode, vault, call, scope="principal:session-b", injected=schema)
+        assert str(refused.value) == str(committed.value)
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+
+        queued = _send(episode, vault, {**call, "sensitivity": ["financial"]}, scope="principal:session-b",
+                       injected=schema)
+        assert queued["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_busy_create_entity_without_a_field_its_operation_requires_is_refused_before_queueing(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect (2026-12-18): an entity creation that left out its type queued while another save was open, because the
+    operation declared only its name as required, and the replay refused it for the missing type."""
+    _writer, holder = managers
+    connect = _command("connect_memory")
+    call = {"operation": "create-entity", "name": "Kestrel", "summary": "A synthetic concept named Kestrel."}
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(connect, vault, call, scope="principal:session-b")
+        assert "entity_type" in refused.value.message
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+
+        queued = _send(connect, vault, {**call, "entity_type": "concept"}, scope="principal:session-b")
+        assert queued["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
 def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path, managers):
     record = _command("record_memory")
     call = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",
@@ -3681,6 +3734,43 @@ def _queue_a_batch(vault: Path, holder, collection: str, rows: list[dict]) -> st
         })
     assert receipt["state"] == "queued", receipt
     return receipt["queued_write"]["ref"]
+
+
+def test_a_bulk_write_with_malformed_rows_behind_the_queue_is_refused_at_once_and_never_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: bare rows and rows with no source were queued, and the replay rejected every row only after the
+    vault freed up. A direct call keeps the writer's report of each row."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    record = _command("record_memory")
+    snapshot = _send(record, vault, {"action": "inspect", "collection": collection})["snapshot"]
+    plain = {
+        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+        "operation": "add", "category": "operating_constraint", "content": "A busy vault must not lose a save",
+    }
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        first = _send(_command("observe_memory"), vault, plain)
+    rows = [ledger_item(slug="entry-0"), {"item": ledger_item(slug="entry-1")}, {"item": ledger_item(slug="entry-2")}]
+    bare = {"action": "bulk_upsert", "collection": collection, "rows": rows, "why": "record a batch of entries",
+            "expected_container_hash": snapshot}
+    with pytest.raises(OpError, match=r"3 of 3 rows would be rejected .*INVALID_BULK_ROW: rows 0; SOURCE_REQUIRED: rows 1, 2"):
+        _send(record, vault, bare, scope="principal:session-b")
+    # Past what any writer takes; a file collection's lower limit is its writer's to refuse.
+    with pytest.raises(OpError) as oversized:
+        _send(record, vault, {**bare, "rows": rows * 167}, scope="principal:session-b")
+    assert (oversized.value.code, oversized.value.details["maximum"]) == ("BULK_UPSERT_TOO_MANY_ROWS", 500)
+    assert [item["ref"] for item in _queue_listing(vault)] == [first["queued_write"]["ref"]]
+    paused.set()
+    _wait_for_state(vault, first["queued_write"]["ref"], "applied")
+    _wait_for_drainer_recount(vault)
+    # Sent directly, with nothing queued, the same rows keep the writer's report of every row.
+    direct = _send(record, vault, bare, scope="principal:session-c")
+    assert direct["committed"] is False
+    assert [row["code"] for row in direct["rows"]] == ["INVALID_BULK_ROW", "SOURCE_REQUIRED", "SOURCE_REQUIRED"]
 
 
 def test_a_queued_batch_that_skips_a_refused_row_fails_naming_it_and_keeps_every_row(
@@ -6552,6 +6642,31 @@ def test_stateless_reads_only_disclose_explicit_owned_pending_receipts(vault, ma
     assert "cannot confirm" in result["user_summary"]
 
 
+def test_another_login_counts_a_kept_save_past_its_grace_with_the_failed_ones(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a kept save whose sender never came back reached no other login, because the count of other logins'
+    saves held failed rows only."""
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    fresh_login = replace(sender, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    remember = _command("remember")
+    uncited = {"content": "## Claim\n\nA derived conclusion.\n", "title": "Uncited claim", "note_type": "insight",
+               "status": "draft", "sources": ["Knowledge Base/Sources/Articles/uncaptured-original"]}
+    with pytest.raises((ValueError, OpError)) as refused:
+        _send(remember, vault, uncited, principal=sender)
+    assert refused.value.kept["ref"].startswith(write_intake.REF_PREFIX)
+    monkeypatch.setattr(write_intake_kept, "GRACE_SECONDS", -1)  # The sender's grace has passed.
+
+    other = _send(remember, vault, _remember_kwargs(vault, 48), principal=fresh_login)
+
+    assert other["unsettled_writes"]["diagnostics"]["other_logins_failed"] == 1
+    assert other["unsettled_writes"]["saves"] == []
+
+
 def test_another_login_sees_only_a_count_of_failed_saves(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -9279,3 +9394,145 @@ def test_a_save_to_a_missing_collection_title_follows_the_collection_a_save_in_f
         # The save in flight here is only listed, never committed, so the replay finds no collection and says so.
         failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
         assert failed["error"]["code"] == "INVALID_COLLECTION_PATH"
+
+
+@pytest.mark.parametrize(("changes", "code"), [
+    ({"priority": "normal"}, "INVALID_PLAN"),
+    ({"horizon": "later"}, "INVALID_PLAN"),
+    ({"status": "invented"}, "INVALID_PLAN"),
+    ({"kind": "initiative"}, "INVALID_PLAN_RELATION"),
+])
+def test_busy_file_plan_add_refuses_stable_planning_values(
+    vault, managers, drainer, monkeypatch, changes, code,
+):
+    _, holder = managers
+    plan = _command("plan_memory")
+    collection = _planning_collection(vault)
+    call = {
+        "action": "add", "collection": collection, "why": "plan the release",
+        "item": {"title": "Ship the release", "kind": "outcome", "status": "active",
+                 "commitment": "committed", "horizon": "week", **changes},
+    }
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as direct:
+        plan_memory(vault, **call)
+    assert direct.value.code == code
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as busy:
+            _send(plan, vault, call, scope="principal:session-b")
+        assert (busy.value.code, busy.value.message) == (direct.value.code, direct.value.message)
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+
+
+def test_busy_record_create_refuses_an_excluded_manifest_field(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    call = {
+        "action": "create", "manifest_path": LEDGER_COLLECTION_PATH, "why": "start a sample ledger",
+        "manifest_text": LEDGER_MANIFEST_TEXT.replace("  fields:\n", "  fields:\n    confidence:\n      type: number\n", 1),
+    }
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as direct:
+        commands.op_record_memory(vault, **call)
+    assert direct.value.code == "EXCLUDED_FIELD"
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as busy:
+            _send(_command("record_memory"), vault, call, scope="principal:session-b")
+        assert (busy.value.code, busy.value.message) == (direct.value.code, direct.value.message)
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+
+
+def test_busy_file_record_append_leaves_unknown_fields_and_bad_enum_for_replay(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    call = _status_call(collection, "append", "unlisted")
+    call["item"].update(actual="What happened", expected="What should happen")
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as direct:
+        commands.op_record_memory(vault, **{**call, "hold": False})
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("record_memory"), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+        ref = receipt["queued_write"]["ref"]
+        assert [item["ref"] for item in _queue_listing(vault)] == [first, ref]
+    finally:
+        paused.set()
+    failed = _wait_for_state(vault, ref, "failed")["error"]
+    assert failed["code"] == direct.value.code == "SCHEMA_UNKNOWN_FIELD"
+    assert failed["message"] == direct.value.message
+
+
+@pytest.mark.parametrize("spelling", ["path", "title", "ref", "path ref", "cold title"])
+def test_busy_evidence_supersession_names_save_evidence(
+    vault, corpus_cache_on, managers, drainer, monkeypatch, spelling,
+):
+    _, holder = managers
+    path = "Knowledge Base/Evidence/sample-recording.md"
+    memory_id = "1b7a99a7-6e8d-4c48-9e40-e94caf408fe3"
+    (vault / path).parent.mkdir(parents=True, exist_ok=True)
+    (vault / path).write_text(
+        f"---\ntitle: Sample recording\ntype: evidence\nexomem_id: {memory_id}\n---\n\nOriginal recording.\n",
+        encoding="utf-8",
+    )
+    if spelling == "ref":
+        from evermatter import freshness, memory_refs
+
+        assert freshness.rebaseline(vault)["vault"]
+        semantic_contract.build_corpus_context(vault)
+        assert memory_refs.owner_without_walk(vault, f"evermatter://memory/{memory_id}") == path
+    _warm_the_corpus(vault)
+    old_path = {
+        "path": path, "title": "Sample recording", "cold title": "Sample recording",
+        "ref": f"evermatter://memory/{memory_id}",
+        "path ref": "evermatter://vault/Knowledge%20Base/Evidence/sample-recording.md",
+    }[spelling]
+    call = {**_SUCCESSOR, "old_path": old_path}
+    with pytest.raises((ValueError, OpError)) as direct:
+        _send(_command("replace_memory"), vault, call)
+    with pytest.raises((ValueError, OpError)) as preview:
+        _send(_command("replace_memory"), vault, {**call, "validate_only": True})
+    assert _code_and_message(preview.value) == _code_and_message(direct.value)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        if spelling == "cold title":
+            find_module.evict_resolver_caches(vault)
+
+            def unexpected_lookup(*_args, **_kwargs):
+                pytest.fail("A busy supersession attempted a cold resolver snapshot")
+
+            with monkeypatch.context() as cold:
+                cold.setattr(find_module, "writer_resolver_snapshot", unexpected_lookup)
+                queued = _send(_command("replace_memory"), vault, call, scope="principal:session-b")
+            assert queued["state"] == "queued"
+            return
+        refusal = _refused_before_queueing(vault, "replace_memory", call, first=first)
+        code, message = _code_and_message(refusal)
+        assert (code, message) == _code_and_message(direct.value)
+        assert code == "INVALID_REPLACE" and "save_evidence" in message
+        assert "missing:" not in message and "old_path" not in message
+    finally:
+        paused.set()
+
+
+def test_public_read_and_edit_share_the_bare_filename_of_an_existing_page(vault, monkeypatch, tmp_path):
+    server = _mcp_server(monkeypatch, tmp_path)
+    stem = Path(_FLAG_PAGE).stem
+    edit = {"note": stem, "action": "replace_text", "old_text": "1%, 5%, 25%, 100%",
+            "new_text": "1%, 10%, 50%, 100%", "why": "Correct the cohort steps."}
+
+    async def run():
+        async with Client(server) as client:
+            before = await client.call_tool("read_page", {"page": stem}, raise_on_error=False)
+            assert edit["old_text"] in _reply_text(before), _reply_text(before)
+            written = await client.call_tool("edit_note", edit, raise_on_error=False)
+            assert not written.is_error and "error" not in written.structured_content, _reply_text(written)
+            after = await client.call_tool("read_page", {"page": stem}, raise_on_error=False)
+            assert edit["new_text"] in _reply_text(after), _reply_text(after)
+
+    asyncio.run(run())
+    assert edit["new_text"] in (vault / _FLAG_PAGE).read_text(encoding="utf-8")

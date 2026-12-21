@@ -16,6 +16,7 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 
 # Bounds memory if a client mints links in a loop; the oldest links go first.
 _MAX_LINKS = 4096
@@ -23,7 +24,7 @@ _MAX_LINKS = 4096
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{22}")
 
 _lock = threading.Lock()
-_links: dict[str, tuple[str, int]] = {}
+_links: OrderedDict[str, tuple[str, int]] = OrderedDict()
 _serving = False
 
 
@@ -33,19 +34,30 @@ def serve() -> None:
     _serving = True
 
 
+def short_id() -> str | None:
+    """Reserve a spelling without publishing a link that can displace an earlier one."""
+    return secrets.token_urlsafe(16) if _serving else None
+
+
 def shorten(grant: str, expires_at: int) -> str | None:
     """Return a new id for `grant`, or None when this process cannot resolve one."""
-    if not _serving:
-        return None
-    link_id = secrets.token_urlsafe(16)
+    if (link_id := short_id()) is not None:
+        publish(link_id, grant, expires_at)
+    return link_id
+
+
+def publish(link_id: str, grant: str, expires_at: int) -> None:
+    """Publish a short link once the response is ready to carry it."""
     now = int(time.time())
     with _lock:
-        for key in [key for key, (_, expiry) in _links.items() if expiry <= now]:
-            del _links[key]
-        while len(_links) >= _MAX_LINKS:
-            del _links[next(iter(_links))]
+        # Artifact grants have the same lifetime. Reap the expired prefix and let
+        # expand check expiry again for grants inserted out of issuance order.
+        while _links:
+            oldest = next(iter(_links))
+            if len(_links) < _MAX_LINKS and _links[oldest][1] > now:
+                break
+            del _links[oldest]
         _links[link_id] = (grant, expires_at)
-    return link_id
 
 
 def expand(presented: str) -> str | None:
@@ -54,6 +66,9 @@ def expand(presented: str) -> str | None:
         return presented
     with _lock:
         found = _links.get(presented)
-    if found is None or found[1] <= int(time.time()):
-        return None
-    return found[0]
+        if found is None:
+            return None
+        if found[1] <= int(time.time()):
+            del _links[presented]
+            return None
+        return found[0]

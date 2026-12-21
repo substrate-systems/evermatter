@@ -15,7 +15,6 @@ from . import request_budget
 _MAX_RENDERS = 4096
 _RENDERS: dict[bytes, tuple[str, str]] = {}
 _LOCK = threading.Lock()
-# Preparation and both publication checks share a quarter of the one-second save target.
 # Preparation and both publication checks share this slice of the save budget.
 _VERIFY_SECONDS = 0.25
 _READERS = threading.BoundedSemaphore(2)
@@ -155,7 +154,7 @@ class LineageCheck:
             revisions = []
             with store_read.request_snapshot(self.root, holder="image_lineage"), artifact_recovery.stage(
                 self.root, path, self.who, expected_sha256=self.claim["original_sha256"],
-                materialize=False, bound_revision=revisions,
+                materialize=False, strict_exit=True, bound_revision=revisions,
             ) as (held, descriptor):
                 parent = originals.bound_companion(self.root, path)
                 if held.relative_path != path or parent is None or duplicates.withheld(self.root, parent[0]):

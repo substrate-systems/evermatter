@@ -4264,11 +4264,16 @@ class StoreServer:
         then sends a store request waits for this thread, while this thread waits for the command's
         boundary, and only the boundary timeout would end either wait. In this scope, a tick that
         has not starved stops waiting when any request is queued. A starved tick, whose turn is due
-        even beside requests, stops only for a request from the boundary's holder. A tick that waits
+        even beside requests, stops at once for a request from the boundary's holder. For any other
+        request it keeps its wait for one slice (``derivation.SLICE_SECONDS``) after the request queued:
+        stopping at once could keep a starved tick from ever running, and waiting the hold out would
+        keep every save behind it for up to the boundary timeout. A tick that waits
         while it checks out the store, starved or not, also stops once something drains the store's
         borrowers: a publication step, a handoff, or a retire, such as the boundary holder's. The tick
         then ends with its due time unchanged, so it runs again after the request or the drain.
         """
+        from ..vault_store import derivation
+
         starved = self._starved(name, time.monotonic())
         manager, thread = self.manager, threading.get_ident()
 
@@ -4281,7 +4286,9 @@ class StoreServer:
                     or (self.runtime is not None and self.runtime._retire_drain_until is not None)):
                 return True
             with self._condition:
-                return any(not starved or request.thread == holder for request in self._requests)
+                patience = time.monotonic() - derivation.SLICE_SECONDS
+                return any(not starved or request.thread == holder or (request.queued_at or patience) <= patience
+                           for request in self._requests)
 
         try:
             with self._competing_maintenance(name), mutation_lock.ending_waits(waited_on):

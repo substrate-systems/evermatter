@@ -348,7 +348,12 @@ def test_a_write_through_a_floored_command_decides_on_the_policy_it_finds(
     monkeypatch.setattr(writer_lease, "get_manager", lambda: Manager())
     with library_scope(), backend_writer(vault):
         writer_lease.invoke_command(
-            replace(connect, leaf=leaf), vault, operation="create-entity", name="Example"
+            replace(connect, leaf=leaf),
+            vault,
+            operation="create-entity",
+            name="Example",
+            entity_type="concept",
+            summary="An example entity for the policy check.",
         )
 
     assert seen == [(True, False)]

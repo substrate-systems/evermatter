@@ -1029,6 +1029,8 @@ def dispatch(
     if action == "manifest_text":
         current, text = writer.manifest_text(args["collection"])
         return True, (current, text, writer.created_automatically(current.collection_id))
+    if action == "held_values":
+        return True, writer.held_values(args["collection"], args["held"], args["name"])
     if action == "edited_values":
         # The stored values of the item an update names at its guards, for a facade that judges the update's
         # whole item before it changes the manifest (`plan_memory`'s window fields); None when the guards moved.

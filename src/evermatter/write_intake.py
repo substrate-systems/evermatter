@@ -4450,11 +4450,21 @@ def _plural(count: int, one: str, many: str) -> str:
 
 
 def _listed_tool(command: str) -> str:
-    """The tool that the serving surface lists for a command, never the internal command name."""
+    """The tools that the serving surface lists for a command, never the internal command name.
+
+    A row keeps its command, not its operation, and a command can reach the person through several tools (a
+    relation decision and an entity creation share one). Naming only the first would label a creation with the
+    tool of the decision, so every carrier is named, as `capabilities.active_tools_text` does for prose.
+    """
     from . import capabilities
 
-    tools = capabilities.active_tools(command, "write")
-    return tools[0] if tools else capabilities.NO_LISTED_TOOL
+    return capabilities.active_tools_text(command, "write")
+
+
+_LATER_SAVE_CHECK = (
+    "Check the target against the person's latest requested result. A correction can change the failed save's values. "
+    "Send only what is missing from the requested result."
+)
 
 
 def _later_save_next_step(count: int) -> str:
@@ -4463,12 +4473,10 @@ def _later_save_next_step(count: int) -> str:
     from . import capabilities
 
     route = capabilities.active_call_text("review_memory", {"mode": MODE})
-    return (f"Read what {_plural(count, 'it', 'each one')} carried with {route} and its ref, check that the "
-            f"target holds it before you tell the user {_plural(count, 'it is', 'they are')} saved, and send "
-            "only what is missing again.")
+    return f"Read what {_plural(count, 'it', 'each one')} carried with {route} and its ref. {_LATER_SAVE_CHECK}"
 
 
-def _unsettled_sentence(names: list[str], own: int, own_failed: int,
+def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
                         later_names: Sequence[str] = (), later: int = 0) -> str:
     """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics."""
@@ -4504,11 +4512,10 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int,
         each = _plural(kept, "it", "each one")
         sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
                          f"named, then redeem {each} with the call in its entry.")
-    if own_failed and not cloud:
-        # The agent prepares a dismissal and only the person confirms it; the local command is in the diagnostics.
-        from .write_intake_settle import DISMISSAL_OFFER
+    if can_gather and not cloud:
+        from .write_intake_settle import DISMISSAL_GATHER
 
-        sentences.append(DISMISSAL_OFFER)
+        sentences.append(DISMISSAL_GATHER)
     return " ".join(sentences)
 
 
@@ -4587,6 +4594,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                       else write_intake_notice.Retirement.none(time.time()))
             failed_rows, queued_rows, kept_rows = [], [], []
             own_failed, own_queued, own_kept, own_later = 0, 0, 0, 0
+            # The caller's kept saves past their grace, retired ones too: the other-login count must not take them.
+            own_kept_all = 0
             # The caller's retired failed saves, those of them a later save answered, and its retired kept saves.
             retired_failed, retired_later, retired_kept = 0, 0, 0
             for scope in scopes:
@@ -4646,12 +4655,25 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                         "ORDER BY intake.seq DESC LIMIT ?",
                         (scope, told_before, *since, _UNSETTLED_LIMIT),
                     ).fetchall()
-                    own_kept += conn.execute(
+                    announced_kept = conn.execute(
                         f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before, *since),
+                    ).fetchone()[0]
+                    own_kept += announced_kept
+                    own_kept_all += announced_kept if not announced else conn.execute(
+                        f"SELECT COUNT(*) {kept_source} {kept_where.removesuffix(announced)}", (scope, told_before),
                     ).fetchone()[0]
             all_failed = conn.execute(
                 "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
             ).fetchone()[0]
+            # Another login's kept save past its grace waits on a sender who may never return, so it counts
+            # with the failed ones. The partial index holds only open kept rows, which the cell cap bounds.
+            all_kept = 0
+            if conn.execute("SELECT 1 FROM intake_receipt_counts WHERE state = ? AND n > 0", (KEPT,)).fetchone():
+                all_kept = conn.execute(
+                    "SELECT COUNT(*) FROM intake INDEXED BY intake_kept_grace "
+                    f"WHERE state = '{KEPT}' AND superseded_at IS NULL AND COALESCE(told_at, 0) <= ?",
+                    (told_before,),
+                ).fetchone()[0]
             older_own, older_unresolved = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
             own_failed += older_own
     except FileNotFoundError:
@@ -4659,7 +4681,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     except Exception:  # noqa: BLE001 - an unreadable intake is a visible unknown and never fails the reply
         log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
         return dict(_UNKNOWN_UNSETTLED)
-    others = max(0, all_failed - own_failed - older_unresolved)
+    others = max(0, all_failed - own_failed - older_unresolved) + max(0, all_kept - own_kept_all)
     # After `others`, which subtracts the caller's every failed save from the store's: a retired one is no other's.
     own_failed = max(0, own_failed - retired_failed)
     own_later = max(0, own_later - retired_later)
@@ -4672,8 +4694,14 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     rows = (sorted(failed_rows, key=lambda row: -row["seq"])
             + sorted(kept_rows, key=lambda row: -row["seq"])
             + sorted(queued_rows, key=lambda row: row["seq"]))
+    from .write_intake_settle import shared_dismissal_allowed
+
     saves = []
+    can_gather = False
     for row in rows[:_UNSETTLED_LIMIT]:
+        can_gather |= row["state"] in (FAILED, KEPT) and shared_dismissal_allowed(
+            row["error_code"], row["commit_reached"],
+        )
         save = {"ref": ref_for(row["id"]), "state": row["state"],
                 **({"title": row["title"]} if isinstance(row["title"], str) and row["title"].strip()
                    else {"command": _listed_tool(row["command"])})}
@@ -4706,7 +4734,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     summary = _unsettled_sentence(
         [names[save["ref"]] for save in saves
          if save["state"] != KEPT and not (later and save.get("later_save"))],
-        own - later, own_failed,
+        own - later, can_gather,
         [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
         later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
     )
@@ -5749,8 +5777,7 @@ def read(
                                "not kept.")
         if later:
             view.update(later_save=True)
-            summary = ("The queued save failed, and a later save wrote the same target. Check that the target holds "
-                       "what the arguments below carry, and send only what is missing.")
+            summary = f"The queued save failed, and a later save wrote the same target. {_LATER_SAVE_CHECK}"
         if view.get("fill") and view["state"] == KEPT:
             summary += f" {view['fill']}"
         if view["state"] == QUEUED and row["commit_reached"]:
@@ -5950,7 +5977,7 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
                     "`evermatter intake dismiss <ref> --effect-checked` before sending it again.",
                 )
             pins = write_intake_pins.held_by(conn, intake_id)
-            kept_inputs = delete_row(conn, intake_id)
+            kept_inputs = delete_rows(conn, intake_id)
     except FileNotFoundError:
         raise OpError(
             "QUEUED_WRITE_NOT_FOUND", f"no queued save {intake_id}", "List saves with `evermatter intake list`."
@@ -5961,11 +5988,13 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
     return {"dismissed": ref_for(intake_id)}
 
 
-def delete_row(conn: sqlite3.Connection, intake_id: str) -> bool:
-    """Delete one save inside the caller's write transaction.
+def delete_rows(conn: sqlite3.Connection, *intake_ids: str) -> bool:
+    """Delete the named saves inside the caller's write transaction.
 
     Returns True when kept originals may need release.
     """
+    if not intake_ids:
+        return False
     _add_retry_indexes(conn)
     kept_inputs = conn.execute(
         "SELECT 1 FROM sqlite_schema WHERE name = 'intake_input_preparations'"
@@ -5976,7 +6005,8 @@ def delete_row(conn: sqlite3.Connection, intake_id: str) -> bool:
         from .write_intake_inputs import install_release
 
         install_release(conn)
-    conn.execute("DELETE FROM intake WHERE id = ?", (intake_id,))
+    marks = ", ".join("?" for _ in intake_ids)
+    conn.execute(f"DELETE FROM intake WHERE id IN ({marks})", intake_ids)
     return kept_inputs
 
 
