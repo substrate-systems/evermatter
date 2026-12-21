@@ -161,8 +161,12 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
         "current_values": visible,
         "withheld_fields": [*withheld, *(field for field in values if field not in visible)],
     }
+    # A later save supersedes an open row by the target that its keep recorded, once: a row kept with no
+    # target, or one already superseded, is replaced by no new edit.
+    replaceable = kept.target is not None and None not in kept.target and not kept.superseded
     error.kept_fate = (  # type: ignore[attr-defined]
-        "This save stays kept; its reference is in `kept`. A new edit of the row replaces it.")
+        "This save stays kept; its reference is in `kept`."
+        + (" A new edit of the row replaces it." if replaceable else ""))
     error.kept_diagnostics = {  # type: ignore[attr-defined]
         "kept_state": "kept", "attempts": kept.attempts,
     }
@@ -182,6 +186,8 @@ class Kept:
     guard: Mapping[str, Any] | None
     #: The refused call's leaf fields, before the redeem's overrides.
     original: Mapping[str, Any]
+    #: A later save wrote the row's target after it was kept.
+    superseded: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,8 +232,9 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
     guards = kept.guard or _stated(custody, kept.original) or {}
     if not guards:
         # The keep recorded no version, so the merged call's own row id or guards hold the edit,
-        # as they hold a direct one: the leaf refuses a changed row inside the commit.
-        stated = _stated(custody, leaf)
+        # as they hold a direct one: the leaf refuses a changed row inside the commit. A superseded
+        # row is known to have changed since, and no version shows which values came after the keep.
+        stated = None if kept.superseded else _stated(custody, leaf)
         if stated is None:
             raise changed(vault_root, kept, _current(vault_root, custody, leaf, _fields(custody, kept.original)),
                           unverified=True)

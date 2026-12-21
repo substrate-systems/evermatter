@@ -206,6 +206,36 @@ def test_a_record_key_redeem_whose_keep_read_no_version_is_held_to_the_filled_id
     assert _rows(vault) == [("applied", 1, 0)]
 
 
+def test_a_superseded_record_key_edit_whose_keep_read_no_version_is_not_redeemed_over_the_later_save(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: the row's current id let a superseded edit with no recorded version overwrite the later save.
+
+    A later save is known to have written the row, and no recorded version shows which values came after the keep.
+    """
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    record_key = _ledger_rows(mcp)["quarterly-note"]["record_id"]
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError("the keep-time read failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(write_intake_target, "find_row", unreadable)
+        ref = _keep_ledger_edit(mcp, record_key)
+    newer = _mcp_call(mcp, "edit_record", _ledger_edit(added["id"], 50))
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT superseded_at IS NOT NULL FROM intake").fetchall() == [(1,)]
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"record": newer["id"], "options": None}))["error"]
+
+    assert error["code"] == "KEPT_SAVE_TARGET_UNVERIFIED"
+    assert error["kept"]["current_values"] == {"word_count": 50}
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 50
+    assert _rows(vault) == [("kept", 1, 1)]
+
+
 def test_a_refused_record_key_edit_keeps_the_supplied_version_in_its_retry(vault, monkeypatch):
     setup_ledger_collection(vault)
     mcp = _mcp(monkeypatch)

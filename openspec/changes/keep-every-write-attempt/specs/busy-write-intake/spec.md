@@ -719,7 +719,7 @@ An `update` row SHALL record its resolved target and guard values. A redeem that
 
 ### Requirement: A collection-row redeem whose keep read no version is held to the version its call states
 
-Where the keep's read failed, a kept `edit_record` or `edit_plan_item` records no version and may record no target. Its redeem SHALL read the kept call's target key at redeem time, and SHALL write nothing where that read fails. It SHALL hold the edit to the version that the kept call states, else to the one that the merged call states, such as the filled row id, and the leaf's guard SHALL refuse a stale one inside the commit. A redeem whose calls state no version SHALL write nothing.
+Where the keep's read failed, a kept `edit_record` or `edit_plan_item` records no version and may record no target. Its redeem SHALL read the kept call's target key at redeem time, and SHALL write nothing where that read fails. It SHALL hold the edit to the version that the kept call states, else, unless a later save superseded the row, to the one that the merged call states, and the leaf's guard SHALL refuse a stale one inside the commit. Otherwise it SHALL write nothing.
 
 #### Scenario: A filled row id lands when the keep read no version
 
@@ -747,6 +747,13 @@ Where the keep's read failed, a kept `edit_record` or `edit_plan_item` records n
 - **WHEN** a kept `edit_record` named its row by a versioned id, and the keep could not read the row
 - **AND** the agent redeems it with a corrected value
 - **THEN** the edit commits on that version while the row is unchanged, and writes nothing once another save changed it
+
+#### Scenario: A filled row id does not redeem a superseded row whose keep read no version
+
+- **WHEN** a kept `edit_record` named its row by its record id, and the keep recorded the row's target but could not read its version
+- **AND** a later save to that row superseded the kept row, and the agent redeems it with `record` set to the row's current versioned id
+- **THEN** nothing is written, the later save's values stay, and the reply says that Evermatter could not verify the version of this kept save
+- **AND** the row stays kept
 
 ### Requirement: A redeem never turns a key into a version
 

@@ -194,7 +194,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 # The resend index already holds the canonical key for these binders.
                 target = taken.target
             kept = write_intake_guard.Kept(
-                ref, taken.title, taken.attempts, target, taken.guard, original_leaf or {},
+                ref, taken.title, taken.attempts, target, taken.guard, original_leaf or {}, taken.superseded,
             )
             held = write_intake_guard.hold(vault_root, custody, leaf, kept)
             leaf = held.leaf
@@ -348,6 +348,7 @@ class _Taken:
         self.title = row["title"]
         self.read_first = bool(row["read_first"])
         self.target = (row["target_collection"], row["target_item"])
+        self.superseded = row["superseded_at"] is not None
         target = json.loads(row["resolved_target"]) if row["resolved_target"] else None
         self.resolved_target = (target[0], target[1]) if (
             isinstance(target, list) and len(target) == 2 and all(isinstance(part, str) for part in target)
@@ -438,7 +439,7 @@ def _take(
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
                     "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, "
-                    "target_item, resolved_target, "
+                    "target_item, resolved_target, superseded_at, "
                     f"scope, file_states, resolved_guard, {title} AS title, {write_intake_kept.unknown_columns(conn)}"
                     # A superseded unknown save keeps its unknown code in the `kept` state: no redeem runs it either.
                     f"({unresolved} OR error_code IS '{write_intake_kept.OUTCOME_UNKNOWN}') AS unresolved "
