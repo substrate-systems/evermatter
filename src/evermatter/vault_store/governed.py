@@ -309,16 +309,16 @@ def recovery_turns(
                         break
                     group = group[completed:] or list(islice(pending, limit))
                     yield True
+            except (projector.BoundaryBusy, projector.StoreNotServed):
+                pass  # Contention, not a failed proof: parking would back a ready page off for up to the park cap.
             except receipts.RecoveryChanged:
                 raise  # A concurrent receipt is ordinary traffic: the caller retries soon, with its own bound.
-            except Exception as error:  # noqa: BLE001 - parks, then raises all but a busy store, which only waits
+            except Exception:
                 # An error that ends the proof parks no page of its own (`_classified` parks only the pages that
                 # the proof judged), so each idle poll would build the whole proof again. Park the pages it was for.
                 for path, _ in ready:
                     park(path)
-                if not isinstance(error, (projector.BoundaryBusy, projector.StoreNotServed)):
-                    raise
-                # The markers stay staged until their park ends.
+                raise
             del proof
         yield False
 

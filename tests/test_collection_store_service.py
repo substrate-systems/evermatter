@@ -4526,6 +4526,17 @@ def test_an_inventory_while_only_the_owner_can_clear_the_refusal_names_it_and_sa
     assert again == inventory
 
 
+def test_a_store_retired_on_this_host_does_not_tell_the_caller_that_only_the_owner_can_clear_it(tmp_path, monkeypatch):
+    """Defect: a retired store's notice said only the owner could clear it and not to retry, but it clears by
+    itself once the vault's export reaches this host."""
+    from evermatter.collection_store import preview
+
+    monkeypatch.setattr(runtime, "opening_refusal", lambda _root: (True, admission.RETIRED))
+    notice = preview.unserved_notice(tmp_path)
+    assert admission.RETIRED in notice and "same call again later" in notice
+    assert "only the owner" not in notice and preview.is_unserved_notice(notice)
+
+
 def test_served_field_release_and_summary_use_canonical_authority_without_preview_binding(service):
     """Public reads or governance that fall through to physical C bytes outside an explicit preview binding."""
     import yaml

@@ -1200,7 +1200,8 @@ COORDINATION_REQUIRED = "COLLECTION_STORE_COORDINATION_REQUIRED"
 COORDINATION_SETUP = ("configure the single-host writer-lease coordinator, as docs/deployment.md describes under "
                       "\"Single-host writer lease\"")
 #: The refusals of opening the store that no retry clears: each waits on a step that only the owner takes.
-OWNER_ONLY_REFUSALS = frozenset({ADOPTION_REQUIRED, RETIRED, COORDINATION_REQUIRED})
+#: RETIRED is not one: it clears by itself once the vault's export reaches this host.
+OWNER_ONLY_REFUSALS = frozenset({ADOPTION_REQUIRED, COORDINATION_REQUIRED})
 
 
 def coordination_required(operation):

@@ -966,9 +966,9 @@ def entity_candidate_by_ref(
     wanted = review_state_module.parse_review_ref(reference)
     # An entity candidate's id is partitioned by its identity, so a ref that a page's own check
     # reproduces is no candidate: say so without the whole-vault pass that would say the same.
-    if _item_from_projection(vault_root, wanted, None, today=today) is not None:
-        raise _no_entity_candidate(reference)
-    with _whole_lookup(vault_root):
+    with _whole_lookup(vault_root):  # the page check reads under the budget too, so its stop refuses as warming
+        if _item_from_projection(vault_root, wanted, None, today=today) is not None:
+            raise _no_entity_candidate(reference)
         return _entity_candidate(vault_root, wanted, reference, expected_fingerprint, today)
 
 
@@ -1123,13 +1123,13 @@ def _whole_lookup(vault_root: Path) -> Iterator[None]:
 
 
 def _about(seconds: float) -> str:
-    """A wait in the unit a person reads: minutes up to two hours, then hours."""
+    """A wait in the unit a person reads, after "in": minutes up to two hours, then hours."""
     minutes = round(seconds / 60)
     if minutes < 1:
         return "under a minute"
     if minutes < 120:
-        return f"{minutes} minute{'' if minutes == 1 else 's'}"
-    return f"{round(seconds / 3600)} hours"
+        return f"about {minutes} minute{'' if minutes == 1 else 's'}"
+    return f"about {round(seconds / 3600)} hours"
 
 
 def _queues_warming(vault_root: Path) -> OpError:
@@ -1164,24 +1164,28 @@ def _queues_warming(vault_root: Path) -> OpError:
         summary, fix, retry = (
             "That review item could not be opened in time.",
             "Retry the same call with the same arguments.",
-            True,
+            _QUEUES_WARMING_RETRY_MS,
         )
     elif coming:
         why = "A review pass is running or due now, and the lookup answers at once when it finishes."
         summary = "That review item could not be opened yet. A background review of your memory is under way."
-        fix, retry = "Retry the same call with the same arguments.", True
+        fix, retry = "Retry the same call with the same arguments.", _QUEUES_WARMING_RETRY_MS
     else:
         wait = _about(reading.next_pass_in or 0.0)
         ended = {
             review_pass.ABANDONED: "The last review pass was abandoned at its time limit",
             review_pass.FAILED: "The last review pass failed",
+            review_pass.STALE: "The held review pass predates the latest change",
         }.get(reading.state, "No review pass is held")
-        why = f"{ended}. The next can start in about {wait}."
+        why = f"{ended}. The next can start in {wait}."
         summary = (
             "That review item could not be opened yet. "
-            f"The next background review of your memory can start in about {wait}."
+            f"The next background review of your memory can start in {wait}."
         )
-        fix, retry = "Retry the same call with the same arguments after that time.", False
+        fix = "Retry the same call with the same arguments after that time."
+        # A pass due within a minute is worth one timed retry; an agent is not asked to wait out a longer one.
+        due = reading.next_pass_in
+        retry = max(_QUEUES_WARMING_RETRY_MS, round(due * 1000)) if due is not None and due < 60 else None
     return OpError(
         "REVIEW_QUEUES_WARMING",
         f"{lead} {why}",
@@ -1189,7 +1193,7 @@ def _queues_warming(vault_root: Path) -> OpError:
         details={
             "user_summary": summary,
             "diagnostics": {"review_pass": pass_state},
-            **({"retry_after_ms": _QUEUES_WARMING_RETRY_MS} if retry else {}),
+            **({"retry_after_ms": retry} if retry is not None else {}),
         },
     )
 
