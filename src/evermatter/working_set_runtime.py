@@ -544,6 +544,7 @@ def held_session_generation(block: Mapping[str, Any] | None) -> str | None:
 
     A `ready`, `partial` or `unchanged` block names what the caller now holds.
     """
+    # nosemgrep: ep-word-membership -- closed session block states that name what the caller holds
     if isinstance(block, Mapping) and block.get("state") in ("ready", "partial", "unchanged"):
         return block.get("generation")
     return None
