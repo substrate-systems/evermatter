@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
+import os
+import sqlite3
+import time
+from pathlib import Path
+
 import pytest
 
-from evermatter import deferred_index, extract, media_jobs, media_worker, preserve, provenance
+from evermatter import (
+    deferred_index,
+    extract,
+    media_jobs,
+    media_processing,
+    media_worker,
+    preserve,
+    provenance,
+)
 
 
 def _pending_job(vault, *, durable: bool):
@@ -183,9 +196,97 @@ def test_parent_does_not_call_changed_binary_a_foreign_completed_extraction(vaul
     job.binary_path.write_bytes(b"new binary")
     latest = job.sidecar_path.read_bytes()
     worker._drain_parent_results()
+    # The transcript written meanwhile stays, and the result of the old bytes ends only the stage that it holds.
     assert job.sidecar_path.read_bytes() == latest
-    assert store.get(job.id).do_ocr
-    assert store.get(job.id).state == media_jobs.FAILED
+    assert store.pending_result_count() == 0
+    assert store.get(job.id) is None
+
+
+@pytest.mark.parametrize("original", ["replaced", "unreadable"])
+def test_a_failure_of_older_bytes_never_ends_the_job_of_the_current_original(vault, monkeypatch, original):
+    """Defect: a failure computed from an original that was then replaced reached the new original's page, and nothing
+    read the new bytes. The page must wait, and the job must run again on the original as it is."""
+    stored = preserve.preserve_bytes(
+        vault, scope="Rental", category="documents", filename="lease.pdf", data=b"first pdf bytes"
+    )
+    binary, sidecar = vault / stored.path, vault / stored.sidecar_path
+    store = media_jobs.MediaJobStore(vault)
+    store.enqueue(media_jobs.MediaJob(binary_path=binary, sidecar_path=sidecar, media_type="pdf"))
+    job = store.claim_next()
+    assert job is not None
+    before = sidecar.read_text(encoding="utf-8")
+    assert store.record_result(
+        job, kind="failure", sidecar_before_hash=media_worker.content_hash(before),
+        sidecar_before_evidence_version=media_worker._basis_version_or_none(before),
+        binary_identity=media_worker._result_binary_identity(media_worker._binary_identity(binary)),
+        payload={"error": "decoder failed", "next_action": "replace the file"},
+        terminal_state=media_jobs.FAILED,
+    )
+    if original == "replaced":
+        binary.write_bytes(b"second pdf bytes")
+        media_processing.reconcile_media(vault, binary)  # renders the page for the new bytes
+    else:
+        binary.unlink()
+
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    worker._drain_parent_results()
+
+    page = sidecar.read_text(encoding="utf-8")
+    assert "decoder failed" not in page and "processing_state: pending" in page
+    waiting = store.get(job.id)
+    assert waiting is not None and waiting.state == media_jobs.PENDING and waiting.do_ocr
+    with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
+        ledger.execute("UPDATE jobs SET retry_at = NULL")  # the wait before the next claim has passed
+    if original == "unreadable":
+        binary.write_bytes(b"first pdf bytes")  # the original is back, as a sync restores it
+    monkeypatch.setattr(extract, "extract_text", lambda path, **_kwargs: extract.ExtractResult(
+        text=f"Read from {Path(path).read_bytes().decode()}.", media_type="pdf", engine="test"))
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1) == 0
+    worker._drain_parent_results()
+    page = sidecar.read_text(encoding="utf-8")
+    current = "second pdf bytes" if original == "replaced" else "first pdf bytes"
+    assert f"Read from {current}." in page and "processing_state: completed" in page
+
+
+@pytest.mark.parametrize("original", ["replaced", "unreadable"])
+def test_an_original_that_changes_under_every_run_ends_its_job_failed_on_the_page(vault, monkeypatch, original):
+    """Defect: a result whose original changed, or could not be read, sent its job back at once, with no wait and no
+    bound, so the page said pending for good. Each return must wait, and after the last one the page and the job must
+    say that the job failed, and why."""
+    stored = preserve.preserve_bytes(
+        vault, scope="Rental", category="documents", filename="lease.pdf", data=b"pdf bytes 0"
+    )
+    binary, sidecar = vault / stored.path, vault / stored.sidecar_path
+    store = media_jobs.MediaJobStore(vault)
+    store.enqueue(media_jobs.MediaJob(binary_path=binary, sidecar_path=sidecar, media_type="pdf"))
+    monkeypatch.setattr(extract, "extract_text", lambda path, **_kwargs: extract.ExtractResult(
+        text=f"Read from {Path(path).read_bytes().decode()}.", media_type="pdf", engine="test"))
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+
+    for run in range(1, media_jobs.STALE_RESULT_RETURNS + 2):
+        assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1) == 0
+        if original == "replaced":
+            binary.write_bytes(f"pdf bytes {run}".encode())  # a sync rewrites the file after each read
+        else:
+            binary.unlink()
+        worker._drain_parent_results()
+        if original == "unreadable":
+            binary.write_bytes(b"pdf bytes 0")
+        [job] = media_jobs.status(vault)["jobs"]
+        if run > media_jobs.STALE_RESULT_RETURNS:
+            break
+        assert (job["state"], job["attempts"]) == (media_jobs.PENDING, run)
+        assert "processing_state: pending" in sidecar.read_text(encoding="utf-8")
+        with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
+            [(retry_at,)] = ledger.execute("SELECT retry_at FROM jobs").fetchall()
+            assert retry_at is not None and retry_at > time.time()
+            ledger.execute("UPDATE jobs SET retry_at = NULL")  # the wait before the next claim has passed
+
+    reason = media_jobs.STALE_ORIGINAL_CHANGED if original == "replaced" else media_jobs.STALE_ORIGINAL_UNREADABLE
+    assert (job["state"], job["attempts"], job["error"]) == (media_jobs.FAILED, run, reason)
+    page = sidecar.read_text(encoding="utf-8")
+    assert "processing_state: failed" in page and reason in page and "Read from" not in page
+    assert store.pending_result_count() == 0
 
 
 def test_invalid_yaml_never_matches_another_invalid_evidence_version(vault, monkeypatch):
@@ -215,5 +316,6 @@ def test_legacy_result_keeps_exact_byte_protection_after_backlinks(vault):
     latest = job.sidecar_path.read_bytes()
     media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
     assert job.sidecar_path.read_bytes() == latest
-    assert store.get(job.id).state == media_jobs.FAILED
-    assert store.get(job.id).do_ocr
+    returned = store.get(job.id)
+    assert (returned.state, returned.last_error) == (media_jobs.PENDING, media_jobs.STALE_SIDECAR_CHANGED)
+    assert returned.do_ocr
