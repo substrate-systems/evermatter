@@ -59,6 +59,28 @@ SESSION_TIMEOUT_SECONDS = 900
 STRIPPED_PREFIXES = ("EVERMATTER_", "EXOMEM_", "KB_MCP_")
 
 
+RETRIEVAL_PROFILE_PINS = (
+    "EVERMATTER_LEXICAL_BACKEND",
+    "EVERMATTER_DISABLE_WARMUP",
+    "EVERMATTER_DISABLE_CORPUS_CACHE",
+    "EVERMATTER_DISABLE_RELEVANCE_CHECK",
+    "EVERMATTER_DISABLE_RANKING_CONFIG",
+)
+WARM_INDEXES = """
+import os
+from pathlib import Path
+from evermatter import context_catalogue, epistemic_graph, layout, lexstore, working_set_index
+root = Path(os.environ["EVERMATTER_VAULT_PATH"])
+layout.bind(root)
+epistemic_graph.EpistemicGraphIndex(root).rebuild_all()
+working_set_index.WorkingSetIndex(root).rebuild()
+catalogue = context_catalogue.ContextCatalogue(root)
+catalogue.rebuild()
+catalogue.close()
+lexstore.ensure_fresh(root)
+"""
+
+
 def load_cases(path: Path = CASES) -> list[dict[str, Any]]:
     return yaml.safe_load(path.read_text(encoding="utf-8"))["cases"]
 
@@ -116,15 +138,18 @@ def prepare(case: Mapping[str, Any], arm: str, run: Path, *, embeddings: bool = 
         target = work / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
-    # A lexical pass builds the on-disk caches the stdio server starts from.
-    subprocess.run(
-        [python, "-m", "evermatter", "search_memory", "--json", case["id"]],
-        capture_output=True, env=env, timeout=600,
-    )
+    # The cases measure an agent against memory as a running install serves it, so every index it reads is built
+    # before the client starts: a cold first call would leave the keyword lane and the link graph empty in both arms.
+    subprocess.run([python, "-c", WARM_INDEXES], check=True, capture_output=True, env=env, timeout=600)
 
     write_mcp_config(run / "mcp.json", vault=run / "vault", workdir=run, python_executable=python)
     config = json.loads((run / "mcp.json").read_text(encoding="utf-8"))
-    config["mcpServers"][SERVER]["env"].update(pins)
+    server_env = config["mcpServers"][SERVER]["env"]
+    # The shared MCP config pins MemoryBench's deterministic lexical profile; its backend cannot serve recall's
+    # keyword lane, and the others change what recall ranks. A real install sets none of them.
+    for name in RETRIEVAL_PROFILE_PINS:
+        server_env.pop(name, None)
+    server_env.update(pins)
     (run / "mcp.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
     install = [python, "-m", "evermatter", "install-hook", "--client", "claude", "--activation-mode", "mcp",
