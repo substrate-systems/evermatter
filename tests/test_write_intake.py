@@ -68,6 +68,7 @@ from evermatter import (
     writer_lease,
 )
 from evermatter import find as find_module
+from evermatter import record_memory as record_memory_module
 from evermatter import schema as schema_module
 from evermatter import server as server_module
 from evermatter import vault as vault_module
@@ -9524,6 +9525,31 @@ def test_busy_file_record_append_with_an_undeclared_field_is_refused_at_the_call
                 **busy.details["retry_with"], "held": direct.value.details["held"]["held_id"]}
         assert {k: v for k, v in busy.details.items() if k != "retry_with"} == {
             k: v for k, v in direct.value.details.items() if k not in {"retry_with", "held", "fate"}}
+    finally:
+        paused.set()
+
+
+def test_a_busy_undeclared_field_refusal_stands_when_its_next_step_runs_out_of_the_read_budget(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: the optional `retry_with` step spent the read's own store-step allowance, so the read's final check
+    dropped the whole refusal and the save queued and failed at replay with SCHEMA_UNKNOWN_FIELD."""
+    _, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    call = _status_call(collection, "append", "draft")
+    call["item"].update(actual="What happened", expected="What should happen")
+
+    def spend_the_store_steps(*_args, **_kwargs):
+        check = request_budget.current_checkpoint()
+        check.store_sql_progress(10**9)
+        check()  # raises ReadBudgetExhausted once the allowance in force is spent
+
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        monkeypatch.setattr(record_memory_module, "_unknown_field_route", spend_the_store_steps)
+        busy = _refused_before_queueing(vault, "record_memory", call, first=first)
+        assert busy.code == "SCHEMA_UNKNOWN_FIELD"
+        assert "retry_with" not in busy.details
     finally:
         paused.set()
 

@@ -1509,7 +1509,8 @@ def value_refusal(
         if first.code == "SCHEMA_UNKNOWN_FIELD" and isinstance(arguments.get("why"), str):
             carried = {"collection": collection, "why": arguments["why"], "held": None,
                        "item" if action == "append" else "changes": values}
-            with suppress(request_budget.ReadBudgetExhausted):
+            # The route's own allowance, so that running out of it leaves the read's whole and the refusal stands.
+            with suppress(request_budget.ReadBudgetExhausted), collection_refs.optional_tail(budget):
                 routed = _unknown_field_route(
                     root, action, carried, _json_safe_details(first.details), first.reason,
                     (lambda: _served_manifest(root, manifest)) if served else None)

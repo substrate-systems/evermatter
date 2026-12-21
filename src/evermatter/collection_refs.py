@@ -10,6 +10,7 @@ no row id: it names no version, so it guards no edit, and the leaf refuses it an
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
@@ -396,6 +397,22 @@ RESEND_WITH_A_DECLARED_VALUE = (
 
 # The optional proof cannot spend work proportional to a store's holdings.
 _DECLARATION_SQL_STEPS = 16_000
+# What an optional step of a decided check may spend, a quarter of the read's own store steps.
+_OPTIONAL_SQL_STEPS = _DECLARATION_SQL_STEPS // 4
+
+
+@contextlib.contextmanager
+def optional_tail(budget: request_budget.RequestBudget):
+    """Run an optional step of a decided check on its own allowance, half of what `budget` has left.
+
+    The check's final read check (`_read_on_declaration`) and the caller's own (`commands._declared_value_refusal`) drop
+    a decided refusal once the read's allowance is gone. A step that only adds a next step to the refusal therefore
+    stops on a separate time and store-step allowance, so its `ReadBudgetExhausted` leaves the read's allowance whole.
+    """
+    own = request_budget.RequestBudget(seconds=budget.remaining() / 2)
+    with request_budget.checking(request_budget.ReadCheckpoint(
+            own, bound_store_reads=True, store_sql_steps=_OPTIONAL_SQL_STEPS)):
+        yield
 
 
 def decide_on_declaration(
