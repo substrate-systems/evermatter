@@ -713,7 +713,7 @@ def test_explicit_shared_connector_prefix_keeps_unrelated_app_evidence_available
             ),
         )
     )
-    assert "boundary" not in unknown and "declare_args" not in unknown["controller"]
+    assert "boundary" not in unknown and "declare_args" not in unknown.get("controller", {})
     external = metadata(
         invoke(
             report,
@@ -997,3 +997,47 @@ def test_session_lifecycle_without_actor_clears_every_association_and_keeps_tota
     for actor, scope in scopes.items():
         status = controller(report, "status", {"scope_id": scope}, actor=actor)
         assert status["checkpoint_id"] is None and status["reserved_operations"] == 1
+
+
+def test_an_agent_declares_from_the_reported_input_without_reading_a_reference(tmp_path):
+    """On a real client the agent sent the declare command with no declaration and was refused with no reason."""
+    report = install(tmp_path / "claude", "claude")
+    prompt = invoke(report, envelope("claude", "UserPromptSubmit", prompt="Check the depot note."))
+    assert controller(report, "declare", metadata(prompt)["controller"]["declare_input"])["status"] == "associated"
+    # The next human turn is a new scope; its first external evidence offers its own declaration.
+    later = {"prompt_id": "correlation-two"}
+    invoke(report, envelope("claude", "UserPromptSubmit", prompt="Now the second depot.", **later))
+    evidence = invoke(report, envelope("claude", "PostToolUse", tool="Read", call="read-depot", **later))
+    offered = metadata(evidence)["controller"]["declare_input"]
+    assert offered["basis"] == "external_evidence" and offered["boundary_ids"] == ["read-depot"]
+    assert controller(report, "declare", offered)["status"] == "associated"
+
+
+def test_a_refused_declaration_names_what_to_change(tmp_path):
+    report = install(tmp_path / "claude", "claude")
+    scope = metadata(invoke(report, envelope("claude", "UserPromptSubmit", prompt="A fixture turn.")))[
+        "scope_id"
+    ]
+    word = controller(report, "declare", declaration(scope, task_revision="depot"))
+    empty = controller(report, "declare", {})
+    assert word["status"] == empty["status"] == "invalid_declaration"
+    assert "task_revision" in word["reason"]
+    assert "declare_input" in empty["reason"]
+
+
+def test_tool_events_repeat_only_what_changed_and_invite_once_per_turn(tmp_path):
+    """Every tool call re-sent the unchanged capabilities, command and guidance; a long chain paid that each time."""
+    report = install(tmp_path / "claude", "claude")
+    prompt = invoke(report, envelope("claude", "UserPromptSubmit", prompt="Read the depot files."))
+    assert "capabilities" in metadata(prompt)
+    ordinary = metadata(invoke(report, envelope("claude", "PreToolUse", tool="Read", call="one")))
+    assert "capabilities" not in ordinary and "controller" not in ordinary
+    first, second = (
+        invoke(report, envelope("claude", "PostToolUse", tool="Read", call=call))["hookSpecificOutput"][
+            "additionalContext"
+        ]
+        for call in ("one", "two")
+    )
+    assert retrieve._REFRESH_GAP_GUIDANCE in first
+    assert retrieve._REFRESH_GAP_GUIDANCE not in second
+    assert json.loads(second.split("\n", 1)[0])["boundary"]["id"] == "two"

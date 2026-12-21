@@ -207,6 +207,28 @@ def test_the_capture_policy_comes_first(
     assert context.index("Capture is explicit-only.") < context.index("Depot Ledger")
 
 
+def test_a_checkpoint_binding_keeps_the_session_context_the_prompt_hook_serves(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Installing the checkpoint binding replaces the prompt hook's entry; it must not drop the map or the policy."""
+    _serve(monkeypatch, _packet(capture_policy={"say": "Capture is explicit-only."}))
+    event = {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": SUBJECT,
+        "prompt_id": "prompt-one",
+        "session_id": SESSION,
+        "cwd": str(Path.home()),
+    }
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event)))
+    argv = ["--client", "claude", "--hook-home", str(tmp_path / "hook-home"), "--activation-mode", "mcp"]
+    assert hook.main([*argv, "--refresh-event", "UserPromptSubmit"]) == 0
+
+    context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+
+    assert "Capture is explicit-only." in context
+    assert "Depot Ledger" in context
+
+
 def _state_files(tmp_path: Path) -> list[str]:
     token = hook.activation_token_path(tmp_path / "hook-home", "claude", SESSION)
     return sorted(path.name for path in token.parent.glob(f"{token.stem}.*")) if token.parent.is_dir() else []
