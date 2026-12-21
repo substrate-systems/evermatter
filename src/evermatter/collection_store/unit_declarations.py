@@ -17,7 +17,6 @@ import yaml
 
 from .. import measurement_units, vault
 from .. import structured_collections as collections
-from . import typed_storage
 
 
 def with_unit_keys(root: Path, manifest_text: str) -> str:
@@ -137,6 +136,9 @@ def ever_held(conn, collection_id: str) -> Callable[[str], bool]:
 
     History it cannot read counts as holding every field.
     """
+    # Imported here: the storage module loads the SQL toolkit, which `records` (and so every CLI call) must not.
+    from . import typed_storage
+
     @functools.cache
     def names() -> frozenset[str] | None:
         try:

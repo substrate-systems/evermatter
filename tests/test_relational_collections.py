@@ -7,6 +7,7 @@ facade on a served store, the way `add_record` and `edit_record` reach it.
 
 from __future__ import annotations
 
+import json
 import time
 from types import SimpleNamespace
 
@@ -56,9 +57,13 @@ def create_child(root, item, references=None, collection=CHILD):
 
 
 @pytest.fixture
-def served(service):
+def served(service, tmp_path, monkeypatch):
     # The vault's file collection shares the store collection's title until it is retitled, and a title must name one.
     _retitle(service.root, A_PATH, "Notebook")
+    # SQL is on by this config, not by the install's default, which another test's environment can turn off.
+    config = tmp_path / "sql-config.json"
+    config.write_text(json.dumps({"collections": {"sql_queries": True}}))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
     return service.root
 
 

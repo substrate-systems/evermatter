@@ -676,6 +676,7 @@ _REBASELINE_FIELDS = (
     "acknowledged_gap_codes", "why",
 )
 #: A saved SQL view: its collection, its name, its statement and what it reports (`query_engine.sql_views`).
+# nosemgrep: ep-word-set -- the argument names of the `records.save_view` operation, a closed set its wire schema fixes.
 _SAVE_VIEW_FIELDS = ("collection", "name", "sql", "description")
 
 #: A refusal names the other operations that take a refused field only for this many refused fields.

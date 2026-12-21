@@ -350,6 +350,7 @@ def record_memory(
         selected = collection_refs.selected_collection_id(vault_root, collection)
         manifest_text = structured_collections.fill_collection_id(manifest_text, selected)
         values["manifest_text"] = manifest_text
+    # nosemgrep: ep-word-membership -- the `record_memory` actions that carry a manifest text, a closed set of actions.
     if action in {"create", "validate", "revise"} and isinstance(manifest_text, str):
         from .collection_store import unit_declarations
 

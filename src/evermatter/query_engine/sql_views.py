@@ -20,6 +20,7 @@ from . import sql_policy
 #: The longest view name, in characters: a view name is an identifier.
 NAME_CHARACTERS = 64
 #: The keys of a SQL view, and only those.
+# nosemgrep: ep-word-set -- the keys a saved SQL view entry declares in its manifest schema, a closed set.
 KEYS = frozenset({"sql", "description", "reads"})
 #: How governed SQL names the derived columns of a field: a single reference's target key and a datetime's day.
 #: One statement of the naming, which the catalogue writes and a stored read set is read back with.
