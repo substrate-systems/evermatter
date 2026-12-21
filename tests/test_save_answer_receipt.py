@@ -349,3 +349,46 @@ def test_an_open_receipts_claim_that_commits_after_its_row_ended_unknown_ends_th
         write_intake.stop(root)
 
     assert titles(root, CID) == ["Canonical", "Receipted row"]
+
+
+def test_a_read_waits_for_a_save_until_its_caller_holds_the_receipt_and_not_after(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a read of the saving login kept waiting for a save whose caller had left with an open receipt, and
+    ended `QUERY_BUSY` for a save that already answered "Not confirmed yet". Before the caller is answered the save
+    still holds the read; the receipt names where to read the outcome, so no read owes it visibility after."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from evermatter.collection_store import runtime
+
+    root, server = service.root, runtime._server(service.root)
+    read_arguments = dict(action="query", collection=CID, columns=["title"], limit=10)
+
+    def read():
+        token = request_budget.set_current(
+            request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 0.3))
+        try:
+            return call(root, "record_memory", **read_arguments)
+        finally:
+            request_budget.reset_current(token)
+
+    write_intake.start(root)
+    release = _hold_the_append(monkeypatch)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            saving = pool.submit(_slow_save, root, "read-meets-receipt")
+            _wait_for(lambda: server._running is not None and server._running.client_write)
+            with pytest.raises(OpError) as held:
+                read()  # the save's caller has not been answered, so the save still holds the read
+            receipt = saving.result(timeout=15)
+            assert receipt["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
+            assert not release.is_set()  # the save still runs on the store thread
+            served = read()
+        release.set()
+        _wait_for(lambda: [row["state"] for row in _rows(root)] == ["applied"])
+    finally:
+        release.set()
+        write_intake.stop(root)
+
+    assert held.value.code == "QUERY_BUSY", held.value
+    assert [row["title"] for row in served["rows"]] == ["Canonical"]

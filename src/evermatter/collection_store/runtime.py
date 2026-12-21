@@ -2256,7 +2256,7 @@ class _Call:
         self.take_before = take_before
         self.client = None
         self.client_write = False  # a client's write, which reads of its connection wait for
-        #: The write intake's replay of a queued save. Its client has the queued receipt, so no read waits for it.
+        #: The write intake's replay of a queued save: its client already holds the queued receipt.
         self.intake_replay = False
         self.connection = None  # the login that a client write came over, whose reads wait for it
         self.collection = None  # the collection selector that a client write names, if any
@@ -2269,6 +2269,11 @@ class _Call:
         self.receipt = None
         #: The kept row that this request releases after a different-target redeem's caller leaves.
         self.redeem_owner = None
+
+    @property
+    def receipted(self):
+        """Whether the client already holds an intake receipt for this save, so no read owes it visibility."""
+        return self.intake_replay or self.receipt is not None
 
 
 class StoreServer:
@@ -2391,8 +2396,8 @@ class StoreServer:
         itself, just before the caller gets it: a timeout in the queue, or accepted work
         still running. A refusal the work or ``extend`` raises reaches the caller from there.
         ``client_write`` marks a write that a client sent, and ``collection`` is the selector it
-        names: that caller's store reads wait for it (``_await_own_writes``), unless the write
-        intake replays it from its queue, which answered its client with a queued receipt.
+        names: that caller's store reads wait for it (``_await_own_writes``), unless its client
+        already holds an intake receipt for it (``_Call.receipted``).
 
         One ``store.call@<site>`` span covers admission, queue and serve, so a slow site
         survives the ledger's span cap. ``pages`` is how many pages the work decides
@@ -3831,13 +3836,14 @@ class StoreServer:
         It walks the queue under its lock and visits each queued or running request once. The number
         of request workers bounds them, so it reads no store and costs no query. An acquisition
         request is not one: it runs beside the store thread for as long as its download, so waiting
-        for it would hold every read of its caller as the queue did. The intake's replay of a queued
-        save is not one either: its client already holds a queued receipt that names the outcome, so
-        no read owes it visibility.
+        for it would hold every read of its caller as the queue did. A save whose client already holds an
+        intake receipt is not one either, whether the intake replays it from its queue or its caller left
+        with an open receipt: the receipt names where to read the outcome, so no read owes it visibility.
+        A background filer's save, such as an import's, has no such receipt and keeps holding the read.
         """
         with self._condition:
             return [request for request in (self._running, *self._requests)
-                    if request is not None and request.client_write and not request.intake_replay
+                    if request is not None and request.client_write and not request.receipted
                     and not request.done.is_set()
                     and _same_writer(request, via, client)
                     and _may_share_collection(request.collection, collection)]
@@ -3859,7 +3865,7 @@ class StoreServer:
                     # A connection is the login (`_request_connection`): the save may be another chat's,
                     # so the text names the login and never says this chat sent it.
                     raise connection.readers_busy(
-                        "a save from this login, which may be another chat's, "
+                        "a save from this login, which may be another chat's or a background import, "
                         "is still running on this store, so this read waited for it; "
                         "send the same read again shortly to see it")
                 pending[0].done.wait(min(left, _OWN_WRITE_LOOK_SECONDS))
