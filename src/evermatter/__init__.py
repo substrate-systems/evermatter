@@ -13,4 +13,4 @@ from .env_compat import refuse_program_entry_conflicts as _refuse_program_entry_
 _promote_legacy()
 _refuse_program_entry_conflicts()
 
-__version__ = "0.255.0"  # x-release-please-version
+__version__ = "0.255.1"  # x-release-please-version
