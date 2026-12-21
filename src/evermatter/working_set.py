@@ -3543,26 +3543,30 @@ def signature_evidence(
 
         if readiness.should_defer("embeddings"):
             return {}, "warming", None
-        if index.vector_fingerprint() is None:
+        with call_spans.span("working_set.semantic.vectors"):
+            stored = index.vector_fingerprint() is not None
+            fingerprint = embeddings.activation_fingerprint() if stored else None
+            ids, matrix = index.vector_matrix(fingerprint) if fingerprint is not None else ((), None)
+        if not stored:
             return {}, "absent", None
-        fingerprint = embeddings.activation_fingerprint()
         if fingerprint is None:
             return {}, "unavailable", None
-        ids, matrix = index.vector_matrix(fingerprint)
         if matrix is None:
             return {}, "absent", None
         config = ranking_config.DEFAULT_RANKING
         if len(ids) < int(config.working_set_semantic_min_population):
             return {}, "uncalibrated", None
         try:
-            query_vector = embeddings.embed_activation_query_if_loaded(turn)
+            with call_spans.span("working_set.semantic.encode"):
+                query_vector = embeddings.embed_activation_query_if_loaded(turn)
         except runtime_resources.ModelBusyError:
             return {}, "busy", None
         if query_vector is None:
             return {}, "unavailable", None
         # The domain profile selection reads this vector in the same request instead of encoding the turn again.
         working_set_runtime.remember_turn_vector(turn, query_vector)
-        bands, state = working_set_resolve.matrix_bands(ids, matrix, query_vector, config)
+        with call_spans.span("working_set.semantic.bands"):
+            bands, state = working_set_resolve.matrix_bands(ids, matrix, query_vector, config)
         return bands, state, query_vector
     except Exception:  # noqa: BLE001 - optional scorer failure is explicit
         log.debug("activation signature evidence unavailable", exc_info=True)

@@ -113,8 +113,12 @@ CPU_FIELDS = frozenset({
 #: absence means the span ended in time or the call had no budget. Other recorded spans never
 #: carry it, so there its absence says nothing. `command.leaf` shows the command's whole overrun.
 PAST_DEADLINE_MS = "past_deadline_ms"
+#: On `command.body`: milliseconds that none of the command's top-level spans covered, when it opened any.
+UNSPANNED_MS = "unspanned_ms"
+#: On `command.leaf`: milliseconds of the leaf outside its `command.body`, the dispatcher's own share.
+OUTSIDE_BODY_MS = "outside_body_ms"
 #: Fixed fields every timed span may carry, outside the caller's five measurements.
-METADATA_FIELDS = CPU_FIELDS | {PAST_DEADLINE_MS}
+METADATA_FIELDS = CPU_FIELDS | {PAST_DEADLINE_MS, UNSPANNED_MS, OUTSIDE_BODY_MS}
 # RUSAGE_THREAD is Linux only; elsewhere the thread's waits and the other usage fields are not
 # counted.
 _RUSAGE_THREAD = getattr(resource, "RUSAGE_THREAD", None)
@@ -374,6 +378,7 @@ def span(
     fields: dict[str, Any] | None = None,
     *,
     observations: list[dict[str, Any]] | None = None,
+    uncovered: bool = False,
 ):
     """Time one named phase of the current MCP call.
 
@@ -386,13 +391,20 @@ def span(
     -- how many items it covered, how many characters it encoded -- and it is
     read on the way out. A caller that measures nothing but time passes
     nothing and the span is shaped exactly as it always was.
+
+    `uncovered` adds `UNSPANNED_MS`, the span's time that none of its direct
+    children covered; `command.body` asks for it.
     """
     started = time.perf_counter()
     cpu = cpu_started()
+    covered: dict[str, int] = {}
     try:
-        yield fields
+        with covering(covered):
+            yield fields
     finally:
-        measured = {**(fields or {}), **cpu_fields(cpu)} if cpu is not None else fields
+        measured = {
+            **(fields or {}), **(covered if uncovered else {}), **(cpu_fields(cpu) if cpu is not None else {}),
+        }
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         record_span(name, elapsed_ms, measured)
         # A REST activation has no MCP ledger token.
@@ -462,24 +474,34 @@ def mark(name: str) -> None:
         pass
 
 
-def record_span_since(name: str, mark_name: str) -> None:
+def record_span_since(name: str, mark_name: str, *, outside_body: bool = False) -> None:
     """Record the interval from `mark_name` to now as span `name`.
 
     A no-op when the mark was never stamped: the mark's own site is soft, so a
     missing mark means that path did not run, not that this one should guess.
+    `outside_body` adds `OUTSIDE_BODY_MS`: the interval less the `command.body`
+    time recorded since the previous such interval, so a retried leaf counts each
+    body once.
     """
     try:
         token = MCP_CALL_TOKEN.get()
         if token is None:
             return
+        now = time.monotonic()
+        body_ms = None
         with _LOCK:
             entry = _SPANS.get(token)
             started = (entry or {}).get("marks", {}).get(str(mark_name)[:NAME_MAX_CHARS])
+            if outside_body and entry is not None and (body := entry["names"].get("command.body")):
+                body_ms = body[1] - entry.get("body_ms_counted", 0.0)
+                entry["body_ms_counted"] = body[1]
         if started is None:
             return
-        record_span(
-            name, (time.monotonic() - float(started)) * 1000.0, past_deadline_fields(float(started))
-        )
+        elapsed_ms = (now - float(started)) * 1000.0
+        fields = past_deadline_fields(float(started))
+        if body_ms is not None:
+            fields[OUTSIDE_BODY_MS] = int(max(0.0, elapsed_ms - body_ms))
+        record_span(name, elapsed_ms, fields)
     except Exception:  # noqa: BLE001 - instrumentation must never break a call
         pass
 
@@ -687,3 +709,78 @@ def reset() -> None:
         _IN_FLIGHT.clear()
         _evictions_since_log = 0
         _last_eviction_log = 0.0
+
+
+#: The direct children of the innermost open span in this context. A thread that runs in a copy of the
+#: context, as the request's lanes do, adds its spans to the same parent.
+_CHILDREN: ContextVar[_Children | None] = ContextVar("evermatter_span_children", default=None)
+#: Intervals one span keeps for its children before it merges them; past this it reports no coverage.
+MAX_CHILD_INTERVALS = 4096
+
+
+class _Children:
+    """The intervals of one open span's direct children. Children on other threads may overlap."""
+
+    __slots__ = ("intervals", "lock", "lost")
+
+    def __init__(self) -> None:
+        self.intervals: list[tuple[float, float]] = []
+        self.lock = threading.Lock()
+        self.lost = False
+
+    def add(self, started: float, ended: float) -> None:
+        with self.lock:
+            if len(self.intervals) >= MAX_CHILD_INTERVALS:
+                self.intervals = _merged(self.intervals)
+                if len(self.intervals) >= MAX_CHILD_INTERVALS:
+                    self.lost = True
+                    return
+            self.intervals.append((started, ended))
+
+    def uncovered_seconds(self, started: float, ended: float) -> float | None:
+        """The part of `started..ended` that no child covered; None when a child went uncounted."""
+        with self.lock:
+            if self.lost:
+                return None
+            merged = _merged(self.intervals)
+        covered = sum(max(0.0, min(end, ended) - max(begin, started)) for begin, end in merged)
+        return max(0.0, ended - started - covered)
+
+
+def _merged(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    # A union, not a sum: children on two threads can run at once.
+    merged: list[tuple[float, float]] = []
+    for begin, end in sorted(intervals):
+        if merged and begin <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((begin, end))
+    return merged
+
+
+@contextmanager
+def covering(into: dict[str, int]):
+    """Count this interval toward its parent span's coverage, and put its own `UNSPANNED_MS` in `into`.
+
+    Every timed span enters this, `span()` and the recall stage spans alike, so a body's uncovered
+    time is measured against top-level spans of both kinds.
+    """
+    parent = _CHILDREN.get()
+    children = _Children()
+    marker = _CHILDREN.set(children)
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        ended = time.perf_counter()
+        try:
+            _CHILDREN.reset(marker)
+        except ValueError:
+            # A span inside an abandoned generator closes in another context; the measurement never breaks a call.
+            pass
+        if parent is not None:
+            parent.add(started, ended)
+        if children.intervals or children.lost:
+            uncovered = children.uncovered_seconds(started, ended)
+            if uncovered is not None:
+                into[UNSPANNED_MS] = int(uncovered * 1000)

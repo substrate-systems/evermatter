@@ -1638,9 +1638,10 @@ def _activation_packet(
         with find_types.timing_span(timings, "working_set.catalogue_caller"):
             caller = CallerView.current(root, purpose=purpose)
         # Only an owner's map is cached: the key reads every registry.
-        family = None if caller.restricted else _family_key(root, caller)
-        with _OWNER_MAPS_LOCK:
-            held = None if family is None else _OWNER_MAPS.get(family)
+        with find_types.timing_span(timings, "working_set.catalogue_family"):
+            family = None if caller.restricted else _family_key(root, caller)
+            with _OWNER_MAPS_LOCK:
+                held = None if family is None else _OWNER_MAPS.get(family)
         # An owner who holds a map serves it as it stands when the vault moves, and one background pass catches it
         # up: nothing folds the catalogue on this thread.
         deferring = held is not None and context_catalogue._managed()  # noqa: SLF001 - the runtime's own test

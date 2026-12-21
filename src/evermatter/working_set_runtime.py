@@ -62,6 +62,7 @@ from typing import Any, NamedTuple, NoReturn
 from . import (
     activation_conventions,
     build_record,
+    call_spans,
     context_roles,
     freshness,
     lifecycle_statuses,
@@ -1247,20 +1248,24 @@ def ensure_index(
         from . import reserved_paths
         from .vault_store import read as store_read
 
-        if not reserved_paths.identity_catalogue_ready(root):
-            reserved_paths.schedule_identity_catalogue_warm(root)
-            store_serves = (reserved_paths.identity_projection_wait(root) > 0
-                            and store_read.request_memo(root) is not None)
-            if not store_serves and (
-                warm_wait is None or not reserved_paths.await_identity_catalogue_warm(root, warm_wait())
-            ):
-                build_record.note_warming(
-                    build_record.WAITING_ON_IDENTITY_INVENTORY, reserved_paths.identity_catalogue_warm_state(root)
-                )
-                return WARMING, None, False
-    if not index.readable():
+        with call_spans.span("working_set.readiness.identity"):
+            if not reserved_paths.identity_catalogue_ready(root):
+                reserved_paths.schedule_identity_catalogue_warm(root)
+                store_serves = (reserved_paths.identity_projection_wait(root) > 0
+                                and store_read.request_memo(root) is not None)
+                if not store_serves and (
+                    warm_wait is None or not reserved_paths.await_identity_catalogue_warm(root, warm_wait())
+                ):
+                    build_record.note_warming(
+                        build_record.WAITING_ON_IDENTITY_INVENTORY, reserved_paths.identity_catalogue_warm_state(root)
+                    )
+                    return WARMING, None, False
+    with call_spans.span("working_set.readiness.anchors"):
+        readable = index.readable()
+        anchored = readable and bool(index.anchors())
+    if not readable:
         return UNAVAILABLE, None, False
-    if not index.anchors():
+    if not anchored:
         if _managed():
             _schedule_build(root, freshness_stamp=freshness_stamp, cold=True)
             build_record.note_warming(build_record.WAITING_ON_ACTIVATION_INDEX, background_build_state(root))
@@ -1278,21 +1283,24 @@ def ensure_index(
         return READY, index, False
     from . import project_keys
 
-    registry_changed = (
-        index.project_registry_hash() != project_keys.load_project_registry(root).content_hash
-    )
-    if (
-        registry_changed
-        or (freshness_stamp and index.freshness_stamp() != freshness_stamp)
-        or _store_readable_again(root, index)
-    ):
+    with call_spans.span("working_set.readiness.registry"):
+        registry_changed = (
+            index.project_registry_hash() != project_keys.load_project_registry(root).content_hash
+        )
+        moved = (
+            registry_changed
+            or (freshness_stamp and index.freshness_stamp() != freshness_stamp)
+            or _store_readable_again(root, index)
+        )
+    if moved:
         built_at = index.freshness_stamp()
         # A managed refresh never lands inside the request, so its reader's lag is decided before it is scheduled:
         # a reader that answers warming on the lag has nothing to serve until that build lands.
         lags = None
         if visible is not None and _managed():
             lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
-        refreshed = refresh_index(index, freshness_stamp=freshness_stamp, cold=abstains_on_lag and bool(lags))
+        with call_spans.span("working_set.readiness.refresh"):
+            refreshed = refresh_index(index, freshness_stamp=freshness_stamp, cold=abstains_on_lag and bool(lags))
         if not refreshed and visible is not None:
             if lags is None:
                 lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
@@ -3325,26 +3333,29 @@ def serve(
     if working_set.budget_exhausted("working_set.heat"):
         return _abstain_for_budget()
     with working_set._span(timings, "working_set.heat"):
-        heat_profile = working_set_heat.profile(root)
-        owner = working_set_heat._owner_request()
+        with working_set._span(timings, "working_set.heat_profile"):
+            heat_profile = working_set_heat.profile(root)
+            owner = working_set_heat._owner_request()
         keyed = attribution is not None and bool(attribution.session or attribution.workspace)
-        released = (
-            _heat_release_filter(root, heat_profile, purpose=purpose)
-            if keyed or not owner else None
-        )
-        restricted_view = released is not None and not owner
-        if restricted_view:
-            # Withheld equals absent for heat (review F2): a caller other than
-            # the owner ranks only the pages released to it.
-            try:
-                heat_profile = working_set_heat.released_view(heat_profile, released)
-            except Exception:  # noqa: BLE001 - an undecidable view ranks nothing
-                log.warning("heat release view failed; ranking none", exc_info=True)
-                heat_profile = working_set_heat.build_profile((), state="empty")
-        try:
-            marks = visible_marks(
-                root, heat_profile, attribution, purpose=purpose, released=released
+        with working_set._span(timings, "working_set.heat_release"):
+            released = (
+                _heat_release_filter(root, heat_profile, purpose=purpose)
+                if keyed or not owner else None
             )
+            restricted_view = released is not None and not owner
+            if restricted_view:
+                # Withheld equals absent for heat (review F2): a caller other than
+                # the owner ranks only the pages released to it.
+                try:
+                    heat_profile = working_set_heat.released_view(heat_profile, released)
+                except Exception:  # noqa: BLE001 - an undecidable view ranks nothing
+                    log.warning("heat release view failed; ranking none", exc_info=True)
+                    heat_profile = working_set_heat.build_profile((), state="empty")
+        try:
+            with working_set._span(timings, "working_set.heat_marks"):
+                marks = visible_marks(
+                    root, heat_profile, attribution, purpose=purpose, released=released
+                )
         except Exception:  # noqa: BLE001 - a thread that cannot be decided is not ranked
             log.warning("session thread visibility check failed; ranking none", exc_info=True)
             marks = {}

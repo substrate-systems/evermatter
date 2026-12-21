@@ -4114,23 +4114,25 @@ def annotate_hits(
     shared `_FIND_CACHE`.
     """
     vault_root = Path(vault_root)
-    policy = policy_module.load(vault_root)
-    who = principal if principal is not None else effective_principal()
-    declared_purpose = _declared_purpose(vault_root, who, purpose)
+    with call_spans.span("release.policy"):
+        policy = policy_module.load(vault_root)
+        who = principal if principal is not None else effective_principal()
+        declared_purpose = _declared_purpose(vault_root, who, purpose)
     effective_limit = len(hits) if limit is None else limit
     # Read once for every hit, as `policy` is: proving the set current stats
     # every tombstone and event file, and the plane does not move during one pass.
-    tombstones = lifecycle.tombstoned_paths(vault_root)
+    with call_spans.span("release.floor"):
+        tombstones = lifecycle.tombstoned_paths(vault_root)
 
-    def floored(path: str) -> bool:
-        return lifecycle.is_tombstoned_in(tombstones, path) or not content_permits(vault_root, path, who)
+        def floored(path: str) -> bool:
+            return lifecycle.is_tombstoned_in(tombstones, path) or not content_permits(vault_root, path, who)
 
-    tombstoned = frozenset(path for hit in hits if (path := _hit_path(hit)) and floored(path))
-    if tombstoned:
-        hits = [hit for hit in hits if _hit_path(hit) not in tombstoned]
-    # The pool is decided below and again by the terminal filter: the store decides its pages together.
-    # The pages that hits borrowed from are named with them, so one store request decides both.
-    announce(path for hit in hits for path in (_hit_path(hit), *_borrowed_of(hit)) if path)
+        tombstoned = frozenset(path for hit in hits if (path := _hit_path(hit)) and floored(path))
+        if tombstoned:
+            hits = [hit for hit in hits if _hit_path(hit) not in tombstoned]
+        # The pool is decided below and again by the terminal filter: the store decides its pages together.
+        # The pages that hits borrowed from are named with them, so one store request decides both.
+        announce(path for hit in hits for path in (_hit_path(hit), *_borrowed_of(hit)) if path)
 
     # (1) Open fast path — no governance configured. The pool can still hold
     #     more than `limit` (a restricted caller, a tombstone): cut it here.

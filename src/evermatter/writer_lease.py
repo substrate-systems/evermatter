@@ -12265,7 +12265,7 @@ def invoke_command(
         with ownership.mutation_fence_scope():
             if worker_route is not None:
                 def run_leaf():
-                    with body_meter as measured, call_spans.span("command.body", measured):
+                    with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                         return _invoke()
 
                 # The store thread runs the leaf in a copy of this context, so its commits find
@@ -12283,7 +12283,7 @@ def invoke_command(
                     )
             try:
                 # The same fixed phase labels as the read-only path below.
-                with body_meter as measured, call_spans.span("command.body", measured):
+                with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                     result = _invoke()
                 call_spans.mark("command.write_leaf_returned")
                 with call_spans.span("command.terminal_filter"):
@@ -12452,7 +12452,7 @@ def invoke_command(
                         snapshot_scope.enter_context(vault_store_read.request_snapshot(
                             injected[0], catch_up=True, holder=command.name))
                 # Fixed phase labels carry timing only, never caller or vault data.
-                with body_meter as measured, call_spans.span("command.body", measured):
+                with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                     result = _invoke()
                 body_returned = True
                 if detached:
