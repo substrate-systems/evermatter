@@ -22,7 +22,15 @@ The `openai` edition SHALL keep no hooks and pass the directory validation, whic
 
 ### Requirement: Antigravity has a Cloud plugin
 
-The Cloud plugin build SHALL produce an `antigravity` edition: an Agent Plugin with the Cloud MCP server in `mcp_config.json`, the Evermatter skills and a native `hooks.json`. Its `PreInvocation` hook SHALL inject the activation text once per new user input of a conversation, its `PostToolUse` hook SHALL run the Evermatter tool-result hook, and its `Stop` hook SHALL run the episode ask from the session state. Each release SHALL publish it as an archive.
+The Cloud plugin build SHALL produce an `antigravity` edition: an Agent Plugin with the Cloud MCP server in `mcp_config.json`, the Evermatter skills and a native `hooks.json`. Its `PostToolUse` hook SHALL run the Evermatter tool-result hook and its `Stop` hook the episode ask from the session state. Each release SHALL publish it as an archive.
+
+#### Scenario: The release carries the archive
+- **WHEN** a release is cut
+- **THEN** its assets include the `antigravity` edition archive
+
+### Requirement: Antigravity injects the activation text once per person turn
+
+The `antigravity` edition's `PreInvocation` hook SHALL inject the activation text once per person turn of a conversation. Its `Stop` hook SHALL arm the next injection when it lets the conversation finish.
 
 #### Scenario: Each person turn gets the activation text once
 - **WHEN** a conversation's turn makes three model calls for one user input

@@ -34,15 +34,16 @@ candidate-coverage asks, `off` and cadence overrides SHALL be unaffected.
 
 ### Requirement: The episode ask at maximal needs no landing
 
-At `maximal`, typed person turns not continued by a Stop hook SHALL make the
-episode ask due without a landing. A record seen in the transcript or in the
+At `maximal`, typed person turns not continued by a Stop hook, whose reply meets
+the substantive length where the client exposes it, SHALL make the episode ask
+due without a landing. A record seen in the transcript or in the
 session state SHALL reset the count. Each ask answered without a record SHALL
 double the turns needed before the next ask, up to the cap that the level's
 cadence preset names.
 
 #### Scenario: A conversation at maximal is asked without a landing
 
-- **WHEN** a session at `maximal` completes three typed person turns, none continued by a Stop hook and none landing work, and the cooldown is satisfied
+- **WHEN** a session at `maximal` completes three typed person turns with substantive replies, none continued by a Stop hook and none landing work, and the cooldown is satisfied
 - **THEN** the episode ask fires on that Stop
 
 #### Scenario: Unanswered asks at maximal back off
