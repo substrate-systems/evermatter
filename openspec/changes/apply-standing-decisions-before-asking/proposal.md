@@ -15,7 +15,7 @@ Other changes own the first three: capture owns the first, recall accuracy the s
 
 ## What Changes
 
-- Setup's instruction file asks, in the person's own words and at the levels that recall unprompted, for a recall at each decision point: before the agent asks the person to choose, presents a plan, changes phase or stops. The agent applies and cites a standing decision that settles a routine choice that can be undone, says so before acting against one, and always asks about money, production, irreversible or public steps. The instruction file reaches every turn of a coding agent without a hook. It passed the paired run's reach bar (task 3.4).
+- Setup's instruction file asks, in the person's own words and at the levels that recall unprompted, for a recall at each decision point: before the agent asks the person to choose, presents a plan, changes phase or stops. The agent applies and cites a standing decision that settles a routine choice that can be undone, says so before acting against one, and always asks about money, production, irreversible or public steps. The instruction file reaches every turn of a coding agent without a hook. It met the paired run's pre-registered reach bar at one draw; over three draws of the separating cases it recalled more often than before, but not on every draw (task 3.4).
 - The `recall_context` tool description carries the same request in one sentence. It is the only carrier for a client without setup's instruction file, such as ChatGPT, whose instruction fields have no room left. On its own it did not pass the reach bar; it is kept for its reserved-class clause (task 3.5).
 - The hosted-client guides show the decision instruction for clients whose instruction fields have room.
 - The bootstrap does not carry the sentence: the populated core at `balanced` has no room for it under its hard ceiling.
@@ -36,5 +36,5 @@ None.
 ## Impact
 
 - The client instructions, the retrieve hook and its installer.
-- The sentence adds 283 characters to the recall tool description, which every client receives with the tool list. The paragraph adds 563 characters to setup's instruction file at `balanced` and `maximal`. An agent that follows them recalls more often: once per decision point. They add no wait and no deny.
+- The sentence adds 283 characters to the recall tool description, which every client receives with the tool list. The paragraph adds 563 characters to setup's instruction file at `balanced` and `maximal`. An agent that follows them recalls more often: once per decision point. They add no hook wait and no deny; each recall is a tool call the agent waits on.
 - The withdrawn check would have waited up to 7 s on each question and could have made the agent act on a related decision. Neither cost remains.
