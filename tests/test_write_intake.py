@@ -3672,6 +3672,31 @@ def test_an_undeclared_record_append_is_refused_behind_an_ordinary_save(
     _wait_for_state(vault, first, "applied")
 
 
+@pytest.mark.parametrize(("item", "code", "field"), [
+    ({"mystery": "not declared"}, "SCHEMA_UNKNOWN_FIELD", "mystery"),
+    ({"exact_text": None}, "SCHEMA_REQUIRED_FIELD", "exact_text"),
+], ids=["unknown-field", "missing-required-field"])
+def test_a_file_backed_record_append_with_a_field_its_collection_refuses_is_refused_behind_an_ordinary_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, item: dict, code: str, field: str,
+) -> None:
+    """Defect: a file-backed collection's check ran only for a declared field's value, so an undeclared or missing
+    required field queued as accepted and was refused only at its replay."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    candidate = {key: value for key, value in {**ledger_item(), **item}.items() if value is not None}
+    call = {"action": "append", "collection": collection, "item": candidate, "why": "record an entry"}
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(_command("record_memory"), vault, call, scope="principal:session-b")
+        assert refused.value.code == code
+        assert refused.value.details["field"] == field
+        assert [row["ref"] for row in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
 def test_an_undeclared_record_value_is_refused_while_an_edit_of_an_ordinary_note_is_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -1502,8 +1502,10 @@ def value_refusal(
                 return refused
             call.update(bound)
         if not served:
-            if expected is None or timeline.given(arguments):
+            if timeline.given(arguments):
                 return None  # The facade's timeline refusal precedes every file-backed write.
+            if expected is None and not snapshot_checks:
+                return None
             try:
                 first = records.file_save_value_refusal(root, manifest, action, arguments)
             except CollectionError as error:
@@ -1515,7 +1517,9 @@ def value_refusal(
             first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
         if first is None:
             return None
-        if served and snapshot_checks and first.code in records.DECLARATION_FIELD_CODES:
+        # A file-backed collection's own check reads its manifest as the store writer's preview reads a served one:
+        # its first refusal of an undeclared or missing required field is the declaration's, not the row's.
+        if snapshot_checks and first.code in records.DECLARATION_FIELD_CODES:
             by_declaration = first.code in records.DECLARED_NAME_CODES
             return first
         if expected is None or (first.code, first.reason) != (expected.code, expected.reason):
