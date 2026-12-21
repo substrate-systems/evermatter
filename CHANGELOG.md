@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.255.2](https://github.com/substrate-systems/evermatter/compare/v0.255.1...v0.255.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **media:** finish extraction that the offload write raced, and show failures ([#4329](https://github.com/substrate-systems/evermatter/issues/4329)) ([6a8568a](https://github.com/substrate-systems/evermatter/commit/6a8568a435dd56722741119cd56bb923f3d30dc8))
+* open review items fast and refill search after note-type changes ([#4354](https://github.com/substrate-systems/evermatter/issues/4354)) ([aeb9561](https://github.com/substrate-systems/evermatter/commit/aeb956139e4b56c35526636b846b53432e7fd15c))
+* **upload:** say a busy gateway is busy when the Cloud line fetches the sender ([#4350](https://github.com/substrate-systems/evermatter/issues/4350)) ([40c8869](https://github.com/substrate-systems/evermatter/commit/40c88691f69a2da80758d8ab1dde7a762fa681d2))
+
+
+### Performance
+
+* **recall:** dataset value search answers warming instead of waiting after a start; record task 3.3 ([#4356](https://github.com/substrate-systems/evermatter/issues/4356)) ([4b8bcf7](https://github.com/substrate-systems/evermatter/commit/4b8bcf79499c83a64b1d75f6f334fea97b390e3c))
+
 ## [0.255.1](https://github.com/substrate-systems/evermatter/compare/v0.255.0...v0.255.1) (2026-12-21)
 
 
