@@ -2,6 +2,9 @@
 
 - [ ] 0.1 On Codex 0.179.0, in a signed-in Codex home reserved for proofs: add a toy marketplace with `codex plugin marketplace add`, install a toy plugin with `hooks/hooks.json` (`UserPromptSubmit`, `PostToolUse`) through `codex plugin add`, trust it in `/hooks`, and record whether both hooks fire, including `PostToolUse` for an MCP call made from a code-mode cell, its `tool_name` and `tool_response` shape, how a local process can tell the plugin is enabled, the clone size and time with and without `--sparse`, and the exact upgrade commands for a release-pinned marketplace
 
+- [ ] 0.2 Antigravity CLI spike on the laptop: install from this repository at a tag and from a folder, capture each hook's payload, a subagent's and a cancelled turn's, and record whether `invocationNum` resets per turn
+- [ ] 0.3 Grok Build spike on the laptop: pinned install of a subdirectory with `--trust`, each hook's payload, the `tool_result` shape and the MCP tool names
+
 ## 1. Evermatter tool-result hook
 
 - [x] 1.1 New `PostToolUse` script (shared canonical source): Claude and Codex `tool_response`; stores a saved-preference level from `read_instructions` or `memory_settings` `engagement` as `hook_cadence`; records successful Evermatter writes and episode records in the session state
@@ -24,16 +27,19 @@
 - [x] 3.5 README, `docs/ai-assistant-guide.md`, `docs/cloud-plugin-distribution.md`: Codex Cloud setup through the `codex-hooks` edition; Antigravity instruction setup (current address, replace an older entry, the block as `~/.gemini/config/rules/evermatter.md` with `trigger: always_on`, the outcome limit, sign-in unverified); the `install-hook --client codex --activation-mode mcp` fallback, the standing-instruction fallback, the current Cloud address; replace the `claude-hooks` readme line about `EVERMATTER_PROMINENCE=maximal`
 - [x] 3.6 `cloud-plugin.py build` and `check` pass; generated trees committed
 
+- [ ] 3.7 `antigravity` edition per design: `plugin.json`, `mcp_config.json`, skills, `hooks.json`, the stdlib `PreInvocation` entry, `--client antigravity` state home, root-conversation keying, Stop arming in `finally`; tests for each spec scenario on recorded payloads
+- [ ] 3.8 `grok` edition per design: `--client grok` camelCase input adapter, `GROK_PLUGIN_DATA`, `evermatter__.*` matcher, `.grok-plugin/marketplace.json`; tests on recorded payloads
+- [ ] 3.9 Listing disclosures in `plugins/cloud/definition.json` and the media skill; regenerate; README Antigravity and Grok sections per the docs requirement
+
 ## 4. Proof on real clients
 
 - [ ] 4.1 Before merge, with the operator's grant for a Cloud test account: fresh Codex 0.179.0 sessions on the laptop, installed only from the unmodified `codex-hooks` edition through a branch-pinned marketplace, signed in to Cloud. Cases at `maximal` and silent: recall on a work question; a governed save or `save_episode` without a landing; no recall on chit-chat; a Japanese turn; a short follow-up; a turn with heavy tool output before the next prompt; a migration case starting from a manual MCP entry at the legacy Cloud address; an update that needs a re-trust. Paired with the same cases without the plugin's hooks. Report pass^3 on the claimed cases and record the run in the eval-runs collection
 - [ ] 4.2 One Claude Code session with the `claude-hooks` edition at `maximal` shows the level from the tool-result hook
 
-## 5. Follow-up
+- [ ] 4.3 Antigravity CLI on the laptop, installed only from the edition, signed in to the Cloud canary account: pass^3 on recall on a work question and the episode ask at `maximal`; one run each, read from the state home's injection log, for a multi-tool turn (one injection), an identical repeat (one each), a subagent (none), the turn after a cancel (one) and a Stop continuation (none); record the run
+- [ ] 4.4 Grok Build on the laptop, installed only from the edition, signed in to the Cloud canary account: pass^3 on a governed save or `save_episode` at `maximal` without a landing, and on recall on a work question with only the skill and server instructions; record the run
 
-- [ ] 5.1 Open the Antigravity hooks change, whose first task is a real Antigravity CLI spike (turn boundary, subagents, cancel, Stop timing, sign-in), once the operator has installed Antigravity and signed in
+## 5. Delivery
 
-## 6. Delivery
-
-- [ ] 6.1 One blind review, merge, release
-- [ ] 6.2 Strict OpenSpec gate before and after archive; archive when shipped
+- [ ] 5.1 One blind review, merge, release
+- [ ] 5.2 Strict OpenSpec gate before and after archive; archive when shipped

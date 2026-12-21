@@ -30,7 +30,7 @@ Each hooked Cloud edition's getting-started text SHALL tell the person to remove
 
 ### Requirement: Cloud setup documentation names the hooked editions
 
-The README, the assistant guide and the Cloud plugin distribution guide SHALL name the `codex-hooks` edition as the Cloud setup for Codex, give Antigravity the current Cloud MCP address and the standing-instruction block as an always-on rule file, and state that Antigravity has no Evermatter hooks yet.
+The README, the assistant guide and the Cloud plugin distribution guide SHALL name the `codex-hooks`, `antigravity` and `grok` editions as the Cloud setup for Codex, Antigravity and Grok Build, keep the always-on rule file as the setup for older Antigravity clients, and state each client's limits.
 
 #### Scenario: A Codex Cloud user follows the README
 - **WHEN** a person reads the Codex section for Evermatter Cloud
@@ -38,4 +38,52 @@ The README, the assistant guide and the Cloud plugin distribution guide SHALL na
 
 #### Scenario: An Antigravity Cloud user follows the README
 - **WHEN** a person reads the Antigravity section for Evermatter Cloud
-- **THEN** it gives the current Cloud address, says to replace an older Evermatter entry, gives the instruction block as an always-on rule file, says that recall and episode saves happen only when the agent follows it and nothing asks for an episode, and marks sign-in at the current address as unverified
+- **THEN** it gives the install step for the `antigravity` edition at a release, the minimum client versions, says to replace an older Evermatter entry, and gives the always-on rule file for older clients
+
+#### Scenario: A Grok Build Cloud user follows the README
+- **WHEN** a person reads the Grok Build section for Evermatter Cloud
+- **THEN** it gives the pinned install step with `--trust`, and says that recall rests on the skill and the server's instructions while the hooks check saves
+
+### Requirement: Antigravity has a Cloud plugin
+
+The Cloud plugin build SHALL produce an `antigravity` edition: an Agent Plugin with the Cloud MCP server, the Evermatter skills and a native `hooks.json` whose state lives under the user's home directory and is keyed on the root conversation.
+
+#### Scenario: The edition installs at a release
+- **WHEN** a person installs the `antigravity` edition at a release
+- **THEN** the hooks that run are that release's hooks
+
+### Requirement: Antigravity injects the activation text once per person turn
+
+The `antigravity` edition SHALL inject the activation text once per person turn of a root conversation, and never in a subagent's conversation.
+
+#### Scenario: A turn with several model calls
+- **WHEN** one person message leads to three model calls
+- **THEN** only the first carries the activation text
+
+#### Scenario: An identical repeated message
+- **WHEN** the person sends the same message twice in a row
+- **THEN** each of the two turns carries the activation text once
+
+#### Scenario: A subagent
+- **WHEN** the agent starts a subagent
+- **THEN** the subagent's model calls carry no activation text and its Stop asks nothing
+
+#### Scenario: A cancelled turn
+- **WHEN** the person cancels a turn and sends a new message
+- **THEN** the cancelled turn's Stop asks nothing, and the new turn carries the activation text once
+
+### Requirement: Grok Build has a Cloud plugin
+
+The Cloud plugin build SHALL produce a `grok` edition: a Grok Build plugin with the Cloud MCP server, the Evermatter skills and the Evermatter hooks, reading Grok's camelCase hook input.
+
+#### Scenario: A save through the Grok plugin
+- **WHEN** the agent in Grok Build saves through an Evermatter tool
+- **THEN** the Stop hook counts that write
+
+### Requirement: Directory listings describe what the tools do
+
+The Claude and OpenAI directory editions SHALL describe every tool that saves, edits, deletes, shares or exports, uploads or downloads, and SHALL state how recordings of other people are handled.
+
+#### Scenario: A reviewer reads the listing
+- **WHEN** a store reviewer reads the README, manifest or connector text
+- **THEN** each tool that sends or deletes is named with what it does, and the recordings statement is present
