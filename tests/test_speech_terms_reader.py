@@ -130,6 +130,8 @@ def test_a_broken_overlay_reads_unchecked_and_never_as_no_terms(server, vault: P
     for reply in ("recording read", "recording found"):
         field = replies[reply][speech_terms.FIELD]
         assert field["unchecked"] is True and "terms" not in field, (reply, field)
+        # The label names the call that shows why, as the public tools spell it: no public tool is `schema_memory`.
+        assert "schema.inspect" in field["label"] and "schema_memory" not in field["label"], field
     for reply in ("picture read", "note read", "note found"):
         assert speech_terms.FIELD not in replies[reply], reply
 

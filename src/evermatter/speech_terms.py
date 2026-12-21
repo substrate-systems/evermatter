@@ -35,10 +35,10 @@ LABEL = (
     "transcript sounds like one of these and the context supports it, write the term as spelled here. Keep every "
     "other word as the transcript has it."
 )
-LEFT_OUT = " More are listed than fit here; schema_memory inspect with subject speech-terms lists them all."
+LEFT_OUT = " More are listed than fit here; {inspect} lists them all."
 UNREAD = (
     "The vault's speech terms could not be read, or their list is invalid, so a misheard name cannot be checked "
-    "against them. schema_memory inspect with subject speech-terms shows why."
+    "against them. {inspect} shows why."
 )
 
 
@@ -83,6 +83,13 @@ def terms(vault_root: Path | None) -> tuple[str, ...]:
     return tuple(entry.label.strip() for entry in snapshot.active)
 
 
+def _inspect_call() -> str:
+    # Spelled for the surface serving this read: `schema_memory` is the grouped command, which no public surface lists.
+    from . import capabilities
+
+    return capabilities.active_call_text("schema_memory", {"subject": SPEC.name, "operation": "inspect"})
+
+
 def reader_field(vault_root: Path) -> dict | None:
     """The labelled terms that a result holding a recording's transcript text carries; None when it carries none.
 
@@ -100,7 +107,7 @@ def reader_field(vault_root: Path) -> dict | None:
         listed = terms(vault_root)
     except Exception:  # noqa: BLE001 - the terms never break a read; the field says they could not be checked
         log.warning("speech terms unavailable beside a transcript", exc_info=True)
-        return {"label": UNREAD, "unchecked": True}
+        return {"label": UNREAD.format(inspect=_inspect_call()), "unchecked": True}
     if not listed:
         return None
     shown: list[str] = []
@@ -113,7 +120,7 @@ def reader_field(vault_root: Path) -> dict | None:
         shown.append(term)
     field: dict = {"label": LABEL, "terms": shown}
     if len(shown) < len(listed):
-        field["label"] += LEFT_OUT
+        field["label"] += LEFT_OUT.format(inspect=_inspect_call())
         field["left_out"] = len(listed) - len(shown)
     return field
 
