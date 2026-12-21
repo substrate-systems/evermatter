@@ -234,8 +234,24 @@ def _forms(entry: dict[str, Any]) -> list[list[dict[str, Any]]]:
     viewed = [{**entry, **members} for members in sql_views.recalled_forms(entry)] if entry.get("views") else []
     shapes = [viewed + [sql_views.without_views(entry)]]
     if "newest" in entry:
-        shapes.append([{key: value for key, value in form.items() if key != "newest"} for form in shapes[0]])
-    return [*shapes, [_stub(entry, _NO_ROOM)]]
+        shapes.append([_without_newest(form) for form in shapes[0]])
+    # The stub keeps the count of the entry's saved views, so it never reads as a ledger with none.
+    left = sql_views.recalled_count(entry)
+    return [*shapes, [{**_stub(entry, _NO_ROOM), **({"views_left": left} if left else {})}]]
+
+
+def _without_newest(form: Mapping[str, Any]) -> dict[str, Any]:
+    """``form`` without its newest rows, and without the unit of each field that only those rows served."""
+    measure = form["measure"]["field"]
+    out = {key: value for key, value in form.items() if key != "newest"}
+    for member in ("units", "unresolved_units"):
+        if member in out:
+            kept = {name: unit for name, unit in out[member].items() if name == measure}
+            if kept:
+                out[member] = kept
+            else:
+                del out[member]
+    return out
 
 
 def _stub(entry: Mapping[str, Any], reason: str) -> dict[str, Any]:

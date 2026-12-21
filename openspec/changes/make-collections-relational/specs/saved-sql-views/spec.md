@@ -36,6 +36,10 @@ A revise and its validation, a create and its validation, a frontmatter field ed
 - **WHEN** a writer rewrites the manifest page with a different `sql` for the saved view `yield`
 - **THEN** the write is refused, and `yield` keeps its stored statement and read set
 
+#### Scenario: A note that is not a manifest
+- **WHEN** a writer edits the `views` field of a note that is not a collection manifest, giving an entry a `sql` key
+- **THEN** the edit is stored as sent, since only a manifest holds saved views
+
 ### Requirement: A saved view names its relations by id
 
 `records.save_view` SHALL refuse a statement that names any relation by title, and the refusal SHALL list for each title the `ref:<collection id>` alias that discovery resolved it to. The server SHALL NOT parse or rewrite the statement's text.
@@ -116,6 +120,18 @@ Manifest load SHALL validate a SQL view against its stored `reads` without the S
 - **WHEN** an owner revises a collection to remove `salt`, which its view `yield` reads
 - **THEN** the revise is refused, naming `yield`
 
+### Requirement: A saved SQL view stays in the store
+
+A domain-pack export SHALL leave every SQL view out of each collection it writes, whoever exports, with the view's description, statement and read set; JSON views stay. A store export back to files SHALL block a collection that holds a SQL view and name each such view to remove first.
+
+#### Scenario: A pack of a collection with a SQL view
+- **WHEN** the owner exports a pack holding Batches, whose view `fed` reads Sites
+- **THEN** the pack's Batches manifest has no `fed`, and no part of the pack names Sites or holds `fed`'s statement
+
+#### Scenario: A store export of a collection with a SQL view
+- **WHEN** the owner previews an export of the store to files, and one collection holds the SQL view `counted`
+- **THEN** that collection is blocked with a reason that names `views.counted`, and nothing is written
+
 ### Requirement: A stale view names only what its caller can read
 
 A view whose `reads` lost a column or collection SHALL NOT run. A caller from whom nothing surviving in the host or `reads` is withheld SHALL see it as stale, or, when a collection in `reads` was deleted, only a caller from whom nothing in the vault is withheld; any other caller SHALL get the unknown-view reply. Stale diagnostics SHALL name only collections and columns the caller can read. A deleted collection or column SHALL be named only to a caller from whom nothing in the vault is withheld.
@@ -138,7 +154,7 @@ When governed SQL is off, saving and running a SQL view SHALL return governed SQ
 
 ### Requirement: A view runs by name from its collection
 
-`query_records` with `collection` and `options.view` naming a SQL view SHALL run that view. It SHALL page like any other query: `limit` caps the rows of one reply, and a reply with more rows SHALL return a `continuation` that the next call sends with the same `collection` and `options.view` to read the following rows. No other query argument SHALL go with a SQL view.
+`query_records` with `collection` and `options.view` naming a SQL view SHALL run that view. It SHALL page like any other query: `limit`, from 1 to the largest page a query takes, caps the rows of one reply, and a reply with more rows SHALL return a `continuation` that the next call sends with the same `collection` and `options.view` to read the following rows. No other query argument SHALL go with a SQL view.
 
 #### Scenario: Running a view by name
 - **WHEN** an agent calls `query_records` with `collection: "Batches"` and `options.view: "yield"`
@@ -147,3 +163,7 @@ When governed SQL is off, saving and running a SQL view SHALL return governed SQ
 #### Scenario: Paging a view
 - **WHEN** an agent runs `yield` by name with `limit: 1` and then sends the reply's `continuation`
 - **THEN** the first reply holds the first row and a continuation, and the second holds the next row
+
+#### Scenario: A limit past the largest page
+- **WHEN** an agent runs `yield` by name with a `limit` larger than the largest page a query takes
+- **THEN** the call is refused with `INVALID_RECORD_QUERY`, naming the largest page and `continuation`

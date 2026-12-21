@@ -849,7 +849,9 @@ def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now
         shape = next((number for number, group in enumerate(groups) if spent + _size(group[-1]) + tail <= room), None)
         fitted = groups[shape][-1] if shape is not None else None
         if fitted is None:
-            stub = _header(item, _NO_ROOM, "no_room")
+            # The stub keeps the count of the entry's saved views, so it never reads as a collection with none.
+            left = groups[-1][-1].get("views_left")
+            stub = _header(item, _NO_ROOM, "no_room", views=("", {"views_left": left} if left else {}))
             fitted = stub if spent + _size(stub) <= room else None
         if fitted is None or fitted["state"] in ("omitted", "no_room"):
             omitted += 1

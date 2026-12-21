@@ -3276,11 +3276,11 @@ def _subject_records_lines(block: object) -> tuple[list[str], int]:
         text = str(entry.get("summary") or "")
         if text and measure.get("description"):
             text += f" {measure.get('field') or ''}: {measure['description']}"
-        if text:
-            text += _views_and_units_text(entry)
         text = text or (
             f"{anchor.get('title') or anchor.get('ref') or ''} in {collection.get('title') or ''}: "
             f"{entry.get('reason') or ''}")
+        # A stub with no numbers still counts its saved views.
+        text += _views_and_units_text(entry)
         state = str(entry.get("state") or "")
         lines.append(_packet_line("tally" if state == "ready" else f"tally ({state})", text,
                                   str(collection.get("ref") or "")))
@@ -3605,7 +3605,8 @@ def _views_and_units_text(entry: dict) -> str:
             + (f" ({json.dumps(str(view['description']), ensure_ascii=False)})" if view.get("description") else "")
             + (f": {view['call']}" if view.get("call") else "") for view in views) + "."
     if type(entry.get("views_left")) is int and entry["views_left"] > 0:
-        text += f" {entry['views_left']} {'more ' if views else ''}saved views not shown."
+        left = entry["views_left"]
+        text += f" {left} {'more ' if views else ''}saved {'view' if left == 1 else 'views'} not shown."
     units = entry.get("units") if isinstance(entry.get("units"), dict) else {}
     if units:
         text += " Units: " + ", ".join(f"{name} {symbol}" for name, symbol in units.items()) + "."

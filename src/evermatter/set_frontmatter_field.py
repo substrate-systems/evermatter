@@ -809,7 +809,7 @@ def prepare_field_value(root: Path, path: str, front: dict[str, Any], field: str
     value = governed_value(field, value, page_type=front.get("type"), page=(root, path, front))
     from .query_engine import sql_views
 
-    value = sql_views.kept_field(root, front, field, value)
+    value = sql_views.kept_field(root, path, front, field, value)
     if field == TOPICS_FIELD:
         try:
             value, plan, warnings = vocabulary_resolution.plan_topic_registrations(root, value)

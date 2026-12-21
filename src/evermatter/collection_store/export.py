@@ -102,6 +102,11 @@ def _unexportable(manifest, imported, rendered):
     if manifest.storage.strategy == collections.SQLITE_STORAGE:
         # A converted collection's item files went to the conversion archive; its rows live only in the store.
         return _blocker(STORE_NATIVE, "this collection keeps its rows only in the store, so file mode cannot hold it")
+    if manifest.sql_views:
+        # File mode refuses a SQL view on every write; written back, its statement would outlive every check on it.
+        names = ", ".join(f"views.{name}" for name in manifest.sql_views)
+        return _blocker(UNREPRESENTABLE, f"file mode holds no saved SQL view; remove {names} with a revise, "
+                                         "then export again")
     # A log's bound is the adapter's own: _render_log parses the rendered log through it.
     if rendered is None or manifest.storage.strategy == "markdown-log":
         return None

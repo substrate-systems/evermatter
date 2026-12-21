@@ -45,6 +45,16 @@ def is_sql_view(definition: object) -> bool:
     return isinstance(definition, Mapping) and "sql" in definition
 
 
+def without_sql_views(front: Mapping[str, Any]) -> dict[str, Any]:
+    """The manifest frontmatter ``front`` without its saved SQL views, for a copy that leaves the store: a statement
+    and its read set can name what a collection outside the copy holds, and no copy installs one (`require_saved`)."""
+    views = front.get("views")
+    if not isinstance(views, Mapping) or not any(is_sql_view(entry) for entry in views.values()):
+        return dict(front)
+    kept = {name: entry for name, entry in views.items() if not is_sql_view(entry)}
+    return {key: kept if key == "views" else value for key, value in front.items() if key != "views" or kept}
+
+
 def valid_name(name: object) -> bool:
     return type(name) is str and name.isidentifier() and len(name) <= NAME_CHARACTERS
 
@@ -208,6 +218,31 @@ def _basis(column: str, manifest) -> tuple | None:
     for part in path:
         spec = (getattr(spec, "properties", None) or {}).get(part) if spec is not None else None
     return ("member", spec.type) if path and spec is not None else None
+
+
+def lost_reads(view: Mapping[str, Any], exists, stored) -> tuple[list[str], dict[str, list[str]], dict[str, list[str]]]:
+    """What the read set of ``view`` names that the store no longer holds: the ids of the collections gone, and, by
+    collection id, the columns and the saved views (as read-set keys) gone from it. ``exists(cid)`` says whether the
+    store holds the collection, and ``stored(cid)`` gives its manifest, or None when nothing can be decided for it."""
+    deleted: dict[str, None] = {}
+    lost: dict[str, list[str]] = {}
+    lost_views: dict[str, list[str]] = {}
+    for key, columns in view["reads"].items():
+        cid, name = read_key(key)
+        if not exists(cid):
+            deleted[cid] = None
+            continue
+        manifest = stored(cid)
+        if manifest is None:
+            continue
+        if name is not None:
+            if named(manifest, name) is None:
+                lost_views.setdefault(cid, []).append(key)
+            continue
+        gone = [column for column in columns if basis(column, manifest) is None]
+        if gone:
+            lost[cid] = gone
+    return list(deleted), lost, lost_views
 
 
 def require_reads_kept(current, proposed, withheld=lambda name: False) -> None:
@@ -390,8 +425,10 @@ def run_named(writer, collection_id: str, name: str, args, *, production: bool) 
                               f"remove {', '.join(extras)}, or select from the view in a SQL statement")
     statement = f"SELECT * FROM {sql_policy.quote(relation(name, collection_id))}"
     limit, after = args.get("limit"), args.get("continuation")
-    if limit is not None and (type(limit) is not int or limit < 1):
-        raise CollectionError("INVALID_RECORD_QUERY", "limit is a whole number of rows, at least 1")
+    # The largest page a structured query takes too; a larger number would reach SQLite as a malformed LIMIT.
+    if limit is not None and (type(limit) is not int or not 1 <= limit <= governed_sql.ROW_CAP):
+        raise CollectionError("INVALID_RECORD_QUERY", f"limit is a whole number of rows, from 1 to {governed_sql.ROW_CAP}; "
+                              "read past it a page at a time with continuation")
     limit = governed_sql.ROW_CAP if limit is None else limit
     fingerprint = f"sql-view:{name}"
     offset, snapshot = (0, None) if after is None else record_formats.resume_point(
@@ -440,7 +477,8 @@ def recalled(root, operation, manifest) -> tuple[tuple[str, str], ...]:
     """The SQL views of ``manifest`` that recall names to this caller beside its rows, as (name, description).
 
     Only while the SQL mode runs, and only a view whose statement `_statement_shown` shows the caller: that caller can
-    run it, while a view it cannot run answers as one that does not exist, so recall never names one.
+    run it, while a view it cannot run answers as one that does not exist, so recall never names one. Nor does it name
+    a stale view (`_runs_on`): its run is refused, and recall offers only a figure the agent can get.
     """
     from ..governance.principal import effective_principal
     from . import governed_sql
@@ -448,8 +486,33 @@ def recalled(root, operation, manifest) -> tuple[tuple[str, str], ...]:
     if not manifest.sql_views or governed_sql.availability_error() is not None:
         return ()
     shown = _statement_shown(root, operation, effective_principal())
+    runs = _runs_on(operation, manifest)
     return tuple((name, view["description"]) for name, view in manifest.sql_views.items()
-                 if shown(manifest.collection_id, view))
+                 if shown(manifest.collection_id, view) and runs(view))
+
+
+def _runs_on(operation, host):
+    """``runs(view)``: whether the store still holds every collection, column and saved view that the read set of
+    ``view``, a SQL view of ``host``, names (`lost_reads`). A collection whose manifest the read ``operation`` cannot
+    read counts as gone, since the view cannot run on it either. Each manifest is read once per call."""
+    from ..structured_collections import CollectionError
+    from .errors import QueryError
+
+    manifests = {host.collection_id: host}
+
+    def stored(cid: str):
+        if cid not in manifests:
+            try:
+                manifests[cid] = operation.field_manifest(cid) if operation is not None else None
+            except (CollectionError, QueryError, ValueError):
+                manifests[cid] = None
+        return manifests[cid]
+
+    def runs(view: Mapping[str, Any]) -> bool:
+        exists = (lambda cid: True) if operation is None else (lambda cid: stored(cid) is not None)
+        return not any(lost_reads(view, exists, stored))
+
+    return runs
 
 
 def recalled_members(views: tuple[tuple[str, str], ...], collection: str) -> tuple[str, dict[str, Any]]:
@@ -528,6 +591,8 @@ def released_page(root, page: dict[str, Any], principal) -> dict[str, Any]:
     shows it. Every surface that returns a released page passes through here, so a page read never shows more of a
     view than inspect does. Raw text that spells a dropped statement is withheld whole."""
     frontmatter = page.get("frontmatter")
+    if not on_manifest(page.get("path")):
+        return page
     shown = released_frontmatter(root, frontmatter, principal)
     if shown is frontmatter:
         return page
@@ -543,7 +608,7 @@ def released_field(root, path: str, field: str, value: Any, principal) -> Any:
 
     from .. import vault
 
-    if not _holds_sql_view({field: value}):
+    if not _holds_sql_view({field: value}) or not on_manifest(path):
         return value
     try:
         current = vault.parse_frontmatter((Path(root) / path).read_text(encoding="utf-8"))[0] or {}
@@ -614,14 +679,14 @@ def kept_text(withheld, current, text: str) -> str:
     return text
 
 
-def kept_field(root, front: Mapping[str, Any], field: str, value: Any) -> Any:
-    """The value that a frontmatter field edit writes to ``field`` of a page whose stored frontmatter is ``front``: for
-    a manifest's ``views``, each SQL view whose statement is withheld from the writer is kept as `kept_text` keeps it,
-    and a value that adds a SQL view or changes its sql or reads is refused (`require_saved`)."""
+def kept_field(root, path: str, front: Mapping[str, Any], field: str, value: Any) -> Any:
+    """The value that a frontmatter field edit writes to ``field`` of the page ``path`` whose stored frontmatter is
+    ``front``: for a manifest's ``views``, each SQL view whose statement is withheld from the writer is kept as
+    `kept_text` keeps it, and a value that adds a SQL view or changes its sql or reads is refused (`require_saved`)."""
     from ..governance.principal import effective_principal
     from ..structured_collections import CollectionError
 
-    if field != "views":
+    if field != "views" or not on_manifest(path):
         return value
     try:
         carried = _page_carried(root, front, {**front, field: value}, effective_principal()) if _holds_sql_view(
@@ -741,6 +806,16 @@ def _entry_shown(shown, host: str | None, name: str, entry: Any) -> bool:
     except CollectionError:
         view = None  # a read set that cannot be read is shown only to a caller nothing is withheld from
     return shown(host, view)
+
+
+def on_manifest(path: object) -> bool:
+    """Whether the page at ``path`` is a collection manifest, the one page whose ``views`` holds saved views; another
+    page's ``views`` is its own field. A read that names no path counts as one, so it withholds as a manifest read."""
+    from pathlib import PurePosixPath
+
+    from ..structured_collections import MANIFEST_FILENAME
+
+    return path is None or PurePosixPath(str(path)).name == MANIFEST_FILENAME
 
 
 def _holds_sql_view(frontmatter) -> bool:

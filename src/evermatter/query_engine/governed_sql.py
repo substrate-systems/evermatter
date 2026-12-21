@@ -696,24 +696,7 @@ def _stale(found: Catalogue, name: str, relation: Relation, definition) -> Refus
     if not found.unrestricted() and not all(_reads_readable(found, key, columns)
                                             for key, columns in definition["reads"].items()):
         return _unknown_view(name)
-    deleted: dict[str, None] = {}
-    lost: dict[str, list[str]] = {}
-    lost_views: dict[str, list[str]] = {}
-    for key, columns in definition["reads"].items():
-        cid, view = sql_views.read_key(key)
-        if not found.exists(cid):
-            deleted[cid] = None
-            continue
-        manifest = found.stored(cid)
-        if manifest is None:
-            continue
-        if view is not None:
-            if sql_views.named(manifest, view) is None:
-                lost_views.setdefault(cid, []).append(key)
-            continue
-        gone = [column for column in columns if sql_views.basis(column, manifest) is None]
-        if gone:
-            lost[cid] = gone
+    deleted, lost, lost_views = sql_views.lost_reads(definition, found.exists, found.stored)
     if not deleted and not lost and not lost_views:
         return None
     whole_vault = found.unrestricted()

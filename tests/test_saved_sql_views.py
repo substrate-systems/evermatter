@@ -31,12 +31,20 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_context_catalogue import _built
 from test_governance_egress import write_rule, write_scope
 
-from evermatter import automatic_collection, commands, envelope, records_digest, vault
+from evermatter import (
+    automatic_collection,
+    commands,
+    envelope,
+    records_digest,
+    subject_records,
+    vault,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection
 from evermatter.collection_store.preview import preview_store
+from evermatter.governance import egress
 from evermatter.governance.principal import owner_principal, request_scope
-from evermatter.query_engine import sql_policy, sql_views
+from evermatter.query_engine import governed_sql, sql_policy, sql_views
 from evermatter.structured_collections import CollectionError
 from evermatter.writer_lease import invoke_command
 
@@ -152,6 +160,14 @@ def test_a_view_run_by_name_pages_like_any_other_query(bakery):
     revise(bakery, BATCHES, text.replace('views: {"yield"', 'views: {"codes": {"query": {"columns": ["code"]}}, "yield"'))
     error = refused(call, bakery, action="query", collection="Batches", view="codes", limit=1)
     assert error["code"] == "INVALID_RECORD_ARGUMENTS" and "only a SQL view takes limit" in error["message"]
+
+
+@pytest.mark.parametrize("limit", [governed_sql.ROW_CAP + 1, 10**30])
+def test_a_view_limit_past_the_largest_page_is_refused_with_that_page(bakery, limit):
+    """Defect: a limit past what SQLite holds reached it and came back as a datatype mismatch, naming nothing to fix."""
+    save(bakery, "yield", YIELD)
+    error = refused(call, bakery, action="query", collection="Batches", view="yield", limit=limit)
+    assert error["code"] == "INVALID_RECORD_QUERY" and f"from 1 to {governed_sql.ROW_CAP}" in error["message"]
 
 
 def test_a_body_that_names_a_relation_by_title_is_refused_with_its_alias(bakery):
@@ -563,6 +579,22 @@ def test_a_write_keeps_a_saved_view_and_changes_its_description(bakery):
     assert stored_views(bakery)["yield"]["sql"] == YIELD
 
 
+def test_a_plain_notes_views_field_is_its_own_to_edit(bakery):
+    """Defect: the saved-view checks read the `views` of any page, so a note that lists the boards it tracks, each
+    with the query behind it, could not change a query in a field edit: only records.save_view could write one."""
+    note = "Knowledge Base/Notes/Boards.md"
+    content = "---\ntype: note\nviews:\n  weekly: {sql: SELECT 1, description: the weekly board}\n---\n\nBoards.\n"
+    with request_scope(OWNER), preview_store(bakery.root, bakery.handle):
+        commands.op_create_file(bakery.root, note, content)
+    changed = {"weekly": {"sql": "SELECT 2", "description": "the weekly board"}, "daily": {"sql": "SELECT 3"}}
+
+    command = next(command for command in commands.COMMANDS if command.name == "edit")
+    with request_scope(OWNER), preview_store(bakery.root, bakery.handle):
+        invoke_command(command, bakery.root, path=note, field="views", value=changed, why="new boards")
+
+    assert vault.parse_frontmatter((bakery.root / note).read_text())[0]["views"] == changed
+
+
 LEDGER = "Knowledge Base/Records/Ledger/_collection.md"
 
 
@@ -577,6 +609,43 @@ def file_call(root, **arguments):
     command = next(command for command in commands.COMMANDS if command.name == "record_memory")
     with request_scope(OWNER):
         return invoke_command(command, root, **arguments)
+
+
+def exported_views(store, who):
+    """The SQL views and the text of the pack ``who`` exports of Batches, accepting whatever it lists."""
+    selection = {"version": "1.0.0", "title": "Bakery", "description": "Batches and their formulas.",
+                 "collections": [PAGE]}
+    with request_scope(who), preview_store(store.root, store.handle):
+        result = commands.op_manage_packs(store.root, "export", pack="bakery", selection=selection)
+        if not result["refused"] and not result["written"]:
+            result = commands.op_manage_packs(store.root, "export", pack="bakery", selection=selection,
+                                              accept=[item["id"] for item in result["listed"]])
+    assert result["written"], result
+    from evermatter.domain_packs import format as pack_format
+
+    pack = pack_format.read_zip((store.root / result["path"]).read_bytes())
+    text = b"".join(pack.files.values()).decode()
+    [part] = [data for name, data in pack.files.items() if name.startswith("collections/")]
+    views = (vault.parse_frontmatter(part.decode())[0] or {}).get("views") or {}
+    return {name: view for name, view in views.items() if sql_views.is_sql_view(view)}, text
+
+
+@pytest.mark.parametrize("withheld", [True, False], ids=["sites-withheld-from-what-the-owner-exports", "nothing-withheld"])
+def test_a_pack_export_carries_no_sql_view_whoever_exports(bakery, withheld):
+    """Defect: export wrote the stored manifest, so a pack of Batches carried `fed`'s statement with the Sites id and
+    columns it reads, though a release rule kept Sites out of anything the owner exports. A pack never installs a
+    SQL view, so no export carries one. Only a caller from whom nothing is withheld exports (PACK_OWNER_ONLY)."""
+    save(bakery, "yield", YIELD)
+    save(bakery, "fed", FED)
+    bakery.reconcile_views()
+    if withheld:
+        write_scope(bakery.root, paths="Records/Sites/**")
+        write_rule(bakery.root, ceiling=0, audience="owner")
+        with request_scope(OWNER):
+            assert egress.release_level_for(bakery.root, "Knowledge Base/Records/Sites/_collection.md", record=False) == 0
+    views, text = exported_views(bakery, OWNER)
+    assert views == {} and SITES not in text and "North" not in text
+    assert "SELECT" not in text and "the yield formula" not in text
 
 
 @pytest.mark.parametrize("write", ["revise", "validate", "create"])
@@ -659,6 +728,29 @@ def test_recall_lists_only_the_views_whose_statement_the_caller_may_see(bakery, 
     assert [view["name"] for view in entry["views"]] == ["yield", "fed"]
 
 
+@pytest.mark.parametrize("lost", ["collection", "saved view"])
+def test_recall_never_offers_a_saved_view_that_no_longer_runs(bakery, monkeypatch, lost):
+    """Defect: recall offered a view whose read collection or saved view was gone, so the agent ran it, was refused,
+    and computed the figure by hand anyway."""
+    save(bakery, "yield", YIELD)
+    if lost == "collection":
+        save(bakery, "broken", FED)
+        bakery.connection.execute("PRAGMA foreign_keys=OFF")
+        bakery.connection.execute("DELETE FROM collections WHERE collection_id=?", (SITES,))
+        bakery.connection.commit()
+    else:
+        call(bakery, action="save_view", collection=SITES, name="heavy", description="the salty batches",
+             sql=f'SELECT code FROM "ref:{BATCHES}" WHERE salt > 15')
+        save(bakery, "broken", f'SELECT * FROM "heavy@ref:{SITES}"')
+        revise(bakery, SITES, sites_text())
+    assert refused(select, bakery, 'SELECT * FROM "broken@Batches"')["code"] == "SAVED_VIEW_STALE"
+
+    [entry] = recalled(bakery, monkeypatch)["entries"]
+
+    assert entry["rows"] and [view["name"] for view in entry["views"]] == ["yield"] and "views_left" not in entry
+    assert "broken" not in entry["summary"]
+
+
 def test_a_ledger_tally_names_the_unit_of_its_sums_and_the_views_over_its_rows(store, monkeypatch, corpus_cache_on):
     """The ledger serves sums and newest rows of a collection, so it is one more path that must carry both."""
     ledgers.build(store, monkeypatch, fields=ledgers.FIELDS.replace("amount: {type: integer,",
@@ -730,8 +822,9 @@ def test_five_saved_views_with_long_descriptions_never_crowd_the_rows_out_of_rec
     assert viewed.get("views") or viewed.get("views_left") == len(names)
 
 
-def test_saved_views_on_several_collections_never_cost_another_collections_rows(store, monkeypatch, sql_config):
-    """Defect: one saved view on each of three collections a turn named took every row from the first, the lead."""
+def three_viewed_collections(store, monkeypatch):
+    """Batches, Sites and Odd, each with rows and one saved view, `tally`; returns the read of the `records` block
+    that recall serves a turn naming all three."""
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
     named = {BATCHES: "Batches", SITES: "Sites", ODD: "Odd"}
     create(store, BATCHES, collection_text(BATCHES, "Batches", "code", WEIGHED), "Batches")
@@ -754,16 +847,73 @@ def test_saved_views_on_several_collections_never_cost_another_collections_rows(
             records_digest.for_packet(store.root, packet)
         return packet["records"]
 
+    return rows
+
+
+def test_saved_views_on_several_collections_never_cost_another_collections_rows(store, monkeypatch, sql_config):
+    """Defect: one saved view on each of three collections a turn named took every row from the first, the lead."""
+    rows = three_viewed_collections(store, monkeypatch)
     block = rows()
     viewed = [(entry["state"], entry.get("rows")) for entry in block["entries"]]
     # An entry with no room to name its view still counts it, so the agent never reads "no calculation saved".
     assert all(entry.get("views") or entry.get("views_left") == 1 for entry in block["entries"])
     line = hook()._format_records_block(block, 6000)
-    assert "1 saved views not shown." in line or "Saved views: tally" in line
+    assert "1 saved view not shown." in line or "Saved views: tally" in line
     sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
     plain = rows()["entries"]
     assert viewed == [(entry["state"], entry.get("rows")) for entry in plain] and viewed[0][1]
     assert not any("views_left" in entry or "views" in entry for entry in plain)
+
+
+def test_a_collection_recall_has_no_room_for_still_counts_its_saved_view(store, monkeypatch, sql_config):
+    """Defect: a collection that recall had no room for, even by its header, became a stub that counted no saved
+    view, so a later session read it as one with none and computed the view's figure again."""
+    rows = three_viewed_collections(store, monkeypatch)
+    stubs = []
+    # From a block that holds little more than its frame to one that holds every header: every entry counts its view.
+    for room in range(200, 1400, 40):
+        _override(store.root, {"schema_version": 1, "budgets": {"records_max_chars": room}})
+        entries = rows()["entries"]
+        assert all(entry.get("views") or entry.get("views_left") == 1 for entry in entries), (room, entries)
+        stubs += [entry for entry in entries if entry["state"] == "no_room"]
+    assert stubs
+    assert "1 saved view not shown." in hook()._format_records_block({"entries": stubs[:1], "omitted": 1}, 6000)
+
+
+def test_a_ledger_with_no_room_for_its_numbers_still_counts_its_saved_view(store, monkeypatch, corpus_cache_on):
+    """Defect: a ledger entry with no room for its numbers became a stub that counted no saved view."""
+    ledgers.build(store, monkeypatch)
+    call(store, action="save_view", collection=ledgers.LEDGER, name="minutes", description="each entry in minutes",
+         sql=f'SELECT label, amount * 60 AS minutes FROM "ref:{ledgers.LEDGER}"')
+    packet = {"budget": {"limit_chars": 20_000, "used_chars": 19_600}}
+    with request_scope(OWNER):
+        subject_records.for_packet(store.root, packet, ledgers.TURN, [
+            {"ref": ledgers.MARA_REF, "title": "Mara Quillon", "evidence": ["exact_alias"]}])
+    [stub] = packet["subject_records"]["entries"]
+    assert stub["state"] == "omitted" and stub["views_left"] == 1
+    [line] = hook()._format_subject_records_block(packet["subject_records"], 6000).splitlines()
+    assert "1 saved view not shown." in line
+
+
+def test_a_ledger_that_drops_its_newest_rows_drops_the_units_only_they_served(store, monkeypatch, corpus_cache_on):
+    """Defect: a ledger short of room dropped its newest rows and kept the unit of a field only they carried, so the
+    reply named a unit that none of its values was read in."""
+    fields = ledgers.FIELDS.replace("amount: {type: integer,", "amount: {type: integer, unit: hour,") + (
+        "    pause: {type: number, unit: minute}\n")
+    ledgers.build(store, monkeypatch, rows=(), ready=False, fields=fields,
+                  subject=ledgers.SUBJECT.replace("show: [note]}", "show: [note, pause], recent: 10}"))
+    with request_scope(OWNER):
+        for number in range(1, 11):
+            store.append_record(ledgers.LEDGER, item_key=ledgers.key(f"r{number}"), why="record", item={
+                "label": f"r{number}", "person": ledgers.MARA_REF, "amount": 10, "status": "settled",
+                "day": f"2026-10-{number:02}", "note": "x" * 400, "pause": 15})
+    ledgers._ready(store, ledgers.LEDGER)
+    ledgers.publish(store.root)
+
+    [entry] = _activate(store.root, turn=ledgers.TURN)["subject_records"]["entries"]
+
+    assert entry["total"] == {"sum": 100, "rows": 10} and "newest" not in entry
+    assert entry["units"] == {"amount": "h"} and "unresolved_units" not in entry
 
 
 def test_saved_views_never_cost_a_second_ledger_entry_its_newest_rows(store, monkeypatch, corpus_cache_on, sql_config):
