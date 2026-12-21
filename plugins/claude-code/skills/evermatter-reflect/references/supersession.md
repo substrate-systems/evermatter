@@ -18,8 +18,15 @@ Read the affected claims and their evidence before you choose the writer.
   the project pivoted. Archive also the second of two notes that say the same, once the first holds
   everything: `supersede_note` would write a third. The merge workflow gives the steps.
 
-Refutation and contradiction do not imply supersession, and they do not lower a claim's rank. When
-the history of a false claim matters, keep the claim and record its verdict.
+A decision, rule or plan that the person replaces is superseded: write the new one with
+`edit_note(action="supersede_observation")` on the earlier unit's page ([one claim](#supersede-one-claim)),
+so recall serves the new one and shows what it replaced. A save that records a standing choice
+returns `possible_supersedes`, the earlier choices still in force on the same subject; preview the
+save first, and name a candidate to the person when you are unsure that it is replaced.
+
+Refutation and contradiction do not imply supersession, and they do not lower a claim's rank. A
+claim that the person shows to be false keeps its verdict: when the history of a false claim
+matters, keep the claim and record its verdict with `assess_observation`.
 
 ## Supersede a page
 
