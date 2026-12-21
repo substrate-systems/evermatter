@@ -1651,12 +1651,13 @@ def routing_targets(
     of a save: its deltas keep each collection's row, where a rebuild rereads every collection on every
     save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
     `require_visible_claims` raises where a fault would otherwise skip a collection this caller may
-    read, so a save's reply can mark its route unknown instead of reporting no route.
+    read, so a save's reply can mark its route unknown instead of reporting no route. For the same
+    caller it stops between collections once the advice's allowance is spent (`AdviceSkipped`).
     `manifests` are manifests by path that this caller's read already released; the others load here.
     `page_facets` keeps only the collections that `route_page` can name for a page with these facets.
     Deciding and normalising the items of every other collection made a save's cost grow with the vault.
     """
-    from . import collection_claims
+    from . import collection_claims, write_advice
     from . import structured_collections as collections_module
     from .collection_store import ownership
 
@@ -1674,9 +1675,11 @@ def routing_targets(
         if require_visible_claims:
             raise
         return []
+    checkpoint = write_advice.stop_at_deadline if require_visible_claims else (lambda: None)
     released = manifests or {}
     manifests = {}
     for manifest_path, row in rows.items():
+        checkpoint()
         if type(manifest_path) is not str or not isinstance(row, Mapping):
             continue
         if manifest_path in released:
@@ -1709,16 +1712,17 @@ def routing_targets(
                 if ownership.relevant(path)
             )
     with published_admission.deciding(named):
-        return _routing_targets(root, rows, manifests, keep)
+        return _routing_targets(root, rows, manifests, keep, checkpoint)
 
 
 def _routing_targets(
-    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any
+    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any, checkpoint: Callable[[], None]
 ) -> list[Any]:
     from . import collection_claims, record_governance
 
     targets: list[collection_claims.RoutingTarget] = []
     for manifest_path in sorted(manifests):
+        checkpoint()
         if not keep(manifest_path):
             continue
         manifest, row = manifests[manifest_path], rows[manifest_path]
