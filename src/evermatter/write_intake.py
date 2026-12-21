@@ -3346,6 +3346,13 @@ class Admission:
             return answer if answer is not None else self._own_answer(now, claims_read)
         return self._owned_answer(row, payload, now, observed_open, claims_read, position=position)
 
+    def _given_title(self) -> str | None:
+        """The title the caller's own call gave, bounded, for the queued answer; never one read from the vault."""
+        from . import write_intake_kept
+
+        title = write_intake_kept.titled(self.arguments)
+        return title.strip()[:_TITLE_CHARS] if title else None
+
     def _own_answer(self, now: float, claims_read: bool) -> dict[str, Any] | _QueueAgain | _Held | None:
         """The caller's own newest live receipt of the origin under its login or a verified older alias, if any."""
         with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
@@ -3365,7 +3372,7 @@ class Admission:
                       claims_read: bool, *, position: int | None) -> dict[str, Any] | _QueueAgain | _Held | None:
         """Answer a call from a retained row of its own login."""
         if row["state"] in _OPEN_STATES:
-            return _receipt(row, position=position)
+            return _receipt(row, position=position, title=self._given_title())
         if row["finished_at"] is None or (
             row["id"] != observed_open and (row["retry_deadline"] or 0.0) <= now
         ):
@@ -3558,7 +3565,7 @@ class Admission:
         if row is None:
             raise _scoped_retry_unavailable()
         if row["state"] in _OPEN_STATES:
-            return _receipt(row, position=position)
+            return _receipt(row, position=position, title=self._given_title())
         if row["state"] == APPLIED:
             return self._applied_answer(row["id"], _applied_result(row) or {})
         return _failed_answer(row, row["error"])
@@ -3830,7 +3837,8 @@ class Admission:
                 _refuse_unverified_resend(verified)
                 if not write_intake_access.row_matches(row, self.receipt_scopes):
                     raise _receipt_unavailable()
-                return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes)), None
+                return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes),
+                                title=self._given_title()), None
             claimed = self._insert_row(conn, intake_id, now, reason, encoded=self._stored_arguments(settles_through),
                                        title=_stored_title(self.arguments, self.command), passed_claim=passed_claim)
             if claimed is not None:
@@ -3859,7 +3867,7 @@ class Admission:
             # A position counts this login's other open saves, which a login the issuer could not verify may not learn.
             counted = verified and self.early_origin is None
             position = _position(conn, row["seq"], self.receipt_scopes) if counted else None
-            return _receipt(row, position=position, unverified=not verified), intake_id
+            return _receipt(row, position=position, unverified=not verified, title=self._given_title()), intake_id
 
     def _stored_arguments(self, settles_through: ReplayOrigin | None) -> str:
         """The arguments the receipt keeps; a fetched Source that settles through its identical claim drops its links.
@@ -4150,10 +4158,15 @@ def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Sc
     return sum(per_state[:len(_OPEN_STATES)]) if sum(per_state) <= _LIST_LIMIT else None
 
 
-def _receipt(row: sqlite3.Row, *, position: int | None, unverified: bool = False) -> dict[str, Any]:
+def _receipt(
+    row: sqlite3.Row, *, position: int | None, unverified: bool = False, title: str | None = None,
+) -> dict[str, Any]:
+    """The queued answer. `title` is the one the caller's own call gave a note, so a caller who holds several
+    receipts can tell which is which; a call with no title of its own leaves the answer as it was."""
     ref = ref_for(row["id"])
     waiting = row["state"] == QUEUED and not row["commit_reached"]
-    summary = ("Evermatter accepted this save and is holding it durably." if waiting
+    held = f"\u201c{title}\u201d" if title else "this save"
+    summary = (f"Evermatter accepted {held} and is holding it durably." if waiting
                else "Accepted. The commit is unconfirmed.")
     if unverified:
         # A lookup from this login is refused until the issuer confirms it, so the reply says what the save waits for.
@@ -4166,6 +4179,7 @@ def _receipt(row: sqlite3.Row, *, position: int | None, unverified: bool = False
         "user_summary": summary,
         "queued_write": {
             "ref": ref, "status": ACCEPTED, "position": position, "accepted_at": _iso(row["accepted_at"]),
+            **({"title": title} if title else {}),
         },
         "route": {"tool": "review_memory", "args": {"mode": MODE, "ref": ref}},
     }

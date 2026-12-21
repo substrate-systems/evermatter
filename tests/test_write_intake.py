@@ -254,6 +254,21 @@ def test_a_save_during_a_long_hold_comes_back_queued_and_lands_once_after_it(
     assert len(_pages_titled(vault, "Queued save 1")) == 1
 
 
+def test_a_queued_create_note_answer_names_the_note_by_the_title_the_caller_gave(
+    vault: Path, managers, drainer
+) -> None:
+    """Defect: the answer carried only the queued reference, so a caller holding several receipts could not tell
+    which note each one was for."""
+    _writer, holder = managers
+    with _Hold(holder, vault):
+        first = _send(_command("remember"), vault, _remember_kwargs(vault, 1))
+        second = _send(_command("remember"), vault, _remember_kwargs(vault, 2), scope="principal:session-b")
+    assert [first["queued_write"]["title"], second["queued_write"]["title"]] == ["Queued save 1", "Queued save 2"]
+    assert "\u201cQueued save 1\u201d" in first["user_summary"]
+    _wait_for_state(vault, first["queued_write"]["ref"], "applied")
+    _wait_for_state(vault, second["queued_write"]["ref"], "applied")
+
+
 def test_a_stop_during_a_replay_that_waits_on_a_busy_boundary_ends_promptly_and_loses_nothing(
     vault: Path, managers, drainer
 ) -> None:
@@ -3246,7 +3261,9 @@ def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path
         _send(record, vault, call)
     assert direct.value.code == "COLLECTION_NOT_FOUND"
     assert commands.refusal_before_queueing(record, vault, call) is None
-    assert commands.declared_refusal_before_queueing(record, call, vault) is None
+    # The collection that the key's own refusal would have outranked is refused as the direct call refuses it.
+    declared = commands.declared_refusal_before_queueing(record, call, vault)
+    assert (declared.code, declared.message) == (direct.value.code, direct.value.message)
 
 
 @pytest.mark.parametrize(("command", "operation", "parameter", "patched", "call"), [
@@ -3373,6 +3390,30 @@ def test_an_observation_of_an_unknown_note_is_refused_behind_a_queued_note_that_
         with pytest.raises((ValueError, OpError)) as refused:
             _send(_command("observe_memory"), vault, call, scope="principal:session-b")
         assert _code_and_message(refused.value)[0] == _code_and_message(committed.value)[0] == "NOT_FOUND"
+        assert [item["ref"] for item in _queue_listing(vault)] == [note]
+    finally:
+        paused.set()
+    _wait_for_state(vault, note, "applied")
+
+
+def test_an_observation_that_names_a_queued_save_by_its_reference_is_refused_as_not_a_note_and_never_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the reference a queued create_note answers with, passed as the observation's note, was answered
+    NOT_FOUND ("no note has that title or path") or queued to fail so, though the caller had the note's reference
+    kind wrong. It is refused at the call as INVALID_REFERENCE and names the input that names a note."""
+    _writer, holder = managers
+    _warm_the_corpus(vault)
+    note, paused = _queue_a_note_and_hold_the_replay(vault, holder, monkeypatch, 8)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command("observe_memory"), vault, {**_ADD_TO_THE_FLAG_PAGE, "path": note},
+                  scope="principal:session-b")
+        code, message = _code_and_message(refused.value)
+        assert code == "INVALID_REFERENCE"
+        assert "queued save's reference, not a note" in message
+        assert "evermatter://memory/<id> (read_page returns it), its title or its path" in message
+        assert "wait until its receipt says it is applied" in message
         assert [item["ref"] for item in _queue_listing(vault)] == [note]
     finally:
         paused.set()
@@ -3508,6 +3549,21 @@ def test_the_intake_list_while_the_service_holds_the_store_initialization_lock_s
     error = json.loads(capsys.readouterr().err)
     assert (error["code"], error["message"]) == ("SERVICE_STARTING", "Evermatter is starting; try again shortly.")
     assert error["remediation"]
+
+
+def test_a_timeout_that_is_not_the_store_initialization_lock_is_not_reported_as_starting(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: every `TimeoutError` of an intake command was answered "Evermatter is starting", so a slow disk or
+    another lock told the person to wait for a restart. Only the store initialization lock's own timeout says so."""
+    from evermatter.__main__ import _intake_main
+
+    def slow_disk(*_arguments, **_keywords):
+        raise TimeoutError("the disk did not answer")
+
+    monkeypatch.setattr(write_intake, "read", slow_disk)
+    with pytest.raises(TimeoutError, match="the disk did not answer"):
+        _intake_main(["--vault", str(vault), "list"])
 
 
 def test_a_record_call_with_arguments_its_action_refuses_behind_the_queue_is_never_queued(
@@ -4147,6 +4203,142 @@ def test_a_busy_file_plan_update_with_a_field_a_queued_revision_declares_still_q
     # The revision moves the plan's container hash, so the update's guards are stale; its field is no longer refused.
     failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
     assert failed["error"]["code"] == "STALE_PLAN_CONTAINER"
+
+
+def _file_plan_add_with(collection: str, **extra: str) -> dict:
+    return {
+        "action": "add", "collection": collection, "why": "plan the release",
+        "item": {"title": "Ship the release", "kind": "outcome", "status": "active", "commitment": "committed",
+                 "horizon": "week", **extra},
+    }
+
+
+def test_a_busy_file_plan_add_with_a_field_its_plan_does_not_declare_is_refused_at_the_call_as_a_direct_one_is(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: a file-backed Planning add of an undeclared field was queued for its replay to refuse, though no
+    queued save declares the field. The busy call carries the direct call's code, message and remediation."""
+    _, holder = managers
+    call = _file_plan_add_with(_planning_collection(vault), mystery="not declared")
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as direct:
+        plan_memory(vault, **call)
+    assert direct.value.code == "SCHEMA_UNKNOWN_FIELD"
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        busy = _refused_before_queueing(vault, "plan_memory", call, first=first)
+        assert (busy.code, busy.message, busy.remediation) == (
+            direct.value.code, direct.value.message, direct.value.remediation)
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_busy_file_plan_add_with_a_field_a_queued_revision_declares_still_queues_and_is_saved(
+    vault, managers, drainer, monkeypatch,
+):
+    """The queued revision declares the field before the add replays, so refusing it at once would be wrong."""
+    _, holder = managers
+    collection = _planning_collection(vault)
+    plan = _command("plan_memory")
+    lifecycle = _send(plan, vault, {"action": "inspect", "collection": collection})["lifecycle_guards"]
+    manifest_text = (vault / collection).read_text(encoding="utf-8").replace(
+        "    parent:\n      type: string\n", "    parent:\n      type: string\n    mystery:\n      type: string\n", 1)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    revision = _send(plan, vault, {"action": "revise", "collection": collection, "manifest_text": manifest_text,
+                                   **lifecycle, "why": "declare a mystery field"}, scope="principal:session-b")
+    assert revision["state"] == "queued"
+    receipt = _send(plan, vault, _file_plan_add_with(collection, mystery="now declared"),
+                    scope="principal:session-c")
+    assert receipt["state"] == "queued"
+    paused.set()
+    _wait_for_state(vault, revision["queued_write"]["ref"], "applied")
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+
+
+def test_a_busy_file_plan_add_with_an_undeclared_field_queues_where_the_snapshot_checks_are_off(
+    vault, managers, drainer, monkeypatch,
+):
+    """A Cloud cell holds the checks that refuse before queueing until its switch is on, so its replay refuses."""
+    _, holder = managers
+    call = _file_plan_add_with(_planning_collection(vault), mystery="not declared")
+    monkeypatch.setattr(write_intake_kept, "person_parts_on", lambda: False)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    receipt = _send(_command("plan_memory"), vault, call, scope="principal:session-b")
+    assert receipt["state"] == "queued"
+    paused.set()
+    _wait_for_state(vault, first, "applied")
+    failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
+    assert failed["error"]["code"] == "SCHEMA_UNKNOWN_FIELD"
+
+
+def _ledger_entry_edit_by_id(vault: Path, **changes: str) -> dict:
+    """A file-backed ledger holding one draft entry, and an edit of that entry by its row id."""
+    collection = _ledger_declaring_a_status(vault)
+    _guards, item_id = _record_a_draft_entry(vault, collection)
+    return {"action": "update", "collection": collection, "item_id": item_id, "changes": changes,
+            "why": "correct the entry"}
+
+
+def test_a_busy_file_record_edit_by_id_with_an_undeclared_field_is_refused_at_the_call_as_a_direct_one_is(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: an edit by row id of a file-backed collection was queued for its replay to refuse a field that the
+    collection does not declare. The busy call carries the direct call's code, message and remediation, and
+    its `retry_with new_fields`; only the held candidate is the direct call's alone."""
+    _, holder = managers
+    call = _ledger_entry_edit_by_id(vault, mystery="not declared")
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as direct:
+        commands.op_record_memory(vault, **call)
+    assert direct.value.code == "SCHEMA_UNKNOWN_FIELD"
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        busy = _refused_before_queueing(vault, "record_memory", call, first=first)
+        assert (busy.code, busy.message, busy.remediation) == (
+            direct.value.code, direct.value.message, direct.value.remediation)
+        assert busy.details["retry_with"] == {"new_fields": ["mystery"]}
+        assert busy.details["field"] == direct.value.details["field"]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_busy_file_record_edit_by_id_with_a_field_a_queued_revision_declares_still_queues_and_is_saved(
+    vault, managers, drainer, monkeypatch,
+):
+    """The queued revision declares the field before the edit replays, so refusing it at once would be wrong."""
+    _, holder = managers
+    call = _ledger_entry_edit_by_id(vault, mystery="now declared")
+    record = _command("record_memory")
+    collection = call["collection"]
+    lifecycle = _send(record, vault, {"action": "inspect", "collection": collection})["lifecycle_guards"]
+    manifest_text = (vault / collection).read_text(encoding="utf-8").replace(
+        "    exact_text:\n", "    mystery:\n      type: string\n    exact_text:\n", 1)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    revision = _send(record, vault, {"action": "revise", "collection": collection, "manifest_text": manifest_text,
+                                     **lifecycle, "why": "declare a mystery field"}, scope="principal:session-b")
+    assert revision["state"] == "queued"
+    receipt = _send(record, vault, call, scope="principal:session-c")
+    assert receipt["state"] == "queued"
+    paused.set()
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
+    assert row["mystery"] == "now declared"
+
+
+def test_a_busy_file_record_edit_by_id_with_an_undeclared_field_queues_where_the_snapshot_checks_are_off(
+    vault, managers, drainer, monkeypatch,
+):
+    """A Cloud cell holds the checks that refuse before queueing until its switch is on, so its replay refuses."""
+    _, holder = managers
+    call = _ledger_entry_edit_by_id(vault, mystery="not declared")
+    monkeypatch.setattr(write_intake_kept, "person_parts_on", lambda: False)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    receipt = _send(_command("record_memory"), vault, call, scope="principal:session-b")
+    assert receipt["state"] == "queued"
+    paused.set()
+    _wait_for_state(vault, first, "applied")
+    failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
+    assert failed["error"]["code"] == "SCHEMA_UNKNOWN_FIELD"
 
 
 @pytest.mark.parametrize(
@@ -9753,6 +9945,45 @@ def test_a_save_to_a_folder_path_queues_behind_a_queued_creation_of_a_collection
     assert failed["error"]["code"] == "INVALID_COLLECTION_PATH"
 
 
+@pytest.mark.parametrize("command", ["record_memory", "plan_memory"])
+def test_a_save_to_a_manifest_path_that_no_file_holds_is_refused_before_it_queues_as_the_direct_call_refuses_it(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str,
+) -> None:
+    """Defect: a save whose collection path named a manifest that does not exist queued behind any open save and
+    failed COLLECTION_NOT_FOUND at its replay, after the sender had been told that it was accepted."""
+    _writer, holder = managers
+    path = _a_ledger_manifest_titled(_NEW_LEDGER)[1]
+    call = _append_to(path) if command == "record_memory" else _add_to_plan(path)
+    with pytest.raises(OpError) as committed:
+        _send(_command(command), vault, call)
+    assert committed.value.code == "COLLECTION_NOT_FOUND"
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        refused = _refused_before_queueing(vault, command, call, first=first)
+    finally:
+        paused.set()
+    assert (refused.code, refused.message, refused.remediation) == (
+        committed.value.code, committed.value.message, committed.value.remediation)
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_save_to_a_manifest_path_that_a_queued_save_creates_queues_and_applies(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The queued creation puts the manifest there before this save replays, so refusing it at once would be wrong."""
+    _writer, holder = managers
+    creation = _another_collection_created(_NEW_LEDGER)
+    (created,), paused = _queue_saves_and_hold_the_replay(vault, holder, monkeypatch, creation)
+    try:
+        receipt = _send(_command("record_memory"), vault, _append_to(creation[1]["manifest_path"]),
+                        scope="principal:session-b")
+        assert receipt["state"] == "queued", receipt
+    finally:
+        paused.set()
+    _wait_for_state(vault, created, "applied")
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+
+
 @pytest.mark.parametrize(("changes", "code"), [
     ({"priority": "normal"}, "INVALID_PLAN"),
     ({"horizon": "later"}, "INVALID_PLAN"),
@@ -9927,5 +10158,3 @@ def test_public_read_and_edit_share_the_bare_filename_of_an_existing_page(vault,
 
     asyncio.run(run())
     assert edit["new_text"] in (vault / _FLAG_PAGE).read_text(encoding="utf-8")
-
-
