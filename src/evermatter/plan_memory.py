@@ -500,7 +500,9 @@ def value_refusal(
     without the item it names and again with that item as the store holds it, read by its key at the caller's
     version (`row_binding.edited_row_values`): the commit finds that item before it judges a value, and a
     store's commit checks its version first too. A file-backed add checks Planning values and its
-    parent rule. File-backed saves queue for the manifest's own field rules and edit guards.
+    parent rule. A file-backed update by `plan_id` is refused for a changed field that the plan does not declare or a
+    required one it deletes (`planning.file_update_value_refusal`), where the snapshot checks run. Other file-backed
+    saves queue for the manifest's own field rules and edit guards.
     A value's refusal is given only where the store route is open and it is the commit's first refusal. An add of a
     committed active item that names no parent and no area gets its kind's parent rule too
     (`planning.new_item_parent_refusal`).
