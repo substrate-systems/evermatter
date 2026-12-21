@@ -1491,6 +1491,7 @@ def value_refusal(
     # nosemgrep: ep-word-set -- closed facade fields of modes that prepare another writer call.
     if any(arguments.get(name) is not None for name in ("held", "new_fields", "new_collection")):
         return None  # These facade modes prepare a different writer call.
+    # Off on a Cloud cell until its gateway confirms the person's decision: a refusal keeps its input, and only that decision closes the kept row.
     snapshot_checks = write_intake_kept.person_parts_on()
     item_id = arguments.get("item_id")
     if item_id is not None and (not snapshot_checks or type(item_id) is not str):

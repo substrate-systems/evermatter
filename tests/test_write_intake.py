@@ -4045,6 +4045,66 @@ def test_a_file_plan_add_with_an_undeclared_value_queues_and_its_replay_refuses_
     assert (failed["error"]["code"], failed["error"]["message"]) == (direct.value.code, direct.value.message)
 
 
+def _file_plan_update(vault: Path, changes: dict) -> tuple[str, dict]:
+    """A file-backed Planning collection holding one item, and an update of that item by its plan id and guards."""
+    collection = _planning_collection(vault)
+    plan = _command("plan_memory")
+    _send(plan, vault, {"action": "add", "collection": collection, "why": "plan the release",
+                        "item": {"title": "Ship the release", "kind": "outcome", "status": "active",
+                                 "commitment": "committed", "horizon": "week"}})
+    view = _send(plan, vault, {"action": "query", "collection": collection})
+    (row,) = view["rows"]
+    return collection, {
+        "action": "update", "collection": collection, "plan_id": row["plan_id"], "changes": changes,
+        "expected_container_hash": view["snapshot"], "expected_item_version": row["item_version"],
+        "why": "correct the plan"}
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"mystery": "not declared"}, "changes include an undeclared field"),
+    ({"title": None}, "required fields cannot be deleted"),
+], ids=["undeclared-field", "required-field-deleted"])
+def test_a_busy_file_plan_update_with_a_field_its_plan_refuses_is_refused_at_the_call_as_a_direct_one_is(
+    vault, managers, drainer, monkeypatch, changes, message,
+):
+    """Defect: a file-backed Planning update was queued for its replay to refuse an undeclared or required field."""
+    _, holder = managers
+    collection, call = _file_plan_update(vault, changes)
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as direct:
+        plan_memory(vault, **call)
+    assert direct.value.message == message
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        busy = _refused_before_queueing(vault, "plan_memory", call, first=first)
+        assert (busy.code, busy.message) == (direct.value.code, direct.value.message)
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_busy_file_plan_update_with_a_field_a_queued_revision_declares_still_queues(
+    vault, managers, drainer, monkeypatch,
+):
+    """The queued revision declares the field before the update replays, so refusing it at once would be wrong."""
+    _, holder = managers
+    collection, call = _file_plan_update(vault, {"mystery": "now declared"})
+    plan = _command("plan_memory")
+    lifecycle = _send(plan, vault, {"action": "inspect", "collection": collection})["lifecycle_guards"]
+    manifest_text = (vault / collection).read_text(encoding="utf-8").replace(
+        "    parent:\n      type: string\n", "    parent:\n      type: string\n    mystery:\n      type: string\n", 1)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    revision = _send(plan, vault, {"action": "revise", "collection": collection, "manifest_text": manifest_text,
+                                   **lifecycle, "why": "declare a mystery field"}, scope="principal:session-b")
+    assert revision["state"] == "queued"
+    receipt = _send(plan, vault, call, scope="principal:session-c")
+    assert receipt["state"] == "queued"
+    paused.set()
+    _wait_for_state(vault, revision["queued_write"]["ref"], "applied")
+    # The revision moves the plan's container hash, so the update's guards are stale; its field is no longer refused.
+    failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
+    assert failed["error"]["code"] == "STALE_PLAN_CONTAINER"
+
+
 @pytest.mark.parametrize(
     "revision_is", ["open-through-the-read", "queued-during-the-read", "open-at-the-mark-and-applied-during-the-read"])
 def test_a_record_value_a_revision_declares_while_the_intake_reads_the_old_manifest_is_queued_and_saved(

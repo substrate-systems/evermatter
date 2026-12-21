@@ -523,6 +523,7 @@ def value_refusal(
     collection = arguments.get("collection")
     if not isinstance(values, Mapping) or not values or type(collection) is not str:
         return None
+    # Off on a Cloud cell until its gateway confirms the person's decision: a refusal keeps its input, and only that decision closes the kept row.
     snapshot_checks = write_intake_kept.person_parts_on()
     item_id = arguments.get("item_id")
     if item_id is not None and (not snapshot_checks or type(item_id) is not str):
@@ -536,9 +537,20 @@ def value_refusal(
         nonlocal by_declaration
         writer = preview.selected_writer(root, manifest)
         if writer is None:
-            if (action != "add" or item_id is not None or manifest.storage.strategy == structured_collections.SQLITE_STORAGE
+            if (action not in {"add", "update"} or item_id is not None
+                    or manifest.storage.strategy == structured_collections.SQLITE_STORAGE
                     or planning.window_fields_to_add(manifest.schema, values)):
                 return None
+            if action == "update":
+                # Undeclared and required fields are checked only where the snapshot checks run (see `snapshot_checks`).
+                plan_id = arguments.get("plan_id")
+                if not snapshot_checks or type(plan_id) is not str:
+                    return None
+                refused = planning.file_update_value_refusal(
+                    root, manifest, plan_id=plan_id, changes=values, why=arguments.get("why"),
+                    body=arguments.get("body"))
+                by_declaration = refused is not None  # The changes and the manifest decide it, whatever else is open.
+                return refused
             return planning.file_add_value_refusal(
                 root, manifest, values, why=arguments.get("why"), body=arguments.get("body"),
                 plan_id=arguments.get("plan_id"),
