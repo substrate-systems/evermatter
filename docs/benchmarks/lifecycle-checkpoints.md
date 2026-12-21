@@ -4,8 +4,8 @@
 
 This report covers OpenSpec task 6.26 of `close-memory-loop`. It records what the native checkpoint
 controller does on a real Claude Code client and which lifecycle points each client covers. The
-maintainers keep each run's results in their eval records. Task 6.26 stays open, because the gaps
-below are still open.
+maintainers keep each run's results in their eval records. Task 6.26 is complete on Claude Code. The
+items under "Still open" remain.
 
 ## How the cases run
 
@@ -15,6 +15,14 @@ vault and working folder. Each case runs in one or both arms:
 
 - `controller`: the hooks are installed with `--refresh-mcp-binding exomem`.
 - `baseline`: the same install without the binding.
+
+Before the client starts, the driver prepares memory as a running install holds it:
+
+1. It records each case episode through `save_episode`, at the time the case gives.
+2. It builds the link graph, the working-set index, the catalogue and the keyword index.
+3. It starts the memory server without the benchmark lexical profile, which no install sets.
+
+A hand-written episode file, a cold index or that profile each leaves recall's leads empty in both arms.
 
 A tap records the native input and output of every hook beside the session stream. The driver marks a
 session as blocked, and never scores it, in these conditions:
@@ -36,9 +44,10 @@ change made to a case after a run.
   turn in a case therefore runs in its own process. Only the resumed case uses `--resume`.
 - Hook input carries no input-origin field. `input_origin` stays `unavailable`.
 - `--resume` fires `SessionStart` with source `resume`. The hook then reports `association_cleared`
-  and offers a `continuation_restore` boundary.
+  and records a `continuation_restore` boundary. The next prompt opens a new scope, which offers the
+  restore declaration. After a compaction, the same turn continues, so `SessionStart` offers it at once.
 
-## Defects the first capture found, fixed in this change
+## Defects the real-client runs found, now fixed
 
 1. The binding replaced the prompt hook, so the prompt lost its session context and capture policy.
    The bound prompt hook now serves the same context as the plain one, plus the controller block.
@@ -51,6 +60,10 @@ change made to a case after a run.
    most 64 KiB of input. The bound now applies to tool and lifecycle events only.
 5. A restore offer landed on the scope from before the restore, so a declaration made from it
    bounded no read. The turn after a restore now carries the restore boundary and offers it.
+6. After a resume, `SessionStart` still offered a declaration for the scope that the resume ended. It
+   now says the next prompt offers it.
+7. Every chat-only turn after a resume was offered a restore declaration until one was used. Only the
+   first turn after the restore is offered one now.
 
 ## Host coverage per client
 
@@ -62,10 +75,8 @@ change made to a case after a run.
 | Bound and exhaustion | Native: allowance per scope, `PreToolUse` deny when exhausted | None | Native in the host contract; not run on a real client | None |
 | Input origin | Unavailable: the host sends no origin field | Unavailable | Unavailable | Unavailable |
 
-## Still open in task 6.26
+## Still open
 
-- Reconcile episode open items with newer closure evidence. Recall must serve the notes that link to
-  a resolved anchor, so that a closure note reaches the agent beside the open item it closes.
 - Show a usefulness gain from the controller with the driver's cases, in both arms.
 - Native input origin and mixed-read accounting. The host provides neither.
 - A Codex real-client pass with the same driver.
