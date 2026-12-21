@@ -464,7 +464,8 @@ def compile_block(
     if any(entry["lines"] for entry in block["profiles"]):
         # Before the pin, which keys the block by its digest. An empty or wholly unchanged block says nothing new.
         block["about"] = _about(root, caller)
-    _attribute(block, subjects, frozenset((*reading.subjects, *reading.cut_subjects)))
+    # A cut subject domain served as an ancestor, or with no profile here, is not this block's subject entry.
+    _attribute(block, subjects, frozenset((*reading.subjects, *(domain for domain in reading.cut_subjects if domain in cut))))
     _pin(root, caller, block, pinned, requires_full_source=order != inherited_order and block["state"] == "ready")
     return block
 
