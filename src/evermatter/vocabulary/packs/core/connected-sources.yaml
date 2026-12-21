@@ -13,10 +13,20 @@ registry: connected-sources
 #
 # A source row adds: `account` (what the person calls their account there), `cursor` (`param`, the query parameter
 # that takes the lower bound; `item`, the item's own path of the cursor value; `field`, the collection field that
-# stores it; `unit`, seconds or milliseconds), `page` (`param` and `size` of the page-size parameter, and `items`,
-# the path of the items inside one answer), `overlap_seconds`, `max_pages` (per call), `collection` (`title` and
-# `item_schema` of the collection a first refresh creates) and `import` (the saved import that reads the kept
-# answers: `format` and `mapping`, whose rows path is `items[]`, the file a refresh keeps, oldest first).
+# stores it; `unit`, seconds or milliseconds), `page` (`param` and `size` of the page-size parameter, `items`, the
+# path of the items inside one answer, and optionally `oldest`, the path inside one answer of the account's oldest
+# item's cursor value), `overlap_seconds`, `max_pages` (per call), `collection` (`title` and `item_schema` of the
+# collection a first refresh creates, and optionally `indexes` and `rollups`, declared as a collection manifest declares
+# them, which a refresh adds to the connected collection when it lacks them) and `import` (the saved import that reads
+# the kept answers: `format` and `mapping`, whose rows path is `items[]`, the file a refresh keeps, oldest first). A
+# source row may also name `count`: `url`, an HTTPS template on the host of `url` that answers the account's item
+# total, read before each fetch, and `value`, the path of that total inside its answer. It may name `export`: the import preset that reads the
+# provider's own export file into the same collection with the same mapping (`name`, the saved import's name; `format`,
+# ndjson or json-array; `members`, the glob of the export's item files, read in path order). It may name
+# `duplicate_window_seconds` with `duplicate_fields`: two rows that name one recording (`recording` when both carry
+# one, else the `text` fields compared case-blind), from two different `client` values, at most that many seconds
+# apart, are one play reported twice; the row with the larger natural key gets `counted` false and its partner's key
+# in `of`.
 #
 # A destination row adds: `request` (`title`, `items`, `destination` and `description`: the names of the request
 # fields), `item_keys` (the keys a list item may carry; `title` is required), `max_items`, and `answer` (`link`,
@@ -38,7 +48,8 @@ entries:
       wait_header: X-RateLimit-Reset-In
       account: ListenBrainz username
       cursor: {param: min_ts, item: listened_at, field: listened_at, unit: seconds}
-      page: {param: count, size: 1000, items: 'payload.listens[]'}
+      page: {param: count, size: 1000, items: 'payload.listens[]', oldest: payload.oldest_listen_ts}
+      count: {url: 'https://api.listenbrainz.org/1/user/{account}/listen-count', value: payload.count}
       overlap_seconds: 172800
       max_pages: 10
       collection:
@@ -55,7 +66,25 @@ entries:
             release_mbid: {type: string}
             artist_mbids: {type: array, items: {type: string}}
             submission_client: {type: string}
+            play_counted: {type: boolean}
+            duplicate_of: {type: string}
             sources: {type: array, items: {type: link}}
+        # The last play of a recording, artist or album is one row on its index, newest first. An index on the field
+        # alone cannot answer it within the query budget: the query then walks every row newest first. The refresh adds
+        # its own index on the cursor field beside these.
+        indexes:
+          by_recording: {keys: [{field: recording_mbid}, {field: listened_at, direction: desc}]}
+          by_artist: {keys: [{field: artist}, {field: listened_at, direction: desc}]}
+          by_release: {keys: [{field: release}, {field: listened_at, direction: desc}]}
+        # Plays per day and per ISO week. Grouping by artist keeps two albums or tracks with one title apart, and
+        # play_counted lets a total leave out a play that two apps reported.
+        rollups:
+          artist_daily: {bucket: day, timestamp: listened_at, group_by: [artist, play_counted]}
+          artist_weekly: {bucket: week, timestamp: listened_at, group_by: [artist, play_counted]}
+          release_daily: {bucket: day, timestamp: listened_at, group_by: [artist, release, play_counted]}
+          release_weekly: {bucket: week, timestamp: listened_at, group_by: [artist, release, play_counted]}
+          track_daily: {bucket: day, timestamp: listened_at, group_by: [artist, track, play_counted]}
+          track_weekly: {bucket: week, timestamp: listened_at, group_by: [artist, track, play_counted]}
       import:
         format: json-document
         mapping:
@@ -73,6 +102,17 @@ entries:
           time:
             from: [{instant: listened_at, unix: seconds}]
             instant: listened_at
+      # The provider's export ZIP holds one JSON listen per line in listens/<year>/<month>.jsonl. A glob's * also
+      # matches a slash, so the leading * admits a ZIP that wraps those files in one top-level folder.
+      export: {name: listenbrainz-export, format: ndjson, members: '*listens/*/*.jsonl'}
+      # Two submission paths stamp one play seconds apart; a real repeat of a track is a track length apart.
+      duplicate_window_seconds: 120
+      duplicate_fields:
+        client: submission_client
+        recording: recording_mbid
+        text: [artist, track]
+        counted: play_counted
+        of: duplicate_of
   soundiiz:
     label: Soundiiz
     description: >-

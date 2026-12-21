@@ -2021,6 +2021,10 @@ def test_an_unavailable_graph_alone_is_per_path_work_and_is_not_held(
     monkeypatch.setattr(graph_drain, "WHOLE_VAULT_SETTLE_SECONDS", 60.0, raising=False)
     monkeypatch.setattr(graph_drain, "_queue_pending", lambda _root: True)
     monkeypatch.setattr(graph_drain, "_availability_pending", lambda _root: True)
+    # The two per-wake reads below are cold on a first pass (an import and a first status read) and
+    # would spend the burst; they have their own tests.
+    monkeypatch.setattr(graph_drain, "_sidecar_missing_debt", lambda _root: False)
+    monkeypatch.setattr(graph_drain, "_observe_recovery_clock", lambda _root: None)
     monkeypatch.setattr(deferred_index, "graph_full_rebuild_pending", lambda _root: None)
     drained: list[float] = []
 

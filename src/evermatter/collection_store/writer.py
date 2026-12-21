@@ -88,6 +88,11 @@ _LOOKUP_KEYS = 500
 ITEMS_MODE_MAX_ROWS = 100_000
 
 
+def row_limit(view_mode: str) -> int | None:
+    """The most rows a collection of `view_mode` holds: the items-mode ceiling, or None, for no row limit."""
+    return ITEMS_MODE_MAX_ROWS if view_mode == "items" else None
+
+
 class _RecoveryOnly(Exception):
     """Unwind business work while allowing authorized foreign-input recovery to commit."""
 
@@ -3173,7 +3178,7 @@ class CollectionWriter:
     def _write_item(self, manifest, key, values, body, path, txn, before, resumed, sources,
                     *, ordinal=0, queue_log=True, scope=None):
         revived = _revived(before)
-        if (before is None or revived) and manifest.view_mode == "items":
+        if (before is None or revived) and row_limit(manifest.view_mode) is not None:
             self._require_items_capacity(manifest.collection_id)
         if _renders_rows(manifest):
             self._publication.capture_previous(path)

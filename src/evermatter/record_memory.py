@@ -126,6 +126,7 @@ def record_memory(
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
     connection: dict[str, Any] | None = None,
+    schedule: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
     """Describe, validate, inspect, create, query, append, bulk_upsert, update, retract, revise, rebaseline, discard or import Records.
 
@@ -224,6 +225,9 @@ def record_memory(
             provider's collection, adopting one with the provider's collection title; later calls name the
             provider alone. deliver_list takes {provider, destination?,
             description?} with `title` and `rows`, one track per row.
+        schedule: refresh_source only: {every: "1h"} refreshes the connection on a schedule, after one refresh
+            now ({} takes the service default; at least 15m); "off" stops it. Send it again to resume a paused
+            schedule.
         timeline: query only, store-routed collections only: list one field's spans, each a value with the
             effective times it held from and to, over the rows that `filters` select. Give
             `{"field": ..., "value": {"op": ..., "value": ...}, "at": ...}` or `from` and `to`, and
@@ -304,17 +308,18 @@ def record_memory(
         "corrects": corrects,
         "timeline": timeline,
         "connection": connection,
+        "schedule": schedule,
     }
     _validate_arguments(action, values)
     if action == "refresh_source":
         from . import source_refresh
 
-        return source_refresh.refresh(vault_root, connection)
+        return source_refresh.refresh(vault_root, connection, schedule)
     if action == "deliver_list":
         from . import list_delivery
 
         return list_delivery.deliver(vault_root, connection, title, rows)
-    del values["connection"]
+    del values["connection"], values["schedule"]
     # A leaf takes only the arguments it declares, and these two are the facade's alone.
     del values["new_collection"], values["new_fields"]
     _require_row_guards(action, values)

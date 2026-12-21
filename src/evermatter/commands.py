@@ -17529,6 +17529,7 @@ def op_record_memory(
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
     connection: dict[str, Any] | None = None,
+    schedule: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
 
@@ -17565,6 +17566,7 @@ def op_record_memory(
         corrects: Update only: the transition_id of the write whose point this update replaces.
         timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.
         connection: refresh_source {provider, account?}: fetch new items into the connected collection; account once. deliver_list {provider, destination?, description?} with title and rows.
+        schedule: refresh_source only: {every: "1h"} also refreshes on a schedule, at least 15m; {} takes the default; "off" stops it; resend to resume a paused one.
     """
     result = record_memory_module.record_memory(
         vault_root,
@@ -17617,7 +17619,16 @@ def op_record_memory(
         corrects=corrects,
         timeline=timeline,
         connection=connection,
+        schedule=schedule,
     )
+    if action == "query" and isinstance(result, dict):
+        from . import source_refresh
+
+        # A connected collection's query answer says how complete the collection is (connected-sources coverage), on
+        # the first page of a read; a page read with a cursor continues one.
+        page = query.get("page") if isinstance(query, dict) else None
+        later = bool(continuation) or (isinstance(page, dict) and page.get("after") is not None)
+        result = source_refresh.with_coverage(vault_root, result, later_page=later)
     # An item write answers `outcome: committed`; a bulk upsert answers `committed: true`. An import starts a job whose
     # batches commit later, outside this call, so the write log does not attribute them (method-use-evidence spec).
     committed = isinstance(result, dict) and (result.get("outcome") == "committed" or result.get("committed") is True)

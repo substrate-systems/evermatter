@@ -7884,6 +7884,10 @@ def postfilter(
             from ..record_governance import finish_query_fragment
 
             value = finish_query_fragment(value)
+            from ..source_refresh import attach_coverage
+
+            # A connected collection's coverage joins the reply only now, after its sealed bytes were released.
+            value = attach_coverage(value)
         request_budget.checkpoint()
         if reprove_aggregate:
             # Filtering cannot remove a withheld page's contribution from aggregate counts.
