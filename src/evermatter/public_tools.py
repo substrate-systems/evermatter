@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal, get_args
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic_core import PydanticCustomError
 
-from . import prominence, serving_vault, vault_skills
+from . import prominence, sensitivity_classes, serving_vault, vault_skills
 from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS
 from .evidence_title import MAX_TITLE_CHARS
@@ -815,6 +815,8 @@ def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         wire["preview"] = True
     if operation.get("relation_disposition") == "reviewed_none":
         wire["unlinked_reason"] = operation.get("relation_review_reason")
+    if operation.get("transition_token") is not None:
+        wire["review"] = operation["transition_token"]
     if kind == "replace_string":
         wire.update(_named(operation, "old_string", "new_string", "replace_all"))
     elif kind == "batch_replace":
@@ -1041,7 +1043,10 @@ class SaveEpisode(Wire):
     said: list[str] | None = Field(default=None, description="Facts the person stated, one per line.")
     about: list[str] | None = Field(default=None, max_length=MAX_ABOUT_ENTRIES, description=f"{REF_PREFIX}<id> page refs only; not project: anchors or map refs.")
     client: str | None = None
-    sensitivity: list[str] | None = _SENSITIVITY
+    sensitivity: list[str] | None = Field(
+        default=None,
+        description=f"Classes: {', '.join(sensitivity_classes.active_keys(None))}, plus vault classes.",
+    )
     detail: Detail | None = _DETAIL
 
 
@@ -1360,7 +1365,7 @@ class QueryPlanItems(Wire):
 
 class AddPlanItem(Wire):
     collection: str
-    item: dict[str, Any] = Field(description="Fields by column name.")
+    item: dict[str, Any] = Field(description="Values and parents: read_instructions(topic='add_plan_item').")
     why: str
     body: str | None = None
     detail: Detail | None = _DETAIL
@@ -1378,8 +1383,10 @@ class EditPlanItem(Wire):
         _not_a_record_key("add_plan_item or edit_plan_item", "query_plan_items"),
     ] = Field(description="The item id that query_plan_items returned.")
     why: str
-    changes: dict[str, Any] | None = Field(default=None, description="Columns to change, by name.")
-    status: str | None = Field(default=None, description="Move to this status; a refused move names the allowed ones.")
+    changes: dict[str, Any] | None = Field(
+        default=None, description="Values and parents: read_instructions(topic='edit_plan_item').",
+    )
+    status: str | None = Field(default=None, description="New status. See the same help.")
     body: str | None = None
     detail: Detail | None = _DETAIL
 
@@ -1453,19 +1460,19 @@ _TRIAGE_DECISIONS = tuple(decision for decision in get_args(Decision) if decisio
 
 
 class DecideReviewItem(Wire):
-    review_item: str = Field(description="A list_review_items id, advisory ref or kept-save ref.")
+    review_item: str | list[str] = Field(
+        description="Review id or ref. Dismiss can take a list."
+    )
     decision: Decision
     outcome: Literal["landed", "not_landed", "superseded"] | None = Field(
-        default=None, description=("For settle, the earlier save's outcome. Use superseded for a read-first save "
-                                   "only when a new message asks for the change again or says to drop it, after you "
-                                   "have told the person what the target holds."))
-    until: str | None = Field(default=None, description="Date the snooze ends.")
-    why: str | None = None
+        default=None, description=("For settle. Use superseded for a read-first save only after you report what "
+                                   "the target holds and a new message asks for the change again or drops it."))
+    until: str | None = Field(default=None, description="Snooze end date.")
+    why: str | None = Field(default=None, description="Required for settle or dismiss.")
     relation: str | None = Field(
-        default=None, description="For accept, choose if several are offered.")
-    vocabulary_ref: str | None = Field(default=None, description="The new relation's decision ref.")
-    vocabulary_fingerprint: str | None = Field(
-        default=None, description="Fingerprint of that decision.")
+        default=None, description="For accept, choose an offered relation.")
+    vocabulary_ref: str | None = Field(default=None, description="New relation decision ref.")
+    vocabulary_fingerprint: str | None = None
     detail: Detail | None = _DETAIL
 
 
@@ -1480,6 +1487,12 @@ def _spell_decision(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def _decide_review_item(wire: dict[str, Any], ctx: Context) -> Translated:
     detail = _given({"response_detail": wire.get("detail")})
+    refs = wire["review_item"]
+    if isinstance(refs, list) and wire["decision"] != "dismiss":
+        from .cli_ops import OpError
+
+        # No leaf owns this call, so the refusal must not keep it as a failed relation save.
+        raise OpError("INVALID_ARGUMENT", "decide_review_item: A list of saves takes dismiss only.")
     if wire["decision"] == "accept":
         return "connect_memory", {"operation": "accept-relation", "item_id": wire["review_item"],
                                   **_given({"why": wire.get("why"), "requested_relation": wire.get("relation"),
@@ -1487,6 +1500,12 @@ def _decide_review_item(wire: dict[str, Any], ctx: Context) -> Translated:
                                             "vocabulary_fingerprint": wire.get("vocabulary_fingerprint")}), **detail}
     if any(wire.get(key) is not None for key in ("relation", "vocabulary_ref", "vocabulary_fingerprint")):
         raise Refusal("INVALID_ARGUMENT", "relation and the vocabulary decision apply to accept only.")
+    if isinstance(refs, list):
+        if wire.get("until") is not None:
+            raise Refusal("INVALID_ARGUMENT", "A dismissal takes save refs and why. Remove until.")
+        return "dismiss_saves", {"refs": refs,
+                                 **_given({"outcome": wire.get("outcome"), "why": wire.get("why")}),
+                                 **detail}
     return "triage_memory", {"action": wire["decision"], "item_id": wire["review_item"],
                              **_given({"outcome": wire.get("outcome"), "until": wire.get("until"),
                                        "why": wire.get("why")}), **detail}
@@ -1714,20 +1733,21 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
            Route("plan_memory", when={"action": "inspect"}, reverse=_spell_collection_list)], idempotent=True,
           claims=(("plan_memory", "query"),)),
     _tool("add_plan_item", "Add plan item",
-          "Add an item to a plan the person owns. A day or period sets window_start and window_end.",
+          "Add to a plan. Dates use window_start/window_end.",
           AddPlanItem, "write", _add_plan_item,
           [Route("plan_memory", when={"action": "add"}, inverse={"response_detail": "detail"})],
           claims=(("plan_memory", "add"),),
           captures=True,
           new_content=True),
     _tool("edit_plan_item", "Edit plan item",
-          "Change one plan item, or move it to a new status with `status`. A day or period goes in window_start and window_end.",
+          "Edit a plan item. Dates use window_start/window_end.",
           EditPlanItem, "write", _edit_plan_item,
           [Route("plan_memory", when={"action": "update"}, inverse={"item_id": "plan_item", "response_detail": "detail"},
                  derived=frozenset({"plan_id", "expected_item_version", "expected_container_hash"})),
            Route("plan_memory", when={"action": "triage"}, reverse=_spell_status_move)],
           destructive=True,
-          example={"collection": "Launch plan", "plan_item": "p3x7t2k.7mna", "why": "Draft finished", "status": "done"},
+          example={"collection": "Launch plan", "plan_item": "p3x7t2k.7mna",
+                   "why": "Name the report", "changes": {"title": "Draft the launch report"}},
           claims=(("plan_memory", "update"), ("plan_memory", "triage")),
           captures=True),
     _tool("list_review_items", "List review items",
@@ -1736,14 +1756,17 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("review_memory", reverse=_spell_review_queue)], idempotent=True,
           claims=(("review_memory", "attention"), ("review_memory", "activation"), ("review_memory", "stale"), ("review_memory", "contradiction"), ("review_memory", "unprocessed-sources"), ("review_memory", "relation-debt"), ("review_memory", "relation-queue"), ("review_memory", "adoption"), ("review_memory", "upkeep"), ("review_memory", "plan-progress"), ("review_memory", "vocabulary"), ("review_memory", "procedure_approvals"),)),
     _tool("decide_review_item", "Decide review item",
-          "Record the person's review decision.",
+          "Decide a review item.",
           DecideReviewItem, "write", _decide_review_item,
           [Route("triage_memory", reverse=_spell_decision),
+           Route("dismiss_saves", inverse={"refs": "review_item", "response_detail": "detail"},
+                 add={"decision": "dismiss"}),
            Route("connect_memory", when={"operation": "accept-relation"},
                  inverse={"item_id": "review_item", "requested_relation": "relation", "response_detail": "detail"},
                  add={"decision": "accept"})],
           destructive=False, example={"review_item": "r5t2k7w.2pxa", "decision": "accept", "relation": "refines"},
-          claims=(("triage_memory", "decision"), ("connect_memory", "accept-relation")),
+          claims=(("triage_memory", "decision"), ("dismiss_saves", "dismiss"),
+                  ("connect_memory", "accept-relation")),
           # An accepted relation is a saved write; the capture hook counts this call only for `decision` accept.
           captures=True),
     _tool("memory_settings", "Memory settings",

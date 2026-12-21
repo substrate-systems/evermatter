@@ -119,6 +119,8 @@ class Named:
     read_first: bool = True
     #: When the save failed, as the stored row records it; None when the row records no time.
     failed_at: float | None = None
+    #: Whether its commit boundary permits a shared dismissal.
+    can_gather: bool = True
 
     def retired(self, now: float) -> bool:
         """Whether the save failed long enough ago that the notice stops announcing it."""
@@ -251,7 +253,11 @@ def lines(counts: Counts) -> list[str]:
                       else f"{counts.unconfirmed} saves not confirmed")
     found = [", ".join(groups) + "; see review."] if groups else []
     if counts.named:
+        from .write_intake_settle import DISMISSAL_GATHER
+
         found += [_named_line(save) for save in counts.named]
+        if any(save.outcome != NOT_CONFIRMED and save.can_gather for save in counts.named):
+            found.append(DISMISSAL_GATHER)
         more = counts.failed + counts.unconfirmed - len(counts.named)
         if more > 0:
             found.append(f"And {more} more; see review.")
@@ -764,6 +770,7 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
     store change; the notice drops it until then.
     """
     from . import write_intake, write_intake_access, write_intake_kept
+    from .write_intake_settle import shared_dismissal_allowed
 
     titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
     titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
@@ -773,7 +780,7 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
                                                         ("remediation", "remediation"), ("held", "held.held_id")))
     # A store that no target-keyed failure has touched yet has no `later_save_at` column.
     marked = write_intake._has_table(conn, write_intake_kept.LATER_COUNTS)
-    columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, "
+    columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, intake.commit_reached, "
                "intake.kept_custody AS holds_input, "
                + ("intake.later_save_at IS NOT NULL AS later, " if marked else "0 AS later, ")
                + f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
@@ -805,6 +812,7 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
         told_at=row["told_at"] if row["state"] == write_intake_kept.KEPT and row["told_at"] else None,
         queued=not row["holds_input"], later=bool(row["later"]), read_first=bool(row["read_first"]),
         failed_at=row["failed_at"],
+        can_gather=shared_dismissal_allowed(row["error_code"], row["commit_reached"]),
     ) for row in rows]
 
 

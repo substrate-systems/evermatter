@@ -237,6 +237,58 @@ def _update(call, title: str, changes: dict) -> dict:
     )
 
 
+def test_plan_write_help_exposes_only_admitted_values_and_parent_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from evermatter.governance import principal
+
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    _save(call, {
+        "kind.milestone-review": {"attributes": {"parents": ["initiative"]}},
+        "status.reconciling": {"attributes": {"class": "open"}},
+    }, "use a review stage in the plan")
+
+    def help_for(topic):
+        return call("bootstrap", {"topic": topic})
+
+    add = help_for("add_plan_item")["arguments"]["item"]["properties"]
+    assert "milestone-review" in add["kind"]["description"]
+    assert "milestone-review: initiative" in add["parent"]["description"]
+    assert "active committed item requires a parent" in add["parent"]["description"]
+    parent = initiative_ref(vault)
+    outcome = call("add_plan_item", {"collection": PLANNING_PATH, "why": "plan the review", "item": {
+        "title": "Review the release", "kind": "milestone-review", "commitment": "committed",
+        "status": "reconciling", "horizon": "week", "parent": parent,
+    }})
+    assert "error" not in outcome, outcome
+
+    edit = help_for("edit_plan_item")
+    assert "reconciling" in edit["arguments"]["status"]["description"]
+    changes = edit["arguments"]["changes"]["properties"]
+    assert "milestone-review: initiative" in changes["parent"]["description"]
+    query = call("query_plan_items", {"collection": PLANNING_PATH})
+    first = next(row for row in query["rows"] if row["title"] == "Review the release")
+    updated = call("edit_plan_item", {
+        **edit["example"], "collection": PLANNING_PATH, "plan_item": first["id"],
+    })
+    assert "error" not in updated, updated
+    query = call("query_plan_items", {"collection": PLANNING_PATH})
+    changed = next(row for row in query["rows"] if row["title"] == edit["example"]["changes"]["title"])
+    assert (changed["kind"], changed["status"], changed["parent"]) == ("milestone-review", "reconciling", parent)
+
+    _govern(vault, scope_path="_Schema/planning-values.yaml")
+    _reset_governance()
+    with principal.request_scope(principal.RequestPrincipal(audience_id="external", surface="mcp")):
+        for topic in ("add_plan_item", "edit_plan_item"):
+            restricted = json.dumps(commands.op_bootstrap(vault, topic=topic))
+            assert "Shipped values only" in restricted
+            assert "initiative" in restricted and "milestone-review" not in restricted
+            assert "reconciling" not in restricted
+
+
 def test_registry_parents_bind_only_the_writes_that_depend_on_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

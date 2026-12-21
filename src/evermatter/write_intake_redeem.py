@@ -202,7 +202,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise
     except Exception as error:  # noqa: BLE001 - re-raised; nothing was dispatched
         # The row is kept as it was, with this refusal.
-        _finish(vault_root, intake_id, claim, _returned(error, overrides), restore=taken.state, committed=False)
+        _finish(vault_root, intake_id, claim, _returned(error, taken, overrides), restore=taken.state, committed=False)
         raise _kept(error, intake_id, taken, overrides) from None
     same_row = held is None or held.same_row
     running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident(), claim)
@@ -244,7 +244,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 if changed is not None:
                     _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
                     raise changed from None
-            _finish(vault_root, intake_id, claim, _returned(error, overrides), restore=taken.state, committed=False)
+            _finish(vault_root, intake_id, claim, _returned(error, taken, overrides),
+                    restore=taken.state, committed=False)
             raise _kept(error, intake_id, taken, overrides) from None
         if write_intake_kept.commit_answer(error) is True:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
@@ -364,12 +365,14 @@ class Access:
     """The caller's reach over kept rows, checked once before the store is read.
 
     `reach` is the key range of the client registration whose saves the notice names to the caller, or None.
+    `details` admits stored display text. A caller can reach its own row without that admission.
     """
 
     started_at: float
     scopes: Any
     current: Any
     reach: tuple[str, str] | None
+    details: bool
 
 
 def access(vault_root: Path, principal: Any) -> Access:
@@ -384,14 +387,14 @@ def access(vault_root: Path, principal: Any) -> Access:
             write_intake_access.release_state(principal, exact=True), write=True,
         )
     # Before the store opens: the stored-details check can reach the issuer and the policy.
-    reach = write_intake._registration_reach(  # noqa: SLF001
-        principal, write_intake._stored_details_admitted(Path(vault_root), principal),  # noqa: SLF001
-    )
+    details = write_intake._stored_details_admitted(Path(vault_root), principal)  # noqa: SLF001
+    reach = write_intake._registration_reach(principal, details)  # noqa: SLF001
     return Access(
         started_at,
         write_intake._read_scope(principal),  # noqa: SLF001
         write_intake.principal_record(principal) if principal is not None else None,
         reach,
+        details,
     )
 
 
@@ -400,9 +403,14 @@ def reaches(conn: Any, intake_id: str, caller: Access, *, include_registration: 
 
     A caller redeems or prepares the same set it reads, so the notice never offers an act that the product refuses.
     """
+    binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
+    return reaches_binding(conn, binding, caller, include_registration=include_registration)
+
+
+def reaches_binding(conn: Any, binding: Any, caller: Access, *, include_registration: bool = True) -> bool:
+    """Apply the same reach check to a binding that the caller already read."""
     from . import write_intake_access
 
-    binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
     return (write_intake_access.exact_lookup_matches(conn, binding, caller.current, caller.scopes)
             or (include_registration and write_intake_access.in_range(binding, caller.reach)))
 
@@ -565,7 +573,8 @@ def _merged_call(
             )
         # The grouped command's own argument rules and types.
         checked = public_surface()._checked  # noqa: SLF001
-        leaf = checked(row.command, command, dict(merged), strict=True)
+        stored_fields = frozenset(row.arguments.keys() - overrides.keys())
+        leaf = checked(row.command, command, dict(merged), strict=True, stored_fields=stored_fields)
     if command.needs_schema:
         from . import schema as schema_module
 
@@ -580,32 +589,50 @@ def _uncommitted(error: Exception) -> bool:
     return write_intake_kept.commit_answer(error) is False
 
 
-def _override_refusal(code: str) -> _Ending:
+_GENERIC_OVERRIDE_REFUSAL = "The save was refused. Correct the input and send your overrides again."
+def _override_fields(taken: _Taken, overrides: Mapping[str, Any]) -> list[str]:
+    from . import commands
+    from .command_surface import resolve_command
+    from .public_tools import TOOLS
+
+    if taken.form == "wire":
+        tool = TOOLS.get(taken.tool or "")
+        return sorted(overrides.keys() & tool.model.model_fields.keys()) if tool is not None else []
+    command = resolve_command(taken.command, commands.product_commands_for("mcp"))
+    return sorted(param.name for param in command.params if param.name in overrides) if command is not None else []
+
+
+def _override_refusal(code: str, fields: list[str] | None = None) -> _Ending:
+    """Record the refusal code and declared field names. Validator prose can contain transformed values."""
     from . import write_intake_kept
 
-    return write_intake_kept.KEPT, code, {
-        "code": code,
-        "message": "The save was refused. Correct the input and send your overrides again.",
-        write_intake_kept.OVERRIDES_NOT_KEPT: True,
-    }, None
+    stored: dict[str, Any] = {"code": code, "message": _GENERIC_OVERRIDE_REFUSAL}
+    if fields:
+        stored["overrides_fields"] = fields
+        stored["message"] = f"The save was refused. Check these override fields: {', '.join(fields)}."
+        stored["remediation"] = "Send the corrected overrides again."
+    stored[write_intake_kept.OVERRIDES_NOT_KEPT] = True
+    return write_intake_kept.KEPT, code, stored, None
 
 
-def _returned(error: Exception, overrides: Any = None) -> _Ending:
+def _returned(error: Exception, taken: _Taken | None = None, overrides: Any = None) -> _Ending:
     """A refusal returns the row to `kept` with that refusal: nothing was written.
 
-    The refusal keeps no `overrides` of the redeem, only the mark that it sent some (`OVERRIDES_NOT_KEPT`).
+    When the redeem sent overrides, store only the code and declared fields.
     """
     from . import cli_ops, write_intake_kept
 
     refusal = cli_ops.public_refusal(error) or {"code": "OP_ERROR"}
+    code = str(refusal.get("code") or "OP_ERROR")
+    if overrides:
+        fields = _override_fields(taken, overrides) if taken is not None and isinstance(overrides, Mapping) else []
+        return _override_refusal(code, fields)
     stored: dict[str, Any] = {
         name: refusal[name]
         for name in ("code", "message", "remediation")
         if refusal.get(name) is not None
     }
-    if overrides:
-        return _override_refusal(str(refusal.get("code") or "OP_ERROR"))
-    return write_intake_kept.KEPT, str(refusal.get("code") or "OP_ERROR"), stored, None
+    return write_intake_kept.KEPT, code, stored, None
 
 
 def _wrote_nothing() -> _Ending:

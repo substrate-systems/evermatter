@@ -8337,6 +8337,7 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         "adopt_vault",
         "adoption_studio",
         "triage_memory",
+        "dismiss_saves",
         "query_dataset",
         "read_media",
         "list_trash",

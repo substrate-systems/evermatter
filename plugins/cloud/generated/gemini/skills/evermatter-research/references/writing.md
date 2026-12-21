@@ -12,7 +12,7 @@ Resolve entity candidates against the active entity registry and the selected kn
 1. Call `inspect_memory(operation="connections.resolve_entity", arguments={"name": ...})` first.
 2. If one active page matches, use `edit_note` for a small stable-fact correction, or write the
    relation that connects it.
-3. If none matches, call `manage_memory(operation="connections.create_entity", arguments={"name": ...})`
+3. If none matches, call `manage_memory(operation="connections.create_entity", arguments={"entity_type": ..., "name": ..., "summary": ...})`
    only when the identity is stable, and central or recurring, and useful beyond the current
    source. [Engagement](engagement.md) holds the eligibility rule.
 4. Pass known meaning as `relations=[{"kind": ..., "target": ...}]`. `connections` writes prose links
@@ -29,7 +29,7 @@ A turn written in one script reaches a page only through a name in that script. 
 Japanese says the katakana or kanji name, not the Latin title. So when you write an entity's name in a
 script other than the one the user used for it, add a native-script alias: the user's own spelling.
 
-- At capture: `manage_memory(operation="connections.create_entity", arguments={'aliases': [...], 'name': ...})`.
+- At capture: `manage_memory(operation="connections.create_entity", arguments={'aliases': [...], 'entity_type': ..., 'name': ..., 'summary': ...})`.
 - On an existing page: `edit_note(action="set_fields", fields={"aliases": [...current, "<the user's spelling>"]}, why=...)`.
   The list replaces the field, so keep the current aliases.
 

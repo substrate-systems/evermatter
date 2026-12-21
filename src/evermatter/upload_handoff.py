@@ -82,6 +82,25 @@ def _unavailable() -> ValueError:
     return ValueError("UPLOAD_HANDOFF_UNAVAILABLE: " + UNAVAILABLE_REASON)
 
 
+def _no_web_session(save_command: str | None) -> ValueError:
+    """The refusal for a caller that cannot send a file's bytes over HTTP, written for the agent that receives it.
+
+    The server never opens a path itself, so the only way on for a text file is to send its text inline. The
+    agent cannot change its connection, so the text names the argument to use, by the public tool the agent called.
+    """
+    if save_command == "capture_source":
+        inline = "in `content` with save_source"
+    elif save_command == "preserve_artifacts":
+        inline = "in `text`, with the file name in `name`, with save_evidence"
+    else:
+        inline = "with save_source `content`, or with save_evidence `text` and `name`"
+    return ValueError(
+        "UPLOAD_HANDOFF_UNAVAILABLE: this connection cannot take a file by its path. "
+        f"For a text file, read it and send its whole text now {inline}. "
+        "A PDF, image or other binary file cannot be kept over this connection: "
+        "tell the user it is not saved, and that Evermatter's HTTP connection can keep it")
+
+
 def parse_ticket(value: object, *, resumable: bool = False) -> str | None:
     """Return the canonical nonce from an upload ticket, or None for any other shape."""
     prefix = RESUMABLE_PREFIX if resumable else TOKEN_PREFIX
@@ -1418,7 +1437,7 @@ def prepare_upload(
         if who.client_binding is None or who.origin_session is None:
             if cloud:
                 raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this Evermatter Cloud request has no verified gateway origin")
-            raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this transport has no verified HTTP session; use a personal HTTP MCP connection")
+            raise _no_web_session(bound_save["command"] if bound_save else None)
         limit = ticket_limit(max_bytes)
         if limit <= 0:
             raise _unavailable()
@@ -1491,7 +1510,7 @@ def prepare_upload(
         else:
             base = personal_base(base_url)
             if not base:
-                raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this MCP session has no HTTP upload listener")
+                raise _no_web_session(bound_save["command"] if bound_save else None)
             endpoint = upload_endpoint(base + "/upload")
         binding = held_uploads.principal_binding(who)
         if binding is None:

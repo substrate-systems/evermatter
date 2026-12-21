@@ -8,12 +8,12 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 52
-- Tier 1 commands: 47
+- Product commands: 53
+- Tier 1 commands: 48
 - Tier 2 commands: 5
-- Public MCP tools: 38
-- REST commands: 48
-- CLI commands: 47
+- Public MCP tools: 39
+- REST commands: 49
+- CLI commands: 48
 - Hand-registered MCP tools: none
 
 ## Hosted Cell Capability Boundary
@@ -48,6 +48,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | connect_memory | Direct inputs | connect_memory |
 | coordination_status | Direct inputs | coordination_status |
 | create_note | Direct inputs | remember |
+| dismiss_saves | Direct inputs | dismiss_saves |
 | edit_note | Direct inputs | edit_memory |
 | episode_memory | Direct inputs | episode_memory |
 | govern_memory | Direct inputs | govern_memory |
@@ -117,6 +118,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | process_media | 1 | MCP, REST, CLI | write | no | - | - | path, paths, operation, language, multilingual, languages, store, diarize, binary_sha256, binary_size, segments, turns, engine, asr, names, replace_labelled, renames, tracks, readings, retract, reader, response_detail | Check governed media; retry after remediation; extract again; replicate originals; attach speech or readings. |
 | review_memory | 1 | MCP, REST, CLI | write | no | - | attention, audit, evolution, provenance_report, propose_compilation | mode, categories, limit, continuation, query, sources, suggested_title, tag, key, value, path, state, ref, detail, legacy_sample_limit, family, window_days, response_detail | Review health, provenance, drift and backlog. |
 | review_item_context | 1 | MCP, REST, CLI | read | no | ref | review_item_context | ref*, expected_fingerprint, max_body_chars, max_related_pages, max_graph_nodes, max_graph_edges, max_history, max_evolution_versions, continuation | Read one review item's target, provenance, relations and history. |
+| dismiss_saves | 1 | MCP, REST, CLI | write | no | - | - | refs*, why, outcome, response_detail | Prepare a dismissal of named saves for the person to confirm. |
 | triage_memory | 1 | MCP, REST, CLI | write | no | ref | attention | ref, action, until, why, expected_fingerprint, source_path, decision, item_id, overrides, outcome, response_detail | Save review decisions or attention settings; use returned refs and fingerprints. |
 | connect_memory | 1 | MCP, REST, CLI | write | no | - | suggest_links, graph_context, suggest_relations, link, list_inbound_links | operation, path, target, query, requested_relation, continuation, unit_ref, categories, kinds, draft_title, draft_body, limit, scope, include_model_suggestions, depth, relation_types, node_types, max_nodes, max_edges, traversal_profile, max_body_chars, entity_type, name, slug, summary, why_in_kb, tags, connections, affiliation, relationship, domain, language, repo, license, used_in, decided, project, decision_status, aliases, ref, expected_hash, why, expected_fingerprint, vocabulary_ref, vocabulary_fingerprint, identity_decision, facets, entity_family, registry_scope, relations, item_id, response_detail | Find relations, graph context or entities. |
 | adopt_vault | 1 | MCP, REST, CLI | write | no | path | adopt | path, mode, max_depth, include_hidden, samples, pack_limit, manifest_path, selected_paths, semantic_max_files, semantic_max_bytes, semantic_example_limit, response_detail | Scan or import; preserve originals. |

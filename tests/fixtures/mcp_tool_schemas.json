@@ -106,14 +106,14 @@
     }
   },
   "add_plan_item": {
-    "description": "Add an item to a plan the person owns. A day or period sets window_start and window_end. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
+    "description": "Add to a plan. Dates use window_start/window_end. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {
           "type": "string"
         },
         "item": {
-          "description": "Fields by column name.",
+          "description": "Values and parents: read_instructions(topic='add_plan_item').",
           "type": "object"
         },
         "why": {
@@ -348,12 +348,22 @@
     }
   },
   "decide_review_item": {
-    "description": "Record the person's review decision.",
+    "description": "Decide a review item.",
     "inputSchema": {
       "properties": {
         "review_item": {
-          "description": "A list_review_items id, advisory ref or kept-save ref.",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "Review id or ref. Dismiss can take a list."
         },
         "decision": {
           "enum": [
@@ -373,26 +383,26 @@
             "superseded"
           ],
           "type": "string",
-          "description": "For settle, the earlier save's outcome. Use superseded for a read-first save only when a new message asks for the change again or says to drop it, after you have told the person what the target holds."
+          "description": "For settle. Use superseded for a read-first save only after you report what the target holds and a new message asks for the change again or drops it."
         },
         "until": {
           "type": "string",
-          "description": "Date the snooze ends."
+          "description": "Snooze end date."
         },
         "why": {
-          "type": "string"
+          "type": "string",
+          "description": "Required for settle or dismiss."
         },
         "relation": {
           "type": "string",
-          "description": "For accept, choose if several are offered."
+          "description": "For accept, choose an offered relation."
         },
         "vocabulary_ref": {
           "type": "string",
-          "description": "The new relation's decision ref."
+          "description": "New relation decision ref."
         },
         "vocabulary_fingerprint": {
-          "type": "string",
-          "description": "Fingerprint of that decision."
+          "type": "string"
         },
         "detail": {
           "enum": [
@@ -643,7 +653,7 @@
     }
   },
   "edit_plan_item": {
-    "description": "Change one plan item, or move it to a new status with `status`. A day or period goes in window_start and window_end.",
+    "description": "Edit a plan item. Dates use window_start/window_end.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -658,11 +668,11 @@
         },
         "changes": {
           "type": "object",
-          "description": "Columns to change, by name."
+          "description": "Values and parents: read_instructions(topic='edit_plan_item')."
         },
         "status": {
           "type": "string",
-          "description": "Move to this status; a refused move names the allowed ones."
+          "description": "New status. See the same help."
         },
         "body": {
           "type": "string"
@@ -1484,7 +1494,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Sensitivity classes you judge this holds, such as identity or health."
+          "description": "Classes: identity, health, financial, plus vault classes."
         },
         "detail": {
           "enum": [

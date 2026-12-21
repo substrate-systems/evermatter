@@ -13434,11 +13434,14 @@ def family_proposal(
         )
     paths: set[str] = set()
     stages: dict[str, set[str]] = {}
+    # Body links repeat a raw target once per linking page; normalize each distinct target once.
+    normalized: set[str] = set()
     for author, source, target, raw in conn.execute(read, bound):
         paths.update(path for path in (author, source) if path)
         if target and target.startswith("file:"):
             paths.add(target[5:])
-        if raw:
+        if raw and raw not in normalized:
+            normalized.add(raw)
             for axis, key in vault_module.wikilink_lookup_stages(_split_target_fragment(raw)[0]):
                 stages.setdefault(axis, set()).add(key)
     keys = lexstore.lexical_source(conn, "wikilink_keys")

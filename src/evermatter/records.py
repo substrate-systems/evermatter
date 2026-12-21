@@ -57,6 +57,8 @@ BULK_UPSERT_TARGET_ROWS = 500
 # upsert writes one event per written row, so it must fit inside the budget.
 _MAX_AUDIT_CHAIN_DEPTH = 2048
 _BULK_ROW_KEYS = frozenset({"item", "body", "source"})
+#: A store row may also state its own effective time; an import row takes its write time.
+_BULK_STORE_ROW_KEYS = _BULK_ROW_KEYS | {"effective_at"}
 _BULK_SOURCE_LANES = ("Sources", "Evidence")
 _SYSTEM_FIELDS = frozenset({"type", "collection_id", "record_id", "schema_version", "item_version"})
 _RECEIPT_MARKER = "exomem.records-mutation"
@@ -1211,6 +1213,70 @@ def _bulk_reject(index: int, code: str, message: str, **extra: Any) -> dict[str,
     return {"index": index, "outcome": "rejected", "code": code, "message": message, **extra}
 
 
+def bulk_size_refusal(rows: Sequence[object], maximum: int) -> collections.CollectionError | None:
+    """The refusal of a bulk write with no rows, or with more than the `maximum` that its writer takes."""
+    if not rows:
+        return collections.CollectionError("BULK_UPSERT_EMPTY", "rows must not be empty")
+    if len(rows) > maximum:
+        return collections.CollectionError(
+            "BULK_UPSERT_TOO_MANY_ROWS",
+            f"a bulk upsert takes at most {maximum} rows per call; split the import into batches of at most "
+            f"{maximum}, each chained by the after_container_hash returned from the previous call",
+            {
+                "rows": len(rows),
+                "maximum": maximum,
+                "batches_needed": -(-len(rows) // maximum),
+                "chain_with": "after_container_hash",
+            },
+        )
+    return None
+
+
+def bulk_row_shape_refusal(
+    index: int, raw: object, keys: Collection[str] = _BULK_ROW_KEYS
+) -> dict[str, Any] | None:
+    """The rejection a row earns from its shape alone, before any vault read.
+
+    The one check that the file writer, the store writer and a busy save's pre-queue refusal all use,
+    so that they cannot drift on what a row is.
+    """
+    if not isinstance(raw, Mapping) or set(raw) - set(keys) or not isinstance(raw.get("item"), Mapping):
+        optional = "body, source and effective_at" if "effective_at" in keys else "body and source"
+        return _bulk_reject(
+            index,
+            "INVALID_BULK_ROW",
+            f'each row is an object {{"item": {{<field>: <value>}}}} with optional {optional}; '
+            "a source is required on the row or once for the batch",
+        )
+    return None
+
+
+def bulk_row_reference(raw: Mapping[str, Any], source: object) -> object:
+    """The source a row resolves against: its own, else the batch's."""
+    return raw["source"] if raw.get("source") is not None else source
+
+
+def bulk_source_required(index: int) -> dict[str, Any]:
+    return _bulk_reject(index, "SOURCE_REQUIRED", "a row needs a preserved source reference")
+
+
+def bulk_argument_refusals(rows: Sequence[object], source: object) -> list[dict[str, Any]]:
+    """The row rejections that the arguments alone decide: a malformed row, or a row with no source.
+
+    Every other rejection reads the vault (the source page, the schema, the stored rows), so it stays
+    with the write. A row may carry `effective_at` in a store vault and not in a file vault, and the
+    arguments do not say which, so only the shape that neither vault accepts is refused here.
+    """
+    refusals = []
+    for index, raw in enumerate(rows):
+        refusal = bulk_row_shape_refusal(index, raw, _BULK_STORE_ROW_KEYS)
+        if refusal is None and bulk_row_reference(raw, source) is None:  # type: ignore[arg-type]
+            refusal = bulk_source_required(index)
+        if refusal is not None:
+            refusals.append(refusal)
+    return refusals
+
+
 def _bulk_error_row(index: int, error: collections.CollectionError, **extra: Any) -> dict[str, Any]:
     details = error.details if isinstance(error.details, Mapping) else {}
     fields = details.get("issues")
@@ -1426,21 +1492,8 @@ def bulk_upsert_records(
         )
     if not isinstance(rows, list | tuple):
         raise collections.CollectionError("INVALID_BULK_ROWS", "rows must be a list of objects")
-    if not rows:
-        raise collections.CollectionError("BULK_UPSERT_EMPTY", "rows must not be empty")
-    if len(rows) > BULK_UPSERT_MAX_ROWS:
-        raise collections.CollectionError(
-            "BULK_UPSERT_TOO_MANY_ROWS",
-            f"a bulk upsert takes at most {BULK_UPSERT_MAX_ROWS} rows per call; split the "
-            f"import into batches of at most {BULK_UPSERT_MAX_ROWS}, each chained by the "
-            "after_container_hash returned from the previous call",
-            {
-                "rows": len(rows),
-                "maximum": BULK_UPSERT_MAX_ROWS,
-                "batches_needed": -(-len(rows) // BULK_UPSERT_MAX_ROWS),
-                "chain_with": "after_container_hash",
-            },
-        )
+    if (size := bulk_size_refusal(rows, BULK_UPSERT_MAX_ROWS)) is not None:
+        raise size
     if source is not None and type(source) is not str:
         raise collections.CollectionError("INVALID_BULK_ROWS", "source must be a string")
     supplied_manifest = record_governance.resolve_collection_for_mutation(root, collection)
@@ -1485,21 +1538,13 @@ def bulk_upsert_records(
         source_guards: dict[str, vault.PathGuard] = {}
 
         for index, raw in enumerate(rows):
-            if (
-                not isinstance(raw, Mapping)
-                or set(raw) - _BULK_ROW_KEYS
-                or not isinstance(raw.get("item"), Mapping)
-            ):
-                outcomes.append(
-                    _bulk_reject(
-                        index,
-                        "INVALID_BULK_ROW",
-                        "each row is an object {\"item\": {<field>: <value>}} with optional body and source; a source is required on the row or once for the batch",
-                    )
-                )
+            shape = bulk_row_shape_refusal(index, raw)
+            if shape is not None:
+                outcomes.append(shape)
                 continue
+            assert isinstance(raw, Mapping)
             body = raw.get("body")
-            reference = raw["source"] if "source" in raw and raw["source"] is not None else source
+            reference = bulk_row_reference(raw, source)
             try:
                 _refuse_excluded_authored_names(raw["item"])
                 if body is not None:
@@ -1510,11 +1555,7 @@ def bulk_upsert_records(
                             "markdown-log storage cannot represent item bodies",
                         )
                 if reference is None:
-                    outcomes.append(
-                        _bulk_reject(
-                            index, "SOURCE_REQUIRED", "a row needs a preserved source reference"
-                        )
-                    )
+                    outcomes.append(bulk_source_required(index))
                     continue
                 resolved = _resolve_bulk_source(root, reference, allowed, cache=source_cache)
                 if resolved is None:
@@ -5876,6 +5917,11 @@ def _held_mapping(candidate: Mapping[str, Any], name: str) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise _held_not_found()
     return dict(value)
+
+
+def held_values(root: Path, manifest: collections.CollectionManifest, held: object, name: str) -> dict[str, Any]:
+    """The `item` or `changes` (`name`) of a held candidate in a file collection, read as a resume reads it."""
+    return _held_mapping(_load_held_candidate(root, manifest, _validate_held_reference(held) or "").candidate, name)
 
 
 def _held_delete_fields(resumed: HeldCandidate) -> tuple[str, ...]:

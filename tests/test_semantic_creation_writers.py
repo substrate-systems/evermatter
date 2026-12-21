@@ -1559,6 +1559,22 @@ def test_tier2_draft_token_freezes_validation_date_across_commit_day(
     assert result.creation["applicability"] == "structural"
 
 
+def test_a_stale_draft_hash_on_a_note_save_names_the_preview_to_run_again_and_lists_nothing_missing(vault: Path) -> None:
+    """Defect: a stale draft_hash was refused as a missing draft_hash and with "requires fresh validation", so the
+    caller who had sent it could not tell what to send next."""
+    kwargs = {"content": "# Stale draft\n\nA draft that changes after its preview.\n", "note_type": "insight",
+              "title": "Stale draft", "today": TODAY}
+    validation = note.note(vault, validate_only=True, **kwargs)
+
+    with pytest.raises(note.NoteError) as exc:
+        note.note(vault, **{**kwargs, "content": kwargs["content"] + "More.\n"},
+                  draft_id=validation.draft_id, draft_hash=validation.draft_hash, draft_token=validation.draft_token)
+
+    assert exc.value.code == "DRAFT_HASH_MISMATCH"
+    assert exc.value.missing == []
+    assert "preview it again and send what that preview returns" in exc.value.reason
+
+
 def test_note_draft_hash_binds_registration_intent(vault: Path) -> None:
     kwargs = {
         "content": "# Bound registration\n\nRegistration intent is reviewed too.\n",
