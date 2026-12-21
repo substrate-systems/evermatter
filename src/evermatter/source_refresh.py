@@ -1192,45 +1192,54 @@ def _settle_exports(vault_root: Path, row: connected_sources.Provider, run: _Run
     A person starts an export import with `records.import` under any login, and an import calls nothing back when it
     stops, so each refresh reads the jobs here; a scheduled refresh reads them within one cadence. Each job's
     rejected rows join the cumulative skipped count once (`source_runs.count_skipped`). A job that stopped for good
-    queues the stored range for duplicate marking.
+    queues the stored range for duplicate marking. A job still able to add rows (running, or paused until continued)
+    is kept in `open` and read again by its key, so the range read moves on past it.
     """
     if row.export_spec is None or not isinstance(collection_id, str):
         return
     read = run.exports if isinstance(run.exports, Mapping) else {}
     done = {name: at for name, at in (read.get("done") or {}).items() if isinstance(at, str)}
+    waiting = [name for name in read.get("open") or () if isinstance(name, str)]
     floor = importer.stamp_at(time.time() - EXPORT_COMMIT_MARGIN_SECONDS)
+
+    def jobs_read() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        return (importer.saved_import_jobs(vault_root, collection_id, row.export_spec["name"],
+                                           since=read.get("since"), limit=EXPORT_JOBS),
+                importer.saved_import_jobs_named(vault_root, collection_id, waiting))
+
     try:
-        jobs = _served(vault_root, lambda: importer.saved_import_jobs(
-            vault_root, collection_id, row.export_spec["name"], since=read.get("since"), limit=EXPORT_JOBS))
+        scanned, named = _served(vault_root, jobs_read)
     except Exception:  # noqa: BLE001 - the jobs are read again by the next refresh; this one stands
         import logging
 
         logging.getLogger(__name__).warning("the export imports of %s were not read", row.key, exc_info=True)
         return
-    open_since = []
-    for job in jobs:
+    # Each open job is one key read: a job a person started and has neither finished nor cancelled.
+    still_open = []
+    for job in {job["continuation"]: job for job in (*named, *scanned)}.values():
         if job["continuation"] in done:
             continue
         if isinstance(job["rejected"], int):
             run.settled_tallies[job["source_ref"]] = job["rejected"]
         if not job["stopped"]:
-            open_since.append(job["created_at"])
+            still_open.append(job["continuation"])
             continue
         try:
             oldest, newest = _edge(vault_root, collection_id, row, "asc", True), _edge(vault_root, collection_id, row,
                                                                                        "desc", True)
         except OpError:
-            open_since.append(job["created_at"])  # the range is read again by the next refresh
+            still_open.append(job["continuation"])  # its range is queued by the next refresh
             continue
         _widen(run, oldest, newest)
         done[job["continuation"]] = job["created_at"]
-    # The next read starts at the oldest job still able to add rows. Else it starts at the newest job read, which stays
-    # in `done`, or at the margin when that is later: every refresh adds a job, and a read from the newest export job
-    # would walk each one since. A full page reads on from its newest job instead, so no job is passed unread.
-    newest = max((job["created_at"] for job in jobs), default=read.get("since"))
-    since = min(open_since) if open_since else newest if len(jobs) >= EXPORT_JOBS else max(
-        (at for at in (newest, floor) if isinstance(at, str)), default=None)
-    run.exports = {"since": since, "done": {name: at for name, at in done.items() if since is None or at >= since}}
+    # The next range read starts at the newest job read, which stays in `done`, or at the margin when that is later:
+    # every refresh adds a job, and a read from the newest export job would walk each one since. A full page reads on
+    # from its newest job instead, so no job is passed unread.
+    newest = max((job["created_at"] for job in scanned), default=read.get("since"))
+    since = newest if len(scanned) >= EXPORT_JOBS else max((at for at in (newest, floor) if isinstance(at, str)),
+                                                           default=None)
+    run.exports = {"since": since, "open": sorted(still_open),
+                   "done": {name: at for name, at in done.items() if since is None or at >= since}}
 
 
 def _sweep_rows(vault_root: Path, collection_id: str, row: connected_sources.Provider, lower: int,
@@ -1634,7 +1643,7 @@ def coverage(vault_root: Path, row: connected_sources.Provider, collection_id: s
         "provider_count": count if count is not None else UNKNOWN,
         "provider_count_read_at": state.get("provider_count_read_at") or UNKNOWN,
         "schedule": source_schedule.status(vault_root, row.key),
-        **({"count_plays": _count_rule(row.duplicates)} if row.duplicates is not None else {}),
+        **({"count_plays": _count_rule(row)} if row.duplicates is not None else {}),
         # Where the duplicate sweep still waits, shown only while it does: totals count those pairs twice until then.
         **({"unmarked_duplicates_from": _iso(sweep["from"])} if isinstance(sweep := state.get("sweep"), Mapping)
            and isinstance(sweep.get("from"), int) else {}),
@@ -1660,11 +1669,18 @@ def coverage(vault_root: Path, row: connected_sources.Provider, collection_id: s
     return block
 
 
-def _count_rule(spec: connected_sources.Duplicates) -> str:
-    """How to count plays so that a play two apps reported counts once."""
+def _count_rule(row: connected_sources.Provider) -> str:
+    """How to count plays so that a play two apps reported counts once, and which groups the stored totals answer."""
+    spec = row.duplicates
     # A where filter on the field compares SQL NULL: `ne false` drops every row that lacks it, and those are plays.
-    return (f"Group by {spec.counted} beside the other groups and add up every group except {spec.counted} false: a "
+    rule = (f"Group by {spec.counted} beside the other groups and add up every group except {spec.counted} false: a "
             f"row without {spec.counted} is a play. A where filter on {spec.counted} leaves out the rows without it.")
+    # Only a rollup that groups by the field answers this count; without its bucket the read walks every row.
+    totals = [rollup for rollup in (row.rollups or {}).values() if spec.counted in (rollup.get("group_by") or ())]
+    if not totals:
+        return rule
+    buckets = " or ".join(sorted({rollup["bucket"] for rollup in totals}))
+    return f"{rule} Group by a {buckets} bucket of {totals[0]['timestamp']} too, so the stored totals answer."
 
 
 def _gap(row: connected_sources.Provider, block: Mapping[str, Any]) -> str:

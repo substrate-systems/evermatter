@@ -51,7 +51,7 @@ import secrets
 import time
 import unicodedata
 import zlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import wraps
@@ -2939,10 +2939,31 @@ def saved_import_jobs(vault_root: Path, collection_id: str, saved: str, *, since
             "AND json_extract(binding_json,'$.mapping.saved')=? ORDER BY created_at,job_id LIMIT ?",
             (since or "", collection_id, saved, limit),
         ).fetchall()
-    return [{"continuation": _JOB_PREFIX + job_id, "created_at": created_at,
-             "stopped": state != "running" and not (state == "partial" and reason in _RESUMABLE),
-             "source_ref": json.loads(binding)["source"]["ref"], "rejected": json.loads(progress).get("rejected")}
-            for job_id, created_at, state, reason, binding, progress in found]
+    return [_saved_job(*job) for job in found]
+
+
+def saved_import_jobs_named(vault_root: Path, collection_id: str, continuations: Sequence[str]) -> list[dict[str, Any]]:
+    """The jobs of the collection that `continuations` name, each read by its key, in the shape of `saved_import_jobs`.
+
+    A refresh reads here the jobs that it found paused, so its range read can move on past them.
+    """
+    ids = [name.removeprefix(_JOB_PREFIX) for name in continuations if name.startswith(_JOB_PREFIX)]
+    if not ids:
+        return []
+    with connection.reader_snapshot(connection.store_path(vault_root)) as conn:
+        found = conn.execute(
+            "SELECT job_id,created_at,state,reason,binding_json,progress_json FROM import_jobs "
+            f"WHERE job_id IN ({','.join('?' * len(ids))}) AND collection_id=? ORDER BY created_at,job_id",
+            (*ids, collection_id),
+        ).fetchall()
+    return [_saved_job(*job) for job in found]
+
+
+def _saved_job(job_id: str, created_at: str, state: str, reason: str | None, binding: str,
+               progress: str) -> dict[str, Any]:
+    return {"continuation": _JOB_PREFIX + job_id, "created_at": created_at,
+            "stopped": state != "running" and not (state == "partial" and reason in _RESUMABLE),
+            "source_ref": json.loads(binding)["source"]["ref"], "rejected": json.loads(progress).get("rejected")}
 
 
 def _status_call(job: _Job) -> dict[str, Any]:

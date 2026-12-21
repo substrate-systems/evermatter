@@ -44,7 +44,7 @@ from evermatter import (
     source_schedule,
     writer_lease,
 )
-from evermatter.collection_store import schema
+from evermatter.collection_store import importer, schema
 from evermatter.governance.principal import ClientBinding, OriginSessionBinding, request_scope
 from evermatter.vocabulary import registry
 
@@ -464,14 +464,50 @@ def test_two_apps_reporting_one_play_are_marked_once_and_a_repeat_stays_a_play(s
     assert marks(service.root, created["collection"]) == expected
     # Counted as coverage tells an agent to count: six rows, one of them b1 reported again.
     grouped = call(service.root, "record_memory", action="query", collection=created["collection"], query={
-        "version": 1, "group_by": [{"field": "play_counted"}], "aggregates": {"plays": {"op": "count"}}})
+        "version": 1, "group_by": [{"field": "listened_at", "bucket": "day"}, {"field": "artist"},
+                                   {"field": "play_counted"}], "aggregates": {"plays": {"op": "count"}}})
     assert "group by play_counted" in grouped["coverage"]["count_plays"].lower()
+    # The count the rule asks for is answered from the stored totals, not by walking every play.
+    assert grouped["plan"]["strategy"] == "rollup", grouped["plan"]
     assert sum(group["plays"] for group in grouped["groups"] if group.get("play_counted") is not False) == 5
     # With no export, the job read still moves on: from the start of time it would walk every job on each refresh.
     assert source_runs.run_state(service.root, PROVIDER)["exports"]["since"] > "2000"
     again = refresh(service.root, provider=PROVIDER)  # the overlap fetches b2 again, unchanged
     assert again["outcome"] == "up_to_date" and again["saved_to_vault"] is False, again
     assert marks(service.root, created["collection"]) == expected
+
+
+def test_a_paused_export_import_lets_the_job_read_move_on_and_is_settled_once_continued(
+        service, origin, silent, monkeypatch):
+    origin.listens = [listen(T0 + 50, "late")]
+    created = connected(service.root)
+    window = importer.JOB_WINDOW_SECONDS
+    monkeypatch.setattr(importer, "JOB_WINDOW_SECONDS", 0)  # the job pauses before its first batch
+    paused = export_import(service.root, created["collection"], {
+        "listens/2025/12.jsonl": [listen(T0 + 50, "late"), reported(T0 + 80, "relay", "importer B", "rec-late")]})
+    assert (paused["state"], paused["reason"]) == ("partial", "time_cap"), paused
+    monkeypatch.setattr(importer, "JOB_WINDOW_SECONDS", window)
+    later = export_import(service.root, created["collection"], {"listens/2025/11.jsonl": [listen(T0 - 3600, "older")]})
+    assert later["state"] == "complete", later
+    job, newer = importer.saved_import_jobs(service.root, source_runs.run_state(service.root, PROVIDER)["collection_id"],
+                                            "listenbrainz-export", since=None)
+
+    refresh(service.root, provider=PROVIDER)
+
+    # The paused job is read again by its key, so the range read moves on to the newer job instead of starting at
+    # the paused one on every later refresh.
+    exports = source_runs.run_state(service.root, PROVIDER)["exports"]
+    assert exports["open"] == [job["continuation"]] and exports["since"] >= newer["created_at"] > job["created_at"]
+    call(service.root, "record_memory", action="import", collection=created["collection"],
+         import_request={"mode": "start", "continuation": job["continuation"]})
+    _until(lambda: call(service.root, "record_memory", action="import", collection=created["collection"],
+                        import_request={"mode": "status", "continuation": job["continuation"]})["state"]
+           == "complete", 30)
+
+    reply = refresh(service.root, provider=PROVIDER)
+
+    assert source_runs.run_state(service.root, PROVIDER)["exports"]["open"] == []
+    assert marks(service.root, created["collection"])["relay"] == (False, "late"), reply
 
 
 # --- The pack and the worker ----------------------------------------------------------------------------------------
