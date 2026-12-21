@@ -1,0 +1,29 @@
+## ADDED Requirements
+
+### Requirement: A Records update can remove fields from an item
+
+The Records update SHALL accept `delete_fields`, a list of declared field names, and SHALL remove those fields from the item with the ordinary update guards and history. It SHALL refuse a name that the schema does not declare, and an update that would leave a required field absent.
+
+#### Scenario: An update removes an optional field
+- **WHEN** a caller updates an item with `delete_fields` naming an optional field that the item holds as an empty string
+- **THEN** the item reads back without the field, with its other values unchanged and a new audited version
+
+#### Scenario: An update cannot remove a required field
+- **WHEN** a caller updates an item with `delete_fields` naming a required field
+- **THEN** the update refuses and the item is unchanged
+
+### Requirement: A revise refused by a removed field names the remedy
+
+A store-mode revise refused because a removed field is held by some current item SHALL keep `SCHEMA_UNKNOWN_FIELD` and SHALL name the field, how many items hold it, at most ten of their item keys, the `is_missing` query that lists them and the call that removes the field for that collection. For a required field it SHALL say to make the field optional with a revise first.
+
+#### Scenario: The refusal leads to a revise that commits
+- **WHEN** a store-mode Records revise removing an optional field is refused because two items hold it, and the caller removes it from the items that the named query lists with the named call
+- **THEN** the same revise then commits
+
+#### Scenario: A required field asks for the optional step
+- **WHEN** a store-mode revise removes a required field that items hold
+- **THEN** the refusal says to make the field optional with a revise first
+
+#### Scenario: Edit-back holds the edit with the remedy
+- **WHEN** a manifest edit applied through edit-back removes a field that a current item holds
+- **THEN** the edit is held as a view correction whose reason names the remedy
