@@ -466,8 +466,10 @@ def test_two_apps_reporting_one_play_are_marked_once_and_a_repeat_stays_a_play(s
     grouped = call(service.root, "record_memory", action="query", collection=created["collection"], query={
         "version": 1, "group_by": [{"field": "listened_at", "bucket": "day"}, {"field": "artist"},
                                    {"field": "play_counted"}], "aggregates": {"plays": {"op": "count"}}})
-    assert "group by play_counted" in grouped["coverage"]["count_plays"].lower()
-    # The count the rule asks for is answered from the stored totals, not by walking every play.
+    rule = grouped["coverage"]["count_plays"]
+    assert "group by play_counted" in rule.lower()
+    # A shape the rule names is answered from the stored totals, not by walking every play.
+    assert "a day or week bucket of listened_at, then artist, play_counted;" in rule
     assert grouped["plan"]["strategy"] == "rollup", grouped["plan"]
     assert sum(group["plays"] for group in grouped["groups"] if group.get("play_counted") is not False) == 5
     # With no export, the job read still moves on: from the start of time it would walk every job on each refresh.

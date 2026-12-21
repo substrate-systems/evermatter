@@ -62,7 +62,7 @@ The `coverage` block is computed when a reply is built:
 - `older_history_missing`: the oldest stored item is later than the provider's oldest;
 - `schedule`: the cadence and next run, or `paused` with its reason;
 - `row_limit`, which is null for a connected collection (D9), and `rows_used`;
-- `count_plays`, for a provider with duplicate fields: group by `play_counted` and leave out its `false` group. A where filter on the field compares SQL null, so it drops the unmarked rows, which are plays. When the pack's rollups group by the field, the text names their bucket, because a count without that bucket walks every row.
+- `count_plays`, for a provider with duplicate fields: group by `play_counted` and leave out its `false` group. A where filter on the field compares SQL null, so it drops the unmarked rows, which are plays. When the pack's rollups group by the field, the text names each one's exact shape: its bucket first, then its groups in order, because a rollup answers no other shape. It also says to leave the bucket out to rank or total across a longer window, because a bucket ranks each day or week on its own.
 
 `stored`, `rows_used` and `missing_at_least` move with rows that the caller may not see. Coverage gives them only to a caller who sees every row, decided from the policy in one decision per collection, and shows `withheld` to any other. The vault-wide check that other aggregates use walks the vault, which a first page cannot afford.
 

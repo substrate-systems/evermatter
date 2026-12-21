@@ -1675,12 +1675,19 @@ def _count_rule(row: connected_sources.Provider) -> str:
     # A where filter on the field compares SQL NULL: `ne false` drops every row that lacks it, and those are plays.
     rule = (f"Group by {spec.counted} beside the other groups and add up every group except {spec.counted} false: a "
             f"row without {spec.counted} is a play. A where filter on {spec.counted} leaves out the rows without it.")
-    # Only a rollup that groups by the field answers this count; without its bucket the read walks every row.
-    totals = [rollup for rollup in (row.rollups or {}).values() if spec.counted in (rollup.get("group_by") or ())]
-    if not totals:
+    # A rollup answers only its bucket first and then its own groups in their order (`reductions._answers`), so each
+    # shape is named exactly; any other shape walks every row in its window.
+    shapes: dict[tuple[str, tuple[str, ...]], set[str]] = {}
+    for rollup in (row.rollups or {}).values():
+        if spec.counted in (rollup.get("group_by") or ()):
+            shapes.setdefault((rollup["timestamp"], tuple(rollup["group_by"])), set()).add(rollup["bucket"])
+    if not shapes:
         return rule
-    buckets = " or ".join(sorted({rollup["bucket"] for rollup in totals}))
-    return f"{rule} Group by a {buckets} bucket of {totals[0]['timestamp']} too, so the stored totals answer."
+    named = "; ".join(f"a {' or '.join(sorted(buckets))} bucket of {stamp}, then {', '.join(groups)}"
+                      for (stamp, groups), buckets in sorted(shapes.items()))
+    every = " or ".join(sorted(set().union(*shapes.values())))
+    return (f"{rule} Counts per {every} come from the stored totals only for these groups, in this order: {named}. "
+            f"To rank or total across a longer window, leave the bucket out: a bucket ranks each {every} on its own.")
 
 
 def _gap(row: connected_sources.Provider, block: Mapping[str, Any]) -> str:
