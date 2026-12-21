@@ -510,8 +510,13 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
 
     try:
         from . import write_intake
+        from .governance.principal import effective_principal
 
-        status = write_intake.status(vault_root)
+        # Count what the named route lists: the caller's own saves. A count of every login's saves said
+        # "3 saves failed" beside a list that showed none.
+        principal = effective_principal()
+        own = write_intake.principal_record(principal) is not None
+        status = write_intake.status(vault_root, principal=principal if own else None)
         call = capabilities.active_call_text("review_memory", {"mode": "queued-write"})
         if status.get("state") == "unknown":
             not_counted(f"Saves waiting to be applied could not be counted; {call} checks them.")
@@ -528,6 +533,13 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
                     f"{_count(failed, 'save')} failed and {'stays' if failed == 1 else 'stay'} "
                     f"listed until dismissed; {call} shows {'it' if failed == 1 else 'them'}."
                 )
+            if own and (every := write_intake.status(vault_root)).get("state") != "unknown":
+                others = int(every.get("failed") or 0) - failed
+                if others > 0:
+                    sentences.append(
+                        f"{_count(others, 'save')} sent through another app or login connected to this memory "
+                        f"failed; only that app or login lists {'it' if others == 1 else 'them'}."
+                    )
     except Exception:  # noqa: BLE001 - an unreadable part says so, never a zero
         not_counted("Saves waiting to be applied could not be counted.")
 

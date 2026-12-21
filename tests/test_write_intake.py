@@ -6015,6 +6015,11 @@ def test_a_save_admitted_unverified_is_never_applied_when_its_login_has_ended(va
     owner_reply = _send(remember, vault, _remember_kwargs(vault, 965))
     assert owner_reply["unsettled_writes"]["diagnostics"]["other_logins_failed"] == 1
     assert owner_reply["unsettled_writes"]["diagnostics"]["next_step"] == "evermatter intake list"
+    # Defect (21 Dec 2026): the settings counted every login's failed saves beside a list of the caller's own,
+    # so they said a save had failed where that list showed none.
+    settings = " ".join(map(str, _send(_command("memory_settings"), vault, {}, scope=None)["state"]))
+    assert "1 save failed and stays listed" not in settings
+    assert "1 save sent through another app or login connected to this memory failed" in settings
     # A reply that accepts a save before its login is verified counts none of that login's other saves.
     with _Hold(holder, vault):
         authority = auth_sessions.OriginLogin.UNREADABLE
