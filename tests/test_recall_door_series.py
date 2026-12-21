@@ -131,6 +131,44 @@ def test_a_local_run_exits_on_the_worst_door_it_judged():
     assert series.exit_status([{"door": "read_page", "verdict": series.MET}]) == series.EXIT_UNKNOWN
 
 
+class Service:
+    """The MCP client of an arm, replaced at the socket: it answers each call with the next recorded reply."""
+
+    def __init__(self, *replies: dict):
+        self.replies, self.calls = list(replies), 0
+
+    def call(self, name, arguments):
+        self.calls += 1
+        return 0.0, {"structuredContent": self.replies.pop(0)}
+
+
+def refusal(code: str, retry: dict | None) -> dict:
+    return {"success": False, "error": {"code": code, "message": "x", **({"retry": retry} if retry else {})}}
+
+
+def test_a_setup_call_the_service_asks_to_resend_later_is_resent(tmp_path, monkeypatch):
+    # Right after a start, a release may refuse a fixture write until it has warmed; without the resend every
+    # nightly run against that release ends `unknown` before its first timed call.
+    monkeypatch.setattr(series.time, "sleep", lambda seconds: None)
+    arm = series.Arm("reference", tmp_path, Path(sys.executable), tmp_path / "arm", read_engine=None,
+                     setup_patience=60)
+    arm.client = Service(refusal("A_WARMING_CODE", {"tool": "manage_memory", "after_s": 10}), {"saved": True})
+    assert arm.tool("manage_memory", {"operation": "files.create"}) == {"saved": True}
+    assert arm.client.calls == 2
+
+
+@pytest.mark.parametrize("retry", [None, {"tool": "manage_memory", "arguments": {"changed": True}, "after_s": 1},
+                                   {"tool": "manage_memory", "after_s": 120}])
+def test_a_setup_refusal_without_a_same_call_retry_inside_the_patience_stops_the_run(tmp_path, monkeypatch, retry):
+    monkeypatch.setattr(series.time, "sleep", lambda seconds: None)
+    arm = series.Arm("reference", tmp_path, Path(sys.executable), tmp_path / "arm", read_engine=None,
+                     setup_patience=60)
+    arm.client = Service(refusal("A_REFUSAL_CODE", retry), {"saved": True})
+    with pytest.raises(series.MeasurementRefused):
+        arm.tool("manage_memory", {"operation": "files.create"})
+    assert arm.client.calls == 1
+
+
 def test_a_failed_start_is_unknown_with_its_phase():
     document = series.verdict_document(INSTRUMENT, "hook_session", {}, [], fault="worker-exited",
                                        phase="worker-start")

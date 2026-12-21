@@ -441,8 +441,11 @@ def progress(line: str) -> None:
 class Arm:
     """One served release with a private root, reached as an installed service's clients reach it."""
 
-    def __init__(self, name: str, source: Path, python: Path, root: Path, *, read_engine: str | None):
+    def __init__(self, name: str, source: Path, python: Path, root: Path, *, read_engine: str | None,
+                 setup_patience: float = 0.0):
         self.name, self.source, self.python, self.root = name, source, python, root
+        # How long a setup call may keep resending when the service itself advises the same call again later.
+        self.setup_patience = setup_patience
         self.bin = python.parent
         self.vault, self.state, self.logs = root / "vault", root / "state", root / "logs"
         self.hook_home = root / "hook-home"
@@ -581,15 +584,29 @@ class Arm:
         raise MeasurementRefused("arm-not-quiescent", phase="quiescence")
 
     def tool(self, name: str, arguments: dict) -> dict:
-        """One unmeasured call; a refusal stops the run with a closed code, its detail in the log."""
-        self.resume()  # a stopped worker would never answer; the next timed call stops it again
-        _, result = self.client.call(name, arguments)
-        outcome, data = tool_outcome(result)
-        if outcome != "ok":
+        """One unmeasured call; a refusal stops the run with a closed code, its detail in the log.
+
+        A refusal whose `retry` names this same call after a wait, such as a service still starting up, is resent
+        after that wait while the arm's setup patience lasts.
+        """
+        deadline = time.monotonic() + self.setup_patience
+        while True:
+            self.resume()  # a stopped worker would never answer; the next timed call stops it again
+            _, result = self.client.call(name, arguments)
+            outcome, data = tool_outcome(result)
+            if outcome == "ok":
+                return data
             with (self.logs / "series-cli.log").open("a", encoding="utf-8") as log:
                 log.write(f"{name} {json.dumps(arguments)[:300]} {outcome}: {json.dumps(data)[:1500]}\n")
-            raise MeasurementRefused(f"setup-call-{outcome}", phase=f"setup-{name}")
-        return data
+            error = data.get("error") if isinstance(data.get("error"), dict) else {}
+            retry = error.get("retry") if isinstance(error.get("retry"), dict) else {}
+            wait = retry.get("after_s") if retry.get("tool") == name and "arguments" not in retry else None
+            if not isinstance(wait, int | float) or time.monotonic() + wait > deadline:
+                # The job log keeps the service's closed code; the scratch with the full reply is gone after a run.
+                print(f"setup-refused arm={self.name} call={name} code={error.get('code')}", file=sys.stderr,
+                      flush=True)
+                raise MeasurementRefused(f"setup-call-{outcome}", phase=f"setup-{name}")
+            time.sleep(wait)
 
     def pause(self) -> None:
         if self.worker is not None and not self.paused and self.worker.poll() is None:
@@ -1031,9 +1048,10 @@ def run_series(args: argparse.Namespace, emit) -> list[dict]:
             base_python = prepare_tag_runtime(base, scratch)
             candidate_python = Path(args.candidate_python or sys.executable)
             arms = {
-                "reference": Arm("reference", base, base_python, scratch / "arms/reference", read_engine=args.read_engine),
+                "reference": Arm("reference", base, base_python, scratch / "arms/reference", read_engine=args.read_engine,
+                                 setup_patience=profile["setup_patience_seconds"]),
                 "candidate": Arm("candidate", candidate_source, candidate_python, scratch / "arms/candidate",
-                                 read_engine=args.read_engine),
+                                 read_engine=args.read_engine, setup_patience=profile["setup_patience_seconds"]),
             }
             for arm in arms.values():
                 arm.cli("init", "--vault", str(arm.vault), "--layout", "nested")
