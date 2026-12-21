@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -224,6 +225,18 @@ def changelog_changes(start: str, end: str) -> list[dict]:
     return json.loads(output)
 
 
+def min_hours() -> float:
+    """RELEASE_MIN_HOURS, the least age of the last release before the next cut; 0 turns it off."""
+    raw = os.environ.get("RELEASE_MIN_HOURS") or "10"
+    try:
+        hours = float(raw)
+    except ValueError:
+        hours = math.nan
+    if not math.isfinite(hours) or hours < 0:
+        raise SystemExit(f"RELEASE_MIN_HOURS must be a number of hours, 0 or more; it is {raw!r}")
+    return hours
+
+
 def schedule(caller: str | None = None, urgent: bool = False) -> dict:
     """Whether a scheduled run should start a cut now, and from which source.
 
@@ -291,7 +304,7 @@ def schedule(caller: str | None = None, urgent: bool = False) -> dict:
     # RELEASE_MIN_HOURS spaces releases out (the workflow passes the repository variable); an
     # urgent dispatch skips it. The evidence callback can start a decision at any hour, so the
     # spacing lives in the decision, not in the cron trigger.
-    hours = float(os.environ.get("RELEASE_MIN_HOURS") or 0)
+    hours = min_hours()
     if hours > 0 and not urgent:
         landed = datetime.fromisoformat(
             git("log", "-1", "--format=%cI", previous["reconciliation_commit"])

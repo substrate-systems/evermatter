@@ -1375,6 +1375,7 @@ def test_a_scheduled_run_counts_changes_from_the_last_release_source(
         return [{"subject": subject} for subject in log if subject.split(":")[0] in released]
 
     monkeypatch.setattr(cuts, "changelog_changes", changes)
+    monkeypatch.setenv("RELEASE_MIN_HOURS", "0")  # this test counts changes; the hold has its own
 
     decision = cuts.schedule()
 

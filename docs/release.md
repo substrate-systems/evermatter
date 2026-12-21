@@ -318,9 +318,16 @@ is working on. Otherwise it starts the cut controller from the `pick-source` com
 that commit has reusable Full evidence and a commit since the last release's source would
 appear in the changelog, as release-please's own parser reads it
 (`scripts/release_changes.cjs`), and when the last release landed at least
-`RELEASE_MIN_HOURS` ago (a repository variable, 10 by default, so about two releases a day).
-Its run summary states the decision and the reason. To ship an urgent fix sooner, dispatch
-`release schedule` with `urgent` checked. Set the repository variable `RELEASE_SCHEDULE` to
+`RELEASE_MIN_HOURS` ago (a repository variable, 10 by default, so about two releases a day;
+0 turns the hold off). A held cut waits for the next trigger after that time.
+Its run summary states the decision and the reason. To ship an urgent fix sooner:
+
+1. Wait until the Full run on main that includes the fix succeeds.
+2. Dispatch `release schedule` with `urgent` checked.
+3. Check that the run summary's `source` is the fix's commit or a later one.
+
+An urgent dispatch skips only the hold. It still cuts the newest commit with Full evidence,
+so a dispatch before the fix's Full run passes releases an older commit without the fix. Set the repository variable `RELEASE_SCHEDULE` to
 `off` to stop scheduled cuts.
 
 A release is out when the `release-please` run on its tag succeeds: the GitHub release is

@@ -4,7 +4,8 @@ name: release schedule
 # schedule as a backstop, so no session waits on a release. It never starts one
 # while a controller run is unfinished, resumes an open cut that no run is working on, and
 # otherwise cuts from the newest main commit with reusable Full evidence (pick-source) when a
-# change since the last release would appear in its changelog.
+# change since the last release would appear in its changelog and the last release is at least
+# RELEASE_MIN_HOURS old (10 by default; 0 turns the hold off; an `urgent` dispatch skips it).
 # The cut controller does the rest: proposal, qualification, merge, tag and publication.
 # The repository variable RELEASE_SCHEDULE set to `off` stops scheduled cuts.
 
@@ -20,7 +21,7 @@ on:
         required: false
         type: string
       urgent:
-        description: Cut now even if the last release is younger than RELEASE_MIN_HOURS (an urgent fix)
+        description: Skip the RELEASE_MIN_HOURS hold; it cuts the newest commit with Full evidence, so dispatch it after the fix's Full run on main passes
         required: false
         type: boolean
         default: false
@@ -55,7 +56,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           NODE_PATH: ${{ runner.temp }}/release-please/node_modules
           CALLER: ${{ inputs.caller_run }}
-          RELEASE_MIN_HOURS: ${{ vars.RELEASE_MIN_HOURS || '10' }}
+          RELEASE_MIN_HOURS: ${{ vars.RELEASE_MIN_HOURS }}
           URGENT: ${{ inputs.urgent && 'true' || 'false' }}
         run: |
           set -euo pipefail
