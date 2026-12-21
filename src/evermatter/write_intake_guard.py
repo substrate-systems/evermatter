@@ -224,7 +224,8 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         raise changed(vault_root, kept, None, unverified=unread)
     # The leaf reads the same collection even if a title or a path is rebound before dispatch.
     leaf = {**leaf, "collection": target[0]}
-    if None not in kept_target and target != kept_target:
+    # A keep that named no row still recorded its collection: a row of another collection is another row.
+    if target[0] != kept_target[0] or (None not in kept_target and target != kept_target):
         # Another row: a new edit of it, under the version or guards that the merged call states.
         return Held(leaf, False)
     # A version that the kept call stated needs no read, so a keep that could not read its row

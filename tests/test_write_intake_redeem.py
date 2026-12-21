@@ -20,7 +20,12 @@ from pathlib import Path
 from textwrap import dedent
 
 import pytest
-from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
+from record_fixtures import (
+    LEDGER_COLLECTION_PATH,
+    LEDGER_MANIFEST_TEXT,
+    ledger_item,
+    setup_ledger_collection,
+)
 from test_records_bulk_upsert import EVIDENCE, _evidence, _hash
 from test_write_intake import (
     _Hold,
@@ -315,6 +320,31 @@ def test_a_redeem_on_another_record_runs_a_new_edit_and_leaves_the_original_kept
     assert _ledger_rows(mcp)["another-note"]["id"] == rows["another-note"]["id"]
     assert _mcp_call(mcp, "manage_memory", original)["redeemed"] == {"ref": ref, "state": "applied"}
     assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
+
+
+def test_a_redeem_of_an_edit_kept_with_no_row_runs_as_a_new_edit_in_another_collection(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: an edit kept with no row recorded only its collection, and a redeem naming a row of another
+    collection wrote there as the kept save, closing the kept row with nothing written where it was meant."""
+    setup_ledger_collection(vault)
+    other = "Knowledge Base/Records/Archive/_collection.md"
+    (vault / other).parent.joinpath("Entries").mkdir(parents=True)
+    (vault / other).write_text(LEDGER_MANIFEST_TEXT.replace(
+        "5e9d1e2f-8f0a-4b6c-9d21-6f0f4a2b7c31", "0c3b9a51-7d4e-4f2a-8e61-2b5d9c7f1a04"), encoding="utf-8")
+    mcp = _mcp(monkeypatch)
+    _add_ledger_row(mcp)
+    elsewhere = _mcp_call(mcp, "add_record", {"collection": other, "item": ledger_item(), "why": "Log an entry"})
+    ref = _mcp_call(mcp, "edit_record", {
+        "collection": LEDGER_COLLECTION_PATH, "changes": {"word_count": 60}, "why": "Correct the count",
+        "options": {"colour": "green"},
+    })["error"]["kept"]["ref"]
+
+    reply = _mcp_call(mcp, "manage_memory", _redeem(ref, {"collection": other, "record": elsewhere["id"], "options": None}))
+
+    assert reply["redeemed"] == {"ref": ref, "state": "kept"}
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 42
+    assert [(state, kept_arguments) for state, _attempts, kept_arguments in _rows(vault)] == [("kept", 1)]
 
 
 @pytest.mark.parametrize("still_unreadable", [False, True], ids=["read-at-redeem", "unreadable-at-redeem"])
