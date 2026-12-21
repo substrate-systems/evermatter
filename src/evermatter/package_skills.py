@@ -332,6 +332,8 @@ _PLUGIN_HOOKS: tuple[tuple[str, str | None, str], ...] = (
     ("SessionEnd", None, "evermatter-continuation-checkpoint.sh"),
     ("SessionStart", "compact|resume", "evermatter-continuation-checkpoint.sh"),
     ("SessionStart", "startup", "evermatter-sign-in-notice.sh"),
+    # Synchronous, so its mark lands before the Stop hook reads the session state.
+    ("PostToolUse", client_config.TOOL_RESULT_MATCHER, "evermatter-tool-result.sh"),
 )
 # The checkpoint core requires --client; the nudge cores infer it, so only this wrapper
 # needs it. The value comes from the installer's own continuation command.

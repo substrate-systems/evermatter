@@ -53,6 +53,7 @@ import stat
 import subprocess
 import sys
 import time
+import tomllib
 from functools import cache
 from pathlib import Path
 
@@ -67,6 +68,10 @@ _HOOK_SPECS = (
 _CONTINUATION_SCRIPT = "evermatter_continuation_checkpoint.py"
 _LOCAL_CREDENTIAL_SCRIPT = "evermatter_local_credentials.py"
 _CONTINUATION_WRAPPER = "evermatter-continuation-checkpoint.sh"
+# The tool-result hook: a synchronous `PostToolUse` entry on the Evermatter tools, wired beside the continuation
+# hook for every install of the bundled specs (`_tool_result_item`).
+_TOOL_RESULT_SCRIPT = "evermatter_tool_result.py"
+_TOOL_RESULT_WRAPPER = "evermatter-tool-result.sh"
 _CONTINUATION_LEGACY = (
     "kb_continuation_checkpoint.py",
     "kb-continuation-checkpoint.sh",
@@ -165,6 +170,8 @@ _MARKERS = (
     "evermatter_retrieve_nudge",
     "evermatter-capture-nudge",
     "evermatter-retrieve-nudge",
+    "evermatter_tool_result",
+    "evermatter-tool-result",
 )
 
 
@@ -649,6 +656,25 @@ def _continuation_items(
         }
         for event, matcher in _CONTINUATION_EVENTS[client]
     ]
+
+
+def _tool_result_item(
+    hook_dir: Path,
+    client: str,
+    hook_home: Path | None = None,
+    activation_mode: str | None = None,
+) -> dict:
+    """The tool-result hook's `PostToolUse` entry, matched to the Evermatter tools.
+
+    Synchronous on purpose: its mark must land before the Stop hook reads the session state.
+    """
+    from . import client_config
+
+    item = _nudge_item(
+        _TOOL_RESULT_SCRIPT, _TOOL_RESULT_WRAPPER, "PostToolUse", hook_dir, client, hook_home, activation_mode, 5
+    )
+    item.update(kind="tool_result", matcher=client_config.TOOL_RESULT_MATCHER)
+    return item
 
 
 def _nudge_item(
@@ -1384,7 +1410,7 @@ def check_hooks(
             {"path": str(sp), "exists": sp.exists(), "parse_error": parse_error},
         )
 
-        plugin = _enabled_hook_plugin(data) if client == "claude" else None
+        plugin = _enabled_hook_plugin(data) if client == "claude" else _enabled_codex_hook_plugin(sp.parent)
         if plugin is not None:
             # The plugin runs its own hooks, so the settings entries and deployed scripts these
             # checks look for are not wanted here; an entry left in the settings runs twice.
@@ -1586,6 +1612,32 @@ def check_hooks(
                 else "continuation deployed hook files match bundled source"
             ),
             continuation_status,
+        )
+
+        tool_result = _tool_result_item(hd, client, home, activation_mode)
+        tool_result["activation_mode"] = activation_mode
+        if data is None:
+            unevaluated("config.PostToolUse.tool_result")
+        else:
+            configured = _configured_item(data, tool_result)
+            add(
+                "config.PostToolUse.tool_result",
+                "pass" if configured else "fail",
+                f"the tool-result hook is {'configured' if configured else 'not configured'}",
+                {"matcher": tool_result["matcher"]},
+            )
+        tool_result_status = _script_status(hd, _TOOL_RESULT_SCRIPT, _TOOL_RESULT_WRAPPER)
+        scripts.update(tool_result_status)
+        tool_result_stale = [name for name, row in tool_result_status.items() if not row["matches_bundle"]]
+        add(
+            "scripts.tool_result",
+            "fail" if tool_result_stale else "pass",
+            (
+                "tool-result deployed hook files differ or are missing: " + ", ".join(tool_result_stale)
+                if tool_result_stale
+                else "tool-result deployed hook files match bundled source"
+            ),
+            tool_result_status,
         )
 
         logs = {
@@ -2220,7 +2272,15 @@ def install_hook(
     source_specs = list(specs)
     bundled = {name for py_name, sh_name, _event in source_specs for name in (py_name, sh_name)}
     if specs is _HOOK_SPECS:
-        bundled.update({_CONTINUATION_SCRIPT, _CONTINUATION_WRAPPER, _LOCAL_CREDENTIAL_SCRIPT})
+        bundled.update(
+            {
+                _CONTINUATION_SCRIPT,
+                _CONTINUATION_WRAPPER,
+                _LOCAL_CREDENTIAL_SCRIPT,
+                _TOOL_RESULT_SCRIPT,
+                _TOOL_RESULT_WRAPPER,
+            }
+        )
     for name in bundled:
         if not (_HOOK_DIR_SRC / name).exists():
             raise FileNotFoundError(
@@ -2244,7 +2304,7 @@ def install_hook(
         )
         # A profile that enables the Evermatter plugin already runs the plugin's hooks; wiring the
         # same hooks into its settings would run each one twice. Nothing is deployed for it either.
-        plugin = _enabled_hook_plugin(_read_json(sp)[0]) if client == "claude" else None
+        plugin = _enabled_hook_plugin(_read_json(sp)[0]) if client == "claude" else _enabled_codex_hook_plugin(sp.parent)
         if plugin is not None:
             plugin_hooks = _unwire_for_plugin(sp, plugin)
             return {
@@ -2305,6 +2365,9 @@ def install_hook(
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_SCRIPT, hook_dir / _CONTINUATION_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_WRAPPER, hook_dir / _CONTINUATION_WRAPPER)
         installed.extend(_continuation_items(hook_dir, client, home, activation_mode))
+        _deploy_file(_HOOK_DIR_SRC / _TOOL_RESULT_SCRIPT, hook_dir / _TOOL_RESULT_SCRIPT)
+        _deploy_file(_HOOK_DIR_SRC / _TOOL_RESULT_WRAPPER, hook_dir / _TOOL_RESULT_WRAPPER)
+        installed.append(_tool_result_item(hook_dir, client, home, activation_mode))
 
     if metadata is not None:
         safe.write_nudge_file(
@@ -2804,6 +2867,8 @@ _CURRENT_DEPLOYED_NAMES = (
     _CONTINUATION_SCRIPT,
     _CONTINUATION_WRAPPER,
     _LOCAL_CREDENTIAL_SCRIPT,
+    _TOOL_RESULT_SCRIPT,
+    _TOOL_RESULT_WRAPPER,
     "evermatter_refresh_metadata.v1.json",
     STAMP_NAME,
 )
@@ -3029,6 +3094,38 @@ def _enabled_hook_plugin(data: dict | None) -> str | None:
     for key, value in enabled.items():
         # A key without `@` names no marketplace, so Claude Code loads nothing from it.
         if value is True and "@" in key and client_config.ours_plugin_id(key, _HOOK_PLUGIN_NAMES):
+            return key
+    return None
+
+
+# The plugin name that the `codex-hooks` edition (`plugins/cloud/definition.json`) ships under, in the marketplace
+# this repository's `.agents/plugins/marketplace.json` names. A closed set, never matched against a user's text.
+_CODEX_HOOK_PLUGIN_NAMES = ("evermatter",)
+
+
+def _enabled_codex_hook_plugin(codex_home: Path) -> str | None:
+    """The `plugin@marketplace` key that enables the `codex-hooks` plugin in Codex's `config.toml`, or None.
+
+    Codex runs a plugin's bundled hooks beside the profile's own `hooks.json`, so a profile that enables
+    the plugin and also wires `install-hook --client codex` runs each hook twice. Codex keeps one
+    `[plugins."<plugin>@<marketplace>"]` table per plugin with an `enabled` flag; an unreadable file is no plugin.
+    """
+    from . import client_config
+
+    try:
+        config = tomllib.loads((Path(codex_home) / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return None
+    plugins = config.get("plugins")
+    if not isinstance(plugins, dict):
+        return None
+    for key, table in plugins.items():
+        if (
+            isinstance(table, dict)
+            and table.get("enabled") is True
+            and "@" in key
+            and client_config.ours_plugin_id(key, _CODEX_HOOK_PLUGIN_NAMES)
+        ):
             return key
     return None
 

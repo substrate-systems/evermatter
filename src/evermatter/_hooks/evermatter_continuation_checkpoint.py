@@ -1942,6 +1942,18 @@ def stored_hook_cadence(hook_home: Path, *, max_age: int = HOOK_CADENCE_MAX_AGE_
     return {"level": data.get("level"), "source": data["source"]}
 
 
+def save_hook_cadence(hook_home: Path, level: str, source: str) -> None:
+    """Store a saved level as the `hook_cadence` record: the one writer, for each hook that learns one.
+
+    Only a saved-preference source is kept, so the file can never hold an operator environment, a config
+    file or a default. Raises on an unsafe state directory; the callers stay best-effort.
+    """
+    if source not in HOOK_CADENCE_SOURCES:
+        return
+    document = {"level": level, "source": source, "received_at": int(time.time())}
+    write_nudge_file(hook_cadence_path(hook_home), json.dumps(document).encode("utf-8"))
+
+
 def write_nudge_file(path: Path, content: bytes, *, append: bool = False) -> None:
     """Private, no-follow advisory writes using the held-directory primitives."""
     path = Path(path).absolute()
@@ -1995,6 +2007,67 @@ def _unlink_at(directory: _SecureDirectory, name: str) -> None:
         os.unlink(directory.path / name)
     else:
         os.unlink(name, dir_fd=directory.fd)
+
+
+# --- Stop-hook marks: what the prompt hook and the tool-result hook leave for the next Stop ---------------------
+#
+# One small file per event in the nudge state directory, named `mark_<digest>_<kind>[_<unique>]`. The digest is the
+# one the next-turn reminder uses, so a sanitised session id never joins two sessions. `typed` is one idempotent
+# file (the prompt hook saw a typed person turn); `write` and `record` are one file per event, so parallel tool
+# calls lose none. The Stop hook takes them: it reads and deletes what it consumed.
+MARK_KINDS = ("typed", "write", "record")
+MARK_TAKE_LIMIT = 256
+#: A mark whose session never reached a Stop would stay for good; the next take drops what is older than a day.
+MARK_MAX_AGE_SECONDS = 86400
+_MARK_PREFIX = "mark_"
+
+
+def _mark_prefix(client: str, session_id: str) -> str:
+    digest = _sha256_bytes(f"{client}\0{session_id}".encode("utf-8", "surrogatepass"))[:32]
+    return f"{_MARK_PREFIX}{digest}_"
+
+
+def add_nudge_mark(hook_home: Path, client: str, session_id: str, kind: str) -> None:
+    """Leave one mark for the session's next Stop. Raises on an unsafe state directory; callers stay best-effort."""
+    if kind not in MARK_KINDS or not session_id:
+        return
+    name = _mark_prefix(client, session_id) + kind
+    if kind != "typed":
+        name += f"_{time.time_ns()}_{secrets.token_hex(4)}"
+    write_nudge_file(Path(hook_home) / ".cache" / "exomem-nudge" / name, b"1")
+
+
+def take_nudge_marks(hook_home: Path, client: str, session_id: str) -> list[str]:
+    """Read and delete this session's marks, returning their kinds (at most `MARK_TAKE_LIMIT`). Never raises.
+
+    Also deletes any mark of another session that is older than `MARK_MAX_AGE_SECONDS`.
+    """
+    kinds: list[str] = []
+    prefix = _mark_prefix(client, session_id) if session_id else None
+    try:
+        with _open_secure_directory(
+            Path(hook_home) / ".cache" / "exomem-nudge", create=False
+        ) as directory:
+            _require_trusted_directory(directory)
+            now = time.time()
+            for name in _list_directory(directory):
+                if not name.startswith(_MARK_PREFIX):
+                    continue
+                own = prefix is not None and name.startswith(prefix)
+                if own and len(kinds) < MARK_TAKE_LIMIT:
+                    kind = name[len(prefix) :].split("_", 1)[0]
+                    if kind in MARK_KINDS:
+                        kinds.append(kind)
+                        _unlink_at(directory, name)
+                    continue
+                if own:
+                    continue  # over the limit: left for the next Stop
+                info = _entry_stat(directory, name)
+                if info is not None and now - info.st_mtime > MARK_MAX_AGE_SECONDS:
+                    _unlink_at(directory, name)
+    except Exception:  # noqa: BLE001 - a missing or unsafe state directory means no marks
+        pass
+    return kinds
 
 
 class _AdvisoryLock:

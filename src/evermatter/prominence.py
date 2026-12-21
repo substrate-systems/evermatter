@@ -647,15 +647,17 @@ _HOOK_PRESETS: dict[str, dict[str, str]] = {
 
 
 #: The Stop hook's episode-ask cadence per level: (substantive turns since the
-#: session's last `episode_memory` record, seconds between asks), or None for
-#: never. Hooks trigger and agents author: the ask names the session's key and
-#: only a successful record resets the count. Mirrored in
-#: `_hooks/evermatter_capture_nudge.py`, which cannot import this module.
-EPISODE_ASK_PRESETS: dict[str, tuple[int, int] | None] = {
+#: session's last `episode_memory` record, seconds between asks, typed-turn cap), or
+#: None for never. Hooks trigger and agents author: the ask names the session's key and
+#: only a successful record resets the count. A level with a cap also asks without a
+#: landing, counting typed person turns; each ask answered without a record doubles the
+#: turns needed, up to the cap. A level with no cap (None) keeps the landing rule.
+#: Mirrored in `_hooks/evermatter_capture_nudge.py`, which cannot import this module.
+EPISODE_ASK_PRESETS: dict[str, tuple[int, int, int | None] | None] = {
     "off": None,
-    "light": (12, 3600),
-    "balanced": (6, 1200),
-    "maximal": (3, 600),
+    "light": (12, 3600, None),
+    "balanced": (6, 1200, None),
+    "maximal": (3, 600, 24),
 }
 
 

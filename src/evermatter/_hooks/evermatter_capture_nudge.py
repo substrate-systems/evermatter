@@ -60,6 +60,17 @@ pending. When the ask is due it takes that Stop; on every other Stop the
 per-turn capture reminder behaves exactly as before. The hook never records
 anything itself — hooks trigger, agents author.
 
+At "maximal" the ask needs no landing. The person who chose that level asked for more prompting, so
+typed person turns count too: the prompt hook leaves a `typed` mark for a turn a person typed
+(`_is_typed_text`), and a Stop that consumes it, is not a Stop-hook continuation and has a substantive
+reply (or none the client exposes) adds one to `typed_turns`. K typed turns make the ask due, each ask
+answered without a record doubles K up to the cap in `_EPISODE_ASK_PRESETS`, and a record starts over.
+
+Marks. `evermatter_tool_result.py` (PostToolUse) leaves one `write` or `record` mark per successful
+Evermatter write or episode record, which a transcript cannot name from a Codex code-mode cell. This hook
+reads and deletes this session's marks at every Stop (`_take_marks`): a mark answers the capture reminder
+like a transcript write, and a `record` mark resets the episode count.
+
 Before an ask actually fires, the hook makes one read-only, bounded REST call —
 `episode_memory(action="inspect", episode=<the derived key>)` against the local
 door, using the same host/port/key resolution and bounded-timeout pattern the
@@ -294,13 +305,15 @@ _PROMINENCE_PRESETS = {
     "maximal": (120, 60),
 }
 # Episode-ask cadence per level: (substantive turns since the last record,
-# seconds between asks) or None. Duplicated from `evermatter.prominence` for the
+# seconds between asks, turn cap) or None. A level with a cap also asks without a landing, counting typed
+# person turns; each ask answered without a record doubles the turns needed, up to the cap. A level with no
+# cap keeps the landing rule. Duplicated from `evermatter.prominence` for the
 # same standalone reason; `tests/test_capture_nudge_episode.py` pins the two.
 _EPISODE_ASK_PRESETS = {
     "off": None,
-    "light": (12, 3600),
-    "balanced": (6, 1200),
-    "maximal": (3, 600),
+    "light": (12, 3600, None),
+    "balanced": (6, 1200, None),
+    "maximal": (3, 600, 24),
 }
 _PROMINENCE_ALIASES = {
     "none": "off",
@@ -1027,8 +1040,12 @@ _EPISODE_STATE_DEFAULT = {
     "substantive_since_record": 0,
     "last_ask_ts": 0.0,
     "last_seen_revisions": 0,
-    # A landing since the last episode ask or record. The ask needs one.
+    # A landing since the last episode ask or record. The ask needs one, except at a level with a turn cap.
     "landed_since_ask": False,
+    # Typed person turns with a substantive reply since the last ask or record, and the asks since the last
+    # record. Both move only at a level with a turn cap.
+    "typed_turns": 0,
+    "unanswered_asks": 0,
     # The candidate ledger, mirrored from the door (task 4.1): which episode
     # this session prepared candidates for, its next step (`unknown` until
     # read, and again once the session moves its workflow), what it attempted,
@@ -1040,6 +1057,8 @@ _EPISODE_STATE_DEFAULT = {
     "covered_through": 0,
     "last_coverage_check_ts": 0.0,
 }
+#: A stored count past this adds nothing: the doubling is long past any cap.
+_MAX_UNANSWERED_ASKS = 16
 #: `last_seen_revisions` after a record this hook saw itself: the door's count
 #: now includes that record, so the next read re-bases instead of comparing.
 _REVISIONS_UNKNOWN = -1
@@ -1060,6 +1079,8 @@ def _read_episode_state(path: Path) -> dict:
             "last_ask_ts": float(data.get("last_ask_ts") or 0.0),
             "last_seen_revisions": max(-1, int(data.get("last_seen_revisions") or 0)),
             "landed_since_ask": data.get("landed_since_ask") is True,
+            "typed_turns": max(0, int(data.get("typed_turns") or 0)),
+            "unanswered_asks": min(_MAX_UNANSWERED_ASKS, max(0, int(data.get("unanswered_asks") or 0))),
             "workflow_episode": (
                 workflow
                 if isinstance(workflow, str) and _EPISODE_KEY_RE.fullmatch(workflow)
@@ -1208,7 +1229,13 @@ def _episode_door(action: str, key: str) -> dict | None:
 
 
 def _episode_ask(
-    session_id: str, tools: list[dict], substantive: bool, level: str
+    session_id: str,
+    tools: list[dict],
+    substantive: bool,
+    level: str,
+    *,
+    marked_record: bool = False,
+    typed_turn: bool = False,
 ) -> str | None:
     """Update this session's episode coverage and return the ask when it is due.
 
@@ -1216,6 +1243,11 @@ def _episode_ask(
     pending while substantive turns accrue after it. Asking never resets the
     count — only a record does — but it does spend the landing the ask needs
     (`landed_since_ask`), so an ignored ask is not repeated until work lands again.
+
+    A level whose preset has a turn cap (`maximal`) also asks without a landing: `typed_turn`, a typed
+    person turn with a substantive reply that no Stop hook continued, counts toward `typed_turns`.
+    Each ask answered without a record doubles the typed turns the next one needs, up to the cap, and a
+    record starts over. `marked_record` is a record the tool-result hook saw, which a transcript may not show.
 
     Before an ask that is otherwise due actually fires, one bounded REST
     `inspect` call (`_episode_revision_count`) checks whether some other door
@@ -1227,28 +1259,28 @@ def _episode_ask(
         return None
     turns = _env_int("EVERMATTER_EPISODE_ASK_TURNS", preset[0])
     cooldown = _env_int("EVERMATTER_EPISODE_ASK_COOLDOWN_SEC", preset[1])
+    cap = preset[2]
     path = _episode_state_path(session_id)
     state = _read_episode_state(path)
-    recorded = any(_successful_episode_record(tool) for tool in tools)
+    recorded = marked_record or any(_successful_episode_record(tool) for tool in tools)
     if recorded:
-        state["substantive_since_record"] = 0
-        state["landed_since_ask"] = False
-        state["last_seen_revisions"] = _REVISIONS_UNKNOWN
+        _note_record(state)
     else:
         if substantive:
             state["substantive_since_record"] += 1
         if any(_successful_landing(tool) for tool in tools):
             state["landed_since_ask"] = True
+        if cap is not None and typed_turn:
+            state["typed_turns"] += 1
     _note_workflow(state, tools, recorded)
     now = time.time()
     client = _EPISODE_CLIENT_LABELS.get(_hook_client(), _hook_client())
     key = episode_key(client, session_id)
-    about_due = (
-        turns > 0
-        and state["landed_since_ask"]
-        and state["substantive_since_record"] >= turns
-        and now - state["last_ask_ts"] >= cooldown
-    )
+    landing_due = state["landed_since_ask"] and state["substantive_since_record"] >= turns
+    # A cap below the configured turns would never bind: the override wins over the cap.
+    typed_needed = None if cap is None else min(max(cap, turns), turns << state["unanswered_asks"])
+    typed_due = typed_needed is not None and state["typed_turns"] >= typed_needed
+    about_due = turns > 0 and (landing_due or typed_due) and now - state["last_ask_ts"] >= cooldown
     if about_due:
         revisions = _episode_revision_count(key)
         if revisions is not None:
@@ -1259,19 +1291,34 @@ def _episode_ask(
             # checking only when due avoids a REST call on every record.
             baseline = state["last_seen_revisions"]
             if baseline != _REVISIONS_UNKNOWN and revisions > baseline:
-                state["substantive_since_record"] = 0
-                state["landed_since_ask"] = False
+                _note_record(state, rebase=False)
                 about_due = False
             state["last_seen_revisions"] = revisions
     due = about_due
     if due:
         state["last_ask_ts"] = now
         state["landed_since_ask"] = False
+        if cap is not None:
+            state["typed_turns"] = 0
+            state["unanswered_asks"] += 1
     coverage_ask = None if due else _coverage_ask(state, now, cooldown)
     _write_episode_state(path, state)
     if due:
         return EPISODE_ASK.replace("{key}", key)
     return coverage_ask
+
+
+def _note_record(state: dict, *, rebase: bool = True) -> None:
+    """A record, seen here or at another door: every count starts over.
+
+    `rebase` is False for another door's record, whose revision count the caller has just read.
+    """
+    state["substantive_since_record"] = 0
+    state["landed_since_ask"] = False
+    state["typed_turns"] = 0
+    state["unanswered_asks"] = 0
+    if rebase:
+        state["last_seen_revisions"] = _REVISIONS_UNKNOWN
 
 
 def _note_workflow(state: dict, tools: list[dict], recorded: bool) -> None:
@@ -1313,7 +1360,9 @@ def _coverage_ask(state: dict, now: float, cooldown: int) -> str | None:
     return COVERAGE_ASK.replace("{key}", key).replace("{next}", seen["next"])
 
 
-def _note_continuation_record(session_id: str, tools: list[dict]) -> None:
+def _note_continuation_record(
+    session_id: str, tools: list[dict], marked_record: bool = False
+) -> None:
     """Count a record made in a `stop_hook_active` continuation. Never asks.
 
     The ask blocks a Stop, and the agent answers it in the continuation that
@@ -1322,17 +1371,23 @@ def _note_continuation_record(session_id: str, tools: list[dict]) -> None:
     A landing is not counted here: the continuation re-reads the whole turn, so
     it would see the landing the ask already spent.
     """
-    recorded = any(_successful_episode_record(tool) for tool in tools)
+    recorded = marked_record or any(_successful_episode_record(tool) for tool in tools)
     if not session_id or not (recorded or _workflow_episode(tools)):
         return
     path = _episode_state_path(session_id)
     state = _read_episode_state(path)
     if recorded:
-        state["substantive_since_record"] = 0
-        state["landed_since_ask"] = False
-        state["last_seen_revisions"] = _REVISIONS_UNKNOWN
+        _note_record(state)
     _note_workflow(state, tools, recorded)
     _write_episode_state(path, state)
+
+
+def _take_marks(session_id: str) -> list[str]:
+    """This session's marks since the last Stop, deleted as read. Never raises: no marks is the old behaviour."""
+    try:
+        return _state_core().take_nudge_marks(_hook_home(), _hook_client(), session_id)
+    except Exception:  # noqa: BLE001 - a partial hook update must keep the hook usable
+        return []
 
 
 def _pending_restart_marker() -> Path:
@@ -1547,12 +1602,20 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:  # noqa: BLE001 — malformed hook input must fail soft
         return 0
 
+    session_id = str(data.get("session_id") or data.get("sessionId") or "")
+    # What the prompt hook and the tool-result hook left since the last Stop: read and deleted here, so each
+    # mark is counted once. The tool-result hook sees a write the transcript cannot name (Codex code mode).
+    marks = _take_marks(session_id)
+    marked_record = "record" in marks
+    marked_write = marked_record or "write" in marks
+
     if data.get("stop_hook_active") or data.get("stopHookActive"):  # already blocked once
         tpath = data.get("transcript_path") or data.get("transcriptPath")
-        if tpath and _EPISODE_ASK_PRESETS.get(level) is not None:
+        if (tpath or marked_record) and _EPISODE_ASK_PRESETS.get(level) is not None:
             _note_continuation_record(
-                str(data.get("session_id") or data.get("sessionId") or ""),
-                _latest_turn(tpath)[1],
+                session_id,
+                _latest_turn(tpath)[1] if tpath else [],
+                marked_record,
             )
         return 0
     tpath = data.get("transcript_path") or data.get("transcriptPath")
@@ -1573,21 +1636,30 @@ def main(argv: list[str] | None = None) -> int:
     # fallback and to retain best-effort successful-write detection.
     transcript_text, tools = _latest_turn(tpath) if tpath else ("", [])
     assistant_text = event_assistant_text or transcript_text
-    session_id = str(data.get("session_id") or data.get("sessionId") or "")
     if _restart_pending(tools):  # hooks are live but the MCP server is not loaded yet
         return 0
+    substantive = len(assistant_text.strip()) >= min_chars
+    # A reply the client does not expose cannot fail the length gate, so a typed turn without one still counts.
+    typed_turn = "typed" in marks and (substantive or not assistant_text.strip())
     # Before the attempted-capture checks below: a write or a Saved marker
     # answers this turn's reminder, never the episode's coverage, which only
     # a record or the candidate ledger establishes (task 4.1).
     ask = _episode_ask(
-        session_id, tools, len(assistant_text.strip()) >= min_chars, level
+        session_id,
+        tools,
+        substantive,
+        level,
+        marked_record=marked_record,
+        typed_turn=typed_turn,
     )
     if ask is not None:
         _log(assistant_text)
         _continue_turn(_capture_reason(ask), tpath)
         return 0
-    attempted = any(_successful_kb_write(tool) for tool in tools) or bool(
-        re.search(r"Saved\s*(?:->|→|:)", assistant_text)
+    attempted = (
+        marked_write
+        or any(_successful_kb_write(tool) for tool in tools)
+        or bool(re.search(r"Saved\s*(?:->|→|:)", assistant_text))
     )
     if attempted:  # capture was attempted this turn; coverage is the checks above
         return 0

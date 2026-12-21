@@ -166,6 +166,20 @@ Only a retrieve hook installed in MCP activation mode (`--activation-mode mcp`) 
 fetch. A hook installed without that mode resolves from the environment and the configuration file
 alone, as before.
 
+A tool-result hook (`PostToolUse`, matched to Evermatter tools) gives the hooks a second way to learn
+the level. When the assistant calls `read_instructions` or `memory_settings`, the hook reads the
+engagement block in the result and stores a saved level the same way, under the same rules: it
+never stores a default, a configuration or environment level, or an unavailable answer, and it
+never clears the stored level. It also records each successful write and episode record, so the
+capture hook sees a save that happened inside a Codex code-mode script. A Cloud plugin's hooks
+hold no service credential and cannot fetch the session context, so this is how a saved
+`maximal` reaches them.
+
+At `maximal`, the episode ask is due after a few typed person turns even when no commit, push or
+file landed, once the reply is substantial and no Stop-hook continuation is pending. An ask that
+the assistant does not answer with a record makes the next one wait twice as many typed turns, up to
+24. A recorded episode returns the wait to the preset. Below `maximal`, the ask is unchanged.
+
 `bootstrap()`, `memory_settings` and `configure_memory` serve a `hook_cadence` block to every
 client in the **coding** context -- Claude Code, Codex, and any client Evermatter does not
 recognise, since an unrecognised client is far more likely to be a hooked CLI than a web

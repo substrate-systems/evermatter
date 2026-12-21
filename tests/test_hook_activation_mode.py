@@ -890,7 +890,7 @@ def test_non_mcp_installs_keep_restart_gate(tmp_path, monkeypatch, mode):
 @pytest.mark.parametrize("reason", [capture.REMINDER_SHORT, capture.EPISODE_ASK, capture.COVERAGE_ASK])
 def test_all_mcp_capture_reasons_guard_live_capabilities(monkeypatch, capsys, reason):
     monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
-    monkeypatch.setattr(capture, "_episode_ask", lambda *args: reason)
+    monkeypatch.setattr(capture, "_episode_ask", lambda *args, **kwargs: reason)
     monkeypatch.setattr(
         capture.sys,
         "stdin",
