@@ -1616,11 +1616,16 @@ def routing_visibility(
 
     root = Path(vault_root)
     writer = bound_writer(root)
-    keep = (
-        writer._operation.allows_file
-        if writer is not None
-        else authorize_path or egress_module.release_walk_filter(root, principal=principal, purpose=purpose)
-    )
+    if writer is not None:
+
+        def allowed(path: str) -> bool:
+            # The writer's operation exists only inside its authorization scope, and a route's caller
+            # asks after that scope closed. Inside one, the snapshot joins it.
+            with writer.read_snapshot():
+                return writer._operation.allows_file(path)
+
+        return allowed
+    keep = authorize_path or egress_module.release_walk_filter(root, principal=principal, purpose=purpose)
     return keep if keep is not None else (lambda _path: True)
 
 

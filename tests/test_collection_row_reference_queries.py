@@ -509,3 +509,20 @@ def test_groups_through_a_reference_refuse_an_order_by_a_field_that_is_neither_k
     error = refused(world, {"group_by": [{"field": "leave"}], "aggregates": {"n": {"op": "count"}},
                             "related": ["site"], "order_by": [{"field": "hours"}]})
     assert error.code in {"QUERY_FIELD_UNKNOWN", "QUERY_FIELD_UNAVAILABLE"}
+
+
+def test_a_filtered_grouped_reduction_returns_only_the_groups_its_page_limit_asks_for(world):
+    """A top-N question with a where must get N groups, as the same question without one does.
+
+    Defect: the filtered path returned every group and applied the limit to its rows only, so a
+    "top 1" answer listed every group.
+    """
+    row(world, DIARY, K4, {"title": "day four", "site": "East-Gate", "hours": 8, "leave": False})
+    top = {"group_by": [{"field": "leave"}, {"field": "site"}], "aggregates": {"n": {"op": "count"}},
+           "order_by": [{"field": "n", "direction": "desc"}], "page": {"limit": 1}}
+    unfiltered = run(world, top)
+    result = run(world, {**top, "where": {"field": "hours", "op": "gt", "value": 0}})
+    assert result["plan"]["reason"] == "filtered"
+    assert [(group.get("site"), group["n"]) for group in result["groups"]] == [("East-Gate", 2)]
+    assert [(group.get("site"), group["n"]) for group in unfiltered["groups"]] == [("East-Gate", 2)]
+    assert result["groups_total"] == 3 and result["groups_truncated"] is True

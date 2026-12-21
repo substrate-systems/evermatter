@@ -570,7 +570,7 @@ def run(session, query, bound: dict, inverses: dict | None = None, *,
 
 def reduce(session, query, bound: dict, inverses: dict | None = None, *,
            basis, uniform, manifest, as_of=None) -> dict:
-    """One filtered base-row reduction: whole groups plus a page of the combined rows."""
+    """One filtered base-row reduction: whole groups up to the page limit plus a page of the combined rows."""
     _refuse(query, session)
     collection_id = query.source.ref
     admitted = session.admit(collection_id)
@@ -627,13 +627,17 @@ def reduce(session, query, bound: dict, inverses: dict | None = None, *,
     order = reductions.requested_order(query)
     if order is not None:
         group_rows = reductions.order_groups(order, group_rows, lambda row: row)
+    # The page limit bounds the groups, as on the unfiltered path. The cursor pages the combined rows, so
+    # every page repeats the same leading groups, and the total says what the limit left out.
+    groups_total = len(group_rows)
     envelope = {"source": asdict(query.source), "query_version": query.version,
                 "schema_version": manifest.schema.version, "mode": query.mode,
                 "as_of": execution.frozen.isoformat(), "execution_profile": session.limits.profile,
                 "bounds": session.limits.bounds(), "plan": plan,
                 "flagged_rows": flagged, "flagged_scope": "collection",
                 "admitted_rows": admitted.visible_count,
-                "groups": group_rows, "combined": execution.combined()}
+                "groups": group_rows[:query.page.limit], "groups_total": groups_total,
+                "groups_truncated": groups_total > query.page.limit, "combined": execution.combined()}
     if wire_bytes({**envelope, "rows": [], "returned": 0, "has_more": False,
                    "next_cursor": None, "truncated": False, "truncation_reason": None}) \
             > MAX_RESULT_BYTES - _PAGE_RESERVE:
