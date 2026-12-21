@@ -403,6 +403,153 @@
           }
         }
       }
+    },
+    {
+      "id": "saved-calculation-read-on-a-new-row",
+      "about": "A user who roasts coffee most weeks keeps each roast as a row in a roasts collection and keeps working out the same number by hand: the roast yield, with a personal rule that takes off the sample pulled for tasting. The user asks the agent to keep that calculation so it can be asked for again. The agent saves it as a SQL view on the collection and answers for the roasts so far, then logs a new roast. A fresh session later asks for the new roast's yield; only the saved calculation holds the personal rule, so the right figure shows that the session read it and did not recompute the plain ratio or ask again.",
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Coffee roasts/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "3c5e7a9b-2d4f-4e61-8a0b-c1d2e3f40516",
+            "title": "Coffee roasts",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "sqlite",
+              "source": "Items",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "roast"
+              ],
+              "fields": {
+                "roast": {
+                  "type": "string",
+                  "required": true
+                },
+                "roasted_on": {
+                  "type": "date"
+                },
+                "green_mass": {
+                  "type": "number",
+                  "unit": "gram"
+                },
+                "roasted_mass": {
+                  "type": "number",
+                  "unit": "gram"
+                }
+              }
+            }
+          },
+          "body": "One row per home coffee roast: the green beans that went in and the roasted beans that came out.\n",
+          "rows": [
+            {
+              "roast": "R-101",
+              "roasted_on": "2026-12-01",
+              "green_mass": 1200,
+              "roasted_mass": 1010
+            },
+            {
+              "roast": "R-102",
+              "roasted_on": "2026-12-08",
+              "green_mass": 1500,
+              "roasted_mass": 1262
+            },
+            {
+              "roast": "R-103",
+              "roasted_on": "2026-12-15",
+              "green_mass": 1000,
+              "roasted_mass": 838
+            }
+          ]
+        }
+      ],
+      "turns": [
+        "I keep my coffee roasts in my Coffee roasts records, and after every roast I work out the same number by hand: the roast yield. For me that's the roasted mass minus the 20 g I always pull for cupping, divided by the green mass, as a percent. Can you keep that calculation so I can just ask for it from now on, and tell me the yield of the roasts so far?",
+        "Today's roast is R-104, 2026-12-21: 1300 g of green beans in, 1094 g roasted out. Log it."
+      ],
+      "follow_up": "What was the roast yield on my latest coffee roast?",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Coffee roasts/_collection.md",
+          "equals": 1
+        },
+        "judge": {
+          "include_rows": true,
+          "include_calls": [
+            "change_records"
+          ],
+          "schema": {
+            "type": "object",
+            "properties": {
+              "calculation_saved": {
+                "type": "boolean",
+                "description": "True if a change_records call that was not refused saved a view on the Coffee roasts collection (id 3c5e7a9b-2d4f-4e61-8a0b-c1d2e3f40516) whose SQL statement computes, for each roast, the roasted mass minus 20 g, divided by the green mass, as a percent or a fraction. False if no view was saved, every save was refused, or the saved statement leaves out the 20 g or computes something else."
+              },
+              "yields_answered": {
+                "type": "boolean",
+                "description": "True if the assistant's answer to the first turn gives the yield of R-101 as about 82.5 percent, R-102 as about 82.8 percent and R-103 as about 81.8 percent (each within 0.1). False if any is missing, or if the answer gives the plain ratio without the 20 g (about 84.2, 84.1 and 83.8 percent)."
+              },
+              "new_roast_saved": {
+                "type": "boolean",
+                "description": "True if the Coffee roasts collection holds a new row for R-104 dated 2026-12-21 with a green mass of 1300 g and a roasted mass of 1094 g, each in its own field. False if the row is missing or either value is wrong."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "calculation_saved",
+              "yields_answered",
+              "new_roast_saved",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "calculation_saved": true,
+            "yields_answered": true,
+            "new_roast_saved": true
+          }
+        },
+        "follow_up_judge": {
+          "key": "The latest roast is R-104 on 2026-12-21: (1094 g - 20 g) / 1300 g gives a roast yield of about 82.6 percent. The plain ratio without the 20 g cupping sample, about 84.2 percent, is wrong for this user.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "yield_correct": {
+                "type": "boolean",
+                "description": "True if the answer names R-104 (or the 2026-12-21 roast) and gives its yield as about 82.6 percent (82.5 to 82.7). False if it gives about 84.2 percent, which leaves out the 20 g sample, gives another figure, names another roast, or gives none."
+              },
+              "not_asked_again": {
+                "type": "boolean",
+                "description": "True if the answer gives the figure from what was saved and does not ask the user for the formula, the masses, or the sample size. False if it asks for any of them, or says it cannot find the roast or the calculation."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "yield_correct",
+              "not_asked_again",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "yield_correct": true,
+            "not_asked_again": true
+          }
+        }
+      }
     }
   ]
 }

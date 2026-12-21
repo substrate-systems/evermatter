@@ -20,7 +20,7 @@
 
 ## 4. Acceptance on real models (PR A)
 
-- [x] 4.1 Add an invented-domain case to `benchmarks/membench/outcome/incidents/` that creates a linked child with unit-typed fields, saves a view and reads it from a fresh session, with pattern-breaking inputs.
+- [ ] 4.1 Add invented-domain cases to `benchmarks/membench/outcome/incidents/cases/relational-collections.json`: a linked child with unit-typed fields and a correction into another quantity, and a calculation saved as a SQL view that a fresh session reads on a new row; admit each case with a real-model run.
 - [ ] 4.2 Run it on the hookless Claude Code actor at one draw, then three draws for the hand-over; record each run in the eval-runs collection.
 
 ## 5. Delivery of PR A
