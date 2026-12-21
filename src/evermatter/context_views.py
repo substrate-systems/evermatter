@@ -1369,9 +1369,17 @@ def _owner_map_pass(root: Path) -> None:
         index_key = index.freshness_stamp()
     finally:
         index.close()
-    for family, (asker, freshness_key) in due:
-        foreground_priority.check_cancelled()
-        _refresh_logged(root, asker, freshness_key or index_key, family)
+    for position, (family, (asker, freshness_key)) in enumerate(due):
+        try:
+            foreground_priority.check_cancelled()
+            _refresh_logged(root, asker, freshness_key or index_key, family)
+        except BaseException as stop:
+            # The slot never reruns an ended job: what it did not finish stays owed to the next pass. A request
+            # cancels it; a build that failed is not retried on every pass.
+            cancelled = isinstance(stop, foreground_priority.BulkCancelled)
+            for family_left, (asker_left, key_left) in due[position if cancelled else position + 1:]:
+                _owe(family_left, asker_left, key_left, newest=False)
+            raise
 
 
 def _changed_by_build(root: Path, askers: list[tuple[tuple[Any, ...], _Asker]]) -> list[tuple[tuple[Any, ...], _Asker]]:

@@ -23,6 +23,7 @@ from evermatter import (
     commands,
     context_catalogue,
     context_views,
+    foreground_priority,
     freshness,
     readiness,
     working_set_index,
@@ -456,6 +457,35 @@ def test_a_map_refresh_that_finds_the_index_behind_is_published_after_the_index_
         held = context_views._OWNER_MAPS.get(family)
     assert held is not None
     assert held[1].freshness_key == key
+
+
+def test_a_map_pass_a_request_cancels_publishes_the_map_on_the_next_pass(
+    served, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass took the families it owed off the queue first, so a request that cancelled it lost their rebuild."""
+    root, _call = served
+    with context_views._OWNER_MAPS_LOCK:
+        family, asker = next((f, a) for f, a in context_views._ASKERS.items() if f[0] == root.absolute())
+        context_views._OWNER_MAPS.clear()
+    refresh = context_views._refresh_logged
+    calls = []
+
+    def cancel_once(*args) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise foreground_priority.BulkCancelled()  # a request arrived: the pass yields its slot
+        refresh(*args)
+
+    monkeypatch.setattr(context_views, "_refresh_logged", cancel_once)
+    with principal.request_scope(asker.who):
+        key = working_set_runtime._live_stamp(root)
+        context_views._schedule_refresh(root, asker.caller, asker.purpose, key, asker.map_chars, family, cold=True)
+    working_set_runtime.join_builds(root)
+    assert calls and family not in context_views._OWNER_MAPS
+
+    context_views.follow_index_build(root)
+    working_set_runtime.join_builds(root)
+    assert family in context_views._OWNER_MAPS
 
 def _built_from(root: Path) -> tuple:
     """The index's freshness key and generation, and the catalogue's token."""
