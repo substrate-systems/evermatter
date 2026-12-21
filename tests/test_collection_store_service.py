@@ -833,7 +833,7 @@ def test_records_summary_v1_gates_summary_create_import_and_query_until_released
     assert titles(root, KEY) == ["File row"]
 
 
-def test_global_inspection_rechecks_canonical_support_and_permissions_without_a_projection_refresh(service):
+def test_global_inspection_rechecks_rows_and_permissions_without_a_projection_refresh(service):
     """Shared inspection work must not retain a prior request's row or audience decisions."""
     from test_collection_claims import _write_observation
     from test_governance_egress import _external, write_rule, write_scope
@@ -844,16 +844,15 @@ def test_global_inspection_rechecks_canonical_support_and_permissions_without_a_
     observed = "77777777-7777-4777-8777-777777777777"
     observed_path = manifest_path().replace("Work", "Observed")
     observed_text = sqlite_text(manifest_text().replace(CID, observed).replace("title: Work", "title: Observed")
-                                 .replace("    count: {type: integer}\n",
-                                          "    count: {type: integer}\n    category: {type: string}\n"))
+                                 .replace("lifecycle: active\n",
+                                          "lifecycle: active\nclaims:\n  match: {tags: [subscriptions]}\n"))
     call(root, "record_memory", action="create", manifest_path=observed_path,
          manifest_text=observed_text, why="observed routing")
     for key, title in ((ROW, "First"), (OTHER, "Second")):
-        appended = call(root, "record_memory", action="append", collection=observed,
-                        item_key=key, item={"title": title, "category": "account subscriptions"}, why="support",
-                        response_detail="full")
+        call(root, "record_memory", action="append", collection=observed, item_key=key,
+             item={"title": title}, why="first rows")
     daily_text = DAILY_TEXT.replace("lifecycle: active\n",
-                                    "lifecycle: active\nclaims:\n  terms: [device, inventory]\n")
+                                    "lifecycle: active\nclaims:\n  match: {tags: [inventories]}\n")
     call(root, "record_memory", action="create", manifest_path=DAILY_PATH,
          manifest_text=daily_text, why="declared routing")
     call(root, "record_memory", action="append", collection=KEY,
@@ -863,7 +862,7 @@ def test_global_inspection_rechecks_canonical_support_and_permissions_without_a_
     (root / other_observation).write_text((root / observation).read_text()
         .replace("44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555")
         .replace("account", "device").replace("Account", "Device")
-        .replace("subscription", "inventory").replace("Subscription", "Inventory"))
+        .replace("subscriptions", "inventories").replace("ubscription", "nventory"))
     server = runtime._SERVERS[root]
     with request_scope(OWNER):
         server.call(lambda: due_state.reconcile(root, now=dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)))
@@ -874,12 +873,13 @@ def test_global_inspection_rechecks_canonical_support_and_permissions_without_a_
     rows = {row["collection_id"]: row for row in inventory["collections"]}
     assert set(rows) == {KEY, CID, DAILY, observed}
     assert {key: (row["committed"], row["unreflected"]) for key, row in rows.items()} == {
-        KEY: (1, 0), CID: (1, 0), DAILY: (0, 1), observed: (2, 1),
+        KEY: (1, None), CID: (1, None), DAILY: (0, 1), observed: (2, 1),
     }
     coverage = call(root, "record_memory", action="inspect", collection=observed)["coverage"]
     assert coverage["unreflected_refs"] == [observation_ref]
 
-    write_scope(root, paths="Unrelated/**")
+    # One row and the observation itself are withheld.
+    write_scope(root, paths=observation.removeprefix("Knowledge Base/"))
     scope = root / "Knowledge Base/_Governance/scopes/patterns.yaml"
     scope.write_text(scope.read_text() + f"refs: [exomem://record/{observed}/{OTHER}]\n")
     write_rule(root, ceiling=0)
@@ -893,14 +893,6 @@ def test_global_inspection_rechecks_canonical_support_and_permissions_without_a_
         released = writer_lease.invoke_command(command, root, action="inspect")
     released_row = next(row for row in released["collections"] if row["collection_id"] == observed)
     assert (released_row["committed"], released_row["unreflected"]) == (2, 1)
-    assert projection.read_bytes() == original_projection
-
-    call(root, "record_memory", action="update", collection=observed, item_key=OTHER,
-         changes={"category": "different material"}, why="remove recurring support",
-         expected_container_hash=appended["after_container_hash"],
-         expected_item_version=appended["after_item_hash"])
-    current = call(root, "record_memory", action="inspect")
-    assert next(row for row in current["collections"] if row["collection_id"] == observed)["unreflected"] == 0
     assert projection.read_bytes() == original_projection
 
     (root / other_observation).unlink()
@@ -923,7 +915,7 @@ def test_expired_due_refresh_keeps_the_request_principal_and_canonical_ownership
     root = service.root
     # The routing collection is one that stays in files: a create now makes a store collection.
     claimed = manifest_text().replace(CID, KEY).replace("lifecycle: active\n",
-        "lifecycle: active\nclaims:\n  terms: [account, subscriptions]\n")
+        "lifecycle: active\nclaims:\n  match: {tags: [subscriptions]}\n")
     guards = call(root, "record_memory", action="inspect", collection=KEY)["lifecycle_guards"]
     call(root, "record_memory", action="revise", collection=KEY, manifest_text=claimed, why="declared routing",
          **guards)

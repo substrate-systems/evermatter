@@ -18,9 +18,15 @@ from evermatter import (
 from evermatter import (
     structured_collections as collections,
 )
-from evermatter.collection_claims import RoutingTarget, route
+from evermatter.collection_claims import RoutingTarget, route_turn
 
 MANIFEST_PATH = "Knowledge Base/Records/Accounts/_collection.md"
+#: What the account ledger declares. `_write_observation` and the Evidence saved here satisfy it.
+OBSERVED = "  match:\n    tags: [subscriptions, account-subscriptions]\n"
+ACCOUNT_CLAIMS = f"claims:\n  terms: [account, subscriptions]\n{OBSERVED}"
+#: The facets and the proof that a save stores for `_write_observation`.
+FACETS = {"type": ["insight"], "category": ["account"], "tags": ["account", "subscriptions"]}
+PREDICATES = ["tags:subscription"]
 
 
 def _manifest(*, claims: str = "", lifecycle: str = "active") -> str:
@@ -257,20 +263,18 @@ def _target(
     collection: str,
     claims: set[str],
     *,
-    natural_key_types: tuple[str, ...] = ("string", "date"),
-    natural_key_values: frozenset[str] = frozenset(),
+    match: dict[str, frozenset[str]] | None = None,
 ) -> RoutingTarget:
     return RoutingTarget(
         collection=collection,
         title=collection.rsplit("/", 2)[-2],
         claims=frozenset(claims),
         natural_key=("account", "effective_on"),
-        natural_key_types=natural_key_types,
-        natural_key_values=natural_key_values,
+        match=match or {},
     )
 
 
-def test_route_returns_only_a_strict_winner_with_bounded_sorted_terms() -> None:
+def test_turn_route_returns_only_a_strict_winner_with_bounded_sorted_terms() -> None:
     winner = _target(
         "Knowledge Base/Records/Accounts/_collection.md",
         {"accounts", "subscriptions", "billing", "provider", "active", "monthly", "renewal"},
@@ -279,7 +283,7 @@ def test_route_returns_only_a_strict_winner_with_bounded_sorted_terms() -> None:
         "Knowledge Base/Records/Payments/_collection.md", {"billing", "provider"}
     )
 
-    advisory = route(
+    advisory = route_turn(
         ["renewal", "provider", "billing", "monthly", "accounts", "active", "subscriptions"],
         [runner_up, winner],
     )
@@ -293,12 +297,12 @@ def test_route_returns_only_a_strict_winner_with_bounded_sorted_terms() -> None:
     }
 
 
-def test_route_stays_silent_on_a_tie_or_miss() -> None:
+def test_turn_route_stays_silent_on_a_tie_or_miss() -> None:
     left = _target("Knowledge Base/Records/Left/_collection.md", {"billing", "accounts"})
     right = _target("Knowledge Base/Records/Right/_collection.md", {"billing", "accounts"})
 
-    assert route(["billing", "accounts"], [left, right]) is None
-    assert route(["billing"], [left]) is None
+    assert route_turn(["billing", "accounts"], [left, right]) is None
+    assert route_turn(["billing"], [left]) is None
 
 
 def _generic_overlap_corpus() -> tuple[RoutingTarget, RoutingTarget, RoutingTarget, RoutingTarget]:
@@ -314,21 +318,21 @@ def _generic_overlap_corpus() -> tuple[RoutingTarget, RoutingTarget, RoutingTarg
     return metrics, standups, retros, okrs
 
 
-def test_route_stays_silent_on_generic_term_overlap_alone() -> None:
+def test_turn_route_stays_silent_on_generic_term_overlap_alone() -> None:
     """"capture", "release" and "review" are each declared by most of these
     invented collections, so their corpus-wide document frequency is high --
     a strict raw-count winner on those terms alone still gets no suggestion."""
     metrics, standups, retros, okrs = _generic_overlap_corpus()
 
-    assert route(["capture", "release", "review"], [metrics, standups, retros, okrs]) is None
+    assert route_turn(["capture", "release", "review"], [metrics, standups, retros, okrs]) is None
 
 
-def test_route_still_fires_on_a_collection_distinctive_term() -> None:
+def test_turn_route_still_fires_on_a_collection_distinctive_term() -> None:
     """The same generic overlap, plus one term ("dashboard") only Metrics
     declares, gives a real subject signal and still routes."""
     metrics, standups, retros, okrs = _generic_overlap_corpus()
 
-    advisory = route(
+    advisory = route_turn(
         ["capture", "release", "review", "dashboard"],
         [metrics, standups, retros, okrs],
     )
@@ -343,18 +347,18 @@ def test_route_still_fires_on_a_collection_distinctive_term() -> None:
 
 
 @pytest.mark.parametrize("population", [3, 5])
-def test_route_rejects_majority_terms_in_an_odd_population(population: int) -> None:
+def test_turn_route_rejects_majority_terms_in_an_odd_population(population: int) -> None:
     winner = _target("Knowledge Base/Records/Ledger/_collection.md", {"cloud", "project"})
     others = [
         _target(f"Knowledge Base/Records/Other{index}/_collection.md", {term})
         for index, term in enumerate(["cloud", "project"] * (population // 2))
     ]
 
-    assert route(["cloud", "project"], [winner, *others]) is None
+    assert route_turn(["cloud", "project"], [winner, *others]) is None
 
 
 @pytest.mark.parametrize("population", [1, 2, 4])
-def test_route_preserves_singleton_and_half_population_claims(population: int) -> None:
+def test_turn_route_preserves_singleton_and_half_population_claims(population: int) -> None:
     winner = _target("Knowledge Base/Records/Ledger/_collection.md", {"cloud", "project"})
     others = [
         _target(f"Knowledge Base/Records/Other{index}/_collection.md", claims)
@@ -363,7 +367,7 @@ def test_route_preserves_singleton_and_half_population_claims(population: int) -
         )
     ]
 
-    assert route(["cloud", "project"], [winner, *others])["collection"] == winner.collection
+    assert route_turn(["cloud", "project"], [winner, *others])["collection"] == winner.collection
 
 
 def test_claim_routing_normalizes_nfkc_for_authored_and_declared_terms(
@@ -387,52 +391,13 @@ def test_claim_routing_normalizes_nfkc_for_authored_and_declared_terms(
 
     assert claims == frozenset({"studio", "bulletin"})
     assert {"provider", "alpha"} <= derived
-    assert route(["ＳＴＵＤＩＯ", "ＢＵＬＬＥＴＩＮ"], [target]) == {
+    assert route_turn(["ＳＴＵＤＩＯ", "ＢＵＬＬＥＴＩＮ"], [target]) == {
         "collection": target.collection,
         "title": "Studio",
         "matched_terms": ["bulletin", "studio"],
         "natural_key": ["account", "effective_on"],
         "strength": "moderate",
     }
-
-
-@pytest.mark.parametrize(
-    ("terms", "target", "strength"),
-    [
-        (
-            ["billing", "accounts", "2026-09-10"],
-            _target("Knowledge Base/Records/Accounts/_collection.md", {"billing", "accounts"}),
-            "strong",
-        ),
-        (
-            ["billing", "accounts", "2026-09-10T12:00:00Z"],
-            _target(
-                "Knowledge Base/Records/Accounts/_collection.md",
-                {"billing", "accounts"},
-                natural_key_types=("datetime",),
-            ),
-            "strong",
-        ),
-        (
-            ["billing", "accounts", "account-alpha"],
-            _target(
-                "Knowledge Base/Records/Accounts/_collection.md",
-                {"billing", "accounts"},
-                natural_key_values=frozenset({"account-alpha"}),
-            ),
-            "strong",
-        ),
-        (
-            ["billing", "accounts", "new account"],
-            _target("Knowledge Base/Records/Accounts/_collection.md", {"billing", "accounts"}),
-            "moderate",
-        ),
-    ],
-)
-def test_route_strength_requires_a_natural_key_shaped_value(
-    terms: list[str], target: RoutingTarget, strength: str
-) -> None:
-    assert route(terms, [target])["strength"] == strength
 
 
 def _write_item(
@@ -665,7 +630,9 @@ def test_compiled_page_routing_uses_title_page_tags_and_unit_tags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target = _target(
-        "Knowledge Base/Records/Accounts/_collection.md", {"subscriptions", "account", "alpha"}
+        "Knowledge Base/Records/Accounts/_collection.md",
+        {"subscriptions", "account", "alpha"},
+        match={"tags": frozenset({"subscription"})},
     )
     state = SimpleNamespace(
         title="Account update",
@@ -816,7 +783,7 @@ def test_observation_disposition_suppresses_compiled_and_evidence_routing_delive
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base/log.md").write_text("# Activity\n", encoding="utf-8")
-    _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
     due_state.reconcile(tmp_path)
     review_state.ReviewStateStore(tmp_path).set_disposition(
         "unreflected_observations",
@@ -882,17 +849,18 @@ def test_observation_delta_opens_pending_then_serves_after_exact_grace(
 ) -> None:
     manifest = collections.load_manifest(
         tmp_path,
-        _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n"),
+        _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS),
     )
-    path, page_ref = _write_observation(tmp_path)
     due_state.reconcile(tmp_path, today=dt.date(2026, 9, 1))
+    path, page_ref = _write_observation(tmp_path)
     observed_at = dt.datetime(2026, 9, 1, 15, 30, tzinfo=dt.UTC)
     routing = {
         "collection": manifest.path,
         "title": manifest.title,
         "matched_terms": ["account", "subscriptions"],
         "natural_key": list(manifest.schema.natural_key),
-        "strength": "moderate",
+        "strength": "strong",
+        "matched_predicates": PREDICATES,
     }
 
     due_state.apply_observation_write_delta(
@@ -900,6 +868,7 @@ def test_observation_delta_opens_pending_then_serves_after_exact_grace(
         path=path,
         observation_ref=page_ref,
         terms=["account", "subscriptions", "cancelled"],
+        facets=FACETS,
         routing=routing,
         observed_at=observed_at,
     )
@@ -911,6 +880,7 @@ def test_observation_delta_opens_pending_then_serves_after_exact_grace(
         path=path,
         observation_ref=page_ref,
         terms=["account", "subscriptions", "cancelled"],
+        facets=FACETS,
         routing=routing,
         observed_at=observed_at,
     )
@@ -933,10 +903,24 @@ def test_observation_delta_opens_pending_then_serves_after_exact_grace(
     assert component["observation_ref"] == page_ref
 
 
+def test_a_decision_about_a_whole_declaration_holds_across_releases(tmp_path: Path) -> None:
+    """A change to the matched words or the proof brings back every entry that the owner dismissed."""
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
+    path, _ = _write_observation(tmp_path)
+
+    projection = due_state.reconcile(tmp_path, now=dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC))
+
+    (entry,) = projection["categories"]["unreflected_observations"][path]["open"]
+    # Both values come from the release before shared words stopped making suggestions.
+    assert (entry["item_id"], entry["fingerprint"]) == (
+        "9d0e74b78dbacc0402d6c5b9", "c92cdb00238ff9bd7aca835c"
+    )
+
+
 def test_unrouted_observation_removes_its_stale_bucket_then_leaves_state_untouched(
     tmp_path: Path,
 ) -> None:
-    _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
     path, page_ref = _write_observation(tmp_path)
     now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
     due_state.reconcile(tmp_path, now=now)
@@ -992,7 +976,7 @@ def test_record_delta_settles_only_its_claimed_observation_family(
 ) -> None:
     manifest = collections.load_manifest(
         tmp_path,
-        _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n"),
+        _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS),
     )
     path, page_ref = _write_observation(tmp_path)
     now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
@@ -1065,7 +1049,7 @@ def test_record_delta_does_not_settle_on_one_natural_key_token(
 ) -> None:
     manifest = collections.load_manifest(
         tmp_path,
-        _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n"),
+        _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS),
     )
     path, _page_ref = _write_observation(tmp_path)
     now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
@@ -1095,7 +1079,7 @@ def test_record_delta_does_not_settle_on_one_natural_key_token(
 def test_reconcile_uses_latest_observation_timestamp_for_lookback_and_grace(
     tmp_path: Path,
 ) -> None:
-    _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
     path, _page_ref = _write_observation(tmp_path)
     page = tmp_path / path
     page.write_text(
@@ -1118,7 +1102,7 @@ def test_attention_keeps_observations_quiet_until_exact_grace(
 ) -> None:
     from evermatter import attention
 
-    _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
     path, _page_ref = _write_observation(tmp_path)
     page = tmp_path / path
     page.write_text(
@@ -1150,7 +1134,7 @@ def test_attention_keeps_observations_quiet_until_exact_grace(
 def test_reconcile_retains_tracked_observation_beyond_discovery_horizon(
     tmp_path: Path,
 ) -> None:
-    _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
     path, _page_ref = _write_observation(tmp_path)
     first_now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
     due_state.reconcile(tmp_path, now=first_now)
@@ -1161,7 +1145,7 @@ def test_reconcile_retains_tracked_observation_beyond_discovery_horizon(
 
 
 def test_reconcile_heals_observation_after_linking_record_is_written(tmp_path: Path) -> None:
-    _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
     path, page_ref = _write_observation(tmp_path)
     now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
 
@@ -1203,7 +1187,7 @@ def test_observation_rewrite_preserves_link_reflection_without_records_walk(
 ) -> None:
     manifest = collections.load_manifest(
         tmp_path,
-        _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions, billing]\n"),
+        _write_manifest(tmp_path, claims=f"claims:\n  terms: [account, subscriptions, billing]\n{OBSERVED}"),
     )
     path, page_ref = _write_observation(tmp_path)
     _write_item(
@@ -1229,9 +1213,11 @@ def test_observation_rewrite_preserves_link_reflection_without_records_walk(
         path=path,
         observation_ref=page_ref,
         terms=["billing", "subscriptions"],
+        facets=FACETS,
         routing={
             "collection": manifest.path,
             "matched_terms": ["billing", "subscriptions"],
+            "matched_predicates": PREDICATES,
         },
         observed_at=now,
     )
@@ -1250,7 +1236,7 @@ def test_observation_rewrite_revalidates_key_only_reflection_against_new_terms(
 ) -> None:
     manifest = collections.load_manifest(
         tmp_path,
-        _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions, billing]\n"),
+        _write_manifest(tmp_path, claims=f"claims:\n  terms: [account, subscriptions, billing]\n{OBSERVED}"),
     )
     path, page_ref = _write_observation(tmp_path)
     _write_item(
@@ -1271,9 +1257,11 @@ def test_observation_rewrite_revalidates_key_only_reflection_against_new_terms(
         path=path,
         observation_ref=page_ref,
         terms=["billing", "subscriptions"],
+        facets=FACETS,
         routing={
             "collection": manifest.path,
             "matched_terms": ["billing", "subscriptions"],
+            "matched_predicates": PREDICATES,
         },
         observed_at=now,
     )
@@ -1292,7 +1280,7 @@ def test_private_reflecting_record_does_not_suppress_visible_observation(
 ) -> None:
     from evermatter.governance import egress
 
-    _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
     observation_path, page_ref = _write_observation(tmp_path)
     record_path = _write_item(
         tmp_path,
@@ -1332,12 +1320,12 @@ def test_inspecting_one_collection_asks_about_no_observation_of_another(tmp_path
     """Two collections, each with an open observation. Inspecting one looked up the review refs
     of every observation in the vault, and asked the authorizer about each of their pages, so
     one collection's inspection grew with every other collection's observations."""
-    _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
     _, page_ref = _write_observation(tmp_path)
     other_manifest = "Knowledge Base/Records/Vehicles/_collection.md"
     (tmp_path / other_manifest).parent.mkdir(parents=True)
     (tmp_path / other_manifest).write_text(
-        _manifest(claims="claims:\n  terms: [vehicle, servicing]\n")
+        _manifest(claims="claims:\n  terms: [vehicle, servicing]\n  match:\n    tags: [servicing]\n")
         .replace("11111111-1111-4111-8111-111111111111", "55555555-5555-4555-8555-555555555555")
         .replace("Account status ledger", "Vehicle service ledger"),
         encoding="utf-8",
@@ -1383,7 +1371,7 @@ def test_scoped_serving_revalidates_reflection_against_visible_derived_claims(
 ) -> None:
     from evermatter.governance import egress
 
-    _write_manifest(tmp_path, claims="claims:\n  terms: [billing, subscriptions]\n")
+    _write_manifest(tmp_path, claims=f"claims:\n  terms: [billing, subscriptions]\n{OBSERVED}")
     observation_path, page_ref = _write_observation(tmp_path)
     observation = tmp_path / observation_path
     observation.write_text(
@@ -1446,7 +1434,7 @@ def test_observation_family_membership_controls_write_time_maintenance(
 ) -> None:
     manifest = collections.load_manifest(
         tmp_path,
-        _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n"),
+        _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS),
     )
     path, page_ref = _write_observation(tmp_path)
     due_state.reconcile(tmp_path, now=dt.datetime(2026, 9, 1, 12, tzinfo=dt.UTC))
@@ -1616,7 +1604,7 @@ def test_a_write_delta_saves_the_projection_without_rewriting_its_candidates(
     # saved the projection rewrote and fsynced them although only reconcile changes them.
     manifest = collections.load_manifest(
         tmp_path,
-        _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n"),
+        _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS),
     )
     _write_candidate_pages(tmp_path)
     path, page_ref = _write_observation(tmp_path)
@@ -1724,7 +1712,7 @@ def test_carrier_reuses_projection_and_routing_within_each_audience_read(
 
     _write_candidate_pages(tmp_path)
     _write_candidate_pages(tmp_path, domain="garden-lease")
-    _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
     _write_observation(tmp_path)
     now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
     due_state.reconcile(tmp_path, now=now)
@@ -1765,7 +1753,7 @@ def test_a_serve_leaves_the_shared_projection_as_the_file_says(tmp_path: Path) -
     # would change every later answer until the file is next rewritten.
     _write_candidate_pages(tmp_path)
     _write_candidate_pages(tmp_path, domain="garden-lease")
-    _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
     _write_observation(tmp_path)
     now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
     due_state.reconcile(tmp_path, now=now)
@@ -1782,7 +1770,7 @@ def test_a_serve_leaves_the_shared_projection_as_the_file_says(tmp_path: Path) -
 def test_collection_coverage_reports_unreflected_and_inventory_count(tmp_path: Path) -> None:
     manifest = collections.load_manifest(
         tmp_path,
-        _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n"),
+        _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS),
     )
     _write_observation(tmp_path)
     due_state.reconcile(tmp_path, now=dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC))
@@ -1812,7 +1800,7 @@ def test_collection_coverage_lists_recent_observation_as_pending(tmp_path: Path)
 
     manifest = collections.load_manifest(
         tmp_path,
-        _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n"),
+        _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS),
     )
     path, page_ref = _write_observation(tmp_path)
     stamp = temporal.stamp(temporal.now())
@@ -1836,7 +1824,7 @@ def test_collection_coverage_lists_recent_observation_as_pending(tmp_path: Path)
 def test_stale_claims_projection_makes_coverage_unknown(tmp_path: Path) -> None:
     manifest = collections.load_manifest(
         tmp_path,
-        _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n"),
+        _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS),
     )
     _write_observation(tmp_path)
     due_state.reconcile(tmp_path, now=dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC))
@@ -1852,7 +1840,37 @@ def test_stale_claims_projection_makes_coverage_unknown(tmp_path: Path) -> None:
         tmp_path, collections.load_manifest(tmp_path, manifest_file)
     )["coverage"]
 
-    assert coverage["state"] == "unknown"
+    assert (coverage["state"], coverage["reason"]) == ("unknown", "incomplete")
+    assert coverage["unreflected"] is None and coverage["pending"] is None
+    (row,) = record_governance.inventory_collections(tmp_path)["collections"]
+    assert row["unreflected"] is None
+
+
+def test_a_collection_without_a_declaration_never_reports_a_count(tmp_path: Path) -> None:
+    """No page is compared with it, and it read as complete, with 0 pages waiting."""
+    manifest = collections.load_manifest(
+        tmp_path, _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
+    )
+    _write_observation(tmp_path)
+    due_state.reconcile(tmp_path, now=dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC))
+
+    def coverage() -> dict[str, object]:
+        (row,) = record_governance.inventory_collections(tmp_path)["collections"]
+        assert row["unreflected"] is None
+        return record_governance.inspect_collection(tmp_path, manifest)["coverage"]
+
+    undeclared = coverage()
+    assert (undeclared["state"], undeclared["reason"]) == ("unknown", "no_declaration")
+    assert undeclared["unreflected"] is None and undeclared["pending"] is None
+    # The answer names the step that ends this state.
+    assert "claims.match" in undeclared["next_action"]
+
+    # A held candidate blocks the collection, and the counts stay unknown.
+    with pytest.raises(collections.CollectionError):
+        records.append_record(tmp_path, manifest.path, item={"unlisted": "x"}, why="an unfit row")
+    blocked = coverage()
+    assert blocked["state"] == "blocked" and blocked["held"] == 1
+    assert blocked["unreflected"] is None and blocked["pending"] is None
 
 
 def test_describe_state_ledger_example_is_valid_and_teaches_backfill(tmp_path: Path) -> None:
@@ -1914,7 +1932,7 @@ def test_mcp_facing_collection_claims_journey(
     manifest = collections.load_manifest(
         tmp_path,
         _write_manifest(
-            tmp_path, claims="claims:\n  terms: [account, subscriptions]\n"
+            tmp_path, claims=ACCOUNT_CLAIMS
         ),
     )
     due_state.reconcile(tmp_path)
