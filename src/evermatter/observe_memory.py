@@ -1413,16 +1413,20 @@ def _unit_id_of_own_reference(document: Any, unit: str) -> str:
     if not memory_refs.names_reference(unit):
         return unit
     parent, separator, fragment = unit.rpartition("#")
-    named = memory_refs.parse_memory_ref(parent) if separator else None
-    if named is None or not document.parent_ref:
+    if not separator or not document.parent_ref:
         return unit
-    if named != memory_refs.parse_memory_ref(document.parent_ref):
+    named = memory_refs.parse_memory_ref(parent)
+    if named is None:
+        # A file without an ID issues a path reference. The same anchor can occur on another page.
+        found = document.resolve_unit(unit).unit
+    elif named == memory_refs.parse_memory_ref(document.parent_ref):
+        found = document.resolve_fragment(unquote(fragment)).unit
+    else:
         raise ObserveMemoryError(
             "UNIT_NOT_FOUND",
             f"unit {unit} belongs to another note ({parent}); "
             "name a unit of the note you are saving to",
         )
-    found = document.resolve_fragment(unquote(fragment)).unit
     return unit_id(found) if found is not None and found.unit_ref else unit
 
 
