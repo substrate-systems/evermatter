@@ -59,6 +59,49 @@ SESSION_TIMEOUT_SECONDS = 900
 STRIPPED_PREFIXES = ("EVERMATTER_", "EXOMEM_", "KB_MCP_")
 
 
+RETRIEVAL_PROFILE_PINS = (
+    "EVERMATTER_LEXICAL_BACKEND",
+    "EVERMATTER_DISABLE_WARMUP",
+    "EVERMATTER_DISABLE_CORPUS_CACHE",
+    "EVERMATTER_DISABLE_RELEVANCE_CHECK",
+    "EVERMATTER_DISABLE_RANKING_CONFIG",
+)
+# The recorder dates an episode by the clock, so a case's past session gets its own time through that clock alone.
+SEED_EPISODE = """
+import asyncio, datetime, json, os, sys, types
+from pathlib import Path
+from fastmcp import Client
+from evermatter import episode_memory, layout, server
+when = datetime.datetime.fromisoformat(sys.argv[1])
+class Clock(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return when if tz is None else when.astimezone(tz)
+episode_memory.dt = types.SimpleNamespace(**{**vars(datetime), "datetime": Clock})
+layout.bind(Path(os.environ["EVERMATTER_VAULT_PATH"]))
+server.load_dotenv = lambda *a, **k: None
+async def main():
+    async with Client(server.build_server(require_auth=False)) as client:
+        result = await client.call_tool("save_episode", json.loads(sys.argv[2]))
+        if result.is_error:
+            raise SystemExit(str(result.content))
+asyncio.run(main())
+"""
+WARM_INDEXES = """
+import os
+from pathlib import Path
+from evermatter import context_catalogue, epistemic_graph, layout, lexstore, working_set_index
+root = Path(os.environ["EVERMATTER_VAULT_PATH"])
+layout.bind(root)
+epistemic_graph.EpistemicGraphIndex(root).rebuild_all()
+working_set_index.WorkingSetIndex(root).rebuild()
+catalogue = context_catalogue.ContextCatalogue(root)
+catalogue.rebuild()
+catalogue.close()
+lexstore.ensure_fresh(root)
+"""
+
+
 def load_cases(path: Path = CASES) -> list[dict[str, Any]]:
     return yaml.safe_load(path.read_text(encoding="utf-8"))["cases"]
 
@@ -116,15 +159,23 @@ def prepare(case: Mapping[str, Any], arm: str, run: Path, *, embeddings: bool = 
         target = work / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
-    # A lexical pass builds the on-disk caches the stdio server starts from.
-    subprocess.run(
-        [python, "-m", "evermatter", "search_memory", "--json", case["id"]],
-        capture_output=True, env=env, timeout=600,
-    )
+    for seeded in case.get("episodes") or ():
+        subprocess.run(
+            [python, "-c", SEED_EPISODE, seeded["recorded"], json.dumps(seeded["save"])],
+            check=True, capture_output=True, env=env, timeout=600,
+        )
+    # The cases measure an agent against memory as a running install serves it, so every index it reads is built
+    # before the client starts: a cold first call would leave the keyword lane and the link graph empty in both arms.
+    subprocess.run([python, "-c", WARM_INDEXES], check=True, capture_output=True, env=env, timeout=600)
 
     write_mcp_config(run / "mcp.json", vault=run / "vault", workdir=run, python_executable=python)
     config = json.loads((run / "mcp.json").read_text(encoding="utf-8"))
-    config["mcpServers"][SERVER]["env"].update(pins)
+    server_env = config["mcpServers"][SERVER]["env"]
+    # The shared MCP config pins MemoryBench's deterministic lexical profile; its backend cannot serve recall's
+    # keyword lane, and the others change what recall ranks. A real install sets none of them.
+    for name in RETRIEVAL_PROFILE_PINS:
+        server_env.pop(name, None)
+    server_env.update(pins)
     (run / "mcp.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
     install = [python, "-m", "evermatter", "install-hook", "--client", "claude", "--activation-mode", "mcp",
@@ -379,6 +430,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             first_version = first_version or next(iter(versions), None)
             if not record["fault"] and versions - {first_version}:
                 record.update(status="blocked", fault=f"client version {sorted(versions)} is not {first_version}")
+                record_path = args.out / f"{case['id']}-{arm}" / "record.json"
+                record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
             manifest["runs"].append({k: record[k] for k in ("case", "arm", "status", "fault", "summary")})
             (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             print(json.dumps({k: record[k] for k in ("case", "arm", "status", "fault")}), flush=True)
