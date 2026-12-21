@@ -5712,6 +5712,44 @@ def test_a_store_row_edit_with_a_value_its_declaration_refuses_is_refused_behind
 
 
 @pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
+@pytest.mark.parametrize(("item", "code", "names"), [
+    ({"title": "An incident", "colour": "red"}, "SCHEMA_UNKNOWN_FIELD", "colour"),
+    ({"count": 3}, "SCHEMA_REQUIRED_FIELD", "title"),
+], ids=["unknown-field", "missing-required-field"])
+def test_a_busy_save_the_declaration_refuses_is_refused_at_the_call_when_opening_the_store_is_costly(
+        service, monkeypatch, item, code, names):
+    """Defect: a store of about a hundred collections cost more steps to open a reader than the check's whole step
+    allowance, so the check never refused and the save queued, to fail at its replay. The fixture's few
+    collections open cheaply, so each open here also runs a query that costs what that store's open costs."""
+    from evermatter import request_budget, write_intake
+
+    real_version = schema.schema_version
+
+    def costly_open(conn, **options):
+        if request_budget.store_read_checkpoint() is None:  # the service's own opens stay as they are
+            return real_version(conn, **options)
+        conn.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 8000) "
+                     "SELECT count(*) FROM n").fetchone()
+        return real_version(conn, **options)
+
+    root = service.root
+    save = dict(action="append", collection=INCIDENT_LOG, item=item, why="record an incident")
+    with pytest.raises(OpError) as direct:
+        call(root, "record_memory", **save)
+    assert direct.value.code == code
+    monkeypatch.setattr(schema, "schema_version", costly_open)
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            first = _queue_an_unrelated_append(root)
+            with pytest.raises(OpError) as refused:
+                _busy_call(root, "record_memory", "principal:session-b", **save)
+            assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+            assert [item["ref"] for item in _queue_listing(root)] == [first]
+    finally:
+        write_intake.stop(root)
+
+
+@pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
 def test_a_store_row_edit_the_row_itself_refuses_still_queues_behind_an_open_save(service, monkeypatch):
     """A stale guard is the row's to judge, and an earlier queued save can change it, so an edit whose value is also
     refused still waits for its replay, where the stale guard is the first refusal."""
