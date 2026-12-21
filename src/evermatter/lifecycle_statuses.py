@@ -216,6 +216,8 @@ class Basis:
 
     root: Path | None
     _snapshots: dict[tuple[str, str | None], registry.Snapshot] = field(default_factory=dict, init=False, repr=False)
+    # Whether this operation's caller is refused an instance's overlay, so many labels of one instance pay admission once.
+    _refused: dict[tuple[str, str | None], bool] = field(default_factory=dict, init=False, repr=False)
     _unavailable: bool = field(default=False, init=False, repr=False)
 
     def classify(
@@ -252,13 +254,14 @@ class Basis:
                 frontmatter = page.frontmatter
             scope = instances.page_scope(self.root, path, dict(frontmatter or {})) if path is not None else None
             spec = instances.select(self.root, SPEC, scope)
-            denied = admission_refusal(self.root, spec) is not None
+            if (denied := self._refused.get(kept := (spec.instance_id, spec.binding_revision))) is None:
+                denied = self._refused[kept] = admission_refusal(self.root, spec) is not None
             # A caller who cannot admit the overlay classifies against the shipped pack:
             # a label the pack does not know stays opaquely unclassified, so a denied
             # absent overlay answers exactly like a denied present one.
             snapshot = registry.load(SPEC, None) if denied else registry.load(spec, self.root)
             if not denied:
-                self._snapshots[(spec.instance_id, spec.binding_revision)] = snapshot
+                self._snapshots[kept] = snapshot
         except (ValueError, OSError):
             self._unavailable = True
             return Classification(None)
