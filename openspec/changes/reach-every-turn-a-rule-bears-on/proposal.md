@@ -18,6 +18,7 @@ The page that holds a unit is storage. It must not decide whether a question can
 - Recall searches the current units of every category and kind in the vault once for each turn, by each unit's own text, whichever page holds it.
 - A new block, `found`, serves what the search returns and no other block of the reply serves: rules in one list, other units in a second. Each entry carries its text, date, page and reference, so the agent reads the answer and not only a title.
 - The block says how far the search reached: the vault by meaning, the vault by words, no search, or a search that was cut.
+- The block ships switched off by a conventions setting. It turns on only after a redesign passes a new held-out ranking set, because the first held-out run fell below its pass mark.
 - The stance names the lines that it leaves out, also in the compact reply.
 - A save of a rule says whether every turn will get the rule, and gives the call that makes it so.
 - Repairs to rules that recall already serves: a relation that the parser cannot read no longer drops its rule, a rule past its review date says so, one page's text bound covers the whole reply, and each count is decided again before the reply leaves.

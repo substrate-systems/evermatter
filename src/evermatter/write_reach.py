@@ -31,7 +31,7 @@ _SAY = {
     "every_turn": "The stance serves this line for you on every turn now. A later line can push it out.",
     "over_bound": "The stance reads this page, but its size limit left this line out.",
     "unknown": "The save completed. It is not yet known whether the stance serves this line.",
-    "when_relevant": "The stance does not serve this line on every turn. Recall can find it when relevant.",
+    "when_relevant": "The stance does not serve this line on every turn. Recall serves it when a turn reaches its page.",
 }
 _PREVIEW = (
     " If the person meant this line for every turn, preview it on the global profile with the supplied call. "
