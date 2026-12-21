@@ -3672,6 +3672,60 @@ def test_an_undeclared_record_append_is_refused_behind_an_ordinary_save(
     _wait_for_state(vault, first, "applied")
 
 
+@pytest.mark.parametrize(("item", "code", "field"), [
+    ({"mystery": "not declared"}, "SCHEMA_UNKNOWN_FIELD", "mystery"),
+    ({"exact_text": None}, "SCHEMA_REQUIRED_FIELD", "exact_text"),
+], ids=["unknown-field", "missing-required-field"])
+def test_a_file_backed_record_append_with_a_field_its_collection_refuses_is_refused_behind_an_ordinary_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, item: dict, code: str, field: str,
+) -> None:
+    """Defect: a file-backed collection's check ran only for a declared field's value, so an undeclared or missing
+    required field queued as accepted and was refused only at its replay."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    candidate = {key: value for key, value in {**ledger_item(), **item}.items() if value is not None}
+    call = {"action": "append", "collection": collection, "item": candidate, "why": "record an entry"}
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as direct:
+        commands.op_record_memory(vault, **call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(_command("record_memory"), vault, call, scope="principal:session-b")
+        assert refused.value.code == code
+        assert refused.value.details["field"] == field
+        assert (refused.value.message, refused.value.remediation) == (direct.value.message, direct.value.remediation)
+        # An undeclared field comes with its next step, as the direct call's refusal gives it.
+        expected_retry = {"new_fields": [field]} if code == "SCHEMA_UNKNOWN_FIELD" else None
+        assert refused.value.details.get("retry_with") == expected_retry
+        assert {k: v for k, v in direct.value.details.get("retry_with", {}).items() if k != "held"} == (expected_retry or {})
+        assert [row["ref"] for row in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_record_field_a_queued_revision_declares_is_queued_behind_it_and_saved(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The queued revision adds the field before the append replays, so refusing the field at once would be wrong."""
+    _writer, holder = managers
+    record = _command("record_memory")
+    collection = _ledger_declaring_a_status(vault)
+    lifecycle = _send(record, vault, {"action": "inspect", "collection": collection})["lifecycle_guards"]
+    manifest_text = (vault / collection).read_text(encoding="utf-8").replace(
+        "    exact_text:\n", "    mystery:\n      type: string\n    exact_text:\n", 1)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    revision = _send(record, vault, {"action": "revise", "collection": collection, "manifest_text": manifest_text,
+                                     **lifecycle, "why": "declare a mystery field"}, scope="principal:session-b")
+    assert revision["state"] == "queued"
+    append = {"action": "append", "collection": collection, "why": "record an entry",
+              "item": {**ledger_item(), "mystery": "now declared"}}
+    receipt = _send(record, vault, append, scope="principal:session-c")
+    assert receipt["state"] == "queued"
+    paused.set()
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+
+
 def test_an_undeclared_record_value_is_refused_while_an_edit_of_an_ordinary_note_is_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -9445,26 +9499,33 @@ def test_busy_record_create_refuses_an_excluded_manifest_field(vault, managers, 
         paused.set()
 
 
-def test_busy_file_record_append_leaves_unknown_fields_and_bad_enum_for_replay(
-    vault, managers, drainer, monkeypatch,
+@pytest.mark.parametrize("status", ["draft", "unlisted"], ids=["undeclared-fields", "undeclared-fields-and-bad-enum"])
+def test_busy_file_record_append_with_an_undeclared_field_is_refused_at_the_call_as_a_direct_one_is(
+    vault, managers, drainer, monkeypatch, status,
 ):
+    """A deterministic schema refusal is never accepted and then failed. The busy call carries the direct call's code,
+    message and remediation, and for undeclared fields alone its `retry_with new_fields`. Only the held candidate is
+    the direct call's alone, because writing one takes the write boundary, which the check before queueing never takes."""
     _, holder = managers
     collection = _ledger_declaring_a_status(vault)
-    call = _status_call(collection, "append", "unlisted")
+    call = _status_call(collection, "append", status)
     call["item"].update(actual="What happened", expected="What should happen")
     with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as direct:
-        commands.op_record_memory(vault, **{**call, "hold": False})
+        commands.op_record_memory(vault, **call)
+    assert direct.value.code == "SCHEMA_UNKNOWN_FIELD"
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
     try:
-        receipt = _send(_command("record_memory"), vault, call, scope="principal:session-b")
-        assert receipt["state"] == "queued"
-        ref = receipt["queued_write"]["ref"]
-        assert [item["ref"] for item in _queue_listing(vault)] == [first, ref]
+        busy = _refused_before_queueing(vault, "record_memory", call, first=first)
+        assert (busy.code, busy.message, busy.remediation) == (
+            direct.value.code, direct.value.message, direct.value.remediation)
+        if status == "draft":
+            assert busy.details["retry_with"] == {"new_fields": ["actual", "expected"]}
+            assert direct.value.details["retry_with"] == {
+                **busy.details["retry_with"], "held": direct.value.details["held"]["held_id"]}
+        assert {k: v for k, v in busy.details.items() if k != "retry_with"} == {
+            k: v for k, v in direct.value.details.items() if k not in {"retry_with", "held", "fate"}}
     finally:
         paused.set()
-    failed = _wait_for_state(vault, ref, "failed")["error"]
-    assert failed["code"] == direct.value.code == "SCHEMA_UNKNOWN_FIELD"
-    assert failed["message"] == direct.value.message
 
 
 @pytest.mark.parametrize("spelling", ["path", "title", "ref", "path ref", "cold title"])

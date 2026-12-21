@@ -740,6 +740,17 @@ def test_an_unconfirmed_kept_save_does_not_advise_a_redeem_that_will_be_refused(
     assert "redeem the kept save" in step and "same call again" not in step
 
 
+def test_an_unconfirmed_redeem_where_confirmation_is_off_asks_for_no_settlement_that_fails(monkeypatch) -> None:
+    """Defect: on a memory that cannot take the person's confirmation, the step of a kept save that a redeem left
+    unknown told the agent to prepare a not-landed settlement, which that memory refuses."""
+    monkeypatch.setattr(kept, "person_parts_on", lambda: False)
+    # A row kept for a refusal reads as read-first, so only a row classified not read-first reaches this step.
+    step = write_intake_settle.unknown_step("Note", read_first=False, redeemed=True)
+
+    assert "not confirmed yet" in step and "stays listed" in step, step
+    assert "prepare its settlement" not in step and "redeem the kept save" not in step, step
+
+
 def test_a_redeem_that_committed_part_of_its_save_keeps_its_own_next_step(vault: Path, monkeypatch) -> None:
     """A committed partial result is not an unknown outcome: the redeem must not tell the agent to resend it whole."""
     mcp = _mcp(monkeypatch)

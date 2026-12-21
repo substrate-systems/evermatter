@@ -21,7 +21,7 @@ each change, whichever process makes it: the receipt counts, the kept totals and
 outcome-unknown counts. So the serving process records no transition itself and never recounts
 rows. Each count is one range aggregate over the caller's client registration, however many scopes
 it holds. The process caches each caller's counts with the grace deadlines of its kept rows, and reads
-them again only after `PRAGMA data_version` shows a commit. A kept row joins the failed group when its
+them again after `PRAGMA data_version` shows a commit, when a cached save reaches its retirement mark, or soon after a read dropped its names. A kept row joins the failed group when its
 grace ends with no store read. A read is a few aggregates, one read of the kept rows still in their
 grace (which the kept caps bound) and the names, under a time bound. A read whose names do not
 finish inside the bound keeps its counts and goes without names.
@@ -478,21 +478,25 @@ class _Counter:
             if ask is None:
                 ask = self.asked[scopes] = _Ask()
                 self.wake.notify()
-            self._start()
+            if not self._start():
+                # No thread serves the ask while a failed start backs off: answer now, and so does any other waiter.
+                self.asked.pop(scopes, None)
+                ask.done.set()
+                return self._last(self.cached.get(scopes), asked_at)
         finally:
             self.lock.release()
         if ask.done.wait(max(0.0, asked_at + _READ_SECONDS - time.monotonic())) and ask.fresh:
             return ask.read.counts(time.time()) if ask.read is not None else None
         return self._last(self.cached.get(scopes), time.monotonic())
 
-    def _start(self) -> None:
-        """Start the refresh thread on first use, or again if it ended."""
+    def _start(self) -> bool:
+        """Start the refresh thread on first use, or again if it ended; whether a thread now runs."""
         if self.thread is not None and self.thread.is_alive():
-            return
+            return True
         # A process that cannot start a thread would otherwise log a traceback on every reply.
         if (self.thread_failed_at is not None
                 and time.monotonic() - self.thread_failed_at < _RETRY_MOST_SECONDS):
-            return
+            return False
         # One thread for the life of the process, not one per refresh: on a busy service a thread start alone
         # takes most of a reply's wait.
         # An empty context: the thread serves every caller, so no request's context may reach its reads.
@@ -506,9 +510,10 @@ class _Counter:
             else:
                 log.debug("the save notice could not start its refresh thread")
             self.thread_failed_at = time.monotonic()
-            return
+            return False
         self.thread_failed_at = None
         self.thread = thread
+        return True
 
     def _refresh_loop(self) -> None:
         while True:
@@ -1066,3 +1071,11 @@ def without_names(result: Any, notice: str) -> Any:
     if not isinstance(result, Mapping) or NOTICE_KEY not in result:
         return result
     return {**result, NOTICE_KEY: notice}
+
+
+def log_names_withheld(reason: str) -> None:
+    """Log that a save notice left with its counts only: the person sees no sign of why a failure went unnamed."""
+    from .log_events import log_event
+
+    log_event(logging.getLogger("exomem.calls"), logging.WARNING, "save_notice_names_withheld",
+              fields={"reason": reason})

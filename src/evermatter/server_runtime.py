@@ -1527,8 +1527,8 @@ def _start_compute_runtime(
 def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None) -> Any | None:
     """Start the optional off-request media extraction worker.
 
-    ``stop`` is the runtime's shutdown. It ends the start-up reconcile's waits and the reconcile between
-    two files, and nothing else: the worker, once started, is returned on every path.
+    ``stop`` is the runtime's shutdown. It ends the start-up reconcile and the start-up scan's walks, each
+    between two files, and nothing else: the worker, once started, is returned on every path.
     """
     from . import media_store
 
@@ -1636,7 +1636,9 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
     except Exception as exc:  # noqa: BLE001 - media must never deny the core service
         log.warning("media worker startup requeue failed: %s", exc)
     try:
-        worker.scan_pending()
+        worker.scan_pending(stop=stop)
+    except foreground_priority.BulkCancelled:
+        log.info("media worker startup scan stopped by shutdown; the next start finishes it")
     except Exception as exc:  # noqa: BLE001 - startup scan is best-effort
         log.warning("media worker startup scan failed: %s", exc)
     return worker

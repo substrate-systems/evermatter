@@ -5679,6 +5679,15 @@ def _queue_an_unrelated_append(root):
     return queued["queued_write"]["ref"]
 
 
+def _assert_the_busy_refusal_gives_the_direct_calls_next_step(busy, direct, new_fields):
+    """The busy refusal names the direct call's `retry_with new_fields`, or none where the direct call has none. Only the
+    held candidate is the direct call's alone: writing one takes the write boundary, which the check before queueing
+    never takes."""
+    assert (busy.details.get("retry_with") or {}).get("new_fields") == new_fields
+    assert (direct.details.get("retry_with") or {}).get("new_fields") == new_fields
+    assert "held" not in (busy.details.get("retry_with") or {})
+
+
 @pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
 @pytest.mark.parametrize(("changes", "code"), [({"status": "resolved"}, "SCHEMA_ENUM"),
                                                ({"colour": "red"}, "SCHEMA_UNKNOWN_FIELD")])
@@ -5706,6 +5715,8 @@ def test_a_store_row_edit_with_a_value_its_declaration_refuses_is_refused_behind
             with pytest.raises(OpError) as refused:
                 _busy_call(root, "record_memory", "principal:session-b", **update)
             assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+            _assert_the_busy_refusal_gives_the_direct_calls_next_step(
+                refused.value, direct.value, ["colour"] if code == "SCHEMA_UNKNOWN_FIELD" else None)
             assert [item["ref"] for item in _queue_listing(root)] == [first]
     finally:
         write_intake.stop(root)
@@ -5744,6 +5755,8 @@ def test_a_busy_save_the_declaration_refuses_is_refused_at_the_call_when_opening
             with pytest.raises(OpError) as refused:
                 _busy_call(root, "record_memory", "principal:session-b", **save)
             assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+            _assert_the_busy_refusal_gives_the_direct_calls_next_step(
+                refused.value, direct.value, ["colour"] if code == "SCHEMA_UNKNOWN_FIELD" else None)
             assert [item["ref"] for item in _queue_listing(root)] == [first]
     finally:
         write_intake.stop(root)
@@ -5847,41 +5860,19 @@ def test_a_store_save_to_a_collection_the_catalogue_holds_still_queues_behind_an
         write_intake.stop(root)
 
 
-@pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
-def test_a_queued_store_save_refused_for_its_value_ends_failed_not_unknown(service, monkeypatch):
-    """Defect: the store marks its commit gate before it validates, and its held-candidate refusal was not the
-    definite type, so a queued save refused for an undeclared value ended `MUTATION_OUTCOME_UNKNOWN`."""
-    from types import MappingProxyType
-
-    from evermatter import write_intake
-
-    root = service.root
-    guards = _incident_guards(root)
-    # The declaration allowed the value when the save queued and no longer does at its replay.
-    monkeypatch.setattr(commands, "_DECLARED_VALUE_REFUSALS", MappingProxyType(
-        {**commands._DECLARED_VALUE_REFUSALS, "record_memory": lambda _root, _arguments, _budget: None}))
-    try:
-        with _store_thread_held_with_intake_on(service, monkeypatch):
-            receipt = _save_by_title(service, {"status": "resolved"}, hold=True, **guards)
-        ref = receipt["queued_write"]["ref"]
-        _until(lambda: write_intake.read(root, ref=ref)["queued_write"]["state"] == "failed")
-        failed = write_intake.read(root, ref=ref)["queued_write"]["error"]
-        assert failed["code"] == "SCHEMA_ENUM"
-        assert "may have landed" not in write_intake.read(root, ref=ref)["user_summary"]
-    finally:
-        write_intake.stop(root)
-
-
 @pytest.mark.parametrize(
-    ("item", "code"),
-    [({"title": "Held queued", "count": "invalid"}, "SCHEMA_FIELD_TYPE"),
-     ({"title": "Held queued", "count": "x" * (records._MAX_HELD_BYTES + 1)}, "SCHEMA_FIELD_TYPE"),
-     ({"count": 3}, "SCHEMA_REQUIRED_FIELD")],
-    ids=["held", "too-large-to-hold", "never-held"],
+    ("service", "item", "code"),
+    [(None, {"title": "Held queued", "count": "invalid"}, "SCHEMA_FIELD_TYPE"),
+     (None, {"title": "Held queued", "count": "x" * (records._MAX_HELD_BYTES + 1)}, "SCHEMA_FIELD_TYPE"),
+     (None, {"count": 3}, "SCHEMA_REQUIRED_FIELD"),
+     (INCIDENT_TEXT, {"title": "Held queued", "status": "resolved"}, "SCHEMA_ENUM")],
+    ids=["held", "too-large-to-hold", "never-held", "undeclared-value"],
+    indirect=["service"],
 )
 def test_a_queued_add_the_schema_refuses_ends_as_that_refusal_not_an_unknown_outcome(service, monkeypatch, item, code):
     """Defect: a queued add that the schema refuses ended its replay as MUTATION_OUTCOME_UNKNOWN, although
-    the refusal, and what became of its held copy, were known when the store committed."""
+    the refusal, and what became of its held copy, were known when the store committed. The store marks its
+    commit gate before it validates, so only the definite refusal tells the replay that nothing was written."""
     from evermatter import write_intake
 
     root = service.root
@@ -5903,7 +5894,8 @@ def test_a_queued_add_the_schema_refuses_ends_as_that_refusal_not_an_unknown_out
     finally:
         write_intake.stop(root)
     assert error["code"] == code
-    if item["count"] == "invalid":
+    if item.get("count") == "invalid" or code == "SCHEMA_ENUM":
+        # A small value of the wrong type or outside its enum is held for the retry.
         assert [error["held"]["held_id"]] == held == [error["retry_with"]["held"]]
     elif code == "SCHEMA_FIELD_TYPE":
         assert held == [] and error["warnings"] == [records._HOLD_FAILED_WARNING]
@@ -6845,7 +6837,9 @@ def test_a_request_behind_a_starved_tick_at_a_held_boundary_waits_one_slice_not_
     try:
         assert holding.wait(5)
         with server._condition:
-            server._ticks["registry"] = time.monotonic() - 600  # starved: it runs at the next turn
+            # Starved and the most overdue, so it runs at the next turn. Ticks that never ran stay at 0.0,
+            # so `monotonic() - 600` loses to them on a host up longer than ten minutes.
+            server._ticks["registry"] = min(min(server._ticks.values()), time.monotonic()) - 600
             server._condition.notify_all()
         assert waiting.wait(10), "the tick never reached the boundary"
         started = time.monotonic()
