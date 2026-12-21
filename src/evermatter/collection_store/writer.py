@@ -4018,45 +4018,28 @@ class CollectionWriter:
     def _drop_emptied_fields(self, manifest, emptied, why):
         """Write each row that held a removed field only as an empty value as its next version, without that field.
 
-        The rows go in `bulk_upsert` transactions of at most `BULK_UPSERT_MAX_ROWS` each, under the manifest still in
-        force, so history, indexes and views stay consistent; the revise that follows removes the field from the
-        schema in the same SQLite transaction. The revise event cannot carry these rows itself: history verifies a
-        non-bulk event against its first effect only. One transaction per row would cost a chain step per row.
+        Each is an ordinary update under the manifest still in force, so its history, indexes and view stay
+        consistent; the revise that follows removes the field from the schema in the same transaction. The revise
+        event cannot carry these rows itself: history verifies a non-bulk event against its first effect only.
         """
         cid = manifest.collection_id
-        keys = sorted(emptied)
-        for start in range(0, len(keys), BULK_UPSERT_MAX_ROWS):
-            batch = keys[start:start + BULK_UPSERT_MAX_ROWS]
-            # CROSS JOIN keeps the planner on the item_key index; a bare IN can pick a whole-collection scan.
-            cursor = self.connection.execute(
-                "SELECT i.* FROM json_each(?) r CROSS JOIN items i ON i.collection_id=? AND i.item_key=r.value",
-                (_json(batch), cid))
-            columns = [column[0] for column in cursor.description]
-            stored = {row["item_key"]: row for row in typed_storage.hydrate(
-                self.connection, [dict(zip(columns, found, strict=True)) for found in cursor.fetchall()])}
-            payloads = {key: tokens.payload_hash(manifest.schema.version, key, emptied[key], stored[key]["body"])
-                        for key in batch}
+        for key, values in sorted(emptied.items()):
+            before = self._item(cid, key)
             row = self._collection_row(cid)
+            payload = tokens.payload_hash(manifest.schema.version, key, values, before["body"])
             txn = self._txn(
-                row, manifest, "bulk_upsert", why, None,
-                request_digest("bulk_upsert", cid, {"item_keys": batch, "why": why}),
-                effects=[{"key": key, "payload_hash": payloads[key], "sources": []} for key in batch],
-                _source_inputs=[version_sources.effect_input(key, payloads[key], stored[key]["body"], stored[key])
-                                for key in batch])
-            for ordinal, key in enumerate(batch):
-                self._write_item(manifest, key, emptied[key], stored[key]["body"], stored[key]["view_path"], txn,
-                                 stored[key], None, [], ordinal=ordinal, queue_log=False, scope=self.handle.write_scope)
-            if manifest.storage.strategy == "markdown-log":
-                self._pending_log(manifest, txn["generation_after"])
-            elif manifest.view_mode == summary.SUMMARY:
-                self._pending_summary(manifest, txn["generation_after"])
-            self._insert_txn(txn, {
-                "operation": "bulk_upsert", "collection_id": cid, "committed": True,
-                "counts": {"inserted": 0, "updated": len(batch), "unchanged": 0, "rejected": 0},
-                "rows": [{"index": index, "item_key": key, "outcome": "updated", "transition_id": txn["transition_id"]}
-                         for index, key in enumerate(batch)],
-                "before_container_hash": self._container(row), "after_container_hash": self._advance(txn),
-                "first_transition": txn["transition_id"], "last_transition": txn["transition_id"]})
+                row, manifest, "update", why, None,
+                request_digest("update", cid, {"item_key": key, "payload_hash": payload, "why": why}),
+                effects={"key": key, "payload_hash": payload, "sources": []},
+                _source_inputs=[version_sources.effect_input(key, payload, before["body"], before)])
+            after_item = self._write_item(manifest, key, values, before["body"], before["view_path"], txn,
+                                          before, None, [])
+            receipt = records._result(
+                operation="update", manifest=manifest, key=key, before_item_hash=self._version(before),
+                after_item_hash=after_item, before_container_hash=self._container(row),
+                after_container_hash=self._advance(txn), affected_paths=_affected(manifest, before["view_path"]),
+                payload_hash=None, outcome="committed", audit_correlation=txn["transition_id"])
+            self._insert_txn(txn, receipt)
 
     def revise_collection(
         self,
