@@ -19,7 +19,7 @@ import contextvars
 import logging
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -49,6 +49,8 @@ log = logging.getLogger(__name__)
 KEY = "possible_supersedes"
 #: The grouped commands whose saves can carry a standing choice: `create_note` and `add_observation`.
 REMEMBER, OBSERVE = "remember", "observe_memory"
+#: The `observe_memory` operation that checks an observation without writing it.
+OBSERVE_VALIDATE = "validate"
 MAX_CANDIDATES = 3
 #: Resource bounds, not vault vocabulary: the pages of one subject that a save reads for rules (the most recently
 #: active that the caller sees), and the seconds the reading may take. Under the save's answer budget the reading
@@ -144,18 +146,33 @@ def serving(
     """
     from . import write_intake
     from .governance.egress import is_vault_root
+    from .vault_store import read as store_read
 
     reading = None
-    if (
-        not _SERVING.get() and injected and command.name in (REMEMBER, OBSERVE)
-        and is_vault_root(injected[0]) and not write_intake.intake_replay_running()
-    ):
-        reading = read(Path(injected[0]), command.name, arguments)
-    token = _SERVING.set(True)
-    try:
-        yield lambda: None if reading is None else reading.reply(command.name, request)
-    finally:
-        _SERVING.reset(token)
+    with ExitStack() as scope:
+        if (
+            not _SERVING.get() and injected and command.name in (REMEMBER, OBSERVE)
+            and is_vault_root(injected[0]) and not write_intake.intake_replay_running()
+        ):
+            root = Path(injected[0])
+            if _validates(request, arguments):
+                # A preview reads and writes nothing, so it answers from one store snapshot: this read and the
+                # call's own reads join it. A save keeps its own snapshots, which its commit must not wait behind.
+                scope.enter_context(store_read.request_snapshot(root, holder=STAGE))
+            reading = read(root, command.name, arguments)
+        token = _SERVING.set(True)
+        try:
+            yield lambda: None if reading is None else reading.reply(command.name, request)
+        finally:
+            _SERVING.reset(token)
+
+
+def _validates(request: Mapping[str, Any], arguments: Mapping[str, Any]) -> bool:
+    """Whether the call only checks its save: a preview (`validate_only`) or an observation's `validate`."""
+    return any(
+        source.get("validate_only") is True or source.get("operation") == OBSERVE_VALIDATE
+        for source in (request, arguments)
+    )
 
 
 def read(root: Path, command: str, arguments: Mapping[str, Any]) -> Reading | None:
