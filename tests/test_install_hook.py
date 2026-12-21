@@ -3070,6 +3070,24 @@ def test_codex_install_leaves_the_hooks_to_an_enabled_codex_hooks_plugin(tmp_pat
     assert {row["id"] for row in report["clients"][0]["checks"]} >= {"config.plugin"}
 
 
+def test_check_passes_for_a_codex_home_that_only_the_plugin_serves(tmp_path: Path) -> None:
+    """A Codex home that enables the `codex-hooks` plugin and nothing else has no `hooks.json`.
+
+    That is the state a plugin-only install leaves, so the check reports it healthy and does not
+    ask the missing file for entries.
+    """
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir(mode=0o700)
+    (codex_home / "config.toml").write_text('[plugins."evermatter@evermatter"]\nenabled = true\n', encoding="utf-8")
+
+    report = hook_module.check_hooks(
+        clients=("codex",), hook_dir=codex_home / "hooks", settings_path=codex_home / "hooks.json"
+    )
+
+    assert report["success"] is True
+    assert {row["id"] for row in report["clients"][0]["checks"]} >= {"config.plugin"}
+
+
 def test_a_profile_without_the_plugin_is_wired_as_before(tmp_path: Path) -> None:
     """Treating any plugin entry as ours strips the hooks from a profile with nothing to carry them.
 

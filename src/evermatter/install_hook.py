@@ -1399,22 +1399,24 @@ def check_hooks(
             else:
                 add("state.home", "pass", f"selected hook state home is safe at {home}")
 
-        add(
-            "config.file",
-            "pass" if data is not None else "fail",
-            (
-                f"hook config readable at {sp}"
-                if data is not None
-                else f"hook config unavailable at {sp}: {parse_error}"
-            ),
-            {"path": str(sp), "exists": sp.exists(), "parse_error": parse_error},
-        )
-
         plugin = _enabled_hook_plugin(data) if client == "claude" else _enabled_codex_hook_plugin(sp.parent)
+        # A profile served by the plugin alone has no hook config file, and that is healthy.
+        if plugin is None or sp.exists():
+            add(
+                "config.file",
+                "pass" if data is not None else "fail",
+                (
+                    f"hook config readable at {sp}"
+                    if data is not None
+                    else f"hook config unavailable at {sp}: {parse_error}"
+                ),
+                {"path": str(sp), "exists": sp.exists(), "parse_error": parse_error},
+            )
+
         if plugin is not None:
             # The plugin runs its own hooks, so the settings entries and deployed scripts these
             # checks look for are not wanted here; an entry left in the settings runs twice.
-            doubled = _pruned_config(data)[1]
+            doubled = _pruned_config(data)[1] if data is not None else 0
             add(
                 "config.plugin",
                 "pass",
