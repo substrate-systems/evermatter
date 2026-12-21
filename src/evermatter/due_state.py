@@ -1642,9 +1642,8 @@ def routing_targets(
 
     A read bound to a store rebuilds the claims from the canonical rows, so an inspection never trails
     the projection. `projected` reads the maintained projection there instead, for the advisory route
-    of a save and for an observation coverage that reads its observations from that same projection:
-    its deltas keep each collection's row, where a rebuild rereads every collection on every call.
-    A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
+    of a save: its deltas keep each collection's row, where a rebuild rereads every collection on every
+    save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
     `require_visible_claims` raises where a fault would otherwise skip a collection this caller may
     read, so a save's reply can mark its route unknown instead of reporting no route.
     `manifests` are manifests by path that this caller's read already released; the others load here.
@@ -1884,10 +1883,9 @@ def _collection_observation_coverages(
     # entry of every collection in the batch. Many entries name few collections, so
     # deriving them per entry made the read's cost grow with the entries.
     keep = _decided_once(authorize_path)
-    # The observations, their claim rows and the lost-update flag all come from this projection, so routing
-    # reads its claims too. Rebuilding them from the store read and decoded every row of every collection
-    # each time a coverage found an observation.
-    routing = _routing_snapshot(vault_root, payload, keep, projected=True, manifests=manifests)
+    # Routing stays canonical, not projected: an inspection must not count an observation as unreflected after
+    # an update removed its support and before the projection catches up. It reuses the caller's manifests.
+    routing = _routing_snapshot(vault_root, payload, keep, manifests=manifests)
     entries = _observation_entries_by_collection(payload, frozenset(paths))
     page_exists = _page_exists_memo(Path(vault_root))
     return {

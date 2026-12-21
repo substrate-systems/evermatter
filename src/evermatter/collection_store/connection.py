@@ -1331,7 +1331,8 @@ def _identity_or_none(path) -> tuple[int, int] | None:
 
 
 def _reusable(conn: sqlite3.Connection) -> bool:
-    """Whether a later lend of the same read may take ``conn``: no snapshot held and no governed view still bound."""
+    """Whether a later lend may take ``conn``, of this read or of a writer's pool: no snapshot held and no governed
+    view still bound."""
     from ..vault_store import governed_views
 
     # A binding left in place would carry one caller's admitted view into the next lend.
@@ -1513,7 +1514,8 @@ class ReaderPool:
                 raise CollectionStoreError(
                     "COLLECTION_STORE_SCHEMA_PENDING", "the collection store has not been migrated by its writer yet")
             yield conn
-            healthy = identity is not None and _quiet(conn)
+            # The same test as `read_readers` applies: one rule for when any reader may be lent again.
+            healthy = identity is not None and _reusable(conn)
         finally:
             self._give_back(head, conn, identity if healthy else None)
 

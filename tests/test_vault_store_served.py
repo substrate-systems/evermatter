@@ -1525,7 +1525,7 @@ def test_a_routing_fault_costs_a_save_only_its_routing_advice(stored, monkeypatc
 
 def test_a_save_whose_advice_outruns_its_allowance_replies_with_its_outcome_and_marks_the_rest(stored, monkeypatch):
     """Defect: a save ran every advice step whatever it cost, so one slow read held the reply, and on the
-    fallback the store thread, for seconds per save. Past the allowance the rest is left out, and the reply
+    fallback the store thread, for as long as the read ran. Past the allowance the rest is left out, and the reply
     and its replay say that the advice is unavailable."""
     from evermatter import semantic_writes, topic_carrier_considerations, write_advice
 
@@ -1556,7 +1556,7 @@ def test_a_save_whose_advice_outruns_its_allowance_replies_with_its_outcome_and_
         reply = call(stored, "remember", **arguments)
         replay = call(stored, "remember", **arguments)
 
-    unavailable = {"state": "unavailable", "reason": "advice_failed"}
+    unavailable = {"state": "unavailable", "reason": "advice_skipped"}
     assert reply["path"] and reply["sync"] == unavailable
     assert later == []
     assert replay["replayed"] is True and replay["sync"] == unavailable

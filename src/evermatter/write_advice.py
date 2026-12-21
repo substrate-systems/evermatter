@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -45,6 +46,9 @@ NOT_ATTACHED = "advice_not_attached"
 #: Why advice that never ran inside a snapshot or on the store thread is missing.
 INSIDE_FAILED = "advice_failed"
 
+#: Why advice that its allowance or the call's deadline stopped is missing: a deliberate skip, not a fault.
+ADVICE_SKIPPED = "advice_skipped"
+
 #: Why only the records routing is missing: a fault left the route unknown.
 ROUTING_UNVERIFIED = "records_routing_unverified"
 
@@ -59,6 +63,7 @@ ROUTING_UNVERIFIED_KEY = "_routing_unverified"
 #: design's worker-side share of a save. CPU time, not wall time: a busy store thread that holds
 #: the interpreter lock stretches the wall time of ordinary advice, and the reply beside it must
 #: stay whole. The call's own deadline still bounds a read that waits.
+# CPU seconds of the advice thread per save, not wall time. Unmeasured: set it from `post_commit.*` thread_user_us.
 ADVICE_SECONDS = 1.0
 
 #: The advising thread and the reading of its CPU clock at which its advice runs out.
@@ -92,8 +97,8 @@ def stop_at_deadline() -> None:
     """Raise `AdviceSkipped` when `out_of_time`, between the steps of one advice.
 
     An advice calls it after its first step, never before: that step can append durable review state (the
-    ownership item of a created page), which a whole-entry skip in `Run.inside` would lose. `_guarded` turns the
-    raise into the `INSIDE_FAILED` mark.
+    ownership item of a created page), which a whole-entry skip in `Run.inside` would lose. `Run` turns the raise
+    into the `ADVICE_SKIPPED` mark.
     """
     if out_of_time():
         raise AdviceSkipped
@@ -283,6 +288,7 @@ class Run:
         self.canonical = canonical
         self.inside_blocks: dict[str, Mapping[str, Any]] = {}
         self.inside_failed = False
+        self.inside_skipped = False
         #: Why the due-state advice cannot be computed (`due_state_queue.wait`), or None.
         self.projection: str | None = None
         self.delivery = (
@@ -332,7 +338,7 @@ class Run:
         # Each entry runs its first step whatever the time: it can append durable review state. The entry stops
         # itself between its later steps (`stop_at_deadline`).
         for slot, advice in self.collector.entries.items():
-            blocks = _guarded("advice inside", advice.inside)
+            blocks = _guarded("advice inside", partial(self._advice_inside, advice))
             if blocks is not None:
                 self.inside_blocks[slot] = blocks
             else:
@@ -344,6 +350,15 @@ class Run:
             # Reserves the carrier's notice in review state, which the snapshot does not hold.
             with call_spans.span("write_advice.vocabulary_take"):
                 _guarded("vocabulary carrier take", self.delivery.take_carrier)
+
+    def _advice_inside(self, advice: Advice) -> Mapping[str, Any]:
+        """``advice.inside``'s blocks; none when it ran out of time, which marks the run skipped, not failed."""
+        try:
+            return advice.inside()
+        except AdviceSkipped:
+            log.info("write advice skipped the rest of an advice: out of time")
+            self.inside_skipped = True
+            return {}
 
     def merged(self, *, with_due: bool, mark: str | None = None) -> Mapping[str, Any]:
         """The canonical terminal with every block this run produced, marked when advice is missing.
@@ -374,7 +389,7 @@ class Run:
         terminal.pop("_worker_advice_unavailable", None)
         if "leaf_result" in terminal:
             terminal["leaf_result"] = fill(terminal["leaf_result"], blocks)
-        reason = INSIDE_FAILED if self.inside_failed else mark
+        reason = INSIDE_FAILED if self.inside_failed else ADVICE_SKIPPED if self.inside_skipped else mark
         if reason is None and projection_missed:
             reason = self.projection
         if reason is None and routing_unverified:

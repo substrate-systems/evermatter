@@ -1462,7 +1462,8 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
         if server is not None and server.runtime is None:
             # Right after a start the store is still opening. In process the inventory would find no store collection,
             # so it waits out the first open within the read's deadline, as a title lookup does. A store that still is
-            # not open falls back to process, where its collections stay listed as unavailable (preview.py).
+            # not open falls back to process, which lists its collections as unavailable and says whether it is
+            # still opening or why it could not open (`preview.unserved_notice`).
             server.await_open()
         return Routed(server, proof) if server is not None and server.runtime is not None else Routed(None)
     elif selector is None or (
@@ -1938,6 +1939,19 @@ def store_open(root):
     with _SERVERS_LOCK:
         server = _SERVERS.get(resolved)
         return _serving_manager(resolved) is not None and server is not None and server.runtime is not None
+
+
+def opening_refusal(root):
+    """Why a running service in this process that serves ``root`` has no open store, else None.
+
+    ``(tried, code)``: whether its first attempt to open the store has ended, and the code of its last refusal.
+    """
+    resolved = Path(root).resolve()
+    with _SERVERS_LOCK:
+        server = _SERVERS.get(resolved)
+        if _serving_manager(resolved) is None or server is None or server.runtime is not None:
+            return None
+        return server._open_tried, server.refusal[0]
 
 
 def create_retry(root, intent):
