@@ -10,7 +10,7 @@ name: release schedule
 
 on:
   schedule:
-    # Four times a day; main's Full evidence is at most FULL_EVIDENCE_HOURS old (merge-queue.yml).
+    # Four decision slots a day; RELEASE_MIN_HOURS spaces the cuts themselves (release_cuts.schedule).
     - cron: "20 4,10,16,22 * * *"
   # The evidence callback dispatches this run once a Full run on main has succeeded.
   workflow_dispatch:
@@ -19,6 +19,11 @@ on:
         description: The evidence callback run that dispatched this run; it does not hold the slot
         required: false
         type: string
+      urgent:
+        description: Cut now even if the last release is younger than RELEASE_MIN_HOURS (an urgent fix)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   actions: write
@@ -50,9 +55,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           NODE_PATH: ${{ runner.temp }}/release-please/node_modules
           CALLER: ${{ inputs.caller_run }}
+          RELEASE_MIN_HOURS: ${{ vars.RELEASE_MIN_HOURS || '10' }}
+          URGENT: ${{ inputs.urgent && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          decision=$(python3 scripts/release_cuts.py schedule --caller "$CALLER")
+          urgent=()
+          if [[ "$URGENT" == true ]]; then urgent=(--urgent); fi
+          decision=$(python3 scripts/release_cuts.py schedule --caller "$CALLER" "${urgent[@]}")
           echo "$decision" | jq .
           {
             echo "### Release schedule"
