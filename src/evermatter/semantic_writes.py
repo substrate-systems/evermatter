@@ -3326,10 +3326,18 @@ def _records_routing_from_terms(
     for a caller that marks it (`_routing_outcome`).
     """
     from . import capture_method, collection_claims, due_state
+    from .collection_store import runtime as store_runtime
 
     try:
-        targets = due_state.routing_targets(
-            vault_root, projected=True, require_visible_claims=require_visible_claims
+        # A save that no request binds to the store, as in a file vault, still routes to the store's
+        # collections: the store's own writer decides them, under this caller's release, as a bound save's
+        # route does. The route is owed to the save, so it may open an idle store's writer.
+        targets = store_runtime.read_served(
+            vault_root,
+            lambda: due_state.routing_targets(
+                vault_root, projected=True, require_visible_claims=require_visible_claims
+            ),
+            queue=True,
         )
         routed = collection_claims.route_page(terms, facets, targets)
     except Exception:  # noqa: BLE001 -- routing advice never breaks a commit

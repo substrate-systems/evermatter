@@ -175,8 +175,8 @@ def activation_released_corpus_tasks() -> bool:
 
 
 #: The activation index builds a request holds back (`defer_index_refreshes`): each vault's first freshness key,
-#: and whether any of its triggers was cold.
-_DEFERRED_BUILDS: ContextVar[dict[Path, tuple[str, bool, float]] | None] = ContextVar(
+#: whether any of its triggers was cold, that key's time, and whether a write asked for a `live` build.
+_DEFERRED_BUILDS: ContextVar[dict[Path, tuple[str, bool, float, bool]] | None] = ContextVar(
     "activation_deferred_index_builds", default=None
 )
 
@@ -242,7 +242,7 @@ def defer_index_refreshes() -> Iterator[None]:
     if _DEFERRED_BUILDS.get() is not None:
         yield
         return
-    pending: dict[Path, tuple[str, bool, float]] = {}
+    pending: dict[Path, tuple[str, bool, float, bool]] = {}
     repairs: set[Path] = set()
     token = _DEFERRED_BUILDS.set(pending)
     repair_token = _DEFERRED_LEXICAL_REPAIRS.set(repairs)
@@ -251,9 +251,9 @@ def defer_index_refreshes() -> Iterator[None]:
     finally:
         _DEFERRED_BUILDS.reset(token)
         _DEFERRED_LEXICAL_REPAIRS.reset(repair_token)
-        for root, (stamp, cold, at) in pending.items():
+        for root, (stamp, cold, at, live) in pending.items():
             try:
-                _schedule_build(root, freshness_stamp=stamp, cold=cold, triggered_at=at)
+                _schedule_build(root, freshness_stamp=stamp, cold=cold, triggered_at=at, live=live)
             except Exception:  # noqa: BLE001 - optional dispatch cannot replace the earned result
                 log.warning("deferred activation refresh could not start", exc_info=True)
         if repairs:
@@ -357,6 +357,8 @@ class _Pending:
     since: float
     #: When the first cold trigger came, or None while no trigger was cold.
     cold_since: float | None
+    #: Whether a trigger was a committed write's (`schedule_after_write`): the build records the key it reads at start.
+    live: bool = False
 
 
 #: The jobs each vault's slot still owes, by label: at most one each, replaced by every trigger.
@@ -2978,6 +2980,65 @@ def join_builds(vault_root: Path) -> None:
         thread.join()
 
 
+def schedule_after_write(vault_root: Path) -> None:
+    """Bring the activation index, then the context catalogue and the owner map, to a write that committed.
+
+    Without it only a recall that finds them behind asks for that build, and that recall is answered from the
+    state before the write. The build keeps its gap, so a burst of writes folds into one build per gap. Inside
+    a mutation it is scheduled once the terminal is durable, as the skill fold is. An unmanaged runtime has no
+    background slot: its next request updates inline. Never fails the write.
+    """
+    if not _managed() or working_set_index.disabled():
+        return
+    from . import writer_lease
+
+    root = Path(vault_root)
+
+    def schedule() -> None:
+        try:
+            _schedule_build(root, live=True)
+        except Exception:  # noqa: BLE001 - the write is already committed; a request schedules the build instead
+            log.warning("activation index build after a write could not be scheduled", exc_info=True)
+
+    if not writer_lease.defer_housekeeping_until_terminal_persisted(schedule):
+        schedule()
+
+
+def _live_stamp(root: Path) -> str:
+    """The freshness key a recall reads now, as `name_lookup` reads it; "" when no key can be read without a walk."""
+    from . import find_corpus, lexstore
+    from .vault_store import read as store_read
+
+    try:
+        if lexstore.store_rows_serve(root):
+            checkpoint = store_read.recall_checkpoint(root, "kb")
+        elif find_corpus.store_serves(root):
+            return ""  # this vault's recall walks for its key, so the build keeps the key its triggers brought
+        else:
+            checkpoint = freshness.live_recall_checkpoint(root, "kb")
+            if checkpoint is None:
+                return ""
+        stamp = name_lookup_stamp(checkpoint)
+    except Exception:  # noqa: BLE001 - the build then records the key its triggers brought
+        log.debug("activation index build could not read the live freshness key", exc_info=True)
+        return ""
+    _remember_stamp(root, stamp, checkpoint)
+    return stamp
+
+
+def _follow_index_build(root: Path) -> None:
+    """Schedule what mirrors the index once its build lands: the catalogue fold and the owner maps."""
+    if not _managed():
+        return
+    try:
+        # Imported here: both modules import this one, and only their own jobs know what they mirror.
+        from . import context_views
+
+        context_views.follow_index_build(root)
+    except Exception:  # noqa: BLE001 - a request schedules them instead when it finds them behind
+        log.warning("context builds after the activation index could not be scheduled", exc_info=True)
+
+
 def _warm_index(root: Path, freshness_stamp: str, stop: threading.Event | None) -> None:
     """The default background pass: bring the activation index up to the vault."""
     from . import runtime_resources
@@ -3009,6 +3070,7 @@ def _schedule_build(
     label: str = _INDEX_LABEL,
     cold: bool = False,
     triggered_at: float | None = None,
+    live: bool = False,
 ) -> None:
     """Run a cold or stale build away from the request thread, in the vault's one background slot.
 
@@ -3047,17 +3109,21 @@ def _schedule_build(
     that ends late must not replace a newer key that another request brought. A custom job writes its own sidecar, not the evidence that
     the request holds back, so it is dispatched at once. `label` names the job
     in the log and in `background_build_state`.
+
+    `live` is a committed write's trigger (`schedule_after_write`), which reads
+    no key on the writer's thread: the index build reads the live key when it
+    starts and records it, which is at least as new as any key a trigger brought.
     """
     root = Path(vault_root).absolute()
     deferred = _DEFERRED_BUILDS.get()
     if deferred is not None and job is None:
         # Before the slot: a build that would start now could rewrite the evidence this request still reads.
         # A request keeps the first key it read, as main's single-flight owner did, and that key's time.
-        held, was_cold, held_at = deferred.get(root, ("", False, 0.0))
+        held, was_cold, held_at, was_live = deferred.get(root, ("", False, 0.0, False))
         if held or not freshness_stamp:
-            deferred[root] = (held, was_cold or cold, held_at)
+            deferred[root] = (held, was_cold or cold, held_at, was_live or live)
         else:
-            deferred[root] = (freshness_stamp, was_cold or cold, time.monotonic())
+            deferred[root] = (freshness_stamp, was_cold or cold, time.monotonic(), was_live or live)
         return
     gap = warm_coalesce_seconds()  # outside the lock: its warning takes it
     with _CACHE_LOCK:
@@ -3077,6 +3143,7 @@ def _schedule_build(
             stamp_at=at if newer else (prior.stamp_at if prior is not None else 0.0),
             since=prior.since if prior is not None else now,
             cold_since=prior.cold_since if prior is not None and prior.cold_since is not None else (now if cold else None),
+            live=live or (prior is not None and prior.live),
         )
         if root in _BUILDS:
             _SLOT_WAKE.notify_all()  # a slot waiting out a gap may now have a build that is ready sooner
@@ -3133,6 +3200,7 @@ def _run_slot(root: Path) -> None:
                     remaining = _ready_at(entry, ends.get(label), gap) - now
                     if remaining <= 0.0:
                         del jobs[label]
+                        taken = now
                         if entry.stamp:
                             _TAKEN_STAMPS.setdefault(root, {})[label] = entry.stamp_at
                         _BUILD_RECORD.started(root, job=label)
@@ -3145,10 +3213,20 @@ def _run_slot(root: Path) -> None:
                 # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
                 with foreground_priority.bulk(stop=stop):
                     if entry.job is None:
-                        _warm_index(root, entry.stamp, stop)
+                        stamp = entry.stamp
+                        if entry.live:
+                            # Read here, before the walk, so what the walk writes is at least as new as the key.
+                            stamp = _live_stamp(root) or stamp
+                            if stamp != entry.stamp:
+                                with _CACHE_LOCK:
+                                    # A trigger held back with a key read before this build was taken is covered.
+                                    _TAKEN_STAMPS.setdefault(root, {})[label] = taken
+                        _warm_index(root, stamp, stop)
                     else:
                         entry.job()
                 _BUILD_RECORD.succeeded(root, job=label)
+                if entry.job is None:
+                    _follow_index_build(root)
             except foreground_priority.BulkCancelled:
                 _BUILD_RECORD.ended(root)
             except Exception as error:  # noqa: BLE001 - the optional stage stays soft-failing
