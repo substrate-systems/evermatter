@@ -656,22 +656,32 @@ def _create_store(vault_root: Path) -> None:
     this runs in the first keep, not at start (`upgrade_at_start`). A failure here leaves the bounded
     path to try again and to count the miss.
     """
-    from . import write_intake, write_intake_access
+    from . import write_intake
 
     try:
         deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
         store = write_intake._write  # noqa: SLF001
         with store(vault_root, create=True, deadline=deadline, work_deadline=deadline) as conn:
-            if not write_intake_access.indexed(conn) and conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None:
-                write_intake_access.ensure_index(conn)
+            _index_empty_store(conn)
     except Exception:  # noqa: BLE001 - the bounded keep below tries again and counts its miss
         log.warning("the intake store could not be created before a keep", exc_info=True)
+
+
+def _index_empty_store(conn: sqlite3.Connection) -> None:
+    """Give an empty store its scope index, before the first kept row makes it non-empty.
+
+    On an empty store the index is one small write; a store that holds rows gets it in batches, outside a keep.
+    """
+    from . import write_intake_access
+
+    if not write_intake_access.indexed(conn) and conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None:
+        write_intake_access.ensure_index(conn)
 
 
 @contextmanager
 def _transaction(vault_root: Path, deadline: float, *, prepare: bool = False) -> Iterator[sqlite3.Connection]:
     """Use one deadline for opening, preparing and writing the kept store."""
-    from . import write_intake, write_intake_access, write_intake_capacity
+    from . import write_intake, write_intake_capacity
 
     if time.monotonic() >= deadline:
         raise TimeoutError
@@ -691,11 +701,9 @@ def _transaction(vault_root: Path, deadline: float, *, prepare: bool = False) ->
             if not prepare:
                 raise _NotPrepared
             ensure_schema(conn)
-        # An empty store needs its scope index before the first retained row makes it non-empty. This is no part of the
-        # branch above: a first keep that ran out of time leaves a store with the kept schema and no index.
-        if (prepare and not write_intake_access.indexed(conn)
-                and conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None):
-            write_intake_access.ensure_index(conn)
+        # No part of the branch above: a first keep that ran out of time leaves a store with the kept schema and no index.
+        if prepare:
+            _index_empty_store(conn)
         # Every kept write may name the columns, and a store from an older release lacks them.
         _add_late_columns(conn)
         yield conn
