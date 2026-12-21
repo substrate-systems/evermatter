@@ -65,6 +65,8 @@ def test_stance_excludes_marked_sources_and_invalid_marks(stance_vault):
     block = _stance(stance_vault)
     assert block["state"] == "ready"
     assert [item["text"] for item in block["items"]] == ["Keep a source for each claim."]
+    # The full and legacy replies name each line's category, as they did before the stance named its overflow.
+    assert block["items"][0]["categories"]
 
 
 def test_stance_expiry_and_review_change_without_a_write(stance_vault):

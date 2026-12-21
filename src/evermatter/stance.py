@@ -147,6 +147,8 @@ def _compile(
     omitted = []
     for item, review_due in now.items:
         line = {"ref": item.ref, "text": item.text}
+        if item.categories:
+            line["categories"] = list(item.categories)
         if review_due:
             line["review_due"] = review_due
         cost = len(item_line(line)) + 1
