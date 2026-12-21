@@ -48,8 +48,9 @@ def overflow_line(refs: Sequence[Mapping[str, Any]], omitted: int = 0, *, name: 
 
 
 def _empty(search: str, *, reason: str | None = None) -> dict[str, Any]:
+    # `about` says that the search found entries, so only a block that holds some carries it.
     block: dict[str, Any] = {
-        "about": ABOUT, "state": "unavailable", "search": search, "rules": [], "units": [],
+        "state": "unavailable", "search": search, "rules": [], "units": [],
         "rules_overflow_refs": [], "units_overflow_refs": [],
     }
     if reason is not None:
@@ -139,6 +140,8 @@ def _compile(
         named.extend(filled.served[len(filled.items):])
         counted.extend(filled.counted)
     request_budget.checkpoint()
+    if block["state"] == "ready":
+        block = {"about": ABOUT, **block}
     return block, prose + named, counted
 
 

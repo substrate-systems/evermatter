@@ -33,7 +33,7 @@ def test_default_mcp_recall_says_the_vault_search_was_cut(
 
     assert packet["standing_rules"]["state"] == "ready"
     assert packet["found"] == {
-        "state": "unavailable", "search": "cut", "about": found_units.ABOUT,
+        "state": "unavailable", "search": "cut",
         "rules": [], "units": [], "rules_overflow_refs": [], "units_overflow_refs": [],
     }
     assert any("search of stored entries ran out of time" in limit for limit in packet["limits"])
@@ -59,7 +59,7 @@ def test_found_text_and_references_survive_compact_hook_and_private_audit(vault:
     recall_summary.attach(packet)
     compact = recall_summary.project(packet)
     assert compact["found"] == found
-    assert "found stored entries" in compact["user_summary"]
+    assert recall_summary._SUMMARY_FOUND in compact["user_summary"]  # noqa: SLF001
     assert any("may miss other phrasings" in limit and "Recent changes" in limit for limit in compact["limits"])
 
     rendered = hook._format_working_set_block(packet, 4000)
