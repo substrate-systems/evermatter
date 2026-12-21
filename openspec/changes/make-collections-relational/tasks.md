@@ -16,7 +16,7 @@
 
 - [x] 3.1 Red: save, title refusal with `ref:` repair, read set, relation naming, nesting and cycle, withheld part reads as absent, no cache across a revise, stale read set, revise refusal, SQL off.
 - [x] 3.2 Implement `records.save_view` (within the 32-view limit), view resolution in governed SQL discovery, the `options.view` route and manifest-load validation.
-- [x] 3.3 Project SQL views in inspect and describe: `sql` and `reads` only for a caller for whom the view compiles.
+- [x] 3.3 Project SQL views in inspect, describe and manifest page reads: `sql` and `reads` only for a caller from whom nothing in the vault is withheld, or who reads the host and every collection in `reads` whole.
 
 ## 4. Acceptance on real models
 
