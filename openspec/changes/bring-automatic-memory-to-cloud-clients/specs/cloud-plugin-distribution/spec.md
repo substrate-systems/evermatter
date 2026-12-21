@@ -2,7 +2,7 @@
 
 ### Requirement: Codex has a hooked Cloud edition
 
-The Cloud plugin build SHALL produce a `codex-hooks` edition: a Codex plugin with the Cloud MCP server, the Evermatter skills and a `hooks/hooks.json` that runs the canonical hook scripts with `--client codex --activation-mode mcp`, keeps state in the plugin data directory and names a Windows command. The release-synced plugin marketplace SHALL list it. Its package text SHALL NOT say that it has no lifecycle hooks.
+The Cloud plugin build SHALL produce a `codex-hooks` edition: a Codex plugin with the Cloud MCP server, the Evermatter skills and a `hooks/hooks.json` that runs the canonical hook scripts with `--client codex --activation-mode mcp`, keeps state in the plugin data directory and names a Windows command. This repository's Codex marketplace SHALL list it, and every install line SHALL pin a release. Its package text SHALL NOT say that it has no lifecycle hooks.
 
 #### Scenario: A fresh Codex session recalls on its own
 - **WHEN** a person installs only the `codex-hooks` edition, signs in, trusts its hooks and asks a question about their own work
@@ -22,15 +22,23 @@ The `openai` edition SHALL keep no hooks and pass the directory validation, whic
 
 ### Requirement: Antigravity has a Cloud plugin
 
-The Cloud plugin build SHALL produce an `antigravity` edition: an Agent Plugin with the Cloud MCP server in `mcp_config.json`, the Evermatter skills and a native `hooks.json`. Its `PreInvocation` hook SHALL inject the activation text once per new user input of a conversation, its `PostToolUse` hook SHALL run the Evermatter tool-result hook, and its `Stop` hook SHALL run the episode ask from the session state. The release-synced plugin marketplace SHALL list it.
+The Cloud plugin build SHALL produce an `antigravity` edition: an Agent Plugin with the Cloud MCP server in `mcp_config.json`, the Evermatter skills and a native `hooks.json`. Its `PreInvocation` hook SHALL inject the activation text once per new user input of a conversation, its `PostToolUse` hook SHALL run the Evermatter tool-result hook, and its `Stop` hook SHALL run the episode ask from the session state. Each release SHALL publish it as an archive.
 
 #### Scenario: Each person turn gets the activation text once
 - **WHEN** a conversation's turn makes three model calls for one user input
 - **THEN** the activation text is injected on the first call only
 
 #### Scenario: A new user input gets it again
-- **WHEN** the person sends a new message in the same conversation
+- **WHEN** the person sends a new message in the same conversation, even one identical to the previous message
 - **THEN** the activation text is injected once for that message
+
+### Requirement: Antigravity hooks keep state under the user's home directory
+
+The `antigravity` edition's hooks SHALL keep their state in one home under the user's home directory, which they resolve without an environment variable from the client.
+
+#### Scenario: A native hook writes its state
+- **WHEN** the edition's `PostToolUse` hook records a write
+- **THEN** the marker lands under that home and the plugin folder stays unchanged
 
 ### Requirement: Hooked Cloud editions guard against a second connection
 
