@@ -13,8 +13,10 @@ and a failure leaves the call's result as it was.
 
 A thread that starts or ends inside the window is named too. A thread that is still alive at the end and
 was born after the start snapshot is counted from its start. A thread that ends inside the window is read
-from a tally of the CPU that each exiting thread adds under its label (`install` hooks the thread start);
-what no label explains stays in `residual_cpu_ms`.
+from a short record of exits, one per thread, that each exiting thread adds (`install` hooks the thread
+start). A thread appears once in a sample: from its task line when the end snapshot still lists it, which
+happens for a moment after its exit is recorded, and from its record when it is gone. What no label explains
+stays in `residual_cpu_ms`.
 
 The sample describes CPU that overlapped the command. It does not prove that another thread
 delayed it.
@@ -27,6 +29,7 @@ import os
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -42,9 +45,8 @@ SLOW_COMMAND_SECONDS = 10.0
 #: Other threads named in one sample; the rest are counted as an omitted tail.
 MAX_OTHER_THREADS = 6
 LABEL_CHARS = 32
-#: Labels the exited-thread tally keeps; a thread with a new label past this adds to one shared bucket.
-MAX_EXIT_LABELS = 128
-OTHER_LABEL = "(other)"
+#: Exits the record keeps. An older exit drops out, and a sample whose window needed it says `partial`.
+MAX_EXITS = 1024
 
 SOURCE = "proc_task"
 COMPLETE, PARTIAL, UNAVAILABLE = "complete", "partial", "unavailable"
@@ -61,10 +63,19 @@ class _Snapshot(NamedTuple):
     tasks: dict[int, thread_roles.TaskStat] | None
     #: True when a task that is still there could not be read, so its CPU is not counted.
     incomplete: bool
-    #: Python thread name by native id at the read, for the threads that are gone by the end snapshot.
-    names: dict[int, str]
-    #: The exited-thread tally at the read: nanoseconds of CPU by (label, shared).
-    exited: dict[tuple[str, bool], int]
+    #: The number of the latest recorded thread exit at the read.
+    exit_seq: int
+
+
+class _Exit(NamedTuple):
+    """One thread's end, written by that thread: who it was and the whole CPU it used."""
+
+    seq: int
+    native_id: int
+    started_ticks: int  # With native_id, the thread's identity: Linux reuses ids.
+    name: str
+    shared: bool
+    cpu_ns: int
 
 
 class _Start(NamedTuple):
@@ -75,10 +86,12 @@ class _Start(NamedTuple):
 
 _lock = threading.Lock()
 _shared: _Snapshot | None = None
-# Held by a snapshot while it reads the task directory and the tally, so a thread's exit lands wholly before
-# or wholly after the read: a thread cannot be both counted from its task line and from the tally.
+# Held by a snapshot while it reads the task directory and the exit number, and by an exit while it adds its
+# record, so each record is wholly before or wholly after a snapshot. A thread's record comes before it leaves
+# the task directory, so a snapshot can hold both; the sample matches them by identity and counts the thread once.
 _exit_lock = threading.Lock()
-_exited: dict[tuple[str, bool], int] = {}
+_exits: deque[_Exit] = deque()
+_exit_seq = 0
 
 
 def _read_task(native_id: str) -> thread_roles.TaskStat:
@@ -110,26 +123,38 @@ def _snapshot() -> _Snapshot:
     with _exit_lock:
         taken, process_ns = time.monotonic(), time.process_time_ns()
         tasks, incomplete = _read_tasks()
-        exited = dict(_exited)
-    names = {thread.native_id: thread.name for thread in threading.enumerate() if thread.native_id is not None}
-    return _Snapshot(taken, process_ns, tasks, incomplete, names, exited)
+        exit_seq = _exit_seq
+    return _Snapshot(taken, process_ns, tasks, incomplete, exit_seq)
 
 
 def _note_exit(thread: threading.Thread) -> None:
-    """Add the CPU of a thread that is ending to the tally. Runs on that thread, so its own clock is its whole CPU."""
-    key = (label(thread.name), thread_roles.marked_shared())
+    """Record a thread that is ending. Runs on that thread, so its own clock is its whole CPU."""
+    global _exit_seq
+    native_id = threading.get_native_id()
+    try:
+        started_ticks = _read_task(str(native_id)).started_ticks
+    except (OSError, ValueError, IndexError):
+        return  # Without its start time it cannot be told from a task still listed; its CPU stays in the residual.
+    cpu_ns, shared = time.thread_time_ns(), thread_roles.marked_shared()
     with _exit_lock:
-        cpu_ns = time.thread_time_ns()
-        if key not in _exited and len(_exited) >= MAX_EXIT_LABELS:
-            key = (OTHER_LABEL, False)
-        _exited[key] = _exited.get(key, 0) + cpu_ns
+        _exit_seq += 1
+        _exits.append(_Exit(_exit_seq, native_id, started_ticks, thread.name, shared, cpu_ns))
+        while len(_exits) > MAX_EXITS:
+            _exits.popleft()
+
+
+def _exits_between(after: int, upto: int) -> tuple[list[_Exit], bool]:
+    """The recorded exits numbered after `after` up to `upto`, and whether some of them already dropped out."""
+    with _exit_lock:
+        found = [record for record in _exits if after < record.seq <= upto]
+    return found, len(found) < upto - after
 
 
 def install() -> bool:
-    """Tally the CPU of every thread that starts from now on and ends. Call before the serving threads start.
+    """Record the CPU of every thread that starts from now on and ends. Call before the serving threads start.
 
-    A thread that started earlier, or that is not a Python thread (a native library's pool), is not in the
-    tally and stays in the residual. False where /proc does not exist.
+    A thread that started earlier, or that is not a Python thread (a native library's pool), is not recorded
+    and stays in the residual. False where /proc does not exist.
     """
     return _ON_LINUX and thread_dump.watch_thread_exits(_note_exit)
 
@@ -191,6 +216,8 @@ def _sample(start: _Start, end: _Snapshot, command_native_id: int, command_ns: i
     names = {
         thread.native_id: thread.name for thread in threading.enumerate() if thread.native_id is not None
     }
+    exits, dropped = _exits_between(start.snapshot.exit_seq, end.exit_seq)
+    ended = {(record.native_id, record.started_ticks): record for record in exits}
     deltas: list[tuple[int, str, bool]] = []  # (cpu_ms, label, shared)
     counted_ticks = 0
     for native_id, task in end.tasks.items():
@@ -210,27 +237,35 @@ def _sample(start: _Start, end: _Snapshot, command_native_id: int, command_ns: i
             ticks = task.cpu_ticks  # Born after the start snapshot, so all of its CPU is inside the window.
         counted_ticks += max(ticks, 0)
         if ticks > 0:
-            thread_label = label(names.get(native_id) or task.os_name)
-            deltas.append((_ms(ticks), thread_label, thread_roles.is_shared(native_id, task.started_ticks)))
+            # A thread whose exit is recorded is still listed for a moment, and has already left
+            # `threading.enumerate`, so the record names it.
+            if (record := ended.get((native_id, task.started_ticks))) is not None:
+                deltas.append((_ms(ticks), label(record.name), record.shared))
+            else:
+                thread_label = label(names.get(native_id) or task.os_name)
+                deltas.append((_ms(ticks), thread_label, thread_roles.is_shared(native_id, task.started_ticks)))
     counted_ms = _ms(counted_ticks)
-    # A thread that ended inside the window has left /proc. The tally holds its whole CPU, so what it used before
-    # the start snapshot, which that snapshot read from its task line, is taken off: otherwise a long-lived
-    # thread that ends here would show all its life as this call's CPU.
-    before_the_window: dict[tuple[str, bool], int] = {}
-    for native_id, earlier in start.snapshot.tasks.items():
-        later = end.tasks.get(native_id)
-        if later is None or later.started_ticks != earlier.started_ticks:
-            key = (
-                label(start.snapshot.names.get(native_id) or earlier.os_name),
-                thread_roles.is_shared(native_id, earlier.started_ticks),
-            )
-            before_the_window[key] = before_the_window.get(key, 0) + earlier.cpu_ticks
-    for (exited_label, shared), total_ns in end.exited.items():
-        used_ns = total_ns - start.snapshot.exited.get((exited_label, shared), 0)
-        used_ns -= before_the_window.get((exited_label, shared), 0) * 1_000_000_000 // _TICKS_PER_SECOND
-        if (used_ms := round(used_ns / 1_000_000)) > 0:
+    # A thread that ended inside the window and is gone from /proc is read from its record, which holds its
+    # whole CPU. What it used before the start snapshot, which that snapshot read from its task line, is taken
+    # off: otherwise a long-lived thread that ends here would show all its life as this call's CPU.
+    gone_ns: dict[tuple[str, bool], int] = {}
+    for record in exits:
+        listed = end.tasks.get(record.native_id)
+        if listed is not None and listed.started_ticks == record.started_ticks:
+            continue  # Counted from its task line above; counting its record too would charge it twice.
+        earlier = start.snapshot.tasks.get(record.native_id)
+        if earlier is not None and earlier.started_ticks == record.started_ticks:
+            used_ns = record.cpu_ns - earlier.cpu_ticks * 1_000_000_000 // _TICKS_PER_SECOND
+        elif start.snapshot.incomplete:
+            continue  # It may be a thread whose earlier counters were among the unreadable ones.
+        else:
+            used_ns = record.cpu_ns
+        key = (label(record.name), record.shared)
+        gone_ns[key] = gone_ns.get(key, 0) + max(used_ns, 0)
+    for (gone_label, shared), total_ns in gone_ns.items():
+        if (used_ms := round(total_ns / 1_000_000)) > 0:
             counted_ms += used_ms
-            deltas.append((used_ms, exited_label, shared))
+            deltas.append((used_ms, gone_label, shared))
     deltas.sort(key=lambda item: item[0], reverse=True)
     command_ms = (command_ns - start.thread_ns) // 1_000_000
     process_ms = (end.process_ns - start.snapshot.process_ns) // 1_000_000
@@ -245,7 +280,7 @@ def _sample(start: _Start, end: _Snapshot, command_native_id: int, command_ns: i
         threads.append(entry)
     return {
         "source": SOURCE,
-        "coverage": PARTIAL if start.snapshot.incomplete or end.incomplete else COMPLETE,
+        "coverage": PARTIAL if start.snapshot.incomplete or end.incomplete or dropped else COMPLETE,
         "window_ms": window_ms,
         "resolution_ms": _ms(1),
         "command_cpu_ms": command_ms,

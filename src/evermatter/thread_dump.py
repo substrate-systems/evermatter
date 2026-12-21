@@ -95,6 +95,7 @@ def watch_thread_exits(callback: Callable[[threading.Thread], None]) -> bool:
     """Call `callback(thread)` on each thread's own OS thread as its run ends, for threads that start from now on.
 
     The callback runs after the thread's work, so `time.thread_time_ns()` there is the thread's whole CPU.
+    The thread's task is still listed in /proc then, and is gone only a moment later.
     One callback at a time; a failure in it is swallowed. Returns False where /proc does not exist.
     """
     global _on_exit

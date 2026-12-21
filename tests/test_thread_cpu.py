@@ -7,6 +7,7 @@ stands in only where the real one cannot be made to reuse a thread id or refuse 
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import os
 import threading
@@ -31,8 +32,8 @@ def isolated(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(thread_cpu, "_shared", None)
     monkeypatch.setattr(thread_cpu, "SLOW_COMMAND_SECONDS", 0.0)
-    # The tally and the exit hook are process-wide: a test starts with an empty tally and puts the hook back after.
-    monkeypatch.setattr(thread_cpu, "_exited", {})
+    # The exit record and the exit hook are process-wide: a test starts with an empty record and puts the hook back after.
+    monkeypatch.setattr(thread_cpu, "_exits", collections.deque())
     monkeypatch.setattr(thread_dump, "_on_exit", None)
     assert thread_cpu.install()
     call_ledger.reset_chain_cache()
@@ -184,9 +185,9 @@ def test_an_exited_thread_that_served_many_requests_keeps_the_shared_mark():
     assert by_label["store-reader"]["shared"] is True
 
 
-def test_the_tally_keeps_a_fixed_number_of_labels_and_pools_the_rest(monkeypatch):
-    """Thread names a label cut does not tame would otherwise grow the tally without bound."""
-    monkeypatch.setattr(thread_cpu, "MAX_EXIT_LABELS", 2)
+def test_the_exit_record_keeps_a_fixed_number_of_exits_and_says_partial_when_one_dropped(monkeypatch):
+    """A server that churns threads would otherwise grow the record without bound, or report a window it lost as whole."""
+    monkeypatch.setattr(thread_cpu, "MAX_EXITS", 2)
 
     def body():
         for name in ("helper-a", "helper-b", "helper-c", "helper-d"):
@@ -196,9 +197,65 @@ def test_the_tally_keeps_a_fixed_number_of_labels_and_pools_the_rest(monkeypatch
 
     sample = run_command(body)["sample"]
 
-    labels = {entry["label"] for entry in sample["threads"]}
-    assert labels == {"helper-a", "helper-b", thread_cpu.OTHER_LABEL}
-    assert sample["residual_cpu_ms"] < 100
+    assert {entry["label"] for entry in sample["threads"]} == {"helper-c", "helper-d"}
+    assert sample["coverage"] == "partial"
+
+
+def hold_exits_after_they_are_recorded(monkeypatch):
+    """Make each ending thread stay alive, listed in /proc, once its exit is recorded; return (recorded, release)."""
+    recorded, release = threading.Event(), threading.Event()
+
+    def record_then_wait(thread):
+        thread_cpu._note_exit(thread)
+        recorded.set()
+        assert release.wait(30)
+
+    monkeypatch.setattr(thread_dump, "_on_exit", record_then_wait)
+    return recorded, release
+
+
+def test_a_thread_whose_exit_is_recorded_but_still_listed_is_counted_once(monkeypatch):
+    """A thread writes its exit record and leaves /proc a moment later; a snapshot between read it as two threads."""
+    recorded, release = hold_exits_after_they_are_recorded(monkeypatch)
+    helper = threading.Thread(target=burn, args=(0.3,), name="warm-respawn-5")
+
+    def body():
+        helper.start()
+        assert recorded.wait(30)  # the end snapshot comes next, with the thread recorded and still listed
+        return "answer"
+
+    try:
+        sample = run_command(body)["sample"]
+    finally:
+        release.set()
+        helper.join()
+
+    entries = [entry for entry in sample["threads"] if entry["label"] == "warm-respawn"]
+    assert len(entries) == 1 and 250 <= entries[0]["cpu_ms"] < 500
+    # No tick is charged to two entries: what the threads were given cannot exceed what the process spent.
+    assert sum(entry["cpu_ms"] for entry in sample["threads"]) <= sample["process_cpu_ms"] + 3 * TICK_MS
+
+
+def test_a_thread_recorded_before_the_window_and_still_listed_does_not_take_a_later_thread_s_cpu(monkeypatch):
+    """A thread already recorded when the window opens left a start-time share that was taken off a later same-named thread."""
+    recorded, release = hold_exits_after_they_are_recorded(monkeypatch)
+    earlier = threading.Thread(target=burn, args=(0.3,), name="warm-respawn-5")
+    earlier.start()
+    assert recorded.wait(30)  # recorded and listed: the start snapshot will list it, its CPU already counted
+
+    def body():
+        monkeypatch.setattr(thread_dump, "_on_exit", thread_cpu._note_exit)
+        release.set()
+        earlier.join()
+        later = threading.Thread(target=burn, args=(0.2,), name="warm-respawn-6")
+        later.start()
+        later.join()
+        return "answer"
+
+    sample = run_command(body)["sample"]
+
+    entries = [entry for entry in sample["threads"] if entry["label"] == "warm-respawn"]
+    assert len(entries) == 1 and 150 <= entries[0]["cpu_ms"] < 400
 
 
 @pytest.mark.parametrize("command_thread", ["took-the-snapshot", "born-after-the-snapshot"])

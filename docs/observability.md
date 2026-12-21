@@ -526,11 +526,14 @@ It names the window and its source (`proc_task`), the command thread's CPU durin
 process CPU and up to six other threads with the largest positive CPU deltas. A thread that serves many
 requests, such as the collection store's, carries `shared`. A thread born after the start snapshot and still
 alive at the end counts from its start. A Python thread that starts and ends in the served process is
-named too: its entry holds the CPU of every thread of that label that ended inside the window, less what
-they had used by the start snapshot. `residual_cpu_ms` is the process CPU less all of these, the command
-thread's included, so it holds only CPU that no label explains, such as a native library's pool thread.
-Threads match on native id and start time, so a reused id is never charged the earlier thread's counters
-or marked `shared`. A label is the thread name
+named too: each ending thread records its own CPU, and one entry per label holds the CPU of the threads
+that ended inside the window and have left the process by the end snapshot, less what the start snapshot
+had read from them. A thread whose end is recorded can stay listed for a moment; the end snapshot then
+counts it from its task line and not from its record, so no thread is counted twice. The record keeps the
+last 1024 ends; a window that needed an older one reports `partial`. `residual_cpu_ms` is the process CPU
+less all of these, the command thread's included, so it holds only CPU that no label explains, such as a
+native library's pool thread. Threads match on native id and start time, so a reused id is never charged
+the earlier thread's counters or marked `shared`. A label is the thread name
 cut at its first dash-, underscore- or dot-separated part that holds a digit, at most 32 characters,
 so `maintenance-job-ab12cd` reads `maintenance-job`. `omitted_threads`
 counts the tail beyond six. `coverage` is `complete`, `partial` or `unavailable`; a missing figure is
