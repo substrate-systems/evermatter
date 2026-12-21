@@ -3,7 +3,8 @@
 Every save and request may ask the vault's one background slot for a build. What only these checks
 catch: a burst that runs a build per trigger, a shutdown held up by a build that is only waiting, a
 waiting build that records the first trigger's freshness key so the next request finds the index or
-catalogue stale again, and a cold index that waits out the gap although its requests have nothing to serve.
+catalogue stale again, a cold index that waits out the gap although its requests have nothing to serve,
+and a write whose rebuild waits for a recall, which is then answered from before the write.
 """
 
 from __future__ import annotations
@@ -15,11 +16,24 @@ from pathlib import Path
 
 import pytest
 from test_context_catalogue import _built, _page, _seed
+from test_relation_endpoints import _served
 
-from evermatter import context_catalogue, readiness, working_set_index, working_set_runtime
+from evermatter import (
+    commands,
+    context_catalogue,
+    context_views,
+    freshness,
+    readiness,
+    working_set_index,
+    working_set_runtime,
+)
+from evermatter.governance import principal
+from evermatter.vault import walk_vault_md
+from evermatter.writer_lease import invoke_command
 
 #: Short enough to keep the burst test quick, long enough to tell apart from the scheduling noise.
 WINDOW = 0.5
+OWNER = principal.owner_principal(surface="library")
 
 
 @pytest.fixture
@@ -297,3 +311,92 @@ def test_a_coalesced_catalogue_fold_records_the_newest_key_a_save_brought(vault:
     working_set_runtime.join_builds(vault)
 
     assert context_catalogue.ContextCatalogue(vault).freshness_stamp() == "third-save"
+
+
+#: A Records collection no recall has seen: the owner map lists it only once it is built from the write.
+COLLECTION = "Sourdough bakes"
+
+
+def _activate(root: Path) -> dict:
+    """The owner's next activation packet, as a recall reads it."""
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
+    with principal.request_scope(OWNER):
+        return invoke_command(command, root, turn="How did my last sourdough bake turn out?", max_chars=8000)
+
+
+def _listed_collections(packet: dict) -> set[str]:
+    return {item["title"] for item in packet["map"]["items"] if item["kind"] == "collection"}
+
+
+def _bake(call, day: str) -> dict:
+    return call("add_record", {
+        "collection": COLLECTION,
+        "item": {"loaf": "country loaf", "bake_date": day, "hydration_pct": 75},
+        "why": "The person bakes most weeks and compares loaves.",
+        "new_collection": {"natural_key": ["loaf", "bake_date"]},
+    })
+
+
+@pytest.fixture
+def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, builds):
+    """A vault served in a managed runtime as the service serves it, its index current and the owner's map held."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    root, call = _served(tmp_path, monkeypatch)
+    builds(WINDOW, root)
+    working_set_runtime.reset_caches_for_tests()
+    context_catalogue.reset_behind_for_tests()
+    with context_views._OWNER_MAPS_LOCK:
+        context_views._OWNER_MAPS.clear()
+    # The service's file watcher keeps this registry live; each write below publishes to it.
+    pages = [(str(page), freshness.stat_signature(page)) for page in walk_vault_md(root)]
+    freshness.seed(root, "vault", pages)
+    freshness.seed(root, "kb", [entry for entry in pages if Path(entry[0]).is_relative_to(root / "Knowledge Base")])
+    readiness.manage_runtime()
+    try:
+        for _turn in range(8):  # the first recalls build the index, the catalogue and then the map in the background
+            warm = _activate(root)
+            working_set_runtime.join_builds(root)
+            if context_views._OWNER_MAPS and not warm["map"]["stale"] and "index_stale" not in warm["generation"]:
+                break
+        assert not warm["map"]["stale"] and "index_stale" not in warm["generation"], warm["generation"]
+        assert COLLECTION not in _listed_collections(warm)
+        yield root, call
+    finally:
+        readiness.unmanage_runtime()
+
+
+def test_a_write_reaches_the_next_recall_with_no_recall_in_between(served) -> None:
+    """Only a recall used to ask for the rebuild a write needs, and that recall was answered from before the write.
+
+    So a person who saved and came back later was told the save was not there.
+    """
+    root, call = served
+
+    _bake(call, "2026-03-02")
+    working_set_runtime.join_builds(root)  # whatever the write scheduled has run; no recall asked for anything
+
+    after = _activate(root)
+    assert COLLECTION in _listed_collections(after)
+    assert not after["map"]["stale"] and "index_stale" not in after["generation"], after["generation"]
+
+
+def test_a_burst_of_writes_runs_one_index_build_per_window(served, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, call = served
+    window = 4 * WINDOW  # wider than the burst, so every write after the first finds the build still pending
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, str(window))
+    starts: list[float] = []
+    build = working_set_runtime._warm_index
+
+    def counted(*args) -> None:
+        starts.append(time.monotonic())
+        build(*args)
+
+    monkeypatch.setattr(working_set_runtime, "_warm_index", counted)
+    writes = 5
+    for day in range(1, writes + 1):
+        _bake(call, f"2026-03-{day:02d}")
+    working_set_runtime.join_builds(root)
+
+    assert 1 <= len(starts) < writes, starts
+    gaps = [later - earlier for earlier, later in pairwise(starts)]
+    assert not gaps or min(gaps) >= 0.9 * window, gaps

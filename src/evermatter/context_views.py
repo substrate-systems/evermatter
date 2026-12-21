@@ -1185,6 +1185,21 @@ _OWNER_MAPS: OrderedDict[tuple[Any, ...], tuple[tuple[Any, ...], _OwnerMap]] = O
 _OWNER_MAPS_LOCK = threading.Lock()
 
 
+@dataclass(frozen=True, slots=True)
+class _Asker:
+    """The newest owner request of one family: what a background pass needs to build that family's map again."""
+
+    caller: CallerView
+    purpose: str | None
+    map_chars: int
+    #: The request's principal: the pass runs on another thread, which has none.
+    who: Any
+
+
+#: The newest owner request of each family, bounded like `_OWNER_MAPS`, for the pass that follows an index build.
+_ASKERS: OrderedDict[tuple[Any, ...], _Asker] = OrderedDict()
+
+
 def _family_key(root: Path, caller: CallerView) -> tuple[Any, ...]:
     return (
         Path(root).absolute(), caller.binding, caller.domains_admitted, caller.projects_admitted,
@@ -1229,10 +1244,15 @@ def _served_map(
     exact = None if family is None else _exact_key(prepared, freshness_key, index_generation, metadata["conventions_hash"])
     held = None
     if family is not None:
+        asker = _Asker(caller, purpose, map_chars, principal_module.effective_principal())
         with _OWNER_MAPS_LOCK:
             held = _OWNER_MAPS.get(family)
             if held is not None:
                 _OWNER_MAPS.move_to_end(family)
+            _ASKERS[family] = asker
+            _ASKERS.move_to_end(family)
+            while len(_ASKERS) > CACHE_SIZE:
+                _ASKERS.popitem(last=False)
     hit = held is not None and held[0] == exact
     stale = held is not None and not hit and deferring
     with find_types.timing_span(timings, "working_set.map", source="cache" if held and (hit or stale) else "computed"):
@@ -1287,24 +1307,65 @@ def _schedule_refresh(
     """
     if family is None:
         return
-    who = principal_module.effective_principal()  # the pass runs on another thread, which has no principal
+    asker = _Asker(caller, purpose, map_chars, principal_module.effective_principal())
 
     def refresh() -> None:
-        started, cpu = time.perf_counter(), time.thread_time()
-        with principal_module.request_scope(who):
-            published = _refresh_owner_map(root, caller, purpose, freshness_key, map_chars, family)
-        log.info(
-            "owner map refresh: %.0f ms wall, %.0f ms thread cpu, published=%s",
-            (time.perf_counter() - started) * 1000.0, (time.thread_time() - cpu) * 1000.0, published,
-        )
+        _refresh_logged(root, asker, freshness_key, family)
 
     working_set_runtime._schedule_build(root, job=refresh, label="owner map", cold=cold)  # noqa: SLF001 - the vault's one build slot
+
+
+def follow_index_build(root: Path) -> None:
+    """Bring the catalogue and the owner maps of a vault to the activation index build that just landed.
+
+    A committed write schedules that build (`working_set_runtime.schedule_after_write`), so the recall after
+    it finds them current. Each runs as its own job in the vault's one slot, so it coalesces with the passes
+    requests schedule and keeps its gap. The maps are rebuilt for the newest owner request of each family
+    this process served: a pass with no request has no caller binding to key a map on.
+    """
+    root = Path(root).absolute()
+    context_catalogue.follow_index_build(root)
+    with _OWNER_MAPS_LOCK:
+        if not any(family[0] == root for family in _ASKERS):
+            return
+
+    def refresh() -> None:
+        index = working_set_index.WorkingSetIndex(root)
+        try:
+            # Read when the pass runs: a later index build may have recorded a newer key.
+            freshness_key = index.freshness_stamp()
+        finally:
+            index.close()
+        with _OWNER_MAPS_LOCK:
+            askers = [(family, asker) for family, asker in reversed(_ASKERS.items()) if family[0] == root]
+        for family, asker in askers:
+            foreground_priority.check_cancelled()
+            _refresh_logged(root, asker, freshness_key, family)
+
+    working_set_runtime._schedule_build(root, job=refresh, label="owner map")  # noqa: SLF001 - the vault's one build slot
+
+
+def _refresh_logged(root: Path, asker: _Asker, freshness_key: str, family: tuple[Any, ...]) -> None:
+    started, cpu = time.perf_counter(), time.thread_time()
+    with principal_module.request_scope(asker.who):
+        published = _refresh_owner_map(root, asker.caller, asker.purpose, freshness_key, asker.map_chars, family)
+    log.info(
+        "owner map refresh: %.0f ms wall, %.0f ms thread cpu, published=%s",
+        (time.perf_counter() - started) * 1000.0, (time.thread_time() - cpu) * 1000.0, published,
+    )
 
 
 def _refresh_owner_map(
     root: Path, caller: CallerView, purpose: str | None, freshness_key: str, map_chars: int, family: tuple[Any, ...],
 ) -> bool:
     """Fold the catalogue to the vault and rebuild the owner map from it; True when it was published."""
+    _state, index, index_stale = working_set_runtime.ensure_index(root, freshness_stamp=freshness_key)
+    if index is not None:
+        index.close()
+    if index_stale:
+        # Skipped, not brought current here: a request that scheduled this pass may still read the index, and
+        # the build `ensure_index` just scheduled publishes the map when it lands (`follow_index_build`).
+        return False
     prepared = _prepare(
         root, MAP_REF, caller, purpose, freshness_key, fold=context_catalogue.FOLD_BACKGROUND, keyed=True
     )
@@ -1321,6 +1382,10 @@ def _refresh_owner_map(
         exact = _exact_key(
             prepared, freshness_key, index_generation, activation_conventions.load_conventions(root).conventions_hash
         )
+        with _OWNER_MAPS_LOCK:
+            held = _OWNER_MAPS.get(family)
+        if held is not None and held[0] == exact:
+            return False  # an earlier pass already built the map for this key
         world = _world(catalogue, caller, yielding=True)
         foreground_priority.yield_in_bulk()  # the build holds no lock a request waits on; `_owner_map` sorts every row next
         foreground_priority.check_cancelled()

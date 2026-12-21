@@ -2167,6 +2167,28 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
     )
 
 
+def follow_index_build(root: Path) -> None:
+    """Fold the catalogue to the activation index build that just landed, as the catalogue's own job in the slot.
+
+    The fold reads the key the index records when it runs, since a later build may have recorded a newer one.
+    A catalogue that has no sidecar yet is left to the first request that reads it.
+    """
+    if disabled() or not sidecar_path(root).exists():
+        return
+
+    def fold() -> None:
+        index = working_set_index.WorkingSetIndex(root)
+        try:
+            freshness_stamp = index.freshness_stamp()
+        finally:
+            index.close()
+        _state, catalogue, _unlisted = ensure_unlisted(root, freshness_stamp=freshness_stamp, fold=FOLD_BACKGROUND)
+        if catalogue is not None:
+            catalogue.close()
+
+    working_set_runtime._schedule_build(root, job=fold, label="context catalogue")
+
+
 def _fold_all(root: Path, freshness_stamp: str, reason: str) -> dict[str, Any]:
     """One signature diff of the whole KB against the stored rows, with blocking graph proofs.
 
