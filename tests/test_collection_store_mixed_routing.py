@@ -3,11 +3,13 @@
 import json
 
 import pytest
+from test_collection_store_service import call as served_call
 from test_collection_store_service import service as service
+from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
-from test_incident_records_routing import _routed_state
+from test_incident_records_routing import METHOD, METHOD_REF, _routed_state, _write_method_page
 
 from evermatter import (
     collection_claims,
@@ -17,11 +19,12 @@ from evermatter import (
     record_governance,
     records,
     records_disposition,
+    semantic_writes,
     working_set_state,
 )
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import authority
+from evermatter.collection_store import authority, runtime
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.plan_memory import plan_memory
@@ -333,3 +336,49 @@ def test_unknown_store_inventory_is_unavailable_to_unissued_or_remote_principals
         record_governance.inventory_collections(mixed.root)
     assert refused.value.code == "COLLECTION_STORE_UNAVAILABLE"
     assert CID not in str(refused.value) and manifest_path() not in str(refused.value)
+
+
+# A failure note of the widget app's project names this collection, and its capture method by path.
+_DECLARES_FAILURES = (
+    "lifecycle: active\nclaims:\n  terms: [widget, panel]\n"
+    "  match:\n    type: [failure]\n    project: [widget-app]\n"
+    f"capture:\n  method: \"{METHOD}\"\n"
+)
+
+
+@pytest.mark.parametrize("service", [sqlite_text().replace("lifecycle: active\n", _DECLARES_FAILURES)],
+                         indirect=True, ids=["declares-failures"])
+def test_a_save_in_a_file_vault_routes_to_the_store_collection_that_declares_it(service):
+    """A save in a file vault runs with no store writer bound, yet the store keeps the declaring collection.
+
+    Defect: routing read the store collection's projected manifest unbound, found it unlike the
+    stored one and dropped the collection, so the save got no route.
+    """
+    root = service.root
+    _write_method_page(root)
+    with request_scope(owner_principal(surface="mcp")):
+        runtime._SERVERS[root].call(lambda: due_state.reconcile(root))
+    saved = served_call(root, "remember", title="Widget panel froze on load", note_type="failure",
+                        projects=["widget-app"], tags=["widget-app", "failure"],
+                        content="## Observations\n\n- [failure] The panel froze on load. #widget-app\n",
+                        relation_disposition="reviewed_none", relation_review_reason="a first report")
+    routing = saved.get("records_routing") or {}
+    assert routing.get("collection") == manifest_path()
+    assert routing.get("method") == {"title": "Dock capture method", "read_ref": METHOD_REF}
+
+
+def test_a_route_under_a_bound_writer_names_the_capture_method(mixed):
+    """A route the store's writer decides must ask that writer inside its authorization scope.
+
+    Defect: the method check read the writer's operation after the scope closed, failed, and
+    dropped the whole route.
+    """
+    path = manifest_path().replace("Work", "Legacy")
+    manifest = mixed.root / path
+    manifest.write_text(manifest.read_text().replace("lifecycle: active\n", _DECLARES_FAILURES))
+    _write_method_page(mixed.root)
+    state = _routed_state(mixed.root)
+    with preview_store(mixed.root, mixed.handle):
+        routed = semantic_writes._records_routing(mixed.root, state)
+    assert routed is not None and routed["collection"] == path
+    assert routed["method"] == {"title": "Dock capture method", "read_ref": METHOD_REF}
