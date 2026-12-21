@@ -279,8 +279,9 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
                 "answering; a skill's result says how to follow it.",
  'slice_empty': 'Map and slice cover compiled material only. Use `search_memory` for captured '
                 'Sources; an empty slice is not proof of absence.',
- 'task_read': 'Use `read_page` to open a read ref from the task context before relying on it. Read '
-              'its scope and exclusions before applying it within existing authority.',
+ 'task_read': 'If you need a lead from the task context, open its read ref with `read_page` before '
+              'relying on it. Check its scope and exclusions before applying it within existing '
+              'authority.',
  'task_refresh': 'Recall ran out of time before it finished its context. Call `recall_context` '
                  'again with the same turn and `trigger` set to `task_refresh`.',
  'unfinished': 'Recall did not finish searching and found no lead. Use `search_memory` with the '
@@ -3777,12 +3778,17 @@ def _format_task_context(block: object, max_chars: int, slice_block: object = No
 
 def _stance_is_held(block: object, last_generation: str) -> bool:
     """Whether the caller already holds this stance generation: the service says so (`unchanged`), or the hook's
-    own record names the ready block's generation."""
+    own record names the rendered block's generation."""
     if not isinstance(block, dict):
         return False
     if block.get("state") == "unchanged":
         return True
-    return block.get("state") == "ready" and bool(block.get("generation")) and block["generation"] == last_generation
+    # nosemgrep: ep-word-membership -- closed stance states with lines that the caller can hold
+    return (
+        block.get("state") in ("ready", "partial")
+        and bool(block.get("generation"))
+        and block["generation"] == last_generation
+    )
 
 
 #: The service already bounds the stance to the vault's `budgets.stance_max_chars`; this is the most a vault may set
@@ -3798,9 +3804,18 @@ def _format_stance_block(block: object, last_generation: str = "", max_chars: in
     The stance has its own bound beside the working set's, as the skills block has, so it takes nothing from the
     map's or the turn's room.
     """
+    if not isinstance(block, dict):
+        return "", True
+    # The service bounds the lines and references. The state and count are framing beside that bound.
+    tail = f"- stance: {block['omitted']} more not shown." if block.get("omitted") else ""
     if _stance_is_held(block, last_generation):
-        return _STANCE_HELD, True
-    if not isinstance(block, dict) or block.get("state") != "ready":
+        held = _STANCE_HELD
+        if block.get("reason") == "truncated":
+            held = "- stance (unchanged, truncated): use the global lines and references already held."
+            held = "\n".join(filter(None, (held, tail)))
+        return held, True
+    state = block.get("state")
+    if state not in ("ready", "partial"):  # nosemgrep: ep-word-membership -- closed stance states that carry lines
         return "", True
     lines = []
     for item in block.get("items") or ():
@@ -3808,17 +3823,12 @@ def _format_stance_block(block: object, last_generation: str = "", max_chars: in
         if item.get("review_due"):
             text += f" (review due {item['review_due']})"
         lines.append(_packet_line("stance", text, str(item.get("ref") or "")))
-    # The service's bound covers the lines, not this count, so the count stays outside the cap, as for skills.
-    tail = f"- stance: {block['omitted']} more not shown." if block.get("omitted") else ""
-    kept, used = [], 0
-    for line in lines:
-        if used + len(line) + (1 if kept else 0) > max_chars:
-            break
-        kept.append(line)
-        used += len(line) + (1 if len(kept) > 1 else 0)
-    if len(kept) != len(lines):
+    for item in block.get("overflow_refs") or ():
+        lines.append(_packet_line("stance (more)", item["title"], item["ref"]))
+    if sum(map(len, lines)) + max(0, len(lines) - 1) > max_chars:
         return "", False
-    return "\n".join([*kept, *([tail] if tail else [])]), True
+    note = "- stance (partial, truncated)" if state == "partial" else ""
+    return "\n".join(line for line in (note, *lines, tail) if line), True
 
 
 #: The service already bounds the block to the vault's `budgets.skills_max_chars`; this is the most a vault may set
@@ -4157,12 +4167,19 @@ def _next_action_text(packet: dict, room: int) -> str:
 _STANDING_RULES_MAX_CHARS = 8000
 
 
+def _verdict_marker(item: dict) -> str:
+    verdict = " ".join(str(item.get("verdict") or "").split())
+    return f" (verdict {verdict})" if verdict else ""
+
+
 def _rule_line(item: dict) -> str:
     """One rule in force and the entry it replaced, written exactly as the service's `standing_rules.item_line` counts them."""
     # nosemgrep: ep-word-set -- the standing-rules block's closed wire fields
     date, title, text, ref = (" ".join(str(item.get(key) or "").split()) for key in ("date", "title", "text", "ref"))
     dated = f"{date}, " if date else ""
-    line = f"- rule ({dated}{title}): {text} [{ref}]"
+    due = " ".join(str(item.get("review_due") or "").split())
+    marker = f" (review due {due})" if due else ""
+    line = f"- rule ({dated}{title}): {text}{marker}{_verdict_marker(item)} [{ref}]"
     replaced = item.get("replaced")
     if isinstance(replaced, dict) and replaced.get("text"):
         # nosemgrep: ep-word-set -- the standing-rules block's closed wire fields
@@ -4170,7 +4187,7 @@ def _rule_line(item: dict) -> str:
         was = f" ({was_date})" if was_date else ""
         others = replaced.get("more")
         more = f" (+{others} more)" if isinstance(others, int) and others > 0 else ""
-        line += f"\n  replaced{was}: {was_text} [{was_ref}]{more}"
+        line += f"\n  replaced{was}: {was_text}{_verdict_marker(replaced)} [{was_ref}]{more}"
     return line
 
 
@@ -4231,6 +4248,52 @@ def _format_standing_rules_block(block: object) -> str:
     return "\n".join([header, *lines, *tail, *([note] if note else [])])
 
 
+def _found_item_line(item: dict) -> str:
+    """Mirror the service's bounded line. The standalone hook cannot import it."""
+    # nosemgrep: ep-word-set -- the found block's closed wire fields
+    title, page, text, ref, date, due = (
+        " ".join(str(item.get(key) or "").split()) for key in ("title", "page_ref", "text", "ref", "date", "review_due")
+    )
+    dated = f" ({date})" if date else ""
+    marker = f" (review due {due})" if due else ""
+    return f"- {title}{dated} [{page}] — {text}{marker}{_verdict_marker(item)} [{ref}]"
+
+
+def _found_overflow_line(refs: list[dict], omitted: int, name: str) -> str:
+    """Mirror the service's bounded references and count."""
+    if not refs:
+        return f"- {name} not shown — {omitted} more"
+    shown = []
+    for item in refs:
+        # nosemgrep: ep-word-set -- the found block's closed reference fields
+        title, page, ref = (" ".join(str(item.get(key) or "").split()) for key in ("title", "page_ref", "ref"))
+        shown.append(f"{title} [{page}] [{ref}]")
+    more = f" (+{omitted} more)" if omitted else ""
+    return f"- {name} not shown — {', '.join(shown)}{more}"
+
+
+def _format_found_block(block: object) -> str:
+    """Render the coverage and each independently bounded list beside the working set."""
+    if not isinstance(block, dict) or not block.get("state") or not block.get("search"):
+        return ""
+    status = f"{block['state']}, search: {block['search']}"
+    if reason := block.get("reason"):
+        status += f", reason: {reason}"
+    if "pending" in block:
+        status += f", pending writes: {'yes' if block['pending'] else 'no'}"
+    lines = [_packet_line(f"found ({status})", str(block.get("about") or ""), "")]
+    # nosemgrep: ep-word-set -- found has two fixed wire lists with independent bounds
+    for name in ("rules", "units"):
+        items = block.get(name) or []
+        if items:
+            lines.extend([f"- found {name}:", *(_found_item_line(item) for item in items)])
+        refs = block.get(f"{name}_overflow_refs") or []
+        omitted = block.get(f"{name}_omitted") or 0
+        if refs or omitted:
+            lines.append(_found_overflow_line(refs, omitted, name))
+    return "\n".join(lines)
+
+
 def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, last_stance: str = "") -> tuple[str, bool, bool, bool]:
     """Keep reset and standing data before optional routes, with one supplied move last.
 
@@ -4278,12 +4341,13 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     positions_text = _format_positions_block(packet.get("positions"))
     rules_text = _format_standing_rules_block(packet.get("standing_rules"))
+    found_text = _format_found_block(packet.get("found"))
     # The positions lead, after the fixed protocol reset, as they lead the service's response. Replays of that response
     # on a leading yes/no question opened every first answer with the person's position when its block came first,
     # and in 1 of 8 when it came last. Do not move it back. The rules in force follow them, as in the response.
     parts = (
         reset, positions_text, rules_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
-        current, action,
+        current, found_text, action,
     )
     return "\n".join(part for part in parts if part), complete, stance_complete, shown
 
@@ -5729,7 +5793,11 @@ def _fetch_context(
                         _state_core().unlink_nudge_file(generation_path)
                 except (AttributeError, OSError, ValueError):
                     pass
-            if block and stance_complete and stance_path is not None and (packet.get("stance") or {}).get("state") == "ready":
+            # nosemgrep: ep-word-membership -- closed stance states that the hook can acknowledge
+            if (
+                block and stance_complete and stance_path is not None
+                and (packet.get("stance") or {}).get("state") in ("ready", "partial")
+            ):
                 try:
                     _write_activation_value(stance_path, str(packet["stance"].get("generation") or ""))
                 except (AttributeError, OSError, ValueError):

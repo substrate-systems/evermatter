@@ -2813,6 +2813,17 @@ def status(vault_root: Path | None) -> dict[str, Any]:
     return _status(vault_root, table="semantic_upserts")
 
 
+def semantic_publication_pending(vault_root: Path, *, deadline: float | None = None) -> bool:
+    """Whether an embedding write is waiting in the durable queue."""
+    if not store_path(vault_root).exists():
+        return False
+    conn = _connect_readonly(vault_root, deadline=deadline)
+    try:
+        return conn.execute("SELECT 1 FROM semantic_upserts LIMIT 1").fetchone() is not None
+    finally:
+        conn.close()
+
+
 def semantic_debt_status(vault_root: Path | None) -> dict[str, Any]:
     """Read first-enqueue age without creating state or disguising read failures."""
     unknown = {"state": "unknown", "count": None, "oldest_age_seconds": None,

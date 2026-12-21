@@ -107,7 +107,7 @@ def _limit(root: Path) -> int:
 
 def compile_block(
     root: Path, caller: Any, *, reach: Collection[str], turn: str, focus: str, snapshot: Any,
-    today: date | None = None, discovery_gap: str | None = None,
+    today: date | None = None, discovery_gap: str | None = None, rules: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The current position units on the `reach` page paths that this caller may see, ranked for the turn.
 
@@ -115,10 +115,12 @@ def compile_block(
     only the pages it was given, so it is `unavailable` when it was given none and `partial` otherwise, never
     `empty`. Every outcome is pinned for terminal egress, so an empty or unavailable block reaches the wire with
     its own state and reason.
+
+    `rules` is the earlier standing-rules block of the same reply. Both blocks spend the same page text bound.
     """
     block, served, counted = _compile(
         root, caller, reach=reach, query=f"{turn}\n{focus}", snapshot=snapshot, today=today or date.today(),
-        discovery_gap=discovery_gap,
+        discovery_gap=discovery_gap, rules=rules,
     )
     _pin(root, caller, block, served, counted)
     return block
@@ -138,7 +140,7 @@ def framed_elsewhere(page: Any, types: note_types.Basis) -> bool:
 
 def _compile(
     root: Path, caller: Any, *, reach: Collection[str], query: str, snapshot: Any, today: date,
-    discovery_gap: str | None = None,
+    discovery_gap: str | None = None, rules: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """The block, the units it serves in full, and the units it only counts."""
     limit = _limit(root)
@@ -204,6 +206,14 @@ def _compile(
     page_bounds = {} if full_access else egress.page_text_bounds(
         root, {item.path for item, _review_due in current.items}, purpose=caller.purpose,
     )
+    page_spent: dict[str, int] = {}
+    if page_bounds and rules is not None:
+        from . import standing_rules
+
+        for unit in standing_rules.pinned_prose(root, caller, rules):
+            path = unit["provenance"]["path"]
+            if page_bounds.get(path) is not None:
+                page_spent[path] = page_spent.get(path, 0) + len(unit["text"])
 
     def line(item: working_set.LaneItem, review_due: str | None, _room: int | None) -> list[tuple[dict[str, Any], list, list]]:
         entry = {"ref": item.ref, "text": item.text, "title": item.title}
@@ -215,6 +225,7 @@ def _compile(
 
     filled = fill(
         ranked(current.items, query, page_dates, order), line, limit=limit, page_bounds=page_bounds, chars=chars,
+        page_spent=page_spent,
     )
     block = _empty()
     block.update(items=filled.items, overflow_refs=filled.overflow_refs, omitted=filled.omitted)
@@ -249,6 +260,7 @@ def fill(
         list[tuple[dict[str, Any], list[working_set.LaneItem], list[working_set.LaneItem]]],
     ],
     *, limit: int, page_bounds: Mapping[str, int | None], chars: Callable[[Mapping[str, Any]], int],
+    page_spent: Mapping[str, int] | None = None,
 ) -> Filled:
     """Whole lines in rank order within `limit` and each page's text bound, then refs within `limit`.
 
@@ -257,7 +269,10 @@ def fill(
     after the unit's own text, or None when the page has no bound. The first choice that fits `chars` within `limit`
     is served, and every unit it serves is charged to its page's bound.
     """
-    remaining = dict(page_bounds)
+    remaining = {
+        path: None if bound is None else bound - (page_spent or {}).get(path, 0)
+        for path, bound in page_bounds.items()
+    }
     filled = Filled()
     leftover: list[working_set.LaneItem] = []
     unnamed: list[working_set.LaneItem] = []
@@ -343,31 +358,46 @@ def pin(
     _pin(root, caller, block, served, counted, name=name)
 
 
+def pinned(
+    root: Path, caller: Any, block: dict[str, Any] | None, *, name: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """Look up the unit shapes for this exact block of the invocation."""
+    held = principal.invocation_served()
+    if held is None or not isinstance(block, dict):
+        return None
+    return held.get((name, str(root), caller.binding, _digest(block)))
+
+
 def guard_block(
     root: Path, caller: Any, block: dict[str, Any], *, name: str = "positions",
     prose: Callable[[Mapping[str, Any]], int] | None = None,
     empty: Callable[[Mapping[str, Any] | None], dict[str, Any]] | None = None,
+    rules: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Restore this invocation's block and decide its complete unit prose at terminal egress.
 
     A unit that is no longer released fails the block, also one that the block only counts: a count says it exists.
     Another block of units shares this guard under its own `name`. `prose` counts the entries of `served` that are
     prose rather than refs (the items, by default), and `empty` builds the block that a failure serves, from the
-    pinned block when there is one.
+    pinned block when there is one. When given, `rules` is the standing-rules block that already passed its guard.
     """
     fail = empty or (lambda _pinned: _empty("unavailable"))
-    held = principal.invocation_served()
-    pinned = None if held is None or not isinstance(block, dict) else held.get(
-        (name, str(root), caller.binding, _digest(block)),
-    )
-    if pinned is None:
+    original = pinned(root, caller, block, name=name)
+    if original is None:
         return fail(None)
-    block, served, counted = pinned
+    block, served, counted = original
     decided = copy.deepcopy([*served, *counted])
     if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, decided, purpose=caller.purpose, whole_pages=True)):
         return fail(block)
     lines = (prose or (lambda kept: len(kept.get("items", ()))))(block)
-    if not _within_page_bounds(root, caller, lines, served, {unit["provenance"]["path"] for unit in counted}):
+    prior: Sequence[Mapping[str, Any]] = ()
+    if (served or counted) and rules is not None:
+        from . import standing_rules
+
+        prior = standing_rules.pinned_prose(root, caller, rules)
+    if not _within_page_bounds(
+        root, caller, len(prior) + lines, [*prior, *served], {unit["provenance"]["path"] for unit in counted},
+    ):
         return fail(block)
     return copy.deepcopy(block)
 

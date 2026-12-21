@@ -55,10 +55,11 @@ class Current:
     expired: int = 0
     #: The days on which a unit's currency changes without a write.
     boundaries: list[date] = field(default_factory=list)
+    expired_items: list[working_set.LaneItem] = field(default_factory=list)
 
 
 #: The states of `Admitted.replacements`: the walk retired this caller's cross-page replaced units, the caller's
-#: access does not allow the walk, or the walk could not prove its coverage.
+#: access or an unreadable relation prevents a complete check, or the walk could not prove its coverage.
 REPLACEMENTS_CHECKED = "checked"
 REPLACEMENTS_UNCHECKED = "unchecked"
 REPLACEMENTS_UNPROVEN = "unproven"
@@ -76,15 +77,17 @@ class Admitted:
     pairs: tuple[tuple[str, str, working_set.LaneItem], ...] = ()
 
 
-def _authored_edges(readable: Iterable[tuple[Any, dict[str, Any]]]) -> set[tuple[str, str]]:
+def _authored_edges(
+    document: semantic_units.SemanticUnitDocument,
+    readable: Iterable[tuple[semantic_units.SemanticUnit, dict[str, Any]]],
+) -> set[tuple[str, str]]:
     """Each `(successor, predecessor)` that the page's own text may name, as stored refs. A target's page part is not
     read, so this can hold an edge too many; `annotate` decides which pairs are real."""
     return {
-        (context_refs.stored(unit.unit_ref), context_refs.stored(semantic_units._anchored_unit_ref(  # noqa: SLF001
-            unit.unit_ref.rpartition("#")[0], anchor.removeprefix("^"),
-        )))
+        (context_refs.stored(unit.unit_ref), context_refs.stored(resolved.unit_ref))
         for unit, provenance in readable for target in provenance["supersedes_targets"]
         if (anchor := working_set_currency.target_anchor(str(target))[1])
+        and (resolved := document.resolve_fragment(anchor).unit) is not None and resolved.unit_ref
     }
 
 
@@ -92,12 +95,14 @@ def admit(
     root: Path, caller: Any, paths: Iterable[str], accepts: Callable[[Any], bool],
     units: Callable[[Any], bool] | None = None,
     *, release_groups: Mapping[str, str] | None = None, keep_unproven: bool = False, with_pairs: bool = False,
+    include_entities: bool = False,
 ) -> tuple[tuple[working_set.LaneItem, ...], lifecycle_statuses.Basis] | Admitted:
     """The units that pass unit admission, from the pages `accepts` takes and, when given, the units `units` takes.
 
     A hidden unit changes nothing downstream: it is not counted, hashed or ordered. An index narrows `paths`
     to marked, admitted pages, so activation never walks the corpus. A block can keep its existing prose
     admission groups while sharing one currency lookup for their units.
+    `include_entities` uses governed eligibility, which admits live, eligible Entity pages alongside compiled pages.
 
     By default an unproven cross-page replacement walk raises `CurrencyUnavailable`. `keep_unproven` returns the
     units unretired instead, marked `unproven`; `with_pairs` adds the same-page pairs that `annotate` resolved.
@@ -112,12 +117,13 @@ def admit(
     source_hashes: dict[str, str] = {}
     admitted_pages = {}
     wanted: set[tuple[str, str]] = set()
+    unchecked: set[tuple[str, str]] = set()
     for path in sorted(paths):
         request_budget.checkpoint()
         source, guard = vault.read_guarded_text(root, root / path)
         guards[path] = guard
         page = semantic_contract.build_page_state(root, path, source)
-        if not page.eligible_compiled or not accepts(page):
+        if not (page.eligible_governed if include_entities else page.eligible_compiled) or not accepts(page):
             continue
         # Page supersession is an existing authored lifecycle signal, including legacy pages.
         if page.frontmatter.get("superseded_by"):
@@ -137,18 +143,26 @@ def admit(
     for path, page in admitted_pages.items():
         request_budget.checkpoint()
         document = documents.get(path, page.document)
+        documents[path] = document
         relations = page.definitions.snapshots["relations"].typed if page.definitions is not None else None
-        readable = [
-            (unit, currency_boundary.unit_provenance(unit, registry=relations))
-            for unit in document.units if unit.unit_ref and not document.has_errors_in(unit)
-        ]
+        readable = []
+        for unit in document.units:
+            text_readable, relations_readable = document.recall_readability(unit)
+            if not text_readable:
+                continue
+            provenance = currency_boundary.unit_provenance(unit, registry=relations)
+            if unit.verdict:
+                provenance["verdict"] = unit.verdict
+            readable.append((unit, provenance))
+            if not relations_readable:
+                unchecked.add((path, unit.unit_ref))
         asked = {unit.unit_ref for unit, _provenance in readable if units is None or units(unit)}
         wanted.update((path, reference) for reference in asked)
         # Only an edge that touches an asked unit brings in its other end, so a page's other corrections stay out.
         asked_stored = {context_refs.stored(reference) for reference in asked}
         edge_ends: set[str] = set()
         if units is not None:
-            edges = _authored_edges(readable) | {
+            edges = _authored_edges(document, readable) | {
                 (context_refs.stored(source), context_refs.stored(target)) for source, target in stored_edges.get(path, ())
             }
             edge_ends.update(source for source, target in edges if target in asked_stored)
@@ -178,7 +192,9 @@ def admit(
         admitted.extend(item for item, verdict in zip(group_items, verdicts, strict=True) if verdict == egress.UNIT_KEPT)
     vault.recheck_path_guards(root, (guards[path] for path in {item.path for item in admitted}))
     basis = lifecycle_statuses.Basis(root)
-    annotated, pairs = working_set_currency.annotate(admitted, status_basis=basis, visible=caller.visible, pairs=True)
+    annotated, pairs = working_set_currency.annotate(
+        admitted, status_basis=basis, visible=caller.visible, pairs=True, documents=documents,
+    )
     current = tuple(item for item in annotated if (item.path, item.ref) in wanted)
     detailed = keep_unproven or with_pairs
 
@@ -196,8 +212,12 @@ def admit(
 
     if not check_replacements:
         return answer(current, REPLACEMENTS_UNCHECKED)
+    checked = (
+        REPLACEMENTS_UNCHECKED if any((item.path, item.ref) in unchecked for item in admitted)
+        else REPLACEMENTS_CHECKED
+    )
     if not node_keys:
-        return answer(current, REPLACEMENTS_CHECKED)
+        return answer(current, checked)
     predecessors = {
         node_keys[item.path, item.ref]: (item.path, source_hashes[item.path]) for item in current
         if (ordering := basis.ordering(item.lifecycle, path=item.path)) is not None and ordering.live
@@ -211,7 +231,19 @@ def admit(
         replace(item, lifecycle=working_set_currency.SUPERSEDED)
         if node_keys[item.path, item.ref] in replaced else item
         for item in current
-    ), REPLACEMENTS_CHECKED)
+    ), checked)
+
+
+def recorded_text(item: working_set.LaneItem) -> dict[str, Any]:
+    """Keep the author's verdict beside the claim without rewriting its text."""
+    entry = {"text": item.text}
+    if verdict := item.provenance.get("verdict"):
+        entry["verdict"] = verdict
+    return entry
+
+
+def verdict_marker(item: Mapping[str, Any]) -> str:
+    return f" (verdict {item['verdict']})" if item.get("verdict") else ""
 
 
 def served_categories(unit: semantic_units.SemanticUnit) -> tuple[str, ...]:
@@ -242,6 +274,7 @@ def current(admitted: Iterable[working_set.LaneItem], basis: lifecycle_statuses.
         history, review_due = working_set_currency.state(item, today=today, status_basis=basis)
         if history:
             now.expired += 1
+            now.expired_items.append(item)
             continue
         now.items.append((item, review_due))
     return now

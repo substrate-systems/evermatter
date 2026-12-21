@@ -40,6 +40,7 @@ from evermatter import (
     capture_sweep,
     commands,
     context_catalogue,
+    context_refs,
     context_views,
     domain_profile_selection,
     domain_profiles,
@@ -1229,6 +1230,14 @@ def test_the_hook_renders_each_served_profile_line_whole_beside_an_unchanged_wor
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PROFILES", "off")
     working_set_runtime.reset_caches_for_tests()
     off = _activate(profiles_vault, GAMES_TURN)
+    # `found` leaves out a unit whose text the profile block carries, so it may lose those units and no others.
+    profile_refs = {context_refs.stored(line["ref"]) for entry in on["domain_profiles"]["profiles"] for line in entry["lines"]}
+    on_found, off_found = (
+        {context_refs.stored(item["ref"]) for name in ("rules", "units") for item in packet["found"][name]}
+        for packet in (on, off)
+    )
+    assert not on_found & profile_refs and off_found - on_found and off_found - on_found <= profile_refs
+    on, off = ({key: value for key, value in packet.items() if key != "found"} for packet in (on, off))
     # A ceiling the working set just fits: a profile charged to it would have to push the map or the slice out.
     cap = len(hook._format_map_with_slice(off, 4000, "")[0])
 

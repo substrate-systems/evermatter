@@ -159,11 +159,13 @@ def _target_fragment(
 def annotate(
     items: Sequence[LaneItem], *, status_basis: lifecycle_statuses.Basis | None = None,
     visible: Callable[[str], bool] | None = None, pairs: bool = False,
+    documents: Mapping[str, semantic_units.SemanticUnitDocument] | None = None,
 ) -> tuple[LaneItem, ...] | tuple[tuple[LaneItem, ...], tuple[tuple[str, str, str], ...]]:
     """Mark as superseded each unit a same-page `supersedes` relation names.
 
     Units only; pages, records and pointers pass through untouched. Local
-    anchors use selected units; qualified names require current resident evidence.
+    anchors use the selected document when available, including its authored block names. Qualified names
+    require current resident evidence. Only units admitted in `items` can replace or be replaced.
     With `pairs`, it returns the annotated items and, beside them, each resolved
     `(path, successor ref, predecessor ref)` among `items`, in the order found.
     """
@@ -226,14 +228,15 @@ def annotate(
         references = tuple(unit_indices)
         if not references:
             continue
-        parent_ref = references[0].rpartition("#")[0]
         # Currency shares the exact identity resolver; it never folds unit anchors.
-        structure = semantic_units.SelectedStructure(
-            tuple(semantic_units.UnitStructure(
-                form="rich", kind="", category="", anchor=unquote(reference.rpartition("#")[2]),
-                line=0, end_line=0, source_hash="", unit_ref=reference,
-            ) for reference in references), (), parent_ref=parent_ref,
-        )
+        document = (documents or {}).get(path)
+        if document is None:
+            structure = semantic_units.SelectedStructure(
+                tuple(semantic_units.UnitStructure(
+                    form="rich", kind="", category="", anchor=unquote(reference.rpartition("#")[2]),
+                    line=0, end_line=0, source_hash="", unit_ref=reference,
+                ) for reference in references), (), parent_ref=references[0].rpartition("#")[0],
+            )
         for index in indices:
             for target in items[index].provenance.get("supersedes_targets") or ():
                 fragment = _target_fragment(
@@ -242,8 +245,13 @@ def annotate(
                 )
                 if not fragment:
                     continue
-                resolved = structure.resolve_fragment(fragment)
-                if resolved.index is not None and (target := references[resolved.index]) != items[index].ref:
+                if document is not None:
+                    unit = document.resolve_fragment(fragment).unit
+                    target = unit.unit_ref if unit is not None else None
+                else:
+                    resolved = structure.resolve_fragment(fragment)
+                    target = references[resolved.index] if resolved.index is not None else None
+                if target in unit_indices and target != items[index].ref:
                     superseded.update(unit_indices[target])
                     found[path, items[index].ref, target] = None
     annotated = tuple(

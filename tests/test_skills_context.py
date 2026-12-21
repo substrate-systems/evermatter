@@ -698,6 +698,21 @@ def test_names_past_their_bound_are_counted_as_omitted(skills_vault):
     assert _named(block) == [("skill", "mid")] and block["omitted"] == 1
 
 
+def test_the_skills_guard_rechecks_a_skill_the_held_catalogue_only_counts(skills_vault):
+    whole = _activate(skills_vault, turn=NO_SKILL_NAMED)["skills"]
+    _one_item_bound(skills_vault, whole["items"], names_chars=len(vault_skills.names_text({"skill": ["mid"]})))
+    with principal.request_scope(_external()), principal.invocation_scope():
+        caller = context_views.CallerView.current(skills_vault)
+        first = skills_context.compile_block(skills_vault, caller)
+        assert _named(first) == [("skill", "mid")] and first["omitted"] == 1
+        held = skills_context.compile_block(skills_vault, caller, known_generation=first["generation"])
+        assert held["state"] == "unchanged" and held["omitted"] == 1
+        _withhold(skills_vault, ZETA, ceiling=0)
+        _reset_caches()
+        guarded = skills_context.guard_block(skills_vault, caller, held)
+    assert guarded["state"] == "unavailable" and guarded["reason"] == "guard" and guarded["omitted"] is None
+
+
 def test_a_held_overflowing_catalogue_repeats_no_names(skills_vault):
     whole = _activate(skills_vault, turn=NO_SKILL_NAMED)["skills"]
     _one_item_bound(skills_vault, whole["items"], names_chars=2000)

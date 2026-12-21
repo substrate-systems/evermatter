@@ -18392,7 +18392,7 @@ class GraphView:
                             self._check()
                             key = _unit_candidate_key(path, unit)
                             if key in wanted:
-                                validity[key] = not state.document.has_errors_in(unit)
+                                validity[key], _ = state.document.recall_readability(unit)
                 except (OSError, ValueError, runtime_resources.PreparationBudgetExceeded):
                     return None
                 if state.definitions_unavailable or validity.keys() != wanted:

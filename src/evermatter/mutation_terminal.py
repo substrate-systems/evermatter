@@ -2875,6 +2875,14 @@ def project_terminal(
         return result
     # A stored outcome whose advice its request worker never attached keeps its slots: drop them.
     raw_leaf = write_advice.fill(result["leaf_result"], {})
+    reach = None
+    if isinstance(raw_leaf, Mapping) and result.get("state") == "committed":
+        for key in ("semantic", "creation"):
+            carrier = raw_leaf.get(key)
+            if isinstance(carrier, Mapping) and isinstance(carrier.get("reach"), list):
+                reach = carrier["reach"]
+                raw_leaf = _without_leaf_advisory(raw_leaf, "reach")
+                break
     capture_sweep = _capture_sweep_projection(raw_leaf)
     undeclared_referents = _undeclared_referents_projection(raw_leaf)
     capture_scope = _capture_scope_projection(raw_leaf)
@@ -2898,6 +2906,8 @@ def project_terminal(
         else None
     )
     if detail == "legacy":
+        if reach:
+            leaf = source_result_attribution.carry(leaf, {**leaf, "reach": reach})
         if advice_sync is not None and isinstance(leaf, Mapping) and not leaf_reply:
             return source_result_attribution.carry(leaf, {**leaf, "sync": advice_sync})
         return leaf
@@ -3271,6 +3281,8 @@ def project_terminal(
     semantic_compilation = _semantic_compilation_projection(leaf)
     if semantic_compilation is not None:
         compact["semantic_compilation"] = semantic_compilation
+    if reach:
+        compact["reach"] = reach
     cite_as = leaf.get("cite_as") if isinstance(leaf, Mapping) else None
     if isinstance(cite_as, list) and cite_as and all(isinstance(page, str) for page in cite_as):
         # The saved Source pages a note cites by path; `save_source` names them (`op_capture_source`).
@@ -3415,7 +3427,9 @@ def _agent_reply(
         if replaces_sweep_ask:
             pass
         elif not isinstance(own_step, str):
-            reply["next_action"] = CAPTURE_SWEEP_NEXT
+            # Only the terminal guard can decide which profile previews the caller may use.
+            hint = "If the rule applies across topics, check reach for a profile preview first. " if reply.get("reach") else ""
+            reply["next_action"] = hint + CAPTURE_SWEEP_NEXT
         elif len(own_step.split()) == 1:
             reply["capture_next"] = CAPTURE_SWEEP_NEXT
         else:

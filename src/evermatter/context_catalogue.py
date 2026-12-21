@@ -245,11 +245,12 @@ def _skill_index_current(conn: sqlite3.Connection) -> bool:
 class ContextCatalogue:
     """One vault's catalogue sidecar. Every write that changes a row bumps the token."""
 
-    def __init__(self, vault_root: Path, *, path: Path | None = None) -> None:
+    def __init__(self, vault_root: Path, *, path: Path | None = None, read_only: bool = False) -> None:
         self.vault_root = Path(vault_root)
         # `path` builds a catalogue elsewhere, to compare it with the vault's own.
         self._path: Path | None = path
         self._conn: sqlite3.Connection | None = None
+        self._read_only = read_only
 
     # -- lifecycle ---------------------------------------------------------- #
 
@@ -284,6 +285,13 @@ class ContextCatalogue:
         if disabled():
             return None
         if self._conn is not None:
+            return self._conn
+        if self._read_only:
+            try:
+                # Post-commit reach uses existing rows without initializing or migrating the catalogue.
+                self._conn = sqlite3.connect(f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=0.1)
+            except sqlite3.Error:
+                return None
             return self._conn
         # A named fold already holds the vault store's writer. Bound the very first sidecar operation.
         busy_ms = NAMED_FOLD_BUSY_MS if named else sidecar_store.BUSY_TIMEOUT_MS
@@ -669,12 +677,29 @@ class ContextCatalogue:
         conn = self._connect()
         return {} if conn is None else _grouped(conn, "membership_edges", "target_path")
 
-    def pending(self) -> dict[str, str]:
+    def pending(self, paths: Iterable[str] | None = None) -> dict[str, str]:
         """Path -> why the entry for it may be behind the vault."""
         conn = self._connect()
         if conn is None:
             return {}
-        return {str(path): str(reason) for path, reason in conn.execute("SELECT path, reason FROM pending")}
+        if paths is None:
+            return {str(path): str(reason) for path, reason in conn.execute("SELECT path, reason FROM pending")}
+        wanted = sorted(set(paths))
+        pending = {}
+        for start in range(0, len(wanted), SQL_VARIABLE_CHUNK):
+            chunk = wanted[start : start + SQL_VARIABLE_CHUNK]
+            pending.update(conn.execute(
+                f"SELECT path, reason FROM pending WHERE path IN ({', '.join('?' * len(chunk))})", chunk,
+            ))
+        return pending
+
+    def has_pending_below(self, folder: str) -> bool:
+        """Whether the path index owes any entry under this folder."""
+        conn = self._connect()
+        if conn is None:
+            return False
+        # ASCII `0` sorts immediately after `/`, the separator after the folder name.
+        return conn.execute("SELECT 1 FROM pending WHERE path >= ? AND path < ? LIMIT 1", (folder + "/", folder + "0")).fetchone() is not None
 
     # -- owner-only reads --------------------------------------------------- #
 

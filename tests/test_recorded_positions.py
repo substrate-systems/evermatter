@@ -721,6 +721,38 @@ def test_several_short_positions_on_an_excerpted_page_share_its_excerpt_bound(va
     assert guest["overflow_refs"] == []
 
 
+@pytest.mark.parametrize("tighten_after_compile", [False, True])
+def test_a_rule_spends_the_shared_page_bound_before_a_position(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, tighten_after_compile: bool,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    rule = ("The kiln fires glaze loads only when a sitter is present to check the vent. " * 5).strip()
+    view = ("I prefer a slow cool for the glaze schedule because the cone results look more uniform. " * 4).strip()
+    page = _page(vault, "glaze-firing-schedule", body=(
+        f"Glaze firing schedule for the kiln this week.\n\n- [decision] {rule} ^rule\n\n"
+        f"- [preference] {view} ^view\n"
+    ))
+    _withhold(vault, page, ceiling=egress.LEVEL_FULL if tighten_after_compile else egress.LEVEL_EXCERPT)
+    _ready(vault)
+    _reach_page_as_a_served_leads_link_would(
+        monkeypatch, page,
+        after_compile=(
+            (lambda: _withhold(vault, page, ceiling=egress.LEVEL_EXCERPT)) if tighten_after_compile else None
+        ),
+    )
+
+    guest = _activate(vault, _external(), turn=TURN, max_chars=8000)
+
+    assert max(len(rule), len(view)) < egress.PAGE_EXCERPT_MAX < len(rule) + len(view)
+    assert [item["text"] for item in guest["standing_rules"]["items"]] == [rule]
+    block = guest["positions"]
+    assert block["items"] == block["overflow_refs"] == []
+    if tighten_after_compile:
+        assert (block["state"], block["omitted"]) == ("unavailable", 0)
+    else:
+        assert block["omitted"] == 1
+
+
 def test_a_page_the_caller_may_read_no_text_of_lists_no_unit_line_or_ref(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A unit on a page with a text bound of 0 was named by ref, a ref to a page whose text the caller may not read.
 

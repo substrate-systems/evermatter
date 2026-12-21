@@ -95,6 +95,58 @@ def test_stance_whole_lines_and_withheld_prose_do_not_count(stance_vault):
     assert tiny["items"] == [] and tiny["omitted"] == 1 and tiny["expired"] == 0
 
 
+def test_stance_preserves_titled_overflow_in_compact_and_holds_it(stance_vault, monkeypatch):
+    from evermatter import activation_conventions, commands, recall_summary
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
+    from evermatter.writer_lease import invoke_command
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _page(stance_vault, "global", "stance: true\n", body=(
+        "- [rule] Keep a source for each claim. ^source\n"
+        f"- [rule] During the first shift, {'check the pump and record its pressure. ' * 14}^pump\n"
+        f"- [rule] During the last shift, {'check the valve and record its pressure. ' * 14}^gate\n"
+    ))
+    full = _stance(stance_vault, limit=4000)
+    reference = {"title": "global", "ref": full["items"][1]["ref"]}
+    limit = len(stance.item_line(full["items"][0])) + len(stance.overflow_line(reference)) + 2
+    override = activation_conventions.override_path(stance_vault)
+    override.parent.mkdir(parents=True, exist_ok=True)
+    override.write_text(f"schema_version: 1\nbudgets:\n  stance_max_chars: {limit}\n", encoding="utf-8")
+    activation_conventions.clear_cache()
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
+    first = invoke_command(command, stance_vault, turn="Keep a source", max_chars=600)
+    compact = recall_summary.project(first)["stance"]
+    assert compact["state"] == "partial" and compact["reason"] == "truncated"
+    assert compact["overflow_refs"] == [reference] and compact["omitted"] == 1
+    text, complete = hook._format_stance_block(compact)
+    assert complete and "partial, truncated" in text and "1 more not shown" in text
+    assert stance.overflow_line(reference) in text
+
+    next_turn = invoke_command(command, stance_vault, turn="Keep a source", continuity=first["continuity"], max_chars=600)
+    assert next_turn["stance"]["state"] == "unchanged"
+    assert next_turn["stance"]["generation"] == first["stance"]["generation"]
+    assert next_turn["stance"]["overflow_refs"] == [] and next_turn["stance"]["omitted"] == 1
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_stance_guard_rechecks_units_only_counted(stance_vault, expired):
+    path = _page(stance_vault, "global", "stance: true\n", body=(
+        "## Claim\n- id: temporary\n- until: 2026-10-01\n\nCheck the intake.\n"
+        if expired else "- [rule] Check the intake. ^intake\n"
+    ))
+    lexstore.ensure_fresh(stance_vault)
+    _built(stance_vault).close()
+    with principal.request_scope(_external()), principal.invocation_scope():
+        caller = context_views.CallerView.current(stance_vault)
+        block = stance.compile_block(stance_vault, caller, 1, today=date(2026, 11, 2))
+        assert block["expired" if expired else "omitted"] == 1 and not block["items"]
+        _withhold(stance_vault, path, ceiling=0)
+        _reset_caches()
+        guarded = stance.guard_block(stance_vault, caller, block)
+    assert guarded["state"] == "unavailable" and guarded["reason"] == "guard"
+    assert guarded["omitted"] is None and guarded["expired"] is None
+
+
 @pytest.mark.parametrize(
     ("packet", "state"),
     [

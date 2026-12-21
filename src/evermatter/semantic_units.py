@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import MappingProxyType
@@ -112,6 +112,7 @@ class SemanticUnitDiagnostic:
     severity: str
     registry_namespace: str | None = None
     registry_key: str | None = None
+    property_key: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -391,7 +392,24 @@ class SemanticUnitDocument:
 
     def has_errors_in(self, unit: SemanticUnit) -> bool:
         """Whether a parser error lands inside the unit's source span."""
-        return any(error.line is not None and unit.line <= error.line <= unit.end_line for error in self.errors)
+        return next(self.errors_in(unit), None) is not None
+
+    def errors_in(self, unit: SemanticUnit) -> Iterator[SemanticUnitDiagnostic]:
+        """The parser errors that land inside the unit's source span."""
+        return (error for error in self.errors if error.line is not None and unit.line <= error.line <= unit.end_line)
+
+    def recall_readability(self, unit: SemanticUnit) -> tuple[bool, bool]:
+        """Whether recall can use the unit and whether it could read all its relations."""
+        if not unit.unit_ref or not unit.content.strip():
+            return False, False
+        relations_readable = True
+        for error in self.errors_in(unit):
+            # Identity, registry scope, and fields that can retire a unit must resolve before it can serve as current.
+            if error.property_key in (None, "until", "until_precision", "verdict"):
+                return False, False
+            if error.property_key == "relations":
+                relations_readable = False
+        return True, relations_readable
 
     @property
     def rich_units(self) -> tuple[SemanticUnit, ...]:
@@ -2186,6 +2204,7 @@ def _rich_category(
                 "hyphens, beginning with a letter; the rich block remains available."
             ),
             severity="error",
+            property_key="category",
         ))
 
 
@@ -2668,6 +2687,7 @@ def _invalid_rich_metadata(
         raw=(source_line.text if source_line is not None else block.metadata.get(key, "")),
         remediation=remediation,
         severity="error",
+        property_key=key,
     )
 
 
@@ -2719,6 +2739,8 @@ def _normalize_rich_diagnostics(
                 raw=source_line.text if source_line is not None else "",
                 remediation=_rich_remediation(finding.code),
                 severity=severity,
+                # These parser codes come only from an unreadable entry in the relations row.
+                property_key="relations" if finding.code in ("malformed_relation", "unsupported_relation") else None,
             )
         )
     return normalized

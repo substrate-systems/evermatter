@@ -57,6 +57,8 @@
 #     profile_subject_domains_max: 2               # a bound project's domains whose profile is also served, 0..8 (0 = off)
 #     positions_max_chars: 4000                    # recorded positions per turn, 0..8000
 #     standing_rules_max_chars: 3000               # rules in force on the turn's leads, 0..8000
+#     found_rules_max_chars: 1200                  # rules found across the vault, 0..8000
+#     found_units_max_chars: 1200                  # other units found across the vault, 0..8000
 #     records_max_collections: 2                   # Records collections a turn reads rows for, 0..6 (0 = off)
 #   referential:
 #     # Words that make a turn point back at recent work ("continue", "where
@@ -160,7 +162,10 @@ resolution:
 # bound, and 0 turns the block off. `standing_rules_max_chars` caps the rules in force (decisions, constraints and
 # any category the vocabulary marks `standing`) recorded on the pages the turn reached (0..8000); a rule is served
 # whole with the earlier rule it replaced when both fit, and the rest are listed as references or counted within the
-# same bound; 0 turns the block off, and recall says the check is off. The `records` block serves the newest rows of the Records collections that
+# same bound; 0 turns the block off, and recall says the check is off.
+# `found_rules_max_chars` and `found_units_max_chars` each cap a list of results from the vault search (0..8000).
+# Each list serves whole units, then references to those that did not fit. Set a limit to 0 to turn that list off.
+# The `records` block serves the newest rows of the Records collections that
 # a turn names or routes to: `records_max_chars` caps it (0..8000), `records_max_collections` is how many
 # collections it reads rows for, the rest getting a header and the call (0..6; 0 turns the block off),
 # `records_rows` is how many newest rows each entry shows (1..10), `records_deadline_ms` bounds the
@@ -183,6 +188,8 @@ budgets:
   profile_subject_domains_max: 2
   positions_max_chars: 3000
   standing_rules_max_chars: 2400
+  found_rules_max_chars: 1200
+  found_units_max_chars: 1200
   records_max_chars: 2000
   records_max_collections: 3
   records_rows: 5
