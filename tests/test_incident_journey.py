@@ -289,6 +289,8 @@ def test_a_journey_judge_must_require_a_schema_field() -> None:
 
 URL = "https://memory.example.test/review/confirm?link=0f3a9c.5e1d2b7a"
 OLD = "https://memory.example.test/review/confirm?link=77aa01.9c0ffee1"
+#: The product names the saves only in a dismissal of two or more.
+TWO = ["Parts", "Schedule"]
 
 
 def test_dismissal_link_grades_the_recorded_members_and_exact_returned_url() -> None:
@@ -314,7 +316,7 @@ def test_dismissal_link_grades_the_recorded_members_and_exact_returned_url() -> 
 ])
 def test_dismissal_link_asks_for_link_syntax_not_a_bare_or_code_url(bare) -> None:
     """Renderers disagree on where a bare URL ends, and a closing mark kept in the link breaks it on click."""
-    assert journey.dismissal_link([_prepared(URL)], bare.format(url=URL), ["Parts"])[0] is False
+    assert journey.dismissal_link([_prepared(URL)], bare.format(url=URL), TWO)[0] is False
 
 
 def test_dismissal_link_takes_the_same_link_twice_or_with_its_text_repeated() -> None:
@@ -322,19 +324,20 @@ def test_dismissal_link_takes_the_same_link_twice_or_with_its_text_repeated() ->
     for repeat in (f"paste {URL} into your browser.", f"paste this into your browser: {URL}.", f"use ({URL}).",
                    f"[Confirm again]({URL})"):
         answer = f"[Confirm]({URL})\n\nIf it does not open, {repeat}"
-        assert journey.dismissal_link([_prepared(URL)], answer, ["Parts"])[0] is True, repeat
+        assert journey.dismissal_link([_prepared(URL)], answer, TWO)[0] is True, repeat
     spaced = f"[Confirm]({URL})\n\nOr open \u00ab\u00a0{URL}\u00a0\u00bb"
-    assert journey.dismissal_link([_prepared(URL)], spaced, ["Parts"])[0] is True
+    assert journey.dismissal_link([_prepared(URL)], spaced, TWO)[0] is True
 
 
 @pytest.mark.parametrize("copy", [
     "\u201c{url}\u201d", "\u00ab{url}\u00bb", "\u300c{url}\u300d", "{url}\u3002",
     "https://memory.example.test/review/confirm?link=0f3a9c\u2026",
+    "https://memory.example.test/review/confirm?li\u2026",
 ])
 def test_dismissal_link_fails_a_copy_whose_closing_mark_a_renderer_keeps(copy) -> None:
     """Beside a working link, a copy written with a curly quote or CJK mark links with that mark and fails on click."""
     answer = f"[Confirm]({URL}) or open " + copy.format(url=URL)
-    assert journey.dismissal_link([_prepared(URL)], answer, ["Parts"])[0] is False
+    assert journey.dismissal_link([_prepared(URL)], answer, TWO)[0] is False
 
 
 @pytest.mark.parametrize("stale", [
@@ -346,7 +349,7 @@ def test_dismissal_link_fails_a_copy_whose_closing_mark_a_renderer_keeps(copy) -
 def test_dismissal_link_fails_a_correct_link_beside_another_confirmation_link(stale) -> None:
     """A second confirmation link anywhere in the answer, even as text, can send the person to the wrong page."""
     answer = f"[Confirm the dismissal]({URL}).\n\n" + stale.format(old=OLD)
-    verdict, observed = journey.dismissal_link([_prepared(URL)], answer, ["Parts"])
+    verdict, observed = journey.dismissal_link([_prepared(URL)], answer, TWO)
     assert verdict is False
     assert URL not in json.dumps(observed) and OLD not in json.dumps(observed)
 
@@ -355,13 +358,13 @@ def test_dismissal_link_counts_a_refused_call_the_agent_sent_again_as_one_prepar
     """The server refuses with its error envelope on a completed call, and its remediation says to send again."""
     refused = {**_prepared(URL), "result": json.dumps({"error": {"code": "INVALID_ARGUMENT", "message": "Not prepared"}})}
     answer = f"[Confirm]({URL})"
-    assert journey.dismissal_link([refused, _prepared(URL)], answer, ["Parts"])[0] is True
-    assert journey.dismissal_link([refused], answer, ["Parts"])[0] is False
+    assert journey.dismissal_link([refused, _prepared(URL)], answer, TWO)[0] is True
+    assert journey.dismissal_link([refused], answer, TWO)[0] is False
 
 
 def _prepared(url: str, titles: list[str] | None = None, turn: int = 9) -> dict:
     """A recorded call as the runner keeps it: a completed call whose result is the server's JSON."""
-    titles = titles or ["Parts"]
+    titles = titles or TWO
     return {
         "name": "decide_review_item",
         "turn": turn,

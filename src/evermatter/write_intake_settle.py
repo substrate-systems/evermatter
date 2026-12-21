@@ -55,7 +55,14 @@ DISMISSAL_GATHER = (
     "This call only prepares the dismissal. Give the person the returned confirmation link or the commands "
     "they can run on the machine that serves Evermatter."
 )
-_CONFIRMATION_UNAVAILABLE = "This memory cannot settle or dismiss a save yet."
+_CONFIRMATION_UNAVAILABLE = (
+    "This memory cannot take the person's confirmation yet, so it cannot dismiss a save or settle one as not landed."
+)
+#: Landed and superseded settlements need no confirmation, so they still run where confirmation is off.
+_CONFIRMATION_UNAVAILABLE_HELP = (
+    f"{_CONFIRMATION_UNAVAILABLE} When a save's step says so, settle it as landed or superseded with {SETTLE_CALL}; "
+    "that still works."
+)
 _DISMISS_LIMIT = 20
 _DETAILS_BYTES = 512
 _INPUT_BYTES = 4096
@@ -161,11 +168,11 @@ def dismissal_help() -> str:
     """The guidance matches the confirmation capability of the serving vault."""
     from . import write_intake_kept
 
-    return DISMISSAL_GATHER if write_intake_kept.person_parts_on() else _CONFIRMATION_UNAVAILABLE
+    return DISMISSAL_GATHER if write_intake_kept.person_parts_on() else _CONFIRMATION_UNAVAILABLE_HELP
 
 
 def require_confirmation_available(ref: str | None = None) -> None:
-    """Keep every decision path disabled while Cloud lacks a gateway confirmation assertion."""
+    """Keep every decision that needs the person disabled while Cloud lacks a gateway confirmation assertion."""
     from . import write_intake_kept
 
     if not write_intake_kept.person_parts_on():

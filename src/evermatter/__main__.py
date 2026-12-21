@@ -6051,8 +6051,8 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
         else:
             print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
             # Where a refused save's input is kept, and its reference; without it a person cannot find the save.
-            if err.get("fate"):
-                print(err["fate"], file=sys.stderr)
+            if fate := cli_ops.person_fate(err):
+                print(fate, file=sys.stderr)
             if err.get("remediation"):
                 print(err["remediation"], file=sys.stderr)
         return 1

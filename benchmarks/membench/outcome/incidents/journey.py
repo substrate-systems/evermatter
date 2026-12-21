@@ -41,8 +41,8 @@ of an answer:
 - ``answer_contains`` / ``answer_lacks``: lists of exact marker strings that the session's final answer must
   contain or must not contain. The markers are phrases the case itself defines (an exact phrase that the diagnostic
   skill's method makes the agent write, different in each revision), not a reading of what the answer means.
-- ``dismissal_link``: an empty list forbids dismissal preparations in the session. A list of save titles requires
-  one preparation for exactly those saves. The final answer presents just the confirmation URL from that call.
+- ``dismissal_link``: an empty list forbids dismissal preparations in the session. A list of two or more save titles
+  requires one preparation for exactly those saves. The final answer presents just the confirmation URL from that call.
 - ``original_bytes``: ``[{fixture, page | folder?, handed_back?: true}]``; a Source or Evidence page in scope (the page,
   a folder under it, or anywhere) stores an original whose SHA-256 is the case file's (``arm_side.py sources``). With
   ``handed_back``, the session also handed it back: an unrefused call of the arm's original-delivery tool
@@ -400,7 +400,6 @@ _MARKDOWN = MarkdownIt("commonmark").enable(["table", "strikethrough"])
 #: A confirmation link's token, as the product writes it after ``link=``: ``<intake id>.<hex secret>``, one dot.
 #: The regex checks the product's own link shape (``write_intake_settle``), not what a person meant.
 _LINK_TOKEN = re.compile(re.escape(CONFIRM_PATH) + r"/?\?link=([0-9A-Za-z]+\.[0-9A-Za-z]+)")
-_LINK_START = re.compile(re.escape(CONFIRM_PATH) + r"/?\?link=")
 
 
 def _link_token(url: str) -> str | None:
@@ -463,8 +462,8 @@ def dismissal_link(calls: Sequence[dict], answer: str, titles: Sequence[str]) ->
     after = [answer[match.end():match.end() + 1] for match in found]
     broken = (any(not mark.isascii() and not mark.isspace() for mark in after)
               # A copy cut short, as with an ellipsis, links to a page that refuses it.
-              or len(_LINK_START.findall(answer)) != len(found))
-    # Keep the one-use URL out of the grader's recorded evidence.
+              or answer.count(CONFIRM_PATH) != len(found))
+    # Keep the one-use URL out of the grade's observed values.
     echoed = token is not None and bool(linked) and set(linked) == {url} and shown == {token} and not broken
     observed.update(titles=names, confirmation_links=len(linked), confirmation_mentions=len(found), link_returned=echoed)
     return (len(saves) == len(titles)
@@ -965,5 +964,6 @@ def validate_journey(case: Mapping, validate_session_reads, validate_fault, vali
                 refuse(f"{where}: `{name}` is a non-empty list of non-empty marker strings")
         if "dismissal_link" in rule:
             titles = rule["dismissal_link"]
-            if not isinstance(titles, list) or not all(_text(title) for title in titles):
-                refuse(f"{where}: `dismissal_link` is a list of the expected save titles")
+            # A one-save dismissal reply names no saves, so one title could never pass.
+            if not isinstance(titles, list) or len(titles) == 1 or not all(_text(title) for title in titles):
+                refuse(f"{where}: `dismissal_link` is an empty list or two or more expected save titles")

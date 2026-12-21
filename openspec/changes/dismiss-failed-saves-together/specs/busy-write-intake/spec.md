@@ -241,7 +241,7 @@ The gathering sentence SHALL say that, when the person asks or at the end of the
 
 - **WHEN** the agent reads the help of the review tool
 - **THEN** on a vault where the person can confirm, the help gives the same gathering sentence as the notice
-- **AND** on a vault where no decision path is on, such as a Cloud cell without its switch, the help says that this memory cannot settle or dismiss a save yet
+- **AND** on a vault that cannot take the person's confirmation, such as a Cloud cell without its switch, the help says that this memory cannot dismiss a save or settle one as not landed, and that a landed or superseded settlement still works
 
 ## MODIFIED Requirements
 

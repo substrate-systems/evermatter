@@ -160,7 +160,7 @@ def test_cli_human_output_names_where_a_refused_save_is_kept(
     ])
 
     assert code == 1
-    assert f"Your input is kept as {write_intake.REF_PREFIX}" in capsys.readouterr().err
+    assert f"Kept as {write_intake.REF_PREFIX}" in capsys.readouterr().err
 
 
 def test_the_terminal_ui_error_names_where_a_refused_save_is_kept() -> None:
@@ -169,13 +169,15 @@ def test_the_terminal_ui_error_names_where_a_refused_save_is_kept() -> None:
     from evermatter.tui.backend import BackendError
 
     refused = OpError("SOURCE_NOT_FOUND", "a source is missing", "Preserve the source, then send the save again.")
-    refused.kept = {"redeem": {}}  # type: ignore[attr-defined]
-    refused.kept_fate = f"Your input is kept as {write_intake.REF_PREFIX}abc."  # type: ignore[attr-defined]
+    refused.kept = {"ref": f"{write_intake.REF_PREFIX}abc", "redeem": {}}  # type: ignore[attr-defined]
+    refused.kept_fate = "Your input is kept."  # type: ignore[attr-defined]
     refused.kept_diagnostics = {"kept_state": "kept"}  # type: ignore[attr-defined]
 
     shown = BackendError.from_exception(refused)
 
-    assert shown.remediation == f"Your input is kept as {write_intake.REF_PREFIX}abc. Preserve the source, then send the save again."
+    assert shown.remediation == (
+        f"Your input is kept. Kept as {write_intake.REF_PREFIX}abc. Preserve the source, then send the save again."
+    )
 
 
 def test_openapi_documents_bounded_source_closure_fields(

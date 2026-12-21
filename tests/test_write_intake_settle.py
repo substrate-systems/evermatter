@@ -849,7 +849,10 @@ def test_cloud_refuses_a_shared_dismissal(vault, monkeypatch):
     with pytest.raises(OpError, match="KEPT_DECISION_UNAVAILABLE") as refused:
         _prepare_dismissals(vault, refs)
     help_reply = public_surface.help_for("decide_review_item", commands.PRODUCT_COMMANDS)
-    assert help_reply["guide"] == refused.value.message
+    # The help refuses only what the server refuses: a landed settlement still runs on this cell
+    # (test_landed_completes_on_a_cloud_cell_whose_person_parts_are_off).
+    assert help_reply["guide"].startswith(refused.value.message)
+    assert "settle it as landed or superseded" in help_reply["guide"]
     assert all(row["prepared_decision"] is None for row in _intake_rows(vault).values())
 
 
