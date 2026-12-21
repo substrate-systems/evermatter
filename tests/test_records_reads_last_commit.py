@@ -356,6 +356,24 @@ def test_store_reads_answer_when_the_governance_folder_outgrows_the_release_poli
     assert call(root, "record_memory", **QUERY)["rows"] == idle["rows"]
 
 
+def test_a_records_read_beside_the_store_thread_records_its_setup_spans(service):
+    """The call ledger shows where a Records read spends its setup before the command body: routing, the policy
+    proof, the writer admission, the snapshot open and bind, and the ownership scope."""
+    import uuid
+
+    root, token = service.root, uuid.uuid4().hex
+    reset = call_spans.MCP_CALL_TOKEN.set(token)
+    try:
+        assert call(root, "record_memory", **QUERY)["rows"]
+    finally:
+        call_spans.MCP_CALL_TOKEN.reset(reset)
+        recorded = {span["name"] for span in call_spans.pop_call_spans(token)}
+
+    assert {"store.route_proof", "store.load_libraries", "store.snapshot_prepare", "store.policy_proof",
+            "store.snapshot_admit", "store.writer_handle", "store.snapshot_open", "store.snapshot_eligible",
+            "store.snapshot_bind", "store.ownership_scope"} <= recorded
+
+
 def test_a_query_after_a_save_that_outlasts_its_acknowledgement_includes_that_save(
     service, monkeypatch
 ):
@@ -629,12 +647,12 @@ def test_a_read_over_another_connection_answers_beside_a_save_that_waits_behind_
     pytest.param(_LocalClient, id="local-client-token"),
     pytest.param(_OAuthApp, id="oauth-login-with-a-refresh-token"),
 ])
-def test_a_read_waits_for_a_save_of_its_login_that_the_write_intake_replays(
+def test_a_read_waits_for_a_save_of_its_login_that_a_background_filer_runs(
         service, tmp_path, monkeypatch, login):
-    """Defect: a save that the write intake replays, or the import filer runs, for its stored login
+    """Defect: a save that a background filer such as the import filer runs for its stored login
     counted as that login's origin session, while the login's own reads counted as its login
-    family, so a read answered without the save. The replay keeps the connection that its request
-    recorded (design D9)."""
+    family, so a read answered without the save. The save keeps the connection that its request
+    recorded (design D9). A replay of a queued save is not such a save (next test)."""
     from evermatter import request_budget, write_intake
 
     login = login(tmp_path, monkeypatch)
@@ -667,6 +685,84 @@ def test_a_read_waits_for_a_save_of_its_login_that_the_write_intake_replays(
             assert not saving.done()
         assert saving.result(timeout=10)["outcome"] == "committed"
 
+    assert refused.value.code == "QUERY_BUSY", refused.value
+
+
+def _replay_of_a_queued_save(login, credential, root, title):
+    """The intake drainer's replay of a queued save of ``credential``'s login, as `write_intake._replay` runs it."""
+    from evermatter import write_intake
+
+    with login.over(credential) as who:
+        stored = write_intake.principal_record(who)
+    command = next(command for command in commands.product_commands_for("mcp")
+                   if command.name == "record_memory")
+    claim = write_intake._Claim(
+        id="replayed-save", command="record_memory", arguments={}, principal=stored, surface=None,
+        attempts=1, generation=0, origin=None, origin_ttl=None)
+
+    with write_intake._write(root, create=True) as conn:  # the row that a drainer holds claimed while it replays
+        conn.execute(
+            "INSERT INTO intake (id, command, principal, state, attempts, accepted_at, updated_at, next_attempt_at) "
+            "VALUES (?, 'record_memory', '{}', 'applying', 1, 0, 0, 0)", (claim.id,))
+
+    def replay():
+        with write_intake._store(root, mode="write") as conn:
+            token = write_intake._REPLAY.set(write_intake._Replay(root, claim, conn=conn))
+            try:
+                with write_intake.replay_scope(stored) as principal:
+                    return write_intake.invoke_in_background(
+                        principal, None, command, root, action="append", collection=CID,
+                        item={"title": title}, why="a queued save that the intake replays")
+            finally:
+                write_intake._REPLAY.reset(token)
+
+    return replay
+
+
+@pytest.mark.parametrize("login", [
+    pytest.param(_LocalClient, id="local-client-token"),
+    pytest.param(_OAuthApp, id="oauth-login-with-a-refresh-token"),
+])
+def test_a_read_does_not_wait_for_a_queued_save_that_the_intake_replays_but_waits_for_a_direct_save(
+        service, tmp_path, monkeypatch, login):
+    """Defect: a read waited, and ended `QUERY_BUSY`, for a save that the write intake replayed
+    from its queue. That save had already answered its client with a queued receipt, so no read
+    owes it visibility. A save that the same login sent directly still holds the read (design D9)."""
+    from evermatter import request_budget
+
+    login = login(tmp_path, monkeypatch)
+    credential = login.sign_in()
+    root, server = service.root, runtime._server(service.root)
+    replay = _replay_of_a_queued_save(login, credential, root, "Replayed")
+    budget = request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0)
+
+    def queued_saves():
+        # A maintenance request may also queue, and it is read-only.
+        return sum(not request.read_only for request in list(server._requests))
+
+    def read():
+        token = request_budget.set_current(budget)
+        try:
+            return _call_over(login, credential, root, "record_memory", **QUERY)
+        finally:
+            request_budget.reset_current(token)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with store_thread_held(server):
+            replaying = pool.submit(replay)
+            _until(lambda: queued_saves() == 1)
+            served = read()
+            assert not replaying.done()
+            direct = pool.submit(_call_over, login, credential, root, "record_memory", action="append",
+                                 collection=CID, item={"title": "Direct"}, why="a direct save")
+            _until(lambda: queued_saves() == 2)
+            with pytest.raises(OpError) as refused:
+                read()
+            assert not direct.done()
+        assert replaying.result(timeout=10)["outcome"] == "committed"
+        assert direct.result(timeout=10)["outcome"] == "committed"
+
+    assert "Replayed" not in [row["title"] for row in served["rows"]]
     assert refused.value.code == "QUERY_BUSY", refused.value
 
 

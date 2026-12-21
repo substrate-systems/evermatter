@@ -1428,7 +1428,8 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
         # The facade can refuse unavailable SQL without consulting the coordinator or waiting for the store.
         if not validation.sql_requested(arguments.get("query")) or governed_sql.availability_error() is not None:
             return Routed(None)
-    proof = ownership.current(root)
+    with call_spans.span("store.route_proof"):
+        proof = ownership.current(root)
     summary = arguments.get("action") == "create" and summary_create(root, arguments)
     # A call that may create its collection keeps its title (`titled_arguments`), so a vault with a store runs it
     # where `summary` runs: its collection is new, or the facade resolves the title there to the one that exists.
@@ -1439,7 +1440,8 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
         # Only a vault with a store, or a summary create that may enrol one, pays for the store libraries.
         from . import connection
 
-        connection.load_store_libraries()
+        with call_spans.span("store.load_libraries"):
+            connection.load_store_libraries()
     if summary:
         if proof.marker is None:
             refuse_unserved_create(root, None)
@@ -2254,6 +2256,8 @@ class _Call:
         self.take_before = take_before
         self.client = None
         self.client_write = False  # a client's write, which reads of its connection wait for
+        #: The write intake's replay of a queued save. Its client has the queued receipt, so no read waits for it.
+        self.intake_replay = False
         self.connection = None  # the login that a client write came over, whose reads wait for it
         self.collection = None  # the collection selector that a client write names, if any
         self.thread = threading.get_ident()  # the caller, which keeps any boundary it holds while it waits here
@@ -2387,7 +2391,8 @@ class StoreServer:
         itself, just before the caller gets it: a timeout in the queue, or accepted work
         still running. A refusal the work or ``extend`` raises reaches the caller from there.
         ``client_write`` marks a write that a client sent, and ``collection`` is the selector it
-        names: that caller's store reads wait for it (``_await_own_writes``).
+        names: that caller's store reads wait for it (``_await_own_writes``), unless the write
+        intake replays it from its queue, which answered its client with a queued receipt.
 
         One ``store.call@<site>`` span covers admission, queue and serve, so a slow site
         survives the ledger's span cap. ``pages`` is how many pages the work decides
@@ -2618,6 +2623,8 @@ class StoreServer:
             request.client = reader_gate.request_client()
         if client_write:
             request.client_write = True
+            # Read at enqueue, on the replaying thread: the drainer's replay marks its own context.
+            request.intake_replay = write_intake.intake_replay_running()
             request.connection, request.collection = _request_connection(), collection
         if record_request:
             from .. import runtime_resources
@@ -2833,7 +2840,8 @@ class StoreServer:
                     # deadline, before a Records budget starts. The snapshot route waits only for a move of the lease.
                     self._await_admission(acceptance, initial_checkpoint)
                 if not borrow:
-                    self._prepare_snapshot_attempt(acceptance)
+                    with call_spans.span("store.snapshot_prepare"):
+                        self._prepare_snapshot_attempt(acceptance)
                 if slot and (records_query or not borrow):
                     # Before the Records allowance starts, so waiting for a slot never spends query time.
                     held.enter_context(self._read_slot(until=acceptance))
@@ -3213,50 +3221,52 @@ class StoreServer:
                 from ..governance.authorization_request import current_records_release
                 from ..governance.principal import effective_principal
 
-                access_state = access.bounded_policy_state(self.root)
-                # A check that ran out of time raises from its own checkpoint. True names a proved empty
-                # policy, False known governance and None a policy that the check could not prove, such as
-                # past its entry cap or at an unfamiliar entry.
-                empty_policy = scope.enter_context(policy.bounded_empty_release_policy(self.root))
-                who = effective_principal()
-                wire = current_records_release() if records_query else None
-                # A release that can differ by row, by path or by connector reads by the ordinary release path,
-                # on the read's own snapshot (design D5): the Records snapshot proof covers only the owner's
-                # uniform release. A delegated session, a lifecycle marker and a policy or Access rules that the
-                # bounded check cannot prove read there too. The read first takes the owner's admission and
-                # collection check below.
-                restricted = records_query and (empty_policy is not True or access_state is None
-                                                or access_state[1]["excluded"]
-                                                or not self.permits_records_snapshot()
-                                                or wire is not None and not wire.before[1]
-                                                or not lifecycle.receipt_markers_absent(self.root,
-                                                                                        request_budget.checkpoint))
-                if access_state is not None:
-                    scope.enter_context(access.bind_bounded_policy(self.root, access_state))
-                if snapshot_release:
-                    from . import unproven_release
-
-                    connector_stamp = connector_boundary.release_stamp(self.root)
-                    try:
-                        # A release policy is part of what the release decided: its stamp is compared again
-                        # under the receipt's transaction (design D4).
-                        policy_stamp = (policy.disclosure_authority_stamp(self.root, who, session_unproven=True)
-                                        if empty_policy is False else None)
-                        policy_unproven = empty_policy is None or empty_policy is False and policy_stamp is None
-                        # A policy or Access rules that the bounded check cannot prove decide under the whole
-                        # policy and Access file, and the release proves them in two phases (design D4).
-                        unproven = (scope.enter_context(unproven_release.decide(
-                            self.root, who, policy_unproven=policy_unproven, access_state=access_state))
-                            if policy_unproven or access_state is None else None)
-                    except policy.SessionReleaseUnproven:
-                        # A session part that no fixed value names fails alike on every try, so the read queues,
-                        # where the store thread decides (task 4.7).
-                        return ordinary(scope, "release_policy_unproven",
-                                        rules_changed="the release policy changed while this read ran")
-                    if unproven is not None and unproven.access_state is not None:
-                        access_state = unproven.access_state
+                with call_spans.span("store.policy_proof"):
+                    access_state = access.bounded_policy_state(self.root)
+                    # A check that ran out of time raises from its own checkpoint. True names a proved empty
+                    # policy, False known governance and None a policy that the check could not prove, such as
+                    # past its entry cap or at an unfamiliar entry.
+                    empty_policy = scope.enter_context(policy.bounded_empty_release_policy(self.root))
+                    who = effective_principal()
+                    wire = current_records_release() if records_query else None
+                    # A release that can differ by row, by path or by connector reads by the ordinary release path,
+                    # on the read's own snapshot (design D5): the Records snapshot proof covers only the owner's
+                    # uniform release. A delegated session, a lifecycle marker and a policy or Access rules that the
+                    # bounded check cannot prove read there too. The read first takes the owner's admission and
+                    # collection check below.
+                    restricted = records_query and (empty_policy is not True or access_state is None
+                                                    or access_state[1]["excluded"]
+                                                    or not self.permits_records_snapshot()
+                                                    or wire is not None and not wire.before[1]
+                                                    or not lifecycle.receipt_markers_absent(self.root,
+                                                                                            request_budget.checkpoint))
+                    if access_state is not None:
                         scope.enter_context(access.bind_bounded_policy(self.root, access_state))
-                    session_decisions = scope.enter_context(policy.recording_session_decisions())
+                if snapshot_release:
+                    with call_spans.span("store.release_decision"):
+                        from . import unproven_release
+
+                        connector_stamp = connector_boundary.release_stamp(self.root)
+                        try:
+                            # A release policy is part of what the release decided: its stamp is compared again
+                            # under the receipt's transaction (design D4).
+                            policy_stamp = (policy.disclosure_authority_stamp(self.root, who, session_unproven=True)
+                                            if empty_policy is False else None)
+                            policy_unproven = empty_policy is None or empty_policy is False and policy_stamp is None
+                            # A policy or Access rules that the bounded check cannot prove decide under the whole
+                            # policy and Access file, and the release proves them in two phases (design D4).
+                            unproven = (scope.enter_context(unproven_release.decide(
+                                self.root, who, policy_unproven=policy_unproven, access_state=access_state))
+                                if policy_unproven or access_state is None else None)
+                        except policy.SessionReleaseUnproven:
+                            # A session part that no fixed value names fails alike on every try, so the read queues,
+                            # where the store thread decides (task 4.7).
+                            return ordinary(scope, "release_policy_unproven",
+                                            rules_changed="the release policy changed while this read ran")
+                        if unproven is not None and unproven.access_state is not None:
+                            access_state = unproven.access_state
+                            scope.enter_context(access.bind_bounded_policy(self.root, access_state))
+                        session_decisions = scope.enter_context(policy.recording_session_decisions())
             checkout = scope.enter_context(ExitStack())
             handle = None
             # A runtime that is not yet reporting resolves its takeover in a checkout on the store
@@ -3310,7 +3320,7 @@ class StoreServer:
                     with request_budget.store_read_lock(manager._lock):
                         token = manager._fencing_token
                 else:
-                    with lock_waits.holding(manager._lock):
+                    with call_spans.span("store.snapshot_admit"), lock_waits.holding(manager._lock):
                         try:
                             token = manager.admit_snapshot_read(time.monotonic())
                         except OpError as error:
@@ -3321,7 +3331,8 @@ class StoreServer:
                             raise
                     # One rollback check after admission, as a borrow checks after its checkout.
                     capability.require_not_disabled(self.root)
-                handle = admitted_handle(token)
+                with call_spans.span("store.writer_handle"):
+                    handle = admitted_handle(token)
                 if handle is not None and reached is not None:
                     reached.append(True)
             # A background read, which never queues, is refused where no writer is admitted.
@@ -3359,14 +3370,16 @@ class StoreServer:
                 try:
                     request_budget.checkpoint()
                     query_scope = scope.enter_context(ExitStack())
-                    query = query_scope.enter_context(query_runtime.query_snapshot(
-                        runtime.path, limits=query_runtime.QueryLimits(profile="records"), deadline=deadline,
-                        wait_for_lock=False))
+                    with call_spans.span("store.snapshot_open"):
+                        query = query_scope.enter_context(query_runtime.query_snapshot(
+                            runtime.path, limits=query_runtime.QueryLimits(profile="records"), deadline=deadline,
+                            wait_for_lock=False))
                     reader = query.connection
                     # A cold items catalogue or held-row census enumerates subjects
                     # before query admission. Keep both on the ordinary path.
-                    qualified = connection.records_snapshot_eligible(reader, entry["collection_id"])
-                    snapshot_store_id = self._store_ids(reader)[0]
+                    with call_spans.span("store.snapshot_eligible"):
+                        qualified = connection.records_snapshot_eligible(reader, entry["collection_id"])
+                        snapshot_store_id = self._store_ids(reader)[0]
                     request_budget.checkpoint()
                 except sqlite3.OperationalError as error:
                     if query_runtime._sqlite_refusal(error).code != "QUERY_BUSY":
@@ -3392,16 +3405,20 @@ class StoreServer:
                     # above, some for the store thread, which the ordinary path on this thread must not replace.
                     return read_inside(scope, records_exit)
             else:
-                reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers if borrow else None))
-            # Read before the snapshot begins; a selection this proof cannot name reads the derived file.
-            derived = (not records_query and progress
-                       and (entry is None or derived_rows.is_derived(reader, entry["collection_id"])))
-            production = runtime._session is not None and runtime._session.production
-            snapshot = connection.SnapshotHandle(
-                runtime.path, reader, handle, derived=derived, query_snapshot=query,
-                release_query_reader=query_scope.close if query_scope is not None else None, own_reader=not borrow,
-            )
-            scope.enter_context(preview_store(self.root, snapshot, production=production))
+                with call_spans.span("store.snapshot_open"):
+                    reader = scope.enter_context(
+                        connection.store_reader(runtime.path, handle.readers if borrow else None))
+            with call_spans.span("store.snapshot_bind"):
+                # Read before the snapshot begins; a selection this proof cannot name reads the derived file.
+                derived = (not records_query and progress
+                           and (entry is None or derived_rows.is_derived(reader, entry["collection_id"])))
+                production = runtime._session is not None and runtime._session.production
+                snapshot = connection.SnapshotHandle(
+                    runtime.path, reader, handle, derived=derived, query_snapshot=query,
+                    release_query_reader=query_scope.close if query_scope is not None else None,
+                    own_reader=not borrow,
+                )
+                scope.enter_context(preview_store(self.root, snapshot, production=production))
 
             def current_query_writer():
                 with lock_waits.holding(manager._lock):
@@ -3571,14 +3588,15 @@ class StoreServer:
             if initial is not None or not borrow:
                 # Every snapshot read ends with the lease check, whether or not routing proved the binding first: a read
                 # with no proof (title lookup, the curation reads) proves it when its body asks, and is released after.
-                ownership_scope = scope.enter_context(ownership.read_scope(
-                    self.root, initial=initial,
-                    verify=None if borrow else verify_query_authority,
-                    records_snapshot=snapshot if records_query else None,
-                    snapshot_release=admit_snapshot_release if snapshot_release else None,
-                    release_drain=None if borrow else release_drain,
-                    own=not borrow,
-                ))
+                with call_spans.span("store.ownership_scope"):
+                    ownership_scope = scope.enter_context(ownership.read_scope(
+                        self.root, initial=initial,
+                        verify=None if borrow else verify_query_authority,
+                        records_snapshot=snapshot if records_query else None,
+                        snapshot_release=admit_snapshot_release if snapshot_release else None,
+                        release_drain=None if borrow else release_drain,
+                        own=not borrow,
+                    ))
             if records_query:
                 checkout.close()
                 try:
@@ -3610,10 +3628,11 @@ class StoreServer:
                     # that the absence check proves reads here, and its release proves the absence again.
                     return ordinary(scope, "lifecycle_markers_unproven")
             # One read transaction, so the job row and every check of it read the same commit.
-            reader.execute("BEGIN")
-            if not borrow:
-                # Name the commit before the body opens a query session of its own (`connection.session_at_pin`).
-                snapshot.pinned_commit = connection.pin_commit(reader)
+            with call_spans.span("store.snapshot_pin"):
+                reader.execute("BEGIN")
+                if not borrow:
+                    # Name the commit before the body opens a query session of its own (`connection.session_at_pin`).
+                    snapshot.pinned_commit = connection.pin_commit(reader)
             if snapshot_release:
                 pinned_identity = self._store_ids(reader)
                 scope.enter_context(snapshot.tracks_release())
@@ -3812,11 +3831,14 @@ class StoreServer:
         It walks the queue under its lock and visits each queued or running request once. The number
         of request workers bounds them, so it reads no store and costs no query. An acquisition
         request is not one: it runs beside the store thread for as long as its download, so waiting
-        for it would hold every read of its caller as the queue did.
+        for it would hold every read of its caller as the queue did. The intake's replay of a queued
+        save is not one either: its client already holds a queued receipt that names the outcome, so
+        no read owes it visibility.
         """
         with self._condition:
             return [request for request in (self._running, *self._requests)
-                    if request is not None and request.client_write and not request.done.is_set()
+                    if request is not None and request.client_write and not request.intake_replay
+                    and not request.done.is_set()
                     and _same_writer(request, via, client)
                     and _may_share_collection(request.collection, collection)]
 
@@ -3834,10 +3856,10 @@ class StoreServer:
             while pending:
                 left = until - time.monotonic()
                 if left <= 0:
-                    # A connection is the login (`_request_connection`): the save may be another chat's or a queued
-                    # save being replayed, so the text names the login and never says this chat sent it.
+                    # A connection is the login (`_request_connection`): the save may be another chat's,
+                    # so the text names the login and never says this chat sent it.
                     raise connection.readers_busy(
-                        "a save from this login, which may be another chat's or a queued save being replayed, "
+                        "a save from this login, which may be another chat's, "
                         "is still running on this store, so this read waited for it; "
                         "send the same read again shortly to see it")
                 pending[0].done.wait(min(left, _OWN_WRITE_LOOK_SECONDS))
