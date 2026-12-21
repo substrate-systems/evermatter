@@ -54,6 +54,7 @@ _LIMIT_PLANNING_AGENDA = (
     "The agenda shows only the dated and waiting items of <names>, and up to three agreed follow-ups with no date."
 )
 _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
+_LIMIT_INCOMPLETE_BEYOND_RECORDS = "This reply holds every row of <names>. The rest of this recall was incomplete: check query_records before saying what the person has, bought or planned beyond those rows."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
 _LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
 
@@ -211,6 +212,8 @@ METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
 #: Item keys a block keeps beyond ITEM_KEEP: a rule's page, whether it shares the turn's words, and the rule it replaced.
 _BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
     "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
+    # The route that put a profile in the block, with its floor and, for a caller who sees every line, its score.
+    "domain_profiles": ITEM_KEEP | frozenset({"basis"}),
 }
 #: The blocks whose every state the compact reply keeps, so a client tells "none" from "could not check".
 _EVERY_STATE = frozenset({"standing_rules"})
@@ -279,6 +282,14 @@ def _served_collections(packet: Mapping[str, Any]) -> set[str]:
         if entry.get("state") in _SERVED_STATES and isinstance(collection, Mapping) and collection.get("ref"):
             served.add(collection["ref"])
     return served
+
+
+def _served_whole(packet: Mapping[str, Any]) -> list[str]:
+    """Titles of the reached collections, when the `records` block served every row and value of each; else none."""
+    entries = _items(packet.get("records"), "entries")
+    if any(e.get("state") != "ready" or e.get("truncated") is not False or e.get("left_out") for e in entries):
+        return []
+    return [name for name in (_title(entry.get("collection")) for entry in entries) if name]
 
 
 def _collection_names(items: list[Mapping[str, Any]], served: set[str]) -> list[str]:
@@ -421,6 +432,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         and not fired["collections_reached"]
     )
 
+    whole = [] if any(e.get("role") == "records" for e in entries) else _served_whole(packet)
     sentences = {
         "out_of_time": _LIMIT_OUT_OF_TIME,
         "did_not_fit": _LIMIT_DID_NOT_FIT,
@@ -437,7 +449,10 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
             _LIMIT_COLLECTIONS_REACHED.replace("<names>", _join_names(reached)) if reached else ""
         ),
         "planning_reached": planning_sentence,
-        "incomplete_records": _LIMIT_INCOMPLETE_RECORDS,
+        "incomplete_records": (
+            _LIMIT_INCOMPLETE_BEYOND_RECORDS.replace("<names>", _join_names(whole))
+            if whole else _LIMIT_INCOMPLETE_RECORDS
+        ),
     }
     # Order and cap: keep at most four, dropping from the end except that a
     # collection route is always kept when it fired.

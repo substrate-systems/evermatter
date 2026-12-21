@@ -248,16 +248,19 @@ def _encoder_present(monkeypatch) -> None:
     monkeypatch.setattr(recall_space, "resident_fingerprint", lambda model: FINGERPRINT)
 
 
-def _plant_profile_chunks(root: Path) -> int:
-    """One recall chunk per profile page, the games page's near the turn vector, and every index built.
+def _plant_profile_chunks(root: Path, near: dict[str, float] | None = None) -> int:
+    """One recall chunk per profile page, the `near` pages' at their cosine to the turn vector, and every index built.
 
-    Returns the number of anchors that carry a vector, which decides whether the turn slice encodes the turn.
+    `near` maps a domain to the cosine its page's chunk gets; it defaults to the games page at 0.8. The other pages'
+    chunks are random, far from the turn. Returns the number of anchors that carry a vector, which decides whether the
+    turn slice encodes the turn.
     """
     _reset_caches()
+    near = {"games": 0.8} if near is None else near
     recall = embeddings.get_embedding_index(root)
     for domain in ("global", "media", "games", "music", "cooking"):
         rel = f"{PROFILES}/{domain}.md"
-        chunk = _toward_turn(0.8) if domain == "games" else _random_unit(rel)
+        chunk = _toward_turn(near[domain]) if domain in near else _random_unit(rel)
         recall.upsert_file(rel, ["profile chunk"], chunk[None, :], 1.0)
     recall.all_vectors()
     lexstore.ensure_fresh(root)
@@ -312,6 +315,12 @@ def _served(packet: dict) -> dict[str, list[str]]:
     return {entry["domain"]: [line["text"] for line in entry["lines"]] for entry in packet["domain_profiles"]["profiles"]}
 
 
+def _basis(packet: dict) -> dict[str, dict]:
+    """Each served or omitted profile's `basis`, by domain."""
+    block = packet["domain_profiles"]
+    return {entry["domain"]: entry["basis"] for entry in (*block["profiles"], *block["omitted"])}
+
+
 def _cost(packet: dict, *domains: str) -> int:
     """What the named domains' lines occupy in the block's budget, as the hook renders them."""
     return sum(
@@ -328,6 +337,18 @@ def test_a_gaming_turn_serves_games_then_its_ancestor_and_no_music(profiles_vaul
     assert list(_served(packet)) == ["games", "media"]
     # No turn vector exists in this vault (too few anchors to calibrate one), and the block says it read words only.
     assert packet["domain_profiles"]["selection"] == "lexical"
+
+
+def test_each_served_profile_names_the_route_that_put_it_in_the_block_and_the_compact_reply_keeps_it(profiles_vault) -> None:
+    """Defect: a profile appeared with no reason, so neither the agent nor the person could tell why it was there."""
+    packet = _activate(profiles_vault, GAMES_TURN)
+
+    games, media = _basis(packet)["games"], _basis(packet)["media"]
+    assert media == {"route": "ancestor", "of": "games"}
+    assert (games["route"], games["floor"]) == ("lexical", SMALL_VAULT_LIMITS["profile_lexical_floor"])
+    assert games["score"] >= games["floor"] and games["score"] == round(games["score"], 3)
+    compact = recall_summary.project(packet)["domain_profiles"]
+    assert {entry["domain"]: entry["basis"] for entry in compact["profiles"]} == _basis(packet)
 
 
 def test_two_touched_domains_serve_their_shared_ancestor_once(profiles_vault) -> None:
@@ -407,9 +428,10 @@ def test_over_budget_keeps_the_strongest_and_lists_the_rest_to_read_on_demand(pr
     tight = _activate(profiles_vault, BOTH_TURN)
 
     assert list(_served(tight)) == served[:2]
-    assert tight["domain_profiles"]["omitted"] == [
-        {"domain": served[2], "label": served[2].title(), "ref": f"{PROFILES}/{served[2]}.md"},
-    ]
+    assert tight["domain_profiles"]["omitted"] == [{
+        "domain": served[2], "label": served[2].title(), "ref": f"{PROFILES}/{served[2]}.md",
+        "basis": {"route": "ancestor", "of": served[0]},
+    }]
 
 
 GOAL = "Finish one tactical campaign each season"
@@ -521,9 +543,10 @@ def test_a_shared_ancestor_cannot_displace_a_directly_touched_profile(profiles_v
     tight = _activate(profiles_vault, BOTH_TURN)
 
     assert list(_served(tight)) == direct
-    assert tight["domain_profiles"]["omitted"] == [
-        {"domain": "media", "label": "Media", "ref": f"{PROFILES}/media.md"},
-    ]
+    assert tight["domain_profiles"]["omitted"] == [{
+        "domain": "media", "label": "Media", "ref": f"{PROFILES}/media.md",
+        "basis": {"route": "ancestor", "of": direct[0]},
+    }]
 
 
 def test_a_restricted_reader_keeps_the_inherited_profile_order(profiles_vault) -> None:
@@ -725,6 +748,8 @@ def test_a_profile_line_naming_a_hidden_page_is_withheld_without_a_trace(profile
 
     assert _served(plain) == {"games": [RULE["games"]], "media": [RULE["media"]]}
     assert linked["domain_profiles"] == plain["domain_profiles"]
+    # The page's score follows every word, the withheld line's included, so a caller who cannot read a line gets none.
+    assert all("score" not in entry["basis"] for entry in linked["domain_profiles"]["profiles"])
     assert "hidden" not in json.dumps(linked["domain_profiles"])
 
     _profile(profiles_vault, "games", ["games"], f"- [rule] Follow [[{hidden.removesuffix('.md')}]]. ^link\n")
@@ -827,6 +852,9 @@ def test_a_turn_that_names_no_profile_word_but_means_the_games_profile_selects_i
 
     assert packet["domain_profiles"]["selection"] == "semantic"
     assert _served(packet) == {"games": [RULE["games"]], "media": [RULE["media"]]}
+    assert _basis(packet) == {
+        "games": {"route": "semantic", "score": 0.8, "floor": 0.5}, "media": {"route": "ancestor", "of": "games"},
+    }
 
 
 def test_a_general_knowledge_turn_selects_no_profile_even_when_both_readings_run(semantic_vault, monkeypatch) -> None:
@@ -884,6 +912,136 @@ def test_a_resident_index_without_profile_vectors_uses_the_lexical_reading(seman
 
     assert packet["domain_profiles"]["selection"] == "lexical"
     assert _served(packet) == {"games": [RULE["games"]], "media": [RULE["media"]]}
+
+
+def test_an_incidental_shared_word_does_not_select_a_profile_when_the_vector_reading_ran(semantic_vault, monkeypatch) -> None:
+    """Defect: on a large vault one ordinary word that a turn shared with a profile reached the keyword floor, and the
+    profile was served though its page lay far from the turn. The test vault sets a small keyword floor, which the
+    shared word clears, so the same turn shows both readings."""
+    _set_budgets(semantic_vault)
+    turn = f"{PARAPHRASE_TURN} after a slow drive"
+
+    packet = _activate(semantic_vault, turn)
+
+    assert packet["domain_profiles"]["selection"] == "semantic"
+    assert _served(packet) == {"games": [RULE["games"]], "media": [RULE["media"]]}
+    assert packet["domain_profiles"]["omitted"] == []
+    # Without the vector reading the same word does select the cooking profile: the keyword score reaches its floor.
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    assert "cooking" in _served(_activate(semantic_vault, turn))
+
+
+def test_a_profile_the_turn_is_about_is_not_pushed_out_by_pages_that_only_share_words(semantic_vault) -> None:
+    """Defect: the summed ranking added a 0..1 cosine to an unbounded keyword score, so two pages that shared one word
+    each with the turn outranked the page the turn was about, and the cap of two cut that page without a trace."""
+    _set_budgets(semantic_vault)
+
+    packet = _activate(semantic_vault, f"{PARAPHRASE_TURN} with analogue slow")
+
+    assert _served(packet) == {"games": [RULE["games"]], "media": [RULE["media"]]}
+    assert _basis(packet)["games"] == {"route": "semantic", "score": 0.8, "floor": 0.5}
+    assert packet["domain_profiles"]["omitted"] == []
+
+
+def test_selected_pages_rank_by_score_against_their_floor_and_a_floor_of_zero_ranks_by_score(monkeypatch) -> None:
+    """Defect: the summed ranking put every keyword-selected page above every vector-selected one, so an unembedded
+    page's keyword score could push the page the turn is about out of the cap; and a ranking by score over floor
+    divides by zero for a vault that sets a floor of 0."""
+    scored = {"a.md": 0.9, "b.md": 0.55, "c.md": 0.4}
+    worded = {"b.md": 30.0, "c.md": 9.0, "d.md": 12.0, "e.md": 5.0}
+    monkeypatch.setattr(domain_profile_selection, "_semantic_scores", lambda root, pages, vector: scored)
+    monkeypatch.setattr(domain_profile_selection, "_lexical_scores", lambda *args, **kwargs: worded)
+    pages = [f"{name}.md" for name in "abcdef"]
+
+    def select(semantic_floor: float) -> domain_profile_selection.Selection:
+        return domain_profile_selection.select(
+            Path("."), pages, "a turn", [1.0], semantic_floor=semantic_floor, lexical_floor=8.5, restricted=False,
+            lexical=domain_profile_selection.LexicalBasis((), object()),
+        )
+
+    # b is selected by its cosine alone, so its 30 keyword points neither rank it nor save c, which fell below the
+    # floor; d, which only the keyword reading scored, ranks after every page selected by meaning.
+    assert select(0.5).pages == ("a.md", "b.md", "d.md")
+    assert select(0.5).readings["d.md"] == domain_profile_selection.PageReading(domain_profile_selection.LEXICAL, 12.0, 8.5)
+    assert select(0.0).pages == ("a.md", "b.md", "c.md", "d.md")
+
+
+def test_a_fully_embedded_vault_runs_no_keyword_query_for_its_profiles(semantic_vault, monkeypatch) -> None:
+    """Cost: the keyword query was one catalogue read on every turn, though a page the vector reading scored ignores it."""
+    queries: list[None] = []
+
+    def counted(*args, **kwargs):
+        queries.append(None)
+        return lexstore.search_bm25_result(*args, **kwargs)
+
+    monkeypatch.setattr(domain_profile_selection, "lexstore", _keyword_lexstore(counted))
+
+    packet = _activate(semantic_vault, PARAPHRASE_TURN)
+
+    assert "games" in _served(packet) and queries == []
+
+
+def test_a_page_not_yet_embedded_keeps_the_keyword_rule_beside_a_page_the_vector_reading_scored(semantic_vault) -> None:
+    """Defect: a profile page edited since the last embedding pass has no chunk score, and a rule that asks for one
+    would never serve it, though its words match the turn."""
+    _set_budgets(semantic_vault)
+    index = embeddings.get_embedding_index(semantic_vault)
+    index.delete_file(f"{PROFILES}/cooking.md")
+    index.all_vectors()
+
+    packet = _activate(semantic_vault, f"{PARAPHRASE_TURN} and slow braises")
+
+    assert packet["domain_profiles"]["selection"] == "semantic"
+    assert sorted(_served(packet)) == ["cooking", "games", "media"]
+    games, cooking = _basis(packet)["games"], _basis(packet)["cooking"]
+    assert games == {"route": "semantic", "score": 0.8, "floor": 0.5}
+    assert (cooking["route"], cooking["floor"]) == ("lexical", SMALL_VAULT_LIMITS["profile_lexical_floor"])
+    assert cooking["score"] >= cooking["floor"]
+
+
+def test_a_selected_profile_that_the_domain_cap_cuts_is_listed_with_its_basis(semantic_vault) -> None:
+    """Defect: a profile the turn was about vanished at `profile_domains_max` and left no trace, so the agent never
+    learned that it could read it. None of the three selected domains is an ancestor of another."""
+    _plant_profile_chunks(semantic_vault, {"games": 0.9, "music": 0.8, "cooking": 0.6})
+
+    packet = _activate(semantic_vault, PARAPHRASE_TURN)
+
+    assert list(_served(packet)) == ["games", "music", "media"]
+    assert packet["domain_profiles"]["omitted"] == [{
+        "domain": "cooking", "label": "Cooking", "ref": f"{PROFILES}/cooking.md",
+        "basis": {"route": "semantic", "score": 0.6, "floor": 0.5},
+    }]
+    assert packet["domain_profiles"]["state"] == "ready"
+    compact = recall_summary.project(packet)["domain_profiles"]
+    assert compact["omitted"] == packet["domain_profiles"]["omitted"]
+
+
+def test_a_cut_profile_that_is_served_as_an_ancestor_is_not_listed_again(semantic_vault) -> None:
+    """Defect: the cut domain `media` is also the parent of both kept domains, so listing it as omitted would tell the
+    agent to read on demand a profile that the block already serves."""
+    _plant_profile_chunks(semantic_vault, {"games": 0.9, "music": 0.8, "media": 0.7})
+
+    packet = _activate(semantic_vault, PARAPHRASE_TURN)
+
+    assert list(_served(packet)) == ["games", "music", "media"]
+    assert packet["domain_profiles"]["omitted"] == []
+
+
+def test_a_changed_score_alone_does_not_resend_a_profile_the_caller_holds(semantic_vault, monkeypatch) -> None:
+    """Defect: a basis inside the profile's generation would resend an unchanged profile whenever its score moved with
+    the turn's wording, which spends the profile budget again for nothing."""
+    other_turn = f"{PARAPHRASE_TURN} and some music"
+    moved = {PARAPHRASE_TURN: AXIS, other_turn: _toward_turn(0.9)}
+    monkeypatch.setattr(embeddings, "embed_activation_query_if_loaded", lambda text: moved.get(text, AXIS))
+    first = _activate(semantic_vault, PARAPHRASE_TURN)
+
+    second = _activate(semantic_vault, other_turn, continuity=first["continuity"])
+
+    held = {entry["domain"]: entry for entry in second["domain_profiles"]["profiles"]}["games"]
+    sent = {entry["domain"]: entry for entry in first["domain_profiles"]["profiles"]}["games"]
+    assert (held["state"], held["lines"]) == ("unchanged", [])
+    assert held["generation"] == sent["generation"]
+    assert held["basis"]["score"] != sent["basis"]["score"] and held["basis"]["route"] == "semantic"
 
 
 def test_a_vault_floor_decides_whether_a_meaning_match_selects(semantic_vault) -> None:

@@ -239,6 +239,26 @@ def test_a_subject_domain_that_is_also_selected_takes_only_the_subjects_slot(pro
     assert {"games", "music"} <= set(served)
 
 
+def test_a_domain_that_several_routes_reach_names_the_turn_first_then_the_subject_then_the_ancestor(profiles_vault) -> None:
+    """Defect: a domain reached by the turn and by the working subject was labelled by whichever route the block
+    compiled last, so the agent could not tell that the turn itself had asked for it."""
+    games_turn = _activate(profiles_vault, GAMES_TURN, workspace="atlas")  # no project yet: games by the turn, media as ancestor
+    _registry(profiles_vault, ATLAS.replace("cooking", "media"))
+    media_subject = _activate(profiles_vault, GAMES_TURN, workspace="atlas")
+    _registry(profiles_vault, ATLAS.replace("cooking", "games"))
+    games_subject = _activate(profiles_vault, GAMES_TURN, workspace="atlas")
+
+    def routes(packet: dict) -> dict[str, str]:
+        return {entry["domain"]: entry["basis"]["route"] for entry in packet["domain_profiles"]["profiles"]}
+
+    assert routes(games_turn) == {"games": "lexical", "media": "ancestor"}
+    # Media is the subject's domain and also the parent of the turn's: the subject route outranks the ancestor route.
+    assert routes(media_subject) == {"games": "lexical", "media": "subject"}
+    # Games is the subject's domain and also the turn's: the turn's reading outranks the subject route.
+    assert routes(games_subject) == {"games": "lexical", "media": "ancestor"}
+    assert _subjects_by_domain(games_subject)["games"] == [{"label": "Atlas", "how": "workspace"}]
+
+
 def test_a_caller_who_cannot_see_the_projects_profile_gets_nothing_that_shows_it_exists(profiles_vault) -> None:
     _registry(profiles_vault, ATLAS)
     _withhold(profiles_vault, f"{PROFILES}/cooking.md", ceiling=0)
@@ -712,12 +732,24 @@ def test_the_subject_cap_lists_the_project_it_cut_and_a_single_repository_lists_
         block = packet["domain_profiles"]
         assert list(_served(packet)) == ["media"]
         assert block["omitted"] == [{
-            "domain": "cooking", "label": "Cooking", "ref": f"{PROFILES}/cooking.md",
+            "domain": "cooking", "label": "Cooking", "ref": f"{PROFILES}/cooking.md", "basis": {"route": "subject"},
             "subjects": [{"label": "Atlas", "how": "repository" if packet is touched else "workspace"}],
         }]
     assert touched["domain_profiles"]["state"] == "ready"
     # The compact reply every MCP client gets by default names the cut profile too.
     assert recall_summary.project(touched)["domain_profiles"]["omitted"] == touched["domain_profiles"]["omitted"]
+
+
+def test_a_subject_the_cap_cut_that_is_served_as_an_ancestor_says_ancestor(profiles_vault, tmp_path) -> None:
+    """Defect: a subject domain that the subject cap cut but the turn's domain brought in as its parent said it came
+    from the subject, a route that did not serve it."""
+    atlas, harbor = _two_projects(profiles_vault, tmp_path)
+    _set_budgets(profiles_vault, profile_subject_domains_max=1)
+
+    block = _activate(profiles_vault, GAMES_TURN, repositories=[atlas, harbor])["domain_profiles"]
+
+    media = next(entry for entry in block["profiles"] if entry["domain"] == "media")
+    assert media["basis"] == {"route": "ancestor", "of": "games"} and "subjects" not in media
 
 
 def test_a_subject_the_cap_cut_leaves_no_trace_for_a_caller_who_cannot_see_its_profile(profiles_vault, tmp_path) -> None:

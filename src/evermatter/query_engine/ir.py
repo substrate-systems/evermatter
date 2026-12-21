@@ -16,6 +16,7 @@ FOLDED_EQ = "folded_eq"
 
 # This query field names canonical row identity, irrespective of the authored schema.
 ITEM_KEY_FIELD = "item_key"
+LAST_CHANGE_ORDER = "last_change"
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +110,11 @@ class SortKey:
 @dataclass(frozen=True, slots=True)
 class Sort:
     keys: tuple[SortKey, ...]
+
+    @property
+    def last_change(self) -> bool:
+        # An empty path denotes a system order. Store declarations require a field name.
+        return bool(self.keys) and self.keys[0].field.path == ""
 
 
 @dataclass(frozen=True, slots=True)

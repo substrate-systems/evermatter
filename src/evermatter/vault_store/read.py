@@ -1565,7 +1565,7 @@ def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnaps
     seconds = derivation.READ_WAIT_SECONDS if budget is None else min(
         derivation.READ_WAIT_SECONDS, derivation.READ_WAIT_BUDGET_SHARE * budget.remaining()
     )
-    caught_up = derivation.caught_up(held_back, seconds, may_progress=lambda: runtime.drains(root))
+    caught_up = derivation.caught_up(held_back, seconds, may_progress=lambda: runtime.drains(root), root=root)
     view = scope.enter_context(snapshot(root))
     return view, not caught_up and derivation.holds_back(view.connection, target)
 

@@ -801,6 +801,24 @@ def test_a_rest_read_only_refusal_matches_the_published_error_schema(vault: Path
     jsonschema.validate(refused.json(), envelope)
 
 
+def test_a_rest_outcome_reply_matches_its_published_success_schema(vault: Path, monkeypatch) -> None:
+    """Defect this prevents: an outcome reply carried the owner's reporting choice, which the published success
+    envelope did not declare, so a client that validates against /api/openapi.json rejected every reply."""
+    import jsonschema
+    from test_upload_endpoint import _client
+
+    http = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="rest-secret")
+    serving_vault.reset_for_tests()
+    headers = {"authorization": "Bearer rest-secret"}
+
+    document = http.get("/api/openapi.json", headers=headers).json()
+    found = http.post("/api/search_memory", headers=headers, json={"query": "field notes"})
+
+    assert found.status_code == 200 and found.json()["success"] is True
+    published = document["paths"]["/api/search_memory"]["post"]["responses"]["200"]["content"]["application/json"]
+    jsonschema.validate(found.json(), {**published["schema"], "components": document["components"]})
+
+
 def test_a_refusal_that_leaves_an_item_held_says_so_to_the_person(vault: Path, monkeypatch) -> None:
     """Defect this prevents: a refused redeem told the person "nothing was saved" while their save stayed held."""
     monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Archive")

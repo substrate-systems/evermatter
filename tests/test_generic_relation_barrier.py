@@ -25,6 +25,7 @@ from evermatter import (
     semantic_contract,
     semantic_language_registry,
     serving_vault,
+    write_intake_kept,
 )
 
 CODE = "GENERIC_RELATION_REFUSED"
@@ -114,8 +115,9 @@ def test_a_generic_edge_between_two_notes_is_refused_with_a_ranked_menu_and_thre
     assert refused["error"]["code"] == CODE
     assert refused["error"]["message"].startswith("Not saved:")
     assert refused["error"]["message"].endswith(
-        f"Your input is kept as {refused['error']['kept']['ref']}. {serving_vault.FAILED_WRITE_RULE}"
+        f"{write_intake_kept.INPUT_KEPT} {serving_vault.FAILED_WRITE_RULE}"
     )
+    assert refused["error"]["kept"]["ref"] not in refused["error"]["message"]
     error = refused["diagnostics"]["error"]
     assert 0 < len(error["options"]) <= 8
     assert all(set(option) == {"key", "label", "description", "parent"} for option in error["options"])

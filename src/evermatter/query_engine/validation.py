@@ -14,6 +14,7 @@ from ..structured_collections import CollectionError, FieldSpec, validate_field_
 from .buckets import EXTREMES
 from .errors import QueryError
 from .ir import (
+    LAST_CHANGE_ORDER,
     NULL_STATE_OPS,
     PRESENCE_OPS,
     TEXT_OPS,
@@ -709,6 +710,15 @@ def normalize_query(
         source = Source(domain, ref, declaration["type"])
         mode = _choice(raw.get("mode", "execute"), "mode", MODES)
         profile = _choice(raw.get("execution_profile", "interactive"), "execution_profile", PROFILES)
+        order_by = raw.get("order_by", [])
+        last_change = order_by == LAST_CHANGE_ORDER
+        if last_change and (domain != "collections" or profile != "interactive"
+                            or raw.keys() & {"where", "group_by", "aggregates", "having", "joins",
+                                             "related", "graph", "text", "as_of"}):
+            _fail("QUERY_UNSUPPORTED", "order_by", "last_change on a plain interactive row page",
+                  repair="Use select and page with last_change. Remove filters, expansions and reductions.")
+        if last_change:
+            references = None
         binder = _Binder(source, declarations, references, inverses=inverses)
         joins = binder.joins(raw.get("joins", []))
         related = []
@@ -766,7 +776,13 @@ def normalize_query(
             for i, name in enumerate(_list(raw.get("select", []), "select", LIMITS["select"]))
         )
         sort = []
-        for i, value in enumerate(_list(raw.get("order_by", []), "order_by", LIMITS["order_by"])):
+        if last_change:
+            types = (field.value_type for field in fields) if fields else (
+                spec["type"] for spec in declaration["fields"].values())
+            if any(kind not in _SCALARS for kind in types):
+                _fail("QUERY_UNSUPPORTED", "select", "scalar fields with last_change")
+            sort.append(SortKey(Field(source, "", "integer"), "desc"))
+        for i, value in enumerate(() if last_change else _list(order_by, "order_by", LIMITS["order_by"])):
             at = f"order_by[{i}]"
             key = _object(value, at, {"field", "direction", "nulls"}, {"field"})
             field = binder.field(key["field"], f"{at}.field", reduction=aggregate is not None, evaluated=True)

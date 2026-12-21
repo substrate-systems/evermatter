@@ -1315,7 +1315,9 @@ def check_hooks(
 
     Checks deployed hook copies against bundled source, verifies client configs point
     at current `exomem_*` hooks instead of legacy `kb_*` hooks, and reports where
-    logs/cooldown state land. Returns a JSON-serializable report.
+    logs/cooldown state land. A Claude profile whose settings enable the Evermatter plugin
+    is healthy when the plugin carries the hooks, and fails only for settings entries that
+    would run them twice. Returns a JSON-serializable report.
     """
     _private_group_for_user.cache_clear()
     activation_mode = _activation_mode(activation_mode)
@@ -1417,6 +1419,45 @@ def check_hooks(
             ),
             {"path": str(sp), "exists": sp.exists(), "parse_error": parse_error},
         )
+
+        plugin = _enabled_hook_plugin(data) if client == "claude" else None
+        if plugin is not None:
+            # The plugin runs its own hooks, so the settings entries and deployed scripts these
+            # checks look for are not wanted here; an entry left in the settings runs twice.
+            doubled = _pruned_config(data)[1]
+            add(
+                "config.plugin",
+                "pass",
+                f"the Evermatter plugin ({plugin}) carries the capture, retrieve and continuation hooks",
+                {"plugin": plugin},
+            )
+            if doubled:
+                add(
+                    "config.plugin.duplicates",
+                    "fail",
+                    f"{sp} also wires {doubled} Evermatter hook {'entry' if doubled == 1 else 'entries'}, "
+                    "so each runs twice beside the plugin's; run `evermatter install-hook` to remove them",
+                    {"entries": doubled},
+                )
+            unhealthy = any(c["status"] in {"fail", "unevaluated"} for c in checks)
+            reports.append(
+                {
+                    "client": client,
+                    "status": "failed" if unhealthy else "healthy",
+                    "success": not unhealthy,
+                    "hook_dir": str(hd),
+                    "settings_path": str(sp),
+                    "hook_home": str(home),
+                    "activation_mode": activation_mode or "legacy",
+                    "runtime_activation": "unverified",
+                    "plugin": plugin,
+                    "scripts": {},
+                    "logs": {},
+                    "cache": {},
+                    "checks": checks,
+                }
+            )
+            continue
 
         if data is None:
             unevaluated("config.legacy")
@@ -2227,6 +2268,35 @@ def install_hook(
         if hook_dir
         else (home / "hooks" if activation_mode else _default_hook_dir(client))
     )
+    if wire:
+        sp = (
+            Path(settings_path).expanduser()
+            if settings_path
+            else (
+                home / ("hooks.json" if client == "codex" else "settings.json")
+                if activation_mode
+                else _default_settings(client)
+            )
+        )
+        # A profile that enables the Evermatter plugin already runs the plugin's hooks; wiring the
+        # same hooks into its settings would run each one twice. Nothing is deployed for it either.
+        plugin = _enabled_hook_plugin(_read_json(sp)[0]) if client == "claude" else None
+        if plugin is not None:
+            plugin_hooks = _unwire_for_plugin(sp, plugin)
+            return {
+                "installed": [],
+                "wired": False,
+                "settings": str(sp),
+                "client": client,
+                "hook_home": str(home),
+                "activation_mode": activation_mode or "legacy",
+                "refresh": {"classification": "disabled"},
+                "config_changed": plugin_hooks["changed"],
+                "backup": plugin_hooks["backup"],
+                "alternates": [],
+                "superseded": [],
+                "plugin_hooks": plugin_hooks,
+            }
     if activation_mode is not None and client == "codex" and os.name == "nt":
         for name in bundled:
             _quote_windows(str((hook_dir / name).absolute()))
@@ -2326,15 +2396,6 @@ def install_hook(
         "superseded": [],
     }
     if wire:
-        sp = (
-            Path(settings_path).expanduser()
-            if settings_path
-            else (
-                home / ("hooks.json" if client == "codex" else "settings.json")
-                if activation_mode
-                else _default_settings(client)
-            )
-        )
         migration = _merge_hooks(sp, installed, timeout, refresh_items=prior_refresh_items)
         result["wired"] = True
         result["settings"] = str(sp)
@@ -2590,6 +2651,8 @@ def refresh_wired_profiles(
     group-writable config the installer refuses, for instance -- is reported
     and does not stop the remaining profiles or fail the upgrade that
     triggered this. Set `EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH` to opt out.
+    A profile whose settings enable the Evermatter plugin is not refreshed: the plugin carries the
+    hooks, so its settings lose our entries instead and its report says how many.
     Owner capture-gate compositions are skipped without rewiring; explicit
     activation/profile bindings are retained only within the discovered home.
     """
@@ -2647,6 +2710,21 @@ def refresh_wired_profiles(
                 entry.update(success=True, skipped=True, reason="owner_managed_capture")
                 reports.append(entry)
                 continue
+            plugin = _enabled_hook_plugin(data)
+            if plugin is not None:
+                # The plugin carries the hooks; in-process, so a staged release that predates this
+                # rule cannot wire them back in beside the plugin's.
+                unwired = _unwire_for_plugin(profile["settings_path"], plugin)
+                entry.update(
+                    success=True,
+                    skipped=True,
+                    reason="plugin_carries_hooks",
+                    plugin=plugin,
+                    removed_entries=unwired["removed_entries"],
+                    outcome=unwired["outcome"],
+                )
+                reports.append(entry)
+                continue
             bindings: set[tuple[str, str]] = set()
             for hook in _commands_for_event(data, "UserPromptSubmit"):
                 if not _contains_any(hook, _RETRIEVE_HOOK_MARKERS):
@@ -2696,7 +2774,7 @@ def refresh_wired_profiles(
                 timeout=min(timeout, remaining),
                 check=False,
             )
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             output = getattr(error, "stderr", None) or getattr(error, "stdout", None) or str(error)
             entry["error"] = _refresh_error_tail(output)
         else:
@@ -2969,6 +3047,77 @@ def _prune_one_config(path: Path) -> dict:
     report["backup"] = migration["backup"]
     report["removed"] = counted["removed"]
     return report
+
+
+# The plugin names this repository's own marketplace (`.claude-plugin/marketplace.json`) lists: its two
+# plugins, which both carry these hooks. A closed set, never matched against a user's text;
+# `tests/test_plugin_sync.py` fails when the file drifts from it. The earlier names its `renames` map
+# (`exomem`, `evermatter-hooks`) are left out on purpose: a stale key under an old name may load no
+# plugin, and a profile with no hooks at all is worse than one whose hooks run twice.
+_HOOK_PLUGIN_NAMES = ("evermatter", "evermatter-self-hosted")
+
+
+def _enabled_hook_plugin(data: dict | None) -> str | None:
+    """The `plugin@marketplace` key that enables an Evermatter plugin in a Claude settings object.
+
+    Claude Code loads the plugin's own hooks beside the settings' hooks, so a profile that enables
+    the plugin and also wires `install-hook` runs every hook twice. The marketplace part is judged
+    by `client_config.ours_plugin_id`, the one place that names the marketplaces we are served under.
+    """
+    from . import client_config
+
+    enabled = data.get("enabledPlugins") if isinstance(data, dict) else None
+    if not isinstance(enabled, dict):
+        return None
+    for key, value in enabled.items():
+        # A key without `@` names no marketplace, so Claude Code loads nothing from it.
+        if value is True and "@" in key and client_config.ours_plugin_id(key, _HOOK_PLUGIN_NAMES):
+            return key
+    return None
+
+
+def _unwire_for_plugin(path: Path, plugin: str) -> dict:
+    """Leave the hooks to the enabled plugin: prune our entries from a settings file and its sources.
+
+    The same guarded rewrite and pruner as uninstall. The deployed file raises on failure, as an
+    install's merge does, so a refusal is never reported as done; the yadm alternate sources are
+    reported instead, because the deployed file is already settled by then.
+    """
+    counted = {"removed": 0}
+
+    def prune(data: dict) -> dict:
+        pruned, counted["removed"] = _pruned_config(data)
+        return pruned
+
+    migration = _rewrite_hooks(path, prune, create=False)
+    written = Path(migration["path"]).name
+    alternates = [
+        _prune_one_config(source) for source in _alternate_sources(path) if source.name != written
+    ]
+    removed = counted["removed"]
+    outcome = (
+        f"The Evermatter plugin ({plugin}) is enabled in {path} and carries the capture and "
+        "retrieve hooks, so no hooks were added. "
+        + (
+            f"Removed {removed} Evermatter hook {'entry' if removed == 1 else 'entries'} from that file "
+            "so they do not run twice."
+            if removed
+            else "That file held no Evermatter hook entries to remove."
+        )
+    )
+    for row in alternates:
+        if row["error"] is not None:
+            outcome += f" Could not prune the yadm alternate source {row['path']} ({row['error']}); edit it by hand."
+        elif row["removed"]:
+            outcome += f" Also removed {row['removed']} from the yadm alternate source {row['path']}; commit it."
+    return {
+        "plugin": plugin,
+        "removed_entries": removed,
+        "changed": migration["changed"],
+        "backup": migration["backup"],
+        "alternates": alternates,
+        "outcome": outcome,
+    }
 
 
 def _remove_deployed_scripts(

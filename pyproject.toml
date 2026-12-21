@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.253.2" # x-release-please-version
+version = "0.254.0" # x-release-please-version
 description = "Memory and knowledge for AI assistants, over owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -275,6 +275,9 @@ dev = [
     # 44 is the first release with Argon2id.
     "cryptography>=44",
     "pytest-rerunfailures>=16.7,<17",
+    # The incident runner seeds a Records collection at an earlier instant under it;
+    # without it the seed-clock test skips.
+    "time-machine>=3.6,<4",
 ]
 # TUI snapshot/interaction testing. Separate group: the lean dev matrix must
 # not require the TUI stack; CI opts in explicitly alongside `--extra tui`.

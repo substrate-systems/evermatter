@@ -5775,10 +5775,13 @@ def _replacement_review_hash(
 
 
 def _leaf_error_message(error: Any) -> str:
-    """`CODE: reason`, plus the request fields the caller must add when the error names any."""
+    """`CODE: reason`, plus the request fields the caller must add when the error names any.
+
+    A typed tool's caller reads those fields as the tool spells them (`capabilities.active_field`).
+    """
     message = f"{error.code}: {error.reason}"
     if missing := getattr(error, "missing", None):
-        message += f" (missing: {list(missing)})"
+        message += f" (missing: {[capabilities_module.active_field(name) for name in missing]})"
     return message
 
 
@@ -8145,7 +8148,23 @@ def op_activate_context(
                         # Spend the reserved move before optional carriers share the public ceiling.
                         if isinstance(packet.get("budget"), dict):
                             packet["budget"]["limit_chars"] = requested_chars
-                        read_next_action.attach(packet, trigger=trigger, turn=turn)
+                        from . import records_digest
+
+                        # Links from the served leads' pages to Records collections, under the declared purpose.
+                        with principal_module.declared_purpose_scope(purpose), activation_span(
+                            "activation.records_links"
+                        ):
+                            records_linked = records_digest.linked_collections(
+                                vault_root, _packet_leads(packet), purpose=purpose,
+                            )
+                        # A strong Records reach holds the move's full room until the block shows whether rows were cut.
+                        # Upkeep chooses its item from what is left (`upkeep._choose`), so on a nearly full packet the
+                        # hold can leave it none; upkeep records only an attached item, so that item waits for the
+                        # next session start, while the move that says rows were cut keeps its room.
+                        next_action_held = read_next_action.attach(
+                            packet, trigger=trigger, turn=turn,
+                            hold=records_digest.reaches_strongly(packet, records_linked),
+                        )
                         read_next_action.attach_later_turns(packet, continuity)
                         # Reserved above, so it fits; a withheld packet carries none of the owner's schedule.
                         if _abstention_reason(packet) != activation_result_module.WITHHELD:
@@ -8157,8 +8176,6 @@ def op_activate_context(
                         # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
                         # charged into its reserve before any carrier without one, so a full packet cannot either.
                         # The sums are decided under the purpose the request declared, as its citations are.
-                        from . import records_digest
-
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
                         with records_digest.open_reads(vault_root) as store_reads:
                             with principal_module.declared_purpose_scope(purpose), activation_span(
@@ -8184,8 +8201,15 @@ def op_activate_context(
                                 sensed_model.for_packet(vault_root, packet)
                             # After the ledger entry, which serves a collection's sums, and the notices: the rows
                             # then take what room is left, before the leads' citations.
-                            with principal_module.declared_purpose_scope(purpose), activation_span(records_digest.SPAN):
-                                records_digest.for_packet(vault_root, packet, store_reads)
+                            with principal_module.declared_purpose_scope(purpose), activation_span(
+                                records_digest.SPAN
+                            ):
+                                records_cut = records_digest.for_packet(
+                                    vault_root, packet, store_reads, linked=records_linked,
+                                )
+                            read_next_action.settle_records(
+                                packet, records_cut, next_action_held, trigger=trigger, turn=turn,
+                            )
                         # Outside the shared snapshot, which holds one of the two reader slots: the citation read opens
                         # its own, and the agent's own query keeps the other. Decided under the purpose the request
                         # declared, as its leads were.
@@ -12610,6 +12634,24 @@ def _tile_pairs(value: Any) -> Any:
 
 
 _TilePairs = Annotated[list[list[int]] | None, BeforeValidator(_tile_pairs)]
+
+
+def _new_field_names(value: Any) -> Any:
+    """Refuse a malformed `new_fields` with the accepted form, not a bare type error.
+
+    Agents send names with types ({"weight_g": {"type": "number"}}) and get "Input should be a valid list",
+    which names no fix, so each retry guesses another shape. Each type comes from the row's own value.
+    """
+    if value is None or (isinstance(value, list) and all(isinstance(name, str) for name in value)):
+        return value
+    raise PydanticCustomError(
+        "new_field_names",
+        "new_fields is a list of the new field names, such as [\"weight_g\", \"temp_c\"]; give each field's "
+        "value in the row, and its type comes from that value.",
+    )
+
+
+_NewFieldNames = Annotated[list[str] | None, BeforeValidator(_new_field_names)]
 
 
 def op_read_media(
@@ -17426,7 +17468,7 @@ def op_record_memory(
     item_id: str | None = None,
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
-    new_fields: list[str] | None = None,
+    new_fields: _NewFieldNames = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,

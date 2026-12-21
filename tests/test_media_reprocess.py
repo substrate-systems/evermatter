@@ -6,7 +6,10 @@ the atomic commit are real.
 """
 
 import os
+import sys
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -739,3 +742,45 @@ def test_a_failed_reprocess_does_not_starve_the_retry_pass(
     assert job["state"] == media_jobs.FAILED
 
     assert media_jobs.MediaJobStore(vault).retryable_jobs() == []
+
+
+_DIARIZER = """
+import json, os, sys
+if os.environ.get("DIARIZER_FAILS"):
+    sys.exit("diarizer worker failed: RuntimeError: cuDNN error: CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH")
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    json.dump({"turns": [{"start": 0.0, "end": 1.0, "label": "SPEAKER_00"}, {"start": 1.0, "end": 2.0, "label": "SPEAKER_01"}]}, out)
+"""
+
+
+def test_a_reprocess_whose_diarizer_fails_keeps_the_labelled_transcript_and_says_why(
+    vault, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # The real extraction and sidecar launch; only the speech model and the sidecar's script are stand-ins.
+    heard = [SimpleNamespace(text="hello there", start=0.0, end=1.0), SimpleNamespace(text="general kenobi", start=1.0, end=2.0)]
+
+    class _Transcriber:
+        def transcribe(self, path, **_options):
+            return iter(heard), "faster-whisper:test"
+
+    monkeypatch.setattr(extract, "get_transcriber", lambda: _Transcriber())
+    diarizer = tmp_path / "diarizer.py"
+    diarizer.write_text(_DIARIZER, encoding="utf-8")
+    monkeypatch.setattr(extract, "_diarizer_sidecar_python", lambda: Path(sys.executable))
+    monkeypatch.setattr(extract, "_diarizer_worker_script", lambda: diarizer)
+    monkeypatch.setenv("EVERMATTER_DIARIZE_TIMEOUT", "30")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
+    binary, sidecar, worker = _completed(vault, "talk.mp3")
+    labelled = sidecar.read_bytes()
+    assert "[Speaker B]: general kenobi" in labelled.decode("utf-8")
+
+    monkeypatch.setenv("DIARIZER_FAILS", "1")
+    commands.op_process_media(vault, path=binary.relative_to(vault).as_posix(), operation="reprocess", diarize=True)
+    _run_to_idle(vault, worker)
+
+    assert sidecar.read_bytes() == labelled
+    assert not list(sidecar.parent.glob("*.prior-*.md"))
+    (job,) = media_jobs.status(vault)["jobs"]
+    assert job["state"] == media_jobs.FAILED and job["retryable"] is False
+    assert "CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH" in job["error"]
+    assert job["next_action"] == media_jobs.LABELS_KEPT_ACTION

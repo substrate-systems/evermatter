@@ -5,8 +5,8 @@ Reads an audio/video path + an output-file path, decodes to 16 kHz mono, runs th
 speaker-diarization pipeline (on GPU when available, else CPU), and writes
 ``{"turns":[{"start","end","label"}, ...]}`` as UTF-8 JSON to the output file. Any failure → a
 message on stderr + a nonzero exit; the caller (``extract._run_diarization`` in the main cu132
-venv) maps that to ``None`` → plain transcript. This file MUST NOT import ``kb_mcp`` — it runs
-under a *different* interpreter/venv.
+venv) keeps that message as the reason and publishes the plain transcript. This file MUST NOT
+import ``kb_mcp`` — it runs under a *different* interpreter/venv.
 
 Why a separate venv: the main service runs a custom torch-2.12+cu132 (Blackwell) build that is
 incompatible with the pyannote/torchaudio ecosystem. This sidecar pins a proven stack

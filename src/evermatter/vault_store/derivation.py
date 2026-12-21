@@ -563,18 +563,20 @@ def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
     return bool(rows)
 
 
-def caught_up(still_held_back: Callable[[], bool], seconds: float, *, may_progress: Callable[[], bool]) -> bool:
+def caught_up(
+    still_held_back: Callable[[], bool], seconds: float, *, may_progress: Callable[[], bool], root: Path,
+) -> bool:
     """Wait while ``may_progress()`` allows and for at most ``seconds``. Return whether the rows caught up.
 
     The caller holds no store connection while it waits, and ``still_held_back`` opens one only for
     its look. Each drain batch and each recorded failure wakes the wait at once (``_signal``); a
     change that signals nothing, such as a later save that moves a page's intent past the reader's
     revision, is seen at the next look, after a pause that doubles up to ``_LOOK_MOST_SECONDS``. The
-    waiting request lets the store thread run meanwhile, which a foreground request otherwise parks.
+    waiting request lets the store thread of ``root`` run meanwhile, which a foreground request otherwise parks.
     """
     deadline = time.monotonic() + seconds
     pause = _LOOK_FIRST_SECONDS
-    with foreground_priority.awaiting_bulk():
+    with foreground_priority.awaiting_bulk(owner=foreground_priority.store_thread_owner(root)):
         while True:
             with _DERIVED:
                 turn = _TURNS
@@ -850,7 +852,7 @@ def drain(
                     break
                 if not batch:
                     # A request derives only its own intents; the store thread walks the names.
-                    if from_revision or not walk_names or not _walk_name_mentions(root, writer, result, cutoff):
+                    if from_revision or not walk_names or not _walk_name_mentions(root, writer, result, cutoff, waits):
                         break
                     if deadline is not None:
                         # One bounded step per stretch: a queued request or a new intent goes first.
@@ -1058,8 +1060,10 @@ def _derive(
     """
     from . import relationships, write
 
+    metered = {intent.path for intent in batch if intent.metered}
+    give_way = _give_way(root, waits) if waits is not None and not metered else None
     if len(batch) == 1 and batch[0].cursor is not None:
-        return _derive_dependency_pass(root, writer, batch[0], batch[0].cursor, result)
+        return _derive_dependency_pass(root, writer, batch[0], batch[0].cursor, result, give_way)
     started = False
     try:
         # Close the transaction before releasing capacity, including on rollback, as a commit does. A
@@ -1078,7 +1082,6 @@ def _derive(
                        if intent.operation == DERIVE and intent.path not in stored]
             refreshed = [intent.path for intent in batch if intent.operation == REFRESH]
             before = read.vault_triple(tx, row[1])
-            metered = {intent.path for intent in batch if intent.metered}
             relationship_moves = tuple(intent.path for intent in batch if intent.relationship_move)
             prepared, reserve_graph, settle = allocations.enter_context(write.derived_room(
                 writer, tx, [rel for rel in written if rel in metered],
@@ -1090,7 +1093,7 @@ def _derive(
                 metered=frozenset(metered), relationship_moves=frozenset(relationship_moves),
                 dependency_revisions={intent.path: intent.revision for intent in batch},
                 dependency_limit=BATCH_PAGES,
-                give_way=None if waits is None or metered else partial(foreground_priority.give_way, waits),
+                give_way=give_way,
                 # An intent that failed before runs alone; its walks step on the store thread instead.
                 name_walk_step=not any(intent.attempts for intent in batch),
             )
@@ -1121,6 +1124,14 @@ def _derive(
     return True
 
 
+def _give_way(root: Path, waits: foreground_priority.PassBudget) -> Callable[[], None]:
+    """The wait for a request in flight that a store-thread turn takes between two pages.
+
+    The turn is a pass of the store thread, so a request that waits on that thread releases it alone.
+    """
+    return partial(foreground_priority.give_way, waits, owner=foreground_priority.store_thread_owner(root))
+
+
 def _fold_skills(root: Path, paths: Iterable[str], result: Drained) -> None:
     """Fold the batch's skill pages into the context catalogue before the batch commits.
 
@@ -1143,9 +1154,13 @@ def _fold_skills(root: Path, paths: Iterable[str], result: Drained) -> None:
 
 def _derive_dependency_pass(
     root: Path, writer: CollectionWriter, intent: _Intent,
-    cursor: dependency_pass.DependencyPass, result: Drained,
+    cursor: dependency_pass.DependencyPass, result: Drained, give_way: Callable[[], None] | None = None,
 ) -> bool:
-    """Commit a cursor and its graph rows together. The page's receipt covers both phases."""
+    """Commit a cursor and its graph rows together. The page's receipt covers both phases.
+
+    ``give_way`` waits for a request in flight between two pages, transaction open, as in `_derive`;
+    a metered continuation holds the allocation lock, so it gets none.
+    """
     from . import write
 
     started = False
@@ -1161,7 +1176,7 @@ def _derive_dependency_pass(
                 writer, tx, [], (), graph_continuation=intent.path if intent.metered else None,
             ))
             completed = derive.resume_dependencies(
-                tx, root, before, cursor, limit=BATCH_PAGES, reserve_graph=reserve_graph,
+                tx, root, before, cursor, limit=BATCH_PAGES, reserve_graph=reserve_graph, give_way=give_way,
             )
             settle()
             if completed:
@@ -1190,6 +1205,7 @@ def _derive_dependency_pass(
 
 def _walk_name_mentions(
     root: Path, writer: CollectionWriter, result: Drained, deadline: float | None,
+    waits: foreground_priority.PassBudget | None = None,
 ) -> bool:
     """Run one bounded step of the due Entity name walks in one transaction; whether a step ran.
 
@@ -1204,12 +1220,16 @@ def _walk_name_mentions(
     if not keys or (deadline is not None and began >= deadline):
         return False
     try:
-        return _step_name_walks(root, writer, result, keys)
+        # No allocation lock is held, so a store-thread turn waits for a request between two lookups.
+        return _step_name_walks(root, writer, result, keys, None if waits is None else _give_way(root, waits))
     finally:
         _note_long("name walk step", len(keys), "walks", time.monotonic() - began)
 
 
-def _step_name_walks(root: Path, writer: CollectionWriter, result: Drained, keys: list[str]) -> bool:
+def _step_name_walks(
+    root: Path, writer: CollectionWriter, result: Drained, keys: list[str],
+    give_way: Callable[[], None] | None = None,
+) -> bool:
     """One step of the due name walks ``keys``, in one transaction (``_walk_name_mentions``)."""
     started = False
     reached: dict[str, tuple[int, str]] = {}
@@ -1221,7 +1241,7 @@ def _step_name_walks(root: Path, writer: CollectionWriter, result: Drained, keys
                 result.stopped = True
                 return True
             before = read.vault_triple(tx, mode_row[1])
-            derive.resume_name_mentions(tx, root, before, keys, reached)
+            derive.resume_name_mentions(tx, root, before, keys, reached, give_way=give_way)
             revision = mode_row[1] + 1
             tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision,))
             after = read.vault_triple(tx, revision)

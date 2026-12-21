@@ -433,7 +433,7 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
         return
 
     ref = busy.value.kept["ref"]
-    assert f"The other files are kept as {ref}." in reply["message"]
+    assert "The other files are kept: " in reply["message"] and ref not in reply["message"]
     retained = json.loads(_kept_row(vault, ref)["arguments"])
     transcription_fields = retained["options"] if form == "wire" else retained
     assert transcription_fields["transcriptions"] == [transcriptions[2]]

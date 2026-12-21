@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from _public_call import public_call
 
-from evermatter import server, serving_vault
+from evermatter import server, serving_vault, write_intake_kept
 
 
 def test_edit_refusal_over_mcp_carries_its_code(
@@ -46,7 +46,8 @@ def test_edit_refusal_over_mcp_carries_its_code(
     error = result.structured_content["error"]
     assert error["code"] == "STRING_NOT_FOUND"
     assert error["message"].startswith("Not saved:")
-    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}. {serving_vault.FAILED_WRITE_RULE}")
+    assert error["message"].endswith(f"{write_intake_kept.INPUT_KEPT} {serving_vault.FAILED_WRITE_RULE}")
+    assert error["kept"]["ref"] not in error["message"]
 
 
 def test_unknown_filter_field_over_mcp_is_a_refusal_naming_its_path(
@@ -480,3 +481,46 @@ def test_an_add_with_no_kind_is_refused_before_it_waits_for_the_store(tmp_path: 
         writer_lease.invoke_command(add, vault, content="The terms.", title="Pasted terms")
 
     assert refused.value.code == "SOURCE_KIND_REQUIRED"
+
+
+def test_a_refusal_of_a_typed_note_tool_names_its_fields_as_the_tool_spells_them(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Defect: create_note refused an unsupported `type` in the command's words (`note_type`), so an agent moved
+    the type into `fields`, was refused again, and needed a third call. The same leak named `path` for edit_note's
+    `note` and `old_path` for supersede_note's `note`; an unmatched edit named `old_string` for edit_note's
+    `old_text`, and a missing experiment field was named bare where create_note takes it inside `fields`."""
+    _, call = _serve(tmp_path, monkeypatch)
+    page = {"title": "Retry policy", "type": "procedure", "content": "## Observations\n\n- [step] Retry twice.\n"}
+    assert "error" not in call("create_note", page)
+    wrong_type = {"title": "Retry policy v2", "type": "note", "content": page["content"]}
+
+    created = call("create_note", wrong_type)["error"]
+    superseded = call("supersede_note", {**wrong_type, "note": "Retry policy", "why": "The policy changed."})["error"]
+    edited = call("edit_note", {
+        "note": "Missing page", "why": "A typo.", "action": "replace_text", "old_text": "a", "new_text": "b",
+    })["error"]
+
+    for refusal in (created, superseded):
+        assert refusal["code"] == "INVALID_NOTE"
+        assert "note_type" not in refusal["message"]
+        assert "(missing: ['type'])" in refusal["message"]
+    assert edited["code"] == "NOT_FOUND"
+    assert "(missing: ['note'])" in edited["message"]
+
+    experiment = call("create_note", {"title": "Cache test", "type": "experiment", "content": page["content"]})["error"]
+    unmatched = call("edit_note", {
+        "note": "Retry policy", "why": "A typo.", "action": "replace_text", "old_text": "Absent text", "new_text": "b",
+    })["error"]
+
+    assert "fields.domain" in experiment["message"]
+    assert "'domain'" not in experiment["message"]
+    assert unmatched["code"] == "STRING_NOT_FOUND"
+    assert "old_string" not in unmatched["message"]
+    assert "(missing: ['old_text'])" in unmatched["message"]
+
+    no_op = call("edit_note", {
+        "note": "Retry policy", "why": "A typo.", "action": "replace_text", "old_text": "twice", "new_text": "twice",
+    })["error"]
+    assert "`new_text` equals `old_text`" in no_op["message"]
+    assert "old_string" not in no_op["message"] and "new_string" not in no_op["message"]

@@ -516,3 +516,6 @@ def test_a_line_category_asked_for_as_a_page_type_is_sent_to_its_line(vault: Pat
 
     plain = note_types.write_refusal(basis, "entity", basis.resolve("entity").note_type)
     assert plain is not None and "line category" not in plain
+    # The type list alone sent an agent to the owner's own profile page for a fact about another person.
+    assert "connections.resolve_entity" in plain and "connections.create_entity" in plain
+    assert "profile" not in plain
