@@ -11,8 +11,8 @@ from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import library_scope
 
-# A real store of about a hundred collections, whose schema objects (tables, indexes and triggers) sum to what
-# the store of a long-lived vault holds.
+# A real store with enough collections that opening a reader parses more schema objects (per-collection tables,
+# indexes and triggers) than the declaration check's step allowance covers.
 _COLLECTIONS = 150
 
 
