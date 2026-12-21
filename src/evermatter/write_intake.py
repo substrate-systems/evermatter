@@ -2392,6 +2392,8 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             ) is not None:
                 # The commit gate marks an attempt before validation, so the marker alone proves nothing. The
                 # refusal stored for this receipt and generation was raised before any effect: the save failed.
+                # Kept beside the record writer's definite rejection (`rolled_back_error`), which only a record
+                # save raises: every other kind that marks its gate first and then refuses ends failed here.
                 return (FAILED, str(retained["code"]), retained, True)
             # A prerequisite or pre-dispatch failure cannot prove the requested write committed.
             unknown = _unproved_replay_effect()
@@ -5295,15 +5297,25 @@ class _ReceiptCountsUnavailable(Exception):
     """The transport must replace unproved signed status with unknown counts."""
 
 
-def withhold_receipt_counts(result: Any) -> dict[str, Any]:
+def withhold_receipt_counts(result: Any, delivery: ReceiptDelivery | None = None) -> dict[str, Any]:
     """Keep a status reply but report its receipt counts as unknown after a failed release check.
 
-    The reply loses its `save_notice` too: the login that its names would go to is the one the issuer could not
-    confirm, and every transport withholds the counts here, so none can leave the names in.
+    The login that a `save_notice`'s names would go to is the one the issuer could not confirm, so the
+    names go and the count line stays: the notice without names takes its place. A notice that `delivery`
+    holds no such copy for named nobody this login needs a check for, so it stays as it is. Without the
+    `delivery`, nothing tells a named notice from a nameless one, and the notice goes.
     """
-    from .write_intake_notice import NOTICE_KEY
+    from . import write_intake_notice
 
-    kept = {key: value for key, value in result.items() if key != NOTICE_KEY} if isinstance(result, Mapping) else {}
+    if not isinstance(result, Mapping):
+        return {"write_intake": {"state": "unknown"}}
+    kept = {key: value for key, value in result.items() if key != write_intake_notice.NOTICE_KEY}
+    notice = result.get(write_intake_notice.NOTICE_KEY)
+    if notice is not None and delivery is not None:
+        if delivery.notice_without_names is not None:
+            write_intake_notice.log_names_withheld("receipt_counts_unavailable")
+            notice = delivery.notice_without_names
+        kept[write_intake_notice.NOTICE_KEY] = notice
     return {**kept, "write_intake": {"state": "unknown"}}
 
 

@@ -85,6 +85,12 @@ REDEEM_STEP = (
     "then redeem the kept save once.",
     True,
 )
+#: `REDEEM_STEP` where the memory cannot take the person's confirmation: that settlement would be refused.
+REDEEM_STEP_UNCONFIRMABLE = (
+    "If it does not, tell the person it is not confirmed yet, not that it failed, and that it stays listed. "
+    + _CONFIRMATION_UNAVAILABLE,
+    False,
+)
 #: Read-first replies separate a save the agent sent in this conversation from one an earlier conversation left. Its
 #: own save waits for the person's next message, because the first write may still land late and a resend in the same
 #: reply could apply it twice. An earlier conversation's save is decided by the person's current request, which the
@@ -134,11 +140,15 @@ def unknown_step(title: Any, *, read_first: bool, kept: bool = True, redeemed: b
     """The step of a save whose outcome is not known: `READ_FIRST_STEP` or `NEXT_STEP`.
 
     `kept` is false where no row holds the save, so it names no settlement. `redeemed` is true for a kept save that
-    a redeem left unknown: a second redeem is refused until the row is settled, so its last step is `REDEEM_STEP`.
+    a redeem left unknown: a second redeem is refused until the row is settled, so its last step is `REDEEM_STEP`,
+    or `REDEEM_STEP_UNCONFIRMABLE` where the memory cannot take the person's confirmation of that settlement.
     """
+    from . import write_intake_kept
+
     steps = READ_FIRST_STEP if read_first else NEXT_STEP
     if redeemed and not read_first:
-        steps = (*NEXT_STEP[:-1], REDEEM_STEP)
+        last = REDEEM_STEP if write_intake_kept.person_parts_on() else REDEEM_STEP_UNCONFIRMABLE
+        steps = (*NEXT_STEP[:-1], last)
     return _worded((text for text, settles in steps if kept or not settles), title)
 
 
@@ -195,14 +205,15 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     notice names to the caller: a row of the caller's own client registration, for a caller that may read stored details.
     """
     from . import write_intake, write_intake_redeem
-    from .governance.principal import current_principal
+    from .governance.principal import effective_principal
 
     intake_id = _intake_id(ref)
     _check_arguments(decision, outcome, why)
     if settles_immediately(decision, outcome):
         return _settle_now(Path(vault_root), intake_id, outcome, why)
     require_confirmation_available(write_intake.ref_for(intake_id))
-    principal = current_principal()
+    # Never `current_principal()`: an unbound agent call would read as None, which `access` admits as the owner.
+    principal = effective_principal()
     caller = write_intake_redeem.access(Path(vault_root), principal)
     if caller.details:
         # A title in the reply needs the stored-details check again at delivery.
@@ -257,7 +268,7 @@ def prepare_dismissals(
 ) -> dict[str, Any]:
     """Prepare a shared dismissal after checking every named save in the same transaction."""
     from . import context_refs, write_intake, write_intake_access, write_intake_redeem
-    from .governance.principal import current_principal
+    from .governance.principal import effective_principal
 
     # Both reference spellings may name the same row. Keep the first spelling in any refusal.
     named: dict[tuple[bool, str], str] = {}
@@ -278,7 +289,7 @@ def prepare_dismissals(
     _check_arguments(DISMISS, outcome, why)
     require_confirmation_available()
     root = Path(vault_root)
-    principal = current_principal()
+    principal = effective_principal()  # see `prepare`
     caller = write_intake_redeem.access(root, principal)
     if caller.details:
         # The unknown-outcome refusal can carry a title too.
@@ -619,13 +630,15 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
     from . import write_intake
 
     intake_id = _intake_id(ref)
-    require_confirmation_available(write_intake.ref_for(intake_id))
     if outcome not in (LANDED, NOT_LANDED):
         raise OpError(
             "INVALID_ARGUMENT",
             "Not settled: say whether the save landed.",
             "Pass --landed or --not-landed.",
         )
+    # Landed needs no confirmation, as in the agent's call (`settles_immediately`); only not landed waits for it.
+    if outcome == NOT_LANDED:
+        require_confirmation_available(write_intake.ref_for(intake_id))
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
             row = _row(conn, intake_id, queued=False)
@@ -665,9 +678,9 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
         write_intake_redeem,
         write_intake_unknown,
     )
-    from .governance.principal import current_principal
+    from .governance.principal import effective_principal
 
-    principal = current_principal()
+    principal = effective_principal()  # see `prepare`
     caller = write_intake_redeem.access(vault_root, principal)
     # Check release for refusals and pending replies too, before learning whether the receipt exists.
     write_intake.require_receipt_release(principal)

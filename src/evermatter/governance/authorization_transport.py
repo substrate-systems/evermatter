@@ -856,9 +856,7 @@ def release_receipt(
     if fallback is not None and not may_name:
         # The names stay out of a reply whose login the issuer could not confirm. Say so in the log: the person
         # sees only the count, and nothing else would show why a named failure went unnamed.
-        log_event(_call_log, logging.WARNING, "save_notice_names_withheld", fields={
-            "reason": "final_login_check_not_confirmed",
-        })
+        write_intake_notice.log_names_withheld("final_login_check_not_confirmed")
         steps.append(lambda payload: write_intake_notice.without_names(payload, fallback))
     if not steps:
         return result
@@ -1019,7 +1017,9 @@ class AuthorizationSessionMiddleware(Middleware):
                     request_budget.checkpoint()
                 except write_intake._ReceiptCountsUnavailable:
                     phase = "complete"
-                    withheld = _rewrite_payload(result, write_intake.withhold_receipt_counts)
+                    withheld = _rewrite_payload(
+                        result, lambda payload: write_intake.withhold_receipt_counts(payload, delivery),
+                    )
                     if withheld is result:
                         # Without a structured reply to rewrite, withhold the whole status.
                         tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)

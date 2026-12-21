@@ -535,14 +535,14 @@ def test_a_page_invisible_before_the_light_recheck_withholds_as_absent(
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     _alignment_pages(vault, count=1)
-    quick_page_visible = egress.quick_page_visible
+    page_visibility = egress.page_visibility
     guard = context_task.guarded
     hidden = [False]
 
     def hidden_once_guarded(*args, **kwargs):
         if hidden[0]:
-            return False
-        return quick_page_visible(*args, **kwargs)
+            return egress.PageVisibility.HIDDEN
+        return page_visibility(*args, **kwargs)
 
     def guard_after_access_changes(*args, **kwargs):
         hidden[0] = True
@@ -551,7 +551,7 @@ def test_a_page_invisible_before_the_light_recheck_withholds_as_absent(
         finally:
             hidden[0] = False
 
-    monkeypatch.setattr(egress, "quick_page_visible", hidden_once_guarded)
+    monkeypatch.setattr(egress, "page_visibility", hidden_once_guarded)
     monkeypatch.setattr(context_task, "guarded", guard_after_access_changes)
     with caplog.at_level("WARNING", logger="evermatter.context_task"):
         task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]
@@ -624,7 +624,7 @@ def test_a_recheck_that_passes_when_reasked_withholds_as_absent_flapped(
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     _alignment_pages(vault, count=1)
-    quick_page_visible = egress.quick_page_visible
+    page_visibility = egress.page_visibility
     guard = context_task.guarded
     armed = [False]
     spent = [False]
@@ -632,8 +632,8 @@ def test_a_recheck_that_passes_when_reasked_withholds_as_absent_flapped(
     def hidden_once_while_guarded(*args, **kwargs):
         if armed[0] and not spent[0]:
             spent[0] = True
-            return False
-        return quick_page_visible(*args, **kwargs)
+            return egress.PageVisibility.HIDDEN
+        return page_visibility(*args, **kwargs)
 
     def guard_with_one_hidden_answer(*args, **kwargs):
         armed[0] = True
@@ -642,7 +642,7 @@ def test_a_recheck_that_passes_when_reasked_withholds_as_absent_flapped(
         finally:
             armed[0] = False
 
-    monkeypatch.setattr(egress, "quick_page_visible", hidden_once_while_guarded)
+    monkeypatch.setattr(egress, "page_visibility", hidden_once_while_guarded)
     monkeypatch.setattr(context_task, "guarded", guard_with_one_hidden_answer)
     with caplog.at_level("WARNING", logger="evermatter.context_task"):
         task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]

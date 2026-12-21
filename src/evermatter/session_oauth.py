@@ -22,6 +22,7 @@ from fastmcp.server.auth.oauth_proxy.models import (
 )
 from fastmcp.server.auth.oauth_proxy.ui import create_error_html
 from fastmcp.server.auth.redirect_validation import build_client_redirect
+from fastmcp.server.dependencies import get_http_request
 from key_value.aio.adapters.pydantic import PydanticAdapter
 from mcp.server.auth.provider import AuthorizationCode, RefreshToken, TokenError
 from mcp.server.auth.routes import create_protected_resource_routes
@@ -221,7 +222,13 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
         with defer_validation_cache():
             record = await self._session_authority.validate(token)
         if record is None:
-            logger.info("event=credential_presented outcome=rejected")
+            if self._presented_on_mcp_path():
+                logger.info("event=credential_presented outcome=rejected")
+            else:
+                # FastMCP's app-wide bearer backend also calls this for the REST
+                # API and uploads, whose own keys are checked after it; a
+                # rejection there is not a dying session.
+                logger.debug("event=credential_presented outcome=not_a_session")
             return None
         logger.debug("event=credential_presented outcome=accepted")
         verified = EvermatterSessionAccessToken(
@@ -246,6 +253,21 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
         verified._verifier = self._session_authority
         verified._login_family = record.family_id
         return verified
+
+    def _presented_on_mcp_path(self) -> bool:
+        """Whether the bearer under validation came with a request to the MCP endpoint.
+
+        Without a request or a known MCP path, the answer is yes, so the
+        rejection stays visible.
+        """
+        if self._mcp_path is None:
+            return True
+        try:
+            request = get_http_request()
+        except RuntimeError:
+            return True
+        request_path = str(request.scope.get("path") or "").rstrip("/") or "/"
+        return request_path == (self._mcp_path.rstrip("/") or "/")
 
     @override
     async def load_refresh_token(
