@@ -329,8 +329,8 @@ UNIT_PATH_LOG = sidecar_store.PathChangeLog(
 # Catch-up bounds. PATHS is the real cost knob, not generations: one bump can
 # retire a whole batch of paths (a purge) and many bumps can rewrite one path
 # (repeated upserts), so the changed-path count — not the generation delta — is
-# what the splice actually pays for. Per path it costs one `file_block` walk over
-# the key list plus that path's rows; the whole delta then costs ONE concatenate.
+# what the splice actually pays for. Per path it costs one `file_block` bisection
+# plus that path's rows; the whole delta then costs ONE concatenate.
 # A full reload instead fetches and re-materializes every vector blob (a ~3 KB
 # BLOB per row against a bare string compare per key), so the per-path unit is
 # more than an order of magnitude cheaper than the per-row unit it replaces. 32
@@ -397,6 +397,9 @@ class _EmbCache(NamedTuple):
     #: matrix's generation. None means the matrix is the current publication.
     stale_paths: frozenset[str] | None = None
     passage_admitted: bool = False
+    #: UTF-8 bytes of every row's path. Kept only for a passage-admitted matrix, whose catch-up charges the
+    #: admission budget for it and carries the figure forward, so the budget needs no pass over the table.
+    path_bytes: int = 0
 
 
 class PageScorer:
@@ -576,24 +579,26 @@ def _splice_path_blocks(
 
     `metadata` is sorted by file_path (both producers keep it that way), so
     `sidecar_store.file_block` locates each path's block — or, for a path with no
-    rows yet, its insertion point. It scans from index 0 every time, so this is
-    O(paths x rows), not a single pass; that is affordable only because the
-    caller bounds the path count (CATCHUP_MAX_PATHS). The replacements are
-    processed in sorted order and `cursor` only ever moves forward, so blocks
-    that go backwards mean the caller handed in unsorted metadata and raise
-    rather than silently scrambling the matrix. An empty replacement (`new_vecs`
-    None or zero rows) deletes the block.
+    rows yet, its insertion point — by bisection, in O(log rows) per path. The
+    replacements are processed in sorted order and `cursor` only ever moves
+    forward, so blocks that go backwards mean the caller handed in unsorted
+    metadata and raise rather than silently scrambling the matrix. An empty
+    replacement (`new_vecs` None or zero rows) deletes the block.
+
+    What stays O(rows) is the copy: the metadata slices and the concatenated
+    matrix are fresh because a reader may hold the old pair. Both copy in C, and
+    NumPy's copy does not hold the interpreter lock; no Python loop runs over
+    the rows.
 
     Copy-on-write: builds fresh containers and never mutates the arrays a
     concurrent reader may be holding. Raises ValueError on any inconsistency;
     both callers treat that as "drop the cache and take the full reload".
     """
-    keys = [m[0] for m in metadata]
     out_meta: list[tuple[str, int]] = []
     parts: list[np.ndarray] = []
     cursor = 0
     for path in sorted(replacements):
-        lo, hi = sidecar_store.file_block(keys, path)
+        lo, hi = sidecar_store.file_block(metadata, path, key=itemgetter(0))
         if lo < cursor:
             raise ValueError(
                 f"unsorted matrix metadata at {path}: block starts at {lo}, "
@@ -3023,10 +3028,16 @@ class EmbeddingIndex:
         write's rows and then label the result as current.
 
         What keeps an unlogged generation bump from being read as "this write
-        changed nothing" is `catchup_is_eligible`'s run check, NOT the `COUNT(*)`
-        below: a count cannot see an in-place re-embed of an existing chunk,
-        which preserves the row count exactly. The count is a cheap secondary
-        cross-check for insert/delete-shaped divergence only.
+        changed nothing" is `catchup_is_eligible`'s run check. A count of the
+        table could not stand in for it: it cannot see an in-place re-embed of an
+        existing chunk, which preserves the row count exactly.
+
+        The work is proportional to the changed paths: it reads those paths' rows
+        and finds their blocks by bisection. It never counts or sums the whole
+        table, which at a few hundred thousand rows costs a read of every page on
+        each write the drain commits. The row count and the admission figures come
+        from the cache's own rows less the old blocks plus the new ones. Only the
+        full load (`_load_all_rows`) reads the whole table.
         """
         with contextlib.ExitStack() as allocations:
             prepare_started = time.perf_counter_ns()
@@ -3039,22 +3050,30 @@ class EmbeddingIndex:
                         if delta is None:
                             return None
                         (epoch, gen, instance), changed = delta
-                        total_rows = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+                        # The rows these paths hold in the cached matrix, found without reading the table.
+                        old_blocks = {
+                            path: sidecar_store.file_block(c.metadata, path, key=itemgetter(0))
+                            for path in set(changed)
+                        }
+                        old_rows = sum(hi - lo for lo, hi in old_blocks.values())
+                        path_bytes = 0
                         reservation = None
                         if c.passage_admitted:
-                            path_bytes = conn.execute(
-                                "SELECT COALESCE(SUM(length(CAST(file_path AS BLOB))), 0) FROM chunks"
-                            ).fetchone()[0]
-                            changed_rows, changed_bytes = conn.execute(
-                                "SELECT COUNT(*), COALESCE(SUM(length(vector)), 0) FROM chunks "
+                            changed_rows, changed_bytes, changed_path_bytes = conn.execute(
+                                "SELECT COUNT(*), COALESCE(SUM(length(vector)), 0), "
+                                "COALESCE(SUM(length(CAST(file_path AS BLOB))), 0) FROM chunks "
                                 "WHERE file_path IN (SELECT value FROM json_each(?))",
                                 (json.dumps(changed),),
                             ).fetchone()
+                            rows_after = len(c.metadata) - old_rows + changed_rows
+                            path_bytes = c.path_bytes + changed_path_bytes - sum(
+                                (hi - lo) * len(path.encode()) for path, (lo, hi) in old_blocks.items()
+                            )
                             # Fetched blobs and replacement stacks overlap the final concatenation.
-                            numerical = total_rows * c.matrix.shape[1] * 4 + 2 * changed_bytes
+                            numerical = rows_after * c.matrix.shape[1] * 4 + 2 * changed_bytes
                             reservation = allocations.enter_context(passage_matrix._BUDGET.reserve(
                                 numerical,
-                                numerical + passage_matrix.metadata_bytes(total_rows, path_bytes)
+                                numerical + passage_matrix.metadata_bytes(rows_after, path_bytes)
                                 + changed_rows * 320 + len(c.metadata) * 16,
                             ))
                         replacements: dict[
@@ -3086,7 +3105,7 @@ class EmbeddingIndex:
             finally:
                 fields["prepare_us"] = (time.perf_counter_ns() - prepare_started) // 1000
             fields["paths"] = len(replacements)
-            fields["rows"] = total_rows
+            fields["rows"] = len(c.metadata) - old_rows + sum(len(meta) for meta, _vecs in replacements.values())
             splice_started = time.perf_counter_ns()
             try:
                 metadata, matrix = _splice_path_blocks(c.metadata, c.matrix, replacements)
@@ -3094,11 +3113,6 @@ class EmbeddingIndex:
                     reservation.retain(matrix)
             finally:
                 fields["splice_us"] = (time.perf_counter_ns() - splice_started) // 1000
-            if len(metadata) != total_rows:
-                raise ValueError(
-                    f"catch-up row count disagrees with the sidecar: {len(metadata)} "
-                    f"spliced vs {total_rows} stored (gen {c.generation} -> {gen})"
-                )
             log.info(
                 "embedding matrix catch-up: reason=%s paths=%d rows=%d gen=%d epoch=%d "
                 "cached_gen=%d delta=%d",
@@ -3113,7 +3127,8 @@ class EmbeddingIndex:
             if reservation is not None:
                 del replacements
             return _EmbCache(
-                epoch, gen, instance, c.mtime, c.recall_policy_identity, metadata, matrix, c.space, passage_admitted=c.passage_admitted
+                epoch, gen, instance, c.mtime, c.recall_policy_identity, metadata, matrix, c.space,
+                passage_admitted=c.passage_admitted, path_bytes=path_bytes,
             )
 
     def _load_all_rows(
@@ -3139,6 +3154,7 @@ class EmbeddingIndex:
                         width = identity.dim if identity is not None else recall_space.current_dim()
                         count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
                         reservation = None
+                        path_bytes = 0
                         if admit_passage:
                             path_bytes = conn.execute(
                                 "SELECT COALESCE(SUM(length(CAST(file_path AS BLOB))), 0) FROM chunks"
@@ -3192,7 +3208,7 @@ class EmbeddingIndex:
                     mtime = 0.0
                 return _EmbCache(
                     epoch, gen, instance, mtime, policy_identity, metadata, matrix, identity,
-                    passage_admitted=admit_passage,
+                    passage_admitted=admit_passage, path_bytes=path_bytes,
                 )
 
     def search(
