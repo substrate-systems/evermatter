@@ -604,6 +604,24 @@ def test_a_kept_edit_reads_as_kept_with_its_arguments_and_the_row_id_left_to_fil
     assert "set `record` to the row's current id" in read["user_summary"]
 
 
+def test_a_vaults_first_refused_save_is_kept_when_creating_the_store_is_slow(vault: Path, monkeypatch) -> None:
+    """Defect (21 Dec 2026): creating the intake store flushes to disk twice, which on a slow disk took the whole
+    kept-write bound, so a vault's first refused save answered "could not keep your input"."""
+    real_open = write_intake._open
+
+    def slow_disk(root, path, retained, mode, **kwargs):
+        if mode == "create":
+            time.sleep(kept.WRITE_BOUND_SECONDS * 1.5)
+        return real_open(root, path, retained, mode, **kwargs)
+
+    monkeypatch.setattr(write_intake, "_open", slow_disk)
+    assert not write_intake.store_path(vault).exists()
+
+    keeping = kept.keep(vault, _owner_attempt())
+
+    assert (keeping.intake_id is not None, keeping.not_kept) == (True, None)
+
+
 def test_the_list_of_saves_names_and_counts_a_kept_save(vault: Path) -> None:
     """Defect: the queued-write list left kept saves out, so only the one reply that named a
     reference could find them."""

@@ -6,8 +6,9 @@ context. Identical refusals from one caller scope share a row (scope, command, a
 Rows that keep content carry the kept-custody mark: they count in the kept caps, per scope and per
 cell, and charge nothing to the queue's admission totals (`write_intake_capacity`).
 
-The kept write has its own bound, so a slow store costs a refused save at most that long: on a miss
-the reply says `kept: unavailable` and the miss is counted.
+The kept write has its own bound, so a slow store costs a refused save about that long: on a miss
+the reply says `kept: unavailable` and the miss is counted. Creating the store, once per vault, runs
+before that bound starts (`_create_store`).
 """
 
 from __future__ import annotations
@@ -554,8 +555,10 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
     """
     from . import write_intake
 
-    # One bound covers the whole kept write: the target key's read takes at most its share, and the
-    # upsert has what is left.
+    if not write_intake.store_path(vault_root).exists():
+        _create_store(vault_root)
+    # The bound covers the target key's read, which takes at most its share, and the upsert up to its last
+    # check; the commit's own flush comes after that check.
     started = time.monotonic()
     if bound is None:
         bound = WRITE_BOUND_SECONDS
@@ -643,6 +646,26 @@ def upgrade_at_start(vault_root: Path) -> None:
             ensure_schema(conn)
     except Exception:  # noqa: BLE001 - a later keep can prepare the store within its bound
         log.warning("the intake store could not take the kept schema at start", exc_info=True)
+
+
+def _create_store(vault_root: Path) -> None:
+    """Create the vault's intake store under the store's own timeout, before a keep's bound starts.
+
+    Creating it commits twice with a full flush, which on a slow disk takes the whole kept-write bound:
+    charged to the bound, a vault's first refused save lost its input. Only a save creates the store, so
+    this runs in the first keep, not at start (`upgrade_at_start`). A failure here leaves the bounded
+    path to try again and to count the miss.
+    """
+    from . import write_intake, write_intake_access
+
+    try:
+        deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
+        store = write_intake._write  # noqa: SLF001
+        with store(vault_root, create=True, deadline=deadline, work_deadline=deadline) as conn:
+            if not write_intake_access.indexed(conn) and conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None:
+                write_intake_access.ensure_index(conn)
+    except Exception:  # noqa: BLE001 - the bounded keep below tries again and counts its miss
+        log.warning("the intake store could not be created before a keep", exc_info=True)
 
 
 @contextmanager
