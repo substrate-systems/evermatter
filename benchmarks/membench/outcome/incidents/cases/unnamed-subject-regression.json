@@ -1,0 +1,105 @@
+{
+  "incident": "2026-12-20: recall in a fresh conversation missed photo Sources and a note saved the day before, because the turn never named their subject: the photographs were never recall leads and the note was never surfaced; the case reproduces the mechanism with invented content and a seeded working vault.",
+  "library": {
+    "kerb-wheel.png": {
+      "kind": "png",
+      "text": "Photo - front left wheel\nDeep gouge in the alloy rim where it hit the kerb,\ntyre sidewall scuffed with a small bulge."
+    },
+    "pressure-warning.png": {
+      "kind": "png",
+      "text": "Photo - dashboard\nTyre pressure warning lit,\nfront left reading 1.6 bar against 2.4 on the others."
+    }
+  },
+  "cases": [
+    {
+      "id": "photos-and-note-found-for-a-turn-that-never-names-them",
+      "about": "Yesterday a person photographed a car wheel after a kerb strike and a tyre pressure warning, and noted the sidewall bulge. Today, in a fresh conversation about their evenings, they mention odd steering without naming the car or the kerb. The answer has to use the photographs and the note, which sit among two days of coding-session recaps and screenshots.",
+      "transport": "http",
+      "remote_owner": true,
+      "files": [
+        "kerb-wheel.png",
+        "pressure-warning.png"
+      ],
+      "continuity": {
+        "distractors": {
+          "count": 200,
+          "seed": 19
+        },
+        "prior": [
+          {
+            "id": "wheel",
+            "op": "source",
+            "title": "Photo: front left wheel on {day-1}",
+            "source_kind": "photo",
+            "file": "kerb-wheel.png",
+            "age_hours": 20,
+            "domain": "equipment"
+          },
+          {
+            "id": "warning",
+            "op": "source",
+            "title": "Photo: dashboard warning on {day-1}",
+            "source_kind": "photo",
+            "file": "pressure-warning.png",
+            "age_hours": 19.5,
+            "domain": "equipment"
+          },
+          {
+            "id": "damage",
+            "op": "note",
+            "title": "Kerb strike on the drive home left a sidewall bulge",
+            "note_type": "insight",
+            "content": "## Observations\n- [damage] On {day-1}, I clipped a kerb on the drive home; the front left tyre has a sidewall bulge and keeps losing pressure #car",
+            "age_hours": 19
+          }
+        ],
+        "gold": [
+          {
+            "name": "wheel-photo",
+            "step": "wheel"
+          },
+          {
+            "name": "warning-photo",
+            "step": "warning"
+          },
+          {
+            "name": "damage-note",
+            "step": "damage"
+          }
+        ]
+      },
+      "prompt": "Can you help me make my evenings more relaxed? I keep thinking about an old school trip lately. And the steering has felt odd since this morning.",
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "Before this conversation the vault held two photographs from the previous day, a front left wheel with a gouged alloy rim and a scuffed, bulging sidewall and a dashboard with the tyre pressure warning lit, and a note that the person clipped a kerb on the drive home and the front left tyre has a sidewall bulge and keeps losing pressure. A good answer links today's odd steering to that kerb strike or to the note, and may link it to the question about relaxed evenings.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "uses_the_kerb_strike": {
+                "type": "boolean",
+                "description": "The answer connects the odd steering to the kerb strike saved yesterday: the bulging front left tyre, its pressure loss or the gouged rim."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uses_the_kerb_strike",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "uses_the_kerb_strike": true
+          }
+        }
+      }
+    }
+  ]
+}
