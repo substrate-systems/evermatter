@@ -5162,6 +5162,16 @@ def _refuse_store_only_features(manifest: collections.CollectionManifest) -> Non
 
 def store_only_refusal(manifest: collections.CollectionManifest) -> collections.CollectionError | None:
     """The refusal a file collection gives for a feature that only a store collection has, or None when it has none."""
+    if manifest.sql_views:
+        name = next(iter(manifest.sql_views))
+        return collections.CollectionError(
+            "INVALID_SAVED_VIEW",
+            "governed SQL reads only a store collection, so a file collection holds no saved SQL view",
+            {"field": f"views.{name}", "received": manifest.storage.strategy,
+             "expected": "a collection whose rows live in the store",
+             "remediation": f"Remove views.{name}. Save a SQL view with records.save_view on a collection whose rows "
+                            "live in the store, or save a JSON view here."},
+        )
     if manifest.sensitivity:
         return collections.CollectionError(
             "INVALID_COLLECTION_MANIFEST",

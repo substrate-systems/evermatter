@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from types import MappingProxyType
 from typing import Any
 
@@ -28,6 +29,9 @@ DAY_SUFFIX = "__day"
 COLLISION_MARK = "#"
 #: Between a view's name and its host collection's title or alias in a relation name.
 HOST_MARK = "@"
+#: The views that records.save_view compiled and is writing now, as (host collection id, name) to their sql and read
+#: set. A ContextVar, so the store thread that runs the save's revise reads it (`runtime._Call` copies the context).
+_SAVING: ContextVar[Mapping[tuple[str, str], tuple]] = ContextVar("sql_views_saving", default=MappingProxyType({}))
 
 
 def is_sql_view(definition: object) -> bool:
@@ -91,6 +95,58 @@ def parse(name: object, definition: object) -> Mapping[str, Any]:
                       "saved view it reads, as <view>@ref:<collection id>, to no columns")
     return MappingProxyType({"sql": sql, "description": description,
                              "reads": MappingProxyType({cid: tuple(columns) for cid, columns in reads.items()})})
+
+
+@contextmanager
+def saving(collection_id: str, views: Mapping[str, Mapping[str, Any]]):
+    """Let the writes inside this block store each of ``views`` on the collection ``collection_id``: records.save_view,
+    once it compiled the statement and computed what it reads."""
+    granted = {**_SAVING.get(), **{(collection_id, name): _statement(view) for name, view in views.items()}}
+    token = _SAVING.set(MappingProxyType(granted))
+    try:
+        yield
+    finally:
+        _SAVING.reset(token)
+
+
+def require_saved(collection_id: str | None, current: object, proposed: object) -> None:
+    """Refuse a write of the ``views`` mapping ``proposed`` over the stored ``current`` that adds a SQL view, or changes
+    the sql or reads of one, other than as records.save_view writes it (`saving`).
+
+    A read set decides who sees a statement and what goes stale, so only the save that compiled the statement writes
+    one. Every other write may keep a view as stored, change its description or remove it. Both mappings may be raw
+    frontmatter or a parsed manifest's ``sql_views``."""
+    current = current if isinstance(current, Mapping) else {}
+    granted = _SAVING.get()
+    for name, entry in (proposed.items() if isinstance(proposed, Mapping) else ()):
+        if not is_sql_view(entry):
+            continue
+        sent = _statement(entry)
+        if is_sql_view(current.get(name)) and _statement(current[name]) == sent:
+            continue
+        if collection_id is not None and granted.get((collection_id, name)) == sent:
+            continue
+        raise _unsaved(name)
+
+
+def _statement(entry: Mapping[str, Any]) -> tuple:
+    """What `require_saved` compares of a SQL view: its sql and its read set, each column list as a list."""
+    reads = entry.get("reads")
+    if isinstance(reads, Mapping):
+        reads = {key: list(columns) if isinstance(columns, list | tuple) else columns for key, columns in reads.items()}
+    return entry.get("sql"), reads
+
+
+def _unsaved(name: str):
+    from ..structured_collections import CollectionError
+
+    return CollectionError(
+        "INVALID_SAVED_VIEW",
+        f"only records.save_view writes a saved SQL view's sql and reads, and this write adds views.{name} or changes "
+        "its sql or reads",
+        {"field": f"views.{name}", "expected": "each saved SQL view kept with the sql and reads stored for it",
+         "remediation": f"Save the view with records.save_view, which compiles its statement and records what it reads. "
+                        f"In this write, keep views.{name} as stored or remove it."})
 
 
 def stored(view: Mapping[str, Any]) -> dict[str, Any]:
@@ -261,11 +317,12 @@ def draft_save(writer, *, collection: str, name: str, sql: str, description: str
             "INVALID_SAVED_VIEW", "this collection's saved views cannot be written again in place",
             {"field": "views", "remediation": f"Add views.{stored_name} with sql, description and reads in a revise "
                                               "of the collection's manifest."}) from unwritable
-    guards = writer.validate_revision(cid, manifest_text=revised)["lifecycle_guards"]
+    with saving(cid, {stored_name: view}):
+        guards = writer.validate_revision(cid, manifest_text=revised)["lifecycle_guards"]
     if guards["expected_manifest_hash"] != current.manifest_version.hash:
         raise QueryError("QUERY_BUSY", "the collection changed while the view was compiled",
                          repair="Save the view again.")
-    return {"collection": cid, "manifest_text": revised, **guards,
+    return {"collection": cid, "manifest_text": revised, **guards, "saved": view,
             "view": {"name": stored_name, "relation": relation(stored_name, cid), "reads": composed["reads"],
                      "columns": composed["columns"], "replaced": replaced}}
 
@@ -432,44 +489,47 @@ def kept_text(withheld, current, text: str) -> str:
 
 def kept_field(root, front: Mapping[str, Any], field: str, value: Any) -> Any:
     """The value that a frontmatter field edit writes to ``field`` of a page whose stored frontmatter is ``front``: for
-    a manifest's ``views``, each SQL view whose statement is withheld from the writer is kept as `kept_text` keeps it."""
+    a manifest's ``views``, each SQL view whose statement is withheld from the writer is kept as `kept_text` keeps it,
+    and a value that adds a SQL view or changes its sql or reads is refused (`require_saved`)."""
     from ..governance.principal import effective_principal
     from ..structured_collections import CollectionError
 
-    if not _holds_sql_view(front):
+    if field != "views":
         return value
     try:
-        carried = _page_carried(root, front, {**front, field: value}, effective_principal())
+        carried = _page_carried(root, front, {**front, field: value}, effective_principal()) if _holds_sql_view(
+            front) else {}
+        kept = {**value, **carried} if carried else value
+        require_saved(None, front.get("views"), kept)
     except CollectionError as refusal:
         raise _leaf_refusal(refusal) from None
-    return {**value, **carried} if carried else value
+    return kept
 
 
-def require_page_kept(root, before: str, after: str) -> None:
-    """Refuse a page write that turns the manifest page ``before`` into ``after`` and changes, removes or renames a SQL
-    view whose statement is withheld from the writer, with the reply for a view that does not exist. A page write
-    keeps its bytes as sent, so a view sent as a page read shows it is a change here; a revise or a field edit of
-    ``views`` carries it forward."""
+def require_page_kept(root, before: str | None, after: str) -> None:
+    """Refuse a page write that turns the manifest page ``before`` (None for a new page) into ``after`` and changes,
+    removes or renames a SQL view whose statement is withheld from the writer, with the reply for a view that does not
+    exist; then one that adds a SQL view or changes its sql or reads (`require_saved`). A page write keeps its bytes as
+    sent, so a view sent as a page read shows it is a change here; a revise or a field edit of ``views`` carries it
+    forward."""
     from .. import vault
     from ..governance.principal import effective_principal
     from ..structured_collections import CollectionError
 
+    def frontmatter(text: str | None) -> Mapping[str, Any]:
+        try:
+            found = vault.parse_frontmatter(text)[0] if text is not None else None
+        except ValueError:
+            found = None  # a page whose frontmatter does not parse holds no view
+        return found if isinstance(found, Mapping) else {}
+
+    front, proposed = frontmatter(before), frontmatter(after)
     try:
-        front = vault.parse_frontmatter(before)[0]
-    except ValueError:
-        return  # a page whose frontmatter does not parse holds no view to keep
-    if not _holds_sql_view(front):
-        return
-    try:
-        proposed = vault.parse_frontmatter(after)[0]
-    except ValueError:
-        proposed = {}
-    try:
-        carried = _page_carried(root, front, proposed, effective_principal())
+        if _holds_sql_view(front) and (carried := _page_carried(root, front, proposed, effective_principal())):
+            raise _withheld_change(next(iter(carried)))
+        require_saved(None, front.get("views"), proposed.get("views"))
     except CollectionError as refusal:
         raise _leaf_refusal(refusal) from None
-    if carried:
-        raise _leaf_refusal(_withheld_change(next(iter(carried))))
 
 
 def _page_carried(root, front: Mapping[str, Any], proposed: object, principal) -> dict[str, Any]:

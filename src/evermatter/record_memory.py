@@ -652,11 +652,13 @@ def _save_view(vault_root: Path, values: Mapping[str, Any]) -> dict[str, Any]:
         record_governance.resolve_collection(vault_root, values["collection"])
         raise CollectionError("QUERY_UNAVAILABLE", "a saved SQL view runs only on a store-routed Records collection; "
                                                    "save a JSON view in a revise of this collection instead")
-    revised = record_memory(
-        vault_root, "revise", collection=draft["collection"], manifest_text=draft["manifest_text"],
-        expected_manifest_hash=draft["expected_manifest_hash"],
-        expected_container_hash=draft["expected_container_hash"],
-        why=f"save the saved SQL view {draft['view']['name']}")
+    # Only this save writes a SQL view's sql and reads (`sql_views.require_saved`), and only the view it compiled.
+    with sql_views.saving(draft["collection"], {draft["view"]["name"]: draft["saved"]}):
+        revised = record_memory(
+            vault_root, "revise", collection=draft["collection"], manifest_text=draft["manifest_text"],
+            expected_manifest_hash=draft["expected_manifest_hash"],
+            expected_container_hash=draft["expected_container_hash"],
+            why=f"save the saved SQL view {draft['view']['name']}")
     view = draft["view"]
     # The revise receipt's key set is closed, so this leaf states its own outcome (`_STATED_OUTCOME_OPERATIONS`).
     return {

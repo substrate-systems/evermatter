@@ -2672,6 +2672,8 @@ class CollectionWriter:
         Returns the parsed manifest, its text (a Planning scaffold may add to it), its type and the Planning
         core fields that scaffold supplied.
         """
+        from ..query_engine import sql_views
+
         planning_scaffold = self._facade_profile == "planning" and scaffold
         # The core fields come first: a view or presentation that names an omitted one then parses.
         manifest_text, supplied = planning._with_core_fields(manifest_text) if planning_scaffold else (manifest_text, ())
@@ -2688,6 +2690,8 @@ class CollectionWriter:
         if declared.kind == "intended":
             planning.require_planning_profile(manifest, action)
         records._refuse_excluded_manifest_fields(manifest)
+        # A new collection holds no saved SQL view yet: records.save_view adds one once the collection exists.
+        sql_views.require_saved(manifest.collection_id, {}, manifest.sql_views)
         collections.require_valid_subject(manifest)
         collections.require_valid_dated(manifest)
         collections.require_valid_follow_up(manifest)
@@ -3924,6 +3928,7 @@ class CollectionWriter:
         proposed = collections.parse_manifest_bytes(
             self.root, current.path, manifest_text.encode()
         )
+        sql_views.require_saved(current.collection_id, current.sql_views, proposed.sql_views)
         collections.require_valid_subject(proposed)
         collections.require_valid_dated(proposed)
         collections.require_valid_follow_up(proposed)

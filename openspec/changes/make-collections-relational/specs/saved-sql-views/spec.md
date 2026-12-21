@@ -2,11 +2,33 @@
 
 ### Requirement: A formula is saved once, as a view on the collection it reports on
 
-`manage_memory` `records.save_view` SHALL take `collection`, `name`, `sql` and `description`. It SHALL compile `sql` with governed SQL discovery under the saver's admission, refusing a statement that does not compile with governed SQL's own repair. It SHALL store `views.<name>` with `sql`, `description` and `reads`, the collection ids and columns that discovery found, through the ordinary revise, within the collection's limit of 32 saved views. Silent `proactive_capture` SHALL allow the save.
+`manage_memory` `records.save_view` SHALL take `collection`, `name`, `sql`, `description` and an optional `automatic`. It SHALL compile `sql` with governed SQL discovery under the saver's admission, refusing a statement that does not compile with governed SQL's own repair. It SHALL store `views.<name>` with `sql`, `description` and `reads`, the collection ids and columns that discovery found, through the ordinary revise, within the collection's limit of 32 saved views.
+
+A save that the user asked for SHALL proceed under every `proactive_capture` setting. A save the agent starts unasked SHALL carry `automatic: true` and SHALL follow the disposition that `new_fields` follows: under `silent` it saves; under `advisory` or `off` it SHALL be refused before anything is compiled or written. The refusal SHALL carry the proposed view (its name, statement and description) and SHALL say to propose it to the user and save it without `automatic` after they confirm, or under `off` only if the user asked for it.
 
 #### Scenario: A yield formula is saved
 - **WHEN** an agent saves `yield` on a batches collection with a statement over `"ref:<batches id>"` that computes a percentage
 - **THEN** the manifest holds `views.yield` with the statement, its description and its read set, and the reply names the view
+
+#### Scenario: An unasked save under advisory capture
+- **WHEN** `proactive_capture` is `advisory` and an agent saves `yield` with `automatic: true`
+- **THEN** the save is refused, nothing is written, and the refusal holds the proposed view and says to propose it to the user
+
+### Requirement: Only records.save_view writes a view's statement and read set
+
+A view's `reads` SHALL always be the read set that governed SQL discovery computed for its `sql` when `records.save_view` saved it. No other write SHALL add a SQL view or change the `sql` or `reads` of one: a revise and its validation, a create and its validation, a frontmatter field edit of `views`, a write of a manifest page, a new manifest page, and edit-back of a manifest view SHALL each refuse such a write with `INVALID_SAVED_VIEW`, naming `views.<name>` and `records.save_view`. Edit-back SHALL hold the edit. These writes MAY keep a view as stored, change its description or remove it. A file collection SHALL hold no SQL view, since governed SQL reads only store collections. Because `records.save_view` is refused while governed SQL is off, no write stores a SQL view's statement while it is off.
+
+#### Scenario: A revise brings its own read set
+- **WHEN** a writer revises a collection to add a SQL view whose `reads` names a column of another collection
+- **THEN** the revise is refused with `INVALID_SAVED_VIEW`, naming the view and `records.save_view`, and the manifest is unchanged
+
+#### Scenario: A page write changes a statement
+- **WHEN** a writer rewrites the manifest page with a different `sql` for the saved view `yield`
+- **THEN** the write is refused, and `yield` keeps its stored statement and read set
+
+#### Scenario: A description changes
+- **WHEN** a writer revises a collection and changes only the description of `yield`
+- **THEN** the revise is stored, and `yield` keeps its statement and read set
 
 ### Requirement: A saved view names its relations by id
 
@@ -18,7 +40,7 @@
 
 ### Requirement: A save replaces only a view its saver can compile
 
-A `records.save_view` that names an existing view SHALL replace it only when that view compiles for the saver; otherwise it SHALL get the reply for a name that a view already holds, naming nothing in the view.
+A `records.save_view` that names an existing view SHALL replace it only when that view is a SQL view whose `sql` and `reads` the saver is shown, by the rule that decides who sees them, and that compiles for the saver or is stale to it; otherwise it SHALL get the reply for a name that a view already holds, naming nothing in the view. A revise, a field edit of `views` and a manifest page write SHALL carry forward a view whose statement is withheld from the writer only as stored or as a page read shows it; any other change, removal or rename of that view SHALL get the reply for a view that does not exist.
 
 #### Scenario: A partial reader cannot overwrite a view
 - **WHEN** a caller who cannot read a collection that the view `yield` reads saves another `yield` on the same host
@@ -46,11 +68,21 @@ Governed SQL SHALL compile a view's body as a temporary view through the sandbox
 
 ### Requirement: A saved view never reveals what it reads to a caller who cannot read it
 
-A view SHALL return only the rows and fields that the caller can read through its relations. When any part of a view's body cannot compile for the caller, because a relation or column is withheld, missing or invalid, the reply SHALL equal the reply for a view that does not exist, with no database message and no near-match. A view's `sql` and `reads` SHALL be returned only to a caller for whom the view compiles. Only a caller who can read the host manifest SHALL see that a view exists.
+A view SHALL return only the rows and fields that the caller can read through its relations. When any part of a view's body cannot compile for the caller, because a relation or column is withheld, missing or invalid, the reply SHALL equal the reply for a view that does not exist, with no database message and no near-match. Before any check of whether what the view reads still exists, a caller from whom anything in the vault is withheld SHALL get that reply unless it reads every collection that `reads` names and, in each, every column named there, or the collection with every field it declares.
+
+A view's `sql` and `reads` SHALL be shown, by inspect, by a read of the manifest page and in any manifest text a reply hands back, only to a caller from whom nothing in the vault is withheld, or to one that reads the host and every collection that `reads` names with every field each declares. Any other caller SHALL see the view's name, relation and description only. Only a caller who can read the host manifest SHALL see that a view exists.
 
 #### Scenario: A view over a withheld collection
 - **WHEN** a caller who cannot read one collection that a view reads runs the view, and its twin runs a view name that does not exist
 - **THEN** both replies are the same, and neither names the withheld collection
+
+#### Scenario: A read set names a field of a withheld collection
+- **WHEN** a view's `reads` names a column of a collection withheld from the caller, and the caller runs it
+- **THEN** the reply equals the reply for a view that does not exist, whether or not that column exists
+
+#### Scenario: A partial reader inspects a collection
+- **WHEN** a caller who reads the host whole but not a collection that the view `fed` reads inspects the host
+- **THEN** `fed` is listed with its name, relation and description, and without its `sql` and `reads`
 
 ### Requirement: A saved view stays valid as its collections change
 
@@ -82,8 +114,12 @@ When governed SQL is off, saving and running a SQL view SHALL return governed SQ
 
 ### Requirement: A view runs by name from its collection
 
-`query_records` with `collection` and `options.view` naming a SQL view SHALL run that view. A relation name with `@` SHALL resolve only to a view; a collection whose title contains `@` stays reachable by its `ref:` alias. Near-match candidates SHALL NOT list a view.
+`query_records` with `collection` and `options.view` naming a SQL view SHALL run that view. It SHALL page like any other query: `limit` caps the rows of one reply, and a reply with more rows SHALL return a `continuation` that the next call sends with the same `collection` and `options.view` to read the following rows. No other query argument SHALL go with a SQL view. A relation name with `@` SHALL resolve only to a view; a collection whose title contains `@` stays reachable by its `ref:` alias. Near-match candidates SHALL NOT list a view.
 
 #### Scenario: Running a view by name
 - **WHEN** an agent calls `query_records` with `collection: "Batches"` and `options.view: "yield"`
 - **THEN** the reply holds the rows of `yield`, with the same columns as `SELECT * FROM "yield@Batches"`
+
+#### Scenario: Paging a view
+- **WHEN** an agent runs `yield` by name with `limit: 1` and then sends the reply's `continuation`
+- **THEN** the first reply holds the first row and a continuation, and the second holds the next row

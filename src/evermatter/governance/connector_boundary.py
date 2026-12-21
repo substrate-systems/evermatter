@@ -1094,8 +1094,8 @@ def _require_owner_removal(root: Path, path: str, content: bytes) -> None:
 
 def _require_views_kept(root: Path, path: str, content: bytes | None) -> None:
     """Refuse a write of a collection manifest page that changes a saved SQL view whose statement is withheld from the
-    writer (`sql_views.require_page_kept`). Collection-store edit-back adopts such a page as the owner's revise, so
-    this admission is the only check that sees who wrote it."""
+    writer, or that writes a SQL view's statement or read set (`sql_views.require_page_kept`). Collection-store
+    edit-back adopts such a page as the owner's revise, so this admission is the only check that sees who wrote it."""
     from .. import vault
     from ..query_engine import sql_views
 
@@ -1104,10 +1104,11 @@ def _require_views_kept(root: Path, path: str, content: bytes | None) -> None:
     try:
         stored, _guard = vault.read_guarded_bytes(Path(root), Path(root) / path)
     except FileNotFoundError:
-        return  # a new manifest page holds no view to keep
+        stored = None  # a new manifest page keeps no view, and may bring none that no save wrote
     except (OSError, ValueError):
         raise target_unavailable() from None  # a stored view that cannot be read cannot be shown to be kept
-    sql_views.require_page_kept(root, stored.decode("utf-8", "replace"), content.decode("utf-8", "replace"))
+    sql_views.require_page_kept(root, None if stored is None else stored.decode("utf-8", "replace"),
+                                content.decode("utf-8", "replace"))
 
 
 def requirement_relative_path() -> str:

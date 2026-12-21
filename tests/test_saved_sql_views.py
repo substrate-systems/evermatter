@@ -29,7 +29,8 @@ from evermatter import automatic_collection, commands, vault
 from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
-from evermatter.query_engine import sql_policy
+from evermatter.query_engine import sql_policy, sql_views
+from evermatter.structured_collections import CollectionError
 from evermatter.writer_lease import invoke_command
 
 pytestmark = pytest.mark.skipif(not sql_policy.STRICT_NAMES, reason="the SQL mode needs Python 3.12 or later")
@@ -110,7 +111,8 @@ def plant(store, **views):
     text = store.manifest_text(BATCHES)[1]
     for name, view in views.items():
         text = automatic_collection.with_entry(text, "views", name, view, "the saved view")
-    revise(store, BATCHES, text)
+    with sql_views.saving(BATCHES, views):
+        revise(store, BATCHES, text)
 
 
 def test_a_percentage_view_is_saved_and_selected_by_title_alias_and_name(bakery):
@@ -139,9 +141,9 @@ def test_a_view_reads_another_view_and_a_cycle_is_refused_by_name(bakery):
     save(bakery, "yield", YIELD)
     save(bakery, "salty", f'SELECT code FROM "yield@ref:{BATCHES}" WHERE salt_pct > 2.2')
     assert select(bakery, 'SELECT * FROM "salty@Batches"')["rows"] == [["b2"]]
-    text = bakery.manifest_text(BATCHES)[1]
-    looped = text.replace('"sql": "SELECT code, 100.0', f'"sql": "SELECT * FROM \\"salty@ref:{BATCHES}\\" -- ', 1)
-    revise(bakery, BATCHES, looped)
+    looped = f'SELECT * FROM "salty@ref:{BATCHES}"'
+    plant(bakery, **{"yield": {"sql": looped, "description": "the yield formula",
+                               "reads": stored_views(bakery)["yield"]["reads"]}})
     error = refused(select, bakery, 'SELECT * FROM "salty@Batches"')
     assert error["code"] == "QUERY_UNSUPPORTED"
     assert f"salty@Batches -> yield@ref:{BATCHES} -> salty@ref:{BATCHES}" in error["repair"]
@@ -366,8 +368,7 @@ def test_saved_sql_views_follow_the_sql_setting_and_json_views_do_not(bakery, sq
 
 def test_the_thirty_third_view_is_refused(bakery):
     """A collection holds at most 32 saved views, so the save that would add one more is refused."""
-    views = {f"v{index}": {"sql": "SELECT 1 AS one", "description": "", "reads": {}} for index in range(32)}
-    revise(bakery, BATCHES, batches_text(extra=f"views: {json.dumps(views)}\n"))
+    plant(bakery, **{f"v{index}": {"sql": "SELECT 1 AS one", "description": "", "reads": {}} for index in range(32)})
     error = refused(save, bakery, "v32", "SELECT 1 AS one")
     assert error["code"] == "INVALID_SAVED_VIEW" and len(stored_views(bakery)) == 32
     assert save(bakery, "v31", "SELECT 2 AS two")["view"]["replaced"] is True
@@ -396,3 +397,126 @@ def test_a_read_set_naming_a_withheld_field_reads_alike_whether_the_field_exists
     for name in ("held", "absent"):
         reply = refused(select, bakery, f'SELECT * FROM "{name}@ref:{BATCHES}"', author)
         assert reply == json.loads(json.dumps(missing).replace("gone@", f"{name}@"))
+
+
+#: A SQL view whose read set no save computed: it names a column of Sites that its statement never reads.
+PLANTED = {"sql": f'SELECT code FROM "ref:{BATCHES}"', "description": "planted", "reads": {BATCHES: ["code"],
+                                                                                            SITES: ["name"]}}
+ODD_PAGE = "Knowledge Base/Records/Odd/_collection.md"
+UNSAVED = {
+    "added": lambda views: views.update(planted=PLANTED),
+    "statement": lambda views: views["yield"].update(sql=YIELD.replace("salt / flour", "flour / salt")),
+    "read set": lambda views: views["yield"].update(reads={BATCHES: ["code"]}),
+}
+
+
+def owner_views(store, change):
+    """The Batches views and manifest text its owner reads, with ``change`` applied to the views."""
+    text = store.manifest_text(BATCHES)[1]
+    stored = vault.parse_frontmatter(text)[0]["views"]
+    views = json.loads(json.dumps(stored))
+    change(views)
+    for name, entry in views.items():
+        if entry != stored.get(name):
+            text = automatic_collection.with_entry(text, "views", name, entry, "the saved view")
+    return views, text
+
+
+def odd_text(views):
+    return collection_text(ODD, "Odd", "code", FIELDS, extra=f"views: {json.dumps(views)}\n")
+
+
+WRITES = {
+    "revise": lambda store, views, text: call(
+        store, action="revise", collection=BATCHES, manifest_text=text, why="probe",
+        **call(store, action="inspect", collection=BATCHES)["lifecycle_guards"]),
+    "validate": lambda store, views, text: call(store, action="validate", collection=BATCHES, manifest_text=text),
+    "field edit": lambda store, views, text: on_page(store, OWNER, "edit", why="probe", field="views", value=views),
+    "page write": lambda store, views, text: on_page(store, OWNER, "create_file", content=text, overwrite=True),
+}
+
+
+@pytest.mark.parametrize("change", UNSAVED, ids=list(UNSAVED))
+@pytest.mark.parametrize("write", WRITES, ids=list(WRITES))
+def test_only_save_view_writes_a_statement_or_a_read_set(bakery, write, change):
+    """A read set decides who sees a statement and what goes stale, so only the save that compiled the statement may
+    write one: every other write that adds a SQL view or changes its sql or reads is refused, naming the save."""
+    save(bakery, "yield", YIELD)
+    bakery.reconcile_views()
+    before = stored_views(bakery)
+    views, text = owner_views(bakery, UNSAVED[change])
+
+    error = refused(WRITES[write], bakery, views, text)
+
+    assert error["code"] == "INVALID_SAVED_VIEW" and "records.save_view" in json.dumps(error)
+    assert error.get("field", error.get("details", {}).get("field")) in ("views.planted", "views.yield")
+    assert stored_views(bakery) == before
+
+
+@pytest.mark.parametrize("write", ["validate", "create", "page"])
+def test_a_new_manifest_holds_no_sql_view_it_did_not_save(bakery, write):
+    """A create or a new manifest page is a write too: the view it brings would run with a read set no save computed."""
+    text = odd_text({"planted": PLANTED})
+    if write == "validate":
+        error = refused(call, bakery, action="validate", manifest_path=ODD_PAGE, manifest_text=text)
+    elif write == "create":
+        # The store's create, which every surface's create reaches.
+        with pytest.raises(CollectionError) as raised:
+            create(bakery, ODD, text, "Odd")
+        error = {"code": raised.value.code, "message": raised.value.reason, **raised.value.details}
+    else:
+        error = refused(_new_page, bakery, text)
+    assert error["code"] == "INVALID_SAVED_VIEW" and "records.save_view" in json.dumps(error)
+    assert error.get("field", error.get("details", {}).get("field")) == "views.planted"
+
+
+def _new_page(store, text):
+    command = next(command for command in commands.COMMANDS if command.name == "create_file")
+    with request_scope(OWNER), preview_store(store.root, store.handle):
+        return invoke_command(command, store.root, path=ODD_PAGE, content=text)
+
+
+def test_a_write_keeps_a_saved_view_and_changes_its_description(bakery):
+    """Carrying a view unchanged, or changing only what it says it reports, writes no statement or read set."""
+    save(bakery, "yield", YIELD)
+    _views, text = owner_views(bakery, lambda views: views["yield"].update(description="salt as a share of flour"))
+    call(bakery, action="revise", collection=BATCHES, manifest_text=text, why="describe",
+         **call(bakery, action="inspect", collection=BATCHES)["lifecycle_guards"])
+    with bakery.read_collection(BATCHES) as manifest:
+        assert manifest.sql_views["yield"]["description"] == "salt as a share of flour"
+    assert stored_views(bakery)["yield"]["sql"] == YIELD
+
+
+LEDGER = "Knowledge Base/Records/Ledger/_collection.md"
+
+
+def ledger_text(views=None):
+    """A file collection: its rows live in item pages, so no SQL statement ever runs over it."""
+    extra = "" if views is None else f"views: {json.dumps(views)}\n"
+    return collection_text(ODD, "Ledger", "code", FIELDS, extra=extra).replace(
+        "view_mode: summary\n", "").replace("strategy: sqlite", "strategy: markdown-items")
+
+
+def file_call(root, **arguments):
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with request_scope(OWNER):
+        return invoke_command(command, root, **arguments)
+
+
+@pytest.mark.parametrize("write", ["revise", "validate", "create"])
+def test_a_file_collection_takes_no_sql_view(tmp_path, write):
+    """Governed SQL reads only store collections and save_view saves only there, so a file collection's write that
+    brings a SQL view is refused rather than stored with a read set no save computed."""
+    root = tmp_path / "files"
+    (root / "Knowledge Base").mkdir(parents=True)
+    (root / "Knowledge Base/log.md").write_text("# Activity\n", encoding="utf-8")
+    planted = ledger_text({"planted": PLANTED})
+    if write == "create":
+        error = refused(file_call, root, action="create", manifest_path=LEDGER, manifest_text=planted, why="probe")
+    else:
+        file_call(root, action="create", manifest_path=LEDGER, manifest_text=ledger_text(), why="declare")
+        guards = file_call(root, action="inspect", collection=ODD)["lifecycle_guards"]
+        extra = {"why": "probe", **guards} if write == "revise" else {}
+        error = refused(file_call, root, action=write, collection=ODD, manifest_text=planted, **extra)
+    assert error["code"] == "INVALID_SAVED_VIEW" and error["field"] == "views.planted"
+    assert "store" in error["message"]
