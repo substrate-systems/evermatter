@@ -1815,13 +1815,13 @@ def _store_claim_items(root: Path, writer: Any, manifest_path: str) -> list[dict
 
 def _routing_snapshot(
     vault_root: Path, payload: dict[str, Any], keep: Any, *,
-    projected: bool = False, manifests: Mapping[str, Any] | None = None,
+    manifests: Mapping[str, Any] | None = None,
 ) -> Callable[[], Any]:
     """Reuse routing only within one projection read and its audience.
 
     The snapshot is a `collection_claims.RoutingCorpus`: it iterates as the
     targets, and `route` reuses its normalised claims instead of deriving them
-    again for every entry it routes. `projected` and `manifests` are as `routing_targets` takes them.
+    again for every entry it routes. `manifests` are as `routing_targets` takes them.
     """
     from . import collection_claims
 
@@ -1833,8 +1833,7 @@ def _routing_snapshot(
             # Reloading the whole projection for every finding multiplies
             # carrier latency by the number of collection candidates.
             corpus = collection_claims.RoutingCorpus.of(
-                routing_targets(vault_root, payload=payload, authorize_path=keep, projected=projected,
-                                manifests=manifests)
+                routing_targets(vault_root, payload=payload, authorize_path=keep, manifests=manifests)
             )
         return corpus
 
