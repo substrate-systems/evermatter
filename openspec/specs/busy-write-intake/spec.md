@@ -491,9 +491,9 @@ A `plan_memory` save of an item that is or was an area, which gives it a field t
 - **THEN** the call returns `SCHEMA_ENUM`
 - **AND** the intake holds no copy of the update
 
-### Requirement: The declared value refusal holds nothing and names the resend
+### Requirement: The declared value refusal holds nothing and equals the direct refusal
 
-A declared Records refusal SHALL carry the refusal code, the field, the allowed values in its message and the per-field issues. A declared Planning refusal SHALL carry the code and message that the commit's rule gives for that value. Each SHALL hold nothing: no candidate is held and the intake keeps no copy of the save. Its remediation SHALL name resending as the route. It SHALL leave through the same terminal egress filter as a direct refusal.
+A declared Records refusal SHALL carry the refusal code, the field, the allowed values in its message and the per-field issues. A declared Planning refusal SHALL carry the code and message that the commit's rule gives for that value. Each SHALL carry the remediation that the direct call gives for the same input, and SHALL hold nothing: no candidate is held and the intake keeps no copy of the save. It SHALL leave through the same terminal egress filter as a direct refusal.
 
 #### Scenario: A busy refusal leaves through the egress filter as a direct one does
 
@@ -501,6 +501,11 @@ A declared Records refusal SHALL carry the refusal code, the field, the allowed 
 - **AND** an owner sends an `add_record` with an undeclared value, once directly and once behind the queue
 - **THEN** both calls return `SCHEMA_ENUM` with the credential blocked
 - **AND** the busy refusal says that nothing is held
+
+#### Scenario: A busy file-backed Planning update gets the direct remediation
+
+- **WHEN** an owner sends a `plan_memory` update of a file-backed item that names an undeclared field, once directly and once behind the queue
+- **THEN** both calls return `INVALID_PLAN` with the same message and the same remediation
 
 ### Requirement: A retained refusal keeps its replay identity
 
@@ -595,3 +600,66 @@ Before an `observe_memory` save queues, the intake SHALL refuse a kind or relati
 - **WHEN** a queued `edit_memory` sets the type of a profile page to an ordinary type
 - **AND** a busy `observe_memory` adds a line to that page without a preview
 - **THEN** the observation queues and lands after the edit
+
+### Requirement: A busy save's undeclared or missing required field is refused before queueing
+
+Where the snapshot checks run, the intake SHALL refuse at the call a Records append or update, and a file-backed Planning update, whose own values name an undeclared field or leave out a required one, with the direct call's code and message. It SHALL queue the save while an open save may change the declaration. A Records refusal of an undeclared field SHALL carry `retry_with` with `new_fields` and no held candidate, and SHALL stand without it when reading that step runs out of its allowance.
+
+#### Scenario: A busy file-backed Records append with an undeclared field is refused at once
+
+- **WHEN** an owner sends a `record_memory` append to a file-backed collection with a field that the collection does not declare
+- **AND** earlier saves are still queued and cannot change the declaration
+- **THEN** the call returns `SCHEMA_UNKNOWN_FIELD` with the direct call's message
+- **AND** the refusal carries `retry_with` naming the field under `new_fields`
+- **AND** the intake holds only the earlier saves
+
+#### Scenario: The next step runs out of its allowance
+
+- **WHEN** the same append is sent and reading the next step exhausts its own allowance
+- **THEN** the call still returns `SCHEMA_UNKNOWN_FIELD`
+- **AND** the refusal carries no `retry_with`
+
+#### Scenario: A busy file-backed Planning update with an undeclared field is refused at once
+
+- **WHEN** an owner sends a `plan_memory` update of an existing item of a file-backed collection by its `plan_id`
+- **AND** the changes name a field that the plan does not declare, or delete a required field
+- **AND** earlier saves are still queued and cannot change the declaration
+- **THEN** the call returns `INVALID_PLAN` with the direct update's message
+- **AND** the intake holds only the earlier saves
+
+#### Scenario: A queued revision that declares the field still queues the update
+
+- **WHEN** a `plan_memory` revision that declares the field is queued
+- **AND** an owner sends an update of a file-backed Planning item that sets that field
+- **THEN** the update is queued behind the revision
+
+#### Scenario: A Cloud cell leaves the check to the writer
+
+- **WHEN** a Cloud cell whose snapshot checks are off receives such an update while the store is busy
+- **THEN** the update is queued and the replay gives the refusal
+
+### Requirement: A busy save to a folder path is refused before queueing
+
+The intake SHALL refuse at the call a Records or Planning save whose `collection` is a path with no manifest name, with the code, message and remediation that the direct call gives, unless an open save may change a declaration. It SHALL queue the save while such a save is open, in flight or accepted since the check began.
+
+#### Scenario: A folder path is refused at once
+
+- **WHEN** an owner sends a `record_memory` append or a `plan_memory` add to the path of a folder, whether the folder holds a collection or not, while an earlier save is queued
+- **THEN** the call returns `INVALID_COLLECTION_PATH` with the direct call's message and remediation
+- **AND** the intake holds only the earlier save
+
+#### Scenario: A queued creation keeps the save queued
+
+- **WHEN** a `plan_memory` creation of a collection is queued
+- **AND** an owner sends an add to the folder path of that collection
+- **THEN** the add is queued behind the creation
+
+### Requirement: The queue listing says when the service is starting
+
+`evermatter intake` SHALL answer `SERVICE_STARTING`, with the instruction to run the command again, when the service holds the store's initialization lock past its wait, and SHALL never end in a traceback.
+
+#### Scenario: The listing during a restart
+
+- **WHEN** the service holds the idempotency store's initialization lock
+- **AND** an owner runs `evermatter intake list`
+- **THEN** the command exits with status 1 within the lock's wait and prints `SERVICE_STARTING` with a remediation
