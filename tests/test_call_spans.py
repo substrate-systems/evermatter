@@ -718,6 +718,17 @@ _DOCUMENTED_SPAN_NAMES = frozenset(
         "advisory.default_sweep",
         "command.body",
         "command.terminal_filter",
+        "activation.agenda.withheld",
+        "activation.agenda.read",
+        "working_set.readiness.identity",
+        "working_set.readiness.anchors",
+        "working_set.readiness.registry",
+        "working_set.readiness.refresh",
+        "working_set.semantic.vectors",
+        "working_set.semantic.encode",
+        "working_set.semantic.bands",
+        "release.policy",
+        "release.floor",
         "egress.cross_check",
         "egress.scrub",
         "spans.overflow",
@@ -875,12 +886,18 @@ def clock(monkeypatch):
     return now
 
 
-def test_a_body_reports_the_time_its_top_level_spans_left_uncovered_counting_overlap_once(token, clock) -> None:
-    """A lane on another thread overlaps the stage beside it; a sum would report too little uncovered time."""
+def test_a_body_reports_the_time_its_top_level_spans_left_uncovered_counting_overlap_once(
+    token, clock
+) -> None:
+    """A lane on another thread overlaps the stage beside it.
+
+    A sum would report too little uncovered time.
+    """
     clock[0] = 1.0
     with call_spans.span("command.body", uncovered=True):
         clock[0] = 2.0
-        # A lane's thread runs in a copy of the body's context, taken before the stage beside it opens.
+        # A lane's thread runs in a copy of the body's context, taken before the
+        # stage beside it opens.
         lane = contextvars.copy_context()
         with call_spans.span("stage.inline"):
             clock[0] = 5.0
@@ -901,7 +918,10 @@ def test_a_body_reports_the_time_its_top_level_spans_left_uncovered_counting_ove
 
 
 def test_a_retried_leaf_reports_each_bodys_outside_time_once(token, clock) -> None:
-    """The dispatcher rereads once on a changed release: the second leaf must not subtract the first body again."""
+    """The dispatcher rereads once on a changed release.
+
+    The second leaf must not subtract the first body again.
+    """
     for start in (0.0, 10.0):
         clock[0] = start
         call_spans.mark("command.leaf_start")
@@ -914,3 +934,52 @@ def test_a_retried_leaf_reports_each_bodys_outside_time_once(token, clock) -> No
     stages = {item["name"]: item for item in call_spans.pop_call_spans(token)}
     assert stages["command.leaf"]["ms"] == 8000
     assert stages["command.leaf"]["fields"][call_spans.OUTSIDE_BODY_MS] == 4000
+
+
+def test_the_attribution_fields_survive_any_number_of_child_span_names(token, clock) -> None:
+    """An activation records about 85 names; the body and leaf record after the bound fills."""
+    call_spans.mark("command.leaf_start")
+    clock[0] = 1.0
+    with call_spans.span("command.body", uncovered=True):
+        for index in range(call_spans.MAX_NAMES_PER_CALL + 20):
+            with call_spans.span(f"stage.child_{index}"):
+                clock[0] += 0.01
+        clock[0] += 2.0
+    with call_spans.span("command.terminal_filter"):
+        clock[0] += 0.5
+    call_spans.record_span_since("command.leaf", "command.leaf_start", outside_body=True)
+
+    stages = {item["name"]: item for item in call_spans.pop_call_spans(token)}
+    assert "spans.overflow" in stages
+    assert stages["command.body"]["fields"][call_spans.UNSPANNED_MS] == 2000
+    assert stages["command.leaf"]["fields"][call_spans.OUTSIDE_BODY_MS] == 1500
+    assert "command.terminal_filter" in stages
+
+
+def test_a_body_tells_no_children_from_children_it_could_not_count(
+    token, clock, monkeypatch
+) -> None:
+    """Both used to leave `unspanned_ms` absent, so a body with no spans read as fully covered."""
+    with call_spans.span("body.bare", uncovered=True):
+        clock[0] += 3.0
+    monkeypatch.setattr(call_spans, "MAX_CHILD_INTERVALS", 2)
+    with call_spans.span("body.crowded", uncovered=True):
+        for _ in range(3):
+            clock[0] += 1.0
+            with call_spans.span("stage.apart"):
+                clock[0] += 1.0
+    with call_spans.span("body.waited", uncovered=True):
+        clock[0] += 4.0
+        # A wait timed by its caller and recorded as it ends covers the body like a span.
+        call_spans.record_span("stage.wait", 3000.0, covers=True)
+
+    attribution = (call_spans.UNSPANNED_MS, call_spans.UNSPANNED_UNKNOWN)
+    stages = {
+        item["name"]: {
+            key: value for key, value in item.get("fields", {}).items() if key in attribution
+        }
+        for item in call_spans.pop_call_spans(token)
+    }
+    assert stages["body.bare"] == {call_spans.UNSPANNED_MS: 3000}
+    assert stages["body.crowded"] == {call_spans.UNSPANNED_UNKNOWN: 1}
+    assert stages["body.waited"] == {call_spans.UNSPANNED_MS: 1000}

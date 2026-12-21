@@ -10266,7 +10266,7 @@ def gate_artifact_references(
                     pass
             try:
                 call_spans.record_span(
-                    "egress.artifact_gate", (time.perf_counter() - started) * 1000.0, fields
+                    "egress.artifact_gate", (time.perf_counter() - started) * 1000.0, fields, covers=True
                 )
             except Exception:  # noqa: BLE001 - observation must preserve the original outcome
                 pass

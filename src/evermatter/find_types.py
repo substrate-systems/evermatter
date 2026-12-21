@@ -1091,7 +1091,7 @@ class FindTimings:
         cpu = call_spans.cpu_started()
         try:
             # Covers its share of `command.body`; a stage's own uncovered time is not reported.
-            with call_spans.covering({}):
+            with call_spans.covering():
                 yield
         finally:
             t1 = time.perf_counter()
