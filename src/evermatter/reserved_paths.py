@@ -4835,6 +4835,15 @@ IDENTITY_WARMING_COMPONENT = "reserved_identity"
 IDENTITY_WARMING_MESSAGE = "the private path check is still running"
 
 
+def is_identity_warming(error: BaseException) -> bool:
+    """Whether ``error`` is the refusal of a read that met the private-identity inventory still building."""
+    return (
+        isinstance(error, OpError)
+        and error.code == "MUTATION_WARMING"
+        and error.details.get("warming_component") == IDENTITY_WARMING_COMPONENT
+    )
+
+
 def _builds_in_background_only(vault_key: str) -> bool:
     """A managed or promoting process builds the inventory on its warm thread only, never inline."""
     from . import readiness
