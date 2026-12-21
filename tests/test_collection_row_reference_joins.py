@@ -8,13 +8,14 @@ import time
 
 import pytest
 from test_collection_row_reference_queries import K1, K4, refused, run
-from test_collection_row_reference_queries import world as world  # noqa: F401 - the fixture, by name
+from test_collection_row_reference_queries import (
+    world as world,  # noqa: F401 - the fixture, by name
+)
 from test_collection_row_references import (
     DIARY,
     NORTH,
     SITE_FIELD,
     SITES,
-    SKILLS,
     YARD,
     collection_text,
     create,
@@ -209,6 +210,35 @@ def test_a_continuation_through_the_join_resumes_after_its_row_and_binds_its_que
                         expected_container_hash=guards["expected_container_hash"])
     with pytest.raises(runtime.QueryError, match="QUERY_CURSOR_STALE"):
         run(world, {**query, "page": {"limit": 1, "after": first["next_cursor"]}})
+
+
+def test_a_continuation_binds_only_what_the_caller_reads_of_a_target(store):
+    """The failure: a cursor that binds the whole target row tells an outside caller a withheld field changed."""
+    create(store, SITES, collection_text(SITES, "Sites", "code", "    code: {type: string, required: true}\n"
+                                         "    name: {type: string}\n"
+                                         "    gate_code: {type: string, classification: location}\n"), "Sites")
+    create(store, DIARY, diary_text(SITE_FIELD), "Diary")
+    row(store, SITES, NORTH, {"code": "North-Field", "name": "North field", "gate_code": "1"})
+    version = row(store, SITES, YARD, {"code": "yard", "name": "Yard", "gate_code": "2"})["after_item_hash"]
+    row(store, DIARY, K1, {"title": "d1", "site": "yard"})
+    row(store, DIARY, K4, {"title": "d2", "site": "yard"})
+    withhold_north(store.root)  # a withheld row: the outside caller's release is decided row by row
+    built(store, DIARY)
+    who = _external()
+    query = {"select": ["title", "site.name"], "related": ["site"], "page": {"limit": 1}}
+    assert access(store, query, who) == "reference_join"
+    cursor = run(store, query, who)["next_cursor"]
+
+    def edit(changes):
+        guards = store.inspect_collection(SITES)["lifecycle_guards"]
+        return store.update_record(SITES, item_key=YARD, changes=changes, why="edit", expected_item_version=version,
+                                   expected_container_hash=guards["expected_container_hash"])["after_item_hash"]
+
+    version = edit({"gate_code": "3"})
+    assert len(run(store, {**query, "page": {"limit": 1, "after": cursor}}, who)["rows"]) == 1
+    edit({"name": "Yard renamed"})
+    with pytest.raises(runtime.QueryError, match="QUERY_CURSOR_STALE"):
+        run(store, {**query, "page": {"limit": 1, "after": cursor}}, who)
 
 
 def test_an_analytics_row_page_through_a_reference_answers_and_composes(world):

@@ -450,7 +450,7 @@ def _refuse(query, session) -> None:
         raise QueryError("QUERY_UNSUPPORTED", "this query shape is not available")
     if query.aggregate is None:
         # A row page runs under the profile it names; a retained reader's session may run an interactive one.
-        if query.execution_profile not in ("interactive", session.limits.profile):
+        if query.execution_profile != "interactive" and query.execution_profile != session.limits.profile:
             raise QueryError("QUERY_PROFILE_UNAVAILABLE", "the request names a profile this session does not run")
     else:
         if query.execution_profile != session.limits.profile:

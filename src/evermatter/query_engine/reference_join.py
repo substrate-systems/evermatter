@@ -23,6 +23,7 @@ from ..collection_store import (
     derived_rows,
     index_migrations,
     native_projections,
+    query_freshness,
     reference_index,
     typed_storage,
 )
@@ -31,12 +32,12 @@ from ..collection_store.query_indexes import ScalarProjection
 from . import cursors, ir, native_sql, reductions, typed_rows, typed_sql
 from .errors import QueryError
 from .reference_resolution import release_sql, row_filter
-from .scalars import STRING_TAG, ScalarValueError
+from .scalars import SCALAR_TYPES, STRING_TAG, ScalarValueError
 
 ACCESS = "reference_join"
 # A field type whose stored operand compares and sorts as the scan's `scalar_key` does. A link is shown
 # through the caller's projection, and a container is no scalar, so a filter or sort on either stays on the scan.
-_JOINED_TYPES = frozenset({"string", "integer", "number", "boolean", "date", "datetime", "enum"})
+_JOINED_TYPES = SCALAR_TYPES - {"link"}
 # The operand of a path field whose reference resolved to no row: missing, as `native_projections` writes it.
 _MISSING = ("2", "0", "0", "''")
 
@@ -52,7 +53,8 @@ class _Node:
     release: object  # the target's `governance.RowFilter`, or None when every row is released
     ready: NativeProjectionPlan  # the target's published typed projection
     fields: list  # the target fields the join reads as operands, in operand order
-    payload: tuple | None  # the fields a continuation binds when the caller does not read every field
+    binds: tuple  # the target fields a continuation binds: what the scan reads of a target, and what it shows
+    cells: bool  # whether those fields bind by their stored cells, because the caller does not read every field
 
 
 def plan(execution, manifest):
@@ -115,17 +117,16 @@ def plan(execution, manifest):
             if spec is None or spec.type not in _JOINED_TYPES or field.path not in target.plan.whole_fields:
                 return None
             fields[field.path] = spec.type
-        payload = None
-        if not session.reads_every_field(bound.collection_id):
-            # A continuation binds what the scan reads of each target, and every field a related row shows.
-            bound_fields = set(execution._needed.get(bound, ()))
-            if bound in execution._related_bounds:
-                bound_fields |= set(bound.manifest.schema.fields)
-            if not bound_fields <= target.plan.whole_fields or not bound_fields <= set(ready.layout.fields):
-                return None
-            payload = tuple(sorted(bound_fields))
+        # A continuation binds what the scan reads of each target, and every field a related row shows.
+        binds = set(execution._needed.get(bound, ()))
+        if bound in execution._related_bounds:
+            binds |= set(bound.manifest.schema.fields)
+        cells = not session.reads_every_field(bound.collection_id)
+        if cells and not (binds <= target.plan.whole_fields and binds <= set(ready.layout.fields)):
+            return None  # a field the caller reads only in part, or one the projection does not hold
         by_name[name] = len(nodes)
-        nodes.append(_Node(name, parent, bound, owner, release, ready, sorted(fields.items()), payload))
+        nodes.append(_Node(name, parent, bound, owner, release, ready, sorted(fields.items()), tuple(sorted(binds)),
+                           cells))
         schemas[len(nodes) - 1] = bound.manifest.schema
         if parent is None:
             base_fields[source] = "string"
@@ -212,7 +213,9 @@ class _Join:
             target = node.bound._target
             owner_ops = base_ops if node.parent is None else node_ops[node.parent]
             rank, tag, _, key = owner_ops[node.bound.declaration.path[0]]
-            has = f"({rank}=0 AND {tag}={STRING_TAG} AND {key}<>'')"
+            # The index holds an entry only for a value that names a row, so an entry proves a value, and only a
+            # row without one decodes its operand.
+            has = f"(r{n}.row_id IS NOT NULL OR ({rank}=0 AND {tag}={STRING_TAG} AND {key}<>''))"
             parent_row = "i.row_id" if node.parent is None else f"t{node.parent}.row_id"
             joins.append(f"LEFT JOIN item_references AS r{n} ON r{n}.collection_id=? AND r{n}.field_path=? "
                          f"AND r{n}.row_id={parent_row}")
@@ -232,7 +235,7 @@ class _Join:
             node_ops.append({name: tuple(f"(CASE WHEN p{n}.row_id IS NULL THEN {missing} ELSE {part} END)"
                                          for part, missing in zip(parts, _MISSING, strict=True))
                              for name, parts in ops.items()})
-            unresolved = f"({has} AND t{n}.row_id IS NULL)"
+            unresolved = f"(t{n}.row_id IS NULL AND {has})"
             if node.parent is not None:
                 unresolved = f"({self.unresolved[node.parent]} OR {unresolved})"
             self.has.append(has)
@@ -276,11 +279,16 @@ class _Join:
             n = self.nodes[n].parent
         return n
 
-    def _rows(self, columns: list[str]) -> tuple[str, tuple]:
-        """A relation of every admitted base row with ``w``, the filter's three-valued outcome, and ``columns``."""
+    def _rows(self, columns: list[str], *, once: bool = False) -> tuple[str, tuple]:
+        """A relation of every admitted base row with ``w``, the filter's three-valued outcome, and ``columns``.
+
+        With ``once``, the relation computes each column once per row for an outer query that reads it more
+        than once: SQLite never flattens a subquery with a LIMIT into an aggregate, and a flattened one would
+        evaluate the filter again at each use of ``w``.
+        """
         listed = "".join(f",{column} AS c{position}" for position, column in enumerate(columns))
-        return (f"SELECT i.row_id AS row_id,i.item_key AS item_key,{self.where} AS w{listed} FROM {self.from_sql}",
-                (*self.where_params, *self.from_params))
+        return (f"SELECT i.row_id AS row_id,i.item_key AS item_key,{self.where} AS w{listed} FROM {self.from_sql}"
+                f"{' LIMIT -1' if once else ''}", (*self.where_params, *self.from_params))
 
     def _execute(self, sql: str, params) -> list[tuple]:
         session = self.execution.session
@@ -306,9 +314,6 @@ class _Join:
             return found
 
         session.connection.create_function(typed_sql.TEXT_FUNCTION, 3, text)
-        counted = ",".join(f"count(DISTINCT CASE WHEN {has} THEN {value} END)"
-                           for has, value in zip(self.has, self.value, strict=True))
-        session.charge_visits(sum(self._execute(f"SELECT {counted} FROM {self.from_sql}", self.from_params)[0]))
         self._combine()
         after = ()
         if execution.payload is not None:
@@ -329,27 +334,44 @@ class _Join:
         return self._decoded([row_id for (row_id,) in page])
 
     def _combine(self) -> None:
-        """Fill the execution's counters from one aggregate over every row the filter does not exclude."""
+        """Fill the execution's counters from one aggregate, and charge the scan's lookups as visits.
+
+        The scan looks up each distinct value of each reference once, so the join charges the distinct values
+        it follows. The unresolved values are read in a second aggregate, only when a combined row has one.
+        """
+        execution = self.execution
+        unresolved = " OR ".join(flag for _, _, flag, _ in self.heads)
+        # The match an entry holds, else the value itself: one key per distinct value the scan would look up.
+        followed = [f"CASE WHEN r{n}.row_id IS NOT NULL THEN r{n}.match WHEN {has} THEN {value} END"
+                    for n, (has, value) in enumerate(zip(self.has, self.value, strict=True))]
+        relation, params = self._rows([f"({unresolved})", *followed], once=True)
+        counted = ",".join(f"count(DISTINCT c{position})" for position in range(1, len(followed) + 1))
+        totals = self._execute(f"SELECT sum(w IS 1),sum(w IS NULL),sum(w IS 1 AND c0),sum(w IS NOT 0 AND c0),"
+                               f"{counted} FROM ({relation})", params)[0]
+        included, unknown, unresolved_rows, named = (value or 0 for value in totals[:4])
+        execution.session.charge_visits(sum(totals[4:]))
+        execution.count += included
+        execution.excluded_unresolved += unknown
+        execution.unresolved_rows += unresolved_rows
+        if named:
+            self._pairs()
+
+    def _pairs(self) -> None:
+        """Count each unresolved (reference, value) pair over the rows the filter does not exclude."""
         execution = self.execution
         flags = [unresolved for _, _, unresolved, _ in self.heads]
         values = [f"CASE WHEN {unresolved} THEN {value} END" for _, _, unresolved, value in self.heads]
-        relation, params = self._rows([*flags, *values])
+        relation, params = self._rows([*flags, *values], once=True)
         width = len(self.heads)
         grouped = ",".join(f"c{position}" for position in range(2 * width))
-        statement = f"SELECT {grouped},sum(w IS 1),sum(w IS NULL) FROM ({relation}) WHERE w IS NOT 0 GROUP BY {grouped}"
+        statement = f"SELECT {grouped},count(*) FROM ({relation}) WHERE w IS NOT 0 GROUP BY {grouped}"
         project = execution.session._project_values
         for row in self._execute(statement, params):
-            included, unknown = row[-2], row[-1]
-            unresolved = [bool(flag) for flag in row[:width]]
-            execution.count += included
-            execution.excluded_unresolved += unknown
-            if any(unresolved):
-                execution.unresolved_rows += included
-            for (name, source, _, _), flag, value in zip(self.heads, unresolved, row[width:2 * width], strict=True):
+            for (name, source, _, _), flag, value in zip(self.heads, row[:width], row[width:2 * width], strict=True):
                 if flag:
                     # The scan names a value as the caller's projection shows it, as every row shows it.
                     shown = value if project is None else project({source: value}).get(source, value)
-                    execution.pairs[(name, shown)] += included + unknown
+                    execution.pairs[(name, shown)] += row[-1]
 
     def _boundary(self, item_key: str) -> tuple:
         """The order values of the continuation's last row, which the filter must still combine."""
@@ -383,22 +405,39 @@ class _Join:
         return [_Row(row_id, item_key, values, *execution._row_state(values)) for row_id, item_key, values in buffer]
 
     def digest(self) -> str:
-        """What a continuation binds of the references: each distinct value, the row it names and what that row shows.
+        """What a continuation binds of the references: which row each value names and what that row shows.
 
-        A target whose every field the caller reads binds its row version. Any other binds the stored cells of
-        the fields the scan reads and a related row shows, so a change the caller cannot see leaves it unchanged.
+        The base rows' values are bound by the base's own visible basis. A uniformly released target binds the
+        store's maintained basis of its members, its natural key and the bound fields. Any other binds, for each
+        distinct value, the row it names and that row's stored bound cells, or its version when the caller
+        reads every field; a change the caller cannot see leaves either unchanged.
         """
-        columns = []
+        found, columns = [], []
         for n, node in enumerate(self.nodes):
+            basis = self._basis(node)
+            if basis is not None:
+                found.append([node.name, basis])
+                continue
             columns += [f"CASE WHEN {self.has[n]} THEN {self.value[n]} END", f"t{n}.item_key"]
-            if node.payload is None:
+            if not node.cells:
                 columns.append(f"t{n}.row_version")
                 continue
-            layout = node.ready.layout
-            for name in node.payload:
-                cell, absent = layout.cell_sql(name, f"p{n}")
+            for name in node.binds:
+                cell, absent = node.ready.layout.cell_sql(name, f"p{n}")
                 columns += [absent, f"typeof({cell})", f"hex({cell})"]
-        listed = ",".join(columns)
-        ordered = ",".join(str(position) for position in range(1, len(columns) + 1))
-        seen = self._execute(f"SELECT DISTINCT {listed} FROM {self.from_sql} ORDER BY {ordered}", self.from_params)
-        return cursors._hash([ACCESS, [list(row) for row in seen]])
+        if columns:
+            listed = ",".join(columns)
+            ordered = ",".join(str(position) for position in range(1, len(columns) + 1))
+            seen = self._execute(f"SELECT DISTINCT {listed} FROM {self.from_sql} ORDER BY {ordered}",
+                                 self.from_params)
+            found.append([list(row) for row in seen])
+        return cursors._hash([ACCESS, found])
+
+    def _basis(self, node: _Node):
+        """The maintained basis of a uniformly released target, or None where the join binds its cells."""
+        target = node.bound._target
+        fields = set(node.binds) | set(node.bound.manifest.schema.natural_key)
+        if not target.uniform or not fields <= target.plan.whole_fields:
+            return None
+        basis = query_freshness.uniform_basis(self.execution.session.connection, node.bound.collection_id, fields)
+        return None if basis is None else cursors._hash(basis)
