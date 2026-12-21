@@ -27,12 +27,17 @@ An upload reply, a download reply and an import reply SHALL return values and SH
 
 ### Requirement: Server text names no command to run
 
-No text that a server returns SHALL tell the agent to run a command. That covers every text value at any depth: `reason` and `outcome` values, error messages, tool descriptions and the goals of `read_instructions`. A server text MAY name an MCP tool and its arguments, because the client's tool permission governs a call.
+No text that a server returns on the upload, download and import paths SHALL tell the agent to run a command. That covers every text value at any depth: `reason` and `outcome` values, error messages, tool descriptions and the goals of `read_instructions`. A server text MAY name an MCP tool and its arguments. Other served commands, such as the collection-store refusals and the owner-only operation entries, stay out of scope.
 
 #### Scenario: A walk over text values
 
 - **WHEN** a test walks every text value of the replies, errors, tool descriptions and goals that the upload, download and import paths return, on a personal server, on a Cloud cell and through the gateway
 - **THEN** no value names `evermatter attach`, `evermatter import`, `evermatter cloud`, `uvx`, `sh -c`, `curl` or a shell line
+
+#### Scenario: A command outside these paths
+
+- **WHEN** a collection-store refusal names an owner command for an unfinished migration
+- **THEN** this requirement does not apply to it
 
 #### Scenario: A lane the server cannot serve
 
@@ -72,7 +77,7 @@ An upload reply SHALL carry `send` with `url` and `ticket` and nothing else. It 
 
 ### Requirement: One packaged block sends every upload
 
-The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenced code block of a reference `.md`. On first use the skill SHALL tell the agent to copy the block from the plugin's own text into a private file and run it with arguments. The block SHALL send a file within one request's limit in one request and a larger file in tus 1.0.0 parts. It SHALL have no length cap.
+The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenced code block of a reference `.md`. On first use the skill SHALL tell the agent to copy the block from the plugin's own text into a private file and run it with arguments. The block SHALL send a file within the packaged one-request limit in one request and a larger file in tus 1.0.0 parts. It SHALL have no length cap. The block's order and its fallback follow "A large file tries parts first".
 
 #### Scenario: A small file goes in one request
 
@@ -86,15 +91,35 @@ The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenc
 - **THEN** the second run sends only the parts after the server's offset, prints the saved answer and exits 0
 - **AND** the receipt's SHA-256 equals the file's
 
-#### Scenario: A file larger than the request limit on a cell that refuses parts
+### Requirement: A large file tries parts first
 
-- **WHEN** a login that cannot open a session, or a cell with sessions off, gets a file above the one-request limit
-- **THEN** the server refuses at create with an `outcome` before any byte moves, and the block prints it and exits non-zero
+A file above the packaged one-request limit SHALL go in parts first. When the create is refused with 404 or 403, the block SHALL try one request with the same ticket, and the server's own limit SHALL decide. A 413 SHALL be final: the block SHALL exit with a distinct code that the skill names.
 
-#### Scenario: The packaged limit is a hint
+#### Scenario: A large file for a login that cannot open parts
 
-- **WHEN** the server refuses a one-request send as too large before it reads the body, and the ticket stays usable
-- **THEN** the block goes to the parts branch with the same ticket
+- **WHEN** a login that is not the owner's sends a file above the packaged limit, and the create answers 403
+- **THEN** the block tries one request with the same ticket, and the server's own limit decides
+- **AND** a server with a raised limit saves the file
+
+#### Scenario: A large file on a cell with sessions off
+
+- **WHEN** the create answers 404 because the cell has sessions off
+- **THEN** the block tries one request, and the cell's own limit refuses it with a 413 before any byte moves
+
+#### Scenario: A 413 is final
+
+- **WHEN** the server answers 413 to a one-request send
+- **THEN** the block prints the server's body, exits with a distinct code that the skill names, and tries nothing else
+- **AND** the skill says "this server cannot take a file this large yet"
+
+### Requirement: The run command checks the block's digest
+
+The skill's run command SHALL carry the SHA-256 of the packaged block and SHALL check the private file's digest against it before it runs the file. A plugin update changes the digest.
+
+#### Scenario: A stale or miscopied file
+
+- **WHEN** the private file's SHA-256 differs from the digest that the run command carries, as after a plugin update
+- **THEN** the run command runs nothing, and the agent copies the block again from the plugin's text
 
 ### Requirement: Server values reach the shell as one checked word
 
@@ -112,12 +137,12 @@ The skill text SHALL write each full command and put each server value in single
 
 ### Requirement: The block keeps secrets out of argv and works in a private folder
 
-The block SHALL pass the ticket and the session secret to `curl` through a header file or the environment, never through argv. It SHALL keep its record and files in a private folder that has mode 700, belongs to the user and is not a symlink. It SHALL check all three before it writes a secret.
+The block SHALL pass the ticket and the session secret to `curl` through a header file or the environment, never through `curl`'s arguments. It SHALL keep its record and files in a private folder that has mode 700, belongs to the user and is not a symlink. It SHALL check all three before it writes a secret.
 
 #### Scenario: A process listing
 
 - **WHEN** the block runs a send
-- **THEN** no process argument holds the ticket or the session secret
+- **THEN** no `curl` argument holds the ticket or the session secret, and the session secret appears in no tool call
 
 #### Scenario: The folder is a symlink
 
@@ -154,7 +179,7 @@ Packaging SHALL fill the block's protocol constants from `src/evermatter/upload_
 
 ### Requirement: The agent runs the packaged block under its client's shell policy
 
-The agent SHALL run the block as a shell command that its client applies its normal shell permission policy to. Evermatter SHALL leave that permission decision to the client. The agent's tool call SHALL show the block's invocation, which holds no secret. Skill text SHALL say that a client that blocks the command means the file is not kept.
+The agent SHALL run the block as a shell command that its client applies its normal shell permission policy to. Evermatter SHALL leave that permission decision to the client. The agent's tool call SHALL show the block's invocation, in which the ticket appears. The ticket is single-use and short-lived. Skill text SHALL say that a client that blocks the command means the file is not kept.
 
 #### Scenario: The client blocks the shell
 
@@ -164,15 +189,16 @@ The agent SHALL run the block as a shell command that its client applies its nor
 #### Scenario: The person reads the tool call
 
 - **WHEN** the client shows the agent's shell call
-- **THEN** the call names the block, the file and the quoted values, and the ticket sits in a file or the environment
+- **THEN** the call names the block, the file and the quoted values, including the ticket
+- **AND** the ticket is single-use and short-lived, and the block gives it to `curl` through a file
 
 ### Requirement: The block prints the server's answer as it is
 
-The block SHALL print the server's final JSON body as it is and SHALL parse no JSON in `sh`. The agent reads `outcome`, and the `file` handle or `receipt` that the next call needs, from that body. The block SHALL exit 0 when the HTTP status and the `Exomem-Upload-State` header report a saved file, or a committed file for a held or import lane. It SHALL exit non-zero on any other state. A refused part follows `local-client-ingress`.
+The block SHALL print the server's final JSON body as it is and SHALL parse no JSON in `sh`. The agent reads `outcome`, and the `file` handle or `receipt` that the next call needs, from that body. The block's exit status follows "The block's exit status follows its branch". A refused part follows `local-client-ingress`.
 
 #### Scenario: A held lane commits
 
-- **WHEN** a held Evidence or import send ends with the state `committed`
+- **WHEN** a held Evidence or import send in parts ends with the state `held` or `committed`
 - **THEN** the block prints the body, which carries the `file` handle or `receipt`, and exits 0
 
 #### Scenario: A plain ticket needs a file name
@@ -182,8 +208,22 @@ The block SHALL print the server's final JSON body as it is and SHALL parse no J
 
 #### Scenario: A save that did not commit
 
-- **WHEN** the final answer reports a held, kept or unknown save
+- **WHEN** a parts send's final state reads kept or unknown for a save-bound ticket
 - **THEN** the block prints the body and exits non-zero, and the agent repeats the body's `outcome`
+
+#### Scenario: A one-request send answers 202
+
+- **WHEN** a one-request send answers 202 because the save was held or its outcome is unknown
+- **THEN** the block prints the body and exits 0, and the agent repeats the body's `outcome` and not the exit status
+
+### Requirement: The block's exit status follows its branch
+
+The one-request branch SHALL exit 0 on HTTP 201 or 202 and read `Exomem-Upload-State` only where the server writes it. The parts branch SHALL exit 0 on `saved`, and on `held` or `committed` for a held or import lane, and non-zero on any other state. The one-request exit status does not say that the file was kept; the body's `outcome` does.
+
+#### Scenario: The exit status is not the verdict
+
+- **WHEN** a one-request send answers 202
+- **THEN** the block exits 0 and the agent reads the body's `outcome`
 
 ### Requirement: The block's own exits print one plain sentence
 
@@ -222,7 +262,7 @@ The block SHALL take a lock folder in its private folder that records its proces
 
 ### Requirement: A cell with sessions off takes a file within one request
 
-A Cloud cell that does not serve upload sessions SHALL take a file within one request's limit by the block's first branch. It SHALL refuse a larger file at create, before any byte moves, with an `outcome` that says the cell cannot take a file above one request yet. The refusal SHALL name no command and SHALL leave the ticket usable.
+A Cloud cell that does not serve upload sessions SHALL take a file within one request's limit. It SHALL answer a session create with 404. It SHALL refuse a one-request send above its limit with a 413 before any byte moves, and an `outcome` that says the cell cannot take a file this large yet. The refusal SHALL name no command and SHALL leave the ticket usable.
 
 #### Scenario: A small file on a cell with sessions off
 
@@ -232,7 +272,8 @@ A Cloud cell that does not serve upload sessions SHALL take a file within one re
 #### Scenario: A large file on a cell with sessions off
 
 - **WHEN** an agent sends a file above one request's limit to that cell
-- **THEN** the refusal's `outcome` says so, no byte moves, and the ticket stays usable
+- **THEN** the block tries parts, gets 404, tries one request, and gets the 413 with its `outcome`
+- **AND** no byte moves, the ticket stays usable, and the block exits with the distinct code
 
 ### Requirement: An older skill is told to update
 
@@ -264,7 +305,7 @@ No reply issued after this release SHALL point to the sender. The personal serve
 
 ### Requirement: The gateway answers its own upload refusals with an outcome
 
-The Cloud gateway SHALL answer each upload refusal that it makes itself with a JSON body that leads with `outcome`. This covers a refused ticket, a body too large, too many requests, a cell not ready, a timeout and an ended session. Too many requests and a cell not ready SHALL share one sentence that names no retry time. A refused ticket SHALL say that the upload may have been saved. The gateway SHALL NOT need to relay `Exomem-Upload-Outcome`.
+The Cloud gateway SHALL answer each upload refusal that it makes itself with a JSON body that leads with `outcome`. This covers a refused ticket, a body too large, too many requests, a cell not ready, a timeout and an ended session. Too many requests and a cell not ready SHALL share one sentence that names no retry time. A refused ticket SHALL say that the upload may have been saved.
 
 #### Scenario: The gateway is busy
 
@@ -278,17 +319,17 @@ The Cloud gateway SHALL answer each upload refusal that it makes itself with a J
 
 ### Requirement: Cloud downloads and imports name a pinned command in skill text
 
-The skill SHALL write the full `uvx evermatter@<exomem-release>` command for `cloud download` and `cloud import`. Packaging SHALL fill `<exomem-release>` with the package's own release. A download command SHALL use `--out` with a folder that the skill names and SHALL take the server's file name as one single-quoted word. The skill SHALL skip a name that contains a slash. No server reply SHALL return the command.
+The skill SHALL write the full `uvx evermatter@<exomem-release>` command for `cloud download` and `cloud import`. Packaging SHALL fill `<exomem-release>` with the package's own release. A download command SHALL pass the vault `path` as one single-quoted word that the skill has checked, and SHALL use `--out` with a folder that the skill names. The CLI SHALL refuse an unsafe name that the file would be saved under. No server reply SHALL return the command.
 
 #### Scenario: The skill names a download
 
 - **WHEN** packaging builds the skill
-- **THEN** the download text names the pinned command with the real release, the folder and `--out`, and the install lint accepts it
+- **THEN** the download text names the pinned command with the real release, the single-quoted `path`, the folder and `--out`, and the install lint accepts it
 
-#### Scenario: A name with a slash
+#### Scenario: An unsafe saved name
 
-- **WHEN** the server's file name contains a slash
-- **THEN** the skill runs no download for that name and tells the person
+- **WHEN** the name that the file would be saved under holds a slash or is not a plain name
+- **THEN** the CLI refuses it with `FILE_NAME_UNAVAILABLE`, and the skill tells the person
 
 #### Scenario: An unpinned install
 
@@ -404,7 +445,8 @@ A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-Sta
 #### Scenario: A parts save that did not commit
 
 - **WHEN** a parts send's arrival save is refused or its outcome is uncertain
-- **THEN** the header reads `held` or `unknown`, never `failed`, and the block prints the body and exits non-zero
+- **THEN** the header reads `held` or `unknown`, never `failed`, and the block prints the body
+- **AND** a save-bound ticket makes the block exit non-zero, and a held or import lane takes `held` as success
 
 #### Scenario: An expired parts session has a kept save
 
@@ -415,7 +457,7 @@ A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-Sta
 
 ### Requirement: The send's HTTP status is its exit signal
 
-A save-bound send SHALL return JSON with `outcome` first. It SHALL use 201 for a saved or reused file, 202 for a refused or uncertain save after accepting bytes, and 4xx or 5xx for a refused send that kept nothing. The block SHALL read the final answer's status and its `Exomem-Upload-State` header on a personal server and on a Cloud cell. It SHALL exit 0 only when they report a saved or committed file.
+A save-bound send SHALL return JSON with `outcome` first. It SHALL use 201 for a saved or reused file, 202 for a refused or uncertain save after accepting bytes, and 4xx or 5xx for a refused send that kept nothing. The parts branch SHALL read the final answer's status and its `Exomem-Upload-State` header, and the one-request branch SHALL read the status and read the header only where the server writes it. The exit rule is that of "The block's exit status follows its branch".
 
 #### Scenario: A committed save
 
@@ -430,7 +472,8 @@ A save-bound send SHALL return JSON with `outcome` first. It SHALL use 201 for a
 #### Scenario: A refused save keeps the bytes
 
 - **WHEN** an arrival save is refused after the bytes are held
-- **THEN** the answer is 202 with the refusal's `outcome`, and the block prints it and exits non-zero
+- **THEN** the answer is 202 with the refusal's `outcome`, and the block prints it
+- **AND** the one-request branch exits 0 and the agent repeats the `outcome`, while the parts branch exits non-zero
 
 ### Requirement: The send's reply leads with one plain outcome sentence
 

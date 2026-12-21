@@ -25,12 +25,12 @@ The release that carries this change must ship by 2026-12-24.
 ## What changes
 
 - Every upload, download and import reply returns values and never a command or script text. An upload reply carries `send = {url, ticket}`, plus `page` where the lane has a send page. No reply carries `shell`, `cli`, `argv`, `run` or `recipe`.
-- No server text names a command to run: not a reply, a `reason` or `outcome` value, an error message, a tool description or a `read_instructions` goal.
-- The skill package holds one upload block in a fenced code block of a reference `.md`. It is written in POSIX `sh` and `curl`, and it has two branches. A file within one request's limit goes in one request. A larger file goes in tus 1.0.0 parts that resume. The agent copies the block from the plugin's own text into a private file once, then runs it with arguments.
+- No server text on the upload, download and import paths names a command to run: not a reply, a `reason` or `outcome` value, an error message, a tool description or a `read_instructions` goal. Other served commands stay out of scope.
+- The skill package holds one upload block in a fenced code block of a reference `.md`. It is written in POSIX `sh` and `curl`, and it has two branches. A file within one request's limit goes in one request. A larger file goes in tus 1.0.0 parts that resume, and falls back to one request when the server refuses parts. The agent copies the block from the plugin's own text into a private file once, then runs it with arguments.
 - The skill text writes each full command. Each server value enters a command as one single-quoted word that the block checks first. The agent's text or the person names the file.
 - The block prints the server's final JSON as it is. The agent reads `outcome` from it. A distinct exit code says that the host could not be reached.
-- A cell with sessions off takes a file within one request's limit and refuses a larger file with an `outcome`.
-- Cloud downloads and imports name a pinned `uvx evermatter@<exomem-release>` command in skill text, with `--out`, a folder the text names, and no file name that holds a slash. No server reply returns it.
+- A cell with sessions off takes a file within one request's limit. Its own limit refuses a larger file with a 413 and an `outcome`, and the block exits with a distinct code.
+- Cloud downloads and imports name a pinned `uvx evermatter@<exomem-release>` command in skill text, with the vault `path` as one single-quoted word, `--out` and a folder the text names. The CLI refuses an unsafe name that the file would be saved under. No server reply returns it.
 - The gateway answers its own upload refusals with a JSON body that leads with `outcome`, and its import and status views return values only.
 - The Claude editions of the plugin run the same mutable-install lint that the OpenAI edition runs.
 

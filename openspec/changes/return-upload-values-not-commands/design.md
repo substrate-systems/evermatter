@@ -34,8 +34,8 @@ This change fixes the verified upload and download cause only.
 ## Goals
 
 - The first path is simple for the agent: one tool call, one block copied once, one run.
-- The person's attention is not asked for steps. The agent's tool call shows the block's invocation. It holds no secret, because the ticket goes through a file or the environment and never through argv.
-- No reply, `reason`, `outcome`, tool description or goal contains a command for the agent to run.
+- The person's attention is not asked for steps. The agent's tool call shows the block's invocation, and the ticket appears in it. The ticket is single-use and lives 900 seconds. The block passes it to `curl` through a header file, so no `curl` argument holds it. The session secret never appears in a tool call.
+- No reply, `reason`, `outcome`, tool description or goal on the upload, download and import paths contains a command for the agent to run.
 - One client serves every file size and resumes after a cut.
 
 ## Decisions
@@ -52,7 +52,7 @@ Every upload, download and import reply returns values and never a command or sc
 
 An upload returns `send = {url, ticket}`, plus `page` beside it where the lane has a send page. It carries no `path` and no `part_bytes`. The agent's text or the person names the file. Packaging fills the part size into the block from `upload_sessions.py`.
 
-No `shell`, `cli`, `argv`, `run` or `recipe` field remains at any depth. No text value names a command either. That covers `reason` and `outcome` values, error messages, tool descriptions and the `read_instructions` goals. The places are `upload_handoff.py` (the `instead` hints, `UPLOAD_LANE_UNAVAILABLE` and `INVALID_UPLOAD_HANDOFF`), `commands.py` (the `read_instructions` goals), `operation_entries.py` (the import entries) and the gateway views. The instruction text that `run` carried moves into the tool description and the skill, which the plugin ships and the review can read. A server may still name a fixed tool or call, such as `uploads.status`, because that is an MCP call and not a shell command.
+No `shell`, `cli`, `argv`, `run` or `recipe` field remains at any depth. On these paths no text value names a command either. That covers `reason` and `outcome` values, error messages, tool descriptions and the `read_instructions` goals that describe uploads, downloads and imports. The places are `upload_handoff.py` (the `instead` hints, `UPLOAD_LANE_UNAVAILABLE` and `INVALID_UPLOAD_HANDOFF`), `commands.py` (the `read_instructions` goals), `operation_entries.py` (the import entries) and the gateway views. The instruction text that `run` carried moves into the tool description and the skill, which the plugin ships and the review can read. A server may still name a fixed tool or call, such as `uploads.status`, because that is an MCP call and not a shell command. Other served commands are out of scope and stay as they are: the collection-store refusals at `collection_store/admission.py` lines 1151 and 1159, and the entry text at `operation_entries.py` line 952. They name owner commands outside the upload, download and import paths.
 
 Reason: a reviewer can read text that ships in the package. It cannot read text that a server returns later.
 
@@ -60,10 +60,10 @@ Reason: a reviewer can read text that ships in the package. It cannot read text 
 
 The skill package holds one upload block in a fenced code block of a reference `.md` that the plugin ships. On first use the skill tells the agent to copy the block from the plugin's own text into a private file, then run it with arguments. The block is POSIX `sh` and `curl`. It has no length cap. It has two branches:
 
-1. A file within one request's limit goes in one request: a multipart `POST` to the ticket's upload URL. The block takes the file name that a plain ticket needs as an argument.
-2. A larger file goes in tus 1.0.0 parts, as in steps 3 to 6 below.
+1. A file within the packaged one-request limit goes in one request: a multipart `POST` to the ticket's upload URL. The block takes the file name that a plain ticket needs, and the ticket's lane, as arguments.
+2. A file above that limit goes in tus 1.0.0 parts first, as in the steps below. When the server refuses the create with 404 (the gateway with sessions off) or 403 (a login that is not the owner), the block tries one request with the same ticket, and the server's own limit decides. A 413 is final: the block exits with a distinct code, and the skill says "this server cannot take a file this large yet".
 
-Branch 2, in steps:
+The parts branch, in steps:
 
 1. It hashes the file with `sha256sum` or `shasum`.
 2. It reads a record kept in a private folder named from the SHA-256 of the ticket. The record holds the session location, the session secret, the file's size and its digest.
@@ -74,11 +74,13 @@ Branch 2, in steps:
 
 The block keeps the protections of the sender it replaces:
 
-- The ticket and the session secret go through a header file or the environment, never argv.
+- The ticket and the session secret go to `curl` through a header file or the environment, never through `curl`'s arguments. The block takes the ticket as its own argument, so the agent's tool call shows it.
 - The private folder has mode 700, belongs to the user and is not a symlink. The block checks all three before it writes a secret.
 - One run at a time holds a lock folder that records its process id. A second run while the first lives says so and stops. A rerun after a dead run takes the lock over by renaming the stale lock first.
 
-The block runs no JSON parser. The model is the parser: the agent reads `outcome` from the printed body. The block exits 0 when the state reads `saved`, or `committed` for a held or import lane. A refused part makes the block print the server's body and exit non-zero.
+The block runs no JSON parser. The model is the parser: the agent reads `outcome` from the printed body.
+
+The exit rule. The one-request branch exits 0 on HTTP 201 or 202, and reads `Exomem-Upload-State` only where the server writes it. The exit status then says that the server took the request. The body's `outcome` says whether the file was kept, and the skill tells the agent to read it and never the exit status alone. The parts branch exits 0 when the state reads `saved`, and for a held or import lane when it reads `held` or `committed`. Any other state, and a refused part, make the block print the server's body and exit non-zero.
 
 When `curl` cannot reach the host, the block exits with a distinct code and says "could not reach Evermatter". It says "Whether it was saved is not known yet." only after bytes moved. It never says "not known yet" when nothing was sent.
 
@@ -86,21 +88,23 @@ The block prints the JSON, which carries the `file` handle or the `receipt` that
 
 How each server value reaches the shell. The skill text writes each full command. A server value enters it as one single-quoted word. The block checks the shape of each value before use: `url` is `https`, or `http` to a loopback host, and `ticket` matches the ticket's closed format. A value that fails the check ends the run with a plain sentence and sends nothing.
 
-The listed Claude edition admits only `.md`, `.txt`, `.json`, `.yaml` and image files (`cloud_plugins.py`). The block therefore lives in a Markdown file. Packaging fills the block's protocol constants from `upload_sessions.py`: the tus version, the header names, the metadata keys, the state header, the one-request limit and the part size. Each constant lives once. The one-request limit is a hint: a server refusal as too large that leaves the ticket usable sends the file in parts.
+The listed Claude edition admits only `.md`, `.txt`, `.json`, `.yaml` and image files (`cloud_plugins.py`). The block therefore lives in a Markdown file. Packaging fills the block's SHA-256 into the skill's run command, and that command checks the private file's digest before it runs the file. After a plugin update the digest changes, so a copy from the old release fails the check and the agent copies the block again. Packaging fills the block's protocol constants from `upload_sessions.py`: the tus version, the header names, the metadata keys, the state header, the one-request limit and the part size. Each constant lives once. The one-request limit only picks the order of the two branches. The server's own limit still decides.
 
 ### D3. The sender stays for one release
 
 The served sender script (`src/evermatter/upload_sender.sh`), its routes on the cell and the gateway, its digest pin and `sender` in `infra/contracts/cloud-upload-sessions-v1.json` stay in this change. No reply issued after the release points to them. A follow-up change removes them after the fleet runs this release.
 
+`render_sender`, its template and every constant it fills stay unchanged. An old line pins the SHA-256 of the rendered bytes (`upload_handoff.py` near line 955), so any change to them breaks it. The cell's `_GATEWAY_ANSWERS` sentences stay with the sender for the same reason. The gateway gets a copy of them, with a comment that names the follow-up that deletes the copy.
+
 Reason: a line that an older cell issued up to 900 seconds before it moved still fetches the sender. A cell, the gateway and the contract move on different days, and removing a route first would break a live line. The follow-up carries the removal for that rollout reason.
 
 ### D4. Cells with sessions off
 
-A cell with sessions off takes a file within one request's limit, by the block's first branch, so no cell loses uploads. It refuses a larger file with an `outcome` that says the cell cannot take a file above one request yet. The refusal comes before any byte moves, and the ticket stays usable. There is no second client path.
+A cell with sessions off takes a file within one request's limit by the block's first branch, so no cell loses uploads. For a larger file the block tries parts, gets 404 from the create, and tries one request. The cell's own limit then refuses it with a 413 and an `outcome` that says the cell cannot take a file this large yet. The refusal comes before any byte moves, and the ticket stays usable. The block exits with the distinct code of D2. There is no second client path.
 
 ### D5. Pinned commands
 
-Cloud downloads and imports name a pinned `uvx evermatter@<exomem-release>` command in skill text. The server never returns it. Packaging fills `<exomem-release>` from `package_skills.release_version()`. For a download the skill's command uses `--out`, names the folder in its own text, and takes the file's name from the reply as one single-quoted word. The command skips a name that contains a slash. The download reply returns the file's `path` as a value. The image-view error says that images are not shown here and carries the `path`.
+Cloud downloads and imports name a pinned `uvx evermatter@<exomem-release>` command in skill text. The server never returns it. Packaging fills `<exomem-release>` from `package_skills.release_version()`. For a download the skill's command passes the vault `path` from the reply as one single-quoted word, after the skill checks that it holds no single quote and no control character. `--out` names the folder in the skill's own text. The slash rule applies to the name that the file is saved under, and the CLI already refuses an unsafe name (`cloud_download_client.py` lines 87 to 99). The download reply returns the file's `path` as a value. The image-view error says that images are not shown here and carries the `path`.
 
 Reason: the directory allows a command in the plugin's own text where the server fills only a value. Whether Claude's rule admits a pinned `uvx` command is open question 5.
 
@@ -110,7 +114,9 @@ Reason: the directory allows a command in the plugin's own text where the server
 2. Cells move to data-only replies. A line issued before the move still works, because the sender route stays.
 3. A follow-up removes the sender from the cells, the gateway and the contract after every cell has moved (D3).
 
-An older skill finds no `send.shell` in a new reply. The tool description, which the server serves, says to update the plugin. A new skill that meets an older cell finds a reply without `send.ticket`, and the skill tells the person that the server needs an update. No step needs both sides to move at once.
+An older skill finds no `send.shell` in a new reply. The tool description, which the server serves, says to update the plugin. A new skill that meets an older cell finds a reply without `send.url`, and the skill tells the person that the server needs an update. No step needs both sides to move at once.
+
+The hooks marketplace and the directory pickup track `main`. From the merge until the fleet deploys, the new skill meets servers that return no `send.url`, and it tells the person that the server needs an update. The window ends when the last cell runs this release.
 
 ### D7. Deferred: a page that sends in parts
 
@@ -122,7 +128,7 @@ The maintainer can contest each ruling.
 
 ### R1. No change to who can open a session
 
-Parts stay owner-only, as today. A login that is not the owner's keeps the one-request path it has, through the block's first branch. This change touches no isolation rule.
+Parts stay owner-only, as today. For a file above the packaged limit, a login that is not the owner's gets 403 at create, and the block tries one request. The server's own limit decides, so that login keeps files above 100 MiB on a server with a raised limit. This change touches no isolation rule.
 
 ### R2. The block takes a lock
 
@@ -130,7 +136,7 @@ The block takes the lock folder of the sender it replaces. Reason: the block is 
 
 ### R3. The gateway's own refusals carry `outcome`
 
-The block prints the server's body as it is. The gateway's own refusals therefore carry a JSON body that leads with `outcome`. They are a refused ticket, a body too large, too many requests, a cell not ready, a timeout and an ended session. The gateway's relay of `Exomem-Upload-Outcome` is not needed, because the block reads no outcome header.
+The block prints the server's body as it is. The gateway's own refusals therefore carry a JSON body that leads with `outcome`. They are a refused ticket, a body too large, too many requests, a cell not ready, a timeout and an ended session.
 
 ### R4. The contract keeps version 1 and its `sender` entry
 
@@ -138,25 +144,39 @@ The contract file is unchanged in this change. The follow-up removes `sender`, o
 
 ## Proof plan
 
-The workflow this change alters is "an agent keeps a file from its disk". The one highest-level check is task 7.1. It extracts the block from the built package and runs it with a real `sh` and a real `curl` against a loopback server and a gateway double. It cuts the send, waits past the ticket's expiry and resumes. A file of about 100 MiB in four parts is enough for this local proof. A reply-shape test (task 7.2) walks keys and text values. A real-model run (task 7.3) covers the model-facing text. The real-model run matters because the agent copies the block and a model can miscopy it.
+The workflow this change alters is "an agent keeps a file from its disk". The one highest-level check is task 7.1. It extracts the block from the built package and runs it with a real `sh` and a real `curl` against a loopback server and a gateway double. It cuts the send, waits past the ticket's expiry and resumes. A file of about 100 MiB in four parts is enough for this local proof. A reply-shape test (task 7.2) walks keys and text values. A real-model run on a personal server (task 7.3) covers the model-facing text, and the live Cloud proof of task 8.4 covers the Cloud path. The real-model run matters because the agent copies the block and a model can miscopy it.
+
+## Field map for the installed end-to-end proof
+
+The uploads owner keeps an installed end-to-end proof. These moves change what that proof reads.
+
+| Surface | Before | After |
+|---|---|---|
+| Upload reply `send` | `shell`, `run`, `path` and `part_bytes` | `url` and `ticket`; `shell` and `run` are gone |
+| `upload_files` steps, batch and docs | `shell` steps, batch `shell` and `cli`, `recipe` | one `send` per item; the three fields are gone |
+| Cloud download reply | `next_step` command | `path` value |
+| Image-view refusal | a command | text that carries `path` |
+| Gateway import view | `cli_argv`, `argv_folder`, `argv_zip` | route names as values and the Home URL |
+| Incidents runner witness | reads `send.shell` | reads `send.url` and `send.ticket` (task 7.5) |
+| Resume record | the sender's record in its resume folder | the block's own record under the ticket's SHA-256, in its private folder; the block does not read the sender's record, and a send that an old line cut resumes only through an old line |
 
 ## Migration
 
 - No stored data changes.
 - A ticket that is live at release time works with the block.
 - A line issued before a cell moved still fetches its sender, because the route stays (D3).
-- Skill editions, the zips and the plugin copies are regenerated from the scaffold. Task 6.3 runs the build.
+- Skill editions and the plugin copies are regenerated from the scaffold. Task 6.3 runs the build. Only a release writes the zips.
 - Release order follows D6. The gateway release comes first.
 - Archive order follows the proposal's "Depends on".
 
 ## Risks
 
 - **The reviewer may still refuse the block.** The block is code inside the plugin that uses server data, which the directory's rule admits (inference, not tested). If Anthropic admits a script file in the listed edition, the block moves to a packaged script and the reply stays the same.
-- **A model may miscopy the block.** The agent copies it once into a private file. Task 7.3 measures it. A miscopy fails closed: the shape checks refuse a bad value, and a broken file keeps nothing.
-- **Scale.** Absent in this change. A file within one request's limit makes no session and costs one request, as today. A larger file costs a create, parts and state reads, as today. The gateway's own pool and per-tenant limits already bound session traffic (`add-cloud-upload-sessions`, D7). Old debt: none found.
+- **A model may miscopy the block.** The agent copies it once into a private file. The run command checks that file's SHA-256 against the digest that packaging filled in, and runs nothing on a mismatch. After a plugin update the digest changes, the old copy fails the check, and the agent copies the block again. Task 7.3 measures how often a copy fails.
+- **Scale.** Absent in this change. A file within one request's limit makes no session and costs one request, as today. A larger file costs a create, parts and state reads, as today. The gateway's own pool and per-tenant limits already bound session traffic (`add-cloud-upload-sessions`, D7). Old debt, not changed here: every session create and every sweep scans the whole session store (`upload_sessions.py` near lines 877 to 890 and 516).
 - **A shape check may refuse a valid value.** A ticket format that grows would fail the block's check. Packaging fills the format from the server's token module, so one change updates both.
 - **The sender stays reachable.** The route is a served script. No reply points to it, and the follow-up removes it. Until then a reviewer who reads the server code can still find it.
-- **Packaging drift.** Fifty-one generated copies and six zips carry the old text. Task 6.3 regenerates them and task 6.2 refuses a stale copy.
+- **Packaging drift.** Fifty-one generated copies carry the old text. Task 6.3 regenerates them and task 6.2 refuses a stale copy. A release writes the zips.
 
 ## Open questions
 
