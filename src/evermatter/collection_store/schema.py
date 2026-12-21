@@ -70,7 +70,7 @@ VAULT_STORE_READ_SCHEMA_VERSION = 16
 #: It reads ``store_meta``, the ``txns`` chain, ``collections.collection_id``, ``items`` (``collection_id``,
 #: ``item_key``, ``row_version``, ``payload_hash``) and ``held_candidates`` (``held_id``, ``diagnostics_json``);
 #: schema 1 has them all, and schema 19 kept ``items`` as a view with the same columns. A migration that changes
-#: one of them raises this to its own version. The S1 gate test on a schema-10 store guards it.
+#: one of them raises this to its own version.
 OWNER_PREVIEW_SCHEMA_VERSION = 1
 #: The first schema that the vault state manifest guards with an ID. Every release since the
 #: manifest's optional IDs (0.114.0) treats an unknown ID the same way, so an ID for schema 11
