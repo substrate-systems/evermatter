@@ -304,6 +304,58 @@ def test_revise_is_guarded_and_keeps_manifest_history(store, profile):
         )
 
 
+def test_a_field_that_rows_hold_only_as_empty_values_can_be_removed(store):
+    """A revise that removes a field stops only at rows that hold a real value in it, and names them."""
+    from evermatter import get_page
+    from evermatter.collection_store import history
+
+    legacy = "    legacy: {type: string}\n"
+    declared = manifest_text().replace("    count: {type: integer}\n", "    count: {type: integer}\n" + legacy)
+    removed = declared.replace(legacy, "")
+    keys = {name: f"{digit * 8}-{digit * 4}-4{digit * 3}-8{digit * 3}-{digit * 12}"
+            for name, digit in (("blank", "3"), ("null", "4"), ("absent", "5"), ("real", "6"))}
+    store.create_collection(manifest_path(), declared, why="capture", scaffold=False)
+    appended = {name: store.append_record(CID, item=item, item_key=keys[name], why="capture") for name, item in (
+        ("blank", {"title": "Blank", "count": 1, "legacy": ""}), ("null", {"title": "Null", "count": 2, "legacy": None}),
+        ("absent", {"title": "Absent", "count": 3}), ("real", {"title": "Real", "count": 4, "legacy": "old"}))}
+
+    def guard():
+        return store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"]
+
+    def revise():
+        return store.revise_collection(CID, manifest_text=removed, expected_manifest_hash=tokens.manifest_hash(declared),
+                                       expected_container_hash=guard(), why="drop legacy")
+
+    with pytest.raises(collections.CollectionError, match="SCHEMA_UNKNOWN_FIELD") as refused:
+        revise()
+    assert refused.value.details["removed_fields"] == [
+        {"field": "legacy", "rows_with_value": 1, "item_keys": [keys["real"]]}]
+    assert "empty that field in these rows, or delete them, then revise again" in refused.value.reason
+    assert store.connection.execute("SELECT COUNT(*) FROM collection_manifests").fetchone()[0] == 1
+
+    store.update_record(CID, item_key=keys["real"], changes={"legacy": ""}, expected_container_hash=guard(),
+                        expected_item_version=appended["real"]["after_item_hash"], why="clear legacy")
+    receipt = revise()
+
+    assert receipt["after_container_hash"] == guard()
+    with store.read_snapshot():
+        stored = {name: json.loads(store._item(CID, key)["values_json"]) for name, key in keys.items()}
+    assert stored == {"blank": {"title": "Blank", "count": 1}, "null": {"title": "Null", "count": 2},
+                      "absent": {"title": "Absent", "count": 3}, "real": {"title": "Real", "count": 4}}
+    # Each row that lost its empty field gains one version from the revise's transaction; the absent one gains none.
+    versions = {name: store.connection.execute(
+        "SELECT v.row_version, t.why FROM version_identity v JOIN item_rows i ON i.row_id = v.row_id "
+        "JOIN txns t ON t.txn_id = v.txn_id WHERE i.item_key = ? ORDER BY v.row_version DESC", (key,)).fetchall()
+        for name, key in keys.items()}
+    assert [rows[0] for rows in (versions["blank"], versions["null"], versions["real"])] == [
+        (2, "drop legacy"), (2, "drop legacy"), (3, "drop legacy")]
+    assert versions["absent"] == [(1, "capture")]
+    history.verify(store.connection, CID)
+    store.reconcile_views()
+    page_path = store.connection.execute("SELECT view_path FROM items WHERE item_key = ?", (keys["blank"],)).fetchone()[0]
+    assert "legacy" not in get_page.get_page(store.root, path=page_path).frontmatter
+
+
 def test_store_manifest_changes_refresh_the_shared_claims_projection(store):
     from evermatter import due_state
 
