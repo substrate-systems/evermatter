@@ -104,6 +104,34 @@ def unknown_title_refusal(
     return refusal if _read_on_declaration(vault_root, budget, absent, profile=profile) is True else None
 
 
+def unmanifested_path_refusal(
+    vault_root: Path, selector: object, budget: request_budget.RequestBudget, *, profile: str,
+) -> OpError | None:
+    """The refusal of a collection path whose last part is no manifest name, as the commit gives it, or None where that
+    is not certain.
+
+    A path such as a collection's folder is no manifest path whatever the vault holds, so the commit refuses it with
+    `INVALID_COLLECTION_PATH`; what it holds decides only the remediation, which names the folder's manifest where one
+    exists. This resolves the path as the commit does, beside the store thread, and gives that refusal. It answers None
+    for a title, a reference, a UUID or a manifest path, which the vault decides. It does not say whether a queued
+    save can bring a manifest into being: the caller decides that (`commands._unknown_collection_title_refusal`).
+    """
+    if not isinstance(selector, str) or "/" not in selector or not names_a_manifest(selector.strip()):
+        return None
+    if memory_refs.names_reference(selector.strip()) or Path(selector.strip()).name == collections.MANIFEST_FILENAME:
+        return None
+
+    def refused() -> OpError | None:
+        try:
+            record_governance.resolve_collection_without_receipt(vault_root, selector)
+        except collections.CollectionError as error:
+            if error.code == "INVALID_COLLECTION_PATH":
+                return OpError(error.code, error.reason, collections.collection_remediation(error))
+        return None
+
+    return _read_on_declaration(vault_root, budget, refused, profile=profile)
+
+
 def selected_collection_id(vault_root: Path, selector: str | None) -> str | None:
     """The id of the existing collection `selector` names, or None when it names none this caller can read."""
     if selector is None:

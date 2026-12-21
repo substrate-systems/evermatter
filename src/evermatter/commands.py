@@ -19344,30 +19344,40 @@ _OWN_ROUTE_FIELDS = ("item_id", "new_fields", "new_collection")  # nosemgrep: ep
 
 
 def _unknown_collection_title_refusal(profile: str) -> Callable[[Path, Mapping[str, Any], Any], Exception | None]:
-    """The busy check of a record or plan save whose `collection` is a title that the catalogue does not hold.
+    """The busy check of a record or plan save whose `collection` is a title that the catalogue does not hold, or a
+    path that is no manifest path.
 
     The commit resolves the collection before it reads anything else of the save, and refuses a title that names no
-    collection with `INVALID_COLLECTION_PATH` (`collection_refs.unknown_title_refusal`). A save that names its
-    collection by path, reference or id costs nothing here. A save that starts a collection or adds fields, and
-    an edit by `item_id`, whose binder answers first, are left to the replay. The refusal stands only while no save
-    open at the mark, accepted since it or in flight may bring a collection with that title into being
-    (`write_intake.collection_titles_given`): a save that gives another title does not count, and one whose title
-    cannot be read does. An edit of an ordinary page does not count either (`_declaration_unchanged_since`).
+    collection with `INVALID_COLLECTION_PATH` (`collection_refs.unknown_title_refusal`), and a path that ends in no
+    manifest name with the same code (`collection_refs.unmanifested_path_refusal`). A save that names its
+    collection by reference or id, or by a manifest path, costs nothing here. A save that starts a collection or adds
+    fields, and an edit by `item_id`, whose binder answers first, are left to the replay. The refusal stands only while
+    no save open at the mark, accepted since it or in flight may bring a collection into being
+    (`write_intake.collection_titles_given`): for a title, a save that gives another title does not count, and one
+    whose title cannot be read does; for a path, any save that may change a declaration counts, because the queue keeps
+    no path. An edit of an ordinary page does not count either (`_declaration_unchanged_since`).
     """
 
     def refusal_of(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
         from . import collection_refs, save_answer, write_intake
 
         collection = arguments.get("collection")
-        if not collection_refs.names_a_title(collection) or any(arguments.get(name) is not None for name in _OWN_ROUTE_FIELDS):
+        if not isinstance(collection, str) or any(arguments.get(name) is not None for name in _OWN_ROUTE_FIELDS):
+            return None
+        titled = collection_refs.names_a_title(collection)
+        if not titled and "/" not in collection:
             return None
         marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
         if marker is None:
             return None
-        refusal = collection_refs.unknown_title_refusal(vault_root, collection, budget, profile=profile)
-        key = vault.title_key(collection)
+        key = vault.title_key(collection) if titled else None
+        refusal = (
+            collection_refs.unknown_title_refusal(vault_root, collection, budget, profile=profile) if titled
+            else collection_refs.unmanifested_path_refusal(vault_root, collection, budget, profile=profile)
+        )
         if refusal is None or budget.remaining() <= 0 or any(
-            entry.declares and (entry.titles is None or key in entry.titles) for entry in save_answer.others_in_flight()
+            entry.declares and (key is None or entry.titles is None or key in entry.titles)
+            for entry in save_answer.others_in_flight()
         ):
             return None
         return refusal if _declaration_unchanged_since(vault_root, marker, budget, title_key=key) else None

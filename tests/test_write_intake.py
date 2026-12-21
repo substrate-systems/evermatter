@@ -3908,7 +3908,8 @@ def test_a_busy_file_record_edit_with_an_empty_queue_checks_the_writer_order(
         if not stale:
             with pytest.raises(OpError) as busy:
                 _send(record, vault, call, scope="principal:session-b")
-            assert (busy.value.code, busy.value.message) == (direct.value.code, direct.value.message)
+            assert (busy.value.code, busy.value.message, busy.value.remediation) == (
+            direct.value.code, direct.value.message, direct.value.remediation)
             assert _queue_listing(vault) == []
             return
         receipt = _send(record, vault, call, scope="principal:session-b")
@@ -9527,6 +9528,67 @@ def test_a_save_to_a_missing_collection_title_follows_the_collection_a_save_in_f
         assert failed["error"]["code"] == "INVALID_COLLECTION_PATH"
 
 
+def _add_to_plan(collection: str) -> dict:
+    return {"action": "add", "collection": collection, "why": "plan the work", "item": {"title": "Ship it"}}
+
+
+_MISSING_FOLDER = "Knowledge Base/Records/Not yet made"
+
+
+@pytest.mark.parametrize("command", ["record_memory", "plan_memory"])
+@pytest.mark.parametrize("existing", [False, True], ids=["missing-folder", "folder-of-a-collection"])
+def test_a_save_to_a_folder_path_is_refused_before_it_queues_as_the_direct_call_refuses_it(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, existing: bool,
+) -> None:
+    """Defect: a save whose collection path ended in no manifest name queued behind any open save and failed
+    INVALID_COLLECTION_PATH at its replay, after the sender had been told that it was accepted. No save can make
+    such a path a manifest path, so the commit's refusal, remediation included, comes at once."""
+    _writer, holder = managers
+    if existing:
+        setup_ledger_collection(vault)
+        _planning_collection(vault)
+    folder = (str(Path(LEDGER_COLLECTION_PATH).parent) if command == "record_memory"
+              else str(Path(_PLANNING_COLLECTION_PATH).parent)) if existing else _MISSING_FOLDER
+    call = _append_to(folder) if command == "record_memory" else _add_to_plan(folder)
+    with pytest.raises(OpError) as committed:
+        _send(_command(command), vault, call)
+    assert committed.value.code == "INVALID_COLLECTION_PATH"
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        refused = _refused_before_queueing(vault, command, call, first=first)
+    finally:
+        paused.set()
+    assert (refused.code, refused.message, refused.remediation) == (
+        committed.value.code, committed.value.message, committed.value.remediation)
+    _wait_for_state(vault, first, "applied")
+
+
+@pytest.mark.parametrize("command", ["record_memory", "plan_memory"])
+def test_a_save_to_a_folder_path_queues_behind_a_queued_creation_of_a_collection(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str,
+) -> None:
+    """A queued creation may put a manifest in the folder, which changes the remediation that its replay gives, so the
+    save waits for it instead of being refused on what the vault held at the call."""
+    _writer, holder = managers
+    if command == "record_memory":
+        creation = _another_collection_created(_NEW_LEDGER)
+        folder, call = _MISSING_FOLDER, _append_to(_MISSING_FOLDER)
+    else:
+        creation = ("plan_memory", {"action": "create", "manifest_path": _PLANNING_COLLECTION_PATH,
+                                    "manifest_text": planning_manifest(), "why": "plan the work"})
+        folder = str(Path(_PLANNING_COLLECTION_PATH).parent)
+        call = _add_to_plan(folder)
+    (created,), paused = _queue_saves_and_hold_the_replay(vault, holder, monkeypatch, creation)
+    try:
+        receipt = _send(_command(command), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued", receipt
+    finally:
+        paused.set()
+    _wait_for_state(vault, created, "applied")
+    failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
+    assert failed["error"]["code"] == "INVALID_COLLECTION_PATH"
+
+
 @pytest.mark.parametrize(("changes", "code"), [
     ({"priority": "normal"}, "INVALID_PLAN"),
     ({"horizon": "later"}, "INVALID_PLAN"),
@@ -9551,7 +9613,8 @@ def test_busy_file_plan_add_refuses_stable_planning_values(
     try:
         with pytest.raises(OpError) as busy:
             _send(plan, vault, call, scope="principal:session-b")
-        assert (busy.value.code, busy.value.message) == (direct.value.code, direct.value.message)
+        assert (busy.value.code, busy.value.message, busy.value.remediation) == (
+            direct.value.code, direct.value.message, direct.value.remediation)
         assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()
@@ -9570,7 +9633,8 @@ def test_busy_record_create_refuses_an_excluded_manifest_field(vault, managers, 
     try:
         with pytest.raises(OpError) as busy:
             _send(_command("record_memory"), vault, call, scope="principal:session-b")
-        assert (busy.value.code, busy.value.message) == (direct.value.code, direct.value.message)
+        assert (busy.value.code, busy.value.message, busy.value.remediation) == (
+            direct.value.code, direct.value.message, direct.value.remediation)
         assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()
@@ -9699,3 +9763,4 @@ def test_public_read_and_edit_share_the_bare_filename_of_an_existing_page(vault,
 
     asyncio.run(run())
     assert edit["new_text"] in (vault / _FLAG_PAGE).read_text(encoding="utf-8")
+
