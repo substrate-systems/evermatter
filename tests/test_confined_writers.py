@@ -237,6 +237,19 @@ def test_a_confined_writer_reads_a_hidden_link_as_withheld_and_cannot_write_over
     assert "own edited text, see [[private]]." in (vault / OWN_PAGE).read_text()
 
 
+def test_a_confined_writer_cannot_drop_one_of_two_references_to_a_hidden_page(confined, vault):
+    """The path that goes is also part of the link that stays, so a search for its text would find it."""
+    _, authenticate = confined
+    stored = f"---\nproject: own-matter\n---\nsee {PRIVATE} and [[{PRIVATE}]]\n"
+    (vault / OWN_PAGE).write_text(stored, encoding="utf-8")
+
+    refused = _call(vault, authenticate("writer"), "manage_memory_file", operation="create", path=OWN_PAGE,
+                    overwrite=True, content=stored.replace(f"see {PRIVATE}", f"see {egress.WITHHELD_REFERENCE}"))
+
+    assert refused["message"].startswith("WRITE_REFUSED: this page links pages you cannot read"), refused
+    assert (vault / OWN_PAGE).read_text() == stored
+
+
 def test_a_confined_writer_cannot_write_over_a_hidden_link_that_yaml_spells_differently(confined, vault):
     """YAML may fold or escape a link, so the page's raw text need not hold what the read gates in the parsed value."""
     _, authenticate = confined
@@ -248,8 +261,9 @@ def test_a_confined_writer_cannot_write_over_a_hidden_link_that_yaml_spells_diff
         return _call(vault, writer, "manage_memory_file", operation="create", path=OWN_PAGE, overwrite=True,
                      content=f"---\nproject: own-matter\nsummary: {summary}\n---\nown text\n")
 
-    summary = _call(vault, writer, "read_memory", path=OWN_PAGE)["frontmatter"]["summary"]
-    assert summary == f"see {egress.WITHHELD_REFERENCE}"
+    read = _call(vault, writer, "read_memory", path=OWN_PAGE, include_raw=True)
+    summary = read["frontmatter"]["summary"]
+    assert summary == f"see {egress.WITHHELD_REFERENCE}" and "content" not in read
     refused = write(json.dumps(summary))
     assert refused["message"].startswith("WRITE_REFUSED: this page links pages you cannot read"), refused
     assert (vault / OWN_PAGE).read_text() == stored

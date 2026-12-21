@@ -1117,32 +1117,13 @@ class HiddenReferenceRefused(ValueError):
         super().__init__(f"WRITE_REFUSED: {HIDDEN_REFERENCE_REFUSAL} {HIDDEN_REFERENCE_REMEDY}")
 
 
-def reference_text(values: object, body: str | None) -> str:
-    """The strings of a page's or row's `values`, one a line, then its body: the text whose references a read gates."""
-    from . import egress
-
-    return "\n".join([*egress._artifact_texts(values, True), body or ""])
-
-
-def _page_reference_text(text: str) -> str:
-    """`reference_text` of a page. YAML may fold, quote or escape a link, so its raw text can hide one that the read
-    gates in the parsed value. Frontmatter that does not parse is compared as raw text."""
-    from .. import vault
-
-    try:
-        frontmatter, body, _ = vault.parse_frontmatter(text, reject_invalid_values=True)
-    except vault.FrontmatterError:
-        return text
-    return reference_text(frontmatter, body)
-
-
 def page_drops_hidden_references(root: Path, stored: str, proposed: str) -> bool:
     """`drops_hidden_references` for the text of one page."""
     from . import egress
 
     if stored == proposed or not egress.caller_restricted(Path(root)):
         return False  # The owner's write parses nothing here.
-    return drops_hidden_references(root, [(_page_reference_text(stored), _page_reference_text(proposed))])[0]
+    return drops_hidden_references(root, [(egress.page_reference_text(stored), egress.page_reference_text(proposed))])[0]
 
 
 def drops_hidden_references(root: Path, changes: Sequence[tuple[str, str]]) -> list[bool]:
@@ -1154,10 +1135,10 @@ def drops_hidden_references(root: Path, changes: Sequence[tuple[str, str]]) -> l
     dropped = [False] * len(changes)
     if not changed or not egress.caller_restricted(Path(root)):
         return dropped
-    hidden = egress.withheld_references(root, [changes[index][0] for index in changed])
-    for index, references in zip(changed, hidden, strict=True):
-        proposed = changes[index][1]
-        dropped[index] = any(proposed.count(reference) < count for reference, count in Counter(references).items())
+    # The gate reads both texts: a search of `proposed` for a dropped path would find it inside a link that stays.
+    hidden = egress.withheld_references(root, [text for index in changed for text in changes[index]])
+    for index, before, after in zip(changed, hidden[::2], hidden[1::2], strict=True):
+        dropped[index] = bool(Counter(before) - Counter(after))
     return dropped
 
 

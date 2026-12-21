@@ -7566,8 +7566,9 @@ def _without_withheld_outbound(vault_root: Path, result: Any, *, purpose: str | 
     return result
 
 
-def _without_changed_raw(original: Any, gated: Any) -> Any:
-    """`gated` without a raw `content` that the gate changed: raw text that is not the file's is not raw.
+def _without_changed_raw(original: Any, gated: Any, hides: Callable[[str], bool]) -> Any:
+    """`gated` without a raw `content` that the gate changed: raw text that is not the file's is not raw. One that
+    `hides` a reference in its parsed page goes too: its YAML can spell the reference so that the gate finds none.
 
     A page's raw `content` travels beside `content_hash`, the hash of those bytes; a unit's `content` is released prose
     with no such hash, so it stays and carries the marker.
@@ -7575,13 +7576,13 @@ def _without_changed_raw(original: Any, gated: Any) -> Any:
     if isinstance(original, Mapping) and isinstance(gated, dict):
         for key in list(gated):
             if (key == "content" and "content_hash" in original and isinstance(original.get(key), str)
-                    and gated[key] != original[key]):
+                    and (gated[key] != original[key] or hides(original[key]))):
                 del gated[key]
             elif key in original:
-                gated[key] = _without_changed_raw(original[key], gated[key])
+                gated[key] = _without_changed_raw(original[key], gated[key], hides)
         return gated
     if isinstance(original, (list, tuple)) and isinstance(gated, list) and len(original) == len(gated):
-        return [_without_changed_raw(before, after) for before, after in zip(original, gated, strict=True)]
+        return [_without_changed_raw(before, after, hides) for before, after in zip(original, gated, strict=True)]
     return gated
 
 
@@ -8134,9 +8135,12 @@ def _postfilter(
             vault_root, result, purpose=(request_kwargs or {}).get("purpose") if read_whole else None,
             scan_all=scan_all or read_whole,
         )
-        result = (_without_withheld_outbound(vault_root, _without_changed_raw(result, gated),
-                                             purpose=(request_kwargs or {}).get("purpose"))
-                  if read_whole else gated)
+        if read_whole:
+            purpose = (request_kwargs or {}).get("purpose")
+            gated = _without_changed_raw(result, gated, lambda text: any(
+                withheld_references(vault_root, [page_reference_text(text)], purpose=purpose)[0]))
+            gated = _without_withheld_outbound(vault_root, gated, purpose=purpose)
+        result = gated
     if hasattr(result, "content") and hasattr(result, "structured_content"):
         with call_spans.span("egress.scrub"):
             cleaned, blocked = _scrub_tool_result(result, vault_root)
@@ -10292,6 +10296,21 @@ def redact_withheld_references(
     gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose)
     gate.prepare_text((text,))
     return gate.gate_text(text)
+
+
+def reference_text(values: Any, body: str | None) -> str:
+    """The strings of a page's or row's `values`, one a line, then its body: the text whose references a read gates."""
+    return "\n".join([*_artifact_texts(values, True), body or ""])
+
+
+def page_reference_text(text: str) -> str:
+    """`reference_text` of a page. YAML may fold, quote or escape a link, so its raw text can hide one that the read
+    gates in the parsed value. Frontmatter that does not parse is taken as raw text."""
+    try:
+        frontmatter, body, _ = vault.parse_frontmatter(text, reject_invalid_values=True)
+    except vault.FrontmatterError:
+        return text
+    return reference_text(frontmatter, body)
 
 
 def withheld_references(
