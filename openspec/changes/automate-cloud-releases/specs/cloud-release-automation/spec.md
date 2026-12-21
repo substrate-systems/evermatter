@@ -180,7 +180,7 @@ The barrier file SHALL list each release that is one-way or needs an operator st
 
 ### Requirement: A person upgrades the platform with one reviewed command
 
-The platform upgrade command SHALL run in an admin session with the operator's presence. Before any change, it SHALL render and schema-check the chart, diff it against the live release, run a server dry run, probe the control database's columns, diff the secret contracts, and check `platform` barriers. It SHALL upgrade with `--atomic` unless a crossed barrier is one-way. It SHALL record the platform Deployment of the upgrade's outcome, and after a success it SHALL dispatch the `cloud-deploy` workflow on `main`.
+The platform upgrade command SHALL run in an admin session with the operator's presence, for each of its steps (`plan`, `apply` and `run`). Before any change, it SHALL render and schema-check the chart, diff it against the live release, run a server dry run, probe the control database's columns, diff the secret contracts, and check `platform` barriers. It SHALL upgrade with `--atomic` unless a crossed barrier is one-way. It SHALL record the platform Deployment of the upgrade's outcome, and after a success it SHALL dispatch the `cloud-deploy` workflow on `main`.
 
 #### Scenario: The control database lacks a column
 
