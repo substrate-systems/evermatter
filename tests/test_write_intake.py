@@ -3549,6 +3549,21 @@ def test_the_intake_list_while_the_service_holds_the_store_initialization_lock_s
     assert error["remediation"]
 
 
+def test_a_timeout_that_is_not_the_store_initialization_lock_is_not_reported_as_starting(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: every `TimeoutError` of an intake command was answered "Evermatter is starting", so a slow disk or
+    another lock told the person to wait for a restart. Only the store initialization lock's own timeout says so."""
+    from evermatter.__main__ import _intake_main
+
+    def slow_disk(*_arguments, **_keywords):
+        raise TimeoutError("the disk did not answer")
+
+    monkeypatch.setattr(write_intake, "read", slow_disk)
+    with pytest.raises(TimeoutError, match="the disk did not answer"):
+        _intake_main(["--vault", str(vault), "list"])
+
+
 def test_a_record_call_with_arguments_its_action_refuses_behind_the_queue_is_never_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
