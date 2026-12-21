@@ -30,8 +30,12 @@ class CompiledRows:
     seeks: tuple[Seek, ...] | None = None
 
 
+#: The SQL function a compiled text leaf calls; each statement's caller registers it over `text_predicate`.
+TEXT_FUNCTION = "exomem_typed_text"
+
+
 def text_predicate(op: str, payload: str, value: str) -> bool:
-    """Caller-registered exomem_typed_text UDF; Unicode compatibility is shared."""
+    """Caller-registered `TEXT_FUNCTION` UDF; Unicode compatibility is shared."""
     if op not in ir.TEXT_OPS:
         raise ValueError("unsupported string predicate")
     actual = bytes.fromhex(payload).decode("utf-8")
@@ -212,7 +216,7 @@ def _compile_legacy(query, projection, *, instant, after):
         if node.op in ir.TEXT_OPS:
             residual = True
             encoded = f"hex(CAST({payload} AS BLOB))" if tag is None else payload
-            return f"({present} AND exomem_typed_text({bind(node.op)},{encoded},{bind(node.value)}))"
+            return f"({present} AND {TEXT_FUNCTION}({bind(node.op)},{encoded},{bind(node.value)}))"
         if node.op in {"eq", "ne", "gt", "gte", "lt", "lte"}:
             operator = {"eq": "=", "ne": "=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[node.op]
             expression = comparison(node.value, operator)

@@ -425,8 +425,6 @@ _FILTER = {"field": "hours", "op": "gt", "value": 1}
 
 
 @pytest.mark.parametrize("raw", [
-    {"related": ["site"], "execution_profile": "analytics"},
-    {"select": ["site.name"], "execution_profile": "analytics"},
     {"where": _FILTER, "aggregates": {"p": {"op": "percentile", "field": "hours", "p": 0.5}}},
     {"where": _FILTER, "aggregates": {"d": {"op": "distinct_count", "field": "hours"}}},
     {"related": ["site"], "group_by": [{"field": "leave"}], "aggregates": {"n": {"op": "count"}},

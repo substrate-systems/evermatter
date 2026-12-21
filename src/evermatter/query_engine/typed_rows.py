@@ -457,7 +457,7 @@ def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = No
         except (ValueError, TypeError, RecursionError) as error:
             raise QueryError("QUERY_COST_LIMIT") from error
 
-    conn.create_function("exomem_typed_text", 3, text)
+    conn.create_function(typed_sql.TEXT_FUNCTION, 3, text)
     if isinstance(admitted.projection, NativeProjectionPlan):
         conn.create_function("exomem_typed_identity_text", 3, identity_text)
     terms = ",".join(column for column, _ in compiled.order_terms)

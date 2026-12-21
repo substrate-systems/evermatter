@@ -100,7 +100,7 @@ class Predicates:
             return exists if node.op == "exists" else "(NOT " + exists + ")"
         if node.op in ("contains", "icontains", "startswith"):  # nosemgrep: ep-word-membership -- The query schema fixes these text operators.
             self.residual = True
-            function = "exomem_typed_identity_text" if field.tag is None else "exomem_typed_text"
+            function = "exomem_typed_identity_text" if field.tag is None else typed_sql.TEXT_FUNCTION
             encoded = payload if field.tag is None else f"hex(CAST({payload} AS BLOB))"
             return f"({present} AND {function}({self.bind(node.op)},{encoded},{self.bind(node.value)}))"
         if node.op in ("eq", ir.FOLDED_EQ, "ne", "gt", "gte", "lt", "lte"):  # nosemgrep: ep-word-membership -- The query schema fixes these comparison operators.

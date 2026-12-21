@@ -1,5 +1,8 @@
 """Rows and filtered reductions through declared references, on the Python base path.
 
+A row page whose references are indexed runs as SQL joins instead (`reference_join`), with the same answer;
+this module's scan answers every other shape, and a page while an index warms.
+
 A query that names a reference — ``related``, a dotted path, a filtered
 reduction — cannot run through the typed projections or a rollup: its
 predicates are three-valued and its group keys may live on another
@@ -20,18 +23,19 @@ values themselves.
 from __future__ import annotations
 
 import functools
+import sqlite3
 from collections import Counter
 from dataclasses import asdict, dataclass
 
 from .. import record_currency
 from .. import structured_collections as collections
 from ..collection_store import row_ages, typed_storage
-from . import cursors, ir, reductions, row_predicates, typed_rows
+from . import cursors, ir, reductions, reference_join, row_predicates, typed_rows
 from .buckets import Accumulator
 from .errors import QueryError
 from .reference_resolution import unresolved_values
 from .row_predicates import UNRESOLVED
-from .runtime import MAX_RESULT_BYTES, wire_bytes
+from .runtime import MAX_RESULT_BYTES, PROFILES, wire_bytes
 from .scalars import MISSING, ScalarValueError, scalar_key
 
 _CHUNK = 256
@@ -108,6 +112,8 @@ class _Execution:
         self.state_bytes = 0
         self.codec = self.payload = self.frozen = None
         self._binding = None
+        # What a continuation binds of the resolved references: the scan's own digest, or the join's.
+        self.resolution_digest = self.digest
 
     def freeze(self, as_of) -> None:
         """Fix the page's instant and open its continuation, when it has one."""
@@ -393,7 +399,7 @@ class _Execution:
             visible = cursors._hash([
                 cursors.visible_basis(self.session, self.collection_id, uniform=self.uniform,
                                       layout=self.admitted.layout, dependencies=set(self.dependencies())),
-                self.digest(),
+                self.resolution_digest(),
                 [[name, bound.ready(self.session.connection)]
                  for name, (_, bound) in sorted(self.inverses.items())]])
             self._binding = {**cursors.caller_binding(self.session, self.query), "schema": schema,
@@ -443,8 +449,9 @@ def _refuse(query, session) -> None:
     if (query.joins or query.having is not None or query.text is not None or query.graph is not None):
         raise QueryError("QUERY_UNSUPPORTED", "this query shape is not available")
     if query.aggregate is None:
-        if query.execution_profile != "interactive":
-            raise QueryError("QUERY_UNSUPPORTED", "row pages run under the interactive profile")
+        # A row page runs under the profile it names; a retained reader's session may run an interactive one.
+        if query.execution_profile not in ("interactive", session.limits.profile):
+            raise QueryError("QUERY_PROFILE_UNAVAILABLE", "the request names a profile this session does not run")
     else:
         if query.execution_profile != session.limits.profile:
             raise QueryError("QUERY_PROFILE_UNAVAILABLE", "the request names a profile this session does not run")
@@ -524,12 +531,12 @@ def _output_row(execution, admitted, row: _Row, select: tuple[ir.Field, ...]) ->
     return out
 
 
-def _explain_plan(session, query, execution, *, manifest, uniform, dependencies):
+def _explain_plan(session, query, execution, *, manifest, uniform, dependencies, access):
     result = {"source": asdict(query.source), "query_version": query.version,
               "schema_version": manifest.schema.version, "mode": query.mode,
               "execution_profile": session.limits.profile, "bounds": session.limits.bounds(),
               "plan": {"kind": "rows", "release": "uniform" if uniform else "admitted",
-                       "access": "admitted_scan", "index": None,
+                       "access": access, "index": None,
                        "references": execution.names(),
                        "fields": sorted(dependencies)}}
     if query.mode == "explain":
@@ -539,20 +546,55 @@ def _explain_plan(session, query, execution, *, manifest, uniform, dependencies)
     return {**result, "admitted": True, "visit_charge": execution.visit_charge()}
 
 
+def _timed(session, answer):
+    """``answer()``, with a refusal for time that names the change to the request that can finish it.
+
+    The same request runs out of the same time again, so the refusal is not retryable. The budget it
+    used goes to the diagnostics, out of the sentence a caller repeats.
+    """
+    try:
+        try:
+            return answer()
+        except sqlite3.Error:
+            session.check()  # a statement the deadline interrupted raises the deadline's own refusal
+            raise
+    except QueryError as error:
+        if error.code != "QUERY_TIMEOUT":
+            raise
+        narrow = "add a filter on a field of this collection, so fewer rows follow the reference"
+        larger = session.limits.timeout_ms < PROFILES["analytics"]["timeout_ms"]
+        repair = (f"Send the same query with execution_profile analytics, which has a larger time budget, or {narrow}."
+                  if larger else f"To finish within this profile's time, {narrow}.")
+        raise QueryError("QUERY_TIMEOUT", "This query ran out of time while following a reference to another collection.",
+                         repair=repair, retryable=False, diagnostics={"budget": error.message}) from error
+
+
 def run(session, query, bound: dict, inverses: dict | None = None, *,
         basis, uniform, manifest, as_of=None) -> dict:
     """Execute, explain, preview or dry-run a row query that names a reference."""
+    return _timed(session, lambda: _run(session, query, bound, inverses, basis=basis, uniform=uniform,
+                                        manifest=manifest, as_of=as_of))
+
+
+def _run(session, query, bound: dict, inverses: dict | None = None, *,
+         basis, uniform, manifest, as_of=None) -> dict:
     _refuse(query, session)
     admitted = session.admit(query.source.ref)
     execution = _Execution(session, query, bound, inverses,
                            admitted=admitted, basis=basis, uniform=uniform)
+    joined = reference_join.plan(execution, manifest)
     if query.mode in {"explain", "preview", "dry_run"}:
         return _explain_plan(session, query, execution, manifest=manifest,
-                             uniform=uniform, dependencies=execution.dependencies())
+                             uniform=uniform, dependencies=execution.dependencies(),
+                             access="admitted_scan" if joined is None else reference_join.ACCESS)
     execution.freeze(as_of)
-    rows = execution.scan()
-    _sort_rows(execution, rows, query.order_by.keys)
-    rows = execution.resume(rows)
+    join = None if joined is None else joined.compile(execution.frozen)
+    if join is not None:
+        rows = join.rows()
+    else:
+        rows = execution.scan()
+        _sort_rows(execution, rows, query.order_by.keys)
+        rows = execution.resume(rows)
     page = execution.page(rows, lambda row: _output_row(execution, admitted, row, query.select.fields))
     result = {**page, "total": execution.count, "as_of": execution.frozen.isoformat(),
               "source": asdict(query.source), "query_version": query.version,
@@ -571,6 +613,12 @@ def run(session, query, bound: dict, inverses: dict | None = None, *,
 def reduce(session, query, bound: dict, inverses: dict | None = None, *,
            basis, uniform, manifest, as_of=None) -> dict:
     """One filtered base-row reduction: whole groups plus a page of the combined rows."""
+    return _timed(session, lambda: _reduce(session, query, bound, inverses, basis=basis, uniform=uniform,
+                                           manifest=manifest, as_of=as_of))
+
+
+def _reduce(session, query, bound: dict, inverses: dict | None = None, *,
+            basis, uniform, manifest, as_of=None) -> dict:
     _refuse(query, session)
     collection_id = query.source.ref
     admitted = session.admit(collection_id)

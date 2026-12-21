@@ -75,6 +75,10 @@ def _target_schema(conn, target_id: str):
     return target
 
 
+#: The prefix of a match that names a target row by its item key; a serialized natural key starts with ``[``.
+ROW_MATCH = "ref:"
+
+
 def match(target, target_id: str, value: str | collections.ReferenceValue) -> str | None:
     """What a target row is found by for one stored value, or NULL when it can name no row.
 
@@ -86,7 +90,7 @@ def match(target, target_id: str, value: str | collections.ReferenceValue) -> st
     profile, schema = target
     ref = collections.parse_row_ref(value) if isinstance(value, str) else None
     if ref is not None:
-        return f"ref:{ref[2]}" if ref[:2] == (profile, target_id) else None
+        return f"{ROW_MATCH}{ref[2]}" if ref[:2] == (profile, target_id) else None
     return collections.reference_natural_key(schema, value)
 
 

@@ -420,6 +420,21 @@ class _Binder:
             )
         return self._finish(source, alias, path, fields, at, evaluated=evaluated, implicit=implicit)
 
+    def selected(self, name: Any, at: str, *, reduction: bool) -> Field:
+        """Bind one ``select`` entry; beside aggregates, a readable field that is no group key names its fix."""
+        if not reduction or (isinstance(name, str) and name in (self.reduction_fields or {})):
+            return self.field(name, at, reduction=reduction)
+        try:
+            self.field(name, at)
+        except _Invalid:
+            # A withheld or unknown name keeps the refusal it had, so the fix below reveals no field.
+            return self.field(name, at, reduction=True)
+        _fail("QUERY_UNSUPPORTED", at,
+              f"A query with aggregates returns only its group keys and aggregate values, so it cannot also "
+              f"select {name}", tuple(self.reduction_fields or ()),
+              f"Add {name} to group_by to return it for each group, or remove the aggregates to page the "
+              f"matching rows with it.")
+
     def predicate(self, value: Any, at: str, depth=0, *, reduction=False) -> Filter:
         if depth > LIMITS["boolean_depth"]:
             _fail("QUERY_INPUT_LIMIT", at, f"boolean depth at most {LIMITS['boolean_depth']}")
@@ -772,7 +787,7 @@ def normalize_query(
             binder.predicate(raw["having"], "having", reduction=True) if "having" in raw else None
         )
         fields = tuple(
-            binder.field(name, f"select[{i}]", reduction=aggregate is not None)
+            binder.selected(name, f"select[{i}]", reduction=aggregate is not None)
             for i, name in enumerate(_list(raw.get("select", []), "select", LIMITS["select"]))
         )
         sort = []

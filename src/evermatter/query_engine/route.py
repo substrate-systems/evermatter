@@ -75,8 +75,12 @@ def details(error: QueryError) -> dict:
         at, repair, retryable = _REPAIRS.get(
             error.code, ("query", "Revise the query; describe the collection for its fields.", False))
         repair = getattr(error, "repair", None) or repair
+        if getattr(error, "retryable", None) is not None:
+            retryable = error.retryable
         finding = validation.Finding(error.code, at, error.message, (), repair, retryable)
     found = finding.as_dict()
+    if getattr(error, "diagnostics", None):
+        found = {**found, "diagnostics": error.diagnostics}
     return found if error.progress is None else {**found, "progress": error.progress}
 
 
@@ -426,7 +430,7 @@ def chapter(name: str | None) -> dict:
             "text and graph",
             "percentile and distinct_count",
             "a path through a many-valued reference: expand it in related",
-            "execution_profile analytics on row queries",
+            "execution_profile analytics on a row query that names no reference",
             "filter, sort or join on a link field: QUERY_FIELD_UNAVAILABLE",
             "the graph chapter: QUERY_CAPABILITY_UNAVAILABLE",
             "continuation of a group page under mixed release",

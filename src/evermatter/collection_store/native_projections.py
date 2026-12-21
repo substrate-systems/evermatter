@@ -168,6 +168,25 @@ def _relation_columns(plan: NativeProjectionPlan) -> str:
 
 
 @lru_cache(maxsize=64)
+def joined_operands(plan: NativeProjectionPlan, schema: str, alias: str) -> tuple[str, dict[str, str]]:
+    """The physical table of ``plan`` read as ``alias``, and each operand column as SQL over that alias.
+
+    A statement that outer-joins several collections reads these instead of `read_relation`'s subquery:
+    SQLite flattens a subquery on the right of an outer join only under conditions (no DISTINCT outer
+    query, among others), and otherwise computes every operand of every target row before the join.
+    Over a row the outer join left unmatched, each column reads as over an empty row, not as NULL.
+    """
+    from sqlalchemy.dialects.sqlite import dialect
+
+    compiler = dialect()
+    quote = compiler.identifier_preparer.quote
+    expressions = _operand_columns(plan, declaration(plan).alias(alias))
+    return (f"{quote(schema)}.{quote(plan.table_name)} AS {quote(alias)}",
+            {name: str(expression.compile(dialect=compiler, compile_kwargs={"literal_binds": True}))
+             for name, expression in expressions.items()})
+
+
+@lru_cache(maxsize=64)
 def declaration(plan: NativeProjectionPlan, temporary: bool = False) -> Table:
     if temporary:
         table = Table(plan.table_name, MetaData(), Column("row_id", Integer, primary_key=True),

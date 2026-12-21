@@ -22,7 +22,13 @@ from typing import Any
 
 from .. import state_paths
 from .. import structured_collections as collections
-from ..collection_store import derived_rows, governance, reference_declarations, typed_storage
+from ..collection_store import (
+    derived_rows,
+    governance,
+    reference_declarations,
+    reference_index,
+    typed_storage,
+)
 from .errors import QueryError
 
 #: Key values matched by one SQL statement, which keeps each statement's parameters few.
@@ -110,6 +116,17 @@ def row_filter(session, lookup) -> governance.RowFilter | None:
     if found is not None:
         session.charge_visits(found.decisions)
     return found
+
+
+def release_sql(found: governance.RowFilter, alias: str) -> tuple[str, tuple]:
+    """The SQL test of `governance.RowFilter` on the ``items`` row ``alias``, and its parameters in order."""
+    metadata = sorted(value for value in found.metadata if value is not None)
+    # SQL's IN never matches NULL, so a released kind of row without metadata is its own test.
+    return (f"({alias}.row_id IN (SELECT value FROM json_each(?)) OR ({alias}.row_id NOT IN (SELECT value FROM "
+            f"json_each(?)) AND ({alias}.governance_json IN (SELECT value FROM json_each(?)) "
+            f"OR ({alias}.governance_json IS NULL AND ?))))",
+            (json.dumps(sorted(found.released)), json.dumps(sorted(found.named)), json.dumps(metadata),
+             int(None in found.metadata)))
 
 
 def _rows_released(session, lookup, wanted: list[int]) -> set[int]:
@@ -446,7 +463,7 @@ class BoundInverse:
 
     def candidates(self, conn, natural_key, item_key) -> list[tuple[int, str]]:
         """The distinct (source row id, item key) pairs whose match names this target row."""
-        keys = [key for key in (natural_key, f"ref:{item_key}") if key is not None]
+        keys = [key for key in (natural_key, f"{reference_index.ROW_MATCH}{item_key}") if key is not None]
         if not keys:
             return []
         return [(row_id, key) for row_id, key in conn.execute(
