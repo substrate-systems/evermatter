@@ -50,6 +50,8 @@ DERIVATION_PROBE_CALLS = 500_000
 DERIVED_NOTES = 1200
 #: Notes in the media test's vault: enough that the bound-originals walk outlasts the probe.
 NOTES = 9000
+#: Notes in the scan test's vault: enough that the scan's two walks outlast the probe.
+SCAN_NOTES = 20000
 
 
 def _probe(calls: int = PROBE_CALLS) -> float:
@@ -144,33 +146,25 @@ def _owed(root: Path) -> int:
         return reader.execute("SELECT count(*) FROM store_derivation_queue").fetchone()[0]
 
 
-def _pooled_media_vault(root: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Fill ``root`` with ``NOTES`` notes and four audio originals in an original pool; return their names.
-
-    A pooled vault binds each original to its note, which is the walk over a vault's notes that took the time.
-    """
-    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
-    original_pool.enable(root)
-    notes = root / "Knowledge Base" / "Notes"
-    notes.mkdir(parents=True, exist_ok=True)
-    for index in range(NOTES):
-        (notes / f"note-{index:04d}.md").write_text(
-            f"---\ntitle: Note {index}\ntype: note\n---\nBody {index}\n", encoding="utf-8"
-        )
-    audio = root / "Knowledge Base" / "Evidence" / "Audio"
-    audio.mkdir(parents=True, exist_ok=True)
-    names = [f"clip-{index:03d}.m4a" for index in range(4)]
-    for name in names:
-        (audio / name).write_bytes(b"\x00\x00\x00\x18ftypM4A " + name.encode())
-    return names
-
-
 def test_the_startup_media_reconcile_gives_way_to_a_recall(
     vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811 - the imported fixture
 ) -> None:
     """The start-up reconcile walks every governed binary and writes its sidecar and job."""
     monkeypatch.setenv(media_engines.RUNTIME_DISABLE_ENV, "1")  # no worker: the reconcile alone runs
-    names = _pooled_media_vault(vault, monkeypatch)
+    # A pooled vault binds each original to its note, which is the walk over a vault's notes that took the time.
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    original_pool.enable(vault)
+    notes = vault / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    for index in range(NOTES):
+        (notes / f"note-{index:04d}.md").write_text(
+            f"---\ntitle: Note {index}\ntype: note\n---\nBody {index}\n", encoding="utf-8"
+        )
+    audio = vault / "Knowledge Base" / "Evidence" / "Audio"
+    audio.mkdir(parents=True, exist_ok=True)
+    names = [f"clip-{index:03d}.m4a" for index in range(4)]
+    for name in names:
+        (audio / name).write_bytes(b"\x00\x00\x00\x18ftypM4A " + name.encode())
     quiet = _quiet_seconds()
     begun, stop = threading.Event(), foreground_priority.StopEvent()
 
@@ -192,8 +186,15 @@ def test_the_startup_media_reconcile_gives_way_to_a_recall(
 def test_the_startup_media_scan_gives_way_to_a_recall(
     vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811 - the imported fixture
 ) -> None:
-    """The start-up scan walks every managed file and every unplaced original to queue owed media work."""
-    _pooled_media_vault(vault, monkeypatch)
+    """The start-up scan walks every managed file and every unplaced original to queue owed media work.
+
+    The vault has no original pool, so the walks' own per-file yields carry the test: the pool's binding walk
+    yields on its own and is the reconcile test's subject.
+    """
+    notes = vault / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    for index in range(SCAN_NOTES):
+        (notes / f"note-{index:05d}.md").write_text(f"---\ntitle: Note {index}\n---\nBody {index}\n", encoding="utf-8")
     worker = media_worker.MediaWorker(vault)
     monkeypatch.setattr(worker, "start", lambda: None)  # the scan alone: no supervisor claims jobs
     monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _root: worker)
@@ -239,7 +240,7 @@ def test_a_derivation_turn_gives_way_to_a_recall(stored: Path, store_thread: Sto
 def test_a_shutdown_during_the_media_reconcile_keeps_the_started_worker(
     vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811 - the imported fixture
 ) -> None:
-    """A stop ends the reconcile only: the worker that started still belongs to the runtime, which stops it."""
+    """A stop ends the reconcile and the scan only: the worker that started still belongs to the runtime, which stops it."""
     activation = server_runtime.LocalRuntimeActivation(vault)
 
     class Worker:
@@ -249,11 +250,11 @@ def test_a_shutdown_during_the_media_reconcile_keeps_the_started_worker(
         def requeue_runtime_blocks(self) -> None:
             pass
 
-        def scan_pending(self) -> None:
-            # The shutdown lands while the start-up scan runs, which opens its own bulk pass.
+        def scan_pending(self, stop: threading.Event | None = None) -> None:
+            # The shutdown lands while the start-up scan walks, which ends the walk at its next yield.
             activation._shutdown.set()
-            with foreground_priority.bulk():
-                pass
+            with foreground_priority.bulk(stop=stop):
+                foreground_priority.yield_in_bulk()
 
     worker = Worker()
     monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _root: worker)
