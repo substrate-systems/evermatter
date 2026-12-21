@@ -1,0 +1,640 @@
+"""The packaged upload block, run as an agent runs it: real `sh`, real `curl`, a real loopback server.
+
+Each test copies the block from the built skill text into the sandbox's private file and runs the skill's run command
+with the values of a real upload reply, so the shipped bytes are what these tests prove.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import shutil
+import sys
+import time
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from _upload_block import Sandbox, Wire, curl_wrapper
+from test_agent_upload_handoff import (  # noqa: F401 - `upload_env` is the fixture
+    _mcp_client,
+    _reply,
+    upload_env,
+)
+from test_cloud_upload_bridge import _run, _tool
+from test_cloud_upload_sessions import (
+    CONTRACT,
+    _ContractGateway,
+    _mcp,
+    _serving,
+    plain_cell,  # noqa: F401 - a fixture
+    session_cell,  # noqa: F401 - a fixture
+)
+from test_upload_sessions import _listening
+
+from evermatter import upload_handoff, upload_sessions, upload_tokens
+
+SHELLS = [name for name in ("dash", "bash") if shutil.which(name)]
+needs_shell = pytest.mark.skipif(
+    sys.platform == "win32" or not SHELLS or shutil.which("curl") is None,
+    reason="the upload block is POSIX sh and curl",
+)
+NOT_KNOWN = upload_handoff.SENT_UNKNOWN
+SAVED = "Saved Held recording."
+KIB = 1024
+# Exit codes of the block, as its reference names them.
+TOOK, NOT_KEPT, STOPPED, UNREACHED, TOO_LARGE = 0, 1, 2, 3, 4
+
+
+def _ask(upload_env, monkeypatch, tmp_path, tool, arguments):  # noqa: F811
+    async def call():
+        async with _mcp_client(upload_env, monkeypatch, tmp_path) as client:
+            return await _reply(client, tool, arguments)
+    return asyncio.run(call())
+
+
+def _payload(size: int) -> bytes:
+    """Bytes that differ part to part, so a part sent at the wrong offset breaks the digest."""
+    return b"".join(hashlib.sha256(index.to_bytes(4, "big")).digest() for index in range(size // 32 + 1))[:size]
+
+
+def _stored(vault, payload: bytes):
+    digest = hashlib.sha256(payload).hexdigest()
+    return [p for p in vault.rglob("*") if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == digest]
+
+
+def _body(output: str) -> dict:
+    return json.loads(output)
+
+
+@contextmanager
+def _personal(upload_env, monkeypatch, tmp_path, *, shell="dash", server_one=None, part=None, block_one=None,  # noqa: F811
+              ttl=None):
+    """A loopback personal server behind a `Wire`, and the sandbox that runs the block against it.
+
+    `server_one` is the server's one-request limit, `block_one` the limit that the built block carries, and `part`
+    the part size on both sides; a test sets them apart to stand for a server whose limit is below the packaged one.
+    """
+    if server_one is not None:
+        monkeypatch.setenv(upload_sessions.SINGLE_REQUEST_ENV, str(server_one))
+    if part is not None:
+        monkeypatch.setattr(upload_sessions, "PART_BYTES", part)
+    if block_one is not None:
+        monkeypatch.setattr(upload_sessions, "DEFAULT_SINGLE_REQUEST_BYTES", block_one)
+    if ttl is not None:
+        monkeypatch.setattr(upload_tokens, "DEFAULT_TTL", ttl)
+    wire = Wire(upload_env[-1])
+    sandbox = Sandbox(tmp_path, shell)
+    with _listening(wire) as listener:
+        base = "http://{}:{}".format(*listener)
+        monkeypatch.setattr(upload_handoff, "personal_base", lambda base_url=None: base)
+
+        def save(file):
+            return _ask(upload_env, monkeypatch, tmp_path, "save_source", {
+                "title": "Held recording", "source_kind": "session", "upload": {"path": str(file)}})
+
+        def files(file, **arguments):
+            data = file.read_bytes()
+            return _ask(upload_env, monkeypatch, tmp_path, "upload_files", {
+                "expected_sha256": hashlib.sha256(data).hexdigest(), "size_bytes": len(data),
+                "filename": file.name, **arguments})
+
+        yield SimpleNamespace(wire=wire, sandbox=sandbox, base=base, save=save, files=files, vault=upload_env[0])
+
+
+# One request, and the parts that a 413 or a size sends instead.
+
+@needs_shell
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_small_file_goes_in_one_request_and_prints_the_servers_answer(upload_env, monkeypatch, tmp_path, shell):  # noqa: F811
+    payload = b"recording bytes \x00\xff\n"
+    file = tmp_path / "recording.bin"
+    file.write_bytes(payload)
+
+    with _personal(upload_env, monkeypatch, tmp_path, shell=shell) as server:
+        rc, output = server.sandbox.send(server.save(file), file)
+
+    assert rc == TOOK, output
+    assert _body(output)["outcome"] == SAVED
+    assert _stored(server.vault, payload)
+    assert server.wire.log == [("POST", "/upload")]
+
+
+@needs_shell
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_file_below_the_packaged_limit_goes_in_parts_after_the_servers_lower_limit_refuses_it(
+        upload_env, monkeypatch, tmp_path, shell):  # noqa: F811
+    payload = _payload(40 * KIB)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+
+    with _personal(upload_env, monkeypatch, tmp_path, shell=shell, server_one=16 * KIB, part=16 * KIB) as server:
+        rc, output = server.sandbox.send(server.save(file), file)
+
+    assert rc == TOOK, output
+    assert _body(output)["outcome"] == SAVED
+    assert _stored(server.vault, payload)
+    # The refused request restored the ticket, so the same ticket opened the session.
+    assert server.wire.log[:2] == [("POST", "/upload"), ("POST", upload_sessions.SESSIONS_PATH)]
+    assert server.wire.count("PATCH", Wire.SESSION) == 3
+
+
+@needs_shell
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_file_above_the_packaged_limit_goes_straight_to_parts(upload_env, monkeypatch, tmp_path, shell):  # noqa: F811
+    payload = _payload(40 * KIB)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+
+    with _personal(upload_env, monkeypatch, tmp_path, shell=shell, server_one=16 * KIB, block_one=16 * KIB,
+                   part=16 * KIB) as server:
+        rc, output = server.sandbox.send(server.save(file), file)
+
+    assert rc == TOOK, output
+    assert _stored(server.vault, payload)
+    assert ("POST", "/upload") not in server.wire.log
+
+
+@needs_shell
+def test_a_resumable_ticket_sends_a_small_file_in_parts(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    payload = _payload(1024 * KIB)
+    file = tmp_path / "recording.bin"
+    file.write_bytes(payload)
+
+    with _personal(upload_env, monkeypatch, tmp_path, server_one=256 * KIB, part=512 * KIB) as server:
+        reply = server.files(file, lane="evidence")
+        assert reply["send"]["ticket"].startswith(upload_handoff.RESUMABLE_PREFIX), reply
+        # The block's packaged limit is above this file: the ticket's prefix alone chooses parts.
+        rc, output = server.sandbox.send(reply, file, reply["lane"], file.name)
+
+    assert rc == TOOK, output
+    assert ("POST", "/upload") not in server.wire.log
+    assert server.wire.count("PATCH", Wire.SESSION) == 2
+
+
+# Parts: a cut, a resume, and the refusals around them.
+
+def _cut_tools(tmp_path, flag):
+    """A `curl` that loses every part past the first while `flag` exists, as a dropped link does."""
+    return curl_wrapper(tmp_path / "tools", f'[ ! -f "{flag}" ] || for a in "$@"; do case $a in '
+                        f'"Upload-Offset: "[1-9]*) exit 28 ;; esac; done')
+
+
+@needs_shell
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_cut_send_resumes_after_its_ticket_expired_with_no_second_create(upload_env, monkeypatch, tmp_path, shell):  # noqa: F811
+    payload = _payload(64 * KIB)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+    flag = tmp_path / "cut"
+    flag.touch()
+    tools = _cut_tools(tmp_path, flag)
+
+    with _personal(upload_env, monkeypatch, tmp_path, shell=shell, block_one=16 * KIB, part=16 * KIB, ttl=2) as server:
+        reply = server.save(file)
+        rc, output = server.sandbox.send(reply, file, extra_path=tools)
+        assert rc == NOT_KEPT and output.splitlines() == [NOT_KNOWN], output
+        assert server.wire.count("POST", upload_sessions.SESSIONS_PATH) == 1
+        sent_before = server.wire.count("PATCH", Wire.SESSION)
+        # The ticket's short life is over, so only the kept session can take the rest.
+        time.sleep(3)
+        flag.unlink()
+        rc, output = server.sandbox.send(reply, file, extra_path=tools)
+
+    assert rc == TOOK, output
+    assert _body(output)["outcome"] == SAVED
+    assert server.wire.count("POST", upload_sessions.SESSIONS_PATH) == 1
+    # The first run sent one part and lost the second twice; the rerun sent the three that the server did not hold.
+    assert server.wire.count("PATCH", Wire.SESSION) - sent_before == 3
+    assert _stored(server.vault, payload)
+    assert not (server.sandbox.record(reply["send"]["ticket"]) / "lock").exists()
+
+
+@needs_shell
+@pytest.mark.parametrize("change", ["prefix", "size"])
+def test_a_cut_send_of_a_changed_file_stops_before_any_byte_moves(upload_env, monkeypatch, tmp_path, change):  # noqa: F811
+    payload = _payload(64 * KIB)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+    flag = tmp_path / "cut"
+    flag.touch()
+    tools = _cut_tools(tmp_path, flag)
+
+    with _personal(upload_env, monkeypatch, tmp_path, block_one=16 * KIB, part=16 * KIB) as server:
+        reply = server.save(file)
+        server.sandbox.send(reply, file, extra_path=tools)
+        flag.unlink()
+        file.write_bytes(bytes((payload[0] ^ 0xff,)) + payload[1:] if change == "prefix" else payload + b"\0")
+        patches = server.wire.count("PATCH", Wire.SESSION)
+        rc, output = server.sandbox.send(reply, file, extra_path=tools)
+        assert rc == STOPPED and output.splitlines() == ["Not kept this time: the file changed."], output
+        assert server.wire.count("PATCH", Wire.SESSION) == patches
+        file.write_bytes(payload)
+        rc, output = server.sandbox.send(reply, file, extra_path=tools)
+
+    assert rc == TOOK, output
+    assert _stored(server.vault, payload)
+
+
+@needs_shell
+def test_a_second_run_while_the_first_still_runs_waits_for_it(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    payload = _payload(40 * KIB)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+    slow = curl_wrapper(tmp_path / "tools", 'for a in "$@"; do [ "$a" = PATCH ] && sleep 3; done')
+
+    with _personal(upload_env, monkeypatch, tmp_path, block_one=16 * KIB, part=16 * KIB) as server:
+        reply = server.save(file)
+        server.sandbox.install()
+        first = server.sandbox.start(server.sandbox.command(reply["send"]["url"], reply["send"]["ticket"], file),
+                                     extra_path=slow)
+        time.sleep(1.5)
+        rc, output = server.sandbox.send(reply, file, extra_path=slow)
+        first_output = first.communicate(timeout=120)[0]
+
+    assert (rc, output.splitlines()) == (NOT_KEPT, ["This upload is already running; wait for it to finish."]), output
+    assert first.returncode == TOOK and _body(first_output)["outcome"] == SAVED, first_output
+    assert len(_stored(server.vault, payload)) == 1
+
+
+@needs_shell
+def test_a_refused_part_prints_the_servers_answer_and_exits_1(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    file = tmp_path / "large.bin"
+    file.write_bytes(_payload(40 * KIB))
+    answer = json.dumps({"outcome": "Evermatter refused this part."}).encode()
+
+    with _personal(upload_env, monkeypatch, tmp_path, block_one=16 * KIB, part=16 * KIB) as server:
+        server.wire.answers["PATCH", Wire.SESSION] = (409, {"content-type": "application/json"}, answer)
+        rc, output = server.sandbox.send(server.save(file), file)
+
+    assert rc == NOT_KEPT, output
+    assert _body(output) == {"outcome": "Evermatter refused this part."}
+
+
+@needs_shell
+def test_an_unreachable_host_exits_3_before_any_byte_moves(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    import socket
+
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"bytes")
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{closed.getsockname()[1]}/upload"
+
+    with _personal(upload_env, monkeypatch, tmp_path) as server:
+        reply = server.save(file)
+        rc, output = server.sandbox.send({"send": {**reply["send"], "url": url}}, file)
+
+    assert (rc, output.splitlines()) == (UNREACHED, ["Could not reach Evermatter."]), output
+    assert not _stored(server.vault, b"bytes")
+
+
+@needs_shell
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_file_whose_parts_are_refused_goes_in_one_request(upload_env, monkeypatch, tmp_path, status):  # noqa: F811
+    payload = _payload(40 * KIB)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+
+    # The block's packaged limit is lower than this server's, as the block's is for a file of 20 MiB beside 100 MiB.
+    with _personal(upload_env, monkeypatch, tmp_path, block_one=16 * KIB, server_one=1024 * KIB) as server:
+        server.wire.answers["POST", upload_sessions.SESSIONS_PATH] = (status, {}, b'{"outcome":"No parts here."}')
+        rc, output = server.sandbox.send(server.save(file), file)
+
+    assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+    assert _stored(server.vault, payload)
+    assert server.wire.log == [("POST", upload_sessions.SESSIONS_PATH), ("POST", "/upload")]
+
+
+@needs_shell
+@pytest.mark.parametrize("refusal", ["no-parts", "session-limit"])
+def test_a_file_above_the_servers_limit_exits_4_when_parts_cannot_take_it(upload_env, monkeypatch, tmp_path, refusal):  # noqa: F811
+    file = tmp_path / "large.bin"
+    file.write_bytes(_payload(40 * KIB))
+
+    with _personal(upload_env, monkeypatch, tmp_path, block_one=16 * KIB, server_one=24 * KIB) as server:
+        status = {"no-parts": 404, "session-limit": 413}[refusal]
+        server.wire.answers["POST", upload_sessions.SESSIONS_PATH] = (status, {}, b'{"outcome":"Not kept: too large."}')
+        rc, output = server.sandbox.send(server.save(file), file)
+
+    assert rc == TOO_LARGE, output
+    # The block prints the answer that ended the send: the create's own, or the one request's 413 after a 404.
+    assert _body(output)["outcome"].startswith("Not "), output
+    assert not _stored(server.vault, file.read_bytes())
+
+
+# What the block checks before it runs and before a byte moves.
+
+@needs_shell
+@pytest.mark.parametrize("copy", ["crlf", "trailing-blank-lines", "both"])
+def test_a_block_file_with_other_line_endings_or_extra_blank_lines_still_runs(upload_env, monkeypatch, tmp_path, copy):  # noqa: F811
+    from evermatter import upload_block
+
+    payload = b"recording bytes\n"
+    file = tmp_path / "recording.bin"
+    file.write_bytes(payload)
+
+    with _personal(upload_env, monkeypatch, tmp_path) as server:
+        block = upload_block.block(server.sandbox.markdown)
+        server.sandbox.install(block + ("" if copy == "crlf" else "\n\n\n"),
+                               newline="\n" if copy == "trailing-blank-lines" else "\r\n")
+        rc, output = server.sandbox.send(server.save(file), file)
+
+    assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+
+
+@needs_shell
+def test_a_stale_block_file_is_not_run_and_a_fresh_copy_is(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    from evermatter import upload_block
+
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+
+    with _personal(upload_env, monkeypatch, tmp_path) as server:
+        reply = server.save(file)
+        stale = upload_block.block(server.sandbox.markdown).replace("PART=", "PART=1", 1)
+        server.sandbox.install(stale)
+        first = server.sandbox.send(reply, file)
+        second = server.sandbox.send(reply, file)
+        nothing_sent = list(server.wire.log)
+        server.sandbox.install()
+        third = server.sandbox.send(reply, file)
+
+    # The run command keeps the block's text from running, each time, and sends nothing.
+    assert first == second == (5, "Upload block mismatch.\n")
+    assert nothing_sent == []
+    assert third[0] == TOOK and _body(third[1])["outcome"] == SAVED
+
+
+@needs_shell
+def test_a_sandbox_without_a_hash_tool_runs_nothing(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    (bare / "tr").symlink_to(shutil.which("tr"))
+
+    with _personal(upload_env, monkeypatch, tmp_path) as server:
+        reply = server.save(file)
+        server.sandbox.install()
+        command = server.sandbox.command(reply["send"]["url"], reply["send"]["ticket"], file)
+        rc, output = server.sandbox.run(command, only_path=str(bare))
+
+    assert (rc, output.splitlines()) == (STOPPED, ["Not kept this time: this sandbox has no sha256sum or shasum."]), output
+    assert server.wire.log == []
+
+
+@needs_shell
+@pytest.mark.parametrize("bad", ["url", "ticket", "lane", "path"])
+def test_a_value_with_shell_syntax_stops_the_block_before_any_byte_moves(upload_env, monkeypatch, tmp_path, bad):  # noqa: F811
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    planted = tmp_path / "planted"
+
+    with _personal(upload_env, monkeypatch, tmp_path) as server:
+        reply = server.save(file)
+        send, more = dict(reply["send"]), []
+        attack = f"$(touch {planted})"
+        if bad == "url":
+            send["url"] += f";{attack}"
+        elif bad == "ticket":
+            send["ticket"] += f";{attack}"
+        elif bad == "lane":
+            more = [f"source;{attack}"]
+        else:
+            file = tmp_path / f"missing;{attack}"
+        rc, output = server.sandbox.send({"send": send}, file, *more)
+
+    assert rc == STOPPED and output.startswith("Not kept this time:"), output
+    assert not planted.exists() and server.wire.log == []
+
+
+@needs_shell
+@pytest.mark.parametrize("folder", ["link", "open-mode"])
+def test_a_private_folder_that_is_not_the_users_own_is_not_used(upload_env, monkeypatch, tmp_path, folder):  # noqa: F811
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+
+    with _personal(upload_env, monkeypatch, tmp_path) as server:
+        reply = server.save(file)
+        private = server.sandbox.record(reply["send"]["ticket"])
+        if folder == "link":
+            private.symlink_to(elsewhere)
+        else:
+            private.mkdir(mode=0o755)
+            private.chmod(0o755)
+        rc, output = server.sandbox.send(reply, file)
+
+    assert (rc, output.splitlines()) == (STOPPED, ["Not kept this time: the private folder is not safe."]), output
+    assert server.wire.log == [] and not list(elsewhere.iterdir())
+
+
+@needs_shell
+def test_the_ticket_and_the_session_secret_never_reach_the_transfer_tools_arguments(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    file = tmp_path / "large.bin"
+    file.write_bytes(_payload(40 * KIB))
+    arguments = tmp_path / "tool-arguments"
+    spy = curl_wrapper(tmp_path / "tools", f'printf "%s\\n" "$@" >> "{arguments}"')
+
+    with _personal(upload_env, monkeypatch, tmp_path, block_one=16 * KIB, part=16 * KIB) as server:
+        reply = server.save(file)
+        rc, output = server.sandbox.send(reply, file, extra_path=spy)
+        # The secret is the record's second line, which the private folder keeps for a rerun.
+        secret = (server.sandbox.record(reply["send"]["ticket"]) / "state").read_text().splitlines()[1]
+
+    assert rc == TOOK, output
+    text = arguments.read_text()
+    assert reply["send"]["ticket"].split(":", 1)[1] not in text and secret not in text
+    assert "Authorization" not in text and upload_sessions.SECRET_HEADER not in text
+
+
+# A held lane ends committed, with the receipt of the bytes that arrived.
+
+@needs_shell
+@pytest.mark.parametrize("lane", ["evidence", "import"])
+def test_a_held_lane_sent_in_parts_ends_committed_and_exits_0(upload_env, monkeypatch, tmp_path, lane):  # noqa: F811
+    payload = _payload(40 * KIB)
+    file = tmp_path / "recording.bin"
+    file.write_bytes(payload)
+
+    with _personal(upload_env, monkeypatch, tmp_path, server_one=16 * KIB, block_one=16 * KIB, part=16 * KIB) as server:
+        reply = server.files(file, lane=lane)
+        rc, output = server.sandbox.send(reply, file, reply["lane"], file.name)
+
+    assert rc == TOOK, output
+    body = _body(output)
+    assert body["state"] == upload_sessions.COMMITTED, body
+    assert body["receipt"]["hash"] == hashlib.sha256(payload).hexdigest(), body
+
+
+# A Cloud cell behind the gateway double: the composite secret, the gateway's own refusals and a cell with parts off.
+
+SESSION = CONTRACT["paths"]["session"]
+CREATE = CONTRACT["paths"]["create"]
+
+
+class _CuttingGateway(_ContractGateway):
+    """The contract gateway with a link that drops every part past the first while `cut` is set."""
+
+    cut = False
+
+    def __init__(self, key, app):
+        super().__init__(key, app)
+        # `answers` of the contract double carry no body; a gateway that answers for itself also writes one.
+        self.replies: dict[tuple[str, str], tuple[int, dict, bytes]] = {}
+
+    def handle_request(self, request):
+        path = request.url.path
+        route = SESSION if path.startswith(CREATE + "/") and path != CONTRACT["paths"]["sender"] else path
+        if (request.method, route) in self.replies:
+            status, headers, body = self.replies[request.method, route]
+            return httpx.Response(status, headers=headers, content=body)
+        if self.cut and request.method == "PATCH" and int(request.headers["upload-offset"]) > 0:
+            self.requests["cut"] += 1
+            return None
+        return super().handle_request(request)
+
+
+@contextmanager
+def _cloud(cell, monkeypatch, tmp_path, *, shell="dash", ttl=None, part=None, block_one=None):
+    key, app, vault = cell
+    if ttl is not None:
+        monkeypatch.setattr(upload_tokens, "DEFAULT_TTL", ttl)
+    if part is not None:
+        monkeypatch.setattr(upload_sessions, "PART_BYTES", part)
+    if block_one is not None:
+        monkeypatch.setattr(upload_sessions, "DEFAULT_SINGLE_REQUEST_BYTES", block_one)
+    gateway = _CuttingGateway(key, app)
+    sandbox = Sandbox(tmp_path, shell)
+    with _serving(gateway) as base:
+        # The cell names the gateway's public `/upload` in its reply; here that is the double's listener.
+        monkeypatch.setattr(upload_handoff, "upload_endpoint", lambda value: base + "/upload")
+
+        def save(file):
+            return _run(app, lambda client: _tool(client, "save_source", {
+                "title": "Held recording", "source_kind": "session", "upload": {"path": str(file)}}, _mcp(key)))
+
+        yield SimpleNamespace(gateway=gateway, sandbox=sandbox, save=save, vault=vault)
+
+
+@needs_shell
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_small_file_goes_through_the_gateway_in_one_request(session_cell, monkeypatch, tmp_path, shell):  # noqa: F811
+    payload = b"a short recording \x00\xff\n"
+    file = tmp_path / "recording.bin"
+    file.write_bytes(payload)
+
+    with _cloud(session_cell, monkeypatch, tmp_path, shell=shell) as cell:
+        rc, output = cell.sandbox.send(cell.save(file), file)
+
+    assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+    assert _stored(cell.vault, payload)
+    assert dict(cell.gateway.requests) == {("POST", "/upload"): 1}
+
+
+@needs_shell
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_cell_that_refuses_one_request_takes_the_file_in_parts_through_the_gateway(
+        session_cell, monkeypatch, tmp_path, shell):  # noqa: F811
+    payload = _payload(5000)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+
+    with _cloud(session_cell, monkeypatch, tmp_path, shell=shell) as cell:
+        reply = cell.save(file)
+        rc, output = cell.sandbox.send(reply, file)
+
+    assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+    assert _stored(cell.vault, payload)
+    assert cell.gateway.requests[("POST", CREATE)] == 1 and cell.gateway.requests["PATCH", SESSION] == 5
+
+
+@needs_shell
+def test_a_cut_cloud_send_resumes_after_its_ticket_expired_with_no_second_create(session_cell, monkeypatch, tmp_path):  # noqa: F811
+    payload = _payload(8 * KIB)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+
+    with _cloud(session_cell, monkeypatch, tmp_path, block_one=1024, ttl=2) as cell:
+        reply = cell.save(file)
+        cell.gateway.cut = True
+        rc, output = cell.sandbox.send(reply, file)
+        assert rc == NOT_KEPT and output.splitlines() == [NOT_KNOWN], output
+        patches = cell.gateway.requests["PATCH", SESSION]
+        time.sleep(3)
+        cell.gateway.cut = False
+        rc, output = cell.sandbox.send(reply, file)
+
+    assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+    assert cell.gateway.requests[("POST", CREATE)] == 1
+    assert cell.gateway.requests["PATCH", SESSION] - patches == 7
+    assert _stored(cell.vault, payload)
+
+
+@needs_shell
+@pytest.mark.parametrize(("answer", "ended"), [
+    ((401, {"Exomem-Upload-Refusal": "UPLOAD_SESSION_AUTHORITY_ENDED"}), True),
+    ((404, {"Exomem-Upload-Refusal": "UPLOAD_SESSION_GONE"}), True),
+    ((410, {"Exomem-Upload-Refusal": "UPLOAD_SESSION_GONE"}), True),
+    ((401, {}), False),
+    ((404, {}), False),
+    ((401, {"Exomem-Upload-Refusal": "UPLOAD_SESSION_AUTHORITY_ENDED", "Evermatter-Upload-Refusal": "conflicting"}), False),
+], ids=["authority-ended", "gone-404", "gone-410", "bare-401", "bare-404", "two-spellings-disagree"])
+def test_the_block_discards_its_record_only_on_the_gateways_terminal_refusals(
+        session_cell, monkeypatch, tmp_path, answer, ended):  # noqa: F811
+    file = tmp_path / "large.bin"
+    file.write_bytes(_payload(8 * KIB))
+    body = b'{"outcome":"This upload ended."}'
+
+    with _cloud(session_cell, monkeypatch, tmp_path, block_one=1024) as cell:
+        reply = cell.save(file)
+        record = cell.sandbox.record(reply["send"]["ticket"])
+        cell.gateway.cut = True
+        cell.sandbox.send(reply, file)
+        assert (record / "state").exists()
+        cell.gateway.cut = False
+        status, headers = answer
+        cell.gateway.replies["HEAD", SESSION] = (status, headers, b"")
+        cell.gateway.replies["GET", SESSION] = (status, headers, body)
+        rc, output = cell.sandbox.send(reply, file)
+
+    assert rc == NOT_KEPT, output
+    assert (not (record / "state").exists()) == ended
+    # A terminal refusal prints the gateway's own answer; any other refusal keeps the upload and says it is unknown.
+    assert (_body(output) == {"outcome": "This upload ended."}) if ended else (output.splitlines() == [NOT_KNOWN]), output
+
+
+@needs_shell
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_busy_gateway_prints_its_own_answer_and_exits_1(session_cell, monkeypatch, tmp_path, status):  # noqa: F811
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    body = b'{"outcome":"Evermatter is busy. Try again in a minute."}'
+
+    with _cloud(session_cell, monkeypatch, tmp_path) as cell:
+        cell.gateway.replies["POST", "/upload"] = (status, {"content-type": "application/json"}, body)
+        rc, output = cell.sandbox.send(cell.save(file), file)
+
+    assert rc == NOT_KEPT and _body(output) == {"outcome": "Evermatter is busy. Try again in a minute."}, output
+
+
+@needs_shell
+def test_a_small_file_is_saved_on_a_cell_with_parts_off_and_a_larger_one_exits_4(plain_cell, monkeypatch, tmp_path):  # noqa: F811
+    small, large = _payload(1024), _payload(5000)
+    first, second = tmp_path / "small.bin", tmp_path / "large.bin"
+    first.write_bytes(small)
+    second.write_bytes(large)
+
+    with _cloud(plain_cell, monkeypatch, tmp_path, block_one=2048) as cell:
+        saved = cell.sandbox.send(cell.save(first), first)
+        refused = cell.sandbox.send(cell.save(second), second)
+
+    assert saved[0] == TOOK and _body(saved[1])["outcome"] == SAVED, saved
+    assert refused[0] == TOO_LARGE and "outcome" in _body(refused[1]), refused
+    assert not _stored(cell.vault, large)
+    # The block asked for parts, was told there are none, and sent one request that the cell refused.
+    assert cell.gateway.requests[("POST", CREATE)] == 1 and cell.gateway.requests[("POST", "/upload")] == 2

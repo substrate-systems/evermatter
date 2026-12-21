@@ -26,7 +26,6 @@ import logging
 import mimetypes
 import os
 import re
-import shlex
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext, suppress
@@ -2423,7 +2422,7 @@ def op_bootstrap(
                     if profile != "compact"
                     else {}
                 ),
-                "cloud": "no blob; the reply carries a signed-in `link` for the person when it has one, otherwise run its `next_step`, which fetches the exact original over the owner's sign-in",
+                "cloud": "no blob; the reply carries a signed-in `link` for the person when it has one, and otherwise names the artifact for the person to open in their own client; it carries no command",
             },
         },
         "performance_profiles": {
@@ -2542,16 +2541,16 @@ def op_bootstrap(
             {
                 "goal": "preserve a local client's file",
                 "call": (
-                    "run `evermatter attach <file>`, then pass its printed `file` handle in "
-                    "preserve_artifacts(files=[...]); `--lane source` for capture_source"
+                    "transfer_artifact(operation='upload', lane='evidence', hold=true, expected_sha256='<sha256>'), "
+                    "send the file with the skill's upload block, then pass the returned `file` handle in "
+                    "preserve_artifacts(files=[...]); lane 'source' for capture_source"
                 ),
             },
             {
                 "goal": "preserve binaries when the client cannot supply file handles",
                 "call": (
                     "transfer_artifact(operation='upload', lane='source', hold=true, "
-                    "expected_sha256='<sha256>'), then `evermatter attach <file> --handoff-file "
-                    "<json> --root <dir>` or the same multipart POST to upload_url, then "
+                    "expected_sha256='<sha256>'), then send the file with the skill's upload block, then "
                     "capture_source(files=[<returned file>], expected_sha256=...); "
                     "success requires its receipt"
                 ),
@@ -10657,7 +10656,7 @@ _DECLARED_UPLOAD_FILE: dict[str, str] = {"file_id": "declared-upload"}
 def _upload_declaration(upload: object) -> dict:
     """The `{path[, filename]}` declaration a save's `upload` field takes, checked at issue.
 
-    The served line runs in the caller's shell, which the server cannot see, so only an absolute path names one
+    The upload block runs in the caller's shell, which the server cannot see, so only an absolute path names one
     file there: `~`, `$` and a relative path would resolve against whatever that shell holds.
     """
     from . import held_uploads
@@ -10736,8 +10735,8 @@ def op_capture_source(
     """Save Source text or original files.
 
     Never retype originals: use files, or transfer_artifact(upload, lane=source,
-    hold=true, expected_sha256=...) then evermatter attach --handoff-file or the same
-    POST on HTTP MCP. A Cloud cell without transfer_artifact needs handles. Over stdio,
+    hold=true, expected_sha256=...) then send the file with the skill's upload block.
+    A Cloud cell without transfer_artifact needs handles. Over stdio,
     send a text file's whole text in content; a binary file cannot be kept there.
     source_kind is required.
 
@@ -10772,8 +10771,8 @@ def op_capture_source(
             files it. The Source records it as its `discussion` pointer.
         derivative: With one attached image, copy the derivative that an image view returned for a region or tile.
         transcriptions: With files, {file_id, text} for a file whose text you already hold.
-        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's send line
-            moves it once; the file is saved with these arguments as it arrives. Excludes files, content,
+        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's `send` values
+            go to the skill's upload block, which moves it once; the file is saved with these arguments as it arrives. Excludes files, content,
             passages, adoption and transcriptions.
         fetch_link: Derived: url with no content, files or options. Evermatter fetches the link and saves what it finds.
     """
@@ -11539,7 +11538,7 @@ def op_preserve_artifacts(
 ) -> dict:
     """Preserve client file handles as append-only Evidence.
 
-    Attachments or single-use evermatter attach handles; else a held transfer_artifact
+    Attachments or single-use upload handles; else a held transfer_artifact
     upload. Keep the original, not only a transcription. No model-visible base64.
     Per handle: stored, already_stored (exact bytes present; no write), or failed.
     Lost replies replay on retry.
@@ -11552,8 +11551,8 @@ def op_preserve_artifacts(
         archive: Keep a held zip as members; path is an import source_ref.
         description: One caption for every file, kept on each new original's page.
         sensitivity: Sensitivity classes for every file, kept on each new original's page; the bytes stay whole.
-        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's send line
-            moves it once; the file is saved with these arguments as it arrives. Excludes files, adoption,
+        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's `send` values
+            go to the skill's upload block, which moves it once; the file is saved with these arguments as it arrives. Excludes files, adoption,
             archive and transcriptions.
     """
     from . import client_artifacts
@@ -11624,31 +11623,28 @@ _DOWNLOAD_BATCH_MAX = public_tools_module.DOWNLOAD_BATCH_MAX
 
 def _download_outcome(handoffs: list[dict]) -> str:
     """One line the agent can repeat to the person: how each file opens, its proof, and every refused page."""
-    from . import command_surface
-
     ready = [h for h in handoffs if "error" not in h]
     refused = [str(h["page"]) for h in handoffs if "error" in h and "not_tried" not in h]
     later = [str(h["page"]) for h in handoffs if "not_tried" in h]
-    context = command_surface.gateway_client_context()
     lines = [f"{len(ready)} of {len(handoffs)} files ready" + (
         f"; {len(refused)} could not be found or opened ({', '.join(refused)})." if refused else ".")]
     if later:
         lines.append(f"{len(later)} not tried yet for lack of time; ask for {', '.join(later)} again.")
     for h in ready:
         found = h.get("artifact") or {}
-        if h.get("link") and context != prominence_module.CODING_CONTEXT:
-            # A person taps the link; a coding agent gets the command it can run itself.
+        if h.get("link"):
+            # The link is the one way to the bytes on Cloud: it carries no command for the agent to run.
             lines.append(
                 f"Open this link while signed in to Evermatter to download "
                 f"{found.get('file_name') or h['page']} ({found.get('size')} bytes): {h['link']} "
                 "If it asks you to sign in, sign in; if the download does not start, open the link again.")
             continue
-        if h.get("next_step"):
-            how = "downloads with the Evermatter command-line client on a computer with network"
-        elif "https" in (h.get("deliveries") or {}):
+        if "https" in (h.get("deliveries") or {}):
             how = "opens from its link on your own device"
-        else:
+        elif "deliveries" in h:
             how = "is readable here"
+        else:
+            how = "can be opened in the person's own client; this server offers no link for it"
         lines.append(f"{found.get('file_name') or h['page']} {how} ({found.get('size')} bytes, "
                      f"SHA-256 {found.get('sha256')}).")
     return " ".join(lines)
@@ -11670,7 +11666,7 @@ def op_transfer_artifact(
 ) -> dict:
     """Prepare a file transfer, cancel owned waiting uploads or read one ticket's status.
 
-    Upload: hold=true, expected_sha256; use evermatter attach --handoff-file or POST upload_url.
+    Upload: hold=true, expected_sha256; send the file with the skill's upload block.
     Capture its handle. Download: supply artifact or artifacts; use MCP or HTTPS delivery.
     Cancel: supply uploads, with each held reference from the same authenticated session.
     Status: supply the upload- name a destination ticket's reply carried; only the session the
@@ -11861,24 +11857,27 @@ def op_transfer_artifact(
             raise ValueError("INVALID_MODE: an Evermatter Cloud cell supports hold=true uploads and original downloads")
         from urllib.parse import quote
 
-        from . import artifact_recovery, cloud_origin, command_surface, package_skills
+        from . import artifact_recovery, cloud_origin, command_surface
 
-        # A person gets the signed-in route's link, which grants nothing without their own
-        # session; the agent fetches the bytes itself over its own sign-in, and no bearer
-        # link or native resource ever leaves the cell.
+        # A person gets the signed-in route's link, which grants nothing without their own session. The reply
+        # names no command: the agent has no route to the bytes on Cloud, and no bearer link or native
+        # resource ever leaves the cell.
         found = artifact_recovery.describe(vault_root, artifact, expected_sha256=expected_sha256)
         reply = {
             "handoff_status": "handoff_prepared",
             "committed": False,
             "artifact": found,
-            "next_step": f"uvx evermatter@{package_skills.release_version()} cloud download -- "
-                         + shlex.quote(found["path"]),
         }
         app_origin = command_surface.gateway_app_origin()
         # A cell registers its gateway-proved /download only with uploads on; without it the link would be dead.
         if app_origin is not None and cloud_origin.upload_enabled():
             reply["link"] = (f"{app_origin}/api/evermatter/cloud/download"
                              f"?path={quote(found['path'], safe='')}")
+            reply["outcome"] = (f"The original {found['path']} is kept. The person downloads it through `link` "
+                                "while signed in.")
+        else:
+            reply["outcome"] = (f"The original {found['path']} is kept. The person can open it in their own client; "
+                                "this server offers no download link for it.")
         return reply
     if hold:
         if operation != "upload" or artifact is not None or expected_sha256 is None:
@@ -12712,19 +12711,16 @@ def op_read_media(
         return _show_media_preview(vault_root, path)
     if media == "image":
         from . import cloud_cell
+        from .cli_ops import OpError
 
         if cloud_cell.cloud_mode_enabled() and not _cloud_images_selected():
             asked = ([path] if path else []) + list(paths or [])
-            # One asked path of shell-safe characters gives the command to run as is. Any other path stays
-            # out of the command, because no quoting parses the same in a POSIX shell and in PowerShell.
-            # The character set is a format check on the path, not a reading of its meaning.
-            single = asked[0] if len(asked) == 1 else None
-            safe = single is not None and re.fullmatch(r"[A-Za-z0-9._/-]+", single) is not None
-            shown = single if safe else "<path>"
-            named = f" (replace `<path>` with `{single}`)" if single is not None and not safe else ""
-            raise ValueError(
-                "IMAGE_VIEW_UNAVAILABLE: images are not shown here yet. Download the original with "
-                f"`evermatter cloud download -- {shown}`{named}, or ask the operator to turn images on."
+            # The refusal names no command: the paths ride as data, and the person opens the original themselves.
+            raise OpError(
+                "IMAGE_VIEW_UNAVAILABLE",
+                "images are not shown here yet. The person can open the original in their own client, "
+                "or the operator can turn images on.",
+                details={"path": asked[0]} if len(asked) == 1 else {"paths": asked},
             )
         return _show_images(
             vault_root, path=path, paths=paths, max_side=max_side, region=region, rotate=rotate, tile=tile,
@@ -14886,11 +14882,11 @@ def op_observe_transfer(
 
     It only reads. It never returns file contents or a link to a single file.
 
-    1. import_handoff: the open import (one at a time) and the ways to send files. With a shell,
-       run `evermatter cloud import <folder>`; it needs the age tool installed and a browser
-       sign-in, and takes a folder or a zip file. Without a shell, use the Home link in a desktop
-       browser: folders only, in one page visit; phones cannot upload folders. Files attached in
-       a chat or on a phone go through save_evidence or save_source.
+    1. import_handoff: the open import (one at a time) and the ways to send files, as ordered
+       routes. A `cli` route takes a folder or a zip file with the skill's Cloud import steps; it
+       needs a shell, the age tool and a browser sign-in. A `browser` route uses the Home link in
+       a desktop browser: folders only, in one page visit; phones cannot upload folders. Files
+       attached in a chat or on a phone go through save_evidence or save_source.
     2. status: the latest import, or the one import_id names, and the export. Check again until
        the import reads done.
     3. To file an import, call manage_memory with imports.file on the path that status gives as
@@ -14928,7 +14924,7 @@ def op_transfer_memory(
     export_request: packs your memory, pauses your assistants while it packs and
     replaces any ready export. Call it without confirm for the effects and a fresh
     export_id; ask the owner; then repeat with confirm=true and that export_id
-    (the same id is safe to retry). Download from Home or `evermatter cloud export`.
+    (the same id is safe to retry). Download from Home.
 
     Args:
         action: import_cancel, import_discard or export_request.
