@@ -2,7 +2,7 @@
 
 ## Context
 
-Records already have typed fields, natural keys, references to other collections (single, composite and many-valued), reference resolution in reads, JSON saved views and governed SQL (`query_records options.query = {"version": 1, "sql": ...}`). Governed SQL allows math and window functions and joins a child to its parent through `<field>__ref`. Four pieces are missing for an agent to keep relational data without the user designing it: references on the silent create path, units that mean something, saved formulas and declared integrity.
+Records already have typed fields, natural keys, references to other collections (single, composite and many-valued), reference resolution in reads, JSON saved views and governed SQL (`query_records options.query = {"version": 1, "sql": ...}`). Governed SQL allows math and window functions and joins a child to its parent through `<field>__ref`. Three pieces are missing for an agent to keep relational data without the user designing it: references on the silent create path, units that mean something and saved formulas. Declared reference integrity is the subject of `enforce-collection-references`.
 
 ## Goals and non-goals
 
@@ -10,7 +10,6 @@ Goals:
 - An agent links a new child collection to an existing parent in the same call that creates it.
 - A measured value is stored once, in one canonical unit, and every reply says which unit.
 - A formula lives in one place and every agent reads the same answer from it.
-- An owner can declare one-to-one and "keep rows that others depend on".
 
 Non-goals:
 - DDL, write SQL, triggers and roles.
@@ -32,7 +31,7 @@ A field that declares a reference does not count toward `MAX_FIELDS`. The cap bo
 
 `capture-structured-work-automatically` keeps an automatic create free of references, because "views, rollups, derived rows ... are authoring decisions, not capture". A reference to an existing, readable collection does not invent structure: the agent recognises that the new rows belong to rows that already exist. The other bounds stay: `proactive_capture` silent, a natural key, the daily create count and the content field cap. Views stay outside the automatic create allowlist. `records.save_view` adds them later through a revise.
 
-A one-to-one relation needs no new mechanism. A child whose natural key is its reference field holds at most one row for each parent.
+A child whose natural key is its reference field holds at most one row for each stored value of that field. The natural key compares stored text, so a canonical row ref and the parent's key string are two values that can name one parent. This change therefore gives one-to-one per stored value only. The `unique` option of `enforce-collection-references` compares normalised values and closes that gap.
 
 Alternative considered: keep the bound and let the agent ask for a confirmed create. Rejected, because the owner's rule is that the user should not have to design or manage these structures.
 
@@ -93,21 +92,12 @@ Saved SQL views follow the governed SQL setting. They are off on Cloud and Hoste
 
 Alternative considered: a JSON expression grammar in the typed query. Rejected. The JSON grammar's joins and `having` do not execute today, and governed SQL already computes every formula that the use case needs.
 
-### 5. Integrity options on a reference
-
-`references: {collection, key?, unique?: true, on_retract?: "refuse"}`. Without them, behaviour is unchanged.
-
-**`unique`.** At most one current row holds a given normalised value. Normalisation turns a canonical row ref that resolves into the target row's natural key, so a row ref and a key string that name one parent conflict. A row ref that resolves to nothing compares as stored. The check does not depend on resolution, because a write with an unresolved value commits. The check reads all rows, as the natural-key conflict check in the store writer does. A writer who cannot read the conflicting row gets the same refusal, which names no row. While the reference index warms, the check scans the source collection, which its row cap bounds. A revise that adds `unique` over existing duplicates is refused with their count.
-
-**`on_retract: "refuse"`.** Declaring it needs write authority on the target collection, because it limits what the target's writers can do. Read access is not enough. A retract of a target row that current rows resolve to is refused. The refusal names the referring collections that the writer can read, and says that others exist without a count. An update that changes the natural-key value of a referred-to row is refused the same way.
-
 ## Risks and trade-offs
 
 - **The silent path makes more structure without a question.** The daily create bound and the content field cap stay, and every create is in the inventory for review.
 - **Rounding keeps two digits below the source's last-digit step, converted into the target unit; finer digits are lost.** The receipt shows the source value, and the bare canonical unit is never rounded.
-- **A `unique` refusal tells a writer that some row holds the value.** The natural-key upsert already tells the same.
 - **Saved views are unavailable where governed SQL is off.** The reply says so with governed SQL's own setting message.
 
 ## Migration
 
-No stored data changes. Existing manifests keep their `units` lists and their references. A collection gains `unit`, views and integrity options only through a create or a revise.
+No stored data changes. Existing manifests keep their `units` lists and their references. A collection gains `unit` and views only through a create or a revise.

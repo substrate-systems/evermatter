@@ -27,7 +27,7 @@ Collection schemas SHALL support required and optional open-vocabulary fields wi
 
 ### Requirement: Measurement units are vocabulary
 
-The shipped vocabulary SHALL include a `measurement-units` registry whose entries are keyed by name and carry a case-sensitive `symbol`, optional case-sensitive `spellings`, a `quantity`, and a `factor` and `offset` to the quantity's reference unit as rational strings. A vault SHALL add units through the vocabulary overlay. The registry SHALL refuse two entries that share a symbol or spelling, and SHALL keep `symbol`, `quantity`, `factor` and `offset` fixed once an entry exists. A written unit SHALL match a symbol or spelling exactly, and a key, label or alias after case folding; the registry SHALL refuse an alias that folds onto any symbol or spelling, and a key or label that folds onto another entry's. A name that matches two units SHALL be refused with both. A measure whose size differs by country SHALL be keyed by its country, so that a bare name for it is refused with the keys it may mean. Code SHALL NOT name a unit or a quantity.
+The shipped vocabulary SHALL include a `measurement-units` registry whose entries are keyed by name and carry a case-sensitive `symbol` and `spellings`, a `quantity`, and a `factor` and `offset` to the quantity's reference unit as rational strings. A vault SHALL add units in its overlay. The registry SHALL refuse two entries that share a symbol or spelling, and SHALL keep `symbol`, `quantity`, `factor` and `offset` fixed once an entry exists. Code SHALL NOT name a unit or a quantity.
 
 #### Scenario: A vault adds a unit
 - **WHEN** an owner adds `stone` with symbol `st`, quantity `mass` and factor `635029318/100000000` to the overlay
@@ -36,6 +36,10 @@ The shipped vocabulary SHALL include a `measurement-units` registry whose entrie
 #### Scenario: A symbol cannot be taken twice
 - **WHEN** an overlay entry declares a symbol that another entry already has
 - **THEN** the save is refused naming the other entry
+
+### Requirement: A written unit never reaches a unit its writer did not name
+
+A written unit SHALL match a symbol or spelling exactly, and a key, label or alias after case folding. The registry SHALL refuse an alias that folds onto any symbol or spelling, and a key or label that folds onto another entry's. A name that matches two units SHALL be refused with both. A measure whose size differs by country SHALL be keyed by its country, so that a bare name for it is refused with the closest known units.
 
 #### Scenario: A case variant of a symbol is not another unit
 - **WHEN** a row writes `{value: 2, unit: "ML"}` and no unit has the symbol or spelling `ML`
@@ -110,7 +114,7 @@ A write SHALL be refused when its unit measures another quantity, is unknown, is
 
 ### Requirement: Units stay with the values that a reply returns
 
-A query reply SHALL carry a `units` map from each returned field, SQL column or aggregate that keeps a declared `unit` to that unit's symbol. Sum, average, minimum, maximum and latest keep the field's unit; a count does not. Describe and SQL describe SHALL show each field's `unit`, and describe SHALL omit `units` when both exist. A computed SQL column SHALL carry no unit. In a SQL statement of more than one SELECT, a column SHALL keep its unit only when every number field that the statement reads declares that one unit, because a compound column takes the declared type of one arm only.
+A query reply SHALL carry a `units` map from each returned field, SQL column or aggregate that keeps a declared `unit` to that unit's symbol. Sum, average, minimum, maximum and latest keep the field's unit; a count does not. Describe and SQL describe SHALL show each field's `unit`, and describe SHALL omit `units` when both exist. A computed SQL column SHALL carry no unit.
 
 #### Scenario: A row read carries its units
 - **WHEN** an agent queries a collection whose `salted_gross` field has unit `gram`
@@ -119,6 +123,10 @@ A query reply SHALL carry a `units` map from each returned field, SQL column or 
 #### Scenario: A total keeps its unit and a count does not
 - **WHEN** an agent groups rows and asks for the sum of `salted_gross` and the count of rows
 - **THEN** the `units` map gives the sum the symbol `g` and gives the count no unit
+
+### Requirement: A statement of several SELECTs keeps a unit only when it reads one
+
+In a SQL statement of more than one SELECT, a column SHALL keep its unit only when every number field that the statement reads declares that one unit, because a compound column takes the declared type of one arm only.
 
 #### Scenario: A union of two units names neither
 - **WHEN** a SQL statement selects a field in `gram` and, with `UNION ALL`, a field in `millimetre`, in `kilogram` or with no unit into the same column
