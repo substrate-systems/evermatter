@@ -519,6 +519,28 @@ def test_an_edit_kept_by_a_key_alone_leaves_the_row_override_to_fill_and_says_wh
     assert "set `record` to the row's current id" in error.kept_fate
 
 
+def test_an_edit_sent_with_its_record_key_lands_when_the_offered_redeem_names_the_row_id(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect (21 Dec 2026): an edit that named its row by its record key was kept with a redeem that asked for
+    the row's id, and that redeem, sent as offered, was refused as unverified: the offered route could not land."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, row_id = test_write_intake._record_a_draft_entry(vault, collection)
+    mcp = _mcp(monkeypatch)
+
+    refused = _mcp_call(mcp, "edit_record", {"collection": collection, "record": guards["item_key"],
+                                             "changes": {"status": "published"}, "why": "correct an entry"})["error"]
+    assert refused["code"] == "INVALID_ARGUMENT"
+    offered = refused["kept"]["redeem"]
+    sent = offered["arguments"]["arguments"]
+    overrides = {field: row_id if value == kept.ROW_ID_SLOT else value for field, value in sent["overrides"].items()}
+    reply = _mcp_call(mcp, offered["tool"], {**offered["arguments"], "arguments": {**sent, "overrides": overrides}})
+
+    assert "error" not in reply, reply
+    (row,) = _send(_command("record_memory"), vault, {"action": "query", "collection": collection})["rows"]
+    assert row["status"] == "published"
+
+
 def test_a_leaf_edit_named_by_its_item_key_alone_still_leaves_the_row_id_to_fill(vault: Path) -> None:
     """An edit that names its row by `item_key` alone states no version, so its redeem needs the row's id."""
     leaf = {"action": "update", "collection": "Records/Repairs", "item_key": "bike-1",

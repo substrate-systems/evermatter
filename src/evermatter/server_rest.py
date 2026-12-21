@@ -373,6 +373,9 @@ def register_rest_facade(
             )
         authorized, principal_scope = _rest_principal(request)
         if not authorized:
+            # The access log shows only a 401; this line says a credential was presented and refused, never its text.
+            presented = request.headers.get("authorization", "").startswith("Bearer ")
+            _log.info("event=rest_key_presented outcome=%s", "rejected" if presented else "missing")
             return (
                 _rest_err("UNAUTHORIZED", "missing or invalid REST API key", 401),
                 None,

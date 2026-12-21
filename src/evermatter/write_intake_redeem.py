@@ -15,7 +15,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Mapping
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -135,7 +135,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         write_intake_kept,
         writer_lease,
     )
-    from .governance.principal import current_principal, request_scope
+    from .governance.principal import effective_principal, request_scope
 
     if overrides is not None and not isinstance(overrides, Mapping):
         raise OpError(
@@ -152,7 +152,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             f"redeem-save takes a ref of the form {write_intake.REF_PREFIX}<id>",
             "Pass the kept save's ref from the reply that kept it.",
         )
-    principal = current_principal()
+    # Never `current_principal()`: an unbound call would read as None, which `access` admits as the owner.
+    principal = effective_principal()
     principal_scope = getattr(principal, "audience_id", None)
     key = idempotency_key(ref, overrides)
     # The row records the claim that its merged call takes, so a sweep can tell whose claim it is.
@@ -222,8 +223,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     try:
         # The merged call runs as the caller whose ownership and claim this redeem checked, and it
         # resolves this row's pinned files, and no others, past the scope check.
-        caller = request_scope(principal) if principal is not None else nullcontext()
-        with caller, write_intake_pins.redeeming(taken.scope, taken.pins):
+        with request_scope(principal), write_intake_pins.redeeming(taken.scope, taken.pins):
             result = writer_lease.invoke_command(
                 command,
                 *injected,
@@ -647,7 +647,6 @@ def _wrote_nothing() -> _Ending:
 def _unknown_reply(error: Exception, taken: _Taken) -> Exception:
     """The refusal of a redeem whose outcome is now unknown. It advises no retry: a second redeem is refused."""
     from .write_intake_settle import unknown_step
-
     from .writer_lease import _HeadUnreported
 
     if not isinstance(error, OpError):
