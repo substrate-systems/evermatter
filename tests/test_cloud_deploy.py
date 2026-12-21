@@ -359,10 +359,13 @@ REGISTRY = '{ registry = "https://pypi.org/simple" }'
 
 
 def _package(name: str, version: str, *, source: str = REGISTRY, file_hash: str = "a1", dependencies: tuple[str, ...] = (),
-             optional: dict[str, tuple[str, ...]] | None = None, dev: tuple[str, ...] = ()) -> str:
+             optional: dict[str, tuple[str, ...]] | None = None, dev: tuple[str, ...] = (),
+             resolution_markers: tuple[str, ...] = ()) -> str:
     """One `[[package]]` table of a uv.lock; each dependency is the TOML inline table that the lock writes."""
 
     text = f'[[package]]\nname = "{name}"\nversion = "{version}"\nsource = {source}\n'
+    if resolution_markers:
+        text += f"resolution-markers = [{', '.join(repr(marker) for marker in resolution_markers)}]\n"
     text += f"dependencies = [{', '.join(dependencies)}]\n"
     text += f'sdist = {{ url = "https://files.example.test/{name}.tar.gz", hash = "sha256:{file_hash}" }}\n'
     text += f'wheels = [{{ url = "https://files.example.test/{name}.whl", hash = "sha256:{file_hash}-wheel" }}]\n'
@@ -396,6 +399,22 @@ def _cellctl_lock(*, evermatter: str = "0.170.0", evermatter_dev: tuple[str, ...
     return 'version = 1\nrequires-python = ">=3.11"\n\n' + "\n".join(packages)
 
 
+def _idna_fork(boundary: str) -> dict:
+    """`_cellctl_lock` keywords for a runtime package locked at two versions, the older below `boundary` (a Python minor version)."""
+
+    def edge(version: str, comparison: str) -> str:
+        return (f'{{ name = "idna", version = "{version}", source = {REGISTRY}, '
+                f'marker = "python_full_version {comparison} \'3.{boundary}\'" }}')
+
+    return {
+        "certifi_dependencies": (edge("1.0", "<"), edge("2.0", ">=")),
+        "extra_packages": (
+            _package("idna", "1.0", resolution_markers=(f"python_full_version < '3.{boundary}'",)),
+            _package("idna", "2.0", resolution_markers=(f"python_full_version >= '3.{boundary}'",)),
+        ),
+    }
+
+
 def _lock_reader(base: str | None, head: str | None) -> Callable[[str, str], str]:
     """The platform's release (v0.170.0) holds `base` and the release (v0.171.0) holds `head`; None is a lock git cannot read."""
 
@@ -422,17 +441,21 @@ def test_a_cellctl_lock_that_changes_only_what_the_dev_group_installs_passes_the
     assert recorded.puts() == [{"cellImage": IMAGE, "release": "v0.171.0"}]
 
 
-@pytest.mark.parametrize("head", [
-    pytest.param(_cellctl_lock(httpx_hash="b2"), id="a runtime package's files change under the same version"),
-    pytest.param(_cellctl_lock(certifi_dependencies=('{ name = "idna" }',), extra_packages=(_package("idna", "3.11"),)),
+@pytest.mark.parametrize(("base", "head"), [
+    pytest.param(_cellctl_lock(), _cellctl_lock(httpx_hash="b2"), id="a runtime package's files change under the same version"),
+    pytest.param(_cellctl_lock(), _cellctl_lock(certifi_dependencies=('{ name = "idna" }',), extra_packages=(_package("idna", "3.11"),)),
                  id="a runtime package gains a transitive dependency"),
-    pytest.param(_cellctl_lock(cryptography="47.0.0"), id="a package that only an extra of a runtime dependency reaches changes"),
+    pytest.param(_cellctl_lock(), _cellctl_lock(cryptography="47.0.0"),
+                 id="a package that only an extra of a runtime dependency reaches changes"),
+    pytest.param(_cellctl_lock(**_idna_fork("12")), _cellctl_lock(**_idna_fork("13")),
+                 id="the Python boundary between two versions of one runtime package moves"),
 ])
-def test_a_cellctl_lock_that_changes_what_the_controller_image_installs_stops_at_the_platform_gate(capsys, head: str) -> None:
-    # Catches a runtime change, direct, transitive or through an extra, that the image would carry, passing without a platform upgrade.
+def test_a_cellctl_lock_that_changes_what_the_controller_image_installs_stops_at_the_platform_gate(
+        capsys, base: str, head: str) -> None:
+    # Catches a runtime change, direct, transitive, through an extra or in a fork, that the image would carry, passing without a platform upgrade.
     recorded = Recorded(["substrate_rollout_behind"])
 
-    code, log, _ = _run(recorded, capsys, changed=[LOCK_PATH], file_at=_lock_reader(_cellctl_lock(), head))
+    code, log, _ = _run(recorded, capsys, changed=[LOCK_PATH], file_at=_lock_reader(base, head))
 
     assert (code, recorded.puts()) == (1, [])
     assert log.splitlines()[-1] == "cloud-deploy: cloud-release-platform-needed 1 platform input(s) changed"
@@ -463,6 +486,17 @@ def test_a_dev_only_lock_change_leaves_a_chart_change_to_stop_the_release(capsys
 
     assert (code, recorded.puts()) == (1, [])
     assert log.splitlines()[-1] == "cloud-deploy: cloud-release-platform-needed 1 platform input(s) changed"
+
+
+def test_the_gate_covers_every_repository_path_the_controller_image_copies() -> None:
+    # Catches a path that the image copies from the repository and the gate misses, as the key custodian's source was.
+    gate = cloud_deploy.load_gate()
+    dockerfile = (ROOT / "infra/cellctl/Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
+    copied = re.findall(r"^COPY --from=repository (\S+) ", dockerfile, re.MULTILINE)
+    probes = [f"{path}/module.py" if (ROOT / path).is_dir() else path for path in copied]
+
+    assert len(probes) >= 3
+    assert cloud_deploy.platform_inputs(probes, gate.include, gate.exclude) == probes
 
 
 def test_the_gates_runtime_lock_names_the_controllers_project_and_leaves_its_dev_group_out() -> None:

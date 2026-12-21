@@ -117,10 +117,17 @@ The platform Deployment records which release the platform runs.
 - The first platform Deployment lists every barrier entry at or below the live release as crossed (task 1.13).
 
 **The gate.** The workflow compares the release tag with the platform Deployment's tag, over the build inputs of the chart and the controller:
-- included: `infra/helm/platform/**` and `infra/cellctl/**`;
+- included: `infra/helm/platform/**` and `infra/cellctl/**`, and the repository files that the controller image copies (`infra/cellctl/Dockerfile`): `infra/key-custodian/src/keycustodian/**`, `src/evermatter/vocabulary/packs/core/link-providers.yaml` and `LICENSE`;
 - excluded: Markdown files, and test directories such as `infra/cellctl/tests/**`.
 
 The include and exclude globs live in one configuration file beside the workflow script. They describe the repository's layout, a closed set that the repository fixes, and the script states that reason.
+
+**Runtime locks.** The same file maps a lock path to its project package. Such a lock counts as a build input only when the packages that the image installs from it differ between the two refs. Release-please bumps the editable `evermatter` version in `infra/cellctl/uv.lock` on every release, and that lock also holds `evermatter`'s development dependencies. Without this rule, every release would wait for a platform upgrade.
+- The script reads the lock at both refs with `git show` and parses it with `tomllib`. From the project's `dependencies` it follows each `extra` into `optional-dependencies`. It never follows the project's development groups.
+- It compares, per package in that closure, the name, version, source, file hashes and `resolution-markers`. A dependency edge's own marker is not compared, because a registry package's markers follow from its version and hashes, and the project's follow from its `pyproject.toml`, which is a build input.
+- A lock that git or the parser cannot read at either ref counts as a build input.
+- The script does not run `uv export`: the deploy job has no `uv`, and the platform ref's path dependencies are not checked out.
+- The closure models the Dockerfile's `uv sync --no-dev` with no extras or groups. A change to those flags changes the closure with it; a comment at the `uv sync` line says so.
 - With no difference, cells may move.
 - With a difference, the workflow does not set that release. It raises `cloud-release-platform-needed`, falls back as D1 step 5 says, and fails only when no older release qualifies.
 - With no platform Deployment, the workflow sets nothing. It raises `cloud-release-platform-needed` and fails.

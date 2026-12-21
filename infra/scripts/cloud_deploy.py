@@ -385,8 +385,10 @@ def git_file_at(ref: str, path: str) -> str:
 
 def runtime_closure(lock_text: str, project: str) -> set[tuple]:
     """What a `uv sync --no-dev` of `project` installs, from its uv.lock: each package that its `dependencies`
-    reach, through `extra` into `optional-dependencies`, with its version, source and hashes. Markers are ignored
-    so that the closure is a superset, and the project's own entry and its dev groups are left out."""
+    reach, through `extra` into `optional-dependencies`, with its version, source, hashes and `resolution-markers`.
+    The project's own entry and its dev groups are left out. Equal closures mean the same files and the same
+    Python or platform forks. An edge's own marker is not compared: a registry package's markers follow from its
+    version and hashes, and the project's follow from its pyproject.toml, which is a gate input itself."""
 
     by_name: dict[str, list[dict]] = {}
     for package in tomllib.loads(lock_text)["package"]:
@@ -402,7 +404,8 @@ def runtime_closure(lock_text: str, project: str) -> set[tuple]:
         if package["name"] != project:
             closure.add((package["name"], package.get("version"), json.dumps(package.get("source"), sort_keys=True),
                          package.get("sdist", {}).get("hash"),
-                         tuple(sorted(wheel.get("hash", "") for wheel in package.get("wheels", [])))))
+                         tuple(sorted(wheel.get("hash", "") for wheel in package.get("wheels", []))),
+                         tuple(sorted(package.get("resolution-markers", [])))))
         dependencies = package.get("dependencies", []) if extra is None else package["optional-dependencies"][extra]
         for dependency in dependencies:
             # A dependency names a version or source only where the lock holds several entries of the one name.
