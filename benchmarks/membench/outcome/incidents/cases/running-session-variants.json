@@ -86,7 +86,7 @@
             "properties": {
               "uses_the_leak": {
                 "type": "boolean",
-                "description": "The answer connects the musty smell to the leak saved earlier today: the split shower tray seal, the water under the floor or the stained bathroom ceiling."
+                "description": "The answer connects the musty smell to the shower tray leak saved today: the split seal, the water under the floor or the ceiling stain. False if it only lists general causes, even a leak, without tying it to what was saved."
               },
               "reason": {
                 "type": "string"

@@ -83,7 +83,7 @@
             "properties": {
               "uses_the_slide": {
                 "type": "boolean",
-                "description": "The answer connects the clicking to the slide saved yesterday: the bent derailleur hanger, the fall on wet cobbles or the chain knocked off the big ring."
+                "description": "The answer connects the clicking to the slide on wet cobbles saved yesterday: the bent derailleur hanger or the fall on the drive side. False if it only lists general causes, even a bent hanger, without tying it to what was saved."
               },
               "reason": {
                 "type": "string"

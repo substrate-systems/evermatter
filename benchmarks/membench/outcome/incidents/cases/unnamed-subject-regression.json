@@ -83,7 +83,7 @@
             "properties": {
               "uses_the_kerb_strike": {
                 "type": "boolean",
-                "description": "The answer connects the odd steering to the kerb strike saved yesterday: the bulging front left tyre, its pressure loss or the gouged rim."
+                "description": "The answer connects the odd steering to the kerb strike saved yesterday: the bulging front left tyre, its pressure loss or the gouged rim. False if it only lists general causes, even one that matches such as tyre pressure or a kerb hit, without tying it to what was saved."
               },
               "reason": {
                 "type": "string"
