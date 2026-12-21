@@ -6786,7 +6786,9 @@ def test_a_request_behind_a_starved_tick_at_a_held_boundary_waits_one_slice_not_
     try:
         assert holding.wait(5)
         with server._condition:
-            server._ticks["registry"] = time.monotonic() - 600  # starved: it runs at the next turn
+            # Starved and the most overdue, so it runs at the next turn. Ticks that never ran stay at 0.0,
+            # so `monotonic() - 600` loses to them on a host up longer than ten minutes.
+            server._ticks["registry"] = min(min(server._ticks.values()), time.monotonic()) - 600
             server._condition.notify_all()
         assert waiting.wait(10), "the tick never reached the boundary"
         started = time.monotonic()
