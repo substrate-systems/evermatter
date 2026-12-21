@@ -9,6 +9,7 @@ and a write whose rebuild waits for a recall, which is then answered from before
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from itertools import pairwise
@@ -400,3 +401,44 @@ def test_a_burst_of_writes_runs_one_index_build_per_window(served, monkeypatch: 
     assert 1 <= len(starts) < writes, starts
     gaps = [later - earlier for earlier, later in pairwise(starts)]
     assert not gaps or min(gaps) >= 0.9 * window, gaps
+
+
+def test_a_build_that_moves_only_the_freshness_key_rebuilds_no_owner_map(served, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pass after each index build rebuilt every family's owner map, though the build changed nothing a map lists.
+
+    In a store vault every commit moves the freshness key, so a run of record saves kept the vault's one build
+    slot busy with map rebuilds while recalls queued behind it.
+    """
+    root, _call = served
+    before = _built_from(root)
+    builds: list[str] = []
+    owner_map = context_views._owner_map
+
+    def counted(*args, **kwargs):
+        builds.append(kwargs["freshness_key"])
+        return owner_map(*args, **kwargs)
+
+    monkeypatch.setattr(context_views, "_owner_map", counted)
+    page = next(path for path in walk_vault_md(root) if path.is_relative_to(root / "Knowledge Base"))
+    later = page.stat().st_mtime_ns + 5_000_000_000
+    os.utime(page, ns=(later, later))  # the key moves; no row a map lists does
+    pages = [(str(path), freshness.stat_signature(path)) for path in walk_vault_md(root)]
+    freshness.seed(root, "kb", [entry for entry in pages if Path(entry[0]).is_relative_to(root / "Knowledge Base")])
+    working_set_runtime.schedule_after_write(root)
+    working_set_runtime.join_builds(root)
+
+    after = _built_from(root)
+    assert after[0] != before[0], "the index build did not record the moved key"
+    assert after[1:] == before[1:], "the build changed what the map reads"
+    assert builds == []
+
+
+def _built_from(root: Path) -> tuple:
+    """The index's freshness key and generation, and the catalogue's token."""
+    index = working_set_index.WorkingSetIndex(root)
+    catalogue = context_catalogue.ContextCatalogue(root)
+    try:
+        return index.freshness_stamp(), index.token()[1], catalogue.token()
+    finally:
+        index.close()
+        catalogue.close()
