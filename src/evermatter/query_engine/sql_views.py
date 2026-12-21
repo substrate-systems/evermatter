@@ -317,11 +317,12 @@ def draft_save(writer, *, collection: str, name: str, sql: str, description: str
         stored_name, replaced = held[0], True
     composed = governed_sql.compose_view(writer, collection_id=cid, name=stored_name, sql=sql, production=production)
     if composed["titled"]:
-        titles = ", ".join(f"{title} as {alias}" for title, alias in composed["titled"].items())
+        # Quoted, as the statement must write it: SQLite reads an unquoted alias's `:<id>` as a parameter.
+        titles = ", ".join(f'{title} as "{alias}"' for title, alias in composed["titled"].items())
         raise CollectionError(
             "INVALID_SAVED_VIEW", "a saved view names each relation by its ref: alias, never by its title",
             {"field": "sql", "titles": dict(composed["titled"]),
-             "expected": "every relation named as ref:<collection id>, and every view as <view>@ref:<collection id>",
+             "expected": 'every relation named as "ref:<collection id>", and every view as "<view>@ref:<collection id>"',
              "remediation": f"Name {titles}, then save the view again."})
     view = {"sql": sql, "description": description, "reads": composed["reads"]}
     try:

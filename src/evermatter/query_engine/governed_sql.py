@@ -751,7 +751,8 @@ def _invalid(error: Exception, found: Catalogue, *, saved_on: str | None = None)
     SQLite ends a name error with the name (``no such column: calroies``), or quotes a double-quoted one and asks
     whether it was meant as a string (``no such column: "calroies" - should this be ...``); the name only ranks
     the candidates, so a message of another form just finds none. ``saved_on`` is the collection a save puts the
-    view on: a saved statement names it only by its alias, so that alias leads and the repair names its title.
+    view on: a saved statement names it only by its alias, so that alias leads and the repair names its title. A
+    syntax error at a token that starts with a colon is an alias written without quotes: the repair quotes it.
     """
     message = str(error)
     detail = message.rpartition(": ")[2]
@@ -761,6 +762,16 @@ def _invalid(error: Exception, found: Catalogue, *, saved_on: str | None = None)
     pool = sorted({*found.tables, *found.near(wanted), *(column.name for relation, _ in found.tables.values()
                                                          for column in (*relation.columns, *relation.text_columns))})
     candidates = difflib.get_close_matches(wanted, pool, n=5, cutoff=0.6) if wanted else []
+    # SQLite names the token it stopped at (`near "<token>": syntax error`) and reads an unquoted alias's `:<id>`
+    # as a parameter there, so the aliases whose id starts with that token are the ones the statement meant.
+    token, _, tail = message.removeprefix('near "').rpartition('": ')
+    if message.startswith('near ":') and tail == "syntax error":
+        meant = [f"ref:{cid}" for cid in found.admitted if len(token) > 1
+                 and cid.casefold().startswith(token[1:].casefold()) and found.resolve(f"ref:{cid}") is not None][:5]
+        return sql_copy.refusal_at_sql(
+            "QUERY_SQL_INVALID", message,
+            f'Quote each ref: alias, as "{meant[0] if meant else "ref:<collection id>"}": unquoted, SQLite reads its '
+            f"colon as the start of a parameter. {_SQL_REPAIR}", dict.fromkeys([*meant, *candidates]))
     if saved_on is None:
         return sql_copy.refusal_at_sql("QUERY_SQL_INVALID", message, _SQL_REPAIR, candidates)
     alias = f"ref:{saved_on}"

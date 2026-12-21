@@ -159,7 +159,20 @@ def test_a_body_that_names_a_relation_by_title_is_refused_with_its_alias(bakery)
     error = refused(save, bakery, "yield", "SELECT code FROM Batches")
     assert error["code"] == "INVALID_SAVED_VIEW"
     assert error["titles"] == {"Batches": f"ref:{BATCHES}"}
+    # The alias as SQL takes it: unquoted, SQLite reads its `:<id>` as a parameter and the next save fails again.
+    assert f'Name Batches as "ref:{BATCHES}"' in error["remediation"]
     assert stored_views(bakery) == {}
+
+
+@pytest.mark.parametrize("send", [save, select], ids=["save", "query"])
+def test_an_unquoted_alias_is_refused_with_its_quoted_form(bakery, send):
+    """Agents sent the alias unquoted and got a bare syntax error, so every save took three or four calls."""
+    statement = f"SELECT code FROM ref:{BATCHES} ORDER BY code"
+    error = refused(send, bakery, *(["yield"] if send is save else []), statement)
+    assert error["code"] == "QUERY_SQL_INVALID" and error["allowed"][0] == f"ref:{BATCHES}"
+    assert f'"ref:{BATCHES}"' in error["repair"]
+    assert send(bakery, *(["yield"] if send is save else []), statement.replace(
+        f"ref:{BATCHES}", f'"ref:{BATCHES}"')).get("ok", True) is not False
 
 
 def test_an_invalid_view_name_is_refused_with_a_name_built_from_it(bakery):
