@@ -1010,10 +1010,9 @@ def require_write(
     ceiling = write_ceiling(root, who)
     current = ceiling.current if ceiling is not None else snapshot(root)
     folder = _capture_destination(current, path) if current is not None else None
-    # The same question the gated read asks: whoever reads a reference as the marker must not write the marker back,
-    # with or without a write ceiling.
-    keeps_hidden = content is not None and path.lower().endswith(".md") and egress.caller_restricted(
-        Path(root), principal=who)
+    # The gated read's own call: whoever reads a reference as the marker must not write the marker back, with or
+    # without a write ceiling. Passing `who` instead would refuse an unbound internal writer the read never gates.
+    keeps_hidden = content is not None and path.lower().endswith(".md") and egress.caller_restricted(Path(root))
     if ceiling is None and folder is None:
         if keeps_hidden:
             _require_hidden_references_kept(root, path, content, who)
