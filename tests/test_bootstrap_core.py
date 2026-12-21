@@ -257,10 +257,10 @@ CORE_RULES: dict[str, tuple[tuple[str, ...], Callable[[dict], bool]]] = {
         lambda core: "Keep the exact bytes of every generated file you hand the user"
         in core["engagement"]["contract"]["capture"],
     ),
-    # Reported delivery: the agent never searched for the Evidence receipt.
+    # Reported delivery or posting: the agent kept the file and recorded no posting.
     "reported-delivery-links-its-evidence-receipt": (
         CARRYING,
-        lambda core: "search for the artifact's Evidence receipt"
+        lambda core: "Reported delivery or posting: a dated Record"
         in core["engagement"]["contract"]["capture"],
     ),
     "filter-only-lookup": (

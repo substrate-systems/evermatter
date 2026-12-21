@@ -266,8 +266,8 @@ def unbindable_row_refusal(item_id: object, *, profile: str) -> OpError | None:
     The binder finds a row by the head of its id (`id_head`), and every row's head has the shape
     that `page_ids.part_head` mints. An id with another head, such as a page path, a memory or
     queued-write reference or a word, names no row of any collection, and no earlier save can
-    make one. A bare record key and an id with a head's shape are left to the binder, which
-    answers from the rows: `ITEM_ID_IS_KEY`, `STALE_ITEM` or `ITEM_NOT_FOUND`. A page id and a
+    make one. A bare record key never binds either, so it is refused here. An id with a head's shape
+    is left to the binder, which answers from the rows: `STALE_ITEM` or `ITEM_NOT_FOUND`. A page id and a
     unit id share a row id's shape, so they pass. This reads no collection, so a busy save is
     refused with it before it queues.
     """
@@ -277,7 +277,15 @@ def unbindable_row_refusal(item_id: object, *, profile: str) -> OpError | None:
         named = row_reference(item_id, profile=profile)
     except OpError as error:
         return error
-    if is_record_key(named) or page_ids.is_part_head(id_head(named)):
+    if is_record_key(named):
+        # The binder refuses a bare key whatever the rows hold (`bound_row`), so a busy save must not queue one.
+        label = collection_profiles.profile_for(profile).item_id_property
+        return OpError(
+            "ITEM_ID_IS_KEY",
+            f"{item_id} is shaped like a {label}, not a row id. A {label} names no version of its row, so it cannot guard an edit. "
+            f"Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, and it changes with each edit.",
+        )
+    if page_ids.is_part_head(id_head(named)):
         return None
     return no_such_row(named)
 

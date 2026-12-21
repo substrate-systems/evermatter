@@ -323,7 +323,8 @@ def test_an_operation_the_door_does_not_carry_is_refused_before_the_writer_is_co
 
     refusal = _session(mcp, scenario)
 
-    assert set(refusal) == {"error", "store"}, refusal
+    # The refusal also carries the owner's reporting choice.
+    assert set(refusal) == {"error", "store", "reporting_detail"}, refusal
     assert right_door in refusal["error"]["message"] or "operation" in refusal["error"]["message"]
     assert seams.dispatched == []
     assert len(seams.coordinator) == coordinator_after_build

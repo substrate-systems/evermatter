@@ -447,7 +447,7 @@ def test_a_refused_save_on_an_upgraded_store_still_says_the_input_is_kept(vault:
     reply = public_refusal(refused.value)
     assert reply is not None
     assert reply["kept"]["ref"]
-    assert reply["fate"].startswith("Your input is kept as ")
+    assert reply["fate"] == kept.INPUT_KEPT
     assert reply["kept_diagnostics"]["kept_state"] == kept.KEPT
 
 
