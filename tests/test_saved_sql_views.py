@@ -16,6 +16,7 @@ import pytest
 import test_subject_records as ledgers
 import yaml
 from test_activate_context_maps import _activate
+from test_activation_conventions import _override
 from test_collection_row_references import (
     NORTH,
     SITES,
@@ -27,6 +28,7 @@ from test_collection_row_references import (
 )
 from test_collection_store_governance import _record_writer
 from test_collection_store_writer import store as store  # noqa: F401
+from test_context_catalogue import _built
 from test_governance_egress import write_rule, write_scope
 
 from evermatter import automatic_collection, commands, envelope, records_digest, vault
@@ -679,3 +681,52 @@ def test_recall_serves_the_unit_of_each_value_of_a_file_collection(tmp_path, mon
         records_digest.for_packet(root, packet)
     [entry] = packet["records"]["entries"]
     assert entry["rows"][0]["values"]["flour"] == 500 and entry["units"] == {"flour": "g"} and "views" not in entry
+
+
+#: A description at the length recall keeps: five such views weigh more than the block's room for one collection.
+LONG = ("the share of salt in each batch as a percentage of its flour, rounded to one decimal place for the weekly bake "
+        "review; a batch with no flour reads as unknown, and a batch still proving counts as not baked")[:200]
+
+
+def test_five_saved_views_with_long_descriptions_never_crowd_the_rows_out_of_recall(store, monkeypatch, corpus_cache_on):
+    """Defect: five saved views took the room of the collection's rows, so recall served a header with neither."""
+    monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
+    create(store, BATCHES, collection_text(BATCHES, "Batches", "code", WEIGHED), "Batches")
+    for key, item in BATCH_ROWS.items():
+        row(store, BATCHES, key, item)
+    names = [f"yield_{number}" for number in range(5)]
+    for name in names:
+        call(store, action="save_view", collection=BATCHES, name=name, sql=YIELD, description=LONG)
+    # The manifest page a vault holds for the collection, which the turn's title resolves to.
+    (store.root / PAGE).parent.mkdir(parents=True, exist_ok=True)
+    (store.root / PAGE).write_text(collection_text(BATCHES, "Batches", "code", WEIGHED), encoding="utf-8")
+    _built(store.root).close()
+    block = _activate(store.root, turn="How are the Batches?")["records"]
+    [entry] = block["entries"]
+    assert entry["state"] == "ready" and {row["key"] for row in entry["rows"]} == {"b1", "b2"}
+    assert [view["name"] for view in entry["views"]] == names and "'yield_0'" in entry["views"][0]["call"]
+    [line] = hook()._format_records_block(block, 6000).splitlines()
+    assert "Rows, newest first" in line and all(name in line for name in names)
+    # A block with no room for a row still names every view, and one call that runs it.
+    _override(store.root, {"schema_version": 1, "budgets": {"records_max_chars": 900}})
+    [entry] = _activate(store.root, turn="How are the Batches?")["records"]["entries"]
+    assert entry["state"] == "header" and "rows" not in entry and all(name in entry["summary"] for name in names)
+    assert [view["name"] for view in entry["views"]] == names and "'yield_0'" in entry["views"][0]["call"]
+
+
+def test_five_saved_views_with_long_descriptions_never_crowd_the_newest_rows_out_of_a_ledger(
+        store, monkeypatch, corpus_cache_on):
+    """Defect: a ledger short of room dropped its newest rows and kept five long view descriptions."""
+    ledgers.build(store, monkeypatch, fields=ledgers.FIELDS.replace("amount: {type: integer,",
+                                                                    "amount: {type: integer, unit: hour,"))
+    names = [f"minutes_{number}" for number in range(5)]
+    for name in names:
+        call(store, action="save_view", collection=ledgers.LEDGER, name=name, description=LONG,
+             sql=f'SELECT label, amount * 60 AS minutes FROM "ref:{ledgers.LEDGER}"')
+    block = _activate(store.root, turn=ledgers.TURN, max_chars=4000)["subject_records"]
+    [entry] = block["entries"]
+    assert entry["state"] == "ready" and [row["values"]["note"] for row in entry["newest"]] == [
+        "train tickets", "amount to confirm", "lunch"]
+    assert [view["name"] for view in entry["views"]] == names and "'minutes_0'" in entry["views"][0]["call"]
+    [line] = hook()._format_subject_records_block(block, 6000).splitlines()
+    assert all(name in line for name in names) and "2026-11-20" in line

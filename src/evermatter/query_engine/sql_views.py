@@ -29,8 +29,8 @@ DAY_SUFFIX = "__day"
 COLLISION_MARK = "#"
 #: Between a view's name and its host collection's title or alias in a relation name.
 HOST_MARK = "@"
-#: At most this many views ride one recall entry, so a collection with many cannot crowd its rows out of the packet;
-#: the entry counts the rest, and inspect lists them all.
+#: At most this many views ride one recall entry; the entry counts the rest, and inspect lists them all. The bound
+#: keeps the entry's smallest form (`recalled_forms`) small, which is what keeps the views from crowding out the rows.
 RECALLED_VIEWS = 5
 #: A recalled view's description is cut to this many characters, since the manifest bounds it by nothing.
 RECALLED_DESCRIPTION_CHARS = 200
@@ -472,6 +472,26 @@ def recalled_members(views: tuple[tuple[str, str], ...], collection: str) -> tup
     names = ", ".join(view["name"] for view in listed) + (f" and {left} more" if left else "")
     sentence = f"Saved views over these rows: {names}; run one rather than computing its figure again."
     return sentence, {"views": listed, **({"views_left": left} if left else {})}
+
+
+def recalled_forms(members: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The view members of a recall entry, from ``members`` (`recalled_members`, or an entry that carries them) down
+    to the smallest: as given; without the descriptions; each view by its name, the first with its call. ``[{}]``
+    when there are none.
+
+    A recall entry tries each of these before it gives up a row or a field (`records_digest._forms`,
+    `subject_records._forms`): the rows are the answer, and a view's name and one call are enough to run any of them.
+    The sentence stays the same in every form, so it never names a view that a form left out.
+    """
+    views = members.get("views")
+    if not views:
+        return [{}]
+    left = {"views_left": members["views_left"]} if "views_left" in members else {}
+    forms = [{"views": list(views), **left},
+             {"views": [{"name": view["name"], "call": view["call"]} for view in views], **left},
+             {"views": [{"name": view["name"], **({"call": view["call"]} if not number else {})}
+                        for number, view in enumerate(views)], **left}]
+    return [form for number, form in enumerate(forms) if not number or form != forms[number - 1]]
 
 
 def released_page(root, page: dict[str, Any], principal) -> dict[str, Any]:

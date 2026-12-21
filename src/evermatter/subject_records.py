@@ -178,7 +178,7 @@ def reserve(vault_root: Path, turn: str | None, room: int) -> int:
 
 
 def _attach(packet: dict[str, Any], block: Block) -> dict[str, set[tuple[str, str]]]:
-    """Charge what fits of ``block`` to the packet: each entry in full, then without `newest`, then as a stub.
+    """Charge what fits of ``block`` to the packet: each entry's fullest form that fits (`_forms`), else a stub.
 
     `omitted` counts the pairs the block carries no numbers for: each stub names one, and a pair with no room
     even for its stub is counted alone. Nothing is attached when the block holds neither an entry nor a state of
@@ -212,12 +212,17 @@ def _attach(packet: dict[str, Any], block: Block) -> dict[str, set[tuple[str, st
 
 
 def _forms(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    """An entry's forms from the fullest to the smallest: itself, its sums without `newest`, and its stub."""
+    """An entry's forms from the fullest to the smallest: itself, then smaller saved views, its sums without
+    `newest`, and its stub.
+
+    The views' descriptions go first, then every call but one, and only then the newest rows: five long descriptions
+    otherwise cost the entry its rows. The sums without `newest` still name the views.
+    """
     if entry["state"] == "omitted":
         return [entry]
-    forms = [entry]
+    forms = [{**entry, **members} for members in sql_views.recalled_forms(entry)]
     if "newest" in entry:
-        forms.append({key: value for key, value in entry.items() if key != "newest"})
+        forms.append({key: value for key, value in forms[-1].items() if key != "newest"})
     return [*forms, _stub(entry, _NO_ROOM)]
 
 

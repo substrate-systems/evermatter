@@ -683,17 +683,19 @@ def _entry(item: _Item, summary: str, state: str, **more: Any) -> dict[str, Any]
     return entry
 
 
-def _header(item: _Item, reason: str, state: str = records_rows.HEADER, *, views: bool = False) -> dict[str, Any]:
+def _header(item: _Item, reason: str, state: str = records_rows.HEADER, *,
+            views: tuple[str, dict[str, Any]] = ("", {})) -> dict[str, Any]:
     """A collection without rows: why, and the call that reads it; with ``views``, the saved views that run on it."""
-    sentence, members = _views(item) if views else ("", {})
+    sentence, members = views
     summary = " ".join(part for part in (f"{item.title}: {reason} Read it with: {_call(item)}.", sentence) if part)
     return _entry(item, summary, state, **members)
 
 
-def _views(item: _Item) -> tuple[str, dict[str, Any]]:
-    """The sentence and members for the saved views the read found, each with the call that runs it."""
+def _views(item: _Item) -> tuple[str, list[dict[str, Any]]]:
+    """The sentence for the saved views the read found, and their members from the fullest form to the smallest."""
     read = item.read
-    return sql_views.recalled_members(read.views if read is not None else (), item.reach.selector)
+    sentence, members = sql_views.recalled_members(read.views if read is not None else (), item.reach.selector)
+    return sentence, sql_views.recalled_forms(members)
 
 
 def _forms(item: _Item, now: dt.datetime, settings: _Settings, day: record_currency.Day) -> list[dict[str, Any]]:
@@ -703,15 +705,18 @@ def _forms(item: _Item, now: dt.datetime, settings: _Settings, day: record_curre
         return [_header(item, _CAPPED.format(n=settings.max_collections) + " Read this one alone.", "omitted")]
     if read is None:
         return [_header(item, _WEAK_REASONS[item.reach.route])]
+    sentence, views = _views(item)
     if read.state in (records_rows.HEADER, records_rows.UNAVAILABLE):
-        named = [_header(item, read.reason, read.state, views=True)] if read.views else []
-        return [*named, _header(item, read.reason, read.state)]
-    forms, wide = [], max((len(row.values) for row in read.rows), default=0)
+        return [_header(item, read.reason, read.state, views=(sentence, members)) for members in views]
+    wide = max((len(row.values) for row in read.rows), default=0)
     shapes = [(count, wide) for count in range(len(read.rows), 0, -1)]
     shapes += [(1, fields) for fields in (6, 3, 1, 0) if fields < wide and read.rows]
-    for count, fields in dict.fromkeys(shapes or [(0, 0)]):
-        forms.append(_rows_entry(item, now, count, fields, wide, day))
-    return [*forms, _header(item, _NO_ROOM_ROWS)]
+    (count, fields), *smaller = dict.fromkeys(shapes or [(0, 0)])
+    # The views' descriptions go first, then every call but one, and only then a row or a field: five long
+    # descriptions otherwise left a header with no row. The last form still names the views.
+    forms = [_rows_entry(item, now, count, fields, wide, day, (sentence, members)) for members in views]
+    forms += [_rows_entry(item, now, count, fields, wide, day, (sentence, views[-1])) for count, fields in smaller]
+    return [*forms, _header(item, _NO_ROOM_ROWS, views=(sentence, views[-1]))]
 
 
 def _served_row(row: records_rows.Row, fields: int) -> dict[str, Any]:
@@ -731,9 +736,9 @@ def _served_row(row: records_rows.Row, fields: int) -> dict[str, Any]:
     return out
 
 
-def _rows_entry(item: _Item, now: dt.datetime, count: int, fields: int, wide: int,
-               day: record_currency.Day) -> dict[str, Any]:
-    """A read collection with its first ``count`` rows, each cut to its first ``fields`` values."""
+def _rows_entry(item: _Item, now: dt.datetime, count: int, fields: int, wide: int, day: record_currency.Day,
+               views: tuple[str, dict[str, Any]]) -> dict[str, Any]:
+    """A read collection with its first ``count`` rows, each cut to its first ``fields`` values, and ``views``."""
     read = item.read
     assert read is not None  # only a read collection has rows
     shown = read.rows[:count]
@@ -754,7 +759,7 @@ def _rows_entry(item: _Item, now: dt.datetime, count: int, fields: int, wide: in
         found = {name: unit for name, unit in getattr(read, member) if name in served}
         if found:
             more[member] = found
-    sentence, members = _views(item)
+    sentence, members = views
     summary = " ".join(part for part in (_sentence(item, now, count, day), sentence) if part)
     return _entry(item, summary, read.state, order=read.order, read_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                   total=read.total, truncated=truncated, rows=rows, **more, **members)
