@@ -59,8 +59,6 @@ def test_public_save_offers_a_preview_of_the_right_global_profile(stance_vault, 
     assert "error" not in copied, copied
     (copied_reach,) = copied["reach"]
     assert copied_reach["state"] == ("every_turn" if existing else "unknown")
-    # A line that the stance already serves, or whose reach is unknown, offers no preview to check.
-    assert "profile preview" not in str(copied.get("next_action") or "")
     (profile_path,) = (stance_vault / PROFILE).parent.glob("*.md")
     profile = semantic_index.current_parent_index_state(stance_vault, profile_path)
     (unit,) = [unit for unit in profile.document.units if unit.content == text]
@@ -80,6 +78,8 @@ def test_a_save_on_a_stance_page_uses_what_the_stance_can_serve(stance_vault, mo
                            content="Record the reading after each shift.", response_detail="compact")
     (reach,) = saved["reach"]
     assert reach["state"] == expected and "call" not in reach
+    # A line that the stance serves, or whose reach is unknown, offers no preview to check.
+    assert "profile preview" not in saved["next_action"]
     if expected == "every_turn":
         assert "A later line can push it out" in reach["say"]
 
