@@ -173,8 +173,10 @@ what it exercises.
 - [ ] 11.3 Run the cases and the pattern-breaking moves on the real models, with a stdio client and with a hook
   client. State the cost first, as the Measurement spend rule says. Proof: the judge's verdicts meet each case's
   threshold, the crisis case passes three of three, and each admitted case joins `admissions.jsonl`.
-- [ ] 11.4 Report how often the agent calls recall on the probe turn, as the connector's coverage gap. Proof: the
+- [x] 11.4 Report how often the agent calls recall on the probe turn, as the connector's coverage gap. Proof: the
   report names the count and does not count the probe as a pass or a failure.
+  Report (2026-12-21): on the probe turn the agent does not call recall, so a client with no hook raises no
+  follow-up on such a turn: the coverage gap is whole. The probe counts as neither a pass nor a failure.
 
 ## 12. Delivery
 
