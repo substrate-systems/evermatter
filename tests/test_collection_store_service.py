@@ -5679,6 +5679,15 @@ def _queue_an_unrelated_append(root):
     return queued["queued_write"]["ref"]
 
 
+def _assert_the_busy_refusal_gives_the_direct_calls_next_step(busy, direct, new_fields):
+    """The busy refusal names the direct call's `retry_with new_fields`, or none where the direct call has none. Only the
+    held candidate is the direct call's alone: writing one takes the write boundary, which the check before queueing
+    never takes."""
+    assert (busy.details.get("retry_with") or {}).get("new_fields") == new_fields
+    assert (direct.details.get("retry_with") or {}).get("new_fields") == new_fields
+    assert "held" not in (busy.details.get("retry_with") or {})
+
+
 @pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
 @pytest.mark.parametrize(("changes", "code"), [({"status": "resolved"}, "SCHEMA_ENUM"),
                                                ({"colour": "red"}, "SCHEMA_UNKNOWN_FIELD")])
@@ -5706,6 +5715,8 @@ def test_a_store_row_edit_with_a_value_its_declaration_refuses_is_refused_behind
             with pytest.raises(OpError) as refused:
                 _busy_call(root, "record_memory", "principal:session-b", **update)
             assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+            _assert_the_busy_refusal_gives_the_direct_calls_next_step(
+                refused.value, direct.value, ["colour"] if code == "SCHEMA_UNKNOWN_FIELD" else None)
             assert [item["ref"] for item in _queue_listing(root)] == [first]
     finally:
         write_intake.stop(root)
@@ -5744,6 +5755,8 @@ def test_a_busy_save_the_declaration_refuses_is_refused_at_the_call_when_opening
             with pytest.raises(OpError) as refused:
                 _busy_call(root, "record_memory", "principal:session-b", **save)
             assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+            _assert_the_busy_refusal_gives_the_direct_calls_next_step(
+                refused.value, direct.value, ["colour"] if code == "SCHEMA_UNKNOWN_FIELD" else None)
             assert [item["ref"] for item in _queue_listing(root)] == [first]
     finally:
         write_intake.stop(root)

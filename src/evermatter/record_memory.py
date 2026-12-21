@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal, Never
@@ -978,20 +978,23 @@ def _with_new_fields(
 
 
 def _unknown_field_route(
-    vault_root: Path, action: str, values: dict[str, Any], details: dict[str, Any], reason: str
+    vault_root: Path, action: str, values: dict[str, Any], details: dict[str, Any], reason: str,
+    manifest_of: Callable[[], tuple[Any, ...]] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """The refusal of an undeclared field, with the next step for the disposition it was refused under.
 
     Only a refusal whose every issue is an undeclared field has one: the call can succeed with `new_fields`
     under silent capture, and otherwise the agent proposes the field to the user, with the confirmed `revise` ready.
     The held candidate keeps the row meanwhile, so the retry resumes it. Any other refusal is returned as it is.
+    `manifest_of` reads the manifest, its text and the store-created flag as `_current_manifest` does, for a caller
+    that reads inside a store snapshot, where the bound store writer answers and the title lookup of a write does not.
     """
     issues = details.get("issues") or []
     names = [issue.get("field") for issue in issues]
     if not names or any(issue.get("code") != "SCHEMA_UNKNOWN_FIELD" for issue in issues):
         return details, reason
     try:
-        current = cache(lambda: _current_manifest(vault_root, values["collection"], action))
+        current = cache(manifest_of or (lambda: _current_manifest(vault_root, values["collection"], action)))
         # An undeclared field of a resumed call can come from its held candidate, whose values the call does not carry.
         carried = _resumed_carried(action, values, names, _held_reader(vault_root, action, values, current))
         if not isinstance(carried, Mapping) or any(name not in carried for name in names):
@@ -1012,6 +1015,15 @@ def _unknown_field_route(
     held = details.get("held")
     resume = {"held": held["held_id"]} if isinstance(held, Mapping) and "held_id" in held else {}
     return {**details, "retry_with": {"new_fields": names, **resume}}, reason
+
+
+def _served_manifest(vault_root: Path, manifest: Any) -> tuple[Any, str, bool]:
+    """A served collection's manifest, its stored text and its store-created flag, read in the store snapshot that a busy check holds."""
+    from .collection_store import preview
+
+    writer = preview.bound_writer(vault_root)
+    current, text = writer.manifest_text(manifest.collection_id)
+    return current, text, writer.created_automatically(current.collection_id)
 
 
 def parse_manifest_contract(*, store_mode: bool = False, store_vault: bool = False) -> dict[str, Any]:
@@ -1485,6 +1497,23 @@ def value_refusal(
         return None
     root = Path(vault_root)
     by_declaration = False
+    routed: tuple[dict[str, Any], str] | None = None
+
+    def route(first: CollectionError, manifest: Any, served: bool) -> CollectionError:
+        """Give an undeclared field's refusal the direct call's next step (`retry_with new_fields`), read in this read's snapshot.
+
+        The route names no held candidate: writing one takes the write boundary, which this check never takes, and the
+        caller still holds the row it sent. A read that runs out of budget keeps the refusal without its next step.
+        """
+        nonlocal routed
+        if first.code == "SCHEMA_UNKNOWN_FIELD" and isinstance(arguments.get("why"), str):
+            carried = {"collection": collection, "why": arguments["why"], "held": None,
+                       "item" if action == "append" else "changes": values}
+            with suppress(request_budget.ReadBudgetExhausted):
+                routed = _unknown_field_route(
+                    root, action, carried, _json_safe_details(first.details), first.reason,
+                    (lambda: _served_manifest(root, manifest)) if served else None)
+        return first
 
     def decide(selector, manifest):
         nonlocal by_declaration
@@ -1502,8 +1531,10 @@ def value_refusal(
                 return refused
             call.update(bound)
         if not served:
-            if expected is None or timeline.given(arguments):
+            if timeline.given(arguments):
                 return None  # The facade's timeline refusal precedes every file-backed write.
+            if expected is None and not snapshot_checks:
+                return None
             try:
                 first = records.file_save_value_refusal(root, manifest, action, arguments)
             except CollectionError as error:
@@ -1515,15 +1546,19 @@ def value_refusal(
             first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
         if first is None:
             return None
-        if served and snapshot_checks and first.code in records.DECLARATION_FIELD_CODES:
-            by_declaration = first.code in records.DECLARED_NAME_CODES
-            return first
+        # The check of a file-backed collection reads its manifest as the store writer's preview reads a served one.
+        # An undeclared field is the declaration's only when the call carries it: a file update's check reads the
+        # merged row, so a stored row's own undeclared field is the row's, and an open save may still change it.
+        if snapshot_checks and first.code in records.DECLARATION_FIELD_CODES:
+            by_declaration = first.code in records.DECLARED_NAME_CODES and (
+                served or first.details.get("field") in values)
+            return route(first, manifest, served)
         if expected is None or (first.code, first.reason) != (expected.code, expected.reason):
             return None
         if first.details.get("field") != expected.details.get("field"):
             return None
         by_declaration = served  # A file-backed collection's check reads the file's own row.
-        return first
+        return route(first, manifest, served)
 
     refusal = collection_refs.decide_on_declaration(
         root, collection, budget, profile="records", decide=decide,
@@ -1535,8 +1570,11 @@ def value_refusal(
         else collection_refs.RESEND_WITH_A_DECLARED_VALUE
     )
     details = _json_safe_details(refusal.details)
+    reason = refusal.reason
+    if routed:
+        details, reason = routed
     kind = collection_refs.DeclaredValueError if by_declaration else OpError
-    return kind(refusal.code, refusal.reason, remediation, details=details)
+    return kind(refusal.code, reason, remediation, details=details)
 
 
 def _manifest_create_exclusion(
