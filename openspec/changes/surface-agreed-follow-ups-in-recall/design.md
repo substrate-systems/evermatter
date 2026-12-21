@@ -289,7 +289,7 @@ In short room the part cuts in this order: the names in its lists, its third and
 equals the count minus the rows served. `move` rides past the cap with them, in a short form when the first row goes:
 "Never raise these in a crisis turn or an autonomous or agent-only session." The whole rule beside no row pushed a
 reply at the smallest budget past its own limit, and a count that the agent cannot name needs only the turns where it
-must stay silent. A real- model replay found the cost of the earlier rule, `move` only while a row shows. At a
+must stay silent. A real-model replay found the cost of the earlier rule, `move` only while a row shows. At a
 3,000-character recall the part shrank to `more` and `put_off`, the summary still named the follow-ups, and crisis
 answers told the person their week could wait. With the row and `move`, the case passed.
 

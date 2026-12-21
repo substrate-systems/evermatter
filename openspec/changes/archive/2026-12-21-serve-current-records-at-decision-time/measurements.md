@@ -24,7 +24,7 @@ Before the fix, `WorkingSetIndex.token()` opened and prepared a new index connec
 
 ### Commits
 
-- Base: `dd5cd2fe90`, the `main` commit of the branch's last merge.
+- Base: `dd5cd2fe90`, the `main` commit that the measurements ran against.
 - After the fix: this pull request's product code.
 - Before the fix: an earlier commit of this branch, kept with the private run.
 
