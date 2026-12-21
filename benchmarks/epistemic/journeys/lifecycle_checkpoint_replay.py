@@ -379,6 +379,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             first_version = first_version or next(iter(versions), None)
             if not record["fault"] and versions - {first_version}:
                 record.update(status="blocked", fault=f"client version {sorted(versions)} is not {first_version}")
+                record_path = args.out / f"{case['id']}-{arm}" / "record.json"
+                record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
             manifest["runs"].append({k: record[k] for k in ("case", "arm", "status", "fault", "summary")})
             (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             print(json.dumps({k: record[k] for k in ("case", "arm", "status", "fault")}), flush=True)

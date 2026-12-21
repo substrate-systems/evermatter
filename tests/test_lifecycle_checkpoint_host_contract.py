@@ -1020,9 +1020,11 @@ def test_a_refused_declaration_names_what_to_change(tmp_path):
     ]
     word = controller(report, "declare", declaration(scope, task_revision="depot"))
     empty = controller(report, "declare", {})
-    assert word["status"] == empty["status"] == "invalid_declaration"
+    listed = controller(report, "declare", [declaration(scope)])
+    assert word["status"] == empty["status"] == listed["status"] == "invalid_declaration"
     assert "task_revision" in word["reason"]
     assert "declare_input" in empty["reason"]
+    assert "one JSON object" in listed["reason"]
 
 
 def test_tool_events_repeat_only_what_changed_and_invite_once_per_turn(tmp_path):
@@ -1046,7 +1048,11 @@ def test_tool_events_repeat_only_what_changed_and_invite_once_per_turn(tmp_path)
 def test_the_turn_after_a_resume_is_offered_a_restore_checkpoint_that_bounds_its_reads(tmp_path):
     report = install(tmp_path / "profile", "claude", refresh_max_operations=1)
     invoke(report, envelope("claude", "UserPromptSubmit", prompt="Start on the depot."))
-    invoke(report, {"hook_event_name": "SessionStart", "session_id": "session-one", "source": "resume"})
+    resumed = metadata(
+        invoke(report, {"hook_event_name": "SessionStart", "session_id": "session-one", "source": "resume"})
+    )
+    # The resume ends the scope it lands on, so only the next prompt can offer a declaration that bounds reads.
+    assert not isinstance(resumed["restored_scopes"][0]["declare_input"], dict)
     later = {"prompt_id": "correlation-two"}
     offered = metadata(invoke(report, envelope("claude", "UserPromptSubmit", prompt="Continue.", **later)))
 
@@ -1056,6 +1062,18 @@ def test_the_turn_after_a_resume_is_offered_a_restore_checkpoint_that_bounds_its
     assert metadata(invoke(report, envelope("claude", "PreToolUse", call="one", **later)))["status"] == "reserved"
     denied = invoke(report, envelope("claude", "PreToolUse", call="two", **later))
     assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_only_the_first_turn_after_a_resume_is_offered_a_restore_checkpoint(tmp_path):
+    report = install(tmp_path / "profile", "claude")
+    invoke(report, envelope("claude", "UserPromptSubmit", prompt="Start on the depot."))
+    invoke(report, {"hook_event_name": "SessionStart", "session_id": "session-one", "source": "resume"})
+    chat, later = (
+        metadata(invoke(report, envelope("claude", "UserPromptSubmit", prompt=text, prompt_id=turn)))
+        for text, turn in (("Thanks.", "correlation-two"), ("Now the invoices.", "correlation-three"))
+    )
+    assert chat["controller"]["declare_input"]["basis"] == "continuation_restore"
+    assert later["controller"]["declare_input"]["basis"] == "task_transition"
 
 
 def test_repeating_an_ended_checkpoint_says_that_reads_are_not_bounded(tmp_path):

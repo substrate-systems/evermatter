@@ -4945,7 +4945,8 @@ def _refresh_valid_scope(scope: object) -> bool:
         return False
     if any(
         not isinstance(boundary, dict)
-        or set(boundary) != {"id", "kind"}
+        or set(boundary) - {"carried"} != {"id", "kind"}
+        or boundary.get("carried", True) is not True
         or not _refresh_identifier(boundary["id"])
         or boundary["kind"] not in {"external_evidence", "continuation_restore"}
         for boundary in boundaries
@@ -5298,8 +5299,6 @@ def _refresh_process(
     if not _refresh_identifier(session_id) or not _refresh_identifier(actor_id, nullable=True):
         raise ValueError("invalid or oversized native identity")
     if not isinstance(data, dict):
-        if action == "declare":
-            raise _DeclarationError("send one JSON object on standard input; start from controller.declare_input")
         raise ValueError("invalid native input")
     if action == "declare":
         data = _refresh_declaration(data)
@@ -5366,15 +5365,16 @@ def _refresh_process(
                             scope["boundaries"] = [*scope["boundaries"], boundary][
                                 -_REFRESH_MAX_BOUNDARIES:
                             ]
-                            restored.append(
-                                {
-                                    **_refresh_summary(scope, "restored"),
-                                    "boundary": boundary,
-                                    "declare_input": _refresh_declare_input(
-                                        scope, "continuation_restore", [boundary["id"]]
-                                    ),
-                                }
-                            )
+                            entry = {**_refresh_summary(scope, "restored"), "boundary": boundary}
+                            # A compaction continues this scope's turn, so a declaration on it bounds reads.
+                            # A resume ends it: the next prompt opens a new scope and offers the declaration.
+                            if data.get("source") == "compact":
+                                entry["declare_input"] = _refresh_declare_input(
+                                    scope, "continuation_restore", [boundary["id"]]
+                                )
+                            else:
+                                entry["declare_input"] = "unavailable: the next prompt offers it"
+                            restored.append(entry)
                 result = {
                     "status": "association_cleared",
                     "restored_scopes": restored,
@@ -5405,11 +5405,13 @@ def _refresh_process(
                     # opens a new scope, so a restore boundary still last in the actor's previous scope
                     # moves with it. Otherwise the offered restore declaration would bound nothing.
                     previous = [s for s in state["scopes"] if s["actor_id"] == actor_id]
+                    # Only once: a turn that let a carried boundary go unused was not a restore, nor is the next.
                     carried = (
-                        [previous[-1]["boundaries"][-1]]
+                        [{**previous[-1]["boundaries"][-1], "carried": True}]
                         if previous
                         and previous[-1]["boundaries"]
                         and previous[-1]["boundaries"][-1]["kind"] == "continuation_restore"
+                        and not previous[-1]["boundaries"][-1].get("carried")
                         and not any(
                             previous[-1]["boundaries"][-1]["id"] in checkpoint["boundary_ids"]
                             for checkpoint in previous[-1]["checkpoints"]
@@ -5505,6 +5507,8 @@ def _refresh_main(args, data: object, deadline: float) -> bool:
     }
     try:
         if not isinstance(data, dict):
+            if args.refresh == "declare":
+                raise _DeclarationError("send one JSON object on standard input; start from controller.declare_input")
             raise ValueError("native input must be a JSON object")
         if (
             metadata is not None
