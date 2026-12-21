@@ -181,9 +181,20 @@ _SESSION_TIMEOUT = "timeout"
 _SESSION_NONE = "none"
 _SESSION_SKIPPED = "skipped"
 _SESSION_CADENCE = "cadence"
-_MCP_ACTIVATION_HEAD = (
-    "[Evermatter activation] Use the Evermatter context you already hold or that was injected; do not recall again for a subject it covers. If you lack Evermatter's current rules, call read_instructions. When this turn raises a subject from the user's life or work that your context does not cover, call recall_context through Evermatter's own tools in this app before answering, with turn set to the user's request on the first call, then use what it returns. Advice on the user's own case needs that recall; a general question does not. If no Evermatter tools are offered, only an authenticate tool is, or a call fails authorization, Evermatter is disconnected: tell the user nothing is saved and to reconnect it in the app's connector settings."
+# The activation text is built from these sentences, so the per-level texts below and the level-neutral rule
+# (`MCP_ACTIVATION_RULE`) each state a sentence once.
+_MCP_REUSE = (
+    "Use the Evermatter context you already hold or that was injected; do not recall again for a subject it covers."
 )
+_MCP_RULES = "If you lack Evermatter's current rules, call read_instructions."
+_MCP_RECALL = (
+    "When this turn raises a subject from the user's life or work that your context does not cover, call recall_context through Evermatter's own tools in this app before answering, with turn set to the user's request on the first call, then use what it returns. Advice on the user's own case needs that recall; a general question does not."
+)
+_MCP_DISCONNECTED = (
+    "If no Evermatter tools are offered, only an authenticate tool is, or a call fails authorization, Evermatter is disconnected: tell the user nothing is saved and to reconnect it in the app's connector settings."
+)
+_MCP_ACTIVATION_BODY = " ".join((_MCP_REUSE, _MCP_RULES, _MCP_RECALL, _MCP_DISCONNECTED))
+_MCP_ACTIVATION_HEAD = "[Evermatter activation] " + _MCP_ACTIVATION_BODY
 # light: clear relevance or advice on the user's own case (as in the server
 # instructions), so `light` omits this sentence.
 _MCP_REPO_TASK = (
@@ -202,6 +213,26 @@ _MCP_CAPTURE = (
 )
 # The balanced/maximal text; `light` uses `_mcp_activation_text()`.
 _MCP_ACTIVATION = " ".join((_MCP_ACTIVATION_HEAD, _MCP_REPO_TASK, _MCP_CAPTURE, _MCP_ACTIVATION_TAIL))
+# The level-neutral text for a client whose rule file is fixed when the plugin is built (the Antigravity
+# edition's always-on rule): no hook picks a text per level there, so the text takes the level from
+# `read_instructions` and never instructs more than that level allows. Public because the plugin build
+# generates the rule from it, so the rule and the hook texts cannot drift.
+MCP_ACTIVATION_RULE = " ".join(
+    (
+        "[Evermatter activation] The user's saved level, in the `engagement` block that read_instructions "
+        "returns, sets how far you recall and save without being asked.",
+        "Before your first Evermatter recall or save in a conversation, call read_instructions and follow that level.",
+        "Until a call has returned a level (on a first turn, after a compaction, or when the call fails), "
+        "recall and save nothing unasked.",
+        "At `off`, recall only when the user asks and save nothing unasked; ignore the rest of this text.",
+        "From `light` up:",
+        _MCP_ACTIVATION_BODY,
+        _MCP_ACTIVATION_TAIL,
+        "At `light`, recall only for a subject that is the user's own case, and save only when asked.",
+        "At `balanced` and `maximal`, also:",
+        _MCP_REPO_TASK + _MCP_CAPTURE,
+    )
+)
 _STUB_MODE = "stub"
 _OFF_MODE = "off"
 #: Session context is standing material for the whole conversation. Its header must not claim this turn was
@@ -723,9 +754,14 @@ def _record_hook_cadence(block) -> None:
         pass
 
 
+#: The clients whose hook scripts run these hooks. Each mirror of `resolve_home` in
+#: `evermatter_continuation_checkpoint.py` reads the same four.
+_CLIENTS = ("claude", "codex", "antigravity", "grok")
+
+
 def _hook_client() -> str:
     explicit = os.environ.get("EVERMATTER_HOOK_CLIENT", "").strip().lower()
-    if explicit in {"claude", "codex"}:
+    if explicit in _CLIENTS:
         return explicit
     try:
         parts = {p.lower() for p in Path(__file__).resolve().parts}
@@ -747,8 +783,13 @@ def _hook_home() -> Path:
     shared = env.get("EVERMATTER_HOOK_HOME")
     if shared:
         return Path(shared).expanduser()
-    if _hook_client() == "codex":
+    client = _hook_client()
+    if client == "codex":
         return Path(env.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
+    if client == "antigravity":
+        return Path.home() / ".gemini" / "evermatter-hooks"
+    if client == "grok":
+        return Path.home() / ".grok" / "evermatter-hooks"
     return Path(env.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
 
 
@@ -5768,7 +5809,7 @@ def _fetch_context(
 def main(argv: list[str] | None = None) -> int:
     deadline = time.monotonic() + INJECT_BUDGET_SECONDS  # the hook's own budget, under its registered timeout
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--client", choices=("claude", "codex"))
+    parser.add_argument("--client", choices=_CLIENTS)
     home = parser.add_mutually_exclusive_group()
     home.add_argument("--hook-home")
     home.add_argument("--hook-home-env")

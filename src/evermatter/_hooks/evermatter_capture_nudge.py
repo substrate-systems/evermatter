@@ -131,6 +131,7 @@ import time
 from collections.abc import MutableMapping
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
+from typing import NamedTuple
 
 # The server-name token that marks an Evermatter tool; a host fixes it, a vault does not. A host
 # builds tool names from the server key or the connector name, and a connector carries the product's
@@ -463,6 +464,8 @@ def _delivery() -> str:
     The first layer that sets a value decides, and any value but `next-turn` means `stop`, so a
     typo keeps today's behaviour instead of silently changing it.
     """
+    if _hook_client() in _NO_PROMPT_HOOK_CLIENTS:
+        return "stop"  # nothing delivers a deferred reminder where no prompt hook runs
     value = os.environ.get("EVERMATTER_CAPTURE_NUDGE_DELIVERY")
     if not value or not value.strip():
         try:
@@ -475,9 +478,17 @@ def _delivery() -> str:
     return "stop"
 
 
+#: The clients whose hook scripts run these hooks. Each mirror of `resolve_home` in
+#: `evermatter_continuation_checkpoint.py` reads the same four.
+_CLIENTS = ("claude", "codex", "antigravity", "grok")
+#: The clients whose plugin registers no prompt hook that adds text: Antigravity recalls through its always-on
+#: rule, and Grok Build's `UserPromptSubmit` cannot add context. Their Stop hook counts the turn itself.
+_NO_PROMPT_HOOK_CLIENTS = ("antigravity", "grok")
+
+
 def _hook_client() -> str:
     explicit = os.environ.get("EVERMATTER_HOOK_CLIENT", "").strip().lower()
-    if explicit in {"claude", "codex"}:
+    if explicit in _CLIENTS:
         return explicit
     try:
         parts = {p.lower() for p in Path(__file__).resolve().parts}
@@ -499,8 +510,13 @@ def _hook_home() -> Path:
     shared = env.get("EVERMATTER_HOOK_HOME")
     if shared:
         return Path(shared).expanduser()
-    if _hook_client() == "codex":
+    client = _hook_client()
+    if client == "codex":
         return Path(env.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
+    if client == "antigravity":
+        return Path.home() / ".gemini" / "evermatter-hooks"
+    if client == "grok":
+        return Path.home() / ".grok" / "evermatter-hooks"
     return Path(env.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
 
 
@@ -1550,20 +1566,79 @@ def stop_output(reason: str, *, feedback: bool) -> dict:
     return {"decision": "block", "reason": reason}
 
 
+#: Whether this run has printed a Stop reply. Antigravity reads an empty reply as invalid JSON, so `main`
+#: prints `{}` (allow the stop) when nothing else was printed.
+_replied = False
+
+
 def _continue_turn(reason: str, transcript: str | None) -> None:
     """Send `reason` to the agent and keep the turn going.
 
     Claude Code shows a block as a problem with the hook, and `additionalContext` as plain
     feedback. An older client may ignore the second without a sign, so an unknown version blocks.
+    Antigravity continues on `{"decision": "continue"}` and Grok Build blocks the stop like Claude Code does.
     """
+    global _replied
+    _replied = True
+    if _hook_client() == "antigravity":
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     version = _client_version(transcript) if _hook_client() == "claude" else None
     feedback = version is not None and version >= _STOP_FEEDBACK_VERSION
     print(json.dumps(stop_output(reason, feedback=feedback)))
 
 
+class _StopEvent(NamedTuple):
+    """What one Stop payload says: the session key, a continuation, and whether the hook counts the turn.
+
+    `counts_turn` is None for Claude Code and Codex, whose prompt hook leaves the typed-turn mark. For
+    Antigravity and Grok Build, whose prompt hooks give no usable text, it is True: the Stop that ends the
+    turn is the only place the turn is seen, so a scheduled prompt counts as a turn too (the episode ask's
+    doubling bounds it).
+    """
+
+    session_id: str
+    continuing: bool
+    counts_turn: bool | None
+
+
+def _stop_event(data: dict) -> _StopEvent | None:
+    """The Stop event the hook acts on, or None when this Stop finishes with no mark and no ask.
+
+    Antigravity's Stop fires in every conversation and for every way a run ends, so only the root
+    conversation's Stop that ends a turn counts: `conversationId` equals `rootConversationId`,
+    `terminationReason` is `NO_TOOL_CALL` and `fullyIdle` is true. A subagent's Stop, a cancel, a limit, an
+    error and a client without `rootConversationId` get nothing. Grok Build counts only `reason` `end_turn`.
+    """
+    client = _hook_client()
+    if client == "antigravity":
+        root = data.get("rootConversationId")
+        if not isinstance(root, str) or not root or data.get("conversationId") != root:
+            return None
+        if data.get("terminationReason") != "NO_TOOL_CALL" or data.get("fullyIdle") is not True:
+            return None
+        return _StopEvent(root, data.get("continuationActive") is True, True)
+    session_id = str(data.get("session_id") or data.get("sessionId") or "")
+    continuing = bool(data.get("stop_hook_active") or data.get("stopHookActive"))
+    if client == "grok":
+        if data.get("reason") != "end_turn":
+            return None
+        return _StopEvent(session_id, continuing, True)
+    return _StopEvent(session_id, continuing, None)
+
+
 def main(argv: list[str] | None = None) -> int:
+    global _replied
+    _replied = False
+    status = _stop(argv)
+    if not _replied and _hook_client() == "antigravity":
+        print("{}")  # an empty reply is invalid JSON to Antigravity; `{}` lets the stop stand
+    return status
+
+
+def _stop(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--client", choices=("claude", "codex"))
+    parser.add_argument("--client", choices=_CLIENTS)
     home = parser.add_mutually_exclusive_group()
     home.add_argument("--hook-home")
     home.add_argument("--hook-home-env")
@@ -1602,14 +1677,17 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:  # noqa: BLE001 — malformed hook input must fail soft
         return 0
 
-    session_id = str(data.get("session_id") or data.get("sessionId") or "")
+    event = _stop_event(data)
+    if event is None:
+        return 0
+    session_id = event.session_id
     # What the prompt hook and the tool-result hook left since the last Stop: read and deleted here, so each
     # mark is counted once. The tool-result hook sees a write the transcript cannot name (Codex code mode).
     marks = _take_marks(session_id)
     marked_record = "record" in marks
     marked_write = marked_record or "write" in marks
 
-    if data.get("stop_hook_active") or data.get("stopHookActive"):  # already blocked once
+    if event.continuing:  # already blocked once
         tpath = data.get("transcript_path") or data.get("transcriptPath")
         if (tpath or marked_record) and _EPISODE_ASK_PRESETS.get(level) is not None:
             _note_continuation_record(
@@ -1624,7 +1702,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     if not isinstance(event_assistant_text, str):
         event_assistant_text = ""
-    if not tpath and not event_assistant_text:
+    if not tpath and not event_assistant_text and event.counts_turn is None:
         return 0
 
     # Explicit env still wins; the prominence level only moves the default.
@@ -1640,7 +1718,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     substantive = len(assistant_text.strip()) >= min_chars
     # A reply the client does not expose cannot fail the length gate, so a typed turn without one still counts.
-    typed_turn = "typed" in marks and (substantive or not assistant_text.strip())
+    typed_turn = (event.counts_turn if event.counts_turn is not None else "typed" in marks) and (
+        substantive or not assistant_text.strip()
+    )
     # Before the attempted-capture checks below: a write or a Saved marker
     # answers this turn's reminder, never the episode's coverage, which only
     # a record or the candidate ledger establishes (task 4.1).
