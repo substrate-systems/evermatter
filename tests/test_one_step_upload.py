@@ -939,7 +939,7 @@ def test_a_busy_parts_save_with_pinned_bytes_reports_how_to_retry(
                     assert [pin.read_bytes() for pin in pins] == [payload]
                     waiting = _status(upload_env, status_name)
                 assert waiting["state"] == "waiting", waiting
-                assert "run the same send line" in waiting["retry"]
+                assert "send the file again with the same upload values" in waiting["retry"]
                 assert "kept_as" not in waiting
                 if ending != "resume":
                     status_store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
@@ -1168,8 +1168,6 @@ def test_a_session_refused_after_the_spend_tells_the_agent_to_call_the_save_agai
     assert refused.json()["reason"].endswith(upload_handoff.BOUND_SPENT_REMEDY), refused.text
     assert upload_handoff.BOUND_SPENT_REMEDY not in refused.json()["outcome"], refused.text
     assert "handoff" not in refused.json()["outcome"], refused.text
-    # The agent still reads the one-new-save rule, in the run text of the reply it ran the line from.
-    assert "call the same save once more" in reply["send"]["run"], reply["send"]["run"]
 
 
 def test_a_quota_refusal_at_session_open_spends_nothing(upload_env, source_schema, monkeypatch):  # noqa: F811

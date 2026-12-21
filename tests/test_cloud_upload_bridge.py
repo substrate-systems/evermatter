@@ -241,8 +241,9 @@ def test_agent_handoff_cli_upload_and_capture_keep_exact_bytes_for_one_login(cel
     descriptor = _run(app, prepare)
     assert set(descriptor) == {"token", "upload_url", "ttl_seconds", "hold", "lane", "expected_sha256",
                                "max_bytes", "handoff_status", "committed", "outcome", "if_transfer_fails", "next",
-                               "filename", "store"}
+                               "filename", "store", "send"}
     assert descriptor["upload_url"] == UPLOAD_URL and descriptor["committed"] is False
+    assert set(descriptor["send"]) == {"url", "ticket"} and descriptor["send"]["ticket"] == descriptor["token"]
     assert 0 < descriptor["ttl_seconds"] <= 900
     (tmp_path / "handoff.json").write_text(json.dumps(descriptor))
     (tmp_path / "original.bin").write_bytes(ORIGINAL)

@@ -7,12 +7,14 @@ with the values of a real upload reply, so the shipped bytes are what these test
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import shutil
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -611,6 +613,79 @@ def test_the_block_discards_its_record_only_on_the_gateways_terminal_refusals(
     assert (not (record / "state").exists()) == ended
     # A terminal refusal prints the gateway's own answer; any other refusal keeps the upload and says it is unknown.
     assert (_body(output) == {"outcome": "This upload ended."}) if ended else (output.splitlines() == [NOT_KNOWN]), output
+
+
+@needs_shell
+def test_a_lost_cloud_open_reply_resumes_the_session_the_spent_ticket_opened(session_cell, monkeypatch, tmp_path):  # noqa: F811
+    payload = _payload(8 * KIB)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+
+    with _cloud(session_cell, monkeypatch, tmp_path, block_one=1024) as cell:
+        reply = cell.save(file)
+        cell.gateway.lose_open = True
+        first, _ = cell.sandbox.send(reply, file)
+        rc, output = cell.sandbox.send(reply, file)
+
+    assert first == NOT_KEPT
+    # The ticket was spent on the cell, so only the session it opened can take the file.
+    assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+    assert cell.gateway.requests[("POST", CREATE)] == 2
+    assert len(_stored(cell.vault, payload)) == 1
+
+
+@needs_shell
+def test_a_session_the_cell_expired_ends_the_kept_upload_through_the_gateway(session_cell, monkeypatch, tmp_path):  # noqa: F811
+    """Catches a cell answer the gateway cannot tell from its own passing 404 or 410, so the upload never ends."""
+    file = tmp_path / "large.bin"
+    file.write_bytes(_payload(8 * KIB))
+
+    with _cloud(session_cell, monkeypatch, tmp_path, block_one=1024) as cell:
+        reply = cell.save(file)
+        record = cell.sandbox.record(reply["send"]["ticket"])
+        cell.gateway.cut = True
+        cell.sandbox.send(reply, file)
+        assert (record / "state").exists()
+        cell.gateway.cut = False
+        later = time.time() + 2 * 24 * 3600
+        monkeypatch.setattr(upload_sessions, "_now", lambda: later)
+        rc, output = cell.sandbox.send(reply, file)
+
+    assert rc == NOT_KEPT, output
+    assert not (record / "state").exists()
+
+
+@needs_shell
+def test_an_unreadable_session_record_answers_busy_and_the_block_keeps_its_upload(session_cell, monkeypatch, tmp_path):  # noqa: F811
+    """Catches an `EIO` on a busy cell read as a session that is gone, which would end a live upload."""
+    payload = _payload(8 * KIB)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+    read_text = Path.read_text
+
+    with _cloud(session_cell, monkeypatch, tmp_path, block_one=1024) as cell:
+        reply = cell.save(file)
+        record = cell.sandbox.record(reply["send"]["ticket"])
+        cell.gateway.cut = True
+        cell.sandbox.send(reply, file)
+        cell.gateway.cut = False
+        state = (record / "state").read_bytes()
+        name = state.decode().splitlines()[0].rsplit("/", 1)[1] + ".json"
+
+        def failing(path, *args, **kwargs):
+            if path.name == name:
+                raise OSError(errno.EIO, "Input/output error")
+            return read_text(path, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(Path, "read_text", failing)
+            rc, output = cell.sandbox.send(reply, file)
+        assert rc == NOT_KEPT and output.splitlines() == [NOT_KNOWN], output
+        assert (record / "state").read_bytes() == state
+        rc, output = cell.sandbox.send(reply, file)
+
+    assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+    assert _stored(cell.vault, payload)
 
 
 @needs_shell
