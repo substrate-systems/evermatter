@@ -30,11 +30,19 @@ The uniqueness check SHALL read every current row, including rows that the write
 
 ### Requirement: A reference can protect the rows it names from retraction
 
-A reference declaration MAY set `on_retract: "refuse"`. Create and revise SHALL accept it only from a principal with write authority on the target collection. While it holds, a retract of a target row that a current row of the declaring collection resolves to SHALL be refused, and so SHALL an update that changes that target row's natural-key value.
+A reference declaration MAY set `on_retract: "refuse"`. Create and revise SHALL accept it only from a principal with write authority on the target collection. The automatic create path SHALL refuse it. While it holds, a retract of a target row that a current row of the declaring collection resolves to SHALL be refused, and so SHALL an update that changes that target row's natural-key value, a retire of the target collection while any such row exists, and an import that would retract or re-key such a row, refused whole.
 
 #### Scenario: Retracting a parent with children
 - **WHEN** `batch` declares `on_retract: "refuse"` and an owner retracts a parent row that one batch names
 - **THEN** the retract is refused, naming the batches collection with a count of 1
+
+#### Scenario: Retiring a protected collection
+- **WHEN** `batch` declares `on_retract: "refuse"` and an owner retires the parents collection while one batch resolves to a parent
+- **THEN** the retire is refused with the same refusal as a row retract
+
+#### Scenario: An automatic create asks for protection
+- **WHEN** an agent's automatic create declares a reference with `on_retract: "refuse"`
+- **THEN** the create is refused and names a revise as the way to add it
 
 #### Scenario: Declaring protection without authority over the target
 - **WHEN** a principal who can read but not write the target collection revises a reference to add `on_retract: "refuse"`
@@ -51,6 +59,18 @@ A refusal under `on_retract: "refuse"` SHALL name the referring collections that
 #### Scenario: Readable and unreadable referrers together
 - **WHEN** a writer retracts a parent row that one readable collection and one unreadable collection refer to with `on_retract: "refuse"`
 - **THEN** the refusal names the readable collection with its count and says that others exist
+
+### Requirement: A row read names the collections that refer to it
+
+A row read SHALL carry `referred_by`: for each collection that declares a reference to the row's collection and that the caller can read, its title, ref, reference field and the count of its current rows that the caller can read and that resolve to the row. A collection or row the caller cannot read SHALL add nothing. While the reference index warms, an entry SHALL say `counting` with no number. The list SHALL be bounded and carry `truncated` with the total.
+
+#### Scenario: A parent read lists its children
+- **WHEN** two batches name a parent row and an agent reads the parent
+- **THEN** the reply's `referred_by` names the batches collection, its `batch` field and a count of 2
+
+#### Scenario: A referrer the reader cannot see
+- **WHEN** only a collection the reader cannot read refers to a row and the reader reads that row
+- **THEN** the reply carries no `referred_by` entry, exactly as for a row nothing refers to
 
 ## MODIFIED Requirements
 

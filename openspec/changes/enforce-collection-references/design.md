@@ -26,20 +26,31 @@ Non-goals:
 
 **`on_retract: "refuse"`.** Declaring it needs write authority on the target collection, because it limits what the target's writers can do. Read access is not enough. A retract of a target row that current rows resolve to is refused. The refusal names the referring collections that the writer can read, and says that others exist without a count. An update that changes the natural-key value of a referred-to row is refused the same way.
 
-### 2. A typed path as one SQL join (placeholder)
+### 2. A typed path as one SQL join
 
-A typed filter, select or ordering through a declared single-valued reference may run as one SQL join under the caller's own view. Three-valued logic stays: an unresolved hop is a SQL NULL, so a filter that is unknown because of it excludes the row and counts it in `excluded_unresolved`. `combined` comes from one aggregate over the same join. Continuation is keyset-based. Analytics row pages may use the join path. A `QUERY_TIMEOUT` or an analytics-select refusal names the route that works.
+A typed row page whose filter, select or order goes through an indexed single-valued reference runs in the collection store as one statement. The base rows outer-join their reference index entries, then the target rows the caller may read, then the typed operands of both sides. The filter, the order, `combined`, the unresolved counts and the keyset continuation run in SQL. Python decodes and resolves only the rows of the page.
 
-This section is a placeholder. It needs its own design, with the measured before and after on a synthetic vault of invented collections, and its own blind critic before any build.
+- **Same answers as the row scan.** An unresolved or withheld target leaves its path fields SQL NULL, so the filter keeps its three-valued logic. A row whose whole filter is unknown only because a hop failed is excluded and counted in `excluded_unresolved`.
+- **One aggregate.** `combined`, the unresolved counts and the visit count come from one aggregate statement over the same join and snapshot as the page.
+- **Continuation.** A cursor binds each target's maintained query basis when its release is uniform. When release is decided row by row, the cursor binds the cells the caller may read, so an edit to a withheld field does not stale an outside caller's cursor.
+- **What stays on the row scan.** Many-valued, composite and member references, inverse reads, chains longer than two hops, a warming index, link fields, a field the caller reads only in part, and a row-by-row release that the store cannot test in one statement. A row-by-row release that it can test joins as a filter on the target rows. The scan gives the same answers within the row-visit budget.
+- **Refusals.** A reference query that runs out of time names the change that can finish it, and is not marked retryable. A row field selected beside aggregates names `group_by` or a row page as the fix.
+- **Analytics.** A row page may run under the analytics profile when the session runs it.
 
-## Open points
+Before and after are measured on a synthetic vault of invented collections, and the result is kept as private evidence.
 
-A critic of this change settles each point before the build:
+### 3. A row read names what refers to it
 
-1. **Silent declaration.** The automatic create path accepts `references`. Whether it may also declare `unique` or `on_retract` without a question is open. `on_retract` limits what the target's writers can do, so the automatic path should most likely refuse it.
-2. **Other ways to remove a target row.** `on_retract: "refuse"` covers a row retract and a natural-key update. A delete of the whole target collection and an import that replaces the target's rows also leave referrers naming nothing. Each needs a decision.
-3. **"Others exist" discloses.** A refusal that says other referrers exist tells the writer that a collection it cannot read refers to the row. Decide whether that disclosure is acceptable, or whether the refusal reads the same whenever any referrer is hidden.
-4. **Uniqueness cost on import.** "Read every current row" for each imported row costs rows times imported rows. The check needs an index on the normalised value, or one pass for the whole import.
+A row read (`get`, a row page with the row's id, and the record reply of a write) carries `referred_by`: for each collection that declares a reference to the row's collection and that the caller can read, its title, ref, the reference field and the count of current rows the caller can read that resolve to this row. A collection or row the caller cannot read adds nothing, and its absence reads as no referrer. The count comes from the reference index; while it warms, the entry says `counting` with no number. The list is bounded, and a bounded list carries `truncated` with the total.
+
+The reader no longer has to know the schema to find the children of a row.
+
+## Rulings on the open points
+
+1. **Silent declaration.** The automatic create path accepts `unique`, because it limits only the collection being created, which has no rows yet. It refuses `on_retract`, because that limits what the target's writers can do; an owner adds it through a revise.
+2. **Other ways to remove a target row.** A retire of the whole target collection is refused while a current row of a collection that declares `on_retract: "refuse"` on it resolves into it, with the same refusal. An import that replaces the target's rows checks each row it retracts or whose natural key it changes, in one pass, and refuses the import whole.
+3. **"Others exist" discloses.** Accepted. A refusal must happen whatever the writer can read, so it tells the writer that something depends on the row; the natural-key upsert and `unique` already tell as much. The refusal names readable collections with their counts and adds "and others" with no name or count.
+4. **Uniqueness cost on import.** An import builds the set of normalised values once from the reference index, or from one scan while the index warms, and checks each imported row against it. A single write reads the index entries for its one value.
 
 ## Risks and trade-offs
 
