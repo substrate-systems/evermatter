@@ -29,8 +29,7 @@ _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this me
 _SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
 _SUMMARY_HELD = "What you hold from your earlier recall in this conversation still applies."
-_SUMMARY_FOUND = "Memory found stored entries that may bear on this message. See found."
-_SUMMARY_TEXT = "Memory found stored entries. Use the text in found when it answers the question."
+_SUMMARY_FOUND = "A vault-wide search also returned entries in found; they may be unrelated."
 
 _ABSTAINED = {
     "empty_turn": "Memory did not search: the message was empty.",
@@ -349,7 +348,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     reasons = {str(e.get("reason") or "") for e in entries}
 
     fired = dict.fromkeys(
-        ("out_of_time", "found_search", "did_not_fit", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
+        ("out_of_time", "found_search", "found_coverage", "did_not_fit", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
          "collections_reached", "planning_reached", "incomplete_records"),
         False,
     )
@@ -372,11 +371,16 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     )
     found = packet.get("found")
     found_limit = ""
+    found_stopped = False
     if isinstance(found, Mapping):
         found_limit = _LIMIT_FOUND_SEARCH.get(found.get("search"), "")
+        # nosemgrep: ep-word-membership -- closed search states of a found block that did not finish
+        found_stopped = found.get("search") in ("cut", "fault")
         if found.get("pending"):
             found_limit = " ".join(filter(None, (found_limit, _LIMIT_FOUND_PENDING)))
-    fired["found_search"] = bool(found_limit)
+    # Only a stopped search left memory unsearched. Words, off and pending writes are coverage notes.
+    fired["found_search"] = found_stopped
+    fired["found_coverage"] = bool(found_limit) and not found_stopped
 
     unavailable_words = []
     for name in _BLOCK_NAMES:
@@ -458,6 +462,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     sentences = {
         "out_of_time": _LIMIT_OUT_OF_TIME,
         "found_search": found_limit,
+        "found_coverage": found_limit,
         "did_not_fit": _LIMIT_DID_NOT_FIT,
         "unavailable": (
             _LIMIT_UNAVAILABLE.replace("<blocks>", _join_names(unavailable_words))
@@ -479,7 +484,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     }
     # Keep a search coverage notice and each collection route inside the four-entry cap.
     collection_causes = ("collections_unavailable", "collections_reached", "planning_reached", "incomplete_records")
-    required = ("found_search", *collection_causes)
+    required = ("found_search", "found_coverage", *collection_causes)
     kept = [cause for cause in fired if fired[cause]][:_LIMIT_CAP]
     for cause in (c for c in fired if fired[c] and c in required and c not in kept):
         for index in range(len(kept) - 1, -1, -1):
@@ -498,12 +503,10 @@ def _abstained(packet: Mapping[str, Any]) -> bool:
 
 def _found_nothing_unfinished(packet: Mapping[str, Any], fired: frozenset[str], *, empty_turn: bool) -> bool:
     """Whether recall served and left nothing for this message because it did not search all it should have."""
-    found = packet.get("found")
-    # nosemgrep: ep-word-membership -- closed search states of the found block
-    stopped = isinstance(found, Mapping) and found.get("search") in ("cut", "fault")
+    # Entries in `found` are no lead: a search that did not finish still says so, whatever `found` holds.
     return (
-        (stopped or "out_of_time" in fired or "unavailable" in fired)
-        and not (empty_turn or _abstained(packet) or _leads(packet) or _found_results(found) or _any_unchanged(packet))
+        ("found_search" in fired or "out_of_time" in fired or "unavailable" in fired)
+        and not (empty_turn or _abstained(packet) or _leads(packet) or _any_unchanged(packet))
     )
 
 
@@ -517,8 +520,6 @@ def _user_summary(
         # Agents repeat the first sentence, so a search that was cut must not open with "nothing matches".
         return _SUMMARY_UNFINISHED + _agenda_line(packet)
 
-    found = packet.get("found")
-    has_text = _found_results(found) and (found.get("rules") or found.get("units"))
     leads = _leads(packet)
     if leads:
         titles = [_title(item) for item in leads if _title(item)][:3]
@@ -528,18 +529,17 @@ def _user_summary(
             summary = _SUMMARY_LEADS.replace("<n>", str(len(leads))).replace(
                 "<titles>", _join_names(titles or [""])
             )
-        if has_text:
-            summary = f"{_SUMMARY_TEXT} {summary}"
-        elif any(item.get("collection_profile") != "planning" for item in leads):
+        if any(item.get("collection_profile") != "planning" for item in leads):
             lead = "it" if len(leads) == 1 else "one"
             summary += f" Open {lead} with read_page before relying on it."
-    elif _found_results(found):
-        summary = _SUMMARY_TEXT if has_text else _SUMMARY_FOUND
     elif _any_unchanged(packet):
         summary = _SUMMARY_HELD
     else:
         summary = _SUMMARY_NONE
-    if limits:
+    # The block has no score floor, so its entries point to `found` and never change the outcome sentence.
+    if _found_results(packet.get("found")):
+        summary += " " + _SUMMARY_FOUND
+    if limits and fired - {"found_coverage"}:
         summary += " " + _SUMMARY_INCOMPLETE
     return summary + _agenda_line(packet)
 

@@ -8,6 +8,7 @@ from fastmcp import Client
 from test_activate_context_maps import _activate
 from test_activate_context_surface import _surface_server
 from test_context_catalogue import _page, _write
+from test_context_task_context import _activate_within
 from test_governance_egress import _external
 from test_standing_rules import _ready, _recall_over_mcp
 from test_working_set_withheld_twins import _withhold
@@ -178,6 +179,25 @@ def test_found_serves_a_position_discovery_missed_and_hides_a_replaced_unit(
     assert position not in [item["text"] for item in reply.get("positions", {}).get("items", ())]
     assert any(item["text"] == position for item in reply["found"]["units"])
     assert "#raised" not in str(reply["found"])
+
+
+def test_a_recall_cut_before_its_leads_says_it_did_not_finish_beside_found_entries(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The found block has no score floor, so its entries must not turn a cut recall into an answer."""
+    _page(vault, "Garden fence", body=f"- [constraint] {MATERIAL} (2026-03-15) ^material\n")
+    _ready(vault)
+    exhausted = working_set.budget_exhausted
+    monkeypatch.setattr(
+        working_set, "budget_exhausted",
+        lambda stage, *a, **k: stage == "working_set.task_context" or exhausted(stage, *a, **k),
+    )
+
+    packet, _ = _activate_within(vault, 50, turn=TURN, max_chars=8000)
+
+    assert any(item["text"] == MATERIAL for item in packet["found"]["rules"])
+    assert packet["user_summary"].startswith("Memory did not finish searching")
+    assert packet["next_action"]["tool"] == "search_memory"
 
 
 @pytest.mark.parametrize("failure", ["skip", "words_read_cut", "admission_cut", "replacement_walk_cut", "rank_fault"])
