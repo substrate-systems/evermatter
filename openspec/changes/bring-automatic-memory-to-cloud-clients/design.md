@@ -3,91 +3,92 @@
 Facts this design rests on:
 
 - **Shared hook scripts.** The hook scripts live in `plugins/claude-code/hooks/` and serve Claude and Codex through `--client`.
+- **The request.** A Cloud user works in Codex and the Antigravity CLI.
 - **MCP activation mode.** In this mode (`--activation-mode mcp`) the prompt hook sends no user text. It injects an activation text that tells the agent to call `recall_context` through its own MCP connection.
   - A run in a throwaway `CODEX_HOME`, with no vault, no service and no credential, emitted that text.
   - The log line was `lane=mcp hits=0 session=none`.
 - **How the level reaches the hooks.** The stored level comes only from the prompt hook's REST session fetch, through the `hook_cadence` block (`agent-prominence-control`).
   - The Cloud archives ship without `evermatter_local_credentials.py`, so no REST lane exists there.
   - `_prominence()` in the capture hook then reads the environment and the config file, then falls back to `balanced`.
-- **What the agent already sees.** `read_instructions` (bootstrap) returns `engagement` with `level` and `source` (`preference:context`, `preference`, `env`, `config`, `default`, `preference:unavailable`). The agent receives this reply through its own MCP connection, so it lands in the client transcript.
+- **What the agent already sees.** `read_instructions` (bootstrap) and `memory_settings` return `engagement` with `level` and `source` (`preference:context`, `preference`, `env`, `config`, `default`, `preference:unavailable`).
 - **The landing rule.** The episode ask needs a landing at every level (`agent-bootstrap-contract`, "The client episode ask needs a landing since the last ask or record", introduced in #1537). The reason: an autonomous run that never records would otherwise be blocked at every cooldown.
 - **OpenAI directory submission.** It refuses any hook declaration (`_validate_openai` in `cloud_plugins.py`), so the `openai` edition cannot carry hooks.
-- **Codex.** Codex supports `UserPromptSubmit`, `Stop`, `SessionStart` and `PreCompact` hooks, on by default in current releases. Each hook definition is trusted once through `/hooks`. Plugins can bundle hooks: by default `hooks/hooks.json` in the plugin root, or a `hooks` field in `.codex-plugin/plugin.json`. Codex sets `PLUGIN_ROOT`, `PLUGIN_DATA`, `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` for plugin hooks. The hook payloads carry `session_id`, `transcript_path` and `turn_id`; Stop adds `stop_hook_active` and `last_assistant_message`. A marketplace is `.agents/plugins/marketplace.json` in a repository, added with `codex plugin marketplace add owner/repo`. The build guide says lifecycle hooks apply to plugins installed manually in Codex desktop and that plugins with hooks cannot enter the public directory; whether a CLI marketplace install runs them is not stated.
+- **Codex.** Codex supports `UserPromptSubmit`, `PostToolUse`, `Stop`, `SessionStart` and `PreCompact` hooks, on by default in current releases. A person reviews and trusts non-managed hooks through `/hooks`. Plugins can bundle hooks: by default `hooks/hooks.json` in the plugin root, or a `hooks` field in `.codex-plugin/plugin.json`. Codex sets `PLUGIN_ROOT`, `PLUGIN_DATA`, `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` for plugin hooks. The hook payloads carry `session_id`, `transcript_path` and `turn_id`; Stop adds `stop_hook_active` and `last_assistant_message`. A marketplace is `.agents/plugins/marketplace.json` in a repository, added with `codex plugin marketplace add owner/repo`. The build guide says lifecycle hooks apply to plugins installed manually in Codex desktop and that plugins with hooks cannot enter the public directory; whether a CLI marketplace install runs them is not stated.
 - **Antigravity.**
   - Its native `hooks.json` has `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation` and `Stop`.
   - `SessionStart`, `PreInvocation` and `PostInvocation` inject text through `injectSteps`.
   - `Stop` can continue with a `reason`, which Antigravity injects as a system message.
   - The portable Agent Plugins 1.1.0 format adds `UserPromptSubmit` (App v2.39.0+).
   - Always-on rules (`AGENTS.md` or `GEMINI.md`, and `rules/*.md` with `trigger: always_on`) load on every turn. That includes a plugin's own `rules/AGENTS.md`.
-  - An Agent Plugin is a folder with `plugin.json`, `hooks.json`, `mcp_config.json` and `rules/`. The plugins page lists `SessionStart`, `Stop`, `PreToolUse` and `PostToolUse` for plugin hooks. Users install a plugin from the official marketplace, from a local folder (`agy plugin install <path>`) or by placing it in `~/.gemini/config/plugins/`; no Git URL install is documented.
+  - An Agent Plugin is a folder with `plugin.json`, `hooks.json`, `mcp_config.json` and `rules/`.
   - A hosted HTTPS MCP server in a plugin signs in through OAuth when the provider supports Dynamic Client Registration. Evermatter Cloud's authorization server publishes a `registration_endpoint` and `client_id_metadata_document_supported: true`.
+- **Codex code mode.** In current Codex releases the model calls MCP tools from code-mode `exec` cells. The transcript records those calls as `exec`, with whatever the model's script printed, so a transcript scan cannot attribute a result to Evermatter. Codex documents the transcript as no stable interface for hooks. Codex `PostToolUse` covers "MCP tools called by the model … Includes calls from code mode", and its `tool_response` is the MCP call result.
+- **Stop hook blindness.** The capture hook detects an Evermatter write by the tool name in the transcript (`_episode_call`, `_KB_SERVER`). In Codex code mode it sees only `exec`, so it misses writes the agent made (old debt).
+- **Saved-level mapping.** `hook_cadence_carrier.block` stores a level only for `preference:context` and `preference`, and clears only for `config` or `default` after a successful preference read. `env` and `preference:unavailable` carry nothing.
+- **Plugin hook updates.** Codex requires a new review in `/hooks` when a plugin update changes a bundled script; until then it skips the hooks and warns at startup.
+- **Antigravity CLI and plugins.** The build-plugins page lists `SessionStart`, `PreInvocation`, `PostInvocation` and `Stop` for plugin `hooks.json`, with `PreToolUse` and `PostToolUse`. Every native payload carries `conversationId` and `lastUserInput`. `PostToolUse` carries the tool `result`; MCP calls appear as `call_mcp_tool`. The `Stop` payload carries no assistant text or tool list. `agy plugin install https://github.com/<owner>/<repo>` installs from Git. The portable 1.1.0 format (`UserPromptSubmit`, `PostToolUse` with `tool_result`) is documented for the App v2.39.0+ only.
+- **OpenAI build path.** `cloud_plugins.py` writes `release_notes[provider]` and runs `_validate_openai` for every non-Claude edition.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- A Cloud user of Codex or Antigravity gets automatic recall and capture checks from one install.
+- A Cloud user of Codex or Antigravity gets automatic recall, and the save checks each client's hooks can carry, from one install.
 - The hooks run at the level the person saved.
 - At `maximal`, a person-driven session is asked for an episode without committing code.
 
 **Non-Goals:**
 - The hooks never write memory themselves; the agent authors every save.
 - No change to the ChatGPT directory edition beyond its pointer text.
-- No hook for Antigravity's IDE beyond what its documented hook files support.
+- No per-turn capture reminder on Antigravity, whose Stop payload carries no reply text.
 
 ## Decisions
 
-### D1. How a Cloud hook learns the saved level
+### D1. A PostToolUse hook on the Evermatter tools carries the level and the writes
 
-Chosen: **read the level from the agent's own `read_instructions` reply in the client transcript.**
-- The prompt hook already asks the agent to call `read_instructions` when it lacks the current rules.
-- The hook scans the transcript backwards, under a byte bound, for the newest Evermatter tool result whose `engagement` names a level with a saved-preference source.
-- The hook stores that level through the same `hook_cadence` record, with the same one-day expiry and the same rule that only a saved preference supplies a level.
-- With no such result, today's resolution holds: environment, then config, then default.
+Chosen: one new `PostToolUse` command hook, matched to the Evermatter MCP tools, in every hooked edition (Claude, Codex, Antigravity).
+- It reads the structured tool result, never transcript text: Claude and Codex `tool_response`, Antigravity native `result`.
+- From a `read_instructions` or `memory_settings` result it reads the top-level `engagement` `level` and `source`. It stores a level only for `preference:context` and `preference`, through the existing `hook_cadence` record, with its one-day expiry. It never clears a stored level from a tool result, because `config` or `default` there does not prove the preference read succeeded. The one-day expiry ends a cleared level.
+- From a successful Evermatter write or `save_episode` result it records the write in the session state the Stop hook already reads. That makes the capture reminder and the episode ask see writes made from Codex code mode.
+- The REST session fetch keeps its role where a credentialed lane exists. Precedence is unchanged: environment, stored level, configuration, default.
 
-Alternatives:
-- **Hook-owned Cloud credential**, a second OAuth sign-in for the hook. Rejected: it adds a credential on disk and a second consent flow, for a value the agent already receives.
-- **Server-side cadence**, where the server's recall replies ask for an episode when one is due. This would also reach hookless clients. Rejected for this change: the server cannot see turns that make no call. Deferred as a follow-up for hookless clients.
+Rejected:
+- **Transcript scan**: unreachable in Codex code mode, unattributable, and outside a bounded tail by the next prompt.
+- **Hook-owned Cloud credential**: a second sign-in and a credential on disk for a value the agent already receives.
+- **Server-side cadence in recall replies**: reaches hookless clients, but the server cannot see turns without a call. Kept as a follow-up for hookless clients.
 
-Risk: a page the agent reads could contain text that looks like an `engagement` block. The hook therefore accepts a block only from a tool result whose tool name belongs to the Evermatter server, and never from user or assistant text. A forged level changes only how often a reminder fires, never what is saved.
+### D2. Editions and where they are listed
 
-### D2. Packaging
-
-Chosen: two new editions built from `plugins/cloud/definition.json`.
-
-- **`codex-hooks`**
-  - A Codex plugin with the Cloud MCP server, the skills and `hooks/hooks.json`.
-  - The hook commands run the canonical scripts with `--client codex --activation-mode mcp`, with state under `CLAUDE_PLUGIN_DATA`.
-  - It is listed in the repository's Codex marketplace.
-- **`antigravity`**
-  - An Agent Plugin folder with the Cloud MCP server (`mcp_config.json`), the skills, `hooks.json` and an always-on `rules/AGENTS.md`. It ships as a release asset that the user unpacks into `~/.gemini/config/plugins/` or installs with `agy plugin install <path>`.
-  - The always-on rule carries the per-turn activation contract: the same text the Codex prompt hook injects. A rule loads on every turn on every Antigravity surface, so no per-prompt hook is needed.
-  - `SessionStart` asks for `read_instructions` once. `Stop` carries the capture check and the episode ask, through the same scripts with an Antigravity envelope adapter.
-  - Rejected: per-prompt injection through native `PreInvocation`. It fires per model call, injected steps persist in history, and the plugins page does not list it for plugin hooks.
-
-The `openai` directory edition keeps no hooks. Its readme names the `codex-hooks` edition for Codex users. This matches how the Claude directory edition names the hooked edition.
-
-Alternative: `uvx evermatter@<release> install-hook --cloud`. Rejected as the primary path: it needs a Python package install for a Cloud user. It stays documented for Codex users who do not use plugins.
+- **`codex-hooks`**: a Codex plugin with the Cloud MCP server, the skills and `hooks/hooks.json` (`UserPromptSubmit`, `PostToolUse`, `Stop`, `SessionStart`, `PreCompact`). Commands run the canonical scripts with `--client codex --activation-mode mcp`, keep state under `PLUGIN_DATA`, and carry a `commandWindows` entry (`py -3`). It is listed in the release-synced `substrate-systems/evermatter-plugins` marketplace beside the hooked Claude edition, so a user installs released hook code only.
+- **`antigravity`**: an Agent Plugin folder with `plugin.json`, the Cloud MCP server in `mcp_config.json`, the skills and native `hooks.json`. It is listed in the same marketplace repository and installs with `agy plugin install`.
+  - `PreInvocation` injects the activation text when `lastUserInput` differs from the last input injected for that `conversationId`, so each person turn gets it once. Injected steps persist in history, so the hook injects nothing on later model calls of the same turn.
+  - `PostToolUse` (matcher `call_mcp_tool|mcp_.*`) runs the D1 hook.
+  - `Stop` runs the episode ask from the session state: it counts distinct user inputs and the writes recorded by D1. It does not run the per-turn capture reminder, because the payload carries no reply text to gate on. The activation text already carries the save rule.
+  - No always-on rule: the activation text has one source, the hook script, so the plugin adds no second contract to the instruction-file slot.
+- The `openai` directory edition keeps no hooks and keeps its true "without lifecycle hooks" text. Its readme adds a documentation link for Codex users to the `codex-hooks` edition. This reads the scope's "stops saying 'without lifecycle hooks'" as applying to the package Codex users install, which is `codex-hooks`.
+- The build keys release notes and validation by edition: `_validate_openai` runs only on the `openai` edition.
+- Each hooked edition's getting-started text tells the person to remove an existing Evermatter MCP entry, the directory edition and a local `install-hook --client codex` first, and `install-hook --client codex` skips its hooks when the `codex-hooks` plugin is enabled, as it already does for the Claude plugin.
+- The fallback for Codex users without plugins stays `uvx evermatter@<release> install-hook --client codex --activation-mode mcp`.
 
 ### D3. Episode ask at `maximal`
 
-Chosen: at `maximal`, the episode ask counts substantive turns as well as landings.
-- A substantive turn is one the existing gate already counts: a reply at or over the length threshold, not continued by a Stop hook (`stop_hook_active` false).
-- A hook cannot tell a person's prompt from a harness's, so the bound on repeated asks carries the protection that the landing rule gave autonomous runs. An ask answered without a record doubles the substantive turns needed before the next ask, up to a cap of 24 turns. A successful record resets the count to K.
+Chosen: at `maximal`, the episode ask counts typed person turns as well as landings.
+- A turn counts when its prompt passes `_is_typed_text` (machine envelopes and harness notifications do not) and the Stop is not a Stop-hook continuation.
+- A record that D1 saw, or the transcript shows, resets the count. An ask answered without a record doubles the turns needed before the next ask, up to the cap in `_EPISODE_ASK_PRESETS` for `maximal`. `EVERMATTER_EPISODE_ASK_TURNS` still overrides K.
 - Below `maximal`, the landing rule is unchanged.
 
-Why only `maximal`: the landing rule protects autonomous runs from repeated blocks, and the person who chose `maximal` asked for more prompting.
+Why only `maximal`: the landing rule protects autonomous runs, and the person who chose `maximal` asked for more prompting.
 
 ## Risks / Trade-offs
 
-- [Codex marketplace plugins might not run bundled hooks in some versions] → The proof runs the shipped install on Codex 0.179.0. The documented `install-hook` path stays as a fallback.
-- [Antigravity plugin hooks may differ by surface] → The always-on rule carries the per-turn contract on every surface; the hooks add only the session-start ask and the Stop checks.
-- [An unattended run at `maximal` gets asked for episodes it never records] → The doubling bound in D3 caps the cost at a few extra turns per run.
-- [Transcript scan cost] → The scan reads at most a fixed tail of the transcript, on the prompt hook only.
+- [Codex CLI marketplace installs might not run plugin hooks] → A spike on Codex 0.179.0 checks this before any build. If they do not run, the Codex path becomes the documented `install-hook` command and the edition ships for Codex desktop only.
+- [Codex re-trust after each hook script update] → The readme and the setup text say to re-trust in `/hooks` after updates. The proof includes an update step.
+- [Antigravity OAuth] → Antigravity registers dynamically and needs its redirect URIs accepted. A task checks the Cloud authorization server against them before release.
+- [An unattended run at `maximal` gets asked for episodes it never records] → The doubling bound and the typed-turn gate cap the cost.
 
 ## Migration Plan
 
-New editions only. Existing installs keep working. Undo by removing the editions from the build and the marketplace.
+New editions only. Existing installs keep working; the getting-started text names what to remove first. Undo by removing the editions from the build and the marketplace.
 
 ## Open Questions
 
-None blocking. The real-client Antigravity run needs an Antigravity install with the operator's sign-in.
+None blocking. Real-client runs need operator steps: a signed-in Codex home for proofs, a Cloud test account grant for the pre-merge run, and an Antigravity install with sign-in.
