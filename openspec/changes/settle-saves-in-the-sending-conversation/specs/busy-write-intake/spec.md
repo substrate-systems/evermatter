@@ -1,32 +1,3 @@
-## ADDED Requirements
-
-### Requirement: A file-backed append is refused at the call for its fields
-
-An `add_record` append to a file-backed collection whose declaration the check reads SHALL be refused before queueing for an undeclared field without `new_fields` and for a missing required field, naming each, and the save SHALL be kept. An `edit_record` update SHALL NOT be refused for a missing required field. The queue-mark rule of "The declared value check queues the save when it cannot be certain" SHALL hold.
-
-#### Scenario: An append with an undeclared field is refused at once
-
-- **WHEN** an owner sends an `add_record` append to a file-backed collection with a field that its declaration lacks and no `new_fields` for it
-- **THEN** the call is refused naming the field, with a kept reference
-
-#### Scenario: An append with a missing required field is refused at once
-
-- **WHEN** an owner sends an `add_record` append to a file-backed collection without a required field
-- **THEN** the call is refused naming the field, with a kept reference
-
-#### Scenario: A partial update is not refused for a missing required field
-
-- **WHEN** an owner sends an `edit_record` update whose `changes` omit a required field
-- **THEN** the call is not refused for that field
-
-#### Scenario: A field that a queued save adds is not refused
-
-- **WHEN** an open save adds a field through `new_fields` or a revise
-- **AND** an owner sends an `add_record` append that sets that field
-- **THEN** the append is not refused for that field
-
-
-
 ## MODIFIED Requirements
 
 ### Requirement: A failed save is named on its sender's next owner reply

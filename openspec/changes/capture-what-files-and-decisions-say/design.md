@@ -16,7 +16,7 @@ A title from `title` or `description` counts as set by capture, and the sidecar 
 
 ### A domain on every save tool, landing where the settings read it
 
-`create_note` and `save_evidence` take `domain`, as `save_source` does. The key lands in the page's `topics`, the field that the capture and recall settings read (`vocabulary_topics.page_domain_origins`), so the person's per-domain settings reach the save. Task 1.1 checks whether `save_source` writes `topics` today and makes it do so.
+`create_note` and `save_evidence` take `domain`, as `save_source` does. The key lands in the page's `topics`, the field that the capture and recall settings read (`vocabulary_topics.page_domain_origins`), so the person's per-domain settings reach the save. Task 1.1 checks whether `save_source` writes `topics` today and makes it do so. `save_source` keeps its `domain` field too, because it places the Source and `find_types` reads it; `topics` is what the settings read. A comment at the write says why both stay.
 
 A key that the registry lacks is registered on first use, and a near miss of a registered key is a warning that names the registered key, both as `save_source` does today. The vocabulary stays open, and the person never has to manage it. The shared resolver is not changed.
 
@@ -37,9 +37,9 @@ No new argument: the edge is the existing same-page supersession.
 
 The supersession reference keeps its rule for claims: a refuted claim keeps its verdict and is not superseded. It adds that a decision, rule or plan that the person replaces is superseded on its own page. The capture check names standing choices, not "conclusions".
 
-### Files bring their rows through the reply
+### Files bring their row through the reply
 
-The `save_evidence` reply lists up to three collections whose declared `claims` (tags, terms, entity types, evidence kinds; `structured_collections.py`) match the file, as `record_candidates`, with the line "If the file shows a row for one of these, add it now with add_record". Matching uses the same claims routing that recall uses, with its score floor; a file that matches no collection's claims lists none. Collections declare no domain or project, so those cannot select them. No list of kinds lives in code. The capture skill says the same in its file step.
+The `save_evidence` reply names at most one collection that the file may hold a row for, as `record_candidates`, with the line "If the file shows a row for this collection, add it now with add_record". A collection that declares `claims` is chosen by the claims routing that recall uses (`collection_claims.route`), which returns one winner or none. An automatic collection declares no claims (`automatic_collection.py` refuses them), so its title and field names go through the same normaliser and coverage floor; the higher of the two wins. A file that matches nothing names none. No list of kinds lives in code.
 
 ### A named place is part of its event
 
@@ -58,5 +58,4 @@ Then the read-only recall measurement that found the Evidence gap runs again wit
 
 ## Risks
 
-- A near-miss domain is refused where it used to be registered as a near duplicate. The refusal names the key to send.
 - Each save with the `standing` trait runs one bounded retrieval within its shared subject (three candidates). The cost is a recall-sized query on a minority of saves.

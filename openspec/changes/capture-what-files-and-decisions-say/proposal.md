@@ -15,7 +15,7 @@ The decision is where the server helps and where the agent judges. A durable spe
 - **Evidence says what it shows.** For one file, `save_evidence` takes a `title`; without one, the first sentence of `description` is the title. Several files in one call keep their names.
 - **Every save tool takes a domain.** `create_note` and `save_evidence` take a `domain`, as `save_source` does, and it lands where the per-domain settings read it. New keys register and near misses warn, as today.
 - **A save can replace an earlier decision.** When a save holds a standing choice, its reply lists up to three earlier ones in force on the same domain, project or topic. The agent supersedes the earlier unit on its own page with `edit_note`, which recall already reads, or names the candidate to the person when that page is not writable or the replacement is unsure. The supersession reference says that a decision or rule that the person replaces is superseded, while a refuted claim keeps its verdict.
-- **A file can bring its row.** The `save_evidence` reply lists up to three collections whose declared claims match the file, so the agent adds the row in the same turn.
+- **A file can bring its row.** The `save_evidence` reply names at most one collection that the file may hold a row for, including collections an agent created, so the agent adds the row in the same turn.
 - **A named place stays with its event.** The capture skill keeps a named venue as part of the event's row or note.
 
 Out of scope: rewriting existing Evidence titles, domains or supersession edges. Each needs the owner's own review.

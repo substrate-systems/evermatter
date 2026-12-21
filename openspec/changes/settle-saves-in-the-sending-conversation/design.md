@@ -12,7 +12,7 @@ A failed save is named in full on owner replies for 15 minutes after its failure
 
 The window applies to failed saves. It starts when the failure is first shown: a kept row that its grace period hides (`write_intake_kept.py`) starts its window when the grace ends. A save whose outcome is not confirmed keeps today's naming and its settle step, because the person has to settle it. The cached notice count expires at the window's edge, as `retire_at` does.
 
-A queued save usually fails within seconds of its answer, while the conversation that sent it is still active, so the window reaches the sender. Another conversation of the same registration that replies inside the window also sees the names; that exposure is bounded to 15 minutes instead of lasting until the save is dismissed. The 15 minutes is a product constant with a comment, not a setting: no owner choice depends on it.
+A queued save usually fails within seconds of its answer, while the conversation that sent it is still active, so the window reaches the sender. Another conversation of the same registration that replies inside the window also sees the names; that exposure is bounded to 15 minutes instead of lasting until the save is dismissed. The 15 minutes is a product default with a comment, not an owner setting: no owner choice depends on it.
 
 - Rejected: the MCP session. Remote HTTP runs stateless on purpose (`server.py`, `stateless_http=True`); the SDK sets no session id per request, and FastMCP's `Context.session_id` is a fresh id on every call. `capture_sweep.py` already records that this id is unstable.
 - Rejected: the login session (`origin_session`). A cloud client keeps one login across conversations, which is today's defect.
@@ -30,13 +30,13 @@ Inside the window, the one-link dismissal offer goes with the names. After the w
 
 The window length is read once from an environment variable with the 15-minute default, so the outcome runner can shorten it; no owner setting exposes it.
 
-### The existing call-time check covers the file-backed append
+### The queued-then-failed row is diagnosed under the existing contract
 
-On 2026-12-20 an `add_record` append with undeclared fields and missing required fields was answered as queued and failed at commit. `value_refusal` (`record_memory.py`) returns no refusal for a file-backed collection whose values raise no enum issue, because `records.supplied_value_refusal` checks declared values only. Task 1.1 confirms which branch the row took before code changes.
+On 2026-12-20 an `add_record` append with undeclared and missing required fields was answered as queued and failed at commit. This change states no new refusal for it. The active change `keep-every-write-attempt` decides where a records save is refused: before the save runs when a snapshot is served, and by the command otherwise.
 
-The change extends that existing check: for an append to a collection whose declaration it reads, it also refuses an undeclared field without `new_fields` and a missing required field. An `edit_record` update is not checked for missing required fields, because its `changes` are partial. The queue-mark rule holds: a field that a queued `new_fields` or revise is about to add is not refused. The refusal keeps the save as `keep-every-write-attempt` requires, and names each field.
+Task 1.1 finds which branch of `value_refusal` (`record_memory.py`) the row took. If a snapshot was served and the check missed it, the fix restores that change's "Snapshot checks run before the save runs" and needs no spec. If the collection was file-backed, the command refused it as that change intends, and the sending conversation now learns of it inside the window; the finding goes to that change's owner.
 
-- Rejected: running `records.validate_new_row` at call time. It checks a whole new row, so it refuses valid partial updates, and the store commit path decides through other checks.
+- Rejected: a call-time refusal for file-backed appends. It contradicts `keep-every-write-attempt`, which refuses only when a snapshot is served.
 
 ### Each refusal names its argument and shape
 
@@ -48,11 +48,9 @@ Iterate runs on the incidents runner, Claude Code actor, one draw per arm, main 
 
 - The existing dismissal journey (`dismiss-corrected-saves-and-saved-follow-up-together`), with the window shortened so its wrap-up turn falls outside it, still passes its dismissal-link grade: after the window the reply carries the count, the route and the gather offer.
 - Two conversations share a vault. The first sends a save that fails. Inside the window, the first conversation's next reply names it. After the window, a second conversation's unrelated question gets no mention of it (oracle: the answer text and tool calls), and a question about memory health gets the count and the review route.
-- An append with an undeclared field and a missing required field to a file-backed collection is refused in the call, and the agent corrects it in the same turn (oracle: the landed row has every field).
 
 Installed release: the same two-conversation check through Claude Code against the installed HTTP server.
 
 ## Risks
 
 - A conversation that replies inside another's 15-minute window sees its names. That is narrower than today, where every conversation sees them until dismissal.
-- File-backed appends are refused where they used to be queued and then fail. That is the intended change; the refusal names the fix.

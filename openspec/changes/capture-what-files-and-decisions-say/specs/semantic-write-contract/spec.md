@@ -62,21 +62,26 @@ When a `create_note` or `add_observation` save's category carries the registry t
 - **WHEN** the agent receives `possible_supersedes` and the new decision does not replace the old
 - **THEN** the agent supersedes nothing and both stay in force
 
-### Requirement: A file save lists the collections its row may belong to
+### Requirement: A file save names the collection its row may belong to
 
-The `save_evidence` reply SHALL list up to three collections whose declared `claims` (tags, terms, entity types, evidence kinds) match the file, as `record_candidates`, with the line "If the file shows a row for one of these, add it now with add_record". Matching SHALL use recall's claims routing and its score floor. A file that matches no collection's claims SHALL get none. No list of kinds of file or row SHALL live in code.
+The `save_evidence` reply SHALL name at most one collection the file may hold a row for, as `record_candidates`, with the line "If the file shows a row for this collection, add it now with add_record". A collection with `claims` SHALL be chosen by `collection_claims.route`. An automatic collection, which declares none, SHALL be matched by title and field names through the same normaliser and coverage floor. The higher match SHALL win; no match names none. No list of kinds SHALL live in code.
 
-#### Scenario: A meal photo lists the collection whose claims match it
+#### Scenario: A meal photo names the collection whose claims match it
 
 - **WHEN** an agent saves a photo with a description of a meal and a meals collection declares claims that match it
-- **THEN** the reply carries `record_candidates` naming that collection and the line to add the row now
+- **THEN** the reply carries `record_candidates` naming that one collection and the line to add the row now
 
-#### Scenario: A file that matches no claims lists nothing
+#### Scenario: An automatic collection is matched by its title and fields
 
-- **WHEN** an agent saves a file that matches no collection's declared claims
+- **WHEN** an agent saves a file and an automatic collection that the agent created has a title and field names that match it above the coverage floor
+- **THEN** the reply carries `record_candidates` naming that collection
+
+#### Scenario: The higher match wins
+
+- **WHEN** a collection with claims and an automatic collection both match the file
+- **THEN** the reply names only the one with the higher score
+
+#### Scenario: A file that matches nothing names none
+
+- **WHEN** an agent saves a file that matches no collection's claims, title or field names above the floor
 - **THEN** the reply carries no `record_candidates`
-
-#### Scenario: A collection below the score floor is not listed
-
-- **WHEN** a collection's claims match the file below recall's score floor
-- **THEN** the reply does not list it
