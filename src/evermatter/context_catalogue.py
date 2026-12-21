@@ -672,16 +672,11 @@ class ContextCatalogue:
         conn = self._connect()
         if conn is None:
             return {}
-        if paths is None:
-            return {str(path): str(reason) for path, reason in conn.execute("SELECT path, reason FROM pending")}
-        wanted = sorted(set(paths))
-        pending = {}
-        for start in range(0, len(wanted), SQL_VARIABLE_CHUNK):
-            chunk = wanted[start : start + SQL_VARIABLE_CHUNK]
-            pending.update(conn.execute(
-                f"SELECT path, reason FROM pending WHERE path IN ({', '.join('?' * len(chunk))})", chunk,
-            ))
-        return pending
+        wanted = None if paths is None else sorted(set(paths))
+        return {
+            str(path): str(reason)
+            for path, reason in _selected(conn, "SELECT path, reason FROM pending", "path", wanted)
+        }
 
     def has_pending_below(self, folder: str) -> bool:
         """Whether the path index owes any entry under this folder."""
