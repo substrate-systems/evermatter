@@ -185,6 +185,6 @@ what it exercises.
   to `agreed_undated`. Proof: the release notes name the move.
 - [ ] 12.3 Archive this change with `openspec archive`, and run the strict gate before and after. Proof: the gate
   passes both times and `openspec/specs` holds the new requirements.
-- [ ] 12.4 After release, the owner session adds `vault_owner` or `vault_owner_default` to each plan that holds the
+- [x] 12.4 After release, the owner session adds `vault_owner` or `vault_owner_default` to each plan that holds the
   owner's follow-ups, with `plans.revise`. This is vault data, not repository work. Proof: after the revise, read
   each such plan's items, and check that the next recall's count and `gaps` match what those items hold.
