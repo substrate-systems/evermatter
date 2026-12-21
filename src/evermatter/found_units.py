@@ -113,6 +113,8 @@ def _compile(
         admitted, basis = session_units.admit(
             root, caller, paths, lambda _page: True,
             units=lambda unit: context_refs.stored(unit.unit_ref) in wanted, include_entities=True,
+            # The fixed walk limit cut found on cold reads well inside found's own budget.
+            replacement_seconds=request_budget.found_seconds(),
         )
         state_lines = {
             (state.get("path"), state.get("statement"))

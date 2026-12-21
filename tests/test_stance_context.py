@@ -496,13 +496,13 @@ def test_replacement_lookup_refuses_a_graph_newer_than_the_admitted_page(stance_
         lexstore.ensure_fresh(root)
         _built(root).close()
 
-    def publish_revision(root, predecessors):
+    def publish_revision(root, predecessors, **kwargs):
         nonlocal published
         if not published and any(path == predecessor for path, _ in predecessors.values()):
             with ThreadPoolExecutor(max_workers=1) as writer:
                 writer.submit(write_revision, root).result(timeout=30)
             published = True
-        return lookup(root, predecessors)
+        return lookup(root, predecessors, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(unit_corrections, "replaced_units", publish_revision)

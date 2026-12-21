@@ -95,7 +95,7 @@ def admit(
     root: Path, caller: Any, paths: Iterable[str], accepts: Callable[[Any], bool],
     units: Callable[[Any], bool] | None = None,
     *, release_groups: Mapping[str, str] | None = None, keep_unproven: bool = False, with_pairs: bool = False,
-    include_entities: bool = False,
+    include_entities: bool = False, replacement_seconds: float | None = None,
 ) -> tuple[tuple[working_set.LaneItem, ...], lifecycle_statuses.Basis] | Admitted:
     """The units that pass unit admission, from the pages `accepts` takes and, when given, the units `units` takes.
 
@@ -109,6 +109,7 @@ def admit(
     pairs that `annotate` resolved. Either choice returns an `Admitted`. Replacement is a fact between two units of any kind, and `units` decides
     only what is returned in `items`. A unit it leaves out therefore still takes part in currency when it replaced a
     unit that `units` takes and, for `with_pairs`, when such a unit replaced it; its pair then carries it.
+    `replacement_seconds` bounds that walk in place of `unit_corrections.REPLACEMENT_SECONDS`.
     """
     candidates: dict[str, list[working_set.LaneItem]] = {}
     guards = {}
@@ -223,7 +224,7 @@ def admit(
         if (ordering := basis.ordering(item.lifecycle, path=item.path)) is not None and ordering.live
     }
     try:
-        replaced = unit_corrections.replaced_units(root, predecessors)
+        replaced = unit_corrections.replaced_units(root, predecessors, seconds=replacement_seconds)
     except working_set_currency.CurrencyTimedOut:
         if keep_unproven:
             return answer(current, REPLACEMENTS_UNPROVEN)

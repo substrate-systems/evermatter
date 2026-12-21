@@ -332,14 +332,20 @@ def discover(
             conn.close()
 
 
-def replaced_units(root: Path, predecessors: Mapping[str, tuple[str, str]]) -> frozenset[str] | None:
+def replaced_units(
+    root: Path, predecessors: Mapping[str, tuple[str, str]], *, seconds: float | None = None,
+) -> frozenset[str] | None:
     """The exact replaced keys, or None when the current graph cannot prove coverage.
 
-    Raises `CurrencyTimedOut` when the walk ran out of time, so a caller can report a stop apart from a failure.
+    The walk may take `seconds` from its start, `REPLACEMENT_SECONDS` when not given; a bound budget's nearer
+    deadline still wins. Raises `CurrencyTimedOut` when the walk ran out of time, so a caller can report a stop
+    apart from a failure.
     """
     if not predecessors:
         return frozenset()
-    found = discover(root, (), replacement_nodes=predecessors, deadline=request_budget.now() + REPLACEMENT_SECONDS)
+    # Read at call time, not as a default argument, so a change to the module's bound takes effect.
+    limit = REPLACEMENT_SECONDS if seconds is None else seconds
+    found = discover(root, (), replacement_nodes=predecessors, deadline=request_budget.now() + limit)
     if found.get("replaced") is None:
         # The caller serves its whole block as unavailable; the status names the cause: time, graph currency or a cut lookup.
         log.warning("replacement coverage unproven: %s", found["status"])

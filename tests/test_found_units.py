@@ -1,6 +1,7 @@
 """A recall finds text on an unrelated page, with its source and the limits of the search."""
 
 import asyncio
+import time
 from pathlib import Path
 
 import pytest
@@ -205,6 +206,43 @@ def test_a_recall_cut_before_its_leads_says_it_did_not_finish_beside_found_entri
     assert packet["next_action"]["tool"] == "search_memory"
 
 
+def _slow_replacement_walk(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[float]:
+    """Each replacement walk spends `seconds` before it reads the graph, as a cold first read can."""
+    walks: list[float] = []
+    walk = epistemic_graph.GraphView.replaced_units
+
+    def slow_walk(view, *args, **kwargs):
+        walks.append(seconds)
+        time.sleep(seconds)
+        return walk(view, *args, **kwargs)
+
+    monkeypatch.setattr(epistemic_graph.GraphView, "replaced_units", slow_walk)
+    return walks
+
+
+def test_a_replacement_walk_past_the_fixed_walk_limit_still_serves_found_within_its_window(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cold walk slower than the other blocks' fixed walk limit once cut found well inside found's own window."""
+    _page(vault, "Garden fence", body=f"- [constraint] {MATERIAL} (2026-03-15) ^material\n")
+    # Only found walks, so the rule it serves is not served by another block first.
+    _write(
+        vault, "Knowledge Base/_Schema/activation-conventions.yaml",
+        "schema_version: 1\nbudgets:\n  positions_max_chars: 0\n  standing_rules_max_chars: 0\n",
+    )
+    _ready(vault)
+    walk = 3 * unit_corrections.REPLACEMENT_SECONDS
+    # A window far longer than the walk keeps the time spent before the walk out of the outcome.
+    monkeypatch.setattr(request_budget, "found_seconds", lambda: 10 * walk)
+    walks = _slow_replacement_walk(monkeypatch, walk)
+
+    block = _recall_over_mcp(monkeypatch, TURN)["found"]
+
+    assert walks
+    assert block["search"] == "words"
+    assert any(item["text"] == MATERIAL for item in block["rules"])
+
+
 @pytest.mark.parametrize("failure", ["skip", "words_read_cut", "admission_cut", "replacement_walk_cut", "rank_fault"])
 def test_search_failure_or_cut_leaves_the_map_and_distinguishes_the_cause(
     vault: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
@@ -230,8 +268,8 @@ def test_search_failure_or_cut_leaves_the_map_and_distinguishes_the_cause(
 
         monkeypatch.setattr(session_units, "admit", stop_admission)
     elif failure == "replacement_walk_cut":
-        # The walk's own time limit is a stop for lack of time, as the request deadline is.
-        monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 0)
+        # A walk that outlasts found's whole window is a stop for lack of time, as the request deadline is.
+        _slow_replacement_walk(monkeypatch, request_budget.found_seconds())
     else:
         def failed_rank(*args):
             raise RuntimeError("test rank failure")
