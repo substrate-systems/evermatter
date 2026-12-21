@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -233,6 +235,8 @@ def test_a_failure_of_older_bytes_never_ends_the_job_of_the_current_original(vau
     assert "decoder failed" not in page and "processing_state: pending" in page
     waiting = store.get(job.id)
     assert waiting is not None and waiting.state == media_jobs.PENDING and waiting.do_ocr
+    with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
+        ledger.execute("UPDATE jobs SET retry_at = NULL")  # the wait before the next claim has passed
     if original == "unreadable":
         binary.write_bytes(b"first pdf bytes")  # the original is back, as a sync restores it
     monkeypatch.setattr(extract, "extract_text", lambda path, **_kwargs: extract.ExtractResult(
@@ -242,6 +246,47 @@ def test_a_failure_of_older_bytes_never_ends_the_job_of_the_current_original(vau
     page = sidecar.read_text(encoding="utf-8")
     current = "second pdf bytes" if original == "replaced" else "first pdf bytes"
     assert f"Read from {current}." in page and "processing_state: completed" in page
+
+
+@pytest.mark.parametrize("original", ["replaced", "unreadable"])
+def test_an_original_that_changes_under_every_run_ends_its_job_failed_on_the_page(vault, monkeypatch, original):
+    """Defect: a result whose original changed, or could not be read, sent its job back at once, with no wait and no
+    bound, so the page said pending for good. Each return must wait, and after the last one the page and the job must
+    say that the job failed, and why."""
+    stored = preserve.preserve_bytes(
+        vault, scope="Rental", category="documents", filename="lease.pdf", data=b"pdf bytes 0"
+    )
+    binary, sidecar = vault / stored.path, vault / stored.sidecar_path
+    store = media_jobs.MediaJobStore(vault)
+    store.enqueue(media_jobs.MediaJob(binary_path=binary, sidecar_path=sidecar, media_type="pdf"))
+    monkeypatch.setattr(extract, "extract_text", lambda path, **_kwargs: extract.ExtractResult(
+        text=f"Read from {Path(path).read_bytes().decode()}.", media_type="pdf", engine="test"))
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+
+    for run in range(1, media_jobs.STALE_RESULT_RETURNS + 2):
+        assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1) == 0
+        if original == "replaced":
+            binary.write_bytes(f"pdf bytes {run}".encode())  # a sync rewrites the file after each read
+        else:
+            binary.unlink()
+        worker._drain_parent_results()
+        if original == "unreadable":
+            binary.write_bytes(b"pdf bytes 0")
+        [job] = media_jobs.status(vault)["jobs"]
+        if run > media_jobs.STALE_RESULT_RETURNS:
+            break
+        assert (job["state"], job["attempts"]) == (media_jobs.PENDING, run)
+        assert "processing_state: pending" in sidecar.read_text(encoding="utf-8")
+        with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
+            [(retry_at,)] = ledger.execute("SELECT retry_at FROM jobs").fetchall()
+            assert retry_at is not None and retry_at > time.time()
+            ledger.execute("UPDATE jobs SET retry_at = NULL")  # the wait before the next claim has passed
+
+    reason = media_jobs.STALE_ORIGINAL_CHANGED if original == "replaced" else media_jobs.STALE_ORIGINAL_UNREADABLE
+    assert (job["state"], job["attempts"], job["error"]) == (media_jobs.FAILED, run, reason)
+    page = sidecar.read_text(encoding="utf-8")
+    assert "processing_state: failed" in page and reason in page and "Read from" not in page
+    assert store.pending_result_count() == 0
 
 
 def test_invalid_yaml_never_matches_another_invalid_evidence_version(vault, monkeypatch):

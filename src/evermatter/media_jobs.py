@@ -838,9 +838,11 @@ RETRY_FIRST_SECONDS = 60
 RETRY_LIMIT_SECONDS = 15 * 60
 #: The wait before a returned row's next claim, in SQL: doubles with each return up to the limit.
 _RETRY_WAIT_SQL = f"MIN({RETRY_LIMIT_SECONDS}, {RETRY_FIRST_SECONDS} * (1 << MIN(returns, 4)))"
-#: How many times a media result whose page changed, or could not be read, before the parent published it sends its
-#: job back to the queue. Such a return spends the job's attempt, so `attempts` counts these runs and no return of
-#: another kind (a hydration return refunds its attempt). Then the job fails, and the page shows why.
+#: How many times a media result that cannot publish as it is sends its job back to the queue: its page or its
+#: original changed, or could not be read, before the parent published it, or the transcript that supplied its text
+#: changed. Each such return waits out the retry wait and spends the job's attempt, so `attempts` counts these runs
+#: and no return of another kind (a hydration return refunds its attempt). Then the job fails, and the page shows why
+#: where it can (`stale_returns_spent`).
 STALE_RESULT_RETURNS = 3
 #: The code that starts the error of every media result that ended stale, in this release and earlier ones
 #: (`stale media result: <why>`). Readers match this code, never the words after it (`is_stale_result_error`), so a
@@ -848,6 +850,9 @@ STALE_RESULT_RETURNS = 3
 STALE_RESULT_CODE = "stale media result"
 STALE_SIDECAR_UNREADABLE = f"{STALE_RESULT_CODE}: the sidecar could not be read"
 STALE_SIDECAR_CHANGED = f"{STALE_RESULT_CODE}: the sidecar kept changing while it was processed"
+STALE_ORIGINAL_UNREADABLE = f"{STALE_RESULT_CODE}: the original could not be read"
+STALE_ORIGINAL_CHANGED = f"{STALE_RESULT_CODE}: the original kept changing while it was processed"
+STALE_SUPPLY_CHANGED = f"{STALE_RESULT_CODE}: the transcript that supplied this text kept changing"
 STALE_RESULT_ACTION = "retry media processing"
 #: A failed extraction job that a stale result ended, with no result left to publish; its one parameter is
 #: `_STALE_RESULT_PATTERN`. The start scan runs it again while its page still waits for text.
@@ -870,8 +875,11 @@ _NEEDS_HYDRATION = (
     "(pinned = 0 AND EXISTS (SELECT 1 FROM media_cache WHERE media_cache.binary_rel = {key} "
     "AND media_cache.evicted = 1))"
 )
-# Claimed but unfinished jobs whose original the worker hydrated at the claim.
-_HYDRATED_CLAIMS = "SELECT COUNT(*) FROM jobs WHERE hydrated = 1 AND pinned = 1"
+# Claimed but unfinished jobs whose original the worker hydrated at the claim, and those whose result still holds the
+# hydrated original until it is published (`media_store._JOB_PINS`), so waiting results cannot pile up copies. Each
+# OR term names `hydrated = 1`, so both seek (the pinned index and the results' rowids) rather than scan every copy.
+_HYDRATED_CLAIMS = ("SELECT COUNT(*) FROM jobs WHERE hydrated = 1 AND pinned = 1 "
+                    "OR hydrated = 1 AND id IN (SELECT job_id FROM media_job_results)")
 
 
 def _extraction_stage(media_types: Collection[str]) -> tuple[str, tuple[str, ...]]:
@@ -2821,6 +2829,7 @@ class MediaJobStore:
         keep_ocr: bool = False,
         ocr_complete: bool = False,
         queue_match: bool = False,
+        retry_reason: str | None = None,
     ) -> bool:
         """CAS-remove a published result, retaining only stages the child did not own.
 
@@ -2829,6 +2838,8 @@ class MediaJobStore:
         claim's CLIP stage, and comes after its OCR stage like an extraction result does.
         `queue_match` queues the comparison of the published text in this same transaction, so a
         published text is never left without it (`transcript_links`); a links result ends that stage.
+        `retry_reason` says the kept stages run again because this result could not end them: the job waits out the
+        retry wait, as `return_result_for_retry` sets it, and keeps the attempt it spent (`STALE_RESULT_RETURNS`).
         """
         conn = self._connect()
         try:
@@ -2867,8 +2878,10 @@ class MediaJobStore:
                     keep_request = bool(remaining_ocr) and result.kind != "extraction"
                     changed = conn.execute(
                         """
-                        UPDATE jobs SET do_ocr = ?, do_clip = ?, do_match = ?, state = 'pending', pinned = 0, returns = 0,
-                            retry_at = NULL, last_error = NULL,
+                        UPDATE jobs SET do_ocr = ?, do_clip = ?, do_match = ?, state = 'pending', pinned = 0,
+                            returns = CASE WHEN ? IS NULL THEN 0 ELSE returns + 1 END,
+                            retry_at = CASE WHEN ? IS NULL THEN NULL ELSE ? + """ + _RETRY_WAIT_SQL + """ END,
+                            last_error = ?,
                             reprocess = CASE WHEN ? THEN reprocess ELSE 0 END,
                             language = CASE WHEN ? THEN language ELSE NULL END,
                             language_mode = CASE WHEN ? THEN language_mode ELSE NULL END,
@@ -2881,6 +2894,10 @@ class MediaJobStore:
                             remaining_ocr,
                             remaining_clip,
                             remaining_match,
+                            retry_reason,
+                            retry_reason,
+                            time.time(),
+                            retry_reason[:1000] if retry_reason else None,
                             keep_request,
                             keep_request,
                             keep_request,
@@ -4229,6 +4246,11 @@ def _runtime_block_action(error: str | None) -> str | None:
     """The action for a `last_error` that a start without a media runtime wrote, else None."""
     code, colon, _message = (error or "").partition(":")
     return RUNTIME_BLOCK_ACTIONS.get(code) if colon else None
+
+
+def stale_returns_spent(job: MediaJob) -> bool:
+    """Whether `job` has used its `STALE_RESULT_RETURNS`, by the limit that `return_result_for_retry` applies."""
+    return job.attempts > STALE_RESULT_RETURNS
 
 
 def is_stale_result_error(error: str | None) -> bool:

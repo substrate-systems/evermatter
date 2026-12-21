@@ -4321,8 +4321,12 @@ def read_original_bytes(vault: Path, path: str, *, max_bytes: int | None = None)
 EVICTED, KEPT, PRUNED, UNAVAILABLE = "evicted", "kept", "pruned", "unavailable"
 # A unit that needed the vault boundary found it busy (`STORE_BUSY_CODE`): ordinary contention.
 BUSY = "busy"
-# A claimed job keeps its original until it completes, fails or is blocked (D3, M4).
-_JOB_PINS = "jobs.pinned = 1 AND jobs.state IN ('pending', 'running')"
+# A claimed job keeps its original until it completes, fails or is blocked (D3, M4), and a job whose result waits to
+# publish keeps it, whatever its state, until that result is published or dropped: the publication reads the original
+# again, and one it cannot read sends the job back to fetch it. The second clause is a rowid lookup per result, so a
+# pin read still visits only the pinned jobs and the few waiting results.
+_JOB_PINS = ("(jobs.pinned = 1 AND jobs.state IN ('pending', 'running') "
+             "OR jobs.id IN (SELECT job_id FROM media_job_results))")
 _PINNING_JOB = f"SELECT 1 FROM jobs WHERE jobs.binary_rel = ? AND {_JOB_PINS}"
 
 

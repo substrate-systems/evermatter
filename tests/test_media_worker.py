@@ -483,6 +483,9 @@ def test_parent_requeues_changed_binary_after_failure_result(
     assert store.pending_result_count() == 0
     requeued = store.get(claimed.id)
     assert requeued is not None and requeued.state == media_jobs.PENDING and requeued.do_ocr
+    assert store.claim_next() is None  # the job waits out the retry wait before it runs again
+    with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
+        ledger.execute("UPDATE jobs SET retry_at = NULL")  # the wait before the next claim has passed
     fresh = store.claim_next()
     assert fresh is not None and fresh.claim_revision > claimed.claim_revision
 

@@ -1388,6 +1388,46 @@ def test_a_start_finishes_an_extraction_that_a_stale_result_failed_behind_a_pend
     assert "Words read from the report." in page and "processing_state: completed" in page
 
 
+def test_a_failure_waiting_to_publish_keeps_its_original_under_pressure(vault: Path, selected_store, monkeypatch):
+    """Defect: eviction removed the original that a failed job's result still waited to publish against. The parent
+    could not read it, set the page to pending and queued the job again with no wait, and every later run fetched the
+    original back and failed the same way. The original must stay until the result is published."""
+    import base64
+    import os
+
+    from evermatter import (
+        extract,
+        media_jobs,
+        media_processing,
+        media_store,
+        media_worker,
+        preserve,
+    )
+
+    ledger = media_jobs.MediaJobStore(vault)
+    report = vault / preserve.preserve(vault, scope="Test", category="documents", filename="report.pdf",
+                                       content_base64=base64.b64encode(b"damaged pdf bytes").decode()).path
+    sidecar = report.with_name(report.name + ".md")
+    media_processing.reconcile_media(vault, report)
+    _offload(vault, report)
+    assert media_store.evict(vault, report)  # the run fetches the original back from the store
+
+    def damaged(*_args, **_kwargs):
+        raise RuntimeError("corrupt container")
+
+    monkeypatch.setattr(extract, "extract_text", damaged)
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+    assert ledger.pending_result_count() == 1
+    monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 9_000, report))
+    assert media_store.evict_to_target(vault) == 0  # the failure still waits to publish against these bytes
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+
+    failed = ledger.get_by_binary(report)
+    assert (failed.state, failed.attempts) == (media_jobs.FAILED, 1) and "corrupt container" in failed.last_error
+    assert "corrupt container" in sidecar.read_text(encoding="utf-8")
+    assert media_store.evict_to_target(vault) == 1  # published, the failure holds the original no longer
+
+
 def test_hydration_reservation_bounds_concurrency(vault: Path, selected_store, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor

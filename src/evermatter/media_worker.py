@@ -477,6 +477,8 @@ def _hydration_outcome(error: Exception) -> _ProcessOutcome:
 #: (`_OFFLOAD_WAIT`), or it fails (`_OFFLOAD_FAIL`).
 _OFFLOAD_WAIT = "wait"
 _OFFLOAD_FAIL = "fail"
+# What a page says, and a waiting job records, while its original changed under a result that was computed from it.
+_ORIGINAL_CHANGED = "media identity changed"
 
 
 def _offload_disposition(error: BaseException) -> str:
@@ -491,6 +493,11 @@ def _offload_disposition(error: BaseException) -> str:
     if isinstance(error, OpError) and error.code in _TRANSIENT_OPERATION_CODES:
         return _OFFLOAD_WAIT
     return _OFFLOAD_FAIL
+
+
+def _stale_original_reason(identity: object | None) -> str:
+    """Why a result of an original that changed, or that `identity` None says cannot be read, ended stale."""
+    return media_jobs.STALE_ORIGINAL_UNREADABLE if identity is None else media_jobs.STALE_ORIGINAL_CHANGED
 
 
 def _content_digest(path: Path) -> str | None:
@@ -3539,15 +3546,18 @@ class MediaWorker:
         from . import media_processing
 
         if binary_changed:
-            # A result of bytes that the original no longer holds, or that cannot be read now, never ends the job,
-            # whatever its kind: the page says pending, and a fresh claim reads the original as it is. A transcript
-            # written since the result was computed stays as it is, and the changed original is reconciliation's.
+            # A result of bytes that the original no longer holds, or that cannot be read now, never ends the job
+            # with its own outcome, whatever its kind: the page says pending, and a fresh claim reads the original as
+            # it is. A transcript written since the result was computed stays as it is, and the changed original is
+            # reconciliation's.
             if not basis_holds(current_content) and media_processing.has_completed_transcript(
                 current_content, media_type=job.media_type
             ):
                 self._store.finalize_result(result, requeue_remaining=True, ocr_complete=True)
             else:
-                self._publish_pending_for_changed_binary(result, expected_sidecar=current_sidecar)
+                self._publish_pending_for_changed_binary(
+                    result, expected_sidecar=current_sidecar, reason=_stale_original_reason(current_binary)
+                )
             return
         if not basis_holds(current_content):
             if replaces is not None:
@@ -3571,9 +3581,14 @@ class MediaWorker:
             return
         if not self._supply_holds(result, current_content):
             # The transcript changed, or its readers did, since the comparison: the job runs again and
-            # compares again or transcribes (D4, D6).
-            self._store.return_result_for_retry(result, "the transcript that supplied this text changed")
-            return
+            # compares again or transcribes (D4, D6), as often as a stale result may. A failed run again of a
+            # completed page leaves its text as it is, so that failure stays on the job.
+            return self._settle_stale_result(
+                result, media_jobs.STALE_SUPPLY_CHANGED, page=None if replaces is not None else current_content
+            )
+        if result.kind == "pending" and media_jobs.stale_returns_spent(job):
+            # The child saw the original change under it on every run it may have: the job ends failed, on the page.
+            return self._settle_stale_result(result, media_jobs.STALE_ORIGINAL_CHANGED, page=current_content)
         return result
 
     def _settle_stale_result(
@@ -3583,13 +3598,14 @@ class MediaWorker:
         *,
         page: str | None = None,
     ) -> media_jobs.MediaJobResult | None:
-        """End a result whose page changed while its original stayed as it was, or whose page could not be read.
+        """End a result that cannot publish while its original stays as it was: its page changed or could not be read,
+        the transcript that supplied its text changed, or the child saw the original change under it.
 
-        The job runs again on the current page, each run spending an attempt, until it has used
+        The job runs again on the current page after the retry wait, each run spending an attempt, until it has used
         `media_jobs.STALE_RESULT_RETURNS`; then it fails. A failure result failed its job already. The failed job's
-        result moves onto the current `page` and returns, so this batch shows the failure on the page. A page that
-        cannot be read cannot show it: the job fails in the ledger, and the start scan runs it again once its page
-        waits for text (`media_jobs.rearm_stale_result`).
+        result moves onto the current `page` and returns, so this batch shows the failure on the page. Without a
+        `page`, one that cannot be read or whose completed text a run again keeps, the job fails in the ledger, and the
+        start scan runs it again once its page waits for text (`media_jobs.rearm_stale_result`).
         """
         job = result.job
         if result.kind != "failure" and self._store.return_result_for_retry(
@@ -3767,6 +3783,7 @@ class MediaWorker:
                 item.result,
                 requeue_remaining=item.result.kind in {"extraction", "pending"},
                 queue_match=_queues_match(self._vault_root, item.result),
+                retry_reason=_ORIGINAL_CHANGED if item.result.kind == "pending" else None,
             )
             if item.result.kind == "extraction":
                 self._discard_speech_progress(item.result.job)
@@ -3785,13 +3802,18 @@ class MediaWorker:
             or _result_binary_identity(current_binary) != result.binary_identity
         )
         if binary_changed and not pending_target:
-            self._publish_pending_for_changed_binary(result, expected_sidecar=expected_sidecar)
+            self._publish_pending_for_changed_binary(
+                result, expected_sidecar=expected_sidecar, reason=_stale_original_reason(current_binary)
+            )
             return
+        # A pending page that a changed original or a pending result left runs the job again after the retry wait.
+        retry = pending_target and (binary_changed or result.kind == "pending")
         self._store.finalize_result(
             result,
-            requeue_remaining=result.kind in {"extraction", "pending"},
+            requeue_remaining=retry or result.kind in {"extraction", "pending"},
             keep_ocr=pending_target,
             queue_match=not pending_target and _queues_match(self._vault_root, result),
+            retry_reason=_ORIGINAL_CHANGED if retry else None,
         )
 
     def _retire_surplus_parts(self, surplus: tuple[Path, ...]) -> None:
@@ -3801,12 +3823,18 @@ class MediaWorker:
             log.info("%s", extraction_parts.kept_note(kept))
 
     def _publish_pending_for_changed_binary(
-        self, result: media_jobs.MediaJobResult, *, expected_sidecar: str | None
+        self, result: media_jobs.MediaJobResult, *, expected_sidecar: str | None, reason: str
     ) -> bool:
-        """Present changed source as pending, then leave OCR for a fresh claim."""
+        """Show that the result's original changed or could not be read, then settle the job.
+
+        The page says pending and the job runs again on the original as it is, after the retry wait and spending
+        its attempt. Once the job has used `media_jobs.STALE_RESULT_RETURNS`, the page and the job say it failed with
+        `reason`. The result's own outcome, of bytes the original may no longer hold, never reaches the page.
+        """
         job = result.job
         if expected_sidecar is None:
             return False
+        exhausted = media_jobs.stale_returns_spent(job)
         publication_intents: list[object] = []
         def publish():
             try:
@@ -3817,11 +3845,11 @@ class MediaWorker:
                 return _STOPPED
             target = preserve.render_sidecar_processing_failure(
                 before,
-                state=media_jobs.PENDING,
+                state=media_jobs.FAILED if exhausted else media_jobs.PENDING,
                 attempts=max(1, job.attempts),
-                error="media identity changed",
+                error=reason if exhausted else _ORIGINAL_CHANGED,
                 retryable=True,
-                next_action="wait for media reconciliation",
+                next_action=media_jobs.STALE_RESULT_ACTION if exhausted else "wait for media reconciliation",
             )
             rel = job.sidecar_path.relative_to(self._vault_root).as_posix()
             [receipt] = deferred_index.add_full_receipts(self._vault_root, [rel])
@@ -3853,7 +3881,14 @@ class MediaWorker:
             epoch_published=epoch_published,
         ):
             return False
-        return self._store.finalize_result(result, requeue_remaining=True, keep_ocr=True)
+        if exhausted:
+            if self._store.terminalize_result(result, state=media_jobs.FAILED, error=reason):
+                log.warning("media worker: %s failed: %s", job.binary_path, reason)
+                return True
+            return False
+        return self._store.finalize_result(
+            result, requeue_remaining=True, keep_ocr=True, retry_reason=_ORIGINAL_CHANGED
+        )
 
     def scan_pending(self) -> int:
         """Restart recovery: re-enqueue pending OCR + CLIP-index un-indexed images."""
