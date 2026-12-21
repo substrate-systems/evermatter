@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -3266,14 +3267,10 @@ def test_a_busy_check_reads_an_omitted_argument_from_the_signature_the_replay_ru
         )
 
     assert busy_refusal() is None
-    # The default itself changes, as an edit of the operation's source would change it.
-    if parameter in (operation.__kwdefaults__ or {}):
-        monkeypatch.setattr(operation, "__kwdefaults__", {**operation.__kwdefaults__, parameter: patched})
-    else:
-        positional = operation.__code__.co_varnames[:operation.__code__.co_argcount]
-        defaults = list(operation.__defaults__)
-        defaults[positional.index(parameter) - (len(positional) - len(defaults))] = patched
-        monkeypatch.setattr(operation, "__defaults__", tuple(defaults))
+    signature = inspect.signature(operation)
+    monkeypatch.setattr(operation, "__signature__", signature.replace(parameters=[
+        p.replace(default=patched) if p.name == parameter else p for p in signature.parameters.values()
+    ]), raising=False)
     assert busy_refusal() is not None
 
 
@@ -4063,23 +4060,23 @@ def _file_plan_update(vault: Path, changes: dict) -> tuple[str, dict]:
         "why": "correct the plan"}
 
 
-@pytest.mark.parametrize(("changes", "message"), [
-    ({"mystery": "not declared"}, "changes include an undeclared field"),
-    ({"title": None}, "required fields cannot be deleted"),
-], ids=["undeclared-field", "required-field-deleted"])
+@pytest.mark.parametrize("changes", [{"mystery": "x"}, {"title": None}, {"window_start": None}],
+                         ids=["undeclared-field", "required-field-deleted", "window-field-deleted"])
 def test_a_busy_file_plan_update_with_a_field_its_plan_refuses_is_refused_at_the_call_as_a_direct_one_is(
-    vault, managers, drainer, monkeypatch, changes, message,
+    vault, managers, drainer, monkeypatch, changes,
 ):
-    """Defect: a file-backed Planning update was queued for its replay to refuse an undeclared or required field."""
+    """Defect: a file-backed Planning update was queued for its replay to refuse an undeclared or required field,
+    and its refusal gave the resend remediation where the direct call gives the code's own."""
     _, holder = managers
     collection, call = _file_plan_update(vault, changes)
     with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as direct:
         plan_memory(vault, **call)
-    assert direct.value.message == message
+    assert direct.value.code == "INVALID_PLAN"
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
     try:
         busy = _refused_before_queueing(vault, "plan_memory", call, first=first)
-        assert (busy.code, busy.message) == (direct.value.code, direct.value.message)
+        assert (busy.code, busy.message, busy.remediation) == (
+            direct.value.code, direct.value.message, direct.value.remediation)
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
@@ -9611,21 +9608,21 @@ def test_busy_file_record_append_with_an_undeclared_field_is_refused_at_the_call
 def test_a_busy_undeclared_field_refusal_stands_when_its_next_step_runs_out_of_the_read_budget(
     vault, managers, drainer, monkeypatch,
 ):
-    """Defect: the optional `retry_with` step spent the read's own store-step allowance, so the read's final check
+    """Defect: the optional `retry_with` step spent the read's own allowance, so the read's final check
     dropped the whole refusal and the save queued and failed at replay with SCHEMA_UNKNOWN_FIELD."""
     _, holder = managers
     collection = _ledger_declaring_a_status(vault)
     call = _status_call(collection, "append", "draft")
     call["item"].update(actual="What happened", expected="What should happen")
 
-    def spend_the_store_steps(*_args, **_kwargs):
+    def spend_the_allowance(*_args, **_kwargs):
         check = request_budget.current_checkpoint()
-        check.store_sql_progress(10**9)
-        check()  # raises ReadBudgetExhausted once the allowance in force is spent
+        check.budget.deadline = time.monotonic() - 1  # the allowance in force ends now
+        check()  # raises ReadBudgetExhausted
 
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
     try:
-        monkeypatch.setattr(record_memory_module, "_unknown_field_route", spend_the_store_steps)
+        monkeypatch.setattr(record_memory_module, "_unknown_field_route", spend_the_allowance)
         busy = _refused_before_queueing(vault, "record_memory", call, first=first)
         assert busy.code == "SCHEMA_UNKNOWN_FIELD"
         assert "retry_with" not in busy.details

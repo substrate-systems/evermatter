@@ -217,6 +217,7 @@ class Basis:
     root: Path | None
     _snapshots: dict[tuple[str, str | None], registry.Snapshot] = field(default_factory=dict, init=False, repr=False)
     # Whether this operation's caller is refused an instance's overlay, so many labels of one instance pay admission once.
+    # Safe only because a Basis serves one principal for one operation; a long-lived or shared Basis would leak one caller's admission to another.
     _refused: dict[tuple[str, str | None], bool] = field(default_factory=dict, init=False, repr=False)
     _unavailable: bool = field(default=False, init=False, repr=False)
 

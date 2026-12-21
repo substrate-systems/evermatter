@@ -1567,16 +1567,13 @@ def value_refusal(
     )
     if refusal is None or isinstance(refusal, OpError):
         return refusal
-    remediation = (
-        collection_remediation(refusal) if refusal.code in records.DECLARATION_FIELD_CODES
-        else collection_refs.RESEND_WITH_A_DECLARED_VALUE
-    )
     details = _json_safe_details(refusal.details)
     reason = refusal.reason
     if routed:
         details, reason = routed
     kind = collection_refs.DeclaredValueError if by_declaration else OpError
-    return kind(refusal.code, reason, remediation, details=details)
+    # The direct call's remediation for the same refusal: its own, else the code's (`OpError` fills it in).
+    return kind(refusal.code, reason, collection_remediation(refusal), details=details)
 
 
 def _manifest_create_exclusion(

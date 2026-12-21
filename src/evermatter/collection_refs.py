@@ -387,31 +387,21 @@ class DeclaredValueError(OpError):
     """
 
 
-#: The remediation of a busy save's refusal for a value its collection does not declare. The save is kept, so the
-#: reply's kept reference and redeem call follow it; at a kept cap, the reply names a resend instead.
-RESEND_WITH_A_DECLARED_VALUE = (
-    "Use a value the collection declares. If a change that declares this value is still being saved, use the same"
-    " value again once that change has committed."
-)
-
-
 # The optional proof cannot spend work proportional to a store's holdings.
 _DECLARATION_SQL_STEPS = 16_000
-# What an optional step of a decided check may spend, a quarter of the read's own store steps.
-_OPTIONAL_SQL_STEPS = _DECLARATION_SQL_STEPS // 4
 
 
 @contextlib.contextmanager
 def optional_tail(budget: request_budget.RequestBudget):
-    """Run an optional step of a decided check on its own allowance, half of what `budget` has left.
+    """Run an optional step of a decided check on its own time allowance, half of what `budget` has left.
 
     The check's final read check (`_read_on_declaration`) and the caller's own (`commands._declared_value_refusal`) drop
     a decided refusal once the read's allowance is gone. A step that only adds a next step to the refusal therefore
-    stops on a separate time and store-step allowance, so its `ReadBudgetExhausted` leaves the read's allowance whole.
+    stops on a separate allowance, so its `ReadBudgetExhausted` leaves the read's allowance whole. Time alone bounds
+    it: the steps run so far (the next-step route of an undeclared field) spend no store steps.
     """
     own = request_budget.RequestBudget(seconds=budget.remaining() / 2)
-    with request_budget.checking(request_budget.ReadCheckpoint(
-            own, bound_store_reads=True, store_sql_steps=_OPTIONAL_SQL_STEPS)):
+    with request_budget.checking(request_budget.ReadCheckpoint(own, bound_store_reads=True)):
         yield
 
 
