@@ -83,6 +83,8 @@ FACE_INDEX_PATH = f"{FACES_DIRNAME}/index.sqlite"
 FACE_PEOPLE_PATH = f"{FACES_DIRNAME}/people.sqlite"
 # The receipt of the last face store delete: its time and counts, no face data. It outlives the face store.
 FACE_DELETION_DIRNAME = "face-deletion"
+VOICE_PRINTS_DIRNAME = "voice-prints"
+VOICE_PRINTS_PATH = f"{VOICE_PRINTS_DIRNAME}/prints.sqlite"
 # The vault's layout record decides which folder holds every page, so only `layout.write_record` and the relayout
 # write it. `layout.RECORD_NAME` reads the file name from here. The schema folder's name is the casefolded
 # `vault.SCHEMA_OVERLAY_DIRNAME`, which this module cannot import; a test keeps the two in step.
@@ -774,6 +776,12 @@ _REGISTRY = (
         "face-deletion", "face_store", StatePlacement.EXTERNAL_STATE,
         rebuildable=False,
         trees=(FACE_DELETION_DIRNAME,),
+    ),
+    # Strangers' voiceprints: rebuildable, so no backup carries them and a restore keeps prints off (design D7).
+    InternalStateDescriptor(
+        "voice-prints", "voice_prints", StatePlacement.EXTERNAL_STATE,
+        rebuildable=True,
+        trees=(VOICE_PRINTS_DIRNAME,),
     ),
     InternalStateDescriptor(
         "source-custody", "source_custody", StatePlacement.VAULT_CANONICAL,

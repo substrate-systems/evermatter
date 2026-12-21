@@ -57,6 +57,7 @@ class _Model:
 
     def __init__(self, said: list[Said]) -> None:
         self.said = said
+        self.prompts: list[list[int]] = []
 
     def encode(self, features, to_cpu: bool = False):
         return features
@@ -64,6 +65,7 @@ class _Model:
     def generate(self, features, prompts, **_options):
         import numpy as np
 
+        self.prompts += prompts
         return [self._read(row[0]) for row in np.asarray(features)]
 
     def _read(self, frames):
@@ -84,8 +86,8 @@ class _Model:
 
 
 @pytest.fixture
-def transcribe(monkeypatch: pytest.MonkeyPatch):
-    """Transcribe a recording in which `speech` (seconds) is found and the model hears `said`."""
+def decode(monkeypatch: pytest.MonkeyPatch):
+    """Decode a recording in which `speech` (seconds) is found and the model hears `said`; give the result and model."""
     import numpy as np
     from faster_whisper import transcribe as library
 
@@ -107,6 +109,17 @@ def transcribe(monkeypatch: pytest.MonkeyPatch):
             lambda *_args, **_options: [{"start": int(a * RATE), "end": int(b * RATE)} for a, b in speech],
         )
         result = extract._transcribe(Path("x.wav"), "audio", timestamps=True, language="en", diarize=False)
+        return result, model.model
+
+    return run
+
+
+@pytest.fixture
+def transcribe(decode):
+    """Transcribe a recording in which `speech` (seconds) is found and the model hears `said`."""
+
+    def run(speech: list[tuple[float, float]], said: list[Said]):
+        result, _model = decode(speech, said)
         return result.text.splitlines(), result.asr.unread_stretches
 
     return run
@@ -183,3 +196,35 @@ def test_a_sound_that_the_model_never_finishes_reading_ends_in_a_mark(transcribe
     *read, last = lines
     assert 1 < len(read) < 10
     assert last == f"[0:{len(read):02d}] {extract.UNREAD_SPEECH}" and unread == 1
+
+
+def test_tokens_that_fail_the_check_for_reading_on_decode_the_file_sequentially_and_say_why(
+    decode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a faster-whisper release that changes its lines' tokens, which would fail every batched transcription."""
+    from faster_whisper import transcribe as library
+
+    split = library.WhisperModel._split_segments_by_timestamps
+
+    def text_tokens_only(self, *args, **options):
+        # A release whose lines keep only their text tokens: the timestamps that the check compares are gone.
+        lines, seek, single_ending = split(self, *args, **options)
+        begin = options["tokenizer"].timestamp_begin
+        return [{**line, "tokens": [token for token in line["tokens"] if token < begin]} for line in lines], seek, single_ending
+
+    sequential: list[dict] = []
+
+    def transcribe(self, audio, **options):  # the library's sequential decoder, which the planted model cannot drive
+        sequential.append(options)
+        info = SimpleNamespace(language=options["language"], duration=12.0, duration_after_vad=12.0)
+        return iter([SimpleNamespace(text=" Good morning.", start=0.0, end=4.0)]), info
+
+    monkeypatch.setattr(library.WhisperModel, "_split_segments_by_timestamps", text_tokens_only)
+    monkeypatch.setattr(library.WhisperModel, "transcribe", transcribe)
+
+    result, model = decode([(0, 12)], [Said(0, 4, "Good morning.")])
+
+    assert len(model.prompts) == 1  # the batched read ran, and its tokens failed the check
+    assert [options["language"] for options in sequential] == ["en"]
+    assert result.text.splitlines() == ["[0:00] Good morning."]
+    assert (result.asr.decoding, result.asr.decoding_reason) == ("sequential", "token-check")

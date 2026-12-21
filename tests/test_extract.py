@@ -12,6 +12,7 @@ from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from _identity_pdf import make_pdf
 
@@ -205,6 +206,32 @@ def test_whisper_uses_asr_runtime_selection(monkeypatch: pytest.MonkeyPatch) -> 
     extract._get_whisper()
 
     assert made == [{"device": "cuda", "compute_type": "float16", "cpu_threads": 1, "num_workers": 1}]
+
+
+def test_a_job_moved_to_the_cpu_loads_the_model_there_and_a_gpu_load_keeps_the_reading_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a job moved to the CPU that decodes on the cached GPU model again, and a GPU load with no reading to retry from."""
+    made: list[str] = []
+
+    class _Model:
+        def __init__(self, _name, *, device, **_options) -> None:
+            made.append(device)
+            self.model = SimpleNamespace(device=device)
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", type("FW", (), {"WhisperModel": _Model})())
+    monkeypatch.delenv(asr_runtime.ASR_DEVICE_ENV, raising=False)  # automatic mode
+    probe = asr_runtime.ASRProbe(True, frozenset({"float16"}), frozenset({"int8"}), (8, 9), free_mib=6144)
+    monkeypatch.setattr(asr_runtime, "probe_asr_runtime", lambda: probe)
+    monkeypatch.setattr(extract, "_WHISPER", None)
+    monkeypatch.setattr(extract, "_WHISPER_FREE_MIB", None)
+
+    extract._get_whisper()
+    assert made == ["cuda"] and extract.held_free_mib() == 6144
+    with extract.speech_posture(asr_runtime.ON_CPU):
+        extract._get_whisper()
+
+    assert made == ["cuda", "cpu"] and extract.held_free_mib() is None
 
 
 def test_constructor_cuda_failure_is_typed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -530,21 +557,39 @@ def test_a_gpu_decodes_in_batches_and_keeps_segment_timestamps(
     assert result.asr.decoding == "batched"
 
 
-def test_a_gpu_too_small_for_the_batch_decodes_the_file_sequentially_and_records_it(
+def test_a_batched_decode_that_runs_out_of_gpu_memory_ends_the_speech_stage_with_the_reading_before_the_load(
     monkeypatch: pytest.MonkeyPatch, batched_calls: list
 ) -> None:
-    from evermatter import media_models
-
+    """Catches a sequential retry in the same process, on the device context that the failed allocation left."""
     model = _FakeWhisper([_FakeSeg("tere", 0.0, 4.0)], device="cuda")
     model.batched_failure = RuntimeError("CUDA failed with error out of memory")
     monkeypatch.setattr(extract, "_get_whisper", lambda: model)
+    monkeypatch.setattr(extract, "_WHISPER_FREE_MIB", 5120)  # what the probe read before this model loaded
 
-    result = extract._transcribe(Path("x.wav"), "audio")
+    with pytest.raises(asr_runtime.ASROutOfMemory) as raised:
+        extract._transcribe(Path("x.wav"), "audio")
+
+    assert raised.value.free_mib == 5120
+    assert len(batched_calls) == 1 and model.calls == []
+
+
+def test_a_job_pinned_after_running_out_of_gpu_memory_decodes_sequentially_and_records_why(
+    monkeypatch: pytest.MonkeyPatch, batched_calls: list
+) -> None:
+    """Catches a pinned job that tries the batch that failed again, or a sequential GPU decode that says nothing of why."""
+    from evermatter import media_models
+
+    model = _FakeWhisper([_FakeSeg("tere", 0.0, 4.0)], device="cuda")
+    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
+
+    with extract.speech_posture(asr_runtime.UNBATCHED):
+        result = extract._transcribe(Path("x.wav"), "audio")
 
     policy = media_models.model_spec("speech")["faster_whisper"]
-    assert len(batched_calls) == 1  # the batched pipeline was tried first
+    assert batched_calls == []
     assert model.calls[0][1] == {"language": None, "multilingual": False, **policy["options"]}
-    assert result.text == "tere" and result.asr.decoding == "sequential"
+    assert result.text == "tere"
+    assert (result.asr.decoding, result.asr.decoding_reason) == ("sequential", "out-of-memory")
 
 
 def test_a_cpu_run_decodes_sequentially_even_where_the_batched_pipeline_exists(
@@ -873,7 +918,9 @@ def test_speaker_verification_uses_resolver_match_metadata_not_label_shape(
         lambda _path, **_kwargs: {"profile": object()},
     )
     monkeypatch.setattr(
-        voice_embed, "embed_clusters", lambda _path, spans: {label: object() for label in spans}
+        voice_embed,
+        "embed_turns",
+        lambda _path, spans: {label: [np.ones(3)] * len(label_spans) for label, label_spans in spans.items()},
     )
     monkeypatch.setattr(
         speaker_attribution,
@@ -1816,28 +1863,41 @@ def test_a_recording_that_switches_reads_each_stretch_in_its_language_and_keeps_
     assert facts.decoding == ("batched" if device == "cuda" else "sequential")
 
 
-def test_a_gpu_too_small_to_detect_a_batch_of_windows_detects_them_one_at_a_time(recording) -> None:
-    read, _batched, _vad = recording
-    model = _SetModel(_SWITCHING_HEARD, device="cuda")
-    model.detect_fails_above = 1
-
-    result = read(model, _SWITCHING_SPEECH, language="et,en")
-
-    assert model.detections == [5, 1, 1, 1, 1, 1]  # the batch failed, then every window was read alone
-    assert result.asr.languages == {"et": 30.0, "en": 20.0}
-
-
-def test_a_language_whose_batched_decode_runs_out_of_gpu_memory_decodes_sequentially_beside_the_others(recording) -> None:
+@pytest.mark.parametrize("stage", ["detection", "decode"])
+def test_a_declared_set_that_runs_out_of_gpu_memory_ends_the_speech_stage(
+    recording, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """Catches a detection or per-language decode that retries on the device context that the failed allocation left."""
     read, batched_calls, _vad = recording
     model = _SetModel(_SWITCHING_HEARD, device="cuda")
-    model.refuses_batched_for = {"en"}
+    if stage == "detection":
+        model.detect_fails_above = 1
+    else:
+        model.refuses_batched_for = {"en"}
+    monkeypatch.setattr(extract, "_WHISPER_FREE_MIB", 5120)
 
-    result = read(model, _SWITCHING_SPEECH, language="et,en")
+    with pytest.raises(asr_runtime.ASROutOfMemory) as raised:
+        read(model, _SWITCHING_SPEECH, language="et,en")
 
-    assert [options["language"] for options in batched_calls] == ["et"]
-    ((_audio, options),) = model.calls
-    assert (options["language"], options["clip_timestamps"]) == ("en", [25.0, 45.0])
-    assert result.text == "et@0 en@25 et@50" and result.asr.decoding == "sequential"
+    assert raised.value.free_mib == 5120
+    assert model.detections == [5]  # one batch of the five windows, never read again one at a time here
+    assert model.calls == []  # no sequential decode in this process
+    assert [options["language"] for options in batched_calls] == ([] if stage == "detection" else ["et"])
+
+
+def test_a_declared_set_pinned_after_running_out_of_gpu_memory_detects_and_decodes_unbatched(recording) -> None:
+    """Catches a pinned job that sends the batch of windows or the batched decode that failed to the GPU again."""
+    read, batched_calls, _vad = recording
+    model = _SetModel(_SWITCHING_HEARD, device="cuda")
+
+    with extract.speech_posture(asr_runtime.UNBATCHED):
+        result = read(model, _SWITCHING_SPEECH, language="et,en")
+
+    assert model.detections == [1, 1, 1, 1, 1]  # the CPU's detection batch
+    assert batched_calls == []
+    assert sorted(options["language"] for _audio, options in model.calls) == ["en", "et"]
+    assert result.text == "et@0 en@25 et@50" and result.asr.languages == {"et": 30.0, "en": 20.0}
+    assert (result.asr.decoding, result.asr.decoding_reason) == ("sequential", "out-of-memory")
 
 
 def test_a_recording_that_never_switches_decodes_whole_in_its_one_language(recording) -> None:

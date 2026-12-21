@@ -5,12 +5,14 @@ The ECAPA embedder is stubbed so no model loads; we drive the public functions a
 """
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 from conftest import initialize_vault_state_offline
 
 from evermatter import __main__ as cli
-from evermatter import enroll_speaker, voice_embed, voice_profiles
+from evermatter import enroll_speaker, speaker_policy, voice_embed, voice_profiles
 
 
 @pytest.fixture
@@ -31,6 +33,9 @@ def test_enroll_writes_a_profile(tmp_path, sample, monkeypatch: pytest.MonkeyPat
 
 
 def test_enroll_self_flag_and_running_average(tmp_path, sample, monkeypatch) -> None:
+    # The fold into one centroid, which runs while the policy holds no join values.
+    unjoined = dataclasses.replace(speaker_policy.current(), print_join=None, print_margin=None)
+    monkeypatch.setattr(speaker_policy, "current", lambda: unjoined)
     monkeypatch.setattr(voice_embed, "embed_spans", lambda p, spans: np.array([0.0, 0.0, 0.0]))
     enroll_speaker.enroll_speaker(sample, "Alice", is_self=True, vault_root=tmp_path)
     monkeypatch.setattr(voice_embed, "embed_spans", lambda p, spans: np.array([2.0, 4.0, 6.0]))

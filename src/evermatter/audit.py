@@ -204,6 +204,8 @@ _UNMAPPED_ROLE_EXAMPLES = 5
 CUSTODY_SOURCE = "custody_source"
 #: An outside edit whose folder or term a governed write would have spelled another way.
 OUTSIDE_NAME_ADVICE = "outside_name_advice"
+#: An unknown voice that recurs across recordings (`voice_print_review`); only the owner's prints raise it.
+RECURRING_UNKNOWN_VOICE = "recurring_unknown_voice"
 
 # These category names select implemented audit checks, not vault vocabulary.
 ALL_CATEGORIES: tuple[str, ...] = (
@@ -258,6 +260,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
     OUTSIDE_NAME_ADVICE,
+    RECURRING_UNKNOWN_VOICE,
     # Two pages that claim to be the owner's own leave every agent without one to read.
     "owner_identity",
     # A skill that is broken or hidden still lists in the catalogue, so only the owner's audit says it is not served as written.
@@ -948,6 +951,9 @@ def audit(
     with stage(OUTSIDE_NAME_ADVICE) as run:
         if run:
             findings.extend(_check_outside_name_advice(vault_root))
+    with stage(RECURRING_UNKNOWN_VOICE) as run:
+        if run:
+            findings.extend(recurring_voice_findings(vault_root))
     with stage('owner_identity') as run:
         if run:
             owner_findings, owner_coverage = _check_owner_identity(vault_root)
@@ -1453,6 +1459,40 @@ def _check_outside_name_advice(vault_root: Path) -> list[AuditFinding]:
                 )
             )
     return sorted(findings, key=lambda finding: (finding.path, finding.detail))
+
+
+@call_spans.timed("audit.recurring_unknown_voice")
+def recurring_voice_findings(vault_root: Path) -> list[AuditFinding]:
+    """One item per unknown voice heard in at least `recurring_after` recordings that the caller can see.
+
+    The caller's walk filter decides which recordings count, so a recording it cannot see is absent and the item
+    is not raised for a caller who sees too few. `signal_version` is the count of recordings, so an item the owner
+    put off returns when the voice is heard in one more.
+    """
+    from . import voice_print_review
+    from .governance import egress
+
+    findings = []
+    for voice in voice_print_review.recurring(vault_root, keep=egress.release_walk_filter(vault_root)):
+        first, *others = voice.recordings
+        findings.append(AuditFinding(
+            category=RECURRING_UNKNOWN_VOICE,
+            severity="info",
+            path=first.path,
+            detail=f"An unknown voice speaks in {len(voice.recordings)} recordings; no voice profile names it.",
+            proposed_fix=(
+                f"Show the owner the quoted lines. To name the voice, the owner uses {voice_print_review.KEEP_ACTION}. "
+                "Otherwise relay the owner's answer with voice_prints.answer: not_now, ignore or forget."
+            ),
+            paths=[recording.path for recording in others],
+            meta={
+                "review_partition": f"voice:{voice.voice_id}",
+                "signal_version": len(voice.recordings),
+                "voice": voice.voice_id,
+                "recordings": [{"path": recording.path, "lines": list(recording.lines)} for recording in voice.recordings],
+            },
+        ))
+    return findings
 
 
 @call_spans.timed("audit.owner_identity")

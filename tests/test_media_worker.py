@@ -3772,6 +3772,150 @@ def test_a_gpu_that_fills_up_while_automatic_mode_loads_the_speech_model_runs_it
     assert devices == ["cuda", "cpu"]
 
 
+def _gpu_too_small_for_the_batch(
+    monkeypatch: pytest.MonkeyPatch, *, device: str, free_mib: int, prewarm: bool = False
+) -> dict:
+    """A GPU on which the speech stage's batched decode always runs out of memory, and its sequential decode does
+    while `["sequential_fits"]` is False. Change `["free"]` for the free memory that nvidia-smi reads; a loaded
+    model takes 3000 MiB of it until its child ends.
+
+    The real extraction, model load, probe and selection run; CTranslate2, nvidia-smi, faster-whisper's model
+    and pipelines, and the decoded audio are planted. `run` starts one media child, as a fresh process would;
+    with `prewarm` the child loads the model before it claims a job.
+    """
+    import sys
+    import types
+    from importlib.machinery import ModuleSpec
+
+    gpu: dict = {"free": free_mib, "sequential_fits": False, "loads": [], "batched": 0, "sequential": []}
+    out_of_memory = "CUDA failed with error out of memory"
+    monkeypatch.setitem(sys.modules, "ctranslate2", types.SimpleNamespace(
+        get_supported_compute_types=lambda kind, index=0: {"float16"} if kind == "cuda" else {"int8"},
+        get_cuda_device_count=lambda: 1,
+    ))
+    monkeypatch.setattr(asr_runtime, "_nvidia_headroom", lambda: ((8, 9), gpu["free"], 16384))
+
+    class WhisperModel:
+        supported_languages = ("en",)
+
+        def __init__(self, _name, *, device, **_options) -> None:
+            gpu["loads"].append(device)
+            gpu["free"] -= 3000 if device == "cuda" else 0
+            self.model = SimpleNamespace(device=device)
+
+        def transcribe(self, _audio, **options):
+            gpu["sequential"].append(self.model.device)
+
+            def lines():
+                if self.model.device == "cuda" and not gpu["sequential_fits"]:
+                    raise RuntimeError(out_of_memory)
+                yield SimpleNamespace(text=" spoken words", start=0.0, end=2.0)
+
+            return lines(), SimpleNamespace(language="en", duration=2.0, duration_after_vad=2.0)
+
+    class BatchedInferencePipeline:
+        def __init__(self, model) -> None:
+            self.model = model
+
+        def transcribe(self, _audio, **_options):
+            gpu["batched"] += 1
+            raise RuntimeError(out_of_memory)
+
+    library = types.ModuleType("faster_whisper")
+    library.__spec__ = ModuleSpec("faster_whisper", loader=None)  # engine selection asks importlib for it
+    library.WhisperModel, library.BatchedInferencePipeline = WhisperModel, BatchedInferencePipeline
+    vad = types.ModuleType("faster_whisper.vad")
+    vad.VadOptions = lambda: SimpleNamespace(speech_pad_ms=400)
+    monkeypatch.setitem(sys.modules, "faster_whisper", library)
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", vad)
+    monkeypatch.setenv("EVERMATTER_ASR_BACKEND", "faster-whisper")
+    if device == "auto":
+        monkeypatch.delenv(asr_runtime.ASR_DEVICE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(asr_runtime.ASR_DEVICE_ENV, device)
+    monkeypatch.delenv(extract.ASR_LANGUAGE_ENV, raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: prewarm)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "_decode_audio_float32", lambda *_args: np.zeros(32000, dtype=np.float32))
+    monkeypatch.setattr(extract, "_WHISPER", None)
+    monkeypatch.setattr(extract, "_WHISPER_FREE_MIB", None)
+
+    def run(vault) -> int:
+        extract._WHISPER = extract._WHISPER_FREE_MIB = None  # each child is a new process, with no model loaded
+        free = gpu["free"]
+        try:
+            return media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1)
+        finally:
+            gpu["free"] = free  # the child's end frees its model
+
+    gpu["run"] = run
+    return gpu
+
+
+def _speech_job(vault, filename: str) -> tuple[media_jobs.MediaJobStore, int, Path]:
+    result = _preserve_media_stub(vault, filename=filename)
+    store = media_jobs.MediaJobStore(vault)
+    job_id = store.enqueue(
+        media_jobs.MediaJob(binary_path=vault / result.path, sidecar_path=vault / result.sidecar_path, media_type="audio")
+    )
+    return store, job_id, vault / result.sidecar_path
+
+
+def test_an_automatic_job_that_runs_out_of_gpu_memory_twice_runs_on_the_cpu_and_its_attempts_stay(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches an automatic job that requeues without end, or one that spends its attempts on a card too small for it."""
+    gpu = _gpu_too_small_for_the_batch(monkeypatch, device="auto", free_mib=6000)
+    store, job_id, sidecar = _speech_job(vault, "too-long-for-the-card.m4a")
+
+    assert gpu["run"](vault) == media_worker._OUT_OF_MEMORY_EXIT_CODE  # the batched decode
+    first = store.get(job_id)
+    assert (first.state, first.attempts, first.gpu_oom_exits, first.gpu_oom_free_mib) == (media_jobs.PENDING, 0, 1, 6000)
+    assert gpu["run"](vault) == media_worker._OUT_OF_MEMORY_EXIT_CODE  # the sequential decode on the GPU
+    assert media_jobs.status(vault)["gpu_wait"] is None  # an automatic job never waits for the GPU
+    assert gpu["run"](vault) == 0
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+
+    assert (gpu["loads"], gpu["batched"], gpu["sequential"]) == (["cuda", "cuda", "cpu"], 1, ["cuda", "cpu"])
+    assert media_jobs.status(vault)["jobs"] == []  # a completed job leaves the queue
+    page = _parsed_frontmatter(sidecar)
+    assert (page["asr_decoding"], page["asr_decoding_reason"]) == ("sequential", "out-of-memory")
+    assert "spoken words" in sidecar.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("prewarm", [False, True], ids=["lazy model", "prewarmed model"])
+def test_a_job_on_an_explicit_gpu_that_runs_out_of_memory_twice_waits_visibly_for_more_room_than_it_had(
+    vault, monkeypatch: pytest.MonkeyPatch, prewarm: bool
+) -> None:
+    """Catches a pinned job that waits without a visible reason, retries into the same failure, or never runs again
+    because the child's own prewarmed model takes the room that the probe looks for."""
+    gpu = _gpu_too_small_for_the_batch(monkeypatch, device="cuda", free_mib=6000, prewarm=prewarm)
+    store, job_id, sidecar = _speech_job(vault, "too-long-for-the-card.m4a")
+    floor = resource_status.min_free_vram_mb()
+
+    assert gpu["run"](vault) == media_worker._OUT_OF_MEMORY_EXIT_CODE
+    assert gpu["run"](vault) == media_worker._GPU_BUSY_EXIT_CODE
+    waiting = store.get(job_id)
+    assert (waiting.state, waiting.attempts, waiting.gpu_oom_exits) == (media_jobs.PENDING, 0, 2)
+    reason = media_jobs.status(vault)["gpu_wait"]["reason"]
+    assert "ran out of GPU memory with 6000 MiB free" in reason and f"more than {6000 + floor} MiB" in reason
+
+    gpu["free"] = 6000 + floor  # more room than before, but not by the floor
+    assert gpu["run"](vault) == media_worker._GPU_BUSY_EXIT_CODE
+    assert gpu["sequential"] == ["cuda"]  # the job did not run again
+    assert f"{6000 + floor} MiB are free now" in media_jobs.status(vault)["gpu_wait"]["reason"]
+
+    gpu["free"], gpu["sequential_fits"] = 6001 + floor, True
+    assert gpu["run"](vault) == 0
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+
+    assert (gpu["batched"], gpu["sequential"]) == (1, ["cuda", "cuda"])
+    assert media_jobs.status(vault)["jobs"] == [] and media_jobs.status(vault)["gpu_wait"] is None
+    page = _parsed_frontmatter(sidecar)
+    assert (page["asr_decoding"], page["asr_decoding_reason"]) == ("sequential", "out-of-memory")
+
+
 @pytest.mark.parametrize("transient_poll", [False, True])
 def test_work_queued_during_the_gpu_wait_starts_a_child_without_waiting_it_out(
     vault, monkeypatch: pytest.MonkeyPatch, transient_poll

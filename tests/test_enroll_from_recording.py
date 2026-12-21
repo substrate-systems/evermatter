@@ -194,6 +194,8 @@ def test_no_connector_operation_enrols_a_voice_and_the_cell_stores_no_embedding(
 
     tools = {command.name for command in commands.PRODUCT_COMMANDS}
     actions = {action for grouped in operation_entries.OPERATIONS.values() for action in grouped.actions()}
-    assert not [name for name in tools | actions if "enroll" in name or "voice" in name]
+    assert not [name for name in tools | actions if "enroll" in name or ("voice" in name and name != "manage_voice_prints")]
+    # The one voice operation relays the owner's answer about a recurring voice; it takes no name (design D8).
+    assert operation_entries.OPERATIONS["manage_voice_prints"].actions() == {"answer"}
     stored = [path for path in vault.rglob("*") if path.is_file() and b"centroid" in path.read_bytes()]
     assert stored == [] and not voice_profiles.voice_profiles_path(vault).exists()

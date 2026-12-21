@@ -1466,11 +1466,13 @@ async def _send_excerpt(vault_root: Path, capability: str, found: tuple, scope, 
             artifact_recovery.excerpt_claim(vault_root, capability)
     except media_restore.MediaRestoring as restoring:
         estimate = restoring.estimate_seconds
+        waited = {} if restoring.waited_seconds is None else {"waited_seconds": restoring.waited_seconds}
         response = refusal(503, {
             "code": media_restore.RESTORING_CODE,
             "reason": "the recording is being restored from its media store; open this link again later",
             "estimated_seconds": "unknown" if estimate is None else estimate,
             "estimate_basis": restoring.estimate_basis or "unknown",
+            **waited,
         }, retry_after=_RESTORING_RETRY_SECONDS if estimate is None else estimate)
     except artifact_recovery.RecoveryBusy:
         response = refusal(503, {"code": "EXCERPT_BUSY",

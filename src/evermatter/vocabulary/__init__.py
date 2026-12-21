@@ -50,6 +50,7 @@ def registry_specs() -> Mapping[str, RegistrySpec]:
         sensitivity_classes,
         source_formats,
         source_taxonomy,
+        speech_terms,
         sync_providers,
         topic_carriers,
         vocabulary_topics,
@@ -78,6 +79,7 @@ def registry_specs() -> Mapping[str, RegistrySpec]:
             source_formats.SPEC,
             sensitivity_classes.SPEC,
             relationship_roles.SPEC,
+            speech_terms.SPEC,
         )
     }
 

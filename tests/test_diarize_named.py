@@ -1,6 +1,6 @@
 """Named-speaker attribution wired into extract._diarize (pyannote + ECAPA patched).
 
-No real models run: `_run_diarization` is stubbed to fixed turns, `voice_embed.embed_clusters` to
+No real models run: `_run_diarization` is stubbed to fixed turns, `voice_embed.embed_turns` to
 fixed vectors, and the profile store / vault resolution are patched. Covers the contract cases —
 enrolled→named, unknown→anonymous, no-profiles→byte-identical, too-short→anonymous,
 embedder-failure→unavailable — plus that the resolved name reaches the structured `speakers` field
@@ -8,13 +8,14 @@ that flows to the sidecar.
 """
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from evermatter import extract, vault, voice_embed, voice_profiles
+from evermatter import extract, media_models, speaker_policy, vault, voice_embed, voice_profiles
 from evermatter.speaker_attribution import Profile
 
 
@@ -61,11 +62,13 @@ def _wire(monkeypatch, *, profiles, embed):
         "load_profiles",
         lambda _path, **_kwargs: dict(profiles),
     )
-    if embed is not None:  # None keeps the real embed_clusters
+    if embed is not None:  # None keeps the real embed_turns
         monkeypatch.setattr(
             voice_embed,
-            "embed_clusters",
-            lambda path, spans_by_label: {label: embed(path, spans) for label, spans in spans_by_label.items()},
+            "embed_turns",
+            lambda path, spans_by_label: {
+                label: [embed(path, [span]) for span in spans] for label, spans in spans_by_label.items()
+            },
         )
 
 
@@ -160,3 +163,206 @@ def test_resolution_failure_never_raises(monkeypatch: pytest.MonkeyPatch) -> Non
     assert r.text == "[Speaker A]: hello there\n[Speaker B]: general kenobi"
     assert r.speaker_verification == "unavailable"  # no profile was read, so nothing was compared
 
+
+
+# A far-field voice as the replay on public meeting audio showed it: the cluster's mean misses the floor,
+# because the room's reverberation and the other turns in the cluster pull it away from the close-enrolled
+# profile, while its longest turn still points at the profile.
+_FAR_TURN = 0.6 * _OWNER + 0.8 * _STRANGER  # cosine 0.6 with the owner
+_FAR_TURNS = [(0.0, 4.0, "SPEAKER_00"), (4.0, 5.0, "SPEAKER_00"), (5.0, 7.0, "SPEAKER_01")]
+_FAR_SEGS = [_FakeSeg("the budget is fine", 0.0, 4.0), _FakeSeg("mm hm", 4.0, 5.0), _FakeSeg("agreed", 5.0, 7.0)]
+
+
+@pytest.mark.parametrize("enrolled", [True, False])
+def test_a_diarized_recording_yields_prints_only_of_the_voices_no_profile_names(monkeypatch, enrolled: bool) -> None:
+    """Catches a print of the owner's own enrolled voice, or no print when nobody is enrolled yet."""
+    def embed(_path, spans):
+        return _OWNER if spans[0][0] < 1.0 else _STRANGER
+
+    _wire(monkeypatch, profiles={"Alex": Profile("Alex", _OWNER)} if enrolled else {}, embed=embed)
+    _with_turn_values(monkeypatch, min_print_seconds=0.5)
+    monkeypatch.setattr(extract, "_prints_wanted", lambda _vault: True)
+
+    r = extract._transcribe(Path("x.wav"), "audio")
+
+    starts = sorted(found["turns"][0][0] for found in r.voice_prints)
+    assert starts == ([1.0] if enrolled else [0.0, 1.0])
+    stranger = next(found for found in r.voice_prints if found["turns"][0][0] == 1.0)
+    assert np.allclose(stranger["centroid"], _STRANGER)
+
+
+def test_no_print_is_taken_while_prints_are_off(monkeypatch) -> None:
+    """Catches a stranger's voiceprint computed for a vault whose owner never turned prints on."""
+    _wire(monkeypatch, profiles={"Alex": Profile("Alex", _OWNER)}, embed=lambda _p, spans: _STRANGER)
+    _with_turn_values(monkeypatch, min_print_seconds=0.5)
+    monkeypatch.setattr(extract, "_prints_wanted", lambda _vault: False)
+
+    assert extract._transcribe(Path("x.wav"), "audio").voice_prints is None
+
+
+def _far_field_vectors(_path, spans):
+    start = spans[0][0]
+    return {0.0: _FAR_TURN, 4.0: _STRANGER, 5.0: _STRANGER2}[start]
+
+
+def _with_turn_values(monkeypatch, **values) -> None:
+    policy = dataclasses.replace(speaker_policy.current(), **values)
+    monkeypatch.setattr(speaker_policy, "current", lambda: policy)
+
+
+@pytest.mark.parametrize("calibrated", [True, False])
+def test_a_far_field_turn_is_named_only_with_calibrated_turn_values(monkeypatch, calibrated: bool) -> None:
+    """Catches a far-field voice that stays anonymous, and a turn named on a guessed value."""
+    _wire(monkeypatch, profiles={"Alex": Profile("Alex", _OWNER)}, embed=_far_field_vectors)
+    monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(list(_FAR_SEGS)))
+    monkeypatch.setattr(extract, "_run_diarization", lambda p: list(_FAR_TURNS))
+    if calibrated:
+        _with_turn_values(monkeypatch, turn_threshold=0.5, min_turn_seconds=2.0)
+    else:
+        _with_turn_values(monkeypatch, turn_threshold=None, min_turn_seconds=None)
+
+    r = extract._transcribe(Path("x.wav"), "audio")
+
+    if calibrated:
+        # The long turn takes the name; the cluster's short turn and the other voice keep anonymous labels.
+        assert r.text == "[Alex]: the budget is fine\n[Speaker A]: mm hm\n[Speaker B]: agreed"
+        assert r.speaker_verification == "profile-matched"
+    else:
+        assert r.text == "[Speaker A]: the budget is fine mm hm\n[Speaker B]: agreed"
+        assert r.speaker_verification == "anonymous"
+
+
+def test_a_turn_that_scores_almost_as_high_on_a_second_profile_is_not_named(monkeypatch) -> None:
+    """Catches a turn of another enrolled speaker that takes the owner's name."""
+    close_voice = np.array([0.97, 0.0, 0.243])  # an enrolled voice that sounds like the owner's
+    profiles = {"Alex": Profile("Alex", _OWNER), "Sam": Profile("Sam", close_voice)}
+    _wire(monkeypatch, profiles=profiles, embed=_far_field_vectors)
+    monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(list(_FAR_SEGS)))
+    monkeypatch.setattr(extract, "_run_diarization", lambda p: list(_FAR_TURNS))
+    _with_turn_values(monkeypatch, turn_threshold=0.5, min_turn_seconds=2.0)
+
+    r = extract._transcribe(Path("x.wav"), "audio")
+
+    assert r.text == "[Speaker A]: the budget is fine mm hm\n[Speaker B]: agreed"
+
+
+def test_every_cluster_and_turn_of_a_recording_takes_one_model_load_and_one_decode(monkeypatch) -> None:
+    """Catches matching single turns by decoding the recording again for each turn or cluster."""
+    loads: list[int] = []
+    decodes: list[int] = []
+
+    def load():
+        loads.append(1)
+        return SimpleNamespace(encode_batch=lambda chunk: np.ones((1, 1, 3), dtype=np.float32))
+
+    def decode(_path):
+        decodes.append(1)
+        return np.zeros((1, 16000 * 8), dtype=np.float32), 16000
+
+    _wire(monkeypatch, profiles={"Alex": Profile("Alex", _OWNER)}, embed=None)
+    monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(list(_FAR_SEGS)))
+    monkeypatch.setattr(extract, "_run_diarization", lambda p: list(_FAR_TURNS))
+    monkeypatch.setattr(voice_embed, "_VOICE_MODEL", None)
+    monkeypatch.setattr(voice_embed, "_load_voice_model", load)
+    monkeypatch.setattr(voice_embed, "_load_audio", decode)
+    monkeypatch.setattr(voice_embed, "_disable_tf32", lambda: None)
+    _with_turn_values(monkeypatch, turn_threshold=0.99, min_turn_seconds=0.5)
+
+    extract._transcribe(Path("x.wav"), "audio")
+
+    assert (len(loads), len(decodes)) == (1, 1)
+
+
+_RATE = media_models.model_spec("speech")["sample_rate"]
+
+
+def _timed_audio(_path) -> np.ndarray:
+    """Ten seconds whose every sample holds its own time, so a fake engine can tell which stretch it decodes."""
+    return np.arange(10 * _RATE) / _RATE
+
+
+class _ClipWhisper(_FakeWhisper):
+    """Returns the whole transcript, and for a clip the text that `parts` gives for the time where it starts."""
+
+    def __init__(self, segs: list, parts: dict) -> None:
+        super().__init__(segs)
+        self._parts = parts
+
+    def transcribe(self, audio, **options):
+        clip = options.get("clip_timestamps")
+        if clip is None:
+            return super().transcribe(audio, **options)
+        start = round(float(audio[round(float(clip[0]) * _RATE)]), 3)
+        text = self._parts[start]
+        return iter([_FakeSeg(text, start, start + float(clip[1]) - float(clip[0]))] if text else []), None
+
+
+_LONG_LINE = [_FakeSeg("so the plan is yes exactly and then we ship it", 0.0, 10.0)]
+
+
+@pytest.mark.parametrize(
+    ("interjection", "parts", "expected", "counts"),
+    [
+        pytest.param(
+            (4.0, 6.0),
+            {0.0: "so the plan is", 4.0: "yes exactly", 6.0: "and then we ship it"},
+            "[Speaker A]: so the plan is\n[Speaker B]: yes exactly\n[Speaker A]: and then we ship it",
+            ("1", "0"),
+            id="an interjection gets its own line",
+        ),
+        pytest.param(
+            (4.0, 4.5),
+            {},
+            "[Speaker A]: so the plan is yes exactly and then we ship it",
+            ("0", "0"),
+            id="a short overlap stays whole",
+        ),
+        pytest.param(
+            (4.0, 6.0),
+            {0.0: "so the plan is", 4.0: "", 6.0: "and then we ship it"},
+            "[Speaker A]: so the plan is yes exactly and then we ship it",
+            ("0", "1"),
+            id="a part without text leaves the line whole",
+        ),
+    ],
+)
+def test_a_line_that_spans_an_interjection_is_split_at_the_turn(monkeypatch, tmp_path, interjection, parts, expected, counts):
+    """Catches an interjection inside a long line that keeps the other speaker's label."""
+    from evermatter import preserve
+
+    a, b = interjection
+    turns = [(0.0, a, "SPEAKER_00"), (a, b, "SPEAKER_01"), (b, 10.0, "SPEAKER_00")]
+    _wire(monkeypatch, profiles={}, embed=None)
+    monkeypatch.setattr(extract, "_decode_audio_float32", _timed_audio)
+    monkeypatch.setattr(extract, "_get_whisper", lambda: _ClipWhisper(list(_LONG_LINE), parts))
+    monkeypatch.setattr(extract, "_run_diarization", lambda p: list(turns))
+
+    r = extract._transcribe(Path("x.wav"), "audio")
+
+    assert r.text == expected
+    # The sidecar counts what was split and what stayed whole, so a reader sees how far the lines are cut.
+    sidecar = preserve._set_asr_facts("---\ntitle: x\n---\n", r.asr)
+    assert (f"asr_lines_split: {counts[0]}" in sidecar, f"asr_lines_left_whole: {counts[1]}" in sidecar) == (True, True)
+
+
+def test_a_line_with_word_timings_is_split_by_its_words_without_a_second_decode(monkeypatch) -> None:
+    """Catches words put in the other speaker's line, or a clip decode when the engine gave word timings."""
+    line = _FakeSeg("so the plan yes exactly and then", 0.0, 10.0)
+    line.words = [
+        SimpleNamespace(word=" so the", start=0.0, end=1.5),
+        SimpleNamespace(word=" plan", start=1.5, end=3.8),
+        SimpleNamespace(word=" yes exactly", start=4.1, end=5.7),
+        SimpleNamespace(word=" and then", start=6.2, end=9.0),
+    ]
+    turns = [(0.0, 4.0, "SPEAKER_00"), (4.0, 6.0, "SPEAKER_01"), (6.0, 10.0, "SPEAKER_00")]
+    _wire(monkeypatch, profiles={}, embed=None)
+    clips: list = []
+    whisper = _ClipWhisper([line], {})
+    monkeypatch.setattr(whisper, "transcribe", lambda audio, **o: clips.append(o) or _FakeWhisper([line]).transcribe(audio))
+    monkeypatch.setattr(extract, "_get_whisper", lambda: whisper)
+    monkeypatch.setattr(extract, "_run_diarization", lambda p: list(turns))
+
+    r = extract._transcribe(Path("x.wav"), "audio")
+
+    assert r.text == "[Speaker A]: so the plan\n[Speaker B]: yes exactly\n[Speaker A]: and then"
+    assert not [o for o in clips if "clip_timestamps" in o]

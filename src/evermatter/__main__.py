@@ -2511,13 +2511,16 @@ def _enroll_speaker_main(argv: list[str]) -> int:
             "the centroid over samples. From an audio sample: evermatter enroll-speaker --name Alice --self "
             "alice-sample.wav. From a recording's Source: evermatter enroll-speaker --name Alice "
             f"--recording '{managed_join('Evidence/Audio/talk.m4a')}' --label 'Speaker A' shows the "
-            "label's lines and asks before it reads the audio."
+            "label's lines and asks before it reads the audio. From a recurring voice in the review queue: "
+            "evermatter enroll-speaker --name Alice --voice voice-1a2b3c4d shows its lines, keeps it and "
+            "renames it in every recording that holds it."
         ),
     )
     parser.add_argument("audio", nargs="?", help="path to an audio sample of the speaker's voice")
     parser.add_argument("--name", required=True, help="speaker name to attach to matched clusters")
     parser.add_argument("--recording", help="vault path of a recording whose Source page labels the speaker")
     parser.add_argument("--label", help="the speaker label as the recording's page shows it (with --recording)")
+    parser.add_argument("--voice", help="the id of a recurring voice from its review item (meta.voice)")
     parser.add_argument("--yes", action="store_true", help="confirm without asking, after the lines are shown")
     parser.add_argument(
         "--cloud", action="store_true",
@@ -2535,8 +2538,15 @@ def _enroll_speaker_main(argv: list[str]) -> int:
         "--threshold",
         type=float,
         default=None,
-        help="per-profile cosine match threshold (default 0.40). Raise for confusable voices.",
+        help="your override of the speaker policy's match floor for this profile. Raise it for confusable voices.",
     )
+    person = parser.add_mutually_exclusive_group()
+    person.add_argument(
+        "--person",
+        help="the person page this voice belongs to (title, path or ref); a search by its title or alias "
+             "then finds what the voice said. Alone, it links an enrolled profile without reading audio.",
+    )
+    person.add_argument("--no-person", action="store_true", help="remove the profile's link to a person page")
     parser.add_argument(
         "--vault",
         default=os.environ.get("EVERMATTER_VAULT_PATH"),
@@ -2546,6 +2556,14 @@ def _enroll_speaker_main(argv: list[str]) -> int:
 
     add_endpoint_arguments(parser)
     args = parser.parse_args(argv)
+    if args.audio is None and args.recording is None and (args.person is not None or args.no_person):
+        return _link_person_main(args)
+    if args.no_person:
+        parser.error("--no-person takes no audio sample or recording")
+    if args.voice is not None:
+        if args.audio is not None or args.recording is not None or args.cloud:
+            parser.error("--voice takes no audio sample or recording")
+        return _keep_voice_main(args)
     if (args.audio is None) == (args.recording is None):
         parser.error("give either an audio sample or --recording with --label")
     if args.recording is not None and args.label is None:
@@ -2554,13 +2572,13 @@ def _enroll_speaker_main(argv: list[str]) -> int:
         parser.error("--cloud needs --recording and --page-file")
 
     from . import enroll_speaker as enroll_module
-    from .voice_profiles import DEFAULT_THRESHOLD
 
-    threshold = args.threshold if args.threshold is not None else DEFAULT_THRESHOLD
+    threshold = args.threshold
     try:
         if args.recording is None:
             rec = enroll_module.enroll_speaker(
-                args.audio, args.name, is_self=args.is_self, threshold=threshold, vault_root=_speaker_vault(args),
+                args.audio, args.name, is_self=args.is_self, threshold=threshold, person=args.person,
+                vault_root=_speaker_vault(args),
             )
         else:
             rec = _enroll_from_recording(args, enroll_module, threshold)
@@ -2572,12 +2590,64 @@ def _enroll_speaker_main(argv: list[str]) -> int:
         return 1
     print(
         f"Enrolled {args.name!r} ({rec['samples']} sample(s), "
-        f"threshold {rec['threshold']}, is_self={rec['is_self']})."
+        f"{_threshold_words(rec.get('threshold'))}, is_self={rec['is_self']}"
+        f"{', linked to ' + args.person if rec.get('entity') and args.person else ''})."
     )
     return 0
 
 
-def _enroll_from_recording(args, enroll_module, threshold: float):
+def _keep_voice_main(args) -> int:
+    """`enroll-speaker --voice ID --name N`: show the voice's lines, confirm at a terminal, keep it and relabel."""
+    from . import enroll_speaker as enroll_module
+
+    def confirm(sample) -> bool:
+        print(f"The voice {sample.label} speaks in {len(sample.spans)} turn(s). Sample lines:")
+        for line in sample.lines:
+            print(f"  {line}")
+        if args.yes:
+            return True
+        try:
+            # nosemgrep: ep-word-set -- the answers of the prompt's own [y/N]: a closed set the prompt states, not a reading of free text.
+            return input(f"Keep this voice as {args.name!r}? [y/N] ").strip().lower() in {"y", "yes"}
+        except EOFError:
+            return False
+
+    try:
+        rec = enroll_module.keep_voice(
+            args.voice, args.name, confirm=confirm, is_self=args.is_self, threshold=args.threshold,
+            person=args.person, vault_root=_speaker_vault(args),
+        )
+    except (enroll_module.EnrollmentError, RuntimeError) as e:
+        print(f"evermatter enroll-speaker: {getattr(e, 'code', 'ENROLLMENT_FAILED')}: {e}", file=sys.stderr)
+        return 1
+    if rec is None:
+        print("Not kept: nothing was confirmed, and the voice stays in the review queue.")
+        return 1
+    print(f"Kept the voice as {args.name!r} ({rec['samples']} sample(s)); renamed it in {len(rec['relabelled'])} recording(s).")
+    for missed in rec["not_relabelled"]:
+        print(f"  Not renamed in {missed['recording']}: {missed['reason']}")
+    return 0 if not rec["not_relabelled"] else 1
+
+
+def _link_person_main(args) -> int:
+    """`enroll-speaker --name N --person P` (or `--no-person`) with no sample: change the profile's link only."""
+    from . import enroll_speaker as enroll_module
+
+    try:
+        enroll_module.link_person(args.name, None if args.no_person else args.person, _speaker_vault(args))
+    except (enroll_module.EnrollmentError, RuntimeError) as e:
+        print(f"evermatter enroll-speaker: {getattr(e, 'code', 'LINK_FAILED')}: {e}", file=sys.stderr)
+        return 1
+    print(f"Removed the person link of {args.name!r}." if args.no_person else f"Linked {args.name!r} to {args.person}.")
+    return 0
+
+
+def _threshold_words(threshold: float | None) -> str:
+    """The profile's floor as the owner reads it: their override, or the speaker policy's."""
+    return f"threshold {threshold} (your override)" if threshold is not None else "threshold from the speaker policy"
+
+
+def _enroll_from_recording(args, enroll_module, threshold: float | None):
     """The recording form of `enroll-speaker`: show the label's lines, confirm, then embed its spans."""
     root = _speaker_vault(args)
     if args.cloud:
@@ -2604,7 +2674,8 @@ def _enroll_from_recording(args, enroll_module, threshold: float):
 
     return enroll_module.enroll_from_recording(
         text, recorded, args.label, args.name,
-        original=original, confirm=confirm, is_self=args.is_self, threshold=threshold, vault_root=root,
+        original=original, confirm=confirm, is_self=args.is_self, threshold=threshold, person=args.person,
+        vault_root=root,
     )
 
 
@@ -2632,7 +2703,8 @@ def _list_speakers_main(argv: list[str]) -> int:
         return 0
     for p in profiles:
         flag = " (self)" if p["is_self"] else ""
-        print(f"  {p['name']}{flag}: {p['samples']} sample(s), threshold {p['threshold']}")
+        person = f", linked to {p['person']}" if p.get("person") else ""
+        print(f"  {p['name']}{flag}: {p['samples']} sample(s), {_threshold_words(p['threshold'])}{person}")
     return 0
 
 
@@ -4509,6 +4581,98 @@ def _faces_main(argv: list[str]) -> int:
     return _core_op_main(["manage_faces", "--action", head, *rest])
 
 
+def _voice_prints_main(argv: list[str]) -> int:
+    """`evermatter voice-prints on|off|answer ...`: `on` and `off` here; `answer` through the registry command `manage_voice_prints`."""
+    # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
+    if not argv or argv[0] in {"-h", "--help"}:
+        print(
+            "usage: evermatter voice-prints {on,off,answer} ...\n\n"
+            "Recurring unknown voices. `on` shows what it stores and asks you to type the confirmation; `off`\n"
+            "stops new prints and deletes every stored print; `answer` takes --voice and --answer\n"
+            "(not_now, ignore or forget). Name a recurring voice with `evermatter enroll-speaker --voice`."
+        )
+        return 0 if argv else 2
+    head, rest = argv[0], argv[1:]
+    if head == "on":
+        return _voice_prints_on_main(rest)
+    if head == "off":
+        return _voice_prints_off_main(rest)
+    return _core_op_main(["manage_voice_prints", "--action", head, *_bind_alias_vault(rest)])
+
+
+def _voice_prints_vault(argv: list[str], prog: str, description: str) -> Path:
+    from .vault import resolve_vault
+
+    parser = argparse.ArgumentParser(prog=prog, description=description)
+    parser.add_argument("--vault", default=None, help="vault root (default: $EVERMATTER_VAULT_PATH)")
+    args = parser.parse_args(argv)
+    return Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
+
+
+def _voice_prints_on_main(argv: list[str]) -> int:
+    from . import voice_prints
+
+    root = _voice_prints_vault(
+        argv, "evermatter voice-prints on",
+        "Keep a voiceprint of each unnamed voice in your recordings, so a voice heard again can be named once. "
+        "Shows what it stores and asks you to type the confirmation.",
+    )
+    refusal = voice_prints.deployment_refusal()
+    if refusal is not None:
+        print(f"Error [VOICE_PRINTS_UNAVAILABLE]: voice prints stay off: {refusal}.", file=sys.stderr)
+        return 1
+    if voice_prints.consent_at(root) is not None:
+        print("Voice prints are already on.")
+        return 0
+    print(voice_prints.DISCLOSURE)
+    # No flag takes the confirmation: a one-line shell call by an agent would then turn prints on.
+    if not sys.stdin.isatty():
+        print(
+            "Error [CONFIRMATION_REQUIRED]: voice prints stay off, because no terminal can take the confirmation. "
+            f"The owner runs `{voice_prints.TURN_ON_COMMAND}` in a terminal and types the confirmation.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        typed = input(f'\nType "{voice_prints.CONFIRMATION}" to turn voice prints on: ')
+    except EOFError:
+        typed = ""
+    if typed.strip() != voice_prints.CONFIRMATION:
+        print("Voice prints stay off: the confirmation did not match.", file=sys.stderr)
+        return 1
+    try:
+        storing = voice_prints.turn_on(root)
+    except PermissionError as error:
+        print(f"Error [VOICE_PRINTS_UNAVAILABLE]: voice prints stay off: {error}.", file=sys.stderr)
+        return 1
+    if storing:
+        print("Voice prints are on. Recordings processed from now on keep a print of each unnamed voice.")
+    else:
+        print(
+            "Voice prints are on, but recurring voices wait for calibrated values: the speaker policy has no "
+            "print join values yet, so no print is stored until a release adds them."
+        )
+    return 0
+
+
+def _voice_prints_off_main(argv: list[str]) -> int:
+    from . import voice_prints
+
+    root = _voice_prints_vault(
+        argv, "evermatter voice-prints off", "Stop new voice prints and delete every stored print and voice.",
+    )
+    deleted = voice_prints.turn_off(root)
+    print(f"Voice prints are off. Deleted {deleted['prints']} print(s) of {deleted['voices']} voice(s).")
+    if deleted["remaining"]:
+        print(
+            "Error [VOICE_PRINTS_LEFT]: these files in the state directory could not be deleted: "
+            f"{', '.join(deleted['remaining'])}. Delete them by hand.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def _pack_main(argv: list[str]) -> int:
     """`evermatter pack list|preview|install|upgrade|disable|enable|export ...`: an alias over the registry command `manage_packs`."""
     # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
@@ -6349,6 +6513,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     # `evermatter activate_context` keeps working.
     "activate": _activate_main,
     "faces": _faces_main,
+    "voice-prints": _voice_prints_main,
     "pack": _pack_main,
 }
 

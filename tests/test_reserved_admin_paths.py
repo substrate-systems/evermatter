@@ -354,6 +354,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         served_context,
         source_custody,
         source_imports,
+        voice_prints,
         voice_profiles,
     )
     from evermatter.collection_store import connection as collection_connection
@@ -422,6 +423,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "served-context",
         "store-relationships",
         "upload-stage",
+        "voice-prints",
         "voice-profile-store",
         "writer-lease-coordinator",
     }
@@ -459,6 +461,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         (media_jobs.worker_lock_path(root), "media-jobs-store"),
         (state_paths.vault_state_dir(root) / media_previews.STORE / "aa" / ("a" * 64 + ".json"), "media-previews"),
         (voice_profiles.voice_profiles_path(root), "voice-profile-store"),
+        (voice_prints.store_path(root), "voice-prints"),
         (face_store.index_path(root), "face-index"),
         (face_store.people_path(root), "face-people"),
         (face_store.deletion_receipt_path(root), "face-deletion"),

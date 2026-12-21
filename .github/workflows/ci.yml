@@ -712,10 +712,10 @@ jobs:
       - name: Batched speech decode on the locked engine, with planted answers
         # No other pull request job installs the speech engine, so this module skips there. It runs in this job
         # because the engine shares PyAV with the link extra. The CUDA wheels stay out: they are over 1 GB, and
-        # the test loads no model.
+        # the test loads no model. The out-of-memory module runs real media children, which decode through PyAV.
         run: |
           uv sync --frozen --extra media --no-install-package nvidia-cublas-cu12 --no-install-package nvidia-cudnn-cu12 --no-install-package nvidia-cuda-nvrtc-cu12
-          uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py -q
+          uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py tests/test_media_child_out_of_memory.py -q
 
   product-e2e:
     needs: scope

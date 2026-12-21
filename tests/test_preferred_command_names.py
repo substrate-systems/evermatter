@@ -32,10 +32,10 @@ def test_name_resolution_preserves_filtered_command_identity() -> None:
         assert resolve_command(command.name, (command,)) is command
         assert resolve_command(command.public_name, ()) is None
         assert resolve_command(command.name, ()) is None
-    # The registry includes shared dismissal, two Cloud-only commands, two owner CLI/REST commands,
-    # and the REST-only agenda census.
-    assert len(commands.PRODUCT_COMMANDS) == len(set(commands.PRODUCT_PUBLIC_NAMES)) == 53
-    assert len(commands.product_commands_for("mcp")) == 48
+    # The registry includes shared dismissal, the owner's answer about a recurring unknown voice, two Cloud-only
+    # commands, two owner CLI/REST commands, and the REST-only agenda census.
+    assert len(commands.PRODUCT_COMMANDS) == len(set(commands.PRODUCT_PUBLIC_NAMES)) == 54
+    assert len(commands.product_commands_for("mcp")) == 49
     assert any(command.name == "served_context" for command in commands.product_commands_for("rest"))
     assert all(command.name != "served_context" for command in commands.product_commands_for("mcp"))
     assert sum(command.public_name != command.name for command in commands.PRODUCT_COMMANDS) == 7

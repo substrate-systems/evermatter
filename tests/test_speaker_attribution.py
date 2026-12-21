@@ -115,3 +115,32 @@ def test_determinism():
 def test_attribution_is_a_frozen_dataclass():
     a = Attribution("ALICE", 0.9, "ALICE")
     assert (a.label, a.confidence, a.matched_profile) == ("ALICE", 0.9, "ALICE")
+
+
+def test_the_speaker_policy_refuses_half_a_calibrated_pair_and_a_choice_without_its_reason():
+    """Catches a misspelt or half-written calibrated pair that leaves its rule off unseen."""
+    import pytest
+
+    from evermatter import media_models, speaker_policy
+
+    record = dict(media_models.model_spec("speech")["speaker_policy"])
+    speaker_policy.check("speech", record)
+    half = {key: value for key, value in record.items() if key != "print_margin"}
+    with pytest.raises(ValueError, match="without"):
+        speaker_policy.check("speech", {**half, "print_join": 0.7})
+    with pytest.raises(ValueError, match="reason"):
+        speaker_policy.check("speech", {**record, "reasons": {}})
+
+
+def test_an_environment_override_still_wins_over_the_policy(monkeypatch):
+    """Catches an owner's `EVERMATTER_VOICE_*` setting that silently stops working."""
+    from evermatter import speaker_policy
+
+    profiles = {"ALICE": Profile("ALICE", ALICE), "BOB": Profile("BOB", BOB)}
+    close_to_both = _unit(1.0, 0.8, 0.0)
+    assert attribute_clusters({"c0": close_to_both}, {"c0": 0.0}, profiles)["c0"].matched_profile == "ALICE"
+
+    monkeypatch.setenv("EVERMATTER_VOICE_MARGIN", "0.3")
+
+    assert speaker_policy.current().margin == 0.3
+    assert attribute_clusters({"c0": close_to_both}, {"c0": 0.0}, profiles)["c0"].matched_profile is None

@@ -2686,12 +2686,16 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         (_ASR_MODE_FIELD, text(asr.language_mode)),
         *languages,
         ("asr_decoding", text(asr.decoding)),
+        *([("asr_decoding_reason", text(asr.decoding_reason))] if asr.decoding_reason is not None else []),
         ("asr_speech_seconds", number(asr.speech_seconds, 2)),
         ("asr_duration_seconds", number(asr.duration_seconds, 2)),
         ("asr_policy", text(asr.policy)),
     ]
     if asr.unread_stretches is not None:
         fields.append(("asr_unread_stretches", str(asr.unread_stretches)))
+    if asr.lines_split is not None:
+        fields.append(("asr_lines_split", str(asr.lines_split)))
+        fields.append(("asr_lines_left_whole", str(asr.lines_left_whole or 0)))
     if asr.tracks_policy is not None:
         fields.append(("asr_tracks_policy", text(asr.tracks_policy)))
     if asr.tracks_skipped is not None:
