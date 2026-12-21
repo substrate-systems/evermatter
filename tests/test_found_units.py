@@ -188,10 +188,15 @@ def test_a_recall_cut_before_its_leads_says_it_did_not_finish_beside_found_entri
     _page(vault, "Garden fence", body=f"- [constraint] {MATERIAL} (2026-03-15) ^material\n")
     _ready(vault)
     exhausted = working_set.budget_exhausted
-    monkeypatch.setattr(
-        working_set, "budget_exhausted",
-        lambda stage, *a, **k: stage == "working_set.task_context" or exhausted(stage, *a, **k),
-    )
+
+    def starve_task_context(stage, *args, **kwargs):
+        if stage != "working_set.task_context":
+            return exhausted(stage, *args, **kwargs)
+        # A stage that the deadline refuses records its skip, as `budget_exhausted` does.
+        request_budget.current().note_skipped(stage)
+        return True
+
+    monkeypatch.setattr(working_set, "budget_exhausted", starve_task_context)
 
     packet, _ = _activate_within(vault, 50, turn=TURN, max_chars=8000)
 
