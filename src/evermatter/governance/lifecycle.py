@@ -2030,6 +2030,8 @@ def finish_recovery(
 def abort_recovery(operation: LifecycleOperation) -> None:
     if not operation.governed:
         return
+    # Not `_abort_staged_recovery`: this intent is always ended through `abort_event`, which also repairs a durable
+    # terminal that lost its head, and which refuses a committed one; that helper skips an intent with a terminal.
     if classify_recovery(operation, require_indexes=False) == operation.prior_digest:
         receipts.abort_event(operation.vault_root, str(operation.event_id), outcome="not_restored")
         if operation.marker_path is not None:
