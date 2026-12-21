@@ -2,7 +2,7 @@
 
 ### Requirement: A failed save is named on its sender's next owner reply
 
-After its count line, the `save_notice` of an owner reply, read or write, SHALL name up to five failed saves of the caller's client registration, newest first, for 15 minutes after each failure and on the reply to any call that resends or settles that save. Each save's reference, code, tool and refusal text SHALL appear only in one diagnostics line. After that window, every owner reply SHALL carry one count line with the `list_review_items` route and no title, reference, diagnostics or instruction to tell the person. When a counted save can be gathered, that line SHALL also carry the gather offer: one sentence that at wrap-up the agent prepares one dismissal for the handled saves, from the one constant that the gather line uses. Inside the window the dismissal offer SHALL go with the names. The window SHALL change only what a reply names, never what clears a failure: "A named failure clears only by its own call, a redeem, a settlement or the person" decides that. A failed save SHALL stay counted and listed by `list_review_items` until then. The window SHALL apply to failed saves and start at the failure time, never at the time of a reply; a kept row that its grace period hides SHALL start it when the grace ends. A save whose outcome is not confirmed SHALL keep its current naming and settle step. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration's failed saves SHALL stay out of the notice and `user_summary`; their count stays in a save or recall reply's diagnostics. The window SHALL be read once from an environment variable, 15 minutes when it is unset; no owner setting SHALL expose it.
+After its count line, the `save_notice` of an owner reply, read or write, SHALL name up to five failed saves of the caller's client registration, newest first, for 15 minutes after each failure and on the reply to any call that resends or settles that save. Each save's reference, code, tool and refusal text SHALL appear only in one diagnostics line. After that window, every owner reply SHALL carry one count line with the `list_review_items` route and no title, reference, diagnostics or instruction to tell the person. When a counted save can be gathered, that line SHALL also carry the gather offer: one sentence that at wrap-up the agent prepares one dismissal for the handled saves, from the one constant that the gather line uses. Inside the window the dismissal offer SHALL go with the names. The window SHALL change only what a reply names, never what clears a failure: "A named failure clears only by its own call, a redeem, a settlement or the person" decides that. A failed save SHALL stay counted and listed by `list_review_items` until then or for its seven days. The window SHALL apply to failed saves and start at the failure time, never at the time of a reply; a kept row that its grace period hides SHALL start it when the grace ends. A save whose outcome is not confirmed SHALL keep its current naming and settle step. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration's failed saves SHALL stay out of the notice and `user_summary`; their count stays in a save or recall reply's diagnostics. The window SHALL be read once from an environment variable, 15 minutes when it is unset; no owner setting SHALL expose it.
 
 #### Scenario: A failed save is named inside its window
 
@@ -66,7 +66,7 @@ After its count line, the `save_notice` of an owner reply, read or write, SHALL 
 
 - **WHEN** the conversation that sent a failed save has ended and the window has passed
 - **THEN** `list_review_items` names the save with its reason
-- **AND** the count line stays until the owner dismisses or settles it
+- **AND** the count line stays until the owner dismisses or settles it, or for its seven days
 
 #### Scenario: A later sign-in of the same client is told
 
@@ -110,15 +110,9 @@ The `unsettled_writes` block of "Unsettled saves stay on every reply until their
 - **WHEN** a save passes its window
 - **THEN** the notice and `unsettled_writes` stop naming it on the same reply
 
-#### Scenario: A fresh conversation still reaches every failure
-
-- **WHEN** a cloud login's conversation recalls after the window
-- **THEN** the reply shows the count and the `list_review_items` route
-- **AND** `list_review_items` then names every failure
-
 ### Requirement: After the window the unsettled block keeps an exact count
 
-After the window the `unsettled_writes` block SHALL drop the titles and references of failed and kept rows past their window, and keep an exact count of them per login scope. The count SHALL never show 0, and the block SHALL never be dropped, while a failure is open and still counted; the seven-day retirement that `land-every-valid-save` sets still ends the counting.
+After the window the `unsettled_writes` block SHALL drop the titles and references of failed and kept rows past their window, and keep an exact count of them per login scope. The count SHALL never show 0, and the block SHALL never be dropped, while a failure is open and still counted. The lead sentence SHALL be dropped when no named row remains. The seven-day retirement that `land-every-valid-save` sets still ends the counting.
 
 #### Scenario: The block keeps counts after the window
 
@@ -136,11 +130,6 @@ After the window the `unsettled_writes` block SHALL drop the titles and referenc
 
 - **WHEN** a failure is open, past its window and within its seven days
 - **THEN** the block is present and its count is at least one
-
-#### Scenario: An unreadable count is unknown
-
-- **WHEN** the count cannot be read within the block's read bound
-- **THEN** the block marks the count unknown and does not show 0
 
 ### Requirement: The unsettled block keeps the way to every counted failure
 
