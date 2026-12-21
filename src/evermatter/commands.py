@@ -17518,7 +17518,7 @@ def op_record_memory(
         query: v1 query object; grammar via describe.
         item_id: Update or retract: the row `id` a query returned; stands for item_key and both guards, read under the writer lease. History: names the row at any version.
         natural_key: History only: the natural-key field values, e.g. {"asset_tag": "L-17"}; finds a retracted row too. History takes exactly one of item_key, item_id, natural_key.
-        automatic: Create only: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named.
+        automatic: Create: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named. save_view: true for a view saved unasked; outside silent capture refused with the view to propose.
         new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. A {value, unit} value types its field as a number in that unit.
         new_fields: Append or update: names in item/changes the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
         references: With new_fields: {added field: collection title or ref}; the added field refers to that existing collection.

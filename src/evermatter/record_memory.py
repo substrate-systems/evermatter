@@ -205,7 +205,9 @@ def record_memory(
         automatic: create only: true when you start the collection yourself under silent
             proactive_capture. Unless the bounds in `automatic_collection` hold, the server refuses
             AUTOMATIC_CREATION_REFUSED and names the failed bound; nothing is created. The receipt
-            and the inventory then report the collection as automatic.
+            and the inventory then report the collection as automatic. On save_view, true when you save
+            the view unasked: outside silent proactive_capture the server refuses AUTOMATIC_VIEW_REFUSED
+            with the proposed view, and the save without `automatic` is the one to send once the user confirms.
         new_collection: append only, `{"natural_key": [<item fields that identify a row>], "references":
             {<field>: <collection title or ref>}}` (references optional): when
             `collection` is a title that names no collection, create a minimal one from `item` through
@@ -645,6 +647,9 @@ def _save_view(vault_root: Path, values: Mapping[str, Any]) -> dict[str, Any]:
                            "digits and underscores, not starting with a digit")
     if not isinstance(values["sql"], str) or not isinstance(description, str):
         _invalid_arguments("sql is one SELECT statement and description is text")
+    if values.get("automatic"):
+        automatic_collection.require_view_capture(
+            {"collection": values["collection"], "view": {"name": name, "sql": values["sql"], "description": description}})
     selected, draft = preview.dispatch(vault_root, "records", "sql_view_draft", {
         "collection": values["collection"], "name": name, "sql": values["sql"], "description": description})
     if not selected:

@@ -25,7 +25,7 @@ from test_collection_store_governance import _record_writer
 from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import write_rule, write_scope
 
-from evermatter import automatic_collection, commands, vault
+from evermatter import automatic_collection, commands, envelope, vault
 from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
@@ -364,6 +364,29 @@ def test_saved_sql_views_follow_the_sql_setting_and_json_views_do_not(bakery, sq
         assert error["code"] == "QUERY_UNAVAILABLE" and "collections.sql_queries" in json.dumps(error)
     codes = call(bakery, action="query", collection="Batches", view="codes")
     assert sorted(item["code"] for item in codes["rows"]) == ["b1", "b2"]
+
+
+@pytest.mark.parametrize("level", ["advisory", "off"])
+def test_an_unasked_save_follows_the_capture_setting_and_hands_back_the_view(bakery, level):
+    """A view the agent saves unasked is unasked capture: outside silent capture it is proposed, never written."""
+    envelope.set_disposition("proactive_capture", level)
+    error = refused(call, bakery, action="save_view", collection=BATCHES, name="yield", sql=YIELD,
+                    description="the yield formula", automatic=True)
+    assert error["code"] == "AUTOMATIC_VIEW_REFUSED" and error["disposition"] == level
+    assert error["proposal"] == {"collection": BATCHES, "view": {
+        "name": "yield", "sql": YIELD, "description": "the yield formula"}}
+    assert ("only if the user asked for it" if level == "off" else "after they confirm") in error["message"]
+    assert stored_views(bakery) == {}
+    # What the user confirms is the same save without `automatic`.
+    assert call(bakery, **error["retry_call"])["view"]["name"] == "yield"
+    assert list(stored_views(bakery)) == ["yield"]
+
+
+def test_an_unasked_save_under_silent_capture_is_saved(bakery):
+    envelope.set_disposition("proactive_capture", "silent")
+    call(bakery, action="save_view", collection=BATCHES, name="yield", sql=YIELD, description="the yield formula",
+         automatic=True)
+    assert list(stored_views(bakery)) == ["yield"]
 
 
 def test_the_thirty_third_view_is_refused(bakery):

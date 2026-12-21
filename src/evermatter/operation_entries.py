@@ -799,7 +799,7 @@ RECORDS = CommandOperations(
         ),
         # A save is a revise that the server drafts from the view, so it reads its guards itself; it can replace a view.
         _entry(
-            "save_view", CHANGE_RECORDS, _SAVE_VIEW_FIELDS, _SAVE_VIEW_FIELDS,
+            "save_view", CHANGE_RECORDS, (*_SAVE_VIEW_FIELDS, "automatic"), _SAVE_VIEW_FIELDS,
             effect="write", destructive=True, outcome_verb="saved",
         ),
         # A start replaces the values of rows it re-imports; cancelling a job removes nothing.

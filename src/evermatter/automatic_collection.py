@@ -95,6 +95,24 @@ def allows_automatic(disposition: str) -> bool:
     return disposition == "silent"
 
 
+def require_view_capture(proposal: Mapping[str, Any]) -> None:
+    """Refuse an unasked `records.save_view` outside silent capture, handing back the view and the save to confirm.
+
+    A saved formula is structure the agent chose, so it follows the setting that an added field follows. The save
+    without `automatic` is the confirmed route, because no other write stores a SQL view's statement.
+    """
+    from . import envelope
+
+    disposition = envelope.active()["proactive_capture"]
+    if allows_automatic(disposition):
+        return
+    way = _way_forward(disposition, "view", "save it without `automatic`")
+    retry = {"action": "save_view", "collection": proposal["collection"], **proposal["view"]}
+    raise collections.CollectionError(
+        "AUTOMATIC_VIEW_REFUSED", f"saving a view unasked needs proactive_capture silent, and it is {disposition}; {way}",
+        {"bound": "proactive_capture", "disposition": disposition, "proposal": dict(proposal), "retry_call": retry})
+
+
 def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> None:
     """Refuse an automatic create whose caller or manifest is outside the bounds that read no create record.
 
