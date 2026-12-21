@@ -91,14 +91,14 @@ Each covered operation SHALL declare on its operation entry that it keeps its in
 
 ### Requirement: A refused save's reply names its kept reference
 
-The reply to a refused covered save SHALL lead with "Not saved: <reason>. Your input is kept as <ref>." It SHALL carry `kept` with that reference and the complete `review.redeem_save` call, which for an edit that named its row by a key alone leaves the `record` or `plan_item` override to fill with the row's current `id`. It SHALL NOT say that the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
+The reply to a refused covered save SHALL lead with "Not saved: <reason>." and say that a copy is kept for recovery and not retried on its own; its text SHALL NOT carry the reference. It SHALL carry `kept` with that reference and the complete `review.redeem_save` call, leaving a key-named edit's `record` or `plan_item` override for the row's current `id`. It SHALL NOT say the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
 
 #### Scenario: A note refusal on an idle vault names the kept input
 
 - **WHEN** the owner sends a `create_note` call that its schema refuses
 - **AND** no other save is waiting
-- **THEN** the reply leads with "Not saved:", the reason and a reference
-- **AND** the reply carries `kept` with that reference and a complete `review.redeem_save` call
+- **THEN** the reply leads with "Not saved:", the reason and the sentence that the input is kept
+- **AND** the reply carries `kept` with its reference and a complete `review.redeem_save` call, and the text names no reference
 
 ### Requirement: Identical refusals share one row and a told row waits out a grace
 
@@ -923,7 +923,7 @@ When a covered save fails after it staged a fetched or held file, the service SH
 
 ### Requirement: A busy capture that stored some files redeems only the rest
 
-A busy file capture that answers `committed: null` SHALL keep a row that records each file's state: a stored file with its stored reference, an unstored file with its pinned handle. Its reply SHALL lead with "Partly saved: N of M files are saved. The other files are kept as <ref>." A redeem SHALL send only the unstored files, because a held file that was stored cannot be claimed again.
+A busy file capture that answers `committed: null` SHALL keep a row that records each file's state: a stored file with its stored reference, an unstored file with its pinned handle. Its reply SHALL lead with "Partly saved: N of M files are saved." and say the other files are kept, with the reference in `kept`, not in the text. A redeem SHALL send only the unstored files, because a held file that was stored cannot be claimed again.
 
 #### Scenario: A redeem of a partly saved capture stores only the rest
 
@@ -1447,7 +1447,7 @@ Before a `record_memory` append or update runs, the service SHALL check values a
 
 ### Requirement: A Planning value that the vault does not define is refused before queueing
 
-For store-owned Planning saves, the intake SHALL check supplied values, including an add's explicit null, against Planning and field rules. It SHALL give a value refusal only if the normal route is open, this is the writer's first refusal, and any required store read below succeeds. Otherwise it SHALL leave the save to the writer.
+For store-owned Planning saves, the intake SHALL check supplied values, including an add's explicit null, against Planning and field rules. For file-backed adds that enter the queue path, the intake SHALL check Planning values and the missing-parent rule. It SHALL refuse only if the normal route is open, this is the writer's first refusal, and the required reads succeed within the intake budget. Otherwise it SHALL leave the save to the writer.
 
 #### Scenario: A Planning status outside the Planning values behind the queue is refused at once
 
@@ -1471,10 +1471,24 @@ For store-owned Planning saves, the intake SHALL check supplied values, includin
 - **THEN** the ordinary dispatcher refuses the write with `CLOUD_CELL_READ_ONLY`
 - **AND** the intake holds only the earlier save and discloses no allowed values
 
+#### Scenario: A busy file-backed add with an invalid Planning value is refused at once
+
+- **WHEN** an owner sends a `plan_memory` add with a priority or horizon absent from the vault's Planning values
+- **AND** the file-backed collection's save route is open and the writer would refuse those values first
+- **AND** the add enters the queue path and earlier saves cannot change the declaration
+- **THEN** the call returns the same Planning refusal as a direct add without adding a queued save
+
+#### Scenario: A busy file-backed add missing a required parent is refused at once
+
+- **WHEN** an owner's add of an active committed item without a parent or area enters the file-backed queue path
+- **AND** its kind requires a parent and the bounded check confirms the same first refusal as a direct add
+- **AND** earlier saves are queued and cannot change the declaration
+- **THEN** the call returns the same relationship refusal as a direct add without adding a queued save
+
 #### Scenario: A busy add to a file collection is queued
 
 - **WHEN** the synchronous answer is off, or the save is heavy work, or early receipts mode is on
-- **AND** an owner sends a `plan_memory` add with an undeclared enum value to a file-backed collection
+- **AND** an owner sends a `plan_memory` add with an undeclared value for a collection-specific enum to a file-backed collection
 - **AND** earlier saves are still queued
 - **THEN** the save is queued
 - **AND** its replay gives the same refusal as a direct add

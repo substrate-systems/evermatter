@@ -336,7 +336,8 @@ def test_a_plan_item_its_tool_refuses_replies_not_saved_and_keeps_the_call_as_se
 
     ref = error["kept"]["ref"]
     assert error["message"].startswith("Not saved: add_plan_item: `item`: ")
-    assert error["message"].endswith(f"Your input is kept as {ref}. {serving_vault.FAILED_WRITE_RULE}")
+    assert error["message"].endswith(f"{kept.INPUT_KEPT} {serving_vault.FAILED_WRITE_RULE}")
+    assert ref not in error["message"]
     assert error["kept"]["redeem"] == {
         "tool": "manage_memory", "arguments": {"operation": "review.redeem_save", "arguments": {"ref": ref}},
     }
@@ -516,6 +517,28 @@ def test_an_edit_kept_by_a_key_alone_leaves_the_row_override_to_fill_and_says_wh
     redeem = error.kept["redeem"]["arguments"]["arguments"]
     assert redeem == {"ref": error.kept["ref"], "overrides": {"record": kept.ROW_ID_SLOT}}
     assert "set `record` to the row's current id" in error.kept_fate
+
+
+def test_a_leaf_edit_named_by_its_item_key_alone_still_leaves_the_row_id_to_fill(vault: Path) -> None:
+    """An edit that names its row by `item_key` alone states no version, so its redeem needs the row's id."""
+    leaf = {"action": "update", "collection": "Records/Repairs", "item_key": "bike-1",
+            "changes": {"colour": "green"}, "why": "repainted"}
+
+    error = _kept_edit(vault, leaf)
+
+    assert error.kept["redeem"]["arguments"]["arguments"] == {
+        "ref": error.kept["ref"], "overrides": {"item_id": kept.ROW_ID_SLOT},
+    }
+
+
+def test_an_edit_that_named_no_row_is_kept_without_a_row_id_to_fill(vault: Path, monkeypatch) -> None:
+    """Defect: a kept edit missing its row and changes told the agent to set only `record` before redeeming."""
+    error = _mcp_call(_mcp(monkeypatch), "edit_record",
+                      {"held": "02affaa8-c9b1-5b15-a079-f62859e1645b", "options": {"new_fields": ["note"]}})["error"]
+
+    assert error["code"] == "MISSING_ARGUMENT"
+    assert error["kept"]["redeem"]["arguments"]["arguments"] == {"ref": error["kept"]["ref"]}
+    assert "row's current id" not in error["message"]
 
 
 def test_an_edit_that_stated_a_version_is_kept_with_a_redeem_that_needs_no_slot(vault: Path) -> None:

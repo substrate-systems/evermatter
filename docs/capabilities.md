@@ -8,12 +8,12 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 52
-- Tier 1 commands: 47
+- Product commands: 53
+- Tier 1 commands: 48
 - Tier 2 commands: 5
-- Public MCP tools: 38
-- REST commands: 48
-- CLI commands: 47
+- Public MCP tools: 39
+- REST commands: 49
+- CLI commands: 48
 - Hand-registered MCP tools: none
 
 ## Hosted Cell Capability Boundary
@@ -48,6 +48,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | connect_memory | Direct inputs | connect_memory |
 | coordination_status | Direct inputs | coordination_status |
 | create_note | Direct inputs | remember |
+| dismiss_saves | Direct inputs | dismiss_saves |
 | edit_note | Direct inputs | edit_memory |
 | episode_memory | Direct inputs | episode_memory |
 | govern_memory | Direct inputs | govern_memory |
@@ -117,6 +118,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | process_media | 1 | MCP, REST, CLI | write | no | - | - | path, paths, operation, language, multilingual, languages, store, diarize, binary_sha256, binary_size, segments, turns, engine, asr, names, replace_labelled, renames, tracks, readings, retract, reader, response_detail | Check governed media; retry after remediation; extract again; replicate originals; attach speech or readings. |
 | review_memory | 1 | MCP, REST, CLI | write | no | - | attention, audit, evolution, provenance_report, propose_compilation | mode, categories, limit, continuation, query, sources, suggested_title, tag, key, value, path, state, ref, detail, legacy_sample_limit, family, window_days, response_detail | Review health, provenance, drift and backlog. |
 | review_item_context | 1 | MCP, REST, CLI | read | no | ref | review_item_context | ref*, expected_fingerprint, max_body_chars, max_related_pages, max_graph_nodes, max_graph_edges, max_history, max_evolution_versions, continuation | Read one review item's target, provenance, relations and history. |
+| dismiss_saves | 1 | MCP, REST, CLI | write | no | - | - | refs*, why, outcome, response_detail | Prepare a dismissal of named saves for the person to confirm. |
 | triage_memory | 1 | MCP, REST, CLI | write | no | ref | attention | ref, action, until, why, expected_fingerprint, source_path, decision, item_id, overrides, outcome, response_detail | Save review decisions or attention settings; use returned refs and fingerprints. |
 | connect_memory | 1 | MCP, REST, CLI | write | no | - | suggest_links, graph_context, suggest_relations, link, list_inbound_links | operation, path, target, query, requested_relation, continuation, unit_ref, categories, kinds, draft_title, draft_body, limit, scope, include_model_suggestions, depth, relation_types, node_types, max_nodes, max_edges, traversal_profile, max_body_chars, entity_type, name, slug, summary, why_in_kb, tags, connections, affiliation, relationship, domain, language, repo, license, used_in, decided, project, decision_status, aliases, ref, expected_hash, why, expected_fingerprint, vocabulary_ref, vocabulary_fingerprint, identity_decision, facets, entity_family, registry_scope, relations, item_id, response_detail | Find relations, graph context or entities. |
 | adopt_vault | 1 | MCP, REST, CLI | write | no | path | adopt | path, mode, max_depth, include_hidden, samples, pack_limit, manifest_path, selected_paths, semantic_max_files, semantic_max_bytes, semantic_example_limit, response_detail | Scan or import; preserve originals. |
@@ -129,7 +131,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | manage_packs | 1 | MCP, REST, CLI | write | no | - | - | action*, cursor, source, resolutions, plan_id, pack, selection, accept, to, response_detail | List, preview, install, upgrade, disable, enable or export a domain pack: collections, skills and vocabulary that the vault then owns. |
 | read_agenda | 1 | REST | read | no | - | read_agenda | - | Read the whole agenda of the owner's store collections in one reply, for a script. |
 | manage_memory_file | 2 | MCP, REST, CLI | write | yes | - | create_file, list_directory, move_file, delete, append_to_file, list_trash, recover_from_trash | operation, path, content, frontmatter, overwrite, allow_curated, kind, parents, recursive, include_hidden, old_path, new_path, source_kind, domain, artifact_path, reason, update_wikilinks, confirm, force_orphan, force_superseded, expected_dead_inbound, trash_path, restore_path, date, validate_only, draft_id, draft_hash, draft_token, semantic_transition_token, relation_disposition, relation_review_hash, relation_review_reason, promotion_reason, preview_digest, preview_run_id, cursor, sensitivity, revert_record, expected_hash, fields, response_detail | Manage files when typed tools do not fit. |
-| record_memory | 1 | MCP, REST, CLI | write | yes | - | record_memory | action*, collection, title, manifest_path, manifest_text, why, scaffold, view, filters, columns, sort_by, descending, limit, aggregate, date_from, date_to, date_column, expand_children, expand_child, continuation, include_agent_history, output_format, detail, item, item_key, expected_container_hash, expected_manifest_hash, acknowledged_gap_codes, body, delivery, changes, expected_item_version, refresh_presentation, held, hold, rows, source, on_reject, import_request, query, item_id, automatic, new_collection, new_fields, natural_key, effective_at, corrects, timeline, connection, response_detail | Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence. |
+| record_memory | 1 | MCP, REST, CLI | write | yes | - | record_memory | action*, collection, title, manifest_path, manifest_text, why, scaffold, view, filters, columns, sort_by, descending, limit, aggregate, date_from, date_to, date_column, expand_children, expand_child, continuation, include_agent_history, output_format, detail, item, item_key, expected_container_hash, expected_manifest_hash, acknowledged_gap_codes, body, delivery, changes, expected_item_version, refresh_presentation, held, hold, rows, source, on_reject, import_request, query, item_id, automatic, new_collection, new_fields, references, natural_key, effective_at, corrects, timeline, connection, name, sql, description, schedule, response_detail | Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence. |
 | plan_memory | 1 | MCP, REST, CLI | write | yes | - | plan_memory | action*, collection, manifest_path, manifest_text, why, scaffold, view, filters, columns, sort_by, descending, limit, aggregate, date_from, date_to, date_column, lifecycle, hierarchy_mode, hierarchy_depth, hierarchy_limit, continuation, include_agent_history, output_format, item, plan_id, expected_manifest_hash, expected_container_hash, acknowledged_gap_codes, body, changes, transition, expected_item_version, item_id, response_detail | Manage intent; record_memory holds outcomes. |
 | query_dataset | 2 | MCP, REST, CLI | read | no | path | query_data | path*, record_path, filters, columns, sort_by, descending, limit, offset, aggregate, date_from, date_to, date_column | Query a vault CSV, TSV or JSON dataset. |
 | read_media | 2 | MCP | read | no | path | get_video_frames | path, media, paths, max_frames, start_sec, end_sec, max_side, region, rotate, tile, tile_side, at_sec | Show images, sampled video frames or a stored preview inline, or measure audio (MCP only). |

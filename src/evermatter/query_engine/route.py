@@ -17,7 +17,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import asdict, replace
 
-from .. import capabilities, context_refs, item_keys
+from .. import capabilities, context_refs, item_keys, measurement_units
 from ..collection_store import connection as store_connection
 from ..collection_store.types import reference_fields
 from ..structured_collections import declared_references
@@ -93,6 +93,41 @@ def request_profile(raw) -> str:
 def _names_reference(query) -> bool:
     """Whether the query names a reference: a ``related`` entry or a dotted path through one."""
     return bool(query.related) or any(field.alias is not None for field in ir.fields(query))
+
+
+#: The aggregates that count what they read, so their result is a number without the field's unit; every other
+#: aggregate returns a value of the field, or a mean or sum of its values, and keeps that unit.
+_COUNTS = frozenset({"count", "distinct_count"})
+
+
+def _measured(query, reply: dict, manifest, targets: dict) -> dict[str, str]:
+    """The names that a row or group reply returns and that hold a measured field's values, each with the unit
+    key its field declares.
+
+    A path through a reference reads the target collection's field, so `targets` gives the manifest of each path.
+    A reply that returns no rows or groups (explain, preview) names none.
+    """
+    def declared(field) -> str | None:
+        owner = manifest if field.alias is None else targets.get(field.alias)
+        spec = None if owner is None else owner.schema.fields.get(field.path)
+        return getattr(spec, "unit", None)
+
+    named: dict[str, str | None] = {}
+    if query.aggregate is not None:
+        if not isinstance(reply.get("groups"), list):
+            return {}
+        named.update({reductions._public(group.field): declared(group.field) for group in query.aggregate.groups})
+        named.update({value.name: declared(value.field) for value in query.aggregate.values
+                      if value.field is not None and value.op not in _COUNTS})
+    else:
+        if not isinstance(reply.get("rows"), list):
+            return {}
+        named.update({reductions._public(field): declared(field) for field in query.select.fields})
+        if not query.select.fields:
+            # A read with no select returns every field, so its rows name them.
+            for row in reply["rows"]:
+                named.update({name: getattr(manifest.schema.fields.get(name), "unit", None) for name in row})
+    return {name: unit for name, unit in named.items() if unit}
 
 
 def _either_scheme(node, source, fields: frozenset):
@@ -259,7 +294,9 @@ def run(writer, selector: str, raw, *, facade_profile: str,
             reply = _admitted_rows(session, query, limits)
         # The saved texts that the reply returns anywhere: rows, groups, aggregates, paths and related rows.
         shown = session.link_text.shown_in(reply)
+        targets = reference_rows.targets(query, bound_refs) if named else {}
         return {**view_meta, **reply,
+                **measurement_units.shown(writer.root, _measured(query, reply, manifest, targets)),
                 **({"links_without_page": links_without_page(shown)} if shown else {})}
 
 

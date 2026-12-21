@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import enum
 import functools
 import hashlib
 import inspect
@@ -2374,7 +2375,7 @@ def _candidate_file_proof(
         with reserved_paths.without_identity_catalogue_wait():
             yield unavailable
     except OpError as error:
-        if error.code != "MUTATION_WARMING" or error.details.get("warming_component") != reserved_paths.IDENTITY_WARMING_COMPONENT:
+        if not reserved_paths.is_identity_warming(error):
             raise
         unavailable()
 
@@ -4618,6 +4619,17 @@ def guard_referents(
     return guarded
 
 
+class PageVisibility(enum.Enum):
+    """`page_visibility`'s answer. `UNAVAILABLE` means a store read the check needed was refused or failed."""
+
+    VISIBLE = "visible"
+    HIDDEN = "hidden"
+    UNAVAILABLE = "unavailable"
+
+
+_VISIBILITY_UNAVAILABLE_LOGGED = "page_visibility_unavailable_logged"
+
+
 def quick_page_visible(
     vault_root: Path,
     rel_path: str,
@@ -4625,6 +4637,30 @@ def quick_page_visible(
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
 ) -> bool:
+    """`page_visibility` for a caller whose answer cannot say "could not check": only `VISIBLE` is True.
+
+    An unavailable check withholds the page, and the first one in a store request is logged at warning
+    so an outage does not read as pages that are simply absent.
+    """
+    answer = page_visibility(vault_root, rel_path, principal=principal, purpose=purpose)
+    if answer is PageVisibility.UNAVAILABLE:
+        from ..vault_store import read as store_read
+
+        memo = store_read.request_memo(vault_root)
+        if memo is None or not memo.get(_VISIBILITY_UNAVAILABLE_LOGGED):
+            if memo is not None:
+                memo[_VISIBILITY_UNAVAILABLE_LOGGED] = True
+            log.warning("event=page_visibility outcome=unavailable action=withheld")
+    return answer is PageVisibility.VISIBLE
+
+
+def page_visibility(
+    vault_root: Path,
+    rel_path: str,
+    *,
+    principal: RequestPrincipal | None = None,
+    purpose: str | None = None,
+) -> PageVisibility:
     """Is `rel_path` visible to the CURRENT principal, decided on the release
     plane alone — no packet, no compile.
 
@@ -4649,20 +4685,31 @@ def quick_page_visible(
     what the guard would decide anyway, or a no-op that falls through to the
     unchanged compile-then-guard path — never a decision the guard would not
     also have made.
+
+    A content floor that could not read its store answers `UNAVAILABLE`, never
+    `HIDDEN`: every caller withholds the page, and a caller whose result can
+    say "could not check" says so instead of reporting the page absent.
     """
     if lifecycle.is_tombstoned(vault_root, rel_path):
-        return False
+        return PageVisibility.HIDDEN
     who = principal if principal is not None else effective_principal()
-    if not content_permits(vault_root, rel_path, who):
-        return False
+    unavailable = False
+
+    def note_unavailable() -> None:
+        nonlocal unavailable
+        unavailable = True
+
+    if not content_permits(vault_root, rel_path, who, on_unavailable=note_unavailable):
+        # A floor that could not read its store decided nothing about this page.
+        return PageVisibility.UNAVAILABLE if unavailable else PageVisibility.HIDDEN
     policy, _release_gate_active = gate_state(vault_root, principal=who)
     if _file_policy_empty(vault_root, policy, principal=who):
-        return True
+        return PageVisibility.VISIBLE
     if policy.blocked:
-        return False
+        return PageVisibility.HIDDEN
     who = principal if principal is not None else effective_principal()
     if not who.resolved:
-        return False
+        return PageVisibility.HIDDEN
     grants_hash = _grants_hash(policy)
     declared_purpose = _declared_purpose(vault_root, who, purpose)
     decision = _decide_path(
@@ -4680,8 +4727,8 @@ def quick_page_visible(
         # existing-but-undecided path the same way. The caller has already
         # proven the path exists (`_eligible_agent_page`), so `None` here
         # means genuinely undecidable, never merely absent.
-        return False
-    return decision.level >= RELEASE_FLOOR
+        return PageVisibility.HIDDEN
+    return PageVisibility.VISIBLE if decision.level >= RELEASE_FLOOR else PageVisibility.HIDDEN
 
 
 def _bound_operation_decides_as(root: Path, policy: Policy, who: RequestPrincipal, purpose: str | None) -> bool:
@@ -6994,8 +7041,11 @@ def annotate_page(
     only when the terminal secret parser accepts the exact snapshot.
 
     A media sidecar's recorded position is withheld here, after the release decision has validated
-    the page, from every caller who may not download the original it describes.
+    the page, from every caller who may not download the original it describes. So is a saved SQL
+    view's statement, from every caller who could not run it.
     """
+    from ..query_engine import sql_views
+
     released = _annotate_page(
         vault_root,
         page,
@@ -7007,7 +7057,10 @@ def annotate_page(
     )
     if released is None:
         return None
-    return withhold_position(vault_root, released, principal=principal, purpose=purpose)
+    released = withhold_position(vault_root, released, principal=principal, purpose=purpose)
+    return sql_views.released_page(
+        vault_root, released, principal if principal is not None else effective_principal()
+    )
 
 
 def page_withheld_entirely(
@@ -7823,6 +7876,10 @@ def postfilter(
             from ..record_governance import finish_query_fragment
 
             value = finish_query_fragment(value)
+            from ..source_refresh import attach_coverage
+
+            # A connected collection's coverage joins the reply only now, after its sealed bytes were released.
+            value = attach_coverage(value)
         request_budget.checkpoint()
         if reprove_aggregate:
             # Filtering cannot remove a withheld page's contribution from aggregate counts.
@@ -8337,6 +8394,7 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         "adopt_vault",
         "adoption_studio",
         "triage_memory",
+        "dismiss_saves",
         "query_dataset",
         "read_media",
         "list_trash",
@@ -8642,6 +8700,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         # A refresh writes through its own keyed calls; a delivery writes to the provider, not the vault.
         "refresh_source": "mutation",
         "deliver_list": "mutation",
+        # A saved SQL view is written through the ordinary revise.
+        "save_view": "mutation",
     },
     ("episode_memory", "action"): {
         "record": "mutation",

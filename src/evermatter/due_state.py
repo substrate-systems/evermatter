@@ -1020,10 +1020,8 @@ def _visible_observation(vault_root, entry, keep, routing, page_exists, reflecti
     if not collection or not page_path or not keep(collection) or not keep(page_path):
         return None
 
-    advisory = collection_claims.route(
-        component.get("terms") or (),
-        routing(),
-        facets=component.get("facets") or None,
+    advisory = collection_claims.route_page(
+        component.get("terms") or (), component.get("facets"), routing()
     )
     if not advisory or advisory.get("collection") != collection:
         return None
@@ -1636,6 +1634,7 @@ def routing_targets(
     purpose: str | None = None,
     projected: bool = False,
     require_visible_claims: bool = False,
+    manifests: Mapping[str, Any] | None = None,
 ) -> list[Any]:
     """Recompose routing targets after filtering every supporting item.
 
@@ -1645,6 +1644,7 @@ def routing_targets(
     save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
     `require_visible_claims` raises where a fault would otherwise skip a collection this caller may
     read, so a save's reply can mark its route unknown instead of reporting no route.
+    `manifests` are manifests by path that this caller's read already released; the others load here.
     """
     from . import structured_collections as collections_module
     from .collection_store import ownership
@@ -1663,9 +1663,13 @@ def routing_targets(
         if require_visible_claims:
             raise
         return []
-    manifests: dict[str, Any] = {}
+    released = manifests or {}
+    manifests = {}
     for manifest_path, row in rows.items():
         if type(manifest_path) is not str or not isinstance(row, Mapping):
+            continue
+        if manifest_path in released:
+            manifests[manifest_path] = released[manifest_path]
             continue
         try:
             manifests[manifest_path] = collections_module.load_manifest(root, root / manifest_path)
@@ -1748,6 +1752,7 @@ def _routing_targets(
                     manifest.schema.fields[name].type for name in manifest.schema.natural_key
                 ),
                 natural_key_values=frozenset(natural_values),
+                declared=record_governance.declared_claims(manifest.claims),
                 match=collection_claims.normalize_match(manifest.claim_match),
                 capture_method=manifest.capture_method,
             )
@@ -1808,13 +1813,14 @@ def _store_claim_items(root: Path, writer: Any, manifest_path: str) -> list[dict
 
 
 def _routing_snapshot(
-    vault_root: Path, payload: dict[str, Any], keep: Any
+    vault_root: Path, payload: dict[str, Any], keep: Any, *,
+    manifests: Mapping[str, Any] | None = None,
 ) -> Callable[[], Any]:
     """Reuse routing only within one projection read and its audience.
 
     The snapshot is a `collection_claims.RoutingCorpus`: it iterates as the
-    targets, and `route` reuses its normalised claims instead of deriving them
-    again for every entry it routes.
+    targets, and `route_page` reuses its normalised claims instead of deriving
+    them again for every entry it routes. `manifests` are as `routing_targets` takes them.
     """
     from . import collection_claims
 
@@ -1826,7 +1832,7 @@ def _routing_snapshot(
             # Reloading the whole projection for every finding multiplies
             # carrier latency by the number of collection candidates.
             corpus = collection_claims.RoutingCorpus.of(
-                routing_targets(vault_root, payload=payload, authorize_path=keep)
+                routing_targets(vault_root, payload=payload, authorize_path=keep, manifests=manifests)
             )
         return corpus
 
@@ -1875,7 +1881,9 @@ def _collection_observation_coverages(
     # entry of every collection in the batch. Many entries name few collections, so
     # deriving them per entry made the read's cost grow with the entries.
     keep = _decided_once(authorize_path)
-    routing = _routing_snapshot(vault_root, payload, keep)
+    # Routing stays canonical, not projected: an inspection must not count an observation as unreflected after
+    # an update removed its support and before the projection catches up. It reuses the caller's manifests.
+    routing = _routing_snapshot(vault_root, payload, keep, manifests=manifests)
     entries = _observation_entries_by_collection(payload, frozenset(paths))
     page_exists = _page_exists_memo(Path(vault_root))
     return {
@@ -1885,6 +1893,31 @@ def _collection_observation_coverages(
         )
         for path in paths
     }
+
+
+@canonical_read
+def standing_ids(vault_root: Path, payload: Mapping[str, Any], family: str) -> set[str]:
+    """The review ids of one family's stored entries, before any audience filter.
+
+    An observation entry outlives the route that made it until the next
+    recompute, so each one is checked as a serve checks it.
+    """
+    root = Path(vault_root)
+    pages = (payload.get("categories") or {}).get(family)
+    entries = [
+        entry for bucket in (pages.values() if isinstance(pages, Mapping) else ()) for entry in _unbucket(bucket)
+    ]
+    if family == _OBSERVATION_FAMILY:
+        def keep(_path: str) -> bool:
+            return True
+
+        routing, page_exists = _routing_snapshot(root, payload, keep), _page_exists_memo(root)
+        entries = [
+            entry for entry in entries
+            if not isinstance(entry.get("component"), Mapping)
+            or _visible_observation(root, entry, keep, routing, page_exists) is not None
+        ]
+    return {_ref_id(str(entry.get("ref") or "")) for entry in entries}
 
 
 def _decided_once(keep: Callable[[str], bool]) -> Callable[[str], bool]:

@@ -2290,13 +2290,26 @@ def _prepare_edit(vault: Path, snapshot: OriginalSnapshot, edit: Callable[[dict[
         read_guarded_text,
         render_frontmatter_document,
         serialize_frontmatter,
+        set_frontmatter_entries,
     )
     text, guard = read_guarded_text(vault, snapshot.sidecar_path)
     if content_hash(text) != snapshot.sidecar_hash:
         raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the sidecar binding changed")
     fields, body, _marker = parse_frontmatter(text, custody=True)
-    edit(fields)
-    rendered = render_frontmatter_document(serialize_frontmatter(fields), body)
+    # The edit sees only the custody keys and the write changes only their entries, so an extraction that read
+    # this page while the original was stored still applies to it (`media_worker._basis_version_or_none`).
+    custody = {key: value for key, value in fields.items() if key in originals.CUSTODY_FIELDS}
+    edit(custody)
+    if stray := sorted(set(custody) - originals.CUSTODY_FIELDS):
+        raise ValueError(f"a custody edit set keys outside originals.CUSTODY_FIELDS: {', '.join(stray)}")
+    rendered = set_frontmatter_entries(text, originals.CUSTODY_FIELDS, custody)
+    if rendered is None:
+        # A layout that the in-place edit cannot keep is written whole, as before; an extraction that read the page
+        # then runs again (`media_worker.MediaWorker._settle_stale_result`).
+        for key in originals.CUSTODY_FIELDS - set(custody):
+            fields.pop(key, None)
+        fields.update(custody)
+        rendered = render_frontmatter_document(serialize_frontmatter(fields), body)
     return ReferencePublication(snapshot, PlannedWrite(
         snapshot.sidecar_path, rendered, guard=guard, expected_hash=content_hash(text),
     ), retirement_meta)
@@ -4285,6 +4298,29 @@ def hold_original(vault: Path, path: str, *, recorded_sha256: Callable[[held_fs.
                                            deadline=deadline, strict_exit=strict_exit)
 
 
+def hold_local_proof(vault: Path, path: str, *, recorded_sha256: Callable[[held_fs.FileVersion], str | None],
+                     deadline: float, strict_exit: bool = True):
+    """Prove a local original's version without changing the media ledger or fetching it."""
+    from . import original_pool
+
+    @contextmanager
+    def open_local():
+        snapshot = _read_state(vault, path, strict_custody=True)
+        if snapshot.state in ("evicted", "missing"):
+            raise reserved_paths.ReservedPathLeafError("MISSING")
+        try:
+            # Publication reacquires the same binding and refuses a change. This
+            # read needs no durable pin because it has no delivery to complete.
+            with _open_local_original(vault, path, snapshot) as source:
+                yield source
+        except original_pool.ObjectMismatch as error:
+            raise reserved_paths.ReservedPathLeafError("IDENTITY_CHANGED") from error
+
+    return reserved_paths._hold_binary_file(
+        vault, path, open_local(), recorded_sha256=recorded_sha256, deadline=deadline, strict_exit=strict_exit,
+    )
+
+
 def read_original_bytes(vault: Path, path: str, *, max_bytes: int | None = None) -> reserved_paths.GenericFileSnapshot:
     """Read one authorized logical original, retaining its physical version through the complete read."""
     stored = reserved_paths._read_stored_generic(vault, path, physical=False)
@@ -4308,9 +4344,32 @@ def read_original_bytes(vault: Path, path: str, *, max_bytes: int | None = None)
 EVICTED, KEPT, PRUNED, UNAVAILABLE = "evicted", "kept", "pruned", "unavailable"
 # A unit that needed the vault boundary found it busy (`STORE_BUSY_CODE`): ordinary contention.
 BUSY = "busy"
-# A claimed job keeps its original until it completes, fails or is blocked (D3, M4).
-_JOB_PINS = "jobs.pinned = 1 AND jobs.state IN ('pending', 'running')"
-_PINNING_JOB = f"SELECT 1 FROM jobs WHERE jobs.binary_rel = ? AND {_JOB_PINS}"
+# A claimed job keeps its original until it completes, fails or is blocked (D3, M4). The `jobs_pins` index serves this
+# read, so a backlog of unclaimed jobs never enters it.
+_CLAIMED_PIN = "jobs.pinned = 1 AND jobs.state IN ('pending', 'running')"
+# A job whose result waits to publish keeps its original too, whatever its state, until that result is published or
+# dropped: the publication reads the original again, and one it cannot read sends the job back to fetch it. The few
+# waiting results drive this read. CROSS JOIN fixes that loop order, so a match on a NULL `object_key` never reads the
+# unclaimed jobs, which all have one. One OR across both pins in a single jobs read lost both indexes.
+_WAITING_RESULT_JOBS = "media_job_results waiting CROSS JOIN jobs ON jobs.id = waiting.job_id"
+
+
+def _job_pin(match: str) -> str:
+    """SQL that is true when a job that `match` selects holds its original, in two indexed reads.
+
+    `match` is a condition on `jobs`, and it appears twice, so it takes named parameters.
+    """
+    return (f"(EXISTS (SELECT 1 FROM jobs WHERE ({match}) AND {_CLAIMED_PIN}) "
+            f"OR EXISTS (SELECT 1 FROM {_WAITING_RESULT_JOBS} WHERE ({match})))")
+
+
+def _pinning_jobs(columns: str, *, joins: str = "", match: str = "1") -> str:
+    """Select `columns` of each job that holds its original: the union of the two reads of `_job_pin`."""
+    return (f"SELECT {columns} FROM jobs{joins} WHERE ({match}) AND {_CLAIMED_PIN} "
+            f"UNION SELECT {columns} FROM {_WAITING_RESULT_JOBS}{joins} WHERE ({match})")
+
+
+_PINNING_JOB = f"SELECT 1 WHERE {_job_pin('jobs.binary_rel = :path')}"
 
 
 def evict(vault: Path, path: Path) -> bool:
@@ -4556,7 +4615,7 @@ def _evict_one(vault: Path, path: Path, *, daily: _DailyEviction | None = None) 
                 if (row is None
                         or row["owner_read"] is not None and time.time() - row["owner_read"] < float(config["minimum_idle_seconds"])
                         or conn.execute("SELECT 1 FROM media_access WHERE binary_rel = ?", (relative,)).fetchone()
-                        or conn.execute(_PINNING_JOB, (relative,)).fetchone()
+                        or conn.execute(_PINNING_JOB, {"path": relative}).fetchone()
                         # A finding recorded while the store was asked: the write lock this transaction holds keeps a
                         # later one out until the unlink is done, so this is the last word before the bytes go.
                         or media_replicas.quarantined_in(conn, (snapshot.reference,))
@@ -4721,7 +4780,7 @@ def _cache_selection(
     eligible = (f"FROM {source} WHERE evicted = 0 AND size IS NOT NULL AND size <= :hydration "
                 "AND (owner_read IS NULL OR owner_read <= :idle_before) "
                 f"AND NOT EXISTS (SELECT 1 FROM media_access WHERE ({access})) "
-                f"AND NOT EXISTS (SELECT 1 FROM jobs WHERE ({jobs}) AND {_JOB_PINS})" + lifetime)
+                f"AND NOT {_job_pin(jobs)}" + lifetime)
     order = (f"ORDER BY owner_read IS NOT NULL, CASE WHEN owner_read IS NULL THEN {queued} ELSE 0 END, "
              "size DESC, owner_read, binary_rel")
     return eligible, order, parameters if window is None else {**parameters, "window": window}
@@ -4740,13 +4799,12 @@ def _occupancy_paths(vault: Path, conn, *, pinned: bool):
         join = " LEFT JOIN media_bindings b ON b.binary_rel = jobs.binary_rel"
         parameters.update(pool_prefix=original_pool.pool_root(vault).relative_to(vault).as_posix() + "/",
                           bindings_current=media_bindings.current(vault, conn))
-    where = (_JOB_PINS if pinned else
-             "jobs.media_type = :offload AND jobs.do_offload = 1 AND jobs.state IN ('pending', 'running')")
-    query = f"SELECT {key} AS object_key FROM jobs{join} WHERE {where}"
+    query = (_pinning_jobs(f"{key} AS object_key", joins=join) if pinned else
+             f"SELECT {key} AS object_key FROM jobs{join} "
+             "WHERE jobs.media_type = :offload AND jobs.do_offload = 1 AND jobs.state IN ('pending', 'running')")
     if physical and pinned:
         # An unresolved claimed pin conservatively retains every pooled object until acquisition.
-        query += (" UNION SELECT object_key FROM media_bindings WHERE EXISTS "
-                  f"(SELECT 1 FROM jobs WHERE {_JOB_PINS} AND object_key IS NULL)")
+        query += f" UNION SELECT object_key FROM media_bindings WHERE {_job_pin('jobs.object_key IS NULL')}"
     if physical:
         pool = "substr(inputs.object_key, 1, length(:pool_prefix)) = :pool_prefix"
         retained = (f" AND (NOT ({pool}) OR (:bindings_current AND "
@@ -4758,7 +4816,7 @@ def _occupancy_paths(vault: Path, conn, *, pinned: bool):
     else:
         retained, pin = "", "jobs.binary_rel = inputs.object_key"
     if not pinned:
-        retained += f" AND NOT EXISTS (SELECT 1 FROM jobs WHERE ({pin}) AND {_JOB_PINS})"
+        retained += f" AND NOT {_job_pin(pin)}"
         if physical:
             retained += (" AND NOT EXISTS (SELECT 1 FROM media_bindings b WHERE b.object_key = inputs.object_key "
                          "AND b.reference IS NULL AND NOT EXISTS (SELECT 1 FROM jobs j "

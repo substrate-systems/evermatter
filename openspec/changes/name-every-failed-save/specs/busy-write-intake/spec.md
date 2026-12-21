@@ -251,7 +251,7 @@ When a save has been accepted, a refusal that the service raises about that save
 #### Scenario: An edit that only queued is told queued
 
 - **WHEN** the issuer cannot confirm the login at the final check of an edit that queued behind a busy boundary
-- **THEN** the refusal says the save is queued as its reference and will apply, with the queued state
+- **THEN** the refusal says the save is queued and not saved yet, applying only if its login is confirmed when it runs, with the queued state and the reference in `kept`
 - **AND** it names no path and does not tell the agent to check whether the note is there
 
 ### Requirement: A named failure is withheld when the final login check cannot confirm the login

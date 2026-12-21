@@ -1306,6 +1306,26 @@ def test_owner_route_previews_in_maintain_memory_and_applies_in_the_cli_against_
     with library_scope():
         preview = commands.op_maintain_memory(abc.root, mode="collections-store-adopt-local")
     assert (preview["step"], preview["preview"]["state"]) == ("adopt-local", "foreign")
+    # Hold the adoption open while the coordinator renews it, without waiting a real lease term.
+    adopt = admission.continue_past
+
+    def long_adoption(session, *args, **kwargs):
+        renewed = threading.Event()
+        renew = session.manager.client.renew
+
+        def observe_grant(*args, **kwargs):
+            record = renew(*args, **kwargs)
+            if record.granted:
+                renewed.set()
+            return record
+
+        with monkeypatch.context() as patch:
+            patch.setattr(session.manager.client, "renew", observe_grant)
+            session.manager.request_store_renewal()
+            assert renewed.wait(5), "the offline writer can expire during adoption"
+        return adopt(session, *args, **kwargs)
+
+    monkeypatch.setattr(admission, "continue_past", long_adoption)
     assert cli._collections_main(["adopt-local", "--vault", str(abc.root), "--why", "the other copy is stale",
                                   "--preview-id", preview["plan_id"]]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "adopted"

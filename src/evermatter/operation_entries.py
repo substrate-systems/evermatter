@@ -120,7 +120,8 @@ class Custody:
         """Whether an edit of a row stated no version of it: a key, with no versioned id and no `as_sent` guard.
 
         A call like that stated no version, so its redeem can write none: the agent names the row's current id. Only a
-        collection row has an id to name: an observation's versioned unit id is no row-id slot.
+        collection row has an id to name: an observation's versioned unit id is no row-id slot. A call that names no
+        row at all, neither by id nor by a locator the guard replaces, is not one: its refusal names what is missing.
         """
         if self.profile is None or not any(guard.reading == "item_ref" for guard in self.guard):
             return False
@@ -129,6 +130,10 @@ class Custody:
             if guard.reading == "as_sent" and value is not None:
                 return False
             if guard.reading == "item_ref" and _states_version(value):
+                return False
+            if guard.reading == "item_ref" and value is None and all(
+                _value_at(arguments, _path(name)) is None for name in guard.replaces
+            ):
                 return False
         return True
 
@@ -662,7 +667,7 @@ MANIFEST_TEXT_FIELD = "manifest_text"
 #: The fields whose value, other than null, can change what a collection declares: a manifest's
 #: whole text, the fields a row save adds and the collection a row save starts.
 # nosemgrep: ep-word-set -- closed tool-schema field names.
-DECLARATION_FIELDS = (MANIFEST_TEXT_FIELD, "new_fields", "new_collection")
+DECLARATION_FIELDS = (MANIFEST_TEXT_FIELD, "new_fields", "new_collection", "references")
 _MANIFEST_REVISION_FIELDS = (
     "collection", MANIFEST_TEXT_FIELD, "expected_manifest_hash", "expected_container_hash", "why",
 )
@@ -670,6 +675,9 @@ _REBASELINE_FIELDS = (
     "collection", "expected_manifest_hash", "expected_container_hash",
     "acknowledged_gap_codes", "why",
 )
+#: A saved SQL view: its collection, its name, its statement and what it reports (`query_engine.sql_views`).
+# nosemgrep: ep-word-set -- the argument names of the `records.save_view` operation, a closed set its wire schema fixes.
+_SAVE_VIEW_FIELDS = ("collection", "name", "sql", "description")
 
 #: A refusal names the other operations that take a refused field only for this many refused fields.
 _TAKERS_FOR_AT_MOST = 2
@@ -741,7 +749,7 @@ RECORDS = CommandOperations(
             "append", CHANGE_RECORDS,
             (
                 "collection", "item", "why", "item_key", "expected_container_hash", "body",
-                "delivery", "held", "hold", "new_collection", "new_fields", "effective_at",
+                "delivery", "held", "hold", "new_collection", "new_fields", "references", "effective_at",
             ),
             ("collection", "why"), effect="write", outcome_verb="saved", accepted_before_dispatch=True,  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
             custody=_custody("append", "collection", "item_key", profile="records", values="item", pins=("expected_container_hash",)),
@@ -750,7 +758,7 @@ RECORDS = CommandOperations(
             "update", CHANGE_RECORDS,
             (
                 "collection", "item_id", "item_key", "changes", "expected_container_hash",
-                "expected_item_version", "why", "refresh_presentation", "held", "hold", "new_fields",
+                "expected_item_version", "why", "refresh_presentation", "held", "hold", "new_fields", "references",
                 "effective_at", "corrects",
             ),
             # `item_id` stands for the key and both guards; the leaf asks for them when it is absent.
@@ -795,6 +803,11 @@ RECORDS = CommandOperations(
 
             custody=_custody("update", "collection", guard=_MANIFEST_GUARD, binding="collection", profile="records"),
         ),
+        # A save is a revise that the server drafts from the view, so it reads its guards itself; it can replace a view.
+        _entry(
+            "save_view", CHANGE_RECORDS, (*_SAVE_VIEW_FIELDS, "automatic"), _SAVE_VIEW_FIELDS,
+            effect="write", destructive=True, outcome_verb="saved",
+        ),
         # A start replaces the values of rows it re-imports; cancelling a job removes nothing.
         _entry(
             "import", CHANGE_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_REQUIRED,
@@ -809,7 +822,7 @@ RECORDS = CommandOperations(
         # A refresh fetches from a connected source, then preserves and imports through its own keyed writes, so it
         # holds no writer boundary and never queues (`commands.invocation_dispatches_write`).
         _entry(
-            "refresh_source", CHANGE_RECORDS, ("connection",), ("connection",),
+            "refresh_source", CHANGE_RECORDS, ("connection", "schedule"), ("connection",),
             effect="write", destructive=True, outcome_verb="saved", queues_when_busy=False, open_world=True,
         ),
         # A delivery hands a list to a destination and writes nothing in the vault.
@@ -1033,6 +1046,8 @@ _REMAINING = {
         _row("rename-speakers", "change_media", ("path", "renames"), ("path", "renames"), verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
         _row("attach-readings", "change_media", ("path", "binary_sha256", "binary_size", "readings", "retract", "engine", "reader"), ("path", "binary_sha256", "binary_size", "engine", "reader"), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
     )),
+    # Preparing the link updates the proposed decision. The owner performs the dismissal.
+    "dismiss_saves": (None, (_row("dismiss", "triage_memory", verb="updated", queues_when_busy=False),)),
     "triage_memory": (None, (
         _row("decision", "triage_memory", verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         # The family, envelope and vocabulary decisions name a kind of signal or a request, not one item, so no short id reaches them.
@@ -1076,7 +1091,7 @@ _REMAINING = {
         _row("inbound-links", "read_connections", ("target", "path", "continuation", "limit")),
         _row("resolve-entity", "read_connections", ("name", "entity_type", "entity_family", "limit"), ("name",)),
         _row("resolve-relation", "read_connections", ("path", "target", "query", "requested_relation", "limit", "continuation")),
-        _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("name",), verb="saved", custody=_custody("create", "entity_type", "name")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
+        _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("entity_type", "name", "summary"), verb="saved", custody=_custody("create", "entity_type", "name")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
         _row("accept-relation", "change_connections", ("path", "requested_relation", "ref", "expected_hash", "expected_fingerprint", "why", "vocabulary_ref", "vocabulary_fingerprint", "item_id"), ("why",), verb="updated", custody=_custody("update", "path", "ref", binding="relation_review", guard=(
             _guard("expected_hash", "content_hash", replaces=("item_id",)),
             _guard("expected_fingerprint", "as_sent", unsent="item_ref", replaces=("item_id",)),
@@ -1472,6 +1487,23 @@ def register_operations(command: str, parameters: Iterable[Any] | None = None) -
     if retain:
         _OPERATION_TABLE[command] = result
     return result
+
+
+def missing_boundary_fields(action: object, required: Iterable[str], arguments: Mapping[str, Any]) -> set[str]:
+    """The missing fields a shape check can report without reading the caller's vault."""
+    missing = {key for key in required if arguments.get(key) is None}
+    if action == "create-entity" and "entity_type" in missing:
+        # The authorized create check lists the active registry and the other fields it needs.
+        return set()
+    return missing
+
+
+def operation_required_fields(command: str, action: str) -> frozenset[str]:
+    """The fields that one operation of a grouped command declares required: the one place its callers read them."""
+    operations = register_operations(command)
+    if operations is None:
+        raise KeyError(command)
+    return operations.required_fields()[action]
 
 
 def converted_commands() -> tuple[str, ...]:

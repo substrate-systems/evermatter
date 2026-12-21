@@ -1190,7 +1190,8 @@ def run_setup(
                 settings_path=str(home / "settings.json") if home else None,
                 wire=True,
             )
-            report("hooks", "[done] installed + wired")
+            plugin_hooks = hooks.get("plugin_hooks")
+            report("hooks", f"[done] {plugin_hooks['outcome']}" if plugin_hooks else "[done] installed + wired")
             if warning := hook_module.stamp_warning(hooks):
                 report("hooks", f"[warning: {warning}]")
         except FileNotFoundError as e:

@@ -23,8 +23,11 @@ The crash windows are file mode's, with the commit where the rename was:
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -169,14 +172,181 @@ def _finish(operation: Any, report: Any, warnings: list[str]) -> dict:
     return index
 
 
+def _page(source_root: Any, trash_root: Any, manifest: Any) -> str | None:
+    """A single page has bounded revalidation under the writer. Folders still need reconcile.
+
+    A folder holding one page also has a one-item manifest. Only an operation whose roots are that item's own
+    paths moved a page alone.
+    """
+    if not isinstance(manifest, (list, tuple)) or len(manifest) != 1:
+        return None
+    item = manifest[0]
+    field = item.get if isinstance(item, dict) else lambda name: getattr(item, name, None)
+    rel = field("source_path")
+    if source_root != rel or trash_root != field("trash_path"):
+        return None
+    return rel if isinstance(rel, str) and rel.lower().endswith(".md") else None
+
+
+#: A staged recovery that its proof leaves to reconcile, or that is not exact yet, waits this long before
+#: its next proof, doubling to the cap, unless its marker or guard changes first. A proof reads the whole
+#: receipt history, so retrying such a page at every sweep costs work that grows with that history.
+PARK_FIRST_SECONDS = 30.0
+PARK_MAX_SECONDS = 1800.0
+
+
+def recovery_turns(
+    root: Path, stop: threading.Event, limit: int,
+    parked: dict[Path, tuple[Any, float, float]] | None = None,
+) -> Iterator[bool]:
+    """Take a bounded slice after embedding or at idle. Yield whether the sweep has more work.
+
+    Both drain policies keep their own cursor. Scan a staged marker once per sweep, including
+    after a restart. Validate receipts outside the writer and settle ready pages in bounded groups.
+    ``parked`` is the caller's, so a page's backoff survives this generator's restart.
+    """
+    from .. import embeddings
+    from ..governance import lifecycle, receipts
+    from . import batch, projector, vectors
+
+    parked = {} if parked is None else parked
+    signatures: dict[Path, Any] = {}
+
+    def park(path: Path) -> None:
+        signature = signatures.get(path)
+        held = parked.get(path)
+        delay = (min(held[2] * 2, PARK_MAX_SECONDS)
+                 if held is not None and held[0] == signature else PARK_FIRST_SECONDS)
+        parked[path] = (signature, time.monotonic() + delay, delay)
+
+    def settle(group: list[lifecycle.PendingRecovery], proof: receipts.RecoveryEvidence) -> int:
+        completed = 0
+
+        def finish(_writer: Any) -> None:
+            nonlocal completed
+            deadline = time.monotonic() + projector.HOLD_BUDGET_SECONDS
+            # One batched stamp read per hold. Never carry the scan's result across writer admission.
+            current = vectors.current_page_hashes(
+                root, embeddings.get_embedding_index(root), {p.operation.manifest[0].source_path for p in group},
+            )
+            # Settling one page derives nothing for another, so one queue read covers the hold.
+            reports = batch.row_reports("upsert", [p.operation.manifest[0].source_path for p in group], root=root)
+            with proof.hold(deadline):
+                for pending in group:
+                    if stop.is_set() or time.monotonic() >= deadline:
+                        break
+                    if pending.unchanged():
+                        operation = pending.operation
+                        item = operation.manifest[0]
+                        if current.get(item.source_path) == item.content_hash:
+                            report = reports[item.source_path]
+                            if lifecycle.finish_recovery(operation, index_report=report.as_dict(), evidence=proof):
+                                parked.pop(pending.operation.marker_path, None)
+                            else:
+                                park(pending.operation.marker_path)
+                    completed += 1
+
+        projector.store_thread_runner(root, operation="governed_settle")(finish)
+        return completed
+
+    while not stop.is_set():
+        markers = lifecycle.recovery_candidates(root)
+        ready = []
+        seen: set[Path] = set()
+        signatures.clear()
+        scanned = False
+        while not stop.is_set():
+            candidates = list(islice(markers, limit))
+            seen.update(path for path, _ in candidates)
+            pages = [
+                (path, marker, rel)
+                for path, marker in candidates
+                if (rel := _page(marker.get("source_root"), marker.get("trash_root"), marker.get("manifest"))) is not None
+            ]
+            if pages:
+                current = vectors.current_page_hashes(
+                    root, embeddings.get_embedding_index(root), {rel for _, _, rel in pages},
+                )
+                now = time.monotonic()
+                for path, marker, rel in pages:
+                    if not (receipts._hex(marker.get("event_id")) and receipts._hex(marker.get("guard_id"))
+                            and receipts._hex32(marker.get("operation_nonce"))
+                            and rel in current and current[rel] == marker["manifest"][0].get("content_hash")):
+                        continue
+                    # Taken before the proof: a change after it shows as a new signature next sweep.
+                    signature = lifecycle.recovery_signature(root, path, marker)
+                    held = parked.get(path)
+                    if held is not None and held[0] == signature and now < held[1]:
+                        continue
+                    signatures[path] = signature
+                    ready.append((path, marker))
+            if len(candidates) < limit:
+                scanned = True
+                break
+            yield True
+        if scanned:
+            for path in parked.keys() - seen:
+                del parked[path]  # its marker is gone: settled, reconciled or aborted
+        if ready and not stop.is_set():
+            wanted = {key for _, m in ready for key in (
+                m["event_id"], m["guard_id"], m["operation_nonce"], m["event_id"] + ":committed",
+            )}
+            proof = receipts.RecoveryEvidence(root, wanted)
+            try:
+                # Cheap parts can share a turn. Sleeping after each one delays an already embedded page.
+                deadline = time.monotonic() + projector.HOLD_BUDGET_SECONDS
+                for _ in proof.prepare():
+                    if stop.is_set():
+                        return
+                    if time.monotonic() >= deadline:
+                        yield True
+                        deadline = time.monotonic() + projector.HOLD_BUDGET_SECONDS
+                pending = _classified(lifecycle.pending_recoveries(root, ready, proof), ready, park)
+                group = list(islice(pending, limit))
+                while group and not stop.is_set():
+                    completed = settle(group, proof)
+                    if not completed:
+                        break
+                    group = group[completed:] or list(islice(pending, limit))
+                    yield True
+            except (projector.BoundaryBusy, projector.StoreNotServed):
+                pass  # Contention, not a failed proof: parking would back a ready page off for up to the park cap.
+            except receipts.RecoveryChanged:
+                raise  # A concurrent receipt is ordinary traffic: the caller retries soon, with its own bound.
+            except Exception:
+                # An error that ends the proof parks no page of its own (`_classified` parks only the pages that
+                # the proof judged), so each idle poll would build the whole proof again. Park the pages it was for.
+                for path, _ in ready:
+                    park(path)
+                raise
+            del proof
+        yield False
+
+
+def _classified(
+    pending: Iterator[Any], ready: list[tuple[Path, dict[str, Any]]], park: Callable[[Path], None],
+) -> Iterator[Any]:
+    """Pass the proven recoveries through. Once the proof has judged every ready page, park the rest."""
+    accepted: set[Path] = set()
+    for item in pending:
+        accepted.add(item.operation.marker_path)
+        yield item
+    for path, _ in ready:
+        if path not in accepted:
+            park(path)  # only reconcile can settle it
+
+
 def _not_exact(operation: Any) -> str:
-    """The warning of a transition whose content stays tombstoned until reconcile."""
+    """The warning of a transition whose content must stay hidden for now."""
     from ..governance import lifecycle
 
+    if operation.operation != "recovery":
+        return lifecycle.TRASH_NOT_EXACT
+    if _page(operation.source_root, operation.trash_root, operation.manifest) is None:
+        return lifecycle.RECOVERY_NOT_EXACT
     return (
-        lifecycle.RECOVERY_NOT_EXACT
-        if operation.operation == "recovery"
-        else lifecycle.TRASH_NOT_EXACT
+        "Recovery is staged. The content stays hidden until its indexes are ready. "
+        "If it stays hidden after indexing, run reconcile."
     )
 
 

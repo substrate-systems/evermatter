@@ -718,7 +718,9 @@ class FakeClaude:
         return subprocess.CompletedProcess(argv, code, stdout=stdout, stderr="")
 
 
-def play_claude(tmp_path, monkeypatch, case: dict, replies: list[tuple[int, str]], *, cap=None):
+def play_claude(
+    tmp_path, monkeypatch, case: dict, replies: list[tuple[int, str]], *, cap=None, surface="full", hooks=True
+):
     work = tmp_path / "work"
     work.mkdir()
     (work / "CLAUDE.md").write_text("learning instruction")
@@ -735,6 +737,8 @@ def play_claude(tmp_path, monkeypatch, case: dict, replies: list[tuple[int, str]
         model="m",
         max_turns=20,
         cap=cap,
+        surface=surface,
+        hooks=hooks,
     )
     return played, record, fake
 
@@ -744,16 +748,23 @@ def option(argv: list[str], name: str) -> str | None:
 
 
 @pytest.mark.reads_repository_docs
-def test_one_turn_runs_unpersisted_with_its_stream_where_it_always_was(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    ("surface", "hooks", "persisted"),
+    [("full", True, True), ("full", False, False), ("mcp", True, False)],
+)
+def test_one_turn_keeps_the_transcript_when_its_stop_hook_needs_it(
+    tmp_path, monkeypatch, surface, hooks, persisted
 ) -> None:
     case = {"id": "x", "prompt": "only turn", "pass": {"called_any": ["recall_context"]}}
     cap = spend.SpendCap(0.25)
     played, record, fake = play_claude(
-        tmp_path, monkeypatch, case, [(0, stream("done", tool=("recall_context", "{}")))], cap=cap
+        tmp_path, monkeypatch, case, [(0, stream("done", tool=("recall_context", "{}")))], cap=cap,
+        surface=surface, hooks=hooks,
     )
     argv = fake.runs[0]["argv"]
-    assert argv[2] == "only turn" and "--no-session-persistence" in argv and "--resume" not in argv
+    assert argv[2] == "only turn" and "--resume" not in argv
+    assert bool(option(argv, "--session-id")) == persisted
+    assert ("--no-session-persistence" in argv) == (not persisted)
     assert (tmp_path / "stream.jsonl").exists()
     assert (
         played["answer"] == "done" and played["answers"] == ["done"] and played["follow_up"] is None
@@ -777,7 +788,8 @@ def test_several_turns_are_one_session_and_the_follow_up_is_a_new_one(
     assert [first[2], second[2], later[2]] == ["first", "second", "later"]
     session = option(first, "--session-id")
     assert session and option(second, "--resume") == session and "--session-id" not in second
-    assert session not in later and "--resume" not in later and "--no-session-persistence" in later
+    follow_up_session = option(later, "--session-id")
+    assert follow_up_session and follow_up_session != session and "--resume" not in later
     # The follow-up starts from the hook's initial state, not the main session's cooldowns.
     assert fake.runs[2]["env"]["EVERMATTER_HOOK_HOME"] != fake.runs[0]["env"]["EVERMATTER_HOOK_HOME"]
     assert fake.runs[1]["env"]["EVERMATTER_HOOK_HOME"] == fake.runs[0]["env"]["EVERMATTER_HOOK_HOME"]
@@ -809,9 +821,11 @@ def test_a_list_follow_up_plays_each_entry_as_its_own_new_session_in_order(
     played, record, fake = play_claude(tmp_path, monkeypatch, case, replies)
     main, later_one, later_two, later_two_again = (run["argv"] for run in fake.runs)
     assert [run["argv"][2] for run in fake.runs] == ["first", "second", "third", "fourth"]
-    assert "--resume" not in later_one and "--no-session-persistence" in later_one
+    # Stop hooks run, so even the one-turn later session keeps a transcript, under its own id.
+    later_session = option(later_one, "--session-id")
+    assert later_session and later_session != option(main, "--session-id") and "--resume" not in later_one
     session = option(later_two, "--session-id")
-    assert session and option(later_two_again, "--resume") == session
+    assert session and session != later_session and option(later_two_again, "--resume") == session
     homes = [run["env"]["EVERMATTER_HOOK_HOME"] for run in fake.runs]
     assert len({homes[0], homes[1], homes[2]}) == 3 and homes[3] == homes[2]
     # The follow-up judge reads the last session; the calls of every later session stay, each labelled.

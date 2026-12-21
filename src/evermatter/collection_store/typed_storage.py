@@ -649,6 +649,65 @@ def iter_version_values(
         raise TypedStorageError("immutable version values are incomplete")
 
 
+def _held_in(column: str, field: str, *, nullable: bool) -> tuple[str, tuple[str, ...]]:
+    """The SQL test that the JSON object in ``column`` gives ``field`` a non-null value, or cannot be read.
+
+    ``nullable``: an absent object holds nothing (a typed residual), rather than being unreadable (JSON values).
+    """
+    test = (f"(NOT json_valid({column}) OR json_type({column}) <> 'object' OR EXISTS "
+            f"(SELECT 1 FROM json_each({column}) e WHERE e.key = ? AND e.type <> 'null'))")
+    return (f"({column} IS NOT NULL AND {test})" if nullable else f"({column} IS NULL OR {test})"), (field,)
+
+
+def _layout_held(layout: Layout, alias: str, field: str) -> tuple[str, tuple[str, ...]]:
+    """The SQL test that a ``layout`` row under ``alias`` gives ``field`` a non-null value.
+
+    Both typed encodings keep a field's cell in ``v<ordinal>``, NULL exactly when the field is absent or null.
+    """
+    if field in layout.fields:
+        return f"{alias}.v{layout.fields.index(field)} IS NOT NULL", ()
+    return _held_in(f"{alias}.r", field, nullable=True)
+
+
+def field_ever_held(conn, collection_id: str, field: str) -> bool:
+    """Whether a current, retracted or earlier version of a row of the collection gave ``field`` a non-null value.
+
+    Each relation answers in one ``EXISTS`` that stops at the first such value and decodes no row, so a long history
+    costs a scan in SQLite, never a decode in Python. A version whose payload is absent or unreadable counts as
+    holding the field; a descriptor that cannot be read raises ``TypedStorageError``.
+    """
+    if collection_encoding(conn, collection_id) == JSON_V1:
+        test, parameters = _held_in("i.values_json", field, nullable=False)
+        relation = "items i"
+    else:
+        layout = require_layout(conn, collection_id)
+        test, parameters = _layout_held(layout, "t", field)
+        # A missing or stale current payload is one a read refuses (`decode_current_row`), so it counts as held.
+        test = f"(t.row_id IS NULL OR t.row_version IS NOT i.row_version OR {test})"
+        relation = f"{layout.items} i LEFT JOIN {layout.current_relation} t ON t.row_id = i.row_id"
+    if conn.execute(f"SELECT EXISTS (SELECT 1 FROM {relation} WHERE i.collection_id = ? AND {test})",  # noqa: S608
+                    (collection_id, *parameters)).fetchone()[0]:
+        return True
+    versions = ("version_identity v JOIN item_rows r ON r.row_id = v.row_id WHERE r.collection_id = ?")
+    for encoding, generation in conn.execute(f"SELECT DISTINCT v.encoding, v.payload_generation FROM {versions}",  # noqa: S608
+                                             (collection_id,)).fetchall():
+        if encoding == JSON_V1:
+            test, parameters = _held_in("j.values_json", field, nullable=False)
+            payload = "LEFT JOIN item_versions j ON j.row_id = v.row_id AND j.row_version = v.row_version"
+        else:
+            layout = version_layout(conn, collection_id, generation)
+            test, parameters = _layout_held(layout, "t", field)
+            test = f"(t.row_id IS NULL OR {test})"
+            payload = f"LEFT JOIN {layout.version_table} t ON t.row_id = v.row_id AND t.row_version = v.row_version"
+        found = conn.execute(
+            f"SELECT EXISTS (SELECT 1 FROM version_identity v JOIN item_rows r ON r.row_id = v.row_id {payload} "  # noqa: S608
+            "WHERE r.collection_id = ? AND v.encoding = ? AND v.payload_generation IS ? AND " + test + ")",
+            (collection_id, encoding, generation, *parameters)).fetchone()[0]
+        if found:
+            return True
+    return False
+
+
 # --- writes -----------------------------------------------------------------
 
 

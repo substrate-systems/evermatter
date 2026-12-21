@@ -52,7 +52,7 @@ FAIL_CLOSED_TOMBSTONE = "__governance_lifecycle_state_unavailable__"
 MAX_MARKER_BYTES = 256 * 1024
 _RECEIPT_VALIDATION_BACKOFF_SECONDS = 0.25
 #: What a trash or a recovery reports when ``finish_deletion`` or ``finish_recovery`` finds governed
-#: derived state left; every writer, in either vault mode, reports these words.
+#: derived state left. A store page waiting for its vectors can return without a reconcile.
 TRASH_NOT_EXACT = (
     "trash succeeded but governed derived state is not exact; "
     "content remains tombstoned until reconcile"
@@ -720,8 +720,14 @@ def _unresolved_identity(
     manifest_digest: str,
     prior_digest: str,
     target_digest: str,
+    records: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str] | None:
-    records = receipts.event_records(vault_root)
+    """The unfinished intent of this exact operation, as ``(event_id, nonce)``, or None.
+
+    ``records`` is the receipt history when the caller already read it.
+    """
+    if records is None:
+        records = receipts.event_records(vault_root)
     terminals = {
         str(item.get("causation_id"))
         for item in records
@@ -808,7 +814,7 @@ def begin_deletion(vault_root: Path, *, source_rel: str, trash_rel: str) -> Life
         prepared=manifest_digest,
     )
     _checkpoint("deletion_intent")
-    tombstone = _tombstone_root(vault_root) / f"{event_id}.json"
+    tombstone = _guard_path(_tombstone_root(vault_root), event_id, "deletion")
     operation = LifecycleOperation(
         Path(vault_root),
         "deletion",
@@ -860,7 +866,7 @@ def begin_store_recovery(
         tombstones.is_dir() and any(tombstones.glob("*.json"))
     ):
         return None
-    operation = begin_recovery(vault_root, trash_rel=trash_rel, source_rel=source_rel)
+    operation = begin_recovery(vault_root, trash_rel=trash_rel, source_rel=source_rel, settle_pending=True)
     return operation if operation.governed else None
 
 
@@ -1195,7 +1201,9 @@ def _verified_lifecycle_markers(
     return markers
 
 
-def _operation_from_marker(vault_root: Path, path: Path, marker: Mapping[str, Any]) -> LifecycleOperation | None:
+def _operation_from_marker(
+    vault_root: Path, path: Path, marker: Mapping[str, Any], *, guard_path: Path | None = None,
+) -> LifecycleOperation | None:
     try:
         manifest = tuple(ManifestItem(**item) for item in marker["manifest"])
         return LifecycleOperation(
@@ -1212,7 +1220,7 @@ def _operation_from_marker(vault_root: Path, path: Path, marker: Mapping[str, An
             str(marker["prior_digest"]),
             str(marker["target_digest"]),
             path,
-            path if marker["operation"] == "deletion" else _find_tombstone(vault_root, manifest),
+            path if marker["operation"] == "deletion" else guard_path or _find_tombstone(vault_root, manifest),
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -1432,13 +1440,17 @@ def _lifecycle_payload(operation: LifecycleOperation, exact_state_digest: str) -
     }
 
 
-def _record_lifecycle(operation: LifecycleOperation, event_type: str, exact_state_digest: str) -> None:
+def _record_lifecycle(
+    operation: LifecycleOperation, event_type: str, exact_state_digest: str,
+    evidence: receipts.RecoveryEvidence | None = None,
+) -> None:
     receipts.append_event(
         operation.vault_root,
         event_type=event_type,
         payload=_lifecycle_payload(operation, exact_state_digest),
         event_id=operation.operation_nonce,
         critical=True,
+        _recovery=evidence,
     )
 
 
@@ -1546,7 +1558,8 @@ def _iter_tombstones(vault_root: Path) -> list[tuple[Path, dict[str, Any]]]:
     return out
 
 
-def _iter_recovery_markers(vault_root: Path) -> list[tuple[Path, dict[str, Any]]]:
+def staged_recoveries(vault_root: Path) -> list[tuple[Path, dict[str, Any]]]:
+    """Unverified candidates only. A writer must verify the marker and intent before acting."""
     root = _validated_operational_directory(
         vault_root, _recovery_root(vault_root), create=False
     )
@@ -1569,8 +1582,61 @@ def _find_tombstone(vault_root: Path, manifest: tuple[ManifestItem, ...]) -> Pat
     return None
 
 
-def begin_recovery(vault_root: Path, *, trash_rel: str, source_rel: str) -> LifecycleOperation:
+def _paths_overlap(left: str, right: str) -> bool:
+    """True when two vault paths name the same item, or one is a folder that holds the other."""
+    left, right = left.rstrip("/"), right.rstrip("/")
+    return bool(left and right) and (left == right or left.startswith(right + "/") or right.startswith(left + "/"))
+
+
+def begin_recovery(
+    vault_root: Path, *, trash_rel: str, source_rel: str, settle_pending: bool = False,
+) -> LifecycleOperation:
     assert_not_protected(vault_root, source_rel)
+    current_manifest = _capture_manifest(vault_root, trash_rel, source_rel)
+    # Capture used the current trash path as source; invert into the deletion
+    # manifest's canonical source/trash orientation.
+    manifest = tuple(
+        ManifestItem(item.trash_path, item.source_path, item.content_hash, item.size, item.kind, item.affected_ref)
+        for item in current_manifest
+    )
+    residue_paths: tuple[str, ...] = ()
+    manifest_digest = _digest(_manifest_descriptor(manifest, residue_paths))
+    prior = _digest(_placement_descriptor(manifest, "recovery_prior"))
+    target = _digest(_placement_descriptor(manifest, "recovery_target"))
+    def unresolved_identity(records: list[dict[str, Any]] | None = None) -> tuple[str, str] | None:
+        return _unresolved_identity(
+            vault_root,
+            operation="governed_recovery",
+            manifest_digest=manifest_digest,
+            prior_digest=prior,
+            target_digest=target,
+            records=records,
+        )
+
+    overlapping = [
+        (path, marker) for path, marker in staged_recoveries(vault_root)
+        if _paths_overlap(str(marker.get("trash_root") or ""), trash_rel)
+    ]
+    # Read the receipt history here only when a staged recovery overlaps this item, and only once: the identity
+    # lookup, the marker checks and the pending-deletion settle below all read this copy.
+    records = _records(vault_root) if overlapping else None
+    unresolved = unresolved_identity(records) if overlapping else None
+    # One staged recovery owns an item. Close every other interrupted recovery of this item, or of a folder that
+    # holds it or that it holds, whose item never left the trash; keep only the one whose intent this request
+    # reuses. A retry that stood on a closed one's guard would leave it staged, and its paths hidden, for good.
+    # The decision is by intent, not by destination: a marker whose intent already ended is never reused.
+    # Closing is safe only because a store-mode recovery stages and commits on the store thread, which holds the
+    # vault mutation boundary: no other recovery stages between the scan above and these aborts.
+    for path, marker in overlapping:
+        if unresolved is not None and marker.get("event_id") == unresolved[0]:
+            continue
+        if not _marker_shape_valid(marker, frozenset({"recovery"}), records):
+            continue
+        earlier = _operation_from_marker(
+            vault_root, path, marker, guard_path=_staged_guard_path(_tombstone_root(vault_root), marker),
+        )
+        if earlier is not None and classify_recovery(earlier) == earlier.prior_digest:
+            _abort_staged_recovery(earlier, path, records)
     tombstone_path = None
     tombstone_marker = None
     for path, marker in _iter_tombstones(vault_root):
@@ -1582,30 +1648,34 @@ def begin_recovery(vault_root: Path, *, trash_rel: str, source_rel: str) -> Life
         ):
             tombstone_path, tombstone_marker = path, marker
             break
-    current_manifest = _capture_manifest(vault_root, trash_rel, source_rel)
-    # Capture used the current trash path as source; invert into the deletion
-    # manifest's canonical source/trash orientation.
-    manifest = tuple(
-        ManifestItem(item.trash_path, item.source_path, item.content_hash, item.size, item.kind, item.affected_ref)
-        for item in current_manifest
-    )
+    if settle_pending and tombstone_marker is not None and tombstone_marker.get("state") == "pending":
+        # Restoration destroys the trash placement that proves deletion. Settle it while we still can.
+        assert tombstone_path is not None
+        # The aborts above end only recovery intents, which the deletion's checks below never read.
+        if records is None:
+            records = _records(vault_root)
+        deleted = _operation_from_marker(vault_root, tombstone_path, tombstone_marker)
+        if (
+            deleted is None
+            or not _marker_shape_valid(tombstone_marker, frozenset({"deletion"}), records)
+            or tombstone_path != _guard_path(_tombstone_root(vault_root), str(deleted.event_id), "deletion")
+            or _has_terminal(records, str(deleted.event_id), "aborted")
+            or classify_deletion(deleted) != deleted.target_digest
+        ):
+            raise LifecycleError(
+                "GOVERNED_DELETION_PENDING",
+                "The deletion has not settled. Run reconcile and retry recovery. The item stays in the trash.",
+            )
+        _commit_pending_deletion(deleted, records)
+        tombstone_marker = _marker_payload(deleted, state="committed")
     lineage = (
         tombstone_marker is not None
         and tombstone_marker.get("operation") == "deletion"
         and tombstone_marker.get("state") == "committed"
     )
     governed = lineage or _is_governed_for_restore(vault_root, manifest)
-    residue_paths: tuple[str, ...] = ()
-    manifest_digest = _digest(_manifest_descriptor(manifest, residue_paths))
-    prior = _digest(_placement_descriptor(manifest, "recovery_prior"))
-    target = _digest(_placement_descriptor(manifest, "recovery_target"))
-    reused = _unresolved_identity(
-        vault_root,
-        operation="governed_recovery",
-        manifest_digest=manifest_digest,
-        prior_digest=prior,
-        target_digest=target,
-    ) if governed else None
+    # An intent without a marker (a stop before staging) is reused too, so look when nothing overlapped.
+    reused = (unresolved if overlapping else unresolved_identity()) if governed else None
     nonce = reused[1] if reused is not None else uuid.uuid4().hex
     if not governed:
         return LifecycleOperation(
@@ -1650,7 +1720,7 @@ def begin_recovery(vault_root: Path, *, trash_rel: str, source_rel: str) -> Life
     )
     _checkpoint("recovery_intent")
     if tombstone_path is None:
-        tombstone_path = _tombstone_root(vault_root) / f"recovery-{event_id}.json"
+        tombstone_path = _guard_path(_tombstone_root(vault_root), event_id, "recovery_guard")
     marker_path = _recovery_root(vault_root) / f"{event_id}.json"
     operation = LifecycleOperation(
         Path(vault_root),
@@ -1672,9 +1742,13 @@ def begin_recovery(vault_root: Path, *, trash_rel: str, source_rel: str) -> Life
         guard = _marker_payload(operation, state="active")
         guard["operation"] = "recovery_guard"
         _write_durable_json(vault_root, tombstone_path, guard)
-    _write_durable_json(
-        vault_root, marker_path, _marker_payload(operation, state="staged")
+    staged = _marker_payload(operation, state="staged")
+    # The vector drain needs a direct lookup. This hint never substitutes for the guard's own intent.
+    staged["guard_id"], staged["guard_kind"] = (
+        (tombstone_marker.get("event_id"), tombstone_marker.get("operation"))
+        if tombstone_marker is not None else (event_id, "recovery_guard")
     )
+    _write_durable_json(vault_root, marker_path, staged)
     _checkpoint("recovery_marker")
     return operation
 
@@ -1804,6 +1878,7 @@ def _restored_derivatives_exact(operation: LifecycleOperation) -> bool:
                 include_lexical=lexical_exists and not stored,
                 include_vectors=vectors_enabled,
                 include_graph=graph_enabled and not stored,
+                restored_vector_parents=stored,
             )
         except (OSError, UnicodeError, ValueError, sqlite3.Error):
             return False
@@ -1927,16 +2002,33 @@ def _scene_derivatives_exact(vault_root: Path, videos: tuple[str, ...]) -> bool:
     return True
 
 
-def finish_recovery(operation: LifecycleOperation, *, index_report: Mapping[str, Any] | None = None) -> bool:
+def finish_recovery(
+    operation: LifecycleOperation, *, index_report: Mapping[str, Any] | None = None,
+    evidence: receipts.RecoveryEvidence | None = None,
+) -> bool:
     if not operation.governed:
         return True
     if not _index_report_is_exact(index_report):
         return False
-    if classify_recovery(operation) != operation.target_digest:
-        return False
-    _record_lifecycle(operation, "recovery", operation.target_digest)
-    _checkpoint("recovery_record")
-    receipts.commit_event(operation.vault_root, str(operation.event_id), outcome="recovered")
+    with receipts._receipt_lock(operation.vault_root) if evidence is not None else nullcontext():
+        if evidence is not None:
+            # The bounded check comes before the page's own exactness check, which grows with the page: a page that
+            # overran the hold after it would fail this check at every sweep and never settle (D7a allows the overrun).
+            evidence.verify_prefix()
+        if classify_recovery(operation) != operation.target_digest:
+            return False
+        if evidence is not None:
+            # Again after that check, without the deadline: it is part of this one page settlement.
+            evidence.verify_prefix(bounded=False)
+        _record_lifecycle(operation, "recovery", operation.target_digest, evidence)
+        _checkpoint("recovery_record")
+        if evidence is not None:
+            # The terminal removes both markers. A closed part changed after the first check must leave them for reconcile.
+            # The stamps include the record's own append. No deadline: the pair is one page settlement (D7a).
+            evidence.verify_prefix(bounded=False)
+        receipts.terminal_event(
+            operation.vault_root, str(operation.event_id), phase="committed", outcome="recovered", _recovery=evidence,
+        )
     _checkpoint("recovery_terminal")
     if operation.tombstone_path is not None:
         _unlink_durable(operation.vault_root, operation.tombstone_path)
@@ -1948,6 +2040,8 @@ def finish_recovery(operation: LifecycleOperation, *, index_report: Mapping[str,
 def abort_recovery(operation: LifecycleOperation) -> None:
     if not operation.governed:
         return
+    # Not `_abort_staged_recovery`: this intent is always ended through `abort_event`, which also repairs a durable
+    # terminal that lost its head, and which refuses a committed one; that helper skips an intent with a terminal.
     if classify_recovery(operation, require_indexes=False) == operation.prior_digest:
         receipts.abort_event(operation.vault_root, str(operation.event_id), outcome="not_restored")
         if operation.marker_path is not None:
@@ -2464,6 +2558,133 @@ def _has_lifecycle_record(records: list[dict[str, Any]], operation: LifecycleOpe
     )
 
 
+def _commit_pending_deletion(operation: LifecycleOperation, records: list[dict[str, Any]]) -> None:
+    assert operation.tombstone_path is not None
+    if not _has_lifecycle_record(records, operation):
+        _record_lifecycle(operation, "deletion", operation.target_digest)
+    if not _has_terminal(records, str(operation.event_id), "committed"):
+        receipts.commit_event(operation.vault_root, str(operation.event_id), outcome="deleted")
+    _write_durable_json(
+        operation.vault_root, operation.tombstone_path, _marker_payload(operation, state="committed"),
+    )
+
+
+def recovery_candidates(vault_root: Path) -> Iterator[tuple[Path, dict[str, Any]]]:
+    """Visit staged markers lazily. A vector turn reads at most its own slice of the directory."""
+    root = _validated_operational_directory(vault_root, _recovery_root(vault_root), create=False)
+    if root.exists():
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if entry.name.endswith(".json"):
+                    path = root / entry.name
+                    yield path, _read_json(vault_root, path) or {}
+
+
+_GUARD_KINDS = frozenset({"deletion", "recovery_guard"})
+
+
+def _guard_path(tombstones: Path, guard_id: str, kind: str) -> Path:
+    """The one naming rule for a guard file: a deletion's marker, or the guard a recovery wrote for itself."""
+    return tombstones / (f"recovery-{guard_id}.json" if kind == "recovery_guard" else f"{guard_id}.json")
+
+
+def _staged_guard_path(tombstones: Path, marker: Mapping[str, Any]) -> Path | None:
+    """The guard a staged recovery names, or None for a marker that names none.
+
+    The marker names the guard's kind as well as its id: a recovery can stand on another recovery's guard,
+    and the id alone cannot tell that guard's file from a deletion marker's.
+    """
+    guard_id, kind = marker.get("guard_id"), marker.get("guard_kind")
+    if not (receipts._hex(marker.get("event_id")) and receipts._hex(guard_id) and kind in _GUARD_KINDS):
+        return None
+    return _guard_path(tombstones, str(guard_id), str(kind))
+
+
+def recovery_signature(vault_root: Path, path: Path, marker: Mapping[str, Any]) -> tuple[Any, Any]:
+    """What must change before a staged recovery that its proof left to reconcile is worth proving again.
+
+    The identity of its marker file and of its guard file. A drain compares this instead of re-reading the
+    whole receipt history for a page only reconcile can settle.
+    """
+    def identity(file: Path) -> tuple[int, int, int] | None:
+        try:
+            stat = file.stat()
+        except OSError:
+            return None
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    guard_path = _staged_guard_path(_tombstone_root(vault_root), marker)
+    return identity(path), None if guard_path is None else identity(guard_path)
+
+
+@dataclass(frozen=True)
+class PendingRecovery:
+    operation: LifecycleOperation
+    marker: dict[str, Any]
+    guard: dict[str, Any]
+
+    def unchanged(self) -> bool:
+        op = self.operation
+        assert op.marker_path is not None and op.tombstone_path is not None
+        return (
+            _read_json(op.vault_root, op.marker_path) == self.marker
+            and _read_json(op.vault_root, op.tombstone_path) == self.guard
+        )
+
+
+def pending_recoveries(
+    vault_root: Path, candidates: list[tuple[Path, dict[str, Any]]], evidence: receipts.RecoveryEvidence,
+) -> Iterator[PendingRecovery]:
+    """Verify one batch before taking the writer. Ambiguous or interrupted receipts need reconcile."""
+    if not candidates:
+        return
+    root = _validated_operational_directory(vault_root, _tombstone_root(vault_root), create=False)
+    for path, marker in candidates:
+        records = evidence.check(evidence.directory, marker["event_id"])
+        if not _marker_shape_valid(marker, frozenset({"recovery"}), records):
+            continue
+        event_id = marker["event_id"]
+        if path != _recovery_root(vault_root) / f"{event_id}.json" or _has_terminal(records, event_id):
+            continue
+        guard_path = _staged_guard_path(root, marker)
+        if guard_path is None:
+            continue  # A marker that names no guard takes the full reconciliation path.
+        guard_id = marker["guard_id"]
+        guard = _read_json(vault_root, guard_path)
+        if not guard or guard.get("event_id") != guard_id or guard.get("operation") != marker["guard_kind"]:
+            continue
+        guard_records = evidence.records.get(guard_id, [])
+        if not _marker_shape_valid(guard, _GUARD_KINDS, guard_records):
+            continue
+        if (len(guard["manifest"]) != 1
+                or guard["manifest"][0]["trash_path"] != marker["manifest"][0]["trash_path"]
+                or guard["manifest"][0]["content_hash"] != marker["manifest"][0]["content_hash"]):
+            continue
+        if guard["operation"] == "deletion":
+            if guard["state"] != "committed" or not _has_terminal(guard_records, guard_id, "committed"):
+                continue
+        elif guard_id != event_id:
+            continue  # Another recovery's guard: reconcile settles the pair in order.
+        operation = _operation_from_marker(vault_root, path, marker, guard_path=guard_path)
+        if operation is not None and not _has_lifecycle_record(records, operation):
+            yield PendingRecovery(operation, marker, guard)
+
+
+def _abort_staged_recovery(operation: LifecycleOperation, path: Path, records: list[dict[str, Any]]) -> None:
+    """Close a staged recovery whose item never left the trash.
+
+    It ends the intent and removes the marker and the recovery guard the marker stands on.
+    """
+    vault_root = operation.vault_root
+    if not _has_terminal(records, str(operation.event_id)):
+        receipts.abort_event(vault_root, str(operation.event_id), outcome="not_restored")
+    _unlink_durable(vault_root, path)
+    if operation.tombstone_path is not None:
+        tombstone = _read_json(vault_root, operation.tombstone_path)
+        if tombstone is not None and tombstone.get("operation") == "recovery_guard":
+            _unlink_durable(vault_root, operation.tombstone_path)
+
+
 def reconcile(vault_root: Path, *, dry_run: bool = False) -> dict[str, Any]:
     """Reconcile markers independently of unresolved critical intents."""
     repairs: list[dict[str, Any]] = []
@@ -2489,22 +2710,16 @@ def reconcile(vault_root: Path, *, dry_run: bool = False) -> dict[str, Any]:
             repair = {"kind": "deletion_commit", "event_id": str(operation.event_id)}
             repairs.append(repair)
             if not dry_run:
-                if not _has_lifecycle_record(records, operation):
-                    _record_lifecycle(operation, "deletion", operation.target_digest)
-                if not _has_terminal(records, str(operation.event_id), "committed"):
-                    receipts.commit_event(vault_root, str(operation.event_id), outcome="deleted")
-                _write_durable_json(
-                    vault_root,
-                    path,
-                    _marker_payload(operation, state="committed"),
-                )
+                _commit_pending_deletion(operation, records)
 
-    recovery_markers = _iter_recovery_markers(vault_root)
+    recovery_markers = staged_recoveries(vault_root)
     if recovery_markers:
         for path, marker in recovery_markers:
             if not _marker_shape_valid(marker, frozenset({"recovery"}), records):
                 continue
-            operation = _operation_from_marker(vault_root, path, marker)
+            operation = _operation_from_marker(
+                vault_root, path, marker, guard_path=_staged_guard_path(_tombstone_root(vault_root), marker),
+            )
             if operation is None:
                 continue
             current = classify_recovery(operation)
@@ -2512,13 +2727,7 @@ def reconcile(vault_root: Path, *, dry_run: bool = False) -> dict[str, Any]:
                 repair = {"kind": "recovery_abort", "event_id": str(operation.event_id)}
                 repairs.append(repair)
                 if not dry_run:
-                    if not _has_terminal(records, str(operation.event_id)):
-                        receipts.abort_event(vault_root, str(operation.event_id), outcome="not_restored")
-                    _unlink_durable(vault_root, path)
-                    if operation.tombstone_path is not None:
-                        tombstone = _read_json(vault_root, operation.tombstone_path)
-                        if tombstone is not None and tombstone.get("operation") == "recovery_guard":
-                            _unlink_durable(vault_root, operation.tombstone_path)
+                    _abort_staged_recovery(operation, path, records)
             elif current == operation.target_digest:
                 repair = {"kind": "recovery_finalize", "event_id": str(operation.event_id)}
                 repairs.append(repair)
@@ -2538,7 +2747,7 @@ def _resolve_intent(vault_root: Path, intent: Mapping[str, Any]) -> str | None:
     operation_name = str(intent.get("operation") or "")
     paths: list[Path]
     if operation_name == "governed_delete":
-        paths = [_tombstone_root(vault_root) / f"{event_id}.json"]
+        paths = [_guard_path(_tombstone_root(vault_root), event_id, "deletion")]
     elif operation_name == "governed_recovery":
         paths = [_recovery_root(vault_root) / f"{event_id}.json"]
     else:
@@ -2560,7 +2769,13 @@ def _resolve_intent(vault_root: Path, intent: Mapping[str, Any]) -> str | None:
             return str(intent.get("prior"))
         if not _marker_shape_valid(marker, allowed, records):
             return None
-        lifecycle = _operation_from_marker(vault_root, path, marker)
+        lifecycle = _operation_from_marker(
+            vault_root, path, marker,
+            guard_path=(
+                _staged_guard_path(_tombstone_root(vault_root), marker)
+                if operation_name == "governed_recovery" else None
+            ),
+        )
         if lifecycle is None:
             return None
         current = (

@@ -228,49 +228,51 @@ def edit(
     reasons: list[str] = []
 
     surgical = old_string is not None
+    # A refusal names each field as the typed tool that serves the call spells it (`old_text` for `old_string`).
+    from .capabilities import active_field as _f
     heading_mode = heading is not None
 
     if heading_mode and new_body is not None:
         missing.append("heading/new_body")
         reasons.append(
-            "section mode (`heading`) and whole-body mode (`new_body`) both rewrite "
+            f"section mode (`{_f('heading')}`) and whole-body mode (`{_f('new_body')}`) both rewrite "
             "the body — supply one or the other, not both"
         )
     if heading_mode and surgical:
         missing.append("heading/old_string")
         reasons.append(
-            "section mode (`heading`) and surgical mode (`old_string`) are mutually "
+            f"section mode (`{_f('heading')}`) and surgical mode (`{_f('old_string')}`) are mutually "
             "exclusive — supply one or the other"
         )
     if heading_mode and new_string is None:
         missing.append("new_string")
-        reasons.append("`new_string` (the section content) is required in heading mode")
+        reasons.append(f"`{_f('new_string')}` (the section content) is required in heading mode")
     if heading_mode and section_position not in ("replace", "prepend", "append"):
         missing.append("section_position")
         reasons.append(
-            f"section_position must be replace|prepend|append, got {section_position!r}"
+            f"{_f('section_position')} must be replace|prepend|append, got {section_position!r}"
         )
 
     if surgical and new_body is not None:
         missing.append("old_string/new_body")
         reasons.append(
-            "surgical mode (`old_string`) and whole-body mode (`new_body`) both "
+            f"surgical mode (`{_f('old_string')}`) and whole-body mode (`{_f('new_body')}`) both "
             "rewrite the body — supply one or the other, not both"
         )
     if surgical and new_string is None:
         missing.append("new_string")
-        reasons.append("`new_string` is required when `old_string` is given")
+        reasons.append(f"`{_f('new_string')}` is required when `{_f('old_string')}` is given")
     if surgical and new_string is not None and new_string == old_string:
         missing.append("new_string")
-        reasons.append("`new_string` equals `old_string` — that's a no-op edit")
+        reasons.append(f"`{_f('new_string')}` equals `{_f('old_string')}` — that's a no-op edit")
     if not surgical and not heading_mode and new_string is not None:
         missing.append("old_string")
-        reasons.append("`new_string` given without `old_string` — nothing to match")
+        reasons.append(f"`{_f('new_string')}` given without `{_f('old_string')}` — nothing to match")
     if new_body is None and tags is None and not surgical and not heading_mode:
         missing.append("new_body, tags, heading, or old_string")
         reasons.append(
-            "must supply at least one of `new_body`, `tags`, `heading`, or "
-            "`old_string`/`new_string`; otherwise there's nothing to edit"
+            f"must supply at least one of `{_f('new_body')}`, `{_f('tags')}`, `{_f('heading')}`, or "
+            f"`{_f('old_string')}`/`{_f('new_string')}`; otherwise there's nothing to edit"
         )
     if not why or not why.strip():
         missing.append("why")
@@ -780,7 +782,7 @@ def load_editable(
         # NFKC form, so a name that NFKC turns into another path answers NOT_FOUND, as `read_memory` does.
         snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path, physical=found_on_disk)
     except OpError as error:
-        if error.code == "MUTATION_WARMING" and error.details.get("warming_component") == reserved_paths.IDENTITY_WARMING_COMPONENT:
+        if reserved_paths.is_identity_warming(error):
             # The edit has only read its inputs. Intake can retain the original request safely.
             error.details.update(status="retryable", committed=False)
         raise
@@ -1097,13 +1099,15 @@ def match_refusal(
     """
     where = f" in {rel_path}" if rel_path else ""
     which = f" (edit #{pair_index})" if pair_index is not None else ""
+    # A typed tool's caller reads the field as the tool spells it; the CLI keeps `old_string`.
+    field = capabilities.active_field("old_string")
     count = found.count
     if count == 0 or count == found.cuts:
         return EditError(
             code="STRING_NOT_FOUND",
             missing=["old_string"],
             reason=(
-                f"`old_string` not found{where}{which}. It must match the file "
+                f"`{field}` not found{where}{which}. It must match the file "
                 "exactly, including whitespace. Read the page (or the section) "
                 "first to copy the snippet verbatim."
                 + (
@@ -1118,7 +1122,7 @@ def match_refusal(
             code="AMBIGUOUS_MATCH",
             missing=["old_string"],
             reason=(
-                f"`old_string` occurs {count}×{where}{which}, {found.cuts} of them inside the title "
+                f"`{field}` occurs {count}×{where}{which}, {found.cuts} of them inside the title "
                 "of a link, which an edit cannot change; refusing to guess which. Add surrounding "
                 "text to select only the occurrence outside the link."
             ),
@@ -1128,7 +1132,7 @@ def match_refusal(
             code="AMBIGUOUS_MATCH",
             missing=["old_string"],
             reason=(
-                f"`old_string` occurs {count}×{where}{which}; refusing to guess "
+                f"`{field}` occurs {count}×{where}{which}; refusing to guess "
                 "which. Add surrounding context to make it unique, or pass "
                 "replace_all=True to replace every occurrence."
             ),

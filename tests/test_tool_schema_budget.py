@@ -176,7 +176,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The seven tools that create an item carry rule 3 on 2026-12-18 (serving-vault-identity, "Each tool that creates an
 # item carries the ask"), 924 B: an agent that loads no skill saved into the memory it read last, and on a real-model
 # run it asked first only once the tool it called said so. The server instructions sit at their fixed cap. Each
-# ceiling and the total round up to the next 10 bytes; with skill-lifecycle the merged wire is 41,267 bytes.
+# ceiling and the total round up to the next 10 bytes.
 # `memory_settings.domain`, which resets one domain's saving value, and the `why` text that now covers a domain change
 # added 90 B on 2026-12-17 (scope-capture-to-the-subject); the merged wire is 41,357 bytes.
 # `recall_context.repositories`, the repositories a task works in so that each one's project serves its goals, added
@@ -184,7 +184,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `add_observation.category` and `edit_note.category` take one category or a list of them, primary first, and an
 # edit that omits it keeps the unit's categories (type-units-with-several-categories D8). Round the total and the
 # add_observation ceiling up to the next 10 bytes. The merged wire is 41,706 bytes.
-TOTAL_BUDGET = 41_710
+# `add_record` and `edit_record` say to keep each measured number in its own number field named with its unit
+# and to list a missing field's name in new_fields (capture-structured-work-automatically), 158 B each on 2026-12-20:
+# a number left in prose cannot be compared or summed later. Round the two ceilings and the total up to the next 10 bytes.
+# `add_record.new_collection.references` and `options.references` link a new collection or field to an existing one,
+# the measured-number rule names `{value, unit}`, and `records.save_view` joins the write door (make-collections-
+# relational, 2026-12-21): a link or a unit an agent cannot see in the schema is one it never declares. Round the
+# three ceilings and the total up to the next 10 bytes.
+TOTAL_BUDGET = 42_490
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -192,7 +199,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "add_plan_item": 680,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
-    "add_record": 1710,
+    "add_record": 2200,
     "cancel_uploads": 600,
     "create_note": 2480,
     "decide_review_item": 1200,
@@ -201,7 +208,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-unit-level-supersession).
     "edit_note": 3760,
     "edit_plan_item": 780,
-    "edit_record": 1040,
+    "edit_record": 1300,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
@@ -219,7 +226,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # `records.refresh_source` and `records.deliver_list` joined it, and its description names them
     # (add-connected-sources): 3,108 B.
     # Its description names a skill's files (skill-lifecycle): 3,148 B.
-    "manage_memory": 3150,
+    "manage_memory": 3170,
     "memory_settings": 1080,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on

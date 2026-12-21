@@ -82,6 +82,11 @@ def _targets(chains) -> dict:
     return {name: hops[-1].manifest for name, hops in chains}
 
 
+def targets(query, bound: dict) -> dict:
+    """The manifest that each reference path of `query` reads, by the path's alias, as the caller may see it."""
+    return _targets(_chains(query, bound))
+
+
 class _Execution:
     """The shared scan: dependencies, named chains, resolution and per-row reference state."""
 

@@ -177,6 +177,7 @@ from . import relation_barrier as relation_barrier_module
 from . import relation_census as relation_census_module
 from . import relation_queue as relation_queue_module
 from . import relation_registry as relation_registry_module
+from . import relation_review as relation_review_module
 from . import relation_vocabulary as relation_vocabulary_module
 from . import replace as replace_module
 from . import repository_identity as repository_identity_module
@@ -966,7 +967,8 @@ def op_bootstrap(
 
         try:
             answer = public_surface_module.help_for(
-                topic, _active_bootstrap_descriptor().contributing_commands or PRODUCT_COMMANDS
+                topic, _active_bootstrap_descriptor().contributing_commands or PRODUCT_COMMANDS,
+                vault_root=vault_root,
             )
         except OpError as error:
             # A withheld operation is named with its reason, not as a name this server never had.
@@ -2089,7 +2091,7 @@ def op_bootstrap(
                 "structure_suggestion_authority": "advisory only; the runtime measures and asks, and never writes",
                 "records_routing": (
                     "a committed note or Evidence write may name one Records collection whose "
-                    "claims or claims.match cover it; never append from the advisory alone. Its "
+                    "claims.match fits it; never append from the advisory alone. Its "
                     "disposition carries its own instruction"
                 ),
                 "records_routing_handling": (
@@ -5376,7 +5378,7 @@ def op_edit(
         UNREADABLE.
     """
     path = page_names_module.resolve_page(
-        vault_root, path, prefer=page_names_module.prefer_editable, field="path"
+        vault_root, path, prefer=page_names_module.prefer_editable, field="path", by_stem=True,
     )
     if new_body is not None and expected_hash is None:
         raise ValueError(
@@ -5520,6 +5522,16 @@ def op_edit(
             msg += f" (candidates: {e.candidates})"
         raise ValueError(msg) from e
     payload = result.as_dict()
+    if field is not None:
+        # A field edit reads the field back as a page read would show it, before and after: the value it wrote holds
+        # each saved SQL view it carried forward as stored.
+        from .query_engine import sql_views
+
+        for key in ("old_value", "new_value"):
+            if key in payload:
+                payload[key] = sql_views.released_field(
+                    vault_root, payload.get("path") or path, field, payload[key], principal_module.effective_principal()
+                )
     if field is not None and working_set_index_module.LEARNED_ALIASES_FIELD in patch_fields:
         _warn_on_skipped_learned_aliases(
             vault_root, patch_fields[working_set_index_module.LEARNED_ALIASES_FIELD], payload
@@ -5608,7 +5620,7 @@ def op_replace(
         (old page is already marked superseded).
     """
     old_path = page_names_module.resolve_page(
-        vault_root, old_path, prefer=page_names_module.prefer_editable, field="old_path"
+        vault_root, old_path, prefer=page_names_module.prefer_editable, field="old_path", by_stem=True,
     )
     replace_kwargs = {
         "old_path": old_path,
@@ -5695,7 +5707,7 @@ def op_replace(
             )
             if _replacement_predecessor_hash(vault_root, old_path) != predecessor_hash:
                 raise ValueError(
-                    "DRAFT_HASH_MISMATCH: predecessor changed during fresh replacement validation"
+                    f"DRAFT_HASH_MISMATCH: predecessor changed during fresh replacement validation; {relation_review_module.STALE_DRAFT_NEXT_STEP}"
                 )
             if isinstance(fresh, vocabulary_resolution.VocabularyPreparation):
                 return fresh.as_dict()
@@ -5707,13 +5719,13 @@ def op_replace(
             )
             if draft_hash != expected_hash:
                 raise ValueError(
-                    "DRAFT_HASH_MISMATCH: replacement predecessor or draft requires fresh validation"
+                    f"DRAFT_HASH_MISMATCH: replacement predecessor or draft requires fresh validation; {relation_review_module.STALE_DRAFT_NEXT_STEP}"
                 )
             effective_draft_hash = base_hash
             if relation_review_hash is not None:
                 if relation_review_hash != draft_hash:
                     raise ValueError(
-                        "DRAFT_HASH_MISMATCH: relation review does not match replacement preview"
+                        f"DRAFT_HASH_MISMATCH: relation review does not match replacement preview; {relation_review_module.STALE_DRAFT_NEXT_STEP}"
                     )
                 effective_relation_review_hash = base_hash
 
@@ -5775,10 +5787,13 @@ def _replacement_review_hash(
 
 
 def _leaf_error_message(error: Any) -> str:
-    """`CODE: reason`, plus the request fields the caller must add when the error names any."""
+    """`CODE: reason`, plus the request fields the caller must add when the error names any.
+
+    A typed tool's caller reads those fields as the tool spells them (`capabilities.active_field`).
+    """
     message = f"{error.code}: {error.reason}"
     if missing := getattr(error, "missing", None):
-        message += f" (missing: {list(missing)})"
+        message += f" (missing: {[capabilities_module.active_field(name) for name in missing]})"
     return message
 
 
@@ -9578,13 +9593,13 @@ def _resolve_read_page(vault_root: Path, value: str) -> str:
     """
     budget = request_budget_module.current()
     if budget is None:
-        return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+        return page_names_module.resolve_page(vault_root, value, serve_stale=True, by_stem=True)
     try:
         with (
             request_budget_module.leaving(request_budget_module.DELIVERY_RESERVE_SECONDS),
             request_budget_module.checking(request_budget_module.nearest_checkpoint()),
         ):
-            return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+            return page_names_module.resolve_page(vault_root, value, serve_stale=True, by_stem=True)
     except (request_budget_module.ReadBudgetExhausted, page_names_module.PageLookupDeadline):
         budget.note_truncated(_READ_PAGE_LOOKUP_STAGE)
         raise page_names_module.PageLookupDeadline() from None
@@ -10715,8 +10730,9 @@ def op_capture_source(
 
     Never retype originals: use files, or transfer_artifact(upload, lane=source,
     hold=true, expected_sha256=...) then evermatter attach --handoff-file or the same
-    POST on HTTP MCP. A Cloud cell without transfer_artifact needs handles; stdio
-    needs HTTP MCP. source_kind is required.
+    POST on HTTP MCP. A Cloud cell without transfer_artifact needs handles. Over stdio,
+    send a text file's whole text in content; a binary file cannot be kept there.
+    source_kind is required.
 
     Args:
         content: Authored text, or supply files or passages.
@@ -12633,6 +12649,24 @@ def _tile_pairs(value: Any) -> Any:
 _TilePairs = Annotated[list[list[int]] | None, BeforeValidator(_tile_pairs)]
 
 
+def _new_field_names(value: Any) -> Any:
+    """Refuse a malformed `new_fields` with the accepted form, not a bare type error.
+
+    Agents send names with types ({"weight_g": {"type": "number"}}) and get "Input should be a valid list",
+    which names no fix, so each retry guesses another shape. Each type comes from the row's own value.
+    """
+    if value is None or (isinstance(value, list) and all(isinstance(name, str) for name in value)):
+        return value
+    raise PydanticCustomError(
+        "new_field_names",
+        "new_fields is a list of the new field names, such as [\"weight_g\", \"temp_c\"]; give each field's "
+        "value in the row, and its type comes from that value.",
+    )
+
+
+_NewFieldNames = Annotated[list[str] | None, BeforeValidator(_new_field_names)]
+
+
 def op_read_media(
     vault_root: Path,
     path: str | None = None,
@@ -12811,9 +12845,14 @@ def _show_images(
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
     pages: dict[str, media_readings.PageReadings | None] = {}
     images = [_shown_image_entry(vault_root, item, pages) for item in result.images]
-    if region is not None or tile is not None:
+    links = (
         _link_boxes(vault_root, result.images, images, image_view.resolve_region(region))
+        if region is not None or tile is not None else {}
+    )
     result, images = _fit_reply_text(result, images, image_view.limits().call_bytes)
+    for entry in images:
+        if (link := links.get(entry.get("box_link"))) is not None:
+            link.publish()
     shown = result.images
     if result.not_shown_reason == "time":
         cause = "ran out of request time"
@@ -12984,8 +13023,8 @@ def _tile_left_out(item) -> dict:
     return entry
 
 
-def _link_boxes(vault_root: Path, shown, images: list[dict], region) -> None:
-    """Return each box's recipe even when this deployment cannot issue a download link."""
+def _link_boxes(vault_root: Path, shown, images: list[dict], region) -> dict:
+    """Attach the recipes and prepare links. Only links that fit in the reply are published."""
     from . import artifact_recovery, image_lineage, image_view
 
     by_original: dict[tuple[str, str], list[tuple[dict, dict]]] = {}
@@ -12997,15 +13036,18 @@ def _link_boxes(vault_root: Path, shown, images: list[dict], region) -> None:
             )
             if image_view.box_fits(item, region):
                 by_original.setdefault((item.path, item.original_sha256), []).append((entry, derivative))
+    prepared = {}
     # One record read per original, however many of its tiles the call showed.
     for (path, sha256), views in by_original.items():
         try:
             links = artifact_recovery.box_links(vault_root, path, sha256, [derivative for _, derivative in views])
         except ValueError:  # Includes RecoveryUnavailable: a refused or unsigned original gets no link.
             continue
-        for (entry, _), (link, valid_for_seconds) in zip(views, links, strict=True):
-            entry["box_link"] = link
-            entry["box_link_valid_for_seconds"] = valid_for_seconds
+        for (entry, _), link in zip(views, links, strict=True):
+            entry["box_link"] = link.url
+            entry["box_link_valid_for_seconds"] = max(0, int(link.expires - time.time()))
+            prepared[link.url] = link
+    return prepared
 
 
 def _review_question_submission(path: Any, query: Any, family: Any) -> bool:
@@ -13730,11 +13772,7 @@ def _effect_block(
     projection = due_state.load(vault_root)
     for category, pages in ((projection or {}).get("categories") or {}).items():
         if isinstance(pages, dict):
-            current[str(category)] = {
-                due_state._ref_id(str(entry.get("ref") or ""))
-                for entries in pages.values()
-                for entry in due_state._unbucket(entries)
-            }
+            current[str(category)] = due_state.standing_ids(vault_root, projection, str(category))
     extra: list[tuple[str, str, str, dt.datetime]] = []
     unknown: dict[str, str] = {}
     view, refusal = dreamer_store.read_view_or_refusal(vault_root)
@@ -13856,6 +13894,18 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
             # stored entries are the owner's. Its ids bind only from the queues it can read.
             bound = review_ids_module.bind(read, item=item_id)
     return {**arguments, "item_id": None, **bound}
+
+
+def op_dismiss_saves(
+    vault_root: Path,
+    refs: list[str],
+    why: str | None = None,
+    outcome: str | None = None,
+) -> dict:
+    """Prepare a dismissal of named saves for the person to confirm."""
+    from . import write_intake_settle
+
+    return write_intake_settle.prepare_dismissals(vault_root, refs, why, outcome=outcome)
 
 
 def op_triage_memory(
@@ -14475,25 +14525,8 @@ def op_connect_memory(
             limit=limit,
         )
     if operation == "create-entity":
-        missing = [
-            field
-            for field, value in (("entity_type", entity_type), ("name", name), ("summary", summary))
-            if not value
-        ]
-        if missing:
-            named = ", ".join(missing)
-            message = f"create-entity requires {named}."
-            if not entity_type:
-                # The registry that this creation would select, so the list names the types it accepts.
-                instance = link_module.entity_instance(
-                    vault_root, project=project, tags=tags, registry_scope=registry_scope
-                )
-                active = entity_types_module.load_entity_types(vault_root, registry_scope=instance).active_ids
-                message += " The active entity types are " + ", ".join(active) + "."
-            from .cli_ops import OpError
-
-            # The code's default remediation points at a command line; this one says what to add.
-            raise OpError("MISSING_ARGUMENT", message, remediation=f"Add {named} and call again.")
+        if refusal := _entity_required_refusal(vault_root, locals()):
+            raise refusal
         return op_link(
             vault_root,
             entity_type=entity_type or "",
@@ -17404,6 +17437,7 @@ def op_record_memory(
         "history",
         "refresh_source",
         "deliver_list",
+        "save_view",
     ],
     collection: str | None = None,
     title: str | None = None,
@@ -17447,12 +17481,17 @@ def op_record_memory(
     item_id: str | None = None,
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
-    new_fields: list[str] | None = None,
+    new_fields: _NewFieldNames = None,
+    references: dict[str, str] | None = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
     connection: dict[str, Any] | None = None,
+    name: str | None = None,
+    sql: str | None = None,
+    description: str | None = None,
+    schedule: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
 
@@ -17482,13 +17521,18 @@ def op_record_memory(
         query: v1 query object; grammar via describe.
         item_id: Update or retract: the row `id` a query returned; stands for item_key and both guards, read under the writer lease. History: names the row at any version.
         natural_key: History only: the natural-key field values, e.g. {"asset_tag": "L-17"}; finds a retracted row too. History takes exactly one of item_key, item_id, natural_key.
-        automatic: Create only: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named.
-        new_collection: Append only, {"natural_key": [item fields]}: a title that names no collection is created from the row under the automatic bounds, then the row is appended.
-        new_fields: Append or update: names in item/changes the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
+        automatic: Create: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named. save_view: true for a view saved unasked; outside silent capture refused with the view to propose.
+        new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. A {value, unit} value types its field as a number in that unit.
+        new_fields: Append or update: names in item/changes, or in the held candidate that `held` resumes, the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
+        references: With new_fields: {added field: collection title or ref}; the added field refers to that existing collection.
         effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
         corrects: Update only: the transition_id of the write whose point this update replaces.
         timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.
         connection: refresh_source {provider, account?}: fetch new items into the connected collection; account once. deliver_list {provider, destination?, description?} with title and rows.
+        name: save_view: the view's name, an identifier of at most 64 characters; statements read it as "<name>@ref:<collection id>".
+        sql: save_view: one SQL SELECT naming each relation as ref:<id> and each view as "<view>@ref:<id>"; compiled under your admission.
+        description: save_view: what the view reports, in one sentence.
+        schedule: refresh_source only: {every: "1h"} also refreshes on a schedule, at least 15m; {} takes the default; "off" stops it; resend to resume a paused one.
     """
     result = record_memory_module.record_memory(
         vault_root,
@@ -17536,12 +17580,25 @@ def op_record_memory(
         automatic=automatic,
         new_collection=new_collection,
         new_fields=new_fields,
+        references=references,
         natural_key=natural_key,
         effective_at=effective_at,
         corrects=corrects,
         timeline=timeline,
         connection=connection,
+        name=name,
+        sql=sql,
+        description=description,
+        schedule=schedule,
     )
+    if action == "query" and isinstance(result, dict):
+        from . import source_refresh
+
+        # A connected collection's query answer says how complete the collection is (connected-sources coverage), on
+        # the first page of a read; a page read with a cursor continues one.
+        page = query.get("page") if isinstance(query, dict) else None
+        later = bool(continuation) or (isinstance(page, dict) and page.get("after") is not None)
+        result = source_refresh.with_coverage(vault_root, result, later_page=later)
     # An item write answers `outcome: committed`; a bulk upsert answers `committed: true`. An import starts a job whose
     # batches commit later, outside this call, so the write log does not attribute them (method-use-evidence spec).
     committed = isinstance(result, dict) and (result.get("outcome") == "committed" or result.get("committed") is True)
@@ -18154,13 +18211,14 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         ],
     },
     "review": {
-        "intent": "Review stale, contradictory, disconnected, or unprocessed knowledge before acting.",
+        "intent": "Review pending knowledge and saves.",
         "route": {"tool": "review_memory", "args": {"mode": "attention"}},
         "audit_route": {"tool": "maintain_memory", "args": {"mode": "audit"}},
-        "safety": "read-only by default; triage state changes are explicit through triage_memory",
+        "safety": "Read by default. Owners confirm save dismissals.",
         "advanced": [
             "review_item_context",
             "triage_memory",
+            "dismiss_saves",
             "prepare_note",
             "coordination_status",
             "inspect_name_drift",
@@ -18865,6 +18923,68 @@ def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exce
     return None
 
 
+def _entity_required_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """A create-entity refusal that can list the registry the caller's creation would use."""
+    if arguments.get("operation") != "create-entity":
+        return None
+    required = operation_entries.operation_required_fields("connect_memory", "create-entity")
+    missing = [field for field in sorted(required) if not arguments.get(field)]
+    if not missing:
+        return None
+    named = ", ".join(missing)
+    message = f"create-entity requires {named}."
+    if "entity_type" in missing:
+        from .vocabulary import instances, registry
+        from .vocabulary.contract import admission_refusal
+
+        try:
+            scope = link_module.entity_instance(
+                vault_root, project=arguments.get("project"), tags=arguments.get("tags"),
+                registry_scope=arguments.get("registry_scope"),
+            )
+            selected = instances.select(vault_root, entity_types_module.SPEC, scope)
+            if admission_refusal(vault_root, selected) is None:
+                active = registry.load(selected, vault_root).typed.active_ids
+                message += " The active entity types are " + ", ".join(active) + "."
+        except Exception as error:  # noqa: BLE001 - optional choices cannot change a known missing field
+            log.debug("Entity type choices unavailable (%s)", type(error).__name__)
+    from .cli_ops import OpError
+
+    return OpError("MISSING_ARGUMENT", message, remediation=f"Add {named} and call again.")
+
+
+def _missing_required_refusal(command_name: str) -> Callable[[Path, Mapping[str, Any]], Exception | None]:
+    """The request-only check of a grouped command whose operations declare required fields.
+
+    It judges only a field that every matching operation entry declares required and the call leaves null, with the
+    text the tool boundary gives the same call (`_validate_rendered_arguments`). It never judges an unexpected field:
+    a queued call carries its unset arguments as null.
+    """
+
+    def refusal_of(_vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+        from .cli_ops import INVALID_OPERATION_ARGUMENTS, OpError, argument_misfit_text
+
+        operations = operation_entries.OPERATIONS[command_name]
+        action = arguments.get(operations.selector)
+        matching = [entry for entry in operations.entries if entry.matches(action, arguments)]
+        misfits = [(sorted(key for key in entry.required if arguments.get(key) is None), entry) for entry in matching]
+        if not misfits or any(not missing for missing, _ in misfits):
+            return None
+        missing, entry = min(misfits, key=lambda item: len(item[0]))
+        return OpError(
+            INVALID_OPERATION_ARGUMENTS, argument_misfit_text(str(action), (), missing, entry.fields, entry.required)
+        )
+
+    return refusal_of
+
+
+_connection_missing_required = _missing_required_refusal("connect_memory")
+
+
+def _connect_required_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    return _entity_required_refusal(vault_root, arguments) or _connection_missing_required(vault_root, arguments)
+
+
 #: The request-only check of each command whose own arguments can condemn a save before it waits. The keys
 #: are the registry's own command names. A check decides from the arguments alone, except the one cached read of
 #: an insert's vault mode; a refusal may read the vault only to list the caller's choices.
@@ -18876,6 +18996,7 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
     operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
     "capture_source": _source_kind_refusal,
     "add": _source_kind_refusal,
+    "connect_memory": _connect_required_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
 })
 
 
@@ -18887,7 +19008,12 @@ def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mappi
     """
     if reserved := reserved_paths_module.reserved_preflight(command, arguments):
         return reserved_paths_module.mutation_refusal(reserved)
-    return refusal_before_waiting(command, vault_root, arguments)
+    if (refusal := refusal_before_waiting(command, vault_root, arguments)) is not None:
+        return refusal
+    # Queue-only: a direct call waits on the store thread too, and keeps the writer's per-row report.
+    if command.name == operation_entries.RECORDS.command:
+        return record_memory_module.queue_refusal(arguments)
+    return None
 
 
 def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
@@ -18974,7 +19100,8 @@ def _unreviewed_profile_observation_refusal(
             )
     except semantic_writes_module.SemanticWriteError as error:
         refusal = observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
-    except Exception:  # noqa: BLE001 - a page that cannot be named or read, or a read past the budget, is the commit's to judge
+    # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
+    except (Exception, request_budget_module.ReadBudgetExhausted):  # noqa: BLE001 - a page that cannot be named or read, or a read past the budget, is the commit's to judge
         return None
     if refusal is None or budget.remaining() <= 0 or _frontmatter_save_in_flight(save_answer):
         return None
@@ -18987,9 +19114,21 @@ def _unreviewed_profile_observation_refusal(
     return refusal if changed is False else None
 
 
+def _episode_value_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    """The refusal that a recap's sensitivity class gets from the vault's registry, or None."""
+    try:
+        with request_budget_module.checking_budget(budget):
+            return episode_memory_module.sensitivity_refusal(vault_root, dict(arguments))
+    except request_budget_module.ReadBudgetExhausted:
+        return None
+    except Exception:  # noqa: BLE001 - a registry that cannot be read is the commit's to judge
+        return None
+
+
 #: The busy check of each command whose saves carry values that a collection declares: each reads the
 #: declaration within the budget it is given and answers the refusal its own commit would give, or None.
 _DECLARED_VALUE_REFUSALS = MappingProxyType({
+    "episode_memory": _episode_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     operation_entries.RECORDS.command: record_memory_module.value_refusal,
     operation_entries.PLANS.command: plan_memory_module.value_refusal,
     # The registry's own command names whose `note_type` argument the declared check resolves.
@@ -19032,7 +19171,8 @@ def _taken_evidence_name_refusal(vault_root: Path, arguments: Mapping[str, Any],
                 vault_root, scope=scope, category=category, sha256=text.digest, protected=text.raw_protection,
             ) is not False:
                 return None
-    except Exception:  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
+    # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
+    except (Exception, request_budget_module.ReadBudgetExhausted):  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
         return None
     if budget.remaining() <= 0 or save_answer.others_in_flight():
         return None
@@ -19101,6 +19241,7 @@ def _unknown_target_page_refusal(
     open_target: Callable[[Path, str], object],
     refusal_for: Callable[[Exception, str], Exception],
     by_stem: bool = False,
+    existing_refusal_code: str | None = None,
 ) -> Exception | None:
     """The refusal that a commit gives a target page that the vault does not hold, or None.
 
@@ -19118,7 +19259,10 @@ def _unknown_target_page_refusal(
     from . import write_intake
     from .cli_ops import find_or_create_note_steps
 
-    if not raw or memory_refs_module.names_reference(raw) or page_names_module.names_file(vault_root, raw):
+    if not raw:
+        return None
+    by_ref = memory_refs_module.names_reference(raw)
+    if existing_refusal_code is None and (by_ref or page_names_module.names_file(vault_root, raw)):
         return None
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
     if marker is None:
@@ -19127,36 +19271,61 @@ def _unknown_target_page_refusal(
     if _page_may_appear_in_flight(name):
         return None
     missing = None
+    existing = None
     near: list[tuple[str, str]] = []
     scanned_all = True
     try:
         with request_budget_module.checking_budget(budget):
-            resolver = find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
-            if resolver is None:
-                return None
-            resolved = page_names_module.resolve_page(
-                vault_root, raw, prefer=page_names_module.prefer_editable, field=field, resolver_for=lambda: resolver,
-                by_stem=by_stem,
+            direct = existing_refusal_code is not None and (
+                by_ref or page_names_module.names_file(vault_root, raw)
             )
+            resolver = None
+            if by_ref:
+                # A cold reference may require a vault walk. The replay can do that work.
+                if memory_refs_module.parse_memory_ref(raw) is None:
+                    if memory_refs_module.has_ref_prefix(raw):
+                        return None
+                    resolved = page_names_module.resolve_reference(vault_root, raw)
+                else:
+                    resolved = memory_refs_module.owner_without_walk(vault_root, raw)
+                    if resolved is None:
+                        return None
+            else:
+                if not direct:
+                    if existing_refusal_code is not None and not find_module.writer_resolver_is_resident(vault_root):
+                        return None
+                    resolver = find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
+                    if resolver is None:
+                        return None
+                resolved = page_names_module.resolve_page(
+                    vault_root, raw, prefer=page_names_module.prefer_editable, field=field,
+                    resolver_for=lambda: resolver, by_stem=by_stem,
+                )
             try:
                 open_target(vault_root, resolved)
-            except Exception as error:  # noqa: BLE001 - only a missing page is refused here; the commit judges any other
-                if getattr(error, "code", None) in {"NOT_FOUND", "OLD_NOT_FOUND"}:
+            except Exception as error:  # noqa: BLE001 - the commit gives any other refusal
+                code = getattr(error, "code", None)
+                if not direct and code in {"NOT_FOUND", "OLD_NOT_FOUND"}:
                     missing = error
+                elif existing_refusal_code is not None and code == existing_refusal_code:
+                    existing = error
             if missing is not None:
                 # Half of what the call has left, so the scan never spends the budget that the refusal itself needs.
                 near, scanned_all = page_names_module.near_titles(
                     vault_root, resolver, raw,
                     budget_s=min(page_names_module.RESEMBLANCE_BUDGET_S, budget.remaining() / 2),
                 )
-    except Exception:  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
+    # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
+    except (Exception, request_budget_module.ReadBudgetExhausted):  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
         return None
-    if missing is None:
+    if missing is None and existing is None:
         return None
     if budget.remaining() <= 0 or _page_may_appear_in_flight(name):
         return None
     if write_intake.page_created_since(vault_root, marker, seconds=budget.remaining(), name=name) is not False:
         return None
+    if existing is not None:
+        return ValueError(_leaf_error_message(existing))
     if near:
         # The public tool shape names a page by its title everywhere, so a storage path would be the one place it leaks.
         by_title = capabilities_module.shows_links_by_title()
@@ -19190,10 +19359,11 @@ def _unknown_observed_page_refusal(vault_root: Path, arguments: Mapping[str, Any
 
 
 def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
-    """The `OLD_NOT_FOUND` refusal that a replacement's commit gives a predecessor that the vault does not hold, or None."""
+    """The commit's refusal of a missing or append-only predecessor, when its lookup is certain."""
     return _unknown_target_page_refusal(
         vault_root, str(arguments.get("old_path") or "").strip(), budget, field="old_path",
         open_target=replace_module.require_predecessor_page,
+        by_stem=True, existing_refusal_code="INVALID_REPLACE",
         refusal_for=lambda error, remediation: ValueError(f"{_leaf_error_message(error)} Remediation: {remediation}"),
     )
 
@@ -19890,6 +20060,17 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         {"public_title": "Read a review item's context", "surface": "primary", "actions": ("review", "ask"), "first_run_safe": True},
     ),
     (
+        "dismiss_saves",
+        op_dismiss_saves,
+        1,
+        True,
+        False,
+        None,
+        _MCRC,
+        (),
+        {"public_title": "Prepare dismissal of named saves", "surface": "primary", "actions": ("review",), "first_run_safe": False},
+    ),
+    (
         "triage_memory",
         op_triage_memory,
         1,
@@ -20169,7 +20350,7 @@ def _validate_rendered_arguments(name: str, action: object, arguments: Mapping[s
     misfits = [
         (
             set(arguments) - entry.fields,
-            {key for key in entry.required if arguments.get(key) is None},
+            operation_entries.missing_boundary_fields(entry.action, entry.required, arguments),
             entry,
         )
         for entry in matching

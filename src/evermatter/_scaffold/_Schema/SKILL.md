@@ -139,9 +139,9 @@ the structured error. For warming, busy, pending, or
 and unchanged payload; wait/reconcile/retry only as instructed, never with a new
 identity after an uncertain commit.
 
-Relay user_summary with the vault name. Give codes, ids, hashes, retries and
-sync state only if asked. Name blockers. Working on Evermatter does not make an
-unrelated conversation diagnostic.
+Relay user_summary with the vault name. Name blockers and unfinished or uncertain saves.
+Follow reporting_detail when present. Give technical details when the person asks or chooses technical reporting.
+Working on Evermatter does not make an unrelated conversation diagnostic.
 
 `recall_context` also returns `task_context`: source-bound leads and reusable methods.
 Read a lead before treating it as a fact or an ongoing commitment.
@@ -362,7 +362,7 @@ Its **disposition** comes from prominence, a fixed rule, or the user's explicit 
 | Action class | Ceiling | What it covers |
 |---|---|---|
 | `hygiene_writes` | silent | index, log and back-reference upkeep riding a governed write |
-| `proactive_capture` | silent-capable | capture, record and plan writes you start yourself, including a new entity after resolve-before-create, your own typed edge, the owner's type, category or relation save, one minimal Records collection within the server's automatic-creation bounds, and fields added to a Records collection (an automatic one holds at most 12 that no saved import fills); a plan write that sets `window_start` or `window_end` adds both fields to its plan under the write's own authority, at every disposition |
+| `proactive_capture` | silent-capable | capture, record and plan writes you start yourself, including a new entity after resolve-before-create, your own typed edge, the owner's type, category or relation save, one minimal Records collection within the server's automatic-creation bounds, and fields added to a Records collection (an automatic one holds at most 24 that no saved import fills); a plan write that sets `window_start` or `window_end` adds both fields to its plan under the write's own authority, at every disposition |
 | `link_acceptance` | confirm | accepting a relation that the relation queue suggested |
 | `structural_suggestions` | advisory | structural advice on any channel — surface only |
 | `restructure_execution` | confirm-required | restructure application, supersession commit, entity merge, deletion, edge removal, promotion revert, a collection created outside the automatic-creation bounds or in Planning, and any collection schema change other than adding fields, merge or migration |

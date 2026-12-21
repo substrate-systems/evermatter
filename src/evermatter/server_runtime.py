@@ -442,6 +442,7 @@ class LocalRuntimeActivation:
             ("vault backup", self._start_vault_backup),
             ("import filer", self._start_import_filer),
             ("link acquirer", self._start_link_acquirer),
+            ("source schedule", self._start_source_schedule),
             # Last: upkeep is the least important background work and must
             # never contend with admission, the watcher or graph convergence.
             ("dreamer", self._start_dreamer),
@@ -597,11 +598,15 @@ class LocalRuntimeActivation:
             lexstore,
             link_acquisition,
             maintenance_jobs,
+            source_schedule,
             working_set_runtime,
             write_intake,
         )
 
-        # First, so no queued save starts a replay while the workers below stop; a replay in
+        # Before the save queue stops, so no scheduled refresh starts a save that the queue no longer takes; a run in
+        # flight stops at its next yield and its slot runs once after the restart.
+        source_schedule.stop(self.vault_root)
+        # Then, so no queued save starts a replay while the workers below stop; a replay in
         # flight is claimed by this process and re-claimed after the restart.
         if self.write_intake is not None:
             write_intake.stop(self.vault_root, worker=self.write_intake)
@@ -863,6 +868,14 @@ class LocalRuntimeActivation:
         from . import link_acquisition
 
         link_acquisition.start(vault_root)
+
+    def _start_source_schedule(self, vault_root: Path) -> None:
+        """Run the connected sources' scheduled refreshes, in the serving HTTP runtime only (as the import filer)."""
+        if not self.serves_upload_sessions:
+            return
+        from . import source_schedule
+
+        source_schedule.start(vault_root)
 
     def _recover_maintenance_jobs(self, vault_root: Path) -> None:
         """Record the jobs that a previous process left running as interrupted."""
@@ -1527,8 +1540,8 @@ def _start_compute_runtime(
 def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None) -> Any | None:
     """Start the optional off-request media extraction worker.
 
-    ``stop`` is the runtime's shutdown. It ends the start-up reconcile's waits and the reconcile between
-    two files, and nothing else: the worker, once started, is returned on every path.
+    ``stop`` is the runtime's shutdown. It ends the start-up reconcile and the start-up scan's walks, each
+    between two files, and nothing else: the worker, once started, is returned on every path.
     """
     from . import media_store
 
@@ -1636,7 +1649,9 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
     except Exception as exc:  # noqa: BLE001 - media must never deny the core service
         log.warning("media worker startup requeue failed: %s", exc)
     try:
-        worker.scan_pending()
+        worker.scan_pending(stop=stop)
+    except foreground_priority.BulkCancelled:
+        log.info("media worker startup scan stopped by shutdown; the next start finishes it")
     except Exception as exc:  # noqa: BLE001 - startup scan is best-effort
         log.warning("media worker startup scan failed: %s", exc)
     return worker

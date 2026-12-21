@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1143,7 +1143,7 @@ def _disclosure_checkpoint() -> request_budget.ReadCheckpoint | None:
 
 
 @contextmanager
-def _receipt_lock(vault_root: Path):
+def _receipt_lock(vault_root: Path, *, hold_deadline: float | None = None):
     """Lean process/thread append lock acquired before sidecar bootstrap.
 
     Receipt serialization needs one stable OS lock, not the mutation boundary's
@@ -1169,12 +1169,16 @@ def _receipt_lock(vault_root: Path):
     with request_budget.checking(check), request_budget.locked(_RECEIPT_LOCAL_LOCKS_GUARD):
         local_lock = _RECEIPT_LOCAL_LOCKS.setdefault(lock_path, threading.RLock())
     deadline = time.monotonic() + _RECEIPT_LOCK_TIMEOUT_SECONDS
+    if hold_deadline is not None:
+        deadline = min(deadline, hold_deadline)
     if check is not None:
         deadline = min(deadline, check.budget.deadline)
 
     def timed_out():
         if check is not None:
             check()
+        if hold_deadline is not None:
+            raise RecoveryChanged("receipt lock busy during staged recovery")
         raise ReceiptError("receipt append lock timed out")
 
     if not local_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
@@ -1567,12 +1571,168 @@ def _ensure_receipt_instance_directory(instance_dir: Path, *, create: bool) -> N
         raise ReceiptError("receipt instance path is not a real directory") from exc
 
 
+class RecoveryChanged(ReceiptError):
+    """The service appended after the drain took its snapshot. Retry from a fresh sweep."""
+
+
+def _directory_stamp(path: Path) -> tuple:
+    entry = path.lstat()
+    if not stat.S_ISDIR(entry.st_mode):
+        raise ReceiptError("receipt directory is unsafe")
+    return entry.st_dev, entry.st_ino, entry.st_mtime_ns, entry.st_ctime_ns
+
+
+class RecoveryEvidence:
+    """One sweep of staged pages. Only the active instance accepts new receipts.
+
+    The guard may come from a different machine. Verify each chain independently, retaining
+    only the receipts named by the markers. Name changes, a changed endpoint or a new head
+    invalidate the prepared append. A retry leaves the page hidden.
+    """
+
+    def __init__(self, vault_root: Path, wanted: set[str]):
+        self.root = vault_root
+        self.wanted = wanted
+        self.records: dict[str, list[dict[str, Any]]] = {}
+        self.parts: dict[Path, tuple] = {}
+        self.directories: dict[Path, tuple] = {}
+        self.tail = (0, GENESIS_HASH)
+        self.tip: Path | None = None
+        self.ready = False
+        self._deadline: float | None = None
+
+    def _stamp(self, path: Path) -> tuple:
+        if os.name != "nt":
+            return _receipt_file_signature(path)
+        # Windows stat reports creation time as ctime. The held file exposes native ChangeTime.
+        with held_fs.acquire(self.root).require() as fs:
+            with fs.parent(_relative_locator(self.root, path.parent)).require() as parent:
+                with fs.file(parent, path.name, access="identity").require() as held:
+                    version = held.version()
+                    return version.identity, version.size, version.mtime_ns, version.change_time_ns
+
+    def prepare(self) -> Iterator[bool]:
+        instance_id = _read_sidecar_instance_id(self.root)
+        if not instance_id:
+            raise ReceiptError("missing receipt instance")
+        self.directory = _instance_dir(self.root, instance_id)
+        root = self.directory.parent
+        self.directories[root] = _directory_stamp(root)
+        # Visit the active tail last so a disclosure can proceed while older parts are read.
+        peers = [_instance_dir(self.root, path.name) for path in root.iterdir()
+                 if path.is_dir() and path != self.directory]
+        for directory in [*peers, self.directory]:
+            self.directories[directory] = _directory_stamp(directory)
+            names, issues = _monthly_evidence_names(directory)
+            if issues:
+                raise ReceiptError("receipt evidence requires reconciliation")
+            seq, digest, month = 0, GENESIS_HASH, None
+            for name in names:
+                path = directory / name
+                signature = self._stamp(path)
+                rows, errors = _read_evidence_file(directory, name)
+                rows, errors = _verify_records(
+                    rows, errors, expected_seq=seq + 1, expected_hash=digest, previous_month=month,
+                )
+                if not errors and directory == self.directory:
+                    _fsync_path(path)
+                if self._stamp(path) != signature:
+                    raise RecoveryChanged("receipt evidence changed while reading")
+                if errors or any(row["instance_id"] != directory.name for row in rows):
+                    raise ReceiptError("receipt chain requires reconciliation")
+                self.parts[path] = signature
+                for row in rows:
+                    self._remember(row)
+                if rows:
+                    seq, digest, month = rows[-1]["seq"], rows[-1]["hash"], name[:7]
+                    if directory == self.directory:
+                        self.tip = path
+                        self.tail = seq, digest
+                del rows
+                if directory != self.directory or name != names[-1]:
+                    yield True
+
+        # Only the drain enumerates the namespace. The writer compares existing paths by name.
+        if _conflicted_evidence(self.directory):
+            raise ReceiptError("conflicted receipt evidence must be resolved")
+        self.ready = True
+
+    def _remember(self, row: dict[str, Any]) -> None:
+        for key in {row["event_id"], row.get("causation_id")}:
+            if key in self.wanted:
+                self.records.setdefault(key, []).append(row)
+
+    @contextmanager
+    def hold(self, deadline: float) -> Iterator[None]:
+        with _receipt_lock(self.root, hold_deadline=deadline):
+            self._deadline = deadline
+            try:
+                yield
+            finally:
+                self._deadline = None
+
+    def _check_budget(self, *, bounded: bool = True) -> None:
+        if self._deadline is None or (bounded and time.monotonic() >= self._deadline):
+            raise ReceiptError("receipt check exhausted the store hold; a persistent delay needs reconciliation")
+
+    def verify_prefix(self, *, bounded: bool = True) -> None:
+        """Compare every prepared part and directory with its stamp; refuse a change.
+
+        ``bounded=False`` still requires the hold but ignores its deadline. The check between a
+        recovery record and its terminal takes it: the pair settles one page, which may overrun the
+        hold, and a deadline there would strand the record that the drain then skips.
+        """
+        if not self.ready or self.tip is None:
+            raise ReceiptError("recovery requires a verified active instance")
+        # A local edit between pages need not touch the tip or take the receipt lock.
+        for path, stamp in self.parts.items():
+            self._check_budget(bounded=bounded)
+            if self._stamp(path) != stamp:
+                raise RecoveryChanged("receipt evidence changed since verification")
+        for path, stamp in self.directories.items():
+            self._check_budget(bounded=bounded)
+            if _directory_stamp(path) != stamp:
+                raise RecoveryChanged("receipt namespace changed since verification")
+        self._check_budget(bounded=bounded)
+
+    def read_tail(self, directory: Path) -> dict[str, Any] | None:
+        if not self.ready or directory != self.directory or self.tip is None:
+            raise ReceiptError("receipt proof does not cover this instance")
+        if self._stamp(self.tip) != self.parts[self.tip]:
+            raise RecoveryChanged("receipt tail changed since verification")
+        return _read_tail_at(directory, self.tip.name)
+
+    def check(self, directory: Path, key: str) -> list[dict[str, Any]]:
+        if not self.ready or directory != self.directory or key not in self.wanted:
+            raise ReceiptError("receipt proof does not cover this operation")
+        return [r for r in self.records.get(key, []) if r["instance_id"] == directory.name]
+
+    def appended(self, path: Path, row: dict[str, Any]) -> None:
+        self.tip = path
+        self.tail = row["seq"], row["hash"]
+        if path not in self.parts:
+            # Adopt the new stamp only when rotation added exactly this part. A conflict copy or another
+            # name that arrived meanwhile keeps the old stamp, so the next verify_prefix refuses.
+            stamp = _directory_stamp(self.directory)
+            names, issues = _monthly_evidence_names(self.directory)
+            known = {p.name for p in self.parts if p.parent == self.directory} | {path.name}
+            if (not issues and set(names) == known and not _conflicted_evidence(self.directory)
+                    and _directory_stamp(self.directory) == stamp):
+                self.directories[self.directory] = stamp
+        self.parts[path] = self._stamp(path)
+        self._remember({**row, "_path": str(path)})
+
+
 def _matching_existing_event(
-    instance_dir: Path, event_id: str, event_type: str, phase: str, payload: Mapping[str, Any]
+    instance_dir: Path, event_id: str, event_type: str, phase: str, payload: Mapping[str, Any],
+    recovery: RecoveryEvidence | None = None,
 ) -> dict[str, Any] | None:
-    records, issues = _chain_state(instance_dir)
-    if issues:
-        raise ReceiptError("receipt chain requires reconciliation")
+    if recovery is not None:
+        records = recovery.check(instance_dir, event_id)
+    else:
+        records, issues = _chain_state(instance_dir)
+        if issues:
+            raise ReceiptError("receipt chain requires reconciliation")
     matches = [record for record in records if record.get("event_id") == event_id]
     if not matches:
         return None
@@ -1656,6 +1816,7 @@ def append_event(
     admit_connection: Callable[[sqlite3.Connection], None] | None = None,
     on_commit: Callable[[], None] | None = None,
     bounded_evidence: bool = False,
+    _recovery: RecoveryEvidence | None = None,
 ) -> dict[str, Any]:
     """Append one validated receipt, failing closed if its anchor is stale."""
     _validate_event(event_type, phase, payload)
@@ -1697,7 +1858,7 @@ def append_event(
             if create:
                 _publish_receipt_identity(vault_root, instance_dir)
         instance_dir = _instance_dir(vault_root, instance_id)
-        if _conflicted_evidence(instance_dir, checkpoint=prepare_check):
+        if _recovery is None and _conflicted_evidence(instance_dir, checkpoint=prepare_check):
             raise ReceiptError("conflicted receipt evidence must be resolved")
         (
             durable_seq,
@@ -1712,7 +1873,8 @@ def append_event(
             # append crashes. Reacquire if bootstrap released the lock.
             _admit_disclosure_write(conn, check)
         eid = event_id or uuid.uuid4().hex
-        tail = _read_tail_record(instance_dir, checkpoint=prepare_check)
+        tail = (_read_tail_record(instance_dir, checkpoint=prepare_check) if _recovery is None
+                else _recovery.read_tail(instance_dir))
         actual_seq, actual_hash = (0, GENESIS_HASH) if tail is None else (tail["seq"], tail["hash"])
         if durable_seq > actual_seq or not _durable_locator_matches(
             vault_root,
@@ -1723,6 +1885,11 @@ def append_event(
             durable_offset,
         ):
             raise ReceiptError("durable receipt locator is missing or divergent")
+        if _recovery is not None and (
+            not critical or not event_id or _recovery.tail != (actual_seq, actual_hash)
+            or _recovery.tail != (observed_seq, observed_hash)
+        ):
+            raise RecoveryChanged("recovery requires the verified receipt head")
         if (actual_seq, actual_hash) != (observed_seq, observed_hash):
             if (
                 tail is not None
@@ -1761,7 +1928,7 @@ def append_event(
                 return tail
             raise ReceiptError("receipt anchor is stale; reconcile before append")
         if event_id is not None and critical:
-            existing = _matching_existing_event(instance_dir, eid, event_type, phase, payload)
+            existing = _matching_existing_event(instance_dir, eid, event_type, phase, payload, _recovery)
             if existing is not None:
                 return existing
         path = _month_path(vault_root, instance_id, timestamp)
@@ -1810,7 +1977,11 @@ def append_event(
                 output.close()
         _crash_point("before_sidecar_commit")
         if critical:
-            _fsync_durable_prefix(instance_dir, path)
+            if _recovery is None:
+                _fsync_durable_prefix(instance_dir, path)
+            else:
+                # The sweep synced the unchanged prefix. The append flushed the new bytes above.
+                _recovery.appended(path, record)
             _fsync_durable_directories(vault_root, instance_dir)
             _update_durable_head(conn, vault_root, instance_id, record, path, offset)
         else:
@@ -1986,7 +2157,10 @@ def exclusive_sequence(vault_root: Path):
         yield
 
 
-def terminal_event(vault_root: Path, event_id: str, *, phase: str, outcome: str | None = None) -> dict[str, Any]:
+def terminal_event(
+    vault_root: Path, event_id: str, *, phase: str, outcome: str | None = None,
+    _recovery: RecoveryEvidence | None = None,
+) -> dict[str, Any]:
     if phase not in {"committed", "aborted"}:
         raise ReceiptError("terminal phase must be committed or aborted")
     if not _hex(event_id):
@@ -1994,9 +2168,13 @@ def terminal_event(vault_root: Path, event_id: str, *, phase: str, outcome: str 
     with _receipt_lock(vault_root):
         with _receipt_connection(vault_root) as conn:
             instance_id = _instance_id(conn)
-            records, issues = _chain_state(_instance_dir(vault_root, instance_id))
-            if issues:
-                raise ReceiptError("receipt chain requires reconciliation")
+            directory = _instance_dir(vault_root, instance_id)
+            if _recovery is None:
+                records, issues = _chain_state(directory)
+                if issues:
+                    raise ReceiptError("receipt chain requires reconciliation")
+            else:
+                records = _recovery.check(directory, event_id)
             existing = [record for record in records if record.get("event_id") == event_id]
             terminals = [
                 record
@@ -2005,6 +2183,8 @@ def terminal_event(vault_root: Path, event_id: str, *, phase: str, outcome: str 
                 and record.get("phase") in {"committed", "aborted"}
             ]
             if terminals:
+                if _recovery is not None:
+                    raise ReceiptError("interrupted recovery requires reconciliation")
                 if len(terminals) != 1:
                     raise ReceiptError("critical event has multiple terminals")
                 if terminals[0].get("phase") == phase:
@@ -2059,6 +2239,7 @@ def terminal_event(vault_root: Path, event_id: str, *, phase: str, outcome: str 
             event_id=f"{event_id}:{phase}",
             payload=payload,
             critical=True,
+            _recovery=_recovery,
         )
 
 

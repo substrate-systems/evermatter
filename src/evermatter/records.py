@@ -34,7 +34,7 @@ from . import (
 )
 from . import structured_collections as collections
 from .collection_profiles import profile_for
-from .collection_store import link_declarations, reference_declarations
+from .collection_store import link_declarations, reference_declarations, unit_declarations
 from .kbdir import managed_join
 
 log = logging.getLogger(__name__)
@@ -57,6 +57,8 @@ BULK_UPSERT_TARGET_ROWS = 500
 # upsert writes one event per written row, so it must fit inside the budget.
 _MAX_AUDIT_CHAIN_DEPTH = 2048
 _BULK_ROW_KEYS = frozenset({"item", "body", "source"})
+#: A store row may also state its own effective time; an import row takes its write time.
+_BULK_STORE_ROW_KEYS = _BULK_ROW_KEYS | {"effective_at"}
 _BULK_SOURCE_LANES = ("Sources", "Evidence")
 _SYSTEM_FIELDS = frozenset({"type", "collection_id", "record_id", "schema_version", "item_version"})
 _RECEIPT_MARKER = "exomem.records-mutation"
@@ -1211,6 +1213,70 @@ def _bulk_reject(index: int, code: str, message: str, **extra: Any) -> dict[str,
     return {"index": index, "outcome": "rejected", "code": code, "message": message, **extra}
 
 
+def bulk_size_refusal(rows: Sequence[object], maximum: int) -> collections.CollectionError | None:
+    """The refusal of a bulk write with no rows, or with more than the `maximum` that its writer takes."""
+    if not rows:
+        return collections.CollectionError("BULK_UPSERT_EMPTY", "rows must not be empty")
+    if len(rows) > maximum:
+        return collections.CollectionError(
+            "BULK_UPSERT_TOO_MANY_ROWS",
+            f"a bulk upsert takes at most {maximum} rows per call; split the import into batches of at most "
+            f"{maximum}, each chained by the after_container_hash returned from the previous call",
+            {
+                "rows": len(rows),
+                "maximum": maximum,
+                "batches_needed": -(-len(rows) // maximum),
+                "chain_with": "after_container_hash",
+            },
+        )
+    return None
+
+
+def bulk_row_shape_refusal(
+    index: int, raw: object, keys: Collection[str] = _BULK_ROW_KEYS
+) -> dict[str, Any] | None:
+    """The rejection a row earns from its shape alone, before any vault read.
+
+    The one check that the file writer, the store writer and a busy save's pre-queue refusal all use,
+    so that they cannot drift on what a row is.
+    """
+    if not isinstance(raw, Mapping) or set(raw) - set(keys) or not isinstance(raw.get("item"), Mapping):
+        optional = "body, source and effective_at" if "effective_at" in keys else "body and source"
+        return _bulk_reject(
+            index,
+            "INVALID_BULK_ROW",
+            f'each row is an object {{"item": {{<field>: <value>}}}} with optional {optional}; '
+            "a source is required on the row or once for the batch",
+        )
+    return None
+
+
+def bulk_row_reference(raw: Mapping[str, Any], source: object) -> object:
+    """The source a row resolves against: its own, else the batch's."""
+    return raw["source"] if raw.get("source") is not None else source
+
+
+def bulk_source_required(index: int) -> dict[str, Any]:
+    return _bulk_reject(index, "SOURCE_REQUIRED", "a row needs a preserved source reference")
+
+
+def bulk_argument_refusals(rows: Sequence[object], source: object) -> list[dict[str, Any]]:
+    """The row rejections that the arguments alone decide: a malformed row, or a row with no source.
+
+    Every other rejection reads the vault (the source page, the schema, the stored rows), so it stays
+    with the write. A row may carry `effective_at` in a store vault and not in a file vault, and the
+    arguments do not say which, so only the shape that neither vault accepts is refused here.
+    """
+    refusals = []
+    for index, raw in enumerate(rows):
+        refusal = bulk_row_shape_refusal(index, raw, _BULK_STORE_ROW_KEYS)
+        if refusal is None and bulk_row_reference(raw, source) is None:  # type: ignore[arg-type]
+            refusal = bulk_source_required(index)
+        if refusal is not None:
+            refusals.append(refusal)
+    return refusals
+
+
 def _bulk_error_row(index: int, error: collections.CollectionError, **extra: Any) -> dict[str, Any]:
     details = error.details if isinstance(error.details, Mapping) else {}
     fields = details.get("issues")
@@ -1426,21 +1492,8 @@ def bulk_upsert_records(
         )
     if not isinstance(rows, list | tuple):
         raise collections.CollectionError("INVALID_BULK_ROWS", "rows must be a list of objects")
-    if not rows:
-        raise collections.CollectionError("BULK_UPSERT_EMPTY", "rows must not be empty")
-    if len(rows) > BULK_UPSERT_MAX_ROWS:
-        raise collections.CollectionError(
-            "BULK_UPSERT_TOO_MANY_ROWS",
-            f"a bulk upsert takes at most {BULK_UPSERT_MAX_ROWS} rows per call; split the "
-            f"import into batches of at most {BULK_UPSERT_MAX_ROWS}, each chained by the "
-            "after_container_hash returned from the previous call",
-            {
-                "rows": len(rows),
-                "maximum": BULK_UPSERT_MAX_ROWS,
-                "batches_needed": -(-len(rows) // BULK_UPSERT_MAX_ROWS),
-                "chain_with": "after_container_hash",
-            },
-        )
+    if (size := bulk_size_refusal(rows, BULK_UPSERT_MAX_ROWS)) is not None:
+        raise size
     if source is not None and type(source) is not str:
         raise collections.CollectionError("INVALID_BULK_ROWS", "source must be a string")
     supplied_manifest = record_governance.resolve_collection_for_mutation(root, collection)
@@ -1485,21 +1538,13 @@ def bulk_upsert_records(
         source_guards: dict[str, vault.PathGuard] = {}
 
         for index, raw in enumerate(rows):
-            if (
-                not isinstance(raw, Mapping)
-                or set(raw) - _BULK_ROW_KEYS
-                or not isinstance(raw.get("item"), Mapping)
-            ):
-                outcomes.append(
-                    _bulk_reject(
-                        index,
-                        "INVALID_BULK_ROW",
-                        "each row is an object {\"item\": {<field>: <value>}} with optional body and source; a source is required on the row or once for the batch",
-                    )
-                )
+            shape = bulk_row_shape_refusal(index, raw)
+            if shape is not None:
+                outcomes.append(shape)
                 continue
+            assert isinstance(raw, Mapping)
             body = raw.get("body")
-            reference = raw["source"] if "source" in raw and raw["source"] is not None else source
+            reference = bulk_row_reference(raw, source)
             try:
                 _refuse_excluded_authored_names(raw["item"])
                 if body is not None:
@@ -1510,11 +1555,7 @@ def bulk_upsert_records(
                             "markdown-log storage cannot represent item bodies",
                         )
                 if reference is None:
-                    outcomes.append(
-                        _bulk_reject(
-                            index, "SOURCE_REQUIRED", "a row needs a preserved source reference"
-                        )
-                    )
+                    outcomes.append(bulk_source_required(index))
                     continue
                 resolved = _resolve_bulk_source(root, reference, allowed, cache=source_cache)
                 if resolved is None:
@@ -2769,6 +2810,10 @@ def _validate_collection_revision_for_profile(
     current_guard.recheck(root)
     # The commit's own continuity check, at the commit's place before the manifest is validated.
     _lifecycle_audit_chain(root, current, revise=True)
+    from .query_engine import sql_views
+
+    # The commit's own keep of each SQL view whose statement is withheld from the writer (`_lifecycle_mutation`).
+    manifest_text = sql_views.kept_text(sql_views.withheld_views(root, None, current), current, manifest_text)
     proposed = _validate_revision_manifest(
         root,
         current,
@@ -3082,6 +3127,11 @@ def _lifecycle_mutation(
         chain = _lifecycle_audit_chain(root, current, revise=action == "revise")
         if action == "revise":
             assert manifest_text is not None
+            from .query_engine import sql_views
+
+            # A file collection has no store release to read, so only a writer from whom nothing is withheld sees,
+            # and changes, a SQL view's statement.
+            manifest_text = sql_views.kept_text(sql_views.withheld_views(root, None, current), current, manifest_text)
             proposed = _validate_revision_manifest(
                 root,
                 current,
@@ -3683,6 +3733,7 @@ def require_valid_manifest(
     record_formats.validate_storage_contract(manifest)
     reference_declarations.require_sources(manifest)
     link_declarations.require_relations(root, manifest, current, registry=relations)
+    unit_declarations.require_units(root, manifest, current)
 
 
 def _normalized_manifest_contract(
@@ -3712,7 +3763,9 @@ def _normalized_manifest_contract(
                 "type": spec.type,
                 "required": spec.required,
                 **({"enum": list(spec.enum)} if spec.enum else {}),
-                **({"units": list(spec.units)} if spec.units else {}),
+                **({"unit": spec.unit} if spec.unit is not None else {}),
+                # One unit key, so an agent never reads two: `unit` is what writes follow, `units` only text.
+                **({"units": list(spec.units)} if spec.units and spec.unit is None else {}),
                 **({"link_kind": spec.link_kind} if spec.link_kind is not None else {}),
                 **({"relation": spec.relation} if spec.relation is not None else {}),
                 **({"offset": spec.offset} if spec.offset is not None else {}),
@@ -5150,6 +5203,16 @@ def _refuse_store_only_features(manifest: collections.CollectionManifest) -> Non
 
 def store_only_refusal(manifest: collections.CollectionManifest) -> collections.CollectionError | None:
     """The refusal a file collection gives for a feature that only a store collection has, or None when it has none."""
+    if manifest.sql_views:
+        name = next(iter(manifest.sql_views))
+        return collections.CollectionError(
+            "INVALID_SAVED_VIEW",
+            "governed SQL reads only a store collection, so a file collection holds no saved SQL view",
+            {"field": f"views.{name}", "received": manifest.storage.strategy,
+             "expected": "a collection whose rows live in the store",
+             "remediation": f"Remove views.{name}. Save a SQL view with records.save_view on a collection whose rows "
+                            "live in the store, or save a JSON view here."},
+        )
     if manifest.sensitivity:
         return collections.CollectionError(
             "INVALID_COLLECTION_MANIFEST",
@@ -5876,6 +5939,11 @@ def _held_mapping(candidate: Mapping[str, Any], name: str) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise _held_not_found()
     return dict(value)
+
+
+def held_values(root: Path, manifest: collections.CollectionManifest, held: object, name: str) -> dict[str, Any]:
+    """The `item` or `changes` (`name`) of a held candidate in a file collection, read as a resume reads it."""
+    return _held_mapping(_load_held_candidate(root, manifest, _validate_held_reference(held) or "").candidate, name)
 
 
 def _held_delete_fields(resumed: HeldCandidate) -> tuple[str, ...]:

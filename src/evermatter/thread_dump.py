@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -25,6 +26,8 @@ log = logging.getLogger(__name__)
 _KEEP_DUMPS = 5
 _STACK_DEPTH = 18
 _PREFIX = "thread-dump-"
+_naming_os_threads = False
+_on_exit: Callable[[threading.Thread], None] | None = None
 
 
 def _cpu_seconds(native_id: int) -> float | None:
@@ -46,28 +49,60 @@ def _set_os_name(native_id: int | None, name: str) -> None:
         pass
 
 
+def _install_bootstrap() -> None:
+    """Wrap the start of every thread once; the wrapper does what `name_os_threads` and `watch_thread_exits` set up."""
+    if getattr(threading.Thread._bootstrap_inner, "_wrapped_by_thread_dump", False):
+        return
+    started = threading.Thread._bootstrap_inner
+
+    def _bootstrap_inner(self: threading.Thread) -> None:
+        if _naming_os_threads:
+            _set_os_name(threading.get_native_id(), self.name)
+        try:
+            started(self)
+        finally:
+            callback = _on_exit
+            if callback is not None:
+                try:
+                    callback(self)
+                except Exception:  # noqa: BLE001 - a thread's exit must never raise into the interpreter
+                    pass
+
+    _bootstrap_inner._wrapped_by_thread_dump = True  # type: ignore[attr-defined]
+    # Python 3.12 has no public hook at thread start; 3.14 names the OS thread in this same method.
+    threading.Thread._bootstrap_inner = _bootstrap_inner  # type: ignore[method-assign]
+
+
 def name_os_threads() -> bool:
     """Give each Python thread its name at the OS level, so /proc and `top -H` tell the threads apart.
 
     Python 3.14 does this itself; before it every thread shows the process name. The main thread keeps
     the process name. Returns False where this does nothing.
     """
+    global _naming_os_threads
     if sys.version_info >= (3, 14) or not Path("/proc/self/task").is_dir():
         return False
-    if getattr(threading.Thread._bootstrap_inner, "_names_os_thread", False):
-        return True
-    for thread in threading.enumerate():
-        if thread is not threading.main_thread():
-            _set_os_name(thread.native_id, thread.name)
-    started = threading.Thread._bootstrap_inner
+    if not _naming_os_threads:
+        for thread in threading.enumerate():
+            if thread is not threading.main_thread():
+                _set_os_name(thread.native_id, thread.name)
+        _naming_os_threads = True
+    _install_bootstrap()
+    return True
 
-    def _bootstrap_inner(self: threading.Thread) -> None:
-        _set_os_name(threading.get_native_id(), self.name)
-        started(self)
 
-    _bootstrap_inner._names_os_thread = True  # type: ignore[attr-defined]
-    # Python 3.12 has no public hook at thread start; 3.14 names the OS thread in this same method.
-    threading.Thread._bootstrap_inner = _bootstrap_inner  # type: ignore[method-assign]
+def watch_thread_exits(callback: Callable[[threading.Thread], None]) -> bool:
+    """Call `callback(thread)` on each thread's own OS thread as its run ends, for threads that start from now on.
+
+    The callback runs after the thread's work, so `time.thread_time_ns()` there is the thread's whole CPU.
+    The thread's task is still listed in /proc then, and is gone only a moment later.
+    One callback at a time; a failure in it is swallowed. Returns False where /proc does not exist.
+    """
+    global _on_exit
+    if not Path("/proc/self/task").is_dir():
+        return False
+    _on_exit = callback
+    _install_bootstrap()
     return True
 
 

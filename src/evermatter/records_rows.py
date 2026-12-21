@@ -37,13 +37,14 @@ from typing import Any, NamedTuple
 from . import (
     collection_refs,
     item_keys,
+    measurement_units,
     page_ids,
     record_currency,
     request_budget,
     structured_collections,
 )
 from .collection_store import derived_rows, index_migrations, row_ages
-from .query_engine import ir, typed_rows, typed_sql, validation
+from .query_engine import ir, sql_views, typed_rows, typed_sql, validation
 from .query_engine.errors import QueryError
 from .working_set_state import bounded_statement
 
@@ -84,7 +85,7 @@ class Row(NamedTuple):
     """One row as served: its natural key or its record ref, its last write time, its readable values in order.
 
     ``id`` is the row id that `query_records` returns and `edit_record` accepts. Only a caller who may edit the row
-    whole gets one: the unrestricted owner (`_edits_whole`), on a store row that carries its age or a versioned file
+    whole gets one: the unrestricted owner (`edits_whole`), on a store row that carries its age or a versioned file
     row; else None, and a derived or dataset row has none. ``basis`` is `row_ages.AT_OR_BEFORE`
     when ``changed`` only bounds the last change from above (a legacy row), else None. ``key_values`` holds the key's
     parts by field, so a date that only the key shows gets its date-passed note; a row shown by its ref holds none.
@@ -120,11 +121,17 @@ class Read:
     #: Why the rows carry no `changed`: `AGES_WITHHELD`, `AGES_LINK_HELD` or `AGES_UNKNOWN`; None when each row carries
     #: its own.
     ages: str | None = None
-    #: The shown fields typed `date`, which the date-passed note reads.
+    #: Every field the caller may read that is typed `date`, shown or not, the key's included. The date-passed note
+    #: reads it against the values a row shows.
     dates: frozenset[str] = frozenset()
     #: The read's columns in the order its query selects them, so a call can repeat them.
     select: tuple[str, ...] = ()
     last_change: bool = False
+    #: The saved SQL views the caller can run on the collection, as (name, description) (`sql_views.recalled`).
+    views: tuple[tuple[str, str], ...] = ()
+    #: Each shown field's unit, as (field, symbol), and as (field, unit key) when the vocabulary no longer holds it.
+    units: tuple[tuple[str, str], ...] = ()
+    unresolved_units: tuple[tuple[str, str], ...] = ()
 
 
 def _now() -> dt.datetime:
@@ -138,9 +145,16 @@ def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Rea
     Any other refusal, such as a spent deadline, propagates to the caller, which reports it as the entry's state.
     """
     lookup = session.admit_lookup(collection_id, visit_rows=False)
-    manifest, plan = lookup.manifest, lookup.plan
-    if manifest.semantic_profile != "records":
+    if lookup.manifest.semantic_profile != "records":
         raise QueryError("COLLECTION_NOT_FOUND")
+    # A header names the views too: a collection too large to read here is where a saved figure helps most.
+    views = sql_views.recalled(session.vault_root, session.authorization, lookup.manifest)
+    return replace(_read_store(session, lookup, rows=rows, scan_rows=scan_rows), views=views)
+
+
+def _read_store(session, lookup, *, rows: int, scan_rows: int) -> Read:
+    """`read_store` for an admitted Records collection."""
+    collection_id, manifest, plan = lookup.collection_id, lookup.manifest, lookup.plan
     title = manifest.title
     if not lookup.uniform:
         return Read(HEADER, title, ROWS_NOT_READ)
@@ -193,7 +207,7 @@ def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Rea
         ages = held
     read = Read(READY, title, order=LAST_CHANGE if last_change else order, rows=served, fields_left=fields_left,
                 engine=True, ages=ages, dates=record_currency.date_fields(fields), select=select,
-                last_change=last_change)
+                last_change=last_change, **_units(session.vault_root, fields, shown))
     return _totalled(session, lookup, read, has_more=page.has_more, known=known)
 
 
@@ -210,7 +224,7 @@ def _ages_held(session, lookup) -> str | None:
     return None
 
 
-def _edits_whole(vault_root: Path) -> bool:
+def edits_whole(vault_root: Path) -> bool:
     """Whether a served row may carry its edit id for this caller: only the unrestricted owner, with RAW authority on a
     connection that no connector boundary limits (`egress.caller_restricted`).
 
@@ -231,9 +245,9 @@ def _aged(session, lookup, rows: list[Row], row_ids, *, whole: bool) -> tuple[Ro
     """
     if not whole:
         return tuple(rows)
-    ages = row_ages.by_row_id(session.connection, lookup.collection_id, row_ids)
-    # Not `plan.owner`: the owner through a limiting connector reads whole rows but may not edit them (`_edits_whole`).
-    editable = _edits_whole(session.vault_root)
+    ages = row_ages.by_row_id(session.connection, row_ids)
+    # Not `plan.owner`: the owner through a limiting connector reads whole rows but may not edit them (`edits_whole`).
+    editable = edits_whole(session.vault_root)
     out = []
     for row, row_id in zip(rows, row_ids, strict=True):
         age = ages.get(row_id)
@@ -247,6 +261,17 @@ def _aged(session, lookup, rows: list[Row], row_ids, *, whole: bool) -> tuple[Ro
 
 def _is_link(spec) -> bool:
     return spec.type == "link" or spec.references is not None
+
+
+def _units(vault_root: Path, fields, shown: tuple[str, ...]) -> dict[str, tuple[tuple[str, str], ...]]:
+    """The `Read` members for the units the ``shown`` fields declare (`measurement_units.shown`).
+
+    An entry names only the units of the values it serves, so a field a file read leaves out of every row, such as
+    one withheld from the caller, is dropped there (`records_digest`).
+    """
+    found = measurement_units.shown(vault_root, {name: fields[name].unit for name in shown
+                                                 if fields[name].unit is not None})
+    return {member: tuple(found[member].items()) for member in ("units", "unresolved_units") if member in found}
 
 
 def _shown(manifest, plan, key_parts: tuple[str, ...]) -> tuple[tuple[str, ...], int]:
@@ -402,8 +427,8 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
     natural = manifest.schema.natural_key
     key_parts = () if any(_is_link(manifest.schema.fields[name]) for name in natural) else tuple(natural)
     shown, fields_left = _shown(manifest, None, key_parts)
-    # A file row's version hashes its stored bytes (`_edits_whole`). A dataset row has none, so `row_id` gives it no id.
-    editable = _edits_whole(vault_root)
+    # A file row's version hashes its stored bytes (`edits_whole`). A dataset row has none, so `row_id` gives it no id.
+    editable = edits_whole(vault_root)
     served = []
     for record in result.rows:
         # A part the caller may not read is absent from the row, so the key is shown only when every part is there.
@@ -412,7 +437,8 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
             id=collection_refs.row_id("records", record) if editable else None))
     return Read(READY, title, order=order, rows=tuple(served), total=int(result.total_matched),
                 fields_left=fields_left, ages=AGES_UNKNOWN,
-                dates=record_currency.date_fields(manifest.schema.fields), select=(*key_parts, *shown))
+                dates=record_currency.date_fields(manifest.schema.fields), select=(*key_parts, *shown),
+                **_units(vault_root, manifest.schema.fields, shown))
 
 
 def _released_entries_exceed(vault_root: Path, manifest, scan_rows: int, may_read) -> bool:

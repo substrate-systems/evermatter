@@ -48,6 +48,7 @@ from . import (
     extract,
     extraction_parts,
     foreground_activity,
+    foreground_priority,
     graph_sync,
     index_sync,
     media_brakes,
@@ -56,6 +57,7 @@ from . import (
     media_publication,
     media_slot_client,
     media_types,
+    originals,
     preserve,
     prior_extraction,
     provenance,
@@ -476,6 +478,8 @@ def _hydration_outcome(error: Exception) -> _ProcessOutcome:
 #: (`_OFFLOAD_WAIT`), or it fails (`_OFFLOAD_FAIL`).
 _OFFLOAD_WAIT = "wait"
 _OFFLOAD_FAIL = "fail"
+# What a page says, and a waiting job records, while its original changed under a result that was computed from it.
+_ORIGINAL_CHANGED = "media identity changed"
 
 
 def _offload_disposition(error: BaseException) -> str:
@@ -490,6 +494,11 @@ def _offload_disposition(error: BaseException) -> str:
     if isinstance(error, OpError) and error.code in _TRANSIENT_OPERATION_CODES:
         return _OFFLOAD_WAIT
     return _OFFLOAD_FAIL
+
+
+def _stale_original_reason(identity: object | None) -> str:
+    """Why a result of an original that changed, or that `identity` None says cannot be read, ended stale."""
+    return media_jobs.STALE_ORIGINAL_UNREADABLE if identity is None else media_jobs.STALE_ORIGINAL_CHANGED
 
 
 def _content_digest(path: Path) -> str | None:
@@ -512,9 +521,29 @@ def _evidence_version_or_none(content: str) -> str | None:
         return None
 
 
+def _basis_version_or_none(content: str) -> str | None:
+    """The evidence version of the page a media result is computed from, without its custody keys.
+
+    The offload commits the original's store reference to the page while an extraction of that original runs; the
+    extraction neither reads nor writes custody keys (`originals.CUSTODY_FIELDS`), so that write leaves its result current.
+    """
+    try:
+        return provenance.evidence_version(content, excluding=originals.CUSTODY_FIELDS)
+    except ValueError:
+        return None  # as `_evidence_version_or_none`: exact bytes still protect the page
+
+
 def _sidecar_input_matches(content: str, expected_hash: str, expected_version: str | None) -> bool:
+    """Whether `content` is the page a result was computed from: the same bytes, or the same basis version."""
     return content_hash(content) == expected_hash or (
-        expected_version is not None and _evidence_version_or_none(content) == expected_version
+        expected_version is not None and _basis_version_or_none(content) == expected_version
+    )
+
+
+def _sidecar_target_matches(content: str, target_hash: str, target_version: str | None) -> bool:
+    """Whether `content` is the page a publication prepared: the same bytes, or the same evidence version."""
+    return content_hash(content) == target_hash or (
+        target_version is not None and _evidence_version_or_none(content) == target_version
     )
 
 
@@ -1187,7 +1216,7 @@ class MediaWorker:
             language, multilingual = preserve.asr_language_pin(claimed_content)
         diarize = job.diarize if job.diarize is not None else preserve.diarize_pin(claimed_content)
         expected_sidecar = guard.expected_content_hash
-        expected_evidence_version = _evidence_version_or_none(claimed_content)
+        expected_evidence_version = _basis_version_or_none(claimed_content)
         expected_binary = self._identity(job)
         supplied: transcript_links.Supplied | None = None
         if expected_sidecar is None or expected_binary is None:
@@ -1541,7 +1570,7 @@ class MediaWorker:
         return self._block_compute_runtime_failure(
             job,
             expected_sidecar=expected_sidecar,
-            expected_evidence_version=_evidence_version_or_none(content),
+            expected_evidence_version=_basis_version_or_none(content),
             expected_binary=expected_binary,
             error=str(job.last_error),
         )
@@ -3360,8 +3389,8 @@ class MediaWorker:
         planned: list[media_jobs.MediaJobResult] = []
         for result in results:
             try:
-                if self._plan_parent_result(result) is not None:
-                    planned.append(result)
+                if (publishing := self._plan_parent_result(result)) is not None:
+                    planned.append(publishing)
             except Exception:  # noqa: BLE001 - durable result custody is retried
                 log.warning("media parent publication deferred for job %s", result.job_id, exc_info=True)
         return planned
@@ -3444,7 +3473,8 @@ class MediaWorker:
         """Settle a result that needs no sidecar commit, with no boundary held.
 
         Returns the result when it still needs one, and None when this ended it (superseded, stale,
-        already committed, or republished for a changed binary).
+        already committed, or republished for a changed binary). A stale result that becomes its job's
+        failure returns as that failure, so this batch shows it on the page.
         """
         job = result.job
         if job.claim_revision != result.claim_revision:
@@ -3457,10 +3487,7 @@ class MediaWorker:
         try:
             current_content, _guard = read_guarded_text(self._vault_root, job.sidecar_path)
         except (OSError, UnicodeError, PathGuardError):
-            self._store.terminalize_result(
-                result, state=media_jobs.FAILED, error="stale media result: sidecar content changed"
-            )
-            return
+            return self._settle_stale_result(result, media_jobs.STALE_SIDECAR_UNREADABLE)
         current_sidecar = content_hash(current_content)
         binary_changed = (
             current_binary is None
@@ -3475,7 +3502,7 @@ class MediaWorker:
             result.target_hash is not None
             and result.target_size is not None
             and result.receipt_revision is not None
-            and _sidecar_input_matches(current_content, result.target_hash, result.target_evidence_version)
+            and _sidecar_target_matches(current_content, result.target_hash, result.target_evidence_version)
         )
         if prepared_target:
             receipt = deferred_index.DeferredReceipt(
@@ -3537,25 +3564,28 @@ class MediaWorker:
             # text; reconciliation processes the new file in the ordinary way.
             self._store.finalize_result(result, requeue_remaining=True, ocr_complete=True)
             return
+        from . import media_processing
+
         if binary_changed:
-            input_matches = basis_holds(current_content)
-            if current_binary is not None and input_matches:
-                self._publish_pending_for_changed_binary(result, expected_sidecar=current_sidecar)
+            # A result of bytes that the original no longer holds, or that cannot be read now, never ends the job
+            # with its own outcome, whatever its kind: the page says pending, and a fresh claim reads the original as
+            # it is. A transcript written since the result was computed stays as it is, and the changed original is
+            # reconciliation's.
+            if not basis_holds(current_content) and media_processing.has_completed_transcript(
+                current_content, media_type=job.media_type
+            ):
+                self._store.finalize_result(result, requeue_remaining=True, ocr_complete=True)
             else:
-                self._store.terminalize_result(
-                    result,
-                    state=media_jobs.FAILED,
-                    error="stale media result: binary identity changed" if input_matches
-                    else "stale media result: sidecar content changed",
+                self._publish_pending_for_changed_binary(
+                    result, expected_sidecar=current_sidecar, reason=_stale_original_reason(current_binary)
                 )
             return
         if not basis_holds(current_content):
-            from . import media_processing
-
             if replaces is not None:
                 # The extraction this result replaces is no longer the sidecar's own, so
                 # publishing would overwrite text that was never compared. The sidecar keeps
-                # what it holds; the job fails and a new request recomputes.
+                # what it holds, a completed transcript that a failure must not overwrite; the
+                # job fails and a new request recomputes.
                 self._store.terminalize_result(
                     result,
                     state=media_jobs.FAILED,
@@ -3568,18 +3598,57 @@ class MediaWorker:
                 # The OCR stage is done; a queued CLIP or re-embed stage still runs.
                 self._store.finalize_result(result, requeue_remaining=True, ocr_complete=True)
             else:
-                self._store.terminalize_result(
-                    result,
-                    state=media_jobs.FAILED,
-                    error="stale media result: sidecar content changed",
-                )
+                return self._settle_stale_result(result, media_jobs.STALE_SIDECAR_CHANGED, page=current_content)
             return
         if not self._supply_holds(result, current_content):
             # The transcript changed, or its readers did, since the comparison: the job runs again and
-            # compares again or transcribes (D4, D6).
-            self._store.return_result_for_retry(result, "the transcript that supplied this text changed")
-            return
+            # compares again or transcribes (D4, D6), as often as a stale result may. A failed run again of a
+            # completed page leaves its text as it is, so that failure stays on the job.
+            return self._settle_stale_result(
+                result, media_jobs.STALE_SUPPLY_CHANGED, page=None if replaces is not None else current_content
+            )
+        if result.kind == "pending" and media_jobs.stale_returns_spent(job):
+            # The child saw the original change under it on every run it may have: the job ends failed, on the page.
+            return self._settle_stale_result(result, media_jobs.STALE_ORIGINAL_CHANGED, page=current_content)
         return result
+
+    def _settle_stale_result(
+        self,
+        result: media_jobs.MediaJobResult,
+        reason: str,
+        *,
+        page: str | None = None,
+    ) -> media_jobs.MediaJobResult | None:
+        """End a result that cannot publish while its original stays as it was: its page changed or could not be read,
+        the transcript that supplied its text changed, or the child saw the original change under it.
+
+        The job runs again on the current page after the retry wait, each run spending an attempt, until it has used
+        `media_jobs.STALE_RESULT_RETURNS`; then it fails. A failure result failed its job already. The failed job's
+        result moves onto the current `page` and returns, so this batch shows the failure on the page. Without a
+        `page`, one that cannot be read or whose completed text a run again keeps, the job fails in the ledger, and the
+        start scan runs it again once its page waits for text (`media_jobs.rearm_stale_result`).
+        """
+        job = result.job
+        if result.kind != "failure" and self._store.return_result_for_retry(
+            result, reason, attempt_limit=media_jobs.STALE_RESULT_RETURNS
+        ):
+            log.info("media worker: returned %s to the queue: %s", job.binary_path, reason)
+            return None
+        if page is None:
+            if self._store.terminalize_result(result, state=media_jobs.FAILED, error=reason):
+                log.warning("media worker: %s failed: %s", job.binary_path, reason)
+            return None
+        if not self._store.restage_as_failure(
+            result,
+            error=reason,
+            sidecar_before_hash=content_hash(page),
+            sidecar_before_evidence_version=_basis_version_or_none(page),
+        ):
+            return None  # another claim owns the job now
+        if result.kind != "failure":
+            log.warning("media worker: %s failed: %s", job.binary_path, reason)
+        restaged = self._store.pending_results(limit=1, keys=[_result_key(result)])
+        return restaged[0] if restaged else None
 
     def _supply_holds(self, result: media_jobs.MediaJobResult, content: str) -> bool:
         supplied = result.payload.get("supplied") if result.kind == "extraction" else None
@@ -3735,6 +3804,7 @@ class MediaWorker:
                 item.result,
                 requeue_remaining=item.result.kind in {"extraction", "pending"},
                 queue_match=_queues_match(self._vault_root, item.result),
+                retry_reason=_ORIGINAL_CHANGED if item.result.kind == "pending" else None,
             )
             if item.result.kind == "extraction":
                 self._discard_speech_progress(item.result.job)
@@ -3753,13 +3823,18 @@ class MediaWorker:
             or _result_binary_identity(current_binary) != result.binary_identity
         )
         if binary_changed and not pending_target:
-            self._publish_pending_for_changed_binary(result, expected_sidecar=expected_sidecar)
+            self._publish_pending_for_changed_binary(
+                result, expected_sidecar=expected_sidecar, reason=_stale_original_reason(current_binary)
+            )
             return
+        # A pending page that a changed original or a pending result left runs the job again after the retry wait.
+        retry = pending_target and (binary_changed or result.kind == "pending")
         self._store.finalize_result(
             result,
-            requeue_remaining=result.kind in {"extraction", "pending"},
+            requeue_remaining=retry or result.kind in {"extraction", "pending"},
             keep_ocr=pending_target,
             queue_match=not pending_target and _queues_match(self._vault_root, result),
+            retry_reason=_ORIGINAL_CHANGED if retry else None,
         )
 
     def _retire_surplus_parts(self, surplus: tuple[Path, ...]) -> None:
@@ -3769,12 +3844,18 @@ class MediaWorker:
             log.info("%s", extraction_parts.kept_note(kept))
 
     def _publish_pending_for_changed_binary(
-        self, result: media_jobs.MediaJobResult, *, expected_sidecar: str | None
+        self, result: media_jobs.MediaJobResult, *, expected_sidecar: str | None, reason: str
     ) -> bool:
-        """Present changed source as pending, then leave OCR for a fresh claim."""
+        """Show that the result's original changed or could not be read, then settle the job.
+
+        The page says pending and the job runs again on the original as it is, after the retry wait and spending
+        its attempt. Once the job has used `media_jobs.STALE_RESULT_RETURNS`, the page and the job say it failed with
+        `reason`. The result's own outcome, of bytes the original may no longer hold, never reaches the page.
+        """
         job = result.job
         if expected_sidecar is None:
             return False
+        exhausted = media_jobs.stale_returns_spent(job)
         publication_intents: list[object] = []
         def publish():
             try:
@@ -3785,11 +3866,11 @@ class MediaWorker:
                 return _STOPPED
             target = preserve.render_sidecar_processing_failure(
                 before,
-                state=media_jobs.PENDING,
+                state=media_jobs.FAILED if exhausted else media_jobs.PENDING,
                 attempts=max(1, job.attempts),
-                error="media identity changed",
+                error=reason if exhausted else _ORIGINAL_CHANGED,
                 retryable=True,
-                next_action="wait for media reconciliation",
+                next_action=media_jobs.STALE_RESULT_ACTION if exhausted else "wait for media reconciliation",
             )
             rel = job.sidecar_path.relative_to(self._vault_root).as_posix()
             [receipt] = deferred_index.add_full_receipts(self._vault_root, [rel])
@@ -3821,13 +3902,27 @@ class MediaWorker:
             epoch_published=epoch_published,
         ):
             return False
-        return self._store.finalize_result(result, requeue_remaining=True, keep_ocr=True)
+        if exhausted:
+            if self._store.terminalize_result(result, state=media_jobs.FAILED, error=reason):
+                log.warning("media worker: %s failed: %s", job.binary_path, reason)
+                return True
+            return False
+        return self._store.finalize_result(
+            result, requeue_remaining=True, keep_ocr=True, retry_reason=_ORIGINAL_CHANGED
+        )
 
-    def scan_pending(self) -> int:
-        """Restart recovery: re-enqueue pending OCR + CLIP-index un-indexed images."""
+    def scan_pending(self, stop: threading.Event | None = None) -> int:
+        """Restart recovery: re-enqueue pending OCR + CLIP-index un-indexed images.
+
+        ``stop`` is the runtime's shutdown: it ends the two walks between two files.
+        """
         from . import media_store
 
-        queued = media_store.enqueue_offloads(self._vault_root) + self._scan_pending_ocr() + self._scan_unindexed_images()
+        queued = media_store.enqueue_offloads(self._vault_root)
+        # The walks cover every managed file and every unplaced original: as a bulk pass their per-file
+        # yields park for a recall in flight. The offload queue, eviction and drain keep their own passes.
+        with foreground_priority.bulk(stop=stop):
+            queued += self._scan_pending_ocr() + self._scan_unindexed_images()
         media_store.evict_to_target(self._vault_root)
         _drain(self._vault_root)
         return queued
@@ -3842,7 +3937,8 @@ class MediaWorker:
         n = 0
         skipped_strays = 0
         pending_parents: dict[str, bool] = {}  # insertion-ordered dedup
-        for sidecar in iter_kb_files(kb):
+        # A request runs ahead of each file when the start-up scan runs as a bulk pass.
+        for sidecar in foreground_priority.yielding_in_bulk(iter_kb_files(kb)):
             if sidecar.suffix.lower() != ".md":
                 continue
             if not self._is_automatic_media_sidecar(sidecar):
@@ -3883,6 +3979,8 @@ class MediaWorker:
                 if existing is None or not existing.do_ocr:
                     self.enqueue(binary_path=binary, sidecar_path=sidecar, media_type=media_type)
                     n += 1
+                elif existing.state == FAILED and self._store.rearm_stale_result(existing):
+                    n += 1  # a stale result failed it and left this page waiting, as earlier releases did
                 if _PARENT_MEDIA_MARKER in head:
                     pm = re.search(r"(?m)^parent_media:\s*(.+?)\s*$", head)
                     if pm:
@@ -3936,7 +4034,7 @@ class MediaWorker:
         from . import media_processing
 
         unplaced = (item.path for item in media_processing.unplaced_originals(self._vault_root))
-        for f in chain(iter_kb_files(kb), unplaced):
+        for f in foreground_priority.yielding_in_bulk(chain(iter_kb_files(kb), unplaced)):
             mt = extract.media_type_for(f)
             if mt not in media_types.VISUAL_KINDS:
                 continue

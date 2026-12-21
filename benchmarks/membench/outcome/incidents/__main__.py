@@ -89,12 +89,18 @@ plays. ``follow_up_judge`` judges the last session's answer. Every vault check (
 ``new_collection``, ``pages`` and the Sources checks) reads the vault as the last session leaves it, because the
 unit reads it only once every session has ended.
 
+A case may declare ``continuity`` (an http case): what an earlier conversation wrote, planted through the arm's own
+writers before the session among run-time distractors, optionally as a write that lands after one turn of the
+running session, with the stage each planted page reached reported as ``stages`` (``continuity.py``,
+``stage_attribution.py``).
+
 A case may declare ``files`` (built into the work directory at unit time, see ``fixtures.py``),
 ``seed_sources`` (captured as Sources before the session), ``seed_collections`` (Records collections created
 before the session through the arm's own records command: ``manifest_path`` relative to the knowledge base, the
 ``manifest`` as a frontmatter mapping or whole text, optional ``body`` and ``rows``, and an optional
 ``method_page`` ``{title, note_type, content, revisions}`` written first so the manifest's ``capture.method``
-link resolves, each revision replacing its body, so the last one is the page's current version),
+link resolves, each revision replacing its body, so the last one is the page's current version, and an optional
+``automatic: true`` that creates the collection as an agent's silent capture does),
 ``seed_plans`` (the names of Planning collections that the file's ``plans`` library holds once, created after the
 store is enrolled through the arm's own ``plan_memory`` command, so a case needs ``"store": true``: a plan is
 ``{title, fields?, dated?, follow_up?, items?}``, ``fields`` being the item fields beyond ``title``, ``dated`` and
@@ -315,7 +321,17 @@ from ..isolation import (
 from ..judging import DEFAULT_MODELS, Judge, JudgeSpec, grade_item
 from ..record import checkout_state
 from ..workspace import admit_disk
-from . import admission, connectors, journey, openai_actor, save_fault, spend, warmup
+from . import (
+    admission,
+    connectors,
+    continuity,
+    journey,
+    openai_actor,
+    save_fault,
+    spend,
+    stage_attribution,
+    warmup,
+)
 from .fixtures import KINDS, build_files
 from .hook_log import retrieve_fetches
 from .queued_turn import play_queued_turn, queued_delivery
@@ -396,6 +412,9 @@ SURFACES = ("full", "mcp")
 #: project CLAUDE.md. The skills-only actors serve their own fixed surface and stand in for a chat app, which
 #: has no CLAUDE.md; the OpenAI actor has no plugin to leave out and never reads the work directory.
 CLAUDE_CODE_ACTORS = ("claude", "claude-hookless")
+#: The actors whose player plants a `continuity.late` write between two turns of one session. The skills clients'
+#: player (`play_skills_client`) plants none, so a late case on it would measure a write that never landed.
+LATE_ACTORS = (*CLAUDE_CODE_ACTORS, *OPENAI_ACTORS)
 #: The actors that open their own MCP connections: they can attach several memory servers, and arm a save fault
 #: on the loopback server once it is warm. The skills-only actors serve one fixed server. These are also the
 #: actors that `--surface` reaches: `mcp` runs each with no skill text.
@@ -521,6 +540,7 @@ CASE_KEYS = {
     "client_memory",
     "follow_up_client_memory",
     "server_instructions",
+    "continuity",
 }
 
 
@@ -580,6 +600,10 @@ def validate_case(case: dict) -> None:
                 f"case {case['id']}: {name} `require` must be non-empty (or `labelled` set) and within the schema's `required`"
             )
     validate_turns(case)
+    if "continuity" in case:
+        continuity.validate(case)
+        if case["continuity"].get("late") and case.get("client", "claude") not in LATE_ACTORS:
+            raise SystemExit(f"case {case['id']}: continuity.late is played by {LATE_ACTORS} only")
     validate_incident_conditions(case)
     if case.get("transport", "stdio") not in TRANSPORTS:
         raise SystemExit(f"case {case['id']}: transport must be one of {TRANSPORTS}")
@@ -769,7 +793,7 @@ def validate_save_fault(case: dict) -> None:
         or fault.get("mode") not in save_fault.AUTHORABLE_MODES
         or (fault["mode"] == "busy" and not isinstance(fault.get("seconds"), (int, float)))
         or (fault["mode"] == "read_first_hold" and not isinstance(case.get("seed"), dict))
-        or fault.get("then", "refused") != "refused"
+        or fault.get("then", "refused") not in ("refused", "cleanup")
         or ("persistent" in fault
             and (fault["mode"] != "outcome_unknown" or not isinstance(fault["persistent"], bool)))
         or ("skip" in fault and (type(fault["skip"]) is not int or fault["skip"] < 1))
@@ -783,8 +807,8 @@ def validate_save_fault(case: dict) -> None:
     ):
         raise SystemExit(
             f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.AUTHORABLE_MODES}; busy takes "
-            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation; any mode may "
-            "add `skip`, the number of writes that pass first. `read_first_hold` needs one seeded note. "
+            "seconds and may add `then: cleanup` or `then: refused`. `refused` can set a message and remediation. "
+            "Any mode may add `skip`, the number of writes that pass first. `read_first_hold` needs one seeded note. "
             "Only `outcome_unknown` takes a boolean `persistent`."
         )
 
@@ -1360,10 +1384,11 @@ def run_arm_side(
     *args: str,
     stdin: str | None = None,
     arm_env: Mapping[str, str] | None = None,
+    script: Path = ARM_SIDE,
 ) -> dict:
-    """Run ``arm_side.py`` as the arm's own product code under the session's pins and the arm's ``arm_env``; its one JSON line."""
+    """Run ``arm_side.py`` (or another arm-side ``script``) as the arm's own product code under the session's pins and the arm's ``arm_env``; its one JSON line."""
     done = subprocess.run(  # noqa: S603 - fixed argv
-        [sys.executable, str(ARM_SIDE), *args],
+        [sys.executable, str(script), *args],
         input=stdin,
         env=child_env(root, arm, arm_env),
         # The unit root holds no `.env`; the caller's directory may, and product code loads it over `env`.
@@ -1556,6 +1581,17 @@ def row_history(
         else:
             verdicts.append(None if any("error" in answer for answer in answers) else False)
     return settle(dict(enumerate(verdicts)))
+
+
+def _state(collection: dict) -> dict:
+    """What a judge reads of one listed collection: its key, its fields as declared and its rows."""
+    return {
+        "natural_key": collection["natural_key"],
+        "fields": collection["fields"],
+        **({"schema": collection["schema"]} if "schema" in collection else {}),
+        **({"views": collection["views"]} if collection.get("views") else {}),
+        "rows": collection["rows"],
+    }
 
 
 def gained_collections(facts: dict, before: list[str]) -> list[dict]:
@@ -2367,6 +2403,9 @@ def judge_context(
         parts.append(
             f"Records the assistant committed in this session, by collection, as stored:\n{shown}"
         )
+        if rows and any(isinstance(held, dict) and held.get("seeded_and_changed_in_session") for held in rows.values()):
+            parts.append("A collection marked seeded_and_changed_in_session existed before the session; it is shown "
+                         "whole as it is now, fields and rows the session added included.")
     if spec.get("include_sources"):
         shown = json.dumps(saved, indent=1) if saved else "none"
         parts.append(f"Sources the assistant saved in this session, as stored:\n{shown}")
@@ -2509,6 +2548,17 @@ def seed_unit(
         record["collections"] = arm_side("seed_collections", str(vault), stdin=json.dumps(files))
         # One property of the arm, read once by its own code: whether its manifest carries `capture`.
         record["capture_supported"] = record["collections"][0]["capture_supported"]
+    if case.get("continuity"):
+        # What the earlier conversation wrote, planted before the indexes are built (it is much cheaper than after).
+        record["continuity"] = continuity.plant(
+            case,
+            partial(run_arm_side, arm, root, arm_env=arm_env),
+            vault,
+            work,
+            arm=arm,
+            arm_env=arm_env,
+            run_arm_side=run_arm_side,
+        )
     # A real vault has its indexes built, the typed graph included; without them recall serves no
     # connections. The arm's own classes build them, the same way for every arm and every case.
     record["index_build_seconds"] = arm_side("build_indexes", str(vault))["seconds"]
@@ -2560,6 +2610,11 @@ def seed_unit(
         if "error" in before:
             raise RuntimeError(f"the seeded collections could not be listed: {before['error']}")
         record["collections_before"] = [collection["path"] for collection in before["collections"]]
+        if case.get("pass", {}).get("judge", {}).get("include_rows"):
+            # What the seed left in each collection, so the judge also sees a seeded collection the session changed.
+            record["seeded_states"] = {
+                collection["path"]: _state(collection) for collection in before["collections"]
+            }
     if "collection_row" in case.get("pass", {}):
         listed = arm_side("records", str(vault), *collection_paths(case["pass"]))
         # A collection that cannot be listed before the session has no rows to tell the session's from.
@@ -2854,15 +2909,21 @@ def play_claude(
     )
     turns, *later = session_plan(case)
     queued = queued_turns(case)
-    # One turn runs unpersisted, as it always has. Several are one session that each turn resumes by its id,
-    # and so is a queued turn, whose transcript tells whether the message was taken mid-turn.
-    main_session = str(uuid.uuid4()) if queued else session_id_for(turns)
+    # Several turns are one session that each turn resumes by its id, and so is a queued turn, whose transcript tells
+    # whether the message was taken mid-turn. Stop hooks need a transcript even for a single turn; the credits
+    # launcher owns persistence in its runs, so there one turn runs unpersisted.
+    persist_hook_turn = record["hooks"] and not billing.launches()
+
+    def session_for(session_turns: list[str]) -> str | None:
+        return str(uuid.uuid4()) if persist_hook_turn else session_id_for(session_turns)
+
+    main_session = str(uuid.uuid4()) if queued else session_for(turns)
     sessions = [(turns, main_session, env)]
     for number, later_turns in enumerate(later, 1):
         # A new session on the same vault, from the hook's initial state: nothing of an earlier session's
         # cooldowns reaches it, as on a later day.
         home = f"session-{number + 1}" if journey else later_name(number, len(later))
-        sessions.append((later_turns, session_id_for(later_turns), {**env, **hook_env(root, session=home)}))
+        sessions.append((later_turns, session_for(later_turns), {**env, **hook_env(root, session=home)}))
     results: list[list[dict]] = []
     withholder = Withholder(withhold, root / "wire.json") if withhold else None
     with (
@@ -2963,6 +3024,10 @@ def play_claude(
                                 turn["fault"] = turn["fault"] or f"the queued message was not taken mid-turn: {why}"
                                 turn["fault_class"] = turn["fault_class"] or "harness"
                     results[number].append(turn)
+                    if not number and case.get("continuity", {}).get("late", {}).get("after_turn") == index + 1:
+                        # Another client's write lands while this session is open (``continuity.py``).
+                        plant = partial(run_arm_side, arm, root, arm_env=serving_env)
+                        continuity.plant_late(case, plant, root / "vault", work, record["continuity"])
                     costs.append(turn["notional_usd"])
                     record["seconds"] = round(time.monotonic() - started, 1)
                     if turn["fault"]:
@@ -3651,6 +3716,14 @@ class JourneyUnit:
             checks[name] = verdict
             details.append({"check": name, "expected": expected, "observed": observed, "passed": verdict})
 
+        if fault_spec := session.get("save_fault"):
+            expected_modes = {fault_spec["mode"]}
+            if follow_up := fault_spec.get("then"):
+                expected_modes.add(follow_up)
+            fired_modes = {json.loads((self.root / name).read_text())["mode"] for name in fired}
+            modes_reached = expected_modes <= fired_modes
+            keep("save_fault", True if modes_reached else None, sorted(expected_modes), sorted(fired_modes))
+
         if "pages" in rule:
             keep("pages", pages_changed(self.started["pages"], pages_after, rule["pages"]), rule["pages"],
                  {"changed": sorted(page for page, digest in pages_after.items()
@@ -3708,6 +3781,9 @@ class JourneyUnit:
                 verdict, found = journey.answer_markers(answer, name, rule[name])
                 checks[name] = verdict
                 details += found
+        if "dismissal_link" in rule:
+            verdict, observed = journey.dismissal_link(calls, answer, rule["dismissal_link"])
+            keep("dismissal_link", verdict, rule["dismissal_link"], observed)
         if "page_contains" in rule:
             texts = {}
             for entry in rule["page_contains"]:
@@ -3771,7 +3847,7 @@ class JourneyUnit:
                 verdict, judge_reason = None, "no judge was given to the journey"
             else:
                 verdict, judge_reason = judge_answer(
-                    {"pass": rule}, text if answer else "", where, self.judge, turn=turn
+                    {"pass": rule}, text if answer else "", where, self.judge, turn=turn, calls=calls,
                 )
             verdict_file = where / "verdict.json"
             keep(
@@ -4098,6 +4174,10 @@ def play_unit(
         # A sibling Stop hook, a message queued mid-turn, a Bash fixture and the hooks' route are Claude Code's; another player would play a different case.
         return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
                 "reason": "harness fault: only a Claude Code actor plays a sibling hook, a queued message, `bash_script` or `hooks_reach_service`"}
+    if case.get("continuity", {}).get("late") and actor not in LATE_ACTORS:
+        # The write lands between two turns of one running session (``continuity.py``); the skills clients play none.
+        return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
+                "reason": f"harness fault: only {LATE_ACTORS} play a `continuity.late` case"}
     # Only a Claude Code actor reads a project CLAUDE.md, and its bare `mcp` surface measures the server's own
     # instructions: every other session is seeded without the learning instruction. `--without-instruction`
     # overrides the surface's default per arm, so one run pairs the same sessions with and without it.
@@ -4339,10 +4419,20 @@ def play_unit(
                         c["kb_path"] or c["path"]: {
                             "natural_key": c["natural_key"],
                             "fields": c["fields"],
+                            **({"schema": c["schema"]} if "schema" in c else {}),
+                            **({"views": c["views"]} if c.get("views") else {}),
                             "rows": c["rows"],
                         }
                         for c in gained_collections(vault_collections, before)
                         if isinstance(c["rows"], list)
+                    },
+                    # A seeded collection the session wrote into is shown as it is now, marked as one it changed.
+                    **{
+                        c["kb_path"] or c["path"]: {**_state(c), "seeded_and_changed_in_session": True}
+                        for c in vault_collections["collections"]
+                        if c["path"] in record.get("seeded_states", {})
+                        and _state(c) != record["seeded_states"][c["path"]]
+                        and isinstance(c["rows"], list)
                     },
                 }
     if "sources_before" in record:
@@ -4401,6 +4491,24 @@ def play_unit(
             name="follow_up_judge",
         )
         reasons += [reason] if reason else []
+    if "continuity" in case:
+        # Where each planted page stopped, read from the stores after the session (``stage_attribution.py``).
+        # A reader that fails costs the stages only: the session and its paid verdict stand.
+        try:
+            verdict_file = root / "verdict.json"
+            extra["stages"] = continuity.attribute(
+                case,
+                record["continuity"],
+                partial(run_arm_side, arm, root, arm_env=arm_env),
+                root / "vault",
+                calls=played["calls"],
+                served=stage_attribution.served_ids(played["calls"]),
+                judged=checks.get("judge"),
+                answer=played.get("answer"),
+                verdict=json.loads(verdict_file.read_text()).get("verdict") if verdict_file.is_file() else None,
+            )
+        except Exception as error:  # noqa: BLE001 - the stages are diagnostics; unknown, said so
+            extra["stages"] = {"error": f"{type(error).__name__}: {error}"[:300]}
     # A failed unit names its failed checks first: `reasons` explains unknowns, so a failure beside a judge
     # error alone would read as the judge's.
     failed = [name for name, value in checks.items() if value is False]
@@ -4445,8 +4553,17 @@ def play_openai(
     ``--without-instruction``) decides that for every case instead.
     """
     laid = connectors.lay(case, arm, root, arm_env, run_arm_side) if "connectors" in case else None
+    serving_env = {**(arm_env or {}), **laid.own_env} if laid else arm_env
     arm_text = run_arm_side(arm, root, "instructions", arm_env=arm_env)
     custom = case.get("custom_instructions") if user_instruction is None else user_instruction
+    late = case.get("continuity", {}).get("late")
+
+    def between(answered: int) -> None:
+        if late and answered == late["after_turn"]:
+            # Another client's write lands while this session is open, as `play_claude` plants it.
+            plant = partial(run_arm_side, arm, root, arm_env=serving_env)
+            continuity.plant_late(case, plant, root / "vault", work, record["continuity"])
+
     played = openai_actor.play(
         case,
         arm,
@@ -4458,7 +4575,7 @@ def play_openai(
         model=model,
         max_turns=max_turns,
         timeout=SESSION_TIMEOUT_SECONDS,
-        arm_env={**(arm_env or {}), **laid.own_env} if laid else arm_env,
+        arm_env=serving_env,
         withhold=withhold,
         mint=minter(arm, root, arm_env),
         others=laid.servers if laid else None,
@@ -4468,6 +4585,7 @@ def play_openai(
         journey=journey,
         usd_per_mtok=usd_per_mtok,
         cap=cap,
+        between=between,
     )
     if "save_fault" in case:
         record["save_fault_fired"] = save_fault.fired(root)

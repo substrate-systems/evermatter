@@ -1,0 +1,185 @@
+schema_version: 1
+registry: measurement-units
+# The units that a Records number or integer field can declare as its `unit`, and that a write can
+# name in `{value, unit}`. A key is the unit's name, because registry keys fold case and
+# punctuation and a symbol such as °C, % or µg cannot be one. `symbol` is the exact,
+# case-sensitive symbol, and `spellings` lists its other exact, case-sensitive forms (mL beside
+# ml); no two entries share a symbol or spelling. Keys, labels and aliases match with case and
+# punctuation folded, so none of them may fold onto a symbol or spelling: ML is a megalitre, not
+# a millilitre. A measure that differs by country is keyed by its country (us-cup), so a bare
+# "cup" is refused rather than read as one country's cup. `quantity` is what the unit measures, and
+# two units convert only when their quantities are equal. `factor` and `offset` convert a value
+# to the quantity's reference unit as `value × factor + offset`, written as exact rationals
+# ("1/1000", "5/9"). The reference unit of a quantity has factor 1 and offset 0. A vault adds
+# units in `_Schema/measurement-units.yaml`; stored values depend on symbol, quantity, factor
+# and offset, so none of them changes once an entry exists. Currency has no fixed factor and is
+# not a unit here.
+entries:
+  kilogram:
+    label: Kilogram
+    aliases: [kilograms, kilo, kilos, kgs]
+    attributes: {symbol: kg, quantity: mass, factor: "1", offset: "0"}
+  gram:
+    label: Gram
+    aliases: [grams, gramme, grammes]
+    attributes: {symbol: g, quantity: mass, factor: "1/1000", offset: "0"}
+  milligram:
+    label: Milligram
+    aliases: [milligrams]
+    attributes: {symbol: mg, quantity: mass, factor: "1/1000000", offset: "0"}
+  microgram:
+    label: Microgram
+    aliases: [micrograms, mcg]
+    attributes: {symbol: µg, quantity: mass, factor: "1/1000000000", offset: "0"}
+  tonne:
+    label: Tonne
+    aliases: [tonnes, metric ton, metric tons]
+    attributes: {symbol: t, quantity: mass, factor: "1000", offset: "0"}
+  ounce:
+    label: Ounce
+    aliases: [ounces]
+    attributes: {symbol: oz, quantity: mass, factor: "28349523125/1000000000000", offset: "0"}
+  pound:
+    label: Pound
+    aliases: [pounds, lbs]
+    attributes: {symbol: lb, quantity: mass, factor: "45359237/100000000", offset: "0"}
+  metre:
+    label: Metre
+    aliases: [metres, meter, meters]
+    attributes: {symbol: m, quantity: length, factor: "1", offset: "0"}
+  kilometre:
+    label: Kilometre
+    aliases: [kilometres, kilometer, kilometers]
+    attributes: {symbol: km, quantity: length, factor: "1000", offset: "0"}
+  centimetre:
+    label: Centimetre
+    aliases: [centimetres, centimeter, centimeters]
+    attributes: {symbol: cm, quantity: length, factor: "1/100", offset: "0"}
+  millimetre:
+    label: Millimetre
+    aliases: [millimetres, millimeter, millimeters]
+    attributes: {symbol: mm, quantity: length, factor: "1/1000", offset: "0"}
+  inch:
+    label: Inch
+    aliases: [inches]
+    attributes: {symbol: in, quantity: length, factor: "254/10000", offset: "0"}
+  foot:
+    label: Foot
+    aliases: [feet]
+    attributes: {symbol: ft, quantity: length, factor: "3048/10000", offset: "0"}
+  mile:
+    label: Mile
+    aliases: [miles]
+    attributes: {symbol: mi, quantity: length, factor: "1609344/1000", offset: "0"}
+  litre:
+    label: Litre
+    aliases: [litres, liter, liters]
+    attributes: {symbol: l, spellings: [L], quantity: volume, factor: "1", offset: "0"}
+  decilitre:
+    label: Decilitre
+    aliases: [decilitres, deciliter, deciliters]
+    attributes: {symbol: dl, spellings: [dL], quantity: volume, factor: "1/10", offset: "0"}
+  centilitre:
+    label: Centilitre
+    aliases: [centilitres, centiliter, centiliters]
+    attributes: {symbol: cl, spellings: [cL], quantity: volume, factor: "1/100", offset: "0"}
+  millilitre:
+    label: Millilitre
+    aliases: [millilitres, milliliter, milliliters]
+    attributes: {symbol: ml, spellings: [mL], quantity: volume, factor: "1/1000", offset: "0"}
+  us-teaspoon:
+    label: Teaspoon (US)
+    aliases: [US teaspoons]
+    attributes: {symbol: US tsp, quantity: volume, factor: "492892159375/100000000000000", offset: "0"}
+  us-tablespoon:
+    label: Tablespoon (US)
+    aliases: [US tablespoons]
+    attributes: {symbol: US tbsp, quantity: volume, factor: "1478676478125/100000000000000", offset: "0"}
+  us-fluid-ounce:
+    label: Fluid ounce (US)
+    aliases: [US fluid ounces]
+    attributes: {symbol: US fl oz, quantity: volume, factor: "295735295625/10000000000000", offset: "0"}
+  us-cup:
+    label: Cup (US)
+    aliases: [US cups]
+    attributes: {symbol: US cup, quantity: volume, factor: "2365882365/10000000000", offset: "0"}
+  us-gallon:
+    label: Gallon (US)
+    aliases: [US gallons]
+    attributes: {symbol: US gal, quantity: volume, factor: "3785411784/1000000000", offset: "0"}
+  kelvin:
+    label: Kelvin
+    aliases: [kelvins]
+    attributes: {symbol: K, quantity: temperature, factor: "1", offset: "0"}
+  degree-celsius:
+    label: Degree Celsius
+    aliases: [celsius, degrees celsius, degC]
+    attributes: {symbol: °C, quantity: temperature, factor: "1", offset: "27315/100"}
+  degree-fahrenheit:
+    label: Degree Fahrenheit
+    aliases: [fahrenheit, degrees fahrenheit, degF]
+    attributes: {symbol: °F, quantity: temperature, factor: "5/9", offset: "45967/180"}
+  second:
+    label: Second
+    aliases: [seconds, sec, secs]
+    attributes: {symbol: s, quantity: time, factor: "1", offset: "0"}
+  minute:
+    label: Minute
+    aliases: [minutes, mins]
+    attributes: {symbol: min, quantity: time, factor: "60", offset: "0"}
+  hour:
+    label: Hour
+    aliases: [hours, hrs]
+    attributes: {symbol: h, quantity: time, factor: "3600", offset: "0"}
+  day:
+    label: Day
+    aliases: [days]
+    attributes: {symbol: d, quantity: time, factor: "86400", offset: "0"}
+  one:
+    label: Plain ratio
+    aliases: [ratio, fraction]
+    attributes: {symbol: "1", quantity: ratio, factor: "1", offset: "0"}
+  percent:
+    label: Percent
+    aliases: [per cent, percentage, pct]
+    attributes: {symbol: "%", quantity: ratio, factor: "1/100", offset: "0"}
+  per-mille:
+    label: Per mille
+    aliases: [permille, per mil]
+    attributes: {symbol: ‰, quantity: ratio, factor: "1/1000", offset: "0"}
+  joule:
+    label: Joule
+    aliases: [joules]
+    attributes: {symbol: J, quantity: energy, factor: "1", offset: "0"}
+  kilojoule:
+    label: Kilojoule
+    aliases: [kilojoules]
+    attributes: {symbol: kJ, quantity: energy, factor: "1000", offset: "0"}
+  kilocalorie:
+    label: Kilocalorie
+    aliases: [kilocalories, food calorie]
+    attributes: {symbol: kcal, quantity: energy, factor: "4184", offset: "0"}
+  kilowatt-hour:
+    label: Kilowatt-hour
+    aliases: [kilowatt-hours, kilowatt hour]
+    attributes: {symbol: kWh, quantity: energy, factor: "3600000", offset: "0"}
+  watt:
+    label: Watt
+    aliases: [watts]
+    attributes: {symbol: W, quantity: power, factor: "1", offset: "0"}
+  kilowatt:
+    label: Kilowatt
+    aliases: [kilowatts]
+    attributes: {symbol: kW, quantity: power, factor: "1000", offset: "0"}
+  pascal:
+    label: Pascal
+    aliases: [pascals]
+    attributes: {symbol: Pa, quantity: pressure, factor: "1", offset: "0"}
+  kilopascal:
+    label: Kilopascal
+    aliases: [kilopascals]
+    attributes: {symbol: kPa, quantity: pressure, factor: "1000", offset: "0"}
+  bar:
+    label: Bar
+    aliases: [bars]
+    attributes: {symbol: bar, quantity: pressure, factor: "100000", offset: "0"}
