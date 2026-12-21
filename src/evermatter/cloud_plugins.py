@@ -30,7 +30,9 @@ _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
 # template: hooks, skills and a server at the placeholder origin its definition names (a
 # reserved `.invalid` host), which each self-hosted server replaces with its own before
 # serving it (`self_hosted_plugin`). The Codex edition carries the same hooks for Codex. It ships
-# through this repository's Codex marketplace, because OpenAI's directory takes no hooks.
+# through this repository's Codex marketplace, because OpenAI's directory takes no hooks. The
+# Antigravity edition ships as a release archive and the Grok Build edition installs from this
+# repository at a release tag; each carries the two hooks its client can use (`_write_antigravity_hooks`, `_write_grok_hooks`).
 _EDITIONS = {
     "claude": ("claude", False, True),
     "claude-hooks": ("claude", True, True),
@@ -38,6 +40,8 @@ _EDITIONS = {
     "claude-server": ("claude", True, True),
     "openai": ("openai", False, True),
     "codex-hooks": ("codex", True, True),
+    "antigravity": ("antigravity", True, True),
+    "grok": ("grok", True, True),
 }
 # Codex reads a marketplace from `.agents/plugins/marketplace.json` in a repository. The root file lists the
 # `codex-hooks` edition from its generated folder, so a marketplace pinned to a tag serves that tag's hooks.
@@ -52,7 +56,21 @@ _HOOK_CADENCE = (
     "within a short per-session cooldown, and a few typed turns are enough to ask for an "
     "episode record even when nothing landed."
 )
+# Antigravity and Grok Build give the hooks no usable prompt text and no transcript, so the cadence differs.
+_HOOK_CADENCE_NO_PROMPT = (
+    "The hooks learn the involvement level of your Evermatter account when the assistant reads "
+    "your instructions or settings, and keep it for a day. Until then they use `balanced`. At "
+    "`maximal` the capture hook counts each turn that ends. After a few turns without an episode "
+    "record it asks the assistant to save one. Each ask that you leave without a record doubles "
+    "the turns needed before the next ask, and a save through an Evermatter tool resets the count. "
+    "A scheduled prompt counts as a turn. At `off` the hooks ask for nothing."
+)
 _CODEX_EDITION = "codex-hooks"
+# Grok Build reads Claude-format plugins and marketplaces, so its manifest is the Claude one.
+_GROK_EDITION = "grok"
+GROK_MARKETPLACE = Path(".grok-plugin/marketplace.json")
+# Antigravity needs `rootConversationId` in the hook payload, which CLI 1.5.22 and App 2.38 introduced.
+_ANTIGRAVITY_SCHEMA = "https://antigravity.google/schemas/v1/plugin.json"
 # An edition whose definition says `packaged` ships inside the Python package, because
 # the wheel, the sdist and the container images take only `src/` as input. It is outside
 # the marketplace, and it keeps the release placeholder in its skills and manifest so a
@@ -293,6 +311,15 @@ def _validate_claude_directory(package: Path, max_text_bytes: int | None = None)
         raise ValueError("Claude directory edition must not declare hooks")
 
 
+def _copy_hook_scripts(root: Path, directory: Path, stems: tuple[str, ...]) -> None:
+    """Copy the canonical hook scripts into an edition. The shell launchers stay out: the
+    registrations use Python exec form, and the launchers' computed paths block directory validation."""
+    directory.mkdir()
+    for stem in stems:
+        filename = f"evermatter_{stem.replace('-', '_')}.py"
+        shutil.copyfile(root / "src/evermatter/_hooks" / filename, directory / filename)
+
+
 def _write_hooks(root: Path, target: Path, provider: str) -> None:
     """Register release-owned hooks without implementing provider behaviour.
 
@@ -302,12 +329,9 @@ def _write_hooks(root: Path, target: Path, provider: str) -> None:
     from . import install_hook
 
     hooks = target / "hooks"
-    hooks.mkdir()
-    for stem in ("retrieve-nudge", "capture-nudge", "continuation-checkpoint", "tool-result"):
-        # The registrations use Python exec form; local-install shell launchers
-        # are unused here and their computed paths block directory validation.
-        filename = f"evermatter_{stem.replace('-', '_')}.py"
-        shutil.copyfile(root / "src/evermatter/_hooks" / filename, hooks / filename)
+    _copy_hook_scripts(
+        root, hooks, ("retrieve-nudge", "capture-nudge", "continuation-checkpoint", "tool-result")
+    )
     # The self-hosted credential module reads local credentials and builds the
     # authenticated REST requests. The hooks load it only when it is deployed,
     # so the Cloud archive omits it.
@@ -365,6 +389,134 @@ def _write_hooks(root: Path, target: Path, provider: str) -> None:
             **document,
         }
     (hooks / "hooks.json").write_bytes(_json_bytes(document))
+
+
+# Antigravity and Grok Build run only the two hooks that the design lists for them: the tool-result hook
+# after each Evermatter tool call, and the capture hook when a turn ends. Neither client lets a hook add
+# text before a turn, and the continuation checkpoint has no event to run on, so the retrieve and
+# checkpoint hooks are not registered. The capture hook loads the checkpoint script as its state
+# library, so that script ships beside it.
+_NO_PROMPT_HOOK_STEMS = ("tool-result", "capture-nudge", "continuation-checkpoint")
+_NO_PROMPT_HOOK_ARGUMENTS = "--activation-mode mcp"
+
+
+def _write_antigravity_hooks(root: Path, target: Path, definition: dict) -> None:
+    """The Antigravity `hooks.json` and the scripts it runs, under `scripts/`.
+
+    Antigravity runs a plugin hook with the plugin folder as its working directory and
+    documents relative paths there, not `${PLUGIN_ROOT}`. State lives under `~/.gemini`, which
+    `--client antigravity` selects.
+    """
+    _copy_hook_scripts(root, target / "scripts", _NO_PROMPT_HOOK_STEMS)
+
+    def handler(stem: str) -> dict:
+        script = f"evermatter_{stem.replace('-', '_')}.py"
+        return {
+            "type": "command",
+            "command": f"python3 ./scripts/{script} --client antigravity {_NO_PROMPT_HOOK_ARGUMENTS}",
+            "timeout": 5,
+        }
+
+    document = {
+        "evermatter-tool-result": {
+            "PostToolUse": [
+                {"matcher": f"mcp_{definition['name']}_.*", "hooks": [handler("tool-result")]}
+            ]
+        },
+        "evermatter-capture": {"Stop": [handler("capture-nudge")]},
+    }
+    (target / "hooks.json").write_bytes(_json_bytes(document))
+
+
+def _write_grok_hooks(root: Path, target: Path, definition: dict) -> None:
+    """The Grok Build `hooks/hooks.json` and the scripts it runs. Grok Build reads Claude's format,
+    runs the command through a shell and exports `GROK_PLUGIN_ROOT` and `GROK_PLUGIN_DATA`."""
+    hooks = target / "hooks"
+    _copy_hook_scripts(root, hooks, _NO_PROMPT_HOOK_STEMS)
+
+    def handler(stem: str) -> dict:
+        script = f"evermatter_{stem.replace('-', '_')}.py"
+        return {
+            "type": "command",
+            "command": (
+                f'python3 "$GROK_PLUGIN_ROOT/hooks/{script}" --client grok '
+                f"--hook-home-env GROK_PLUGIN_DATA {_NO_PROMPT_HOOK_ARGUMENTS}"
+            ),
+            "timeout": 5,
+        }
+
+    document = {
+        "hooks": {
+            # Synchronous: its marks must land before the Stop hook reads them.
+            "PostToolUse": [
+                {"matcher": f"{definition['server_key']}__.*", "hooks": [handler("tool-result")]}
+            ],
+            "Stop": [{"hooks": [handler("capture-nudge")]}],
+        }
+    }
+    (hooks / "hooks.json").write_bytes(_json_bytes(document))
+
+
+def _antigravity_rule() -> str:
+    """The always-on rule, from the activation text that the hook script keeps beside its per-level texts."""
+    from ._hooks import evermatter_retrieve_nudge as retrieve
+
+    return retrieve.MCP_ACTIVATION_RULE + "\n"
+
+
+def _antigravity_mcp_config(definition: dict) -> bytes:
+    """The Cloud server with every tool eager: a hook matcher sees an eager tool as `mcp_<server>_<tool>`,
+    while a lazy tool runs through one generic call that no Evermatter matcher names."""
+    from .cloud_plugin_tools import tool_names
+
+    return _json_bytes(
+        {
+            "mcpServers": {
+                definition["server_key"]: {
+                    "serverUrl": definition["resource"],
+                    "tools": {name: {"eager": True} for name in tool_names()},
+                }
+            }
+        }
+    )
+
+
+def _antigravity_manifest(definition: dict, identity: dict, display_name: str) -> dict:
+    """The `plugin.json` of the Antigravity edition. Its schema admits no other field."""
+    return {
+        "$schema": _ANTIGRAVITY_SCHEMA,
+        "name": definition["name"],
+        "displayName": display_name,
+        "version": identity["version"],
+        "description": definition["one_liner"],
+        "logo": "assets/icon.png",
+        "suggestedPrompts": definition["default_prompts"][:3],
+        "author": definition["author"],
+        "homepage": definition["homepage"],
+        "repository": definition["repository"],
+        "license": definition["license"],
+        "keywords": definition["keywords"],
+    }
+
+
+def _grok_marketplace(definition: dict) -> bytes:
+    """The repository's Grok Build marketplace, in the Claude format that Grok Build reads."""
+    return _json_bytes(
+        {
+            # A name of its own: Grok Build also reads this repository's Claude marketplace, and two
+            # marketplaces named alike would make `plugin@marketplace` ambiguous.
+            "name": f"{definition['name']}-grok",
+            "owner": {"name": definition["author"]["name"], "url": definition["author"]["url"]},
+            "plugins": [
+                {
+                    "name": definition["name"],
+                    "source": f"./{_GENERATED}/{_GROK_EDITION}",
+                    "description": definition["one_liner"],
+                    "category": "knowledge",
+                }
+            ],
+        }
+    )
 
 
 def _codex_manifest(definition: dict, identity: dict, display_name: str) -> dict:
@@ -460,6 +612,25 @@ def _build_gemini_edition(definition: dict, version: str, target: Path) -> None:
     shutil.copyfile(package_skills.APACHE_LICENSE, target / "LICENSE")
 
 
+def _disclosures(definition: dict) -> str:
+    """The readme sections that say what the tools do to a person's memory and how recordings are handled.
+
+    A store reviewer reads these before it approves a listing. The tool lines come from the command
+    surface's own hints, so a tool added there is named without an edit here.
+    """
+    from .cloud_plugin_tools import disclosure_lines
+
+    return (
+        "## What the tools do\n\n"
+        "Most Evermatter tools only read your memory. These tools change something in your account, "
+        "and each line says what that tool can change and where it can reach:\n\n"
+        + "\n".join(disclosure_lines(definition["tool_notes"]))
+        + "\n\n## Recordings and voices\n\n"
+        + definition["recordings"]
+        + "\n\n"
+    )
+
+
 def _numbered(steps: list[str], version: str) -> str:
     """A numbered list of imperative steps, with the release in each `{version}` slot."""
     return "".join(
@@ -508,9 +679,14 @@ def build_packages(
                 target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
             )
             _validate_skill_descriptions(target / "skills")
+        # The Claude format holds one copy of the icon, at `.claude-plugin/icon.png`, where the
+        # Claude directory reads it; a second copy in `assets/` is what its review reported. Grok Build
+        # reads that format too.
+        claude_format = provider in ("claude", _GROK_EDITION)
         assets = target / "assets"
-        assets.mkdir()
-        shutil.copyfile(root / "plugins/cloud/assets/icon.png", assets / "icon.png")
+        if not claude_format:
+            assets.mkdir()
+            shutil.copyfile(root / "plugins/cloud/assets/icon.png", assets / "icon.png")
         shutil.copyfile(package_skills.APACHE_LICENSE, target / "LICENSE")
         display_name = identity_override.get("display_name", definition["display_name"])
         # An edition that sits beside another in one marketplace leads with who it is for,
@@ -569,12 +745,20 @@ def build_packages(
             + "It does not import a local vault or share "
             "authorization between accounts. Your AI provider also processes the "
             "conversation and tool results under its policies.\n\n"
-            "## Surface support\n\n"
+            + _disclosures(definition)
+            + "## Surface support\n\n"
             "Skills and the remote MCP connector carry the portable operating contract. "
             + (
                 "Trusted lifecycle hooks support Codex. Hooks request native MCP activation "
                 "rather than injecting a context packet.\n\n"
                 if provider == "codex"
+                else "An always-on rule and lifecycle hooks support the Antigravity CLI and App. "
+                "The rule requests native MCP activation rather than injecting a context packet.\n\n"
+                if provider == "antigravity"
+                else "Lifecycle hooks support Grok Build. They check saves; recall rests on the "
+                "skill and the server's instructions, because no Grok Build hook can add text "
+                "before a turn.\n\n"
+                if provider == _GROK_EDITION
                 else "Trusted lifecycle hooks support Claude Code and Cowork; they do not "
                 "run in Claude Chat. Hooks request native MCP activation rather than "
                 "injecting a context packet.\n\n"
@@ -606,9 +790,58 @@ def build_packages(
         )
         (target / "README.md").write_text(readme, encoding="utf-8", newline="\n")
         if hooked:
-            _write_hooks(root, target, "codex" if provider == "codex" else "claude")
+            if provider == "antigravity":
+                _write_antigravity_hooks(root, target, definition)
+            elif provider == _GROK_EDITION:
+                _write_grok_hooks(root, target, definition)
+            else:
+                _write_hooks(root, target, "codex" if provider == "codex" else "claude")
             with (target / "README.md").open("a", encoding="utf-8", newline="\n") as stream:
-                if provider == "codex":
+                if provider == "antigravity":
+                    stream.write(
+                        "\n## Antigravity rule and hooks\n\n"
+                        "Antigravity CLI 1.5.22 or App 2.38 sends the root conversation key that the "
+                        "hooks need. On an older client the hooks do nothing. For an older client, "
+                        "create `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in "
+                        "its front matter, put the text of `rules/AGENTS.md` from this archive under "
+                        "it, and do not install the plugin, so the rule loads once.\n\n"
+                        "The always-on rule, `rules/AGENTS.md`, carries the recall instruction on "
+                        "every turn. It tells the assistant to read your saved involvement level "
+                        "from `read_instructions` before its first recall or save in a conversation, "
+                        "and to recall and save nothing unasked until it has the level. At `off` it "
+                        "recalls only when you ask. A subagent may load the rule too, and disabling "
+                        "the plugin removes it.\n\n"
+                        "A tool-result hook reads each Evermatter tool result, a subagent's "
+                        "included, to learn your saved level and to see which saves landed. A Stop "
+                        "hook acts only in the root conversation, and only when a turn ends with no "
+                        "tool call while the agent is idle: a cancelled turn, an error, a call limit "
+                        "and a subagent's stop record nothing and ask for nothing. Both hooks keep "
+                        "bounded state in `~/.gemini/evermatter-hooks`, keyed on the root "
+                        "conversation. Hook logs contain metadata only. The commands call `python3` "
+                        "with a relative path, so use macOS, Linux or WSL. Evermatter's tools load "
+                        "eagerly, which puts their definitions into every request.\n\n"
+                        + _HOOK_CADENCE_NO_PROMPT
+                        + "\n\n## Updating\n\n"
+                        + _numbered(identity_override["update_steps"], identity["version"])
+                    )
+                elif provider == _GROK_EDITION:
+                    stream.write(
+                        "\n## Grok Build hooks\n\n"
+                        "Recall rests on the Evermatter skill and the server's instructions, because "
+                        "no Grok Build hook can add text before a turn. The hooks check saves. A "
+                        "tool-result hook reads each Evermatter tool result to learn your saved "
+                        "level and to see which saves landed. A Stop hook acts only when a turn ends "
+                        "normally and no earlier stop hook is running it again. Both hooks keep "
+                        "bounded state in `GROK_PLUGIN_DATA`, not inside the versioned package. Hook "
+                        "logs contain metadata only. The commands run through a shell with "
+                        "`python3`, so use macOS, Linux or WSL. Grok Bot and bots built on the xAI "
+                        "API do not load plugins; they reach Evermatter through its MCP connection "
+                        "and its instructions only.\n\n"
+                        + _HOOK_CADENCE_NO_PROMPT
+                        + "\n\n## Updating\n\n"
+                        + _numbered(identity_override["update_steps"], identity["version"])
+                    )
+                elif provider == "codex":
                     stream.write(
                         "\n## Codex lifecycle hooks\n\n"
                         "Codex asks you to trust each hook in `/hooks` the first time, and again after "
@@ -677,11 +910,26 @@ def build_packages(
                     }
                 )
             )
-        elif provider == "claude":
+        elif provider == "antigravity":
+            (target / "plugin.json").write_bytes(
+                _json_bytes(_antigravity_manifest(definition, identity, display_name))
+            )
+            (target / "mcp_config.json").write_bytes(_antigravity_mcp_config(definition))
+            rules = target / "rules"
+            rules.mkdir()
+            # No front matter: Antigravity loads `rules/AGENTS.md` as an always-on plugin rule. A named
+            # rule would need `trigger: always_on` and would load the same text a second time.
+            (rules / "AGENTS.md").write_text(_antigravity_rule(), encoding="utf-8", newline="\n")
+        elif provider in ("claude", _GROK_EDITION):
+            # The directory reads a plugin's name, one-line description, author and links from
+            # `plugin.json`, its description from the readme and its server address from `.mcp.json`.
+            # `displayName` is a field of its own, so the directory edition leaves it out and lets the
+            # name, which is the slug, stand.
+            directory = provider == "claude" and not hooked
             manifest = {
                 "name": identity_override.get("name", definition["name"]),
-                "displayName": display_name,
-                "description": description,
+                **({} if directory else {"displayName": display_name}),
+                "description": definition["one_liner"] if directory or provider == _GROK_EDITION else description,
                 "version": release or identity["version"],
                 "author": definition["author"],
                 "homepage": definition["homepage"],
@@ -690,13 +938,14 @@ def build_packages(
                 "supportUrl": definition["support"],
                 "documentationUrl": definition["documentation"],
                 "termsOfServiceUrl": definition["terms"],
-                "icon": "./assets/icon.png",
+                "icon": "./.claude-plugin/icon.png",
                 "license": definition["license"],
                 "keywords": definition["keywords"],
             }
             path = target / ".claude-plugin/plugin.json"
             path.parent.mkdir()
-            # The Claude directory shows the plugin's logo only from .claude-plugin/icon.png.
+            # The Claude directory shows the plugin's logo only from .claude-plugin/icon.png, and its
+            # review reports a second copy under `assets/`: the plugin keeps this one.
             shutil.copyfile(root / "plugins/cloud/assets/icon.png", path.parent / "icon.png")
             _validate_claude_manifest(manifest)
             path.write_bytes(_json_bytes(manifest))
@@ -717,7 +966,9 @@ def build_packages(
             interface = {
                 "displayName": definition["display_name"],
                 "shortDescription": definition["short_description"],
-                "longDescription": definition["description"],
+                # The portal shows this text to its reviewer, who asks whether the product records
+                # or identifies other people; the readme lists the tools.
+                "longDescription": f"{definition['description']}\n\n{definition['recordings']}",
                 "developerName": definition["author"]["name"],
                 "category": "Productivity",
                 "defaultPrompt": definition["default_prompts"],
@@ -786,6 +1037,8 @@ def build_packages(
         shutil.copyfile(gemini / GEMINI_MANIFEST, root / GEMINI_MANIFEST)
         (root / CODEX_MARKETPLACE).parent.mkdir(parents=True, exist_ok=True)
         (root / CODEX_MARKETPLACE).write_bytes(_codex_marketplace(definition))
+        (root / GROK_MARKETPLACE).parent.mkdir(parents=True, exist_ok=True)
+        (root / GROK_MARKETPLACE).write_bytes(_grok_marketplace(definition))
     staging.cleanup()
     files = {
         path.relative_to(destination).as_posix(): _sha256(path.read_bytes())
@@ -872,6 +1125,11 @@ def check_packages(root: Path, output: Path | None = None, *, published: bool = 
                 issues.append(f"missing: {CODEX_MARKETPLACE.as_posix()}")
             elif marketplace.read_bytes() != _codex_marketplace(_definition(root)):
                 issues.append(f"drift: {CODEX_MARKETPLACE.as_posix()}")
+            grok_marketplace = root / GROK_MARKETPLACE
+            if not grok_marketplace.is_file():
+                issues.append(f"missing: {GROK_MARKETPLACE.as_posix()}")
+            elif grok_marketplace.read_bytes() != _grok_marketplace(_definition(root)):
+                issues.append(f"drift: {GROK_MARKETPLACE.as_posix()}")
         # Release recovery uploads each named archive; a name for a file the build does
         # not make would fail only when a release is cut.
         definition = _definition(root)

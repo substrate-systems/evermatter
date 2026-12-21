@@ -1,0 +1,25 @@
+{
+  "evermatter-tool-result": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp_evermatter_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/evermatter_tool_result.py --client antigravity --activation-mode mcp",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "evermatter-capture": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/evermatter_capture_nudge.py --client antigravity --activation-mode mcp",
+        "timeout": 5
+      }
+    ]
+  }
+}

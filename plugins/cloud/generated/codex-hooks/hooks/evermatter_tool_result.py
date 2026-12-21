@@ -99,6 +99,35 @@ def _saved_level(tool_name: str, payloads: list[dict]) -> tuple[str, str] | None
     return None
 
 
+def _event(data: dict, client: str | None) -> tuple[str, object, object, bool, str]:
+    """The tool name, input, response, a client-reported failure and the session key of one PostToolUse payload.
+
+    Claude Code, Codex and Grok Build name these fields alike (snake_case or camelCase, and Grok's result under
+    `toolResult`). Antigravity differs: `toolCall` holds the name and arguments, `result` is a string and a
+    failed call carries an `error` string. A subagent runs in a conversation of its own, so Antigravity keys the
+    state on `rootConversationId`: a save made there counts for the turn the person is in. A client without that
+    field (before CLI 1.5.22 or App 2.38) leaves the key empty and records nothing.
+    """
+    if client == "antigravity":
+        call = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
+        error = data.get("error")
+        return (
+            str(call.get("name") or ""),
+            call.get("args"),
+            data.get("result"),
+            isinstance(error, str) and bool(error.strip()),
+            str(data.get("rootConversationId") or ""),
+        )
+    response = data.get("tool_response", data.get("toolResponse", data.get("toolResult")))
+    return (
+        str(data.get("tool_name") or data.get("toolName") or ""),
+        data.get("tool_input", data.get("toolInput")),
+        response,
+        False,
+        str(data.get("session_id") or data.get("sessionId") or ""),
+    )
+
+
 def _mark_kind(tool_name: str, tool_input: object, payloads: list[dict], errored: bool) -> str | None:
     """`record` for a successful episode record, `write` for another successful Evermatter write, else None."""
     capture = _capture()
@@ -117,7 +146,7 @@ def _mark_kind(tool_name: str, tool_input: object, payloads: list[dict], errored
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--client", choices=("claude", "codex"))
+    parser.add_argument("--client", choices=("claude", "codex", "antigravity", "grok"))
     home = parser.add_mutually_exclusive_group()
     home.add_argument("--hook-home")
     home.add_argument("--hook-home-env")
@@ -128,9 +157,13 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit:
         return 0
     try:
-        return _run(args)
+        status = _run(args)
     except Exception:  # noqa: BLE001 - a hook must never break the session
-        return 0
+        status = 0
+    if args.client == "antigravity":
+        # Antigravity reads an empty reply as invalid JSON; `{}` leaves the tool output unchanged.
+        print("{}")
+    return status
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -153,11 +186,11 @@ def _run(args: argparse.Namespace) -> int:
     data = json.loads(raw)
     if not isinstance(data, dict):
         return 0
-    tool_name = str(data.get("tool_name") or data.get("toolName") or "")
+    tool_name, tool_input, response, client_error, session_id = _event(data, args.client)
     if not re.search(capture._KB_SERVER, tool_name, re.I):
         return 0
-    response = data.get("tool_response", data.get("toolResponse"))
     payloads, errored = _payloads(response)
+    errored = errored or client_error
     core = capture._state_core()
     hook_home = capture._hook_home()
 
@@ -165,13 +198,10 @@ def _run(args: argparse.Namespace) -> int:
     if saved is not None:
         core.save_hook_cadence(hook_home, *saved)
 
-    session_id = str(data.get("session_id") or data.get("sessionId") or "")
     # At `off` the Stop hook returns before it reads the state, so a mark would only wait for the next take.
     if not session_id or capture._PROMINENCE_PRESETS[capture._prominence()] is None:
         return 0
-    kind = _mark_kind(
-        tool_name, data.get("tool_input", data.get("toolInput")), payloads, errored
-    )
+    kind = _mark_kind(tool_name, tool_input, payloads, errored)
     if kind is not None:
         core.add_nudge_mark(hook_home, capture._hook_client(), session_id, kind)
     return 0

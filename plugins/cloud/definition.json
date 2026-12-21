@@ -9,7 +9,9 @@
     "claude-hooks": "Updates the Evermatter icon and memory workflow guidance. Trusted lifecycle hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations. Claude Chat uses the MCP connection and skills without command hooks.",
     "claude-connector-hooks": "Adds Evermatter's lifecycle hooks and skills to an Evermatter connection your account already has, such as a self-hosted server or a separately added connector, without bundling a second MCP server. Hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations.",
     "claude-server": "Served by your own Evermatter server: one upload brings the connection to that server, Evermatter's skills and its lifecycle hooks. Hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations.",
-    "codex-hooks": "Brings Evermatter's memory and knowledge skills and tools to Codex, with trusted lifecycle hooks for automatic recall, governed capture and local continuation. Connect an existing Evermatter account through OAuth. Trust the hooks in `/hooks` after each install or update."
+    "codex-hooks": "Brings Evermatter's memory and knowledge skills and tools to Codex, with trusted lifecycle hooks for automatic recall, governed capture and local continuation. Connect an existing Evermatter account through OAuth. Trust the hooks in `/hooks` after each install or update.",
+    "antigravity": "Brings Evermatter's memory and knowledge skills and tools to the Antigravity CLI and App, with an always-on rule for automatic recall and hooks that check saves and ask for an episode record. Connect an existing Evermatter account through OAuth. Needs CLI 1.5.22 or App 2.38.",
+    "grok": "Brings Evermatter's memory and knowledge skills and tools to Grok Build, with hooks that check saves and ask for an episode record. Recall rests on the skill and the server's instructions. Connect an existing Evermatter account through OAuth."
   },
   "default_prompts": [
     "Where did we leave off on this project, and what changed?",
@@ -22,6 +24,7 @@
   "release_assets": {
     "claude.zip": "evermatter-claude.zip",
     "claude-hooks.zip": "evermatter-claude-hooks.zip",
+    "antigravity.zip": "evermatter-antigravity.zip",
     "openai.zip": "evermatter-openai.zip",
     "gemini.zip": "linux.evermatter.zip",
     "release.json": "evermatter-release.json"
@@ -74,8 +77,39 @@
       ],
       "update_steps": [
         "Run `codex plugin marketplace remove evermatter`.",
-        "Repeat the `marketplace add` and `plugin add` steps above with the newest release tag.",
-        "Open `/hooks` and trust the hooks again, because Codex asks for trust after every update."
+        "Run `codex plugin marketplace add substrate-systems/evermatter --ref v{version} --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`, or with the tag of a newer release if one exists.",
+        "Run `codex plugin add evermatter@evermatter`.",
+        "Open `/hooks` and trust the Evermatter hooks again, because all five hooks return as untrusted after an update."
+      ]
+    },
+    "antigravity": {
+      "display_name": "Evermatter",
+      "lead": "For an Evermatter account: connects Antigravity to Evermatter and adds automatic recall and capture. It needs Antigravity CLI 1.5.22 or App 2.38 or newer.",
+      "getting_started_steps": [
+        "Remove any older Evermatter entry from your MCP server settings, so Antigravity holds one connection.",
+        "Delete the rule file `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.",
+        "Download `evermatter-antigravity.zip` from the release `v{version}` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`.",
+        "In the CLI, run `agy plugin install <folder>` with the path of that folder. In the App, copy the folder into `~/.gemini/config/plugins/`.",
+        "Run `agy plugin list` and check that `evermatter` is enabled.",
+        "Open the MCP server list, select `evermatter` and choose Authenticate. Check the account shown on the sign-in page before approving access."
+      ],
+      "update_steps": [
+        "Run `agy plugin uninstall evermatter`.",
+        "Download `evermatter-antigravity.zip` from the newest release, unpack it into an empty folder named `evermatter` and install it as in the steps above. Run `agy plugin list` to check that `evermatter` is enabled."
+      ]
+    },
+    "grok": {
+      "display_name": "Evermatter",
+      "lead": "For an Evermatter account: connects Grok Build to Evermatter and adds automatic capture checks.",
+      "getting_started_steps": [
+        "Remove any older Evermatter entry from your Grok Build MCP settings, so Grok Build holds one connection.",
+        "Run `grok plugin install substrate-systems/evermatter@v{version}#plugins/cloud/generated/grok --trust`.",
+        "Enable the plugin. Grok Build leaves a new plugin off until you enable it in `/plugins`.",
+        "Sign in to your Evermatter account when Grok Build asks. Check the account shown on the sign-in page before approving access."
+      ],
+      "update_steps": [
+        "Run `grok plugin install substrate-systems/evermatter@v{version}#plugins/cloud/generated/grok --trust`, or with the tag of a newer release if one exists.",
+        "Check in `/plugins` that the plugin is still enabled."
       ]
     }
   },
@@ -98,6 +132,11 @@
   ],
   "short_description": "Memory and knowledge for AI",
   "claude_tagline": "Living memory and knowledge, grounded in sources",
+  "one_liner": "Living memory and knowledge for your AI assistants, grounded in the sources you saved.",
+  "recordings": "Evermatter starts no recording. It transcribes the audio that a person saves, and it names speakers only from voices that the account owner enrolls. A person who saves a recording of other people, or enrolls another person's voice, tells them first.",
+  "tool_notes": {
+    "manage_memory": "also changes sharing, imports, exports and connections to other services"
+  },
   "codex_marketplace": {
     "name": "evermatter"
   }

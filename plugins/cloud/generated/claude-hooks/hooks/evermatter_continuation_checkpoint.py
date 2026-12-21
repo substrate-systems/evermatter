@@ -402,6 +402,12 @@ def resolve_home(client: str, environ: Mapping[str, str] | None = None) -> Path:
         return Path(env.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
     if client == "claude":
         return Path(env.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
+    # The Antigravity and Grok Build editions keep state under the user's home: neither client gives a hook a
+    # data directory the way Claude Code and Codex do (Grok's `GROK_PLUGIN_DATA` arrives through `--hook-home-env`).
+    if client == "antigravity":
+        return Path.home() / ".gemini" / "evermatter-hooks"
+    if client == "grok":
+        return Path.home() / ".grok" / "evermatter-hooks"
     raise ValueError(f"unsupported client: {client}")
 
 

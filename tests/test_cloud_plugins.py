@@ -19,11 +19,13 @@ import pytest
 
 from evermatter import (
     client_config,
+    cloud_plugin_tools,
     cloud_plugins,
     install_hook,
     package_skills,
     workflow_skills,
 )
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +38,8 @@ def test_directory_starters_ship_from_the_shared_product_definition(tmp_path: Pa
     manifest = json.loads((tmp_path / "openai/plugin.json").read_text())
     interface = manifest["extensions"]["com.openai"]["interface"]
     assert interface["shortDescription"] == definition["short_description"]
-    assert interface["longDescription"] == definition["description"]
+    # The portal reviewer reads this text and asks whether the product records other people.
+    assert interface["longDescription"] == f"{definition['description']}\n\n{definition['recordings']}"
     assert manifest["extensions"]["com.openai"]["publication"]["release_notes"] == (
         definition["release_notes"]["openai"]
     )
@@ -65,7 +68,11 @@ def test_claude_directory_links_and_icon_are_complete(tmp_path: Path) -> None:
     definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
     with zipfile.ZipFile(tmp_path / "claude.zip") as archive:
         manifest = json.loads(archive.read(".claude-plugin/plugin.json"))
-        assert manifest["displayName"] == definition["display_name"]
+        # The directory takes the name, a one-line description, the author and the links; the
+        # readme holds the long text and `.mcp.json` the server address.
+        assert "displayName" not in manifest
+        assert manifest["name"] == definition["name"]
+        assert manifest["description"] == definition["one_liner"]
         for field, key in (
             ("privacyPolicyUrl", "privacy"),
             ("supportUrl", "support"),
@@ -74,13 +81,19 @@ def test_claude_directory_links_and_icon_are_complete(tmp_path: Path) -> None:
         ):
             assert manifest[field] == definition[key]
         # Claude's directory takes a square PNG or JPEG of 512 to 2048 px under 2 MB, not SVG.
-        relative = manifest["icon"].removeprefix("./")
-        data = archive.read(relative)
+        # The review flags an icon that sits in two places, so the archive holds it once.
+        assert manifest["icon"] == "./.claude-plugin/icon.png"
+        assert not [name for name in archive.namelist() if name.startswith("assets/")]
+        data = archive.read(".claude-plugin/icon.png")
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     width, height = struct.unpack(">II", data[16:24])
     assert width == height and 512 <= width <= 2048
     assert len(data) < 2 * 1024 * 1024
-    assert data == (ROOT / "plugins/cloud" / relative).read_bytes()
+    assert data == (ROOT / "plugins/cloud/assets/icon.png").read_bytes()
+    # Every edition with a Claude manifest keeps the one icon at the same path.
+    for edition in ("claude-hooks", "claude-connector-hooks", "grok"):
+        assert not (tmp_path / edition / "assets").exists()
+        assert (tmp_path / edition / ".claude-plugin/icon.png").read_bytes() == data
 
 
 def test_public_readmes_explain_data_handling_and_all_product_links(tmp_path: Path) -> None:
@@ -158,6 +171,7 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
 
 @pytest.fixture(scope="module")
 def codex_build(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    # Every edition is built here; the Antigravity, Grok and disclosure tests read it too.
     output = tmp_path_factory.mktemp("codex-build")
     cloud_plugins.build_packages(ROOT, output)
     return output
@@ -201,7 +215,9 @@ def test_codex_readme_names_the_pinned_install_and_the_retrust_step(codex_build:
         f"codex plugin marketplace add substrate-systems/evermatter --ref v{version} "
         "--sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks"
     ) in readme
-    assert "/hooks" in readme and "trust the hooks again" in readme
+    # An update leaves all five hooks untrusted, so the update steps end on the trust step.
+    assert "codex plugin marketplace remove evermatter" in readme
+    assert "/hooks" in readme and "return as untrusted after an update" in readme
     assert "without lifecycle hooks" not in readme
     # The directory edition stays hook-free, and points Codex users at the edition that has them.
     directory = (codex_build / "openai/README.md").read_text()
@@ -223,6 +239,133 @@ def test_codex_marketplace_entry_and_the_local_hook_skip_follow_the_built_plugin
     assert marketplace["name"] == definition["codex_marketplace"]["name"]
     key = f"{manifest['name']}@{marketplace['name']}"
     assert client_config.ours_plugin_id(key, install_hook._CODEX_HOOK_PLUGIN_NAMES)
+
+
+def test_antigravity_edition_carries_the_server_the_rule_and_the_two_hooks(
+    codex_build: Path,
+) -> None:
+    # Catch an Antigravity install that connects the tools but loses the rule or a hook, or whose
+    # hooks never match the tool names Antigravity gives an Evermatter tool.
+    definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
+    package = codex_build / "antigravity"
+    manifest = json.loads((package / "plugin.json").read_text())
+    # plugin.json takes no field outside Antigravity's schema, and the build checks the description.
+    assert set(manifest) <= {
+        "$schema", "name", "displayName", "version", "description", "disabled", "logo",
+        "suggestedPrompts", "skills", "author", "homepage", "repository", "license", "keywords",
+        "extensions",
+    }  # fmt: skip
+    assert manifest["name"] == definition["name"] and len(manifest["suggestedPrompts"]) <= 3
+    assert (package / manifest["logo"]).read_bytes() == (
+        ROOT / "plugins/cloud/assets/icon.png"
+    ).read_bytes()
+    config = json.loads((package / "mcp_config.json").read_text())["mcpServers"]
+    assert set(config) == {definition["server_key"]}
+    server = config[definition["server_key"]]
+    assert server["serverUrl"] == definition["resource"]
+    # A lazy tool runs through `call_mcp_tool`, which a PostToolUse matcher on the tool does not see.
+    assert server["tools"] == {name: {"eager": True} for name in cloud_plugin_tools.tool_names()}
+    assert (package / "rules/AGENTS.md").read_text() == retrieve.MCP_ACTIVATION_RULE + "\n"
+    hooks = json.loads((package / "hooks.json").read_text())
+    events = {event: handlers for entry in hooks.values() for event, handlers in entry.items()}
+    assert set(events) == {"PostToolUse", "Stop"}
+    (group,) = events["PostToolUse"]
+    # The plugin's server is namespaced by the plugin name, which starts with this prefix.
+    assert re.fullmatch(group["matcher"], f"mcp_evermatter_evermatter_{cloud_plugin_tools.tool_names()[0]}")
+    assert not re.fullmatch(group["matcher"], "mcp_other_server_search")
+    # Stop takes a flat list of handlers, and hook commands start in the plugin root.
+    (stop,) = events["Stop"]
+    for handler in (*group["hooks"], stop):
+        script = re.search(r"\./scripts/(\w+\.py)", handler["command"]).group(1)
+        assert (package / "scripts" / script).read_bytes() == (
+            ROOT / "src/evermatter/_hooks" / script
+        ).read_bytes()
+        assert "--client antigravity" in handler["command"]
+    assert {path.name for path in (package / "scripts").iterdir()} >= {
+        "evermatter_continuation_checkpoint.py"  # both hooks load it as a sibling
+    }
+    with zipfile.ZipFile(codex_build / "antigravity.zip") as archive:
+        assert archive.read("rules/AGENTS.md") == (package / "rules/AGENTS.md").read_bytes()
+
+
+def test_antigravity_readme_names_versions_and_what_to_remove_first(codex_build: Path) -> None:
+    readme = (codex_build / "antigravity/README.md").read_text()
+    version = json.loads((codex_build / "antigravity/plugin.json").read_text())["version"]
+    assert "CLI 1.5.22" in readme and "App 2.38" in readme
+    assert "`~/.gemini/config/rules/evermatter.md`" in readme  # remove an earlier rule file first
+    assert f"release `v{version}`" in readme and "agy plugin install" in readme
+    assert "no Antigravity hooks" not in readme
+
+
+def test_grok_edition_carries_the_server_the_skills_and_the_two_hooks(codex_build: Path) -> None:
+    # Catch a Grok Build install whose hooks cannot find their scripts or its state folder.
+    definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
+    package = codex_build / "grok"
+    manifest = json.loads((package / ".claude-plugin/plugin.json").read_text())
+    assert manifest["name"] == definition["name"] and "hooks" not in manifest
+    assert json.loads((package / ".mcp.json").read_text()) == {
+        "mcpServers": {definition["server_key"]: {"type": "http", "url": definition["resource"]}}
+    }
+    assert {path.name for path in (package / "skills").iterdir()} == {
+        path.name for path in (codex_build / "claude-hooks/skills").iterdir()
+    }
+    hooks = json.loads((package / "hooks/hooks.json").read_text())["hooks"]
+    assert set(hooks) == {"PostToolUse", "Stop"}
+    (group,) = hooks["PostToolUse"]
+    assert re.fullmatch(group["matcher"], f"{definition['server_key']}__search_memory")
+    for handler in (*group["hooks"], *hooks["Stop"][0]["hooks"]):
+        script = re.search(r"hooks/(\w+\.py)", handler["command"]).group(1)
+        assert (package / "hooks" / script).read_bytes() == (
+            ROOT / "src/evermatter/_hooks" / script
+        ).read_bytes()
+        assert "--client grok --hook-home-env GROK_PLUGIN_DATA" in handler["command"]
+        assert handler["command"].startswith('python3 "$GROK_PLUGIN_ROOT/hooks/')
+    version = manifest["version"]
+    readme = (package / "README.md").read_text()
+    assert (
+        f"grok plugin install substrate-systems/evermatter@v{version}"
+        "#plugins/cloud/generated/grok --trust"
+    ) in readme
+    assert "/plugins" in readme  # a new plugin stays off until it is enabled
+    marketplace = json.loads((ROOT / ".grok-plugin/marketplace.json").read_text())
+    (entry,) = marketplace["plugins"]
+    assert entry["name"] == manifest["name"]
+    assert entry["source"] == "./plugins/cloud/generated/grok"
+    assert (ROOT / entry["source"] / ".claude-plugin/plugin.json").is_file()
+
+
+def test_every_edition_discloses_the_tools_that_change_the_account_and_the_recordings_rule(
+    codex_build: Path,
+) -> None:
+    # Catch a directory listing that tells a reviewer nothing about the tools that send, delete or
+    # change access, or about recordings, which two reviews flagged. The lines come from the hints.
+    definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
+    tools = cloud_plugin_tools.cloud_tools()
+    changing = [tool.name for tool in tools if not tool.read_only]
+    assert {"create_note", "edit_note", "save_source", "upload_files", "manage_memory"} <= set(
+        changing
+    )
+    assert not {"search_memory", "read_page", "read_instructions"} & set(changing)
+    for edition in (
+        "claude", "claude-hooks", "claude-connector-hooks", "openai", "codex-hooks",
+        "antigravity", "grok",
+    ):  # fmt: skip
+        readme = (codex_build / edition / "README.md").read_text()
+        section = readme.split("## What the tools do")[1].split("\n## ")[0]
+        listed = re.findall(r"^- `(\w+)` ", section, flags=re.MULTILINE)
+        assert listed == changing, edition
+        assert definition["recordings"] in readme, edition
+    section = (codex_build / "claude/README.md").read_text().split("## What the tools do")[1]
+    assert re.search(r"- `edit_note` .*can overwrite, supersede or delete", section)
+    assert re.search(r"- `save_source` .*can send data to or fetch data from outside", section)
+    assert re.search(r"- `manage_memory` .*sharing, imports, exports and connections", section)
+    assert "- `create_note` (Create note): changes something in your Evermatter account.\n" in section
+
+
+def test_a_listing_note_for_a_tool_that_is_gone_is_refused() -> None:
+    # A renamed tool must not leave a claim about it in a listing.
+    with pytest.raises(ValueError, match="no_such_tool"):
+        cloud_plugin_tools.disclosure_lines({"no_such_tool": "sends mail"})
 
 
 def test_connector_edition_adds_hooks_to_an_existing_connection_without_a_server(

@@ -74,6 +74,9 @@ What the media shows or says, cited by timestamp, page or frame, and what was ke
 ## Save rules
 Media stays in Sources or Evidence. Notes cite it instead of pasting whole transcripts.
 
+## Recordings of other people
+Evermatter starts no recording. It transcribes the audio that a person saves, and it names speakers only from voices that the owner enrolls. When the user saves a recording of other people, or enrolls another person's voice, tell them to tell those people first.
+
 ## Memory connectors
 Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. When you confirm a save, name the vault shown in `user_summary`.
 If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
