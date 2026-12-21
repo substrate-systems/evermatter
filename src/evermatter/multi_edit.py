@@ -27,6 +27,7 @@ from pydantic import BeforeValidator
 
 from . import guards, semantic_writes, temporal, unit_references
 from .edit import (
+    WHY_REQUIRED,
     EditError,
     _resolve_date_iso,
     _set_or_append,
@@ -134,15 +135,18 @@ def multi_edit(
         )
 
     # ---- argument validation ----
+    # A refusal names each field as the typed tool that serves the call spells it (`old_text` for `old_string`).
+    from .capabilities import active_field as _f
+
     missing: list[str] = []
     reasons: list[str] = []
     if not why or not why.strip():
         missing.append("why")
-        reasons.append("why is required — edits without rationale aren't auditable")
+        reasons.append(WHY_REQUIRED)
     if not normalized_edits:
         missing.append("edits")
         reasons.append(
-            "edits is empty — supply at least one {old_string, new_string} pair"
+            f"`{_f('edits')}` is empty — supply at least one {{{_f('old_string')}, {_f('new_string')}}} pair"
         )
     else:
         for i, e in enumerate(normalized_edits):
@@ -153,11 +157,13 @@ def multi_edit(
             ):
                 missing.append(f"edits[{i}]")
                 reasons.append(
-                    f"edit #{i} must be an object with old_string and new_string"
+                    f"edit #{i} of `{_f('edits')}` must be an object with `{_f('old_string')}` and `{_f('new_string')}`"
                 )
             elif e["old_string"] == e["new_string"]:
                 missing.append(f"edits[{i}]")
-                reasons.append(f"edit #{i} is a no-op (new_string equals old_string)")
+                reasons.append(
+                    f"edit #{i} of `{_f('edits')}` is a no-op (`{_f('new_string')}` equals `{_f('old_string')}`)"
+                )
     if missing:
         raise EditError(
             code="INVALID_EDIT", missing=missing, reason="; ".join(reasons)

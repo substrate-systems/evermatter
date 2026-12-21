@@ -5394,17 +5394,31 @@ def op_edit(
         )
         if on
     ]
+    # A refusal names each field as the typed tool that serves the call spells it (`row` for `row_key`).
+    from .capabilities import active_field as _f
+
     if len(active) > 1:
-        raise ValueError(f"INVALID_EDIT: one edit mode at a time; got {', '.join(active)}")
+        raise ValueError(f"INVALID_EDIT: one edit mode at a time; got {', '.join(f'`{_f(n)}`' for n in active)}")
     if retire_units is not None and (not isinstance(retire_units, list) or any(
         not isinstance(reference, str) or not reference for reference in retire_units
     )):
         raise ValueError("INVALID_EDIT: retire_units must list exact unit references")
     if retire_units and (row_key is not None or field is not None):
-        raise ValueError("INVALID_EDIT: retire_units applies to body edits")
+        raise ValueError(
+            "INVALID_EDIT: `retire_units` goes with an edit of the body; "
+            f"send it without `{_f('row_key') if row_key is not None else _f('field')}`"
+        )
     retired = tuple(retire_units or ())
-    if revision is not None and (new_body is not None or tags is not None or old_string is not None or heading is not None):
-        raise ValueError("INVALID_EDIT: a revert restores a whole revision; send it without other edits")
+    other_edits = [
+        name for name, given in (
+            ("new_body", new_body), ("tags", tags), ("old_string", old_string), ("heading", heading),
+        ) if given is not None
+    ]
+    if revision is not None and other_edits:
+        raise ValueError(
+            f"INVALID_EDIT: `{_f('revision')}` restores a whole revision; send it without "
+            + ", ".join(f"`{_f(name)}`" for name in other_edits)
+        )
     try:
         if revision is not None:
             result = edit_module.revert(
@@ -5436,7 +5450,7 @@ def op_edit(
             )
         elif row_key is not None:
             if take is None:
-                raise ValueError("INVALID_EDIT: row_key mode requires `take`")
+                raise ValueError(f"INVALID_EDIT: `{_f('row_key')}` needs `{_f('take')}`, the new text of that row")
             result = set_take_module.set_take(
                 vault_root,
                 path=path,
