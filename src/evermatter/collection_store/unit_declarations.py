@@ -60,6 +60,11 @@ def with_unit_keys(root: Path, manifest_text: str) -> str:
     return manifest_text.replace(front_text, revised, 1)
 
 
+#: Why a field's unit is fixed, true whether a current row, only history, or nothing the caller could read holds the
+#: value: a refusal that said the field stores values sent an agent to look for a row that history alone kept.
+_HELD = "a row may have given it a value, now or in its history (a retracted row or an earlier version counts)"
+
+
 def require_units(root: Path, proposed: collections.CollectionManifest,
                   current: collections.CollectionManifest | None = None, *,
                   populated: Callable[[str], bool] | None = None) -> None:
@@ -86,8 +91,8 @@ def require_units(root: Path, proposed: collections.CollectionManifest,
             if before is not None and (True if populated is None else populated(name)):
                 raise collections.CollectionError(
                     "UNIT_CHANGE_REFUSED",
-                    f"field {name} stores values in {before.unit}, so its unit cannot be removed; add a new field for "
-                    "values in another unit or with none, and keep this one",
+                    f"field {name} keeps unit {before.unit}, since {_HELD}; add a new field for values in another "
+                    "unit or with none, and keep this one",
                     {"field": at, "received": None, "current": before.unit},
                 )
             continue
@@ -115,14 +120,14 @@ def require_units(root: Path, proposed: collections.CollectionManifest,
         if before.unit is not None:
             raise collections.CollectionError(
                 "UNIT_CHANGE_REFUSED",
-                f"field {name} stores values in {before.unit}, so its unit cannot change; add a new field with unit "
-                f"{spec.unit} instead",
+                f"field {name} keeps unit {before.unit}, since {_HELD}; add a new field with unit {spec.unit} "
+                "instead",
                 {"field": at, "received": spec.unit, "current": before.unit},
             )
         raise collections.CollectionError(
             "UNIT_CHANGE_REFUSED",
-            f"field {name} already stores values whose unit nothing records, so it cannot take unit {spec.unit}; "
-            f"add a new field with unit {spec.unit} instead",
+            f"field {name} cannot take unit {spec.unit}, since {_HELD} and nothing records that value's unit; add "
+            f"a new field with unit {spec.unit} instead",
             {"field": at, "received": spec.unit},
         )
 

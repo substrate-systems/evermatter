@@ -410,7 +410,10 @@ def test_a_unit_stays_fixed_while_only_history_holds_a_value(served, gone):
     with pytest.raises(OpError) as refused:
         revise_count(served, "{type: number, unit: kilogram}")
 
-    assert refused.value.as_public_dict()["code"] == "UNIT_CHANGE_REFUSED"
+    error = refused.value.as_public_dict()
+    assert error["code"] == "UNIT_CHANGE_REFUSED"
+    # No current row holds a value here, so a refusal that says the field stores values sends the agent to look.
+    assert "stores values" not in error["message"] and "history" in error["message"]
 
 
 @pytest.mark.parametrize("count", ["{type: number}", "{type: number, units: [g]}"], ids=["bare", "units-list"])
