@@ -193,12 +193,16 @@ def record_spend(model: str, usage: dict[str, int]) -> str:
     return text if done.returncode == 0 else f"not recorded (exit {done.returncode}): {text}"
 
 
-async def run_turns(run, turns: list[str], trace: dict) -> list[str]:
+async def run_turns(
+    run, turns: list[str], trace: dict, between: Callable[[int], None] | None = None
+) -> list[str]:
     """Each user turn in order on one agent, the conversation so far carried into the next; each turn's answer.
 
     ``run`` plays one input and returns the SDK's run result: the first turn's text, then the conversation so
     far (``to_input_list``, the SDK's own way to continue a conversation) with the next user turn after it.
     What a turn spent and did joins ``trace`` as soon as it ends, so a later turn that fails leaves it.
+    ``between`` runs after each turn that another turn follows, with that turn's 1-based number, before the next
+    turn is asked: another client's write that lands while the session is open (``continuity.py`` ``late``).
     """
     answers: list[str] = []
     conversation: object = turns[0]
@@ -210,6 +214,9 @@ async def run_turns(run, turns: list[str], trace: dict) -> list[str]:
         turn_items.append((turn_number, result.new_items))
         answers.append(str(result.final_output or "").strip())
         if later is not None:
+            if between is not None:
+                # A thread, so the plant's subprocess does not stall the open MCP connection's event loop.
+                await asyncio.to_thread(between, turn_number)
             conversation = result.to_input_list() + [{"role": "user", "content": later}]
     return answers
 
@@ -260,12 +267,14 @@ async def converse(
     others: Mapping[str, dict] | None = None,
     warmed: Callable[[], None] | None = None,
     api_key: str | None = None,
+    between: Callable[[int], None] | None = None,
 ) -> list[str]:
     """The user turns, as one session on one agent, once every server is warm (``warmup``); each answer.
 
     ``spec`` is the server entry (``mcp_client``). The wait runs on the connection that the session then uses.
     ``trace`` collects the model responses and tool-call items of every turn (``run_turns``). ``others`` maps
     each other memory server of a ``connectors`` case to its entry. ``warmed`` runs once every server is warm.
+    ``between`` runs between turns (``run_turns``).
     """
     from agents import Agent, ModelSettings, OpenAIResponsesModel, Runner, set_tracing_disabled
     from openai import AsyncOpenAI
@@ -307,6 +316,7 @@ async def converse(
                 lambda conversation: Runner.run(agent, conversation, max_turns=max_turns),
                 turns,
                 trace,
+                between,
             )
     finally:
         await client.close()
@@ -370,6 +380,7 @@ def play(
     journey=None,
     usd_per_mtok: Mapping[str, float] | None = None,
     cap: spend.SpendCap | None = None,
+    between: Callable[[int], None] | None = None,
 ) -> dict:
     """Run the case's session on the seeded vault; returns it as ``__main__.play_claude`` documents.
 
@@ -396,7 +407,8 @@ def play(
     With ``journey`` (``__main__.JourneyUnit``) the case's ``sessions`` are played in order, each a fresh agent and
     conversation on the one loopback server; ``journey.before`` and ``journey.after`` run around each session while
     that server is live. ``usd_per_mtok`` (``spend.parse_usd_per_mtok``) prices each session's tokens. The cost is
-    unknown without a price or usage. The spend cap gates every session before its connection warms.
+    unknown without a price or usage. The spend cap gates every session before its connection warms. ``between``
+    runs between the main session's turns (``run_turns``).
     """
     cap = cap or spend.SpendCap(None)
     if cap.stops(record):
@@ -511,6 +523,7 @@ def play(
                                         others,
                                         (lambda: save_fault.arm(root, fault)) if fault is not None and number == 0 else None,
                                         api_key=api_key,
+                                        between=between if number == 0 else None,
                                     ),
                                     timeout * len(session_turns),
                                 )

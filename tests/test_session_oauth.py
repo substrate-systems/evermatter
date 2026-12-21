@@ -21,6 +21,7 @@ from fastmcp.server.auth.oauth_proxy.models import (
     ClientCode,
     OAuthTransaction,
 )
+from fastmcp.server.http import set_http_request
 from key_value.aio.stores.memory import MemoryStore
 from mcp.server.auth.provider import AuthorizationCode, TokenError
 from mcp.server.auth.routes import TokenHandler
@@ -1284,3 +1285,35 @@ async def test_a_rejected_credential_is_distinguishable_from_none_presented(
     assert any("outcome=rejected" in message for message in messages)
     for message in messages:
         assert bogus not in message
+
+
+@pytest.mark.anyio
+async def test_a_rest_key_on_another_path_is_not_logged_as_a_rejected_session(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FastMCP's app-wide bearer backend validates every bearer, REST keys included.
+
+    A valid REST API key or upload token reaches `load_access_token` first and
+    is not a session, so an INFO `outcome=rejected` there would report a dying
+    session on every REST call. Only the MCP endpoint keeps that line.
+    """
+    proxy = _proxy()
+    proxy.set_mcp_path("/mcp")
+    rest_key = "rest-api-key-not-a-session"
+
+    def request_to(path: str) -> Request:
+        return Request({"type": "http", "method": "POST", "path": path, "headers": []})
+
+    with caplog.at_level("DEBUG", logger="evermatter.session_oauth"):
+        with set_http_request(request_to("/api/records")):
+            assert await proxy.load_access_token(rest_key) is None
+        rest_lines = [(r.levelname, r.getMessage()) for r in caplog.records]
+        caplog.clear()
+        with set_http_request(request_to("/mcp")):
+            assert await proxy.load_access_token(rest_key) is None
+        mcp_lines = [(r.levelname, r.getMessage()) for r in caplog.records]
+
+    assert ("DEBUG", "event=credential_presented outcome=not_a_session") in rest_lines
+    assert not any("outcome=rejected" in message for _, message in rest_lines)
+    assert ("INFO", "event=credential_presented outcome=rejected") in mcp_lines
+    assert not any(rest_key in message for _, message in rest_lines + mcp_lines)

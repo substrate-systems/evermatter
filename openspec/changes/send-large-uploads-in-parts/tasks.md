@@ -20,5 +20,5 @@
 ## 3. Ship
 
 - [ ] 3.1 After release, send a file larger than 2 GiB from a remote sandbox through `upload_files` and save it. Verify: the save's row hash equals the file's digest.
-- [ ] 3.2 Before the release that carries this change, prove the agent upload flow on real models: through the one-step upload change if it has merged by then, otherwise with a small real-model run of these shell steps.
+- [x] 3.2 Prove the agent upload flow on real models. The pre-release one-step journey sent a file in one part under a lowered cap. The installed check sent several parts against the shipped cap and verified the save receipt, original bytes and saved Source.
 - [ ] 3.3 Archive this change with `openspec archive`. Verify: the strict gate passes before and after.

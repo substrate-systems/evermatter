@@ -776,3 +776,31 @@ def test_a_catalogue_read_the_deadline_stops_cuts_the_value_lane_and_raises_noth
     hits = _paths(response["hits"])
     assert "Knowledge Base/Notes/shared/ledger.md" in hits, "the lane's stop cost the page hits the call held"
     assert result.path not in hits, "only the value lane finds this dataset"
+
+
+def test_the_value_lane_answers_warming_at_once_while_a_managed_service_builds_its_private_path_check(
+    vault, monkeypatch, warm_managed_cell
+):
+    # A started or promoted service builds the private-identity inventory in the background, and
+    # every card and original read checks it. Waiting on that build spent the request's budget, and
+    # the refusal at its end ended the whole search. The lane must answer warming at once instead.
+    # A store-mode service reads its pages from the store without that check, so the search keeps
+    # its page hits; a file-mode vault like this one reads every page through it, so the lane is
+    # called alone.
+    from evermatter import reserved_paths
+
+    _preserve(vault, "supplier-profile.json", PROFILE)
+    warm_managed_cell(vault)
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda vault_root: None)
+    monkeypatch.setattr(reserved_paths, "identity_catalogue_ready", lambda vault_root: False)
+    reserved_paths._BASELINE_IDENTITY_CATALOGUES.clear()
+    dataset_values._CARDS.clear()
+
+    started = time.monotonic()
+    with request_budget.bound_to(4.0):
+        lane = dataset_values.search(vault, query=ACCOUNT, scope="vault", admit_path=None, limit=5)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 1.0, f"the lane waited {elapsed:.1f} s on the private path check"
+    assert lane.warming == (dataset_values.LANE,)
+    assert not lane.hits

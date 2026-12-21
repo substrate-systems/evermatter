@@ -715,6 +715,7 @@ def test_the_save_notice_carries_the_later_save_step_for_a_marked_failure(
         (named,) = [line for line in notice.splitlines() if line.startswith("Earlier, ")]
         assert named.startswith('Earlier, "Queued save 91" was not saved.')
         assert "later save wrote the same target" in named
-        assert "send only what is missing" in named
+        assert "Send only what is missing from the requested result" in named
         assert "send it again" not in named
         assert write_intake_settle.DISMISSAL_OFFER in named
+        assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1

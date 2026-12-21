@@ -7,6 +7,7 @@ Nothing else, and no environment flag, changes file-mode routing.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager, nullcontext, suppress
@@ -327,10 +328,48 @@ def store_notice(vault_root, authorize_path):
     return egress.store_notice_filter(vault_root, effective_principal(), authorize_path)
 
 
+#: What it hears while the running service that serves this vault has not finished its first open of the store.
+OPENING = ("this collection lives in the collection store, which the running Evermatter service is still opening; "
+           "send the same call again")
+#: What it hears once that open failed, with the code the store refused with. The service keeps retrying the open.
+_NOT_OPEN = ("this collection lives in the collection store, which the running Evermatter service could not open "
+             "({code}) and keeps retrying; send the same call again later")
+#: What it hears when the refusal waits on a step that only the owner takes (`admission.OWNER_ONLY_REFUSALS`), which a
+#: retry never clears.
+_OWNER_MUST_ACT = ("this collection lives in the collection store, which the running Evermatter service could not "
+                   "open ({code}); only the owner of this vault can clear that, so do not send the call again")
+# Only the code varies, and only in an error code's shape, so the notice stays a fixed text that the egress filter
+# can recognise: a refusal's free-text reason could carry a path or differ between the reply's two filter passes.
+_NOT_OPEN_SHAPE = re.compile("|".join(
+    re.escape(template).replace(re.escape("{code}"), "[A-Z][A-Z0-9_]*") for template in (_NOT_OPEN, _OWNER_MUST_ACT)))
+
+
+def unserved_notice(vault_root) -> str:
+    """The notice this process gives a store collection it cannot read, by whether and how a service here serves it."""
+    from .admission import OWNER_ONLY_REFUSALS
+    from .runtime import opening_refusal
+
+    refusal = opening_refusal(vault_root)
+    if refusal is None:
+        return UNSERVED
+    tried, code = refusal
+    if not tried:
+        return OPENING
+    notice = (_OWNER_MUST_ACT if code in OWNER_ONLY_REFUSALS else _NOT_OPEN).format(code=code)
+    # A refusal whose code has no error code's shape would fail the egress filter's check and drop the collection.
+    return notice if is_unserved_notice(notice) else _NOT_OPEN.format(code=collections.STORE_UNAVAILABLE)
+
+
+def is_unserved_notice(message) -> bool:
+    """Whether ``message`` is one of the notices `unserved_notice` gives."""
+    return message in (UNSERVED, OPENING) or isinstance(message, str) and _NOT_OPEN_SHAPE.fullmatch(message) is not None
+
+
 def unserved_notice_path(entry) -> str | None:
-    """Only the fixed notice can name a manifest without releasing the manifest's contents."""
+    """Only a fixed notice can name a manifest without releasing the manifest's contents."""
     path = entry.get("path") if isinstance(entry, Mapping) else None
-    if isinstance(path, str) and entry == {"path": path, "error_code": collections.STORE_UNAVAILABLE, "message": UNSERVED}:
+    if (isinstance(path, str) and isinstance(entry, Mapping) and set(entry) == {"path", "error_code", "message"}
+            and entry["error_code"] == collections.STORE_UNAVAILABLE and is_unserved_notice(entry["message"])):
         return path
     return None
 
@@ -340,7 +379,9 @@ def owner_notice_paths(vault_root, hears) -> frozenset[str]:
     from ..cli_ops import OpError
     from . import ownership, runtime
 
-    if runtime.served(vault_root):
+    # A served store that is not open yet, or could not open, answers in process, so its notices must still reach the
+    # owner: dropping them there made the inventory read as an empty list right after a start.
+    if runtime.store_open(vault_root):
         return frozenset()
     try:
         entries = ownership.current(vault_root).entries
@@ -994,6 +1035,8 @@ def dispatch(
     if action == "manifest_text":
         current, text = writer.manifest_text(args["collection"])
         return True, (current, text, writer.created_automatically(current.collection_id))
+    if action == "held_values":
+        return True, writer.held_values(args["collection"], args["held"], args["name"])
     if action == "edited_values":
         # The stored values of the item an update names at its guards, for a facade that judges the update's
         # whole item before it changes the manifest (`plan_memory`'s window fields); None when the guards moved.

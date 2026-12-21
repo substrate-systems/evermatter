@@ -12,7 +12,7 @@ Split reason: the checker must deploy before any minter emits a key; nothing her
 - [x] 1.4 Record each `tools/list` against the verified client binding; add features and the stale-list message to `read_instructions`.
 - [x] 1.5 Send `Repr-Digest` on whole-original downloads. The same helper serves derivatives in task 2.1; lineage moved to task 2.3.
 - [x] 1.6 Update the scaffold media skill, fixtures and the user note.
-- [ ] 1.7 Real-model check on generated images: an agent reads small text by tiles, stops when the conversation budget is reported, and relays a stale-connector outcome.
+- [x] 1.7 Check generated images with a real agent. Read labels by tile and fine print by region. Check the per-call limit, the original link and a stale connector.
 
 Proof: a generated large image of incompressible noise and a flat one, tiled through the MCP client on both paths, reassemble pixel-equal to their upright decode, and the noise grid's worst-case bound exceeds the per-call limit so the reply names the whole-original link.
 
@@ -31,9 +31,9 @@ Proof: Claude Code's MCP client reads every tile of a generated noise original w
 
 Split reason: it is the only task that mints a new key, so PR 1 must be released first.
 
-- [ ] 2.1 Mint derivative links for a region or a tile; serve them on `/download` with `503` and `Retry-After` for a busy slot.
-- [ ] 2.2 After release, have the operator's manager use a real client in an isolated vault. Render a generated image and save its PNG with the returned recipe through one server process. Confirm equal bytes, a parent link and `verified` with the decoder in the private receipt. Check that a separate process without the proof records `declared`.
-- [ ] 2.3 Implement D4 in `save_source` with `options.derivative`. Prove the bound edge and unchanged original in file and store mode. Check partial and revoked access, an unreadable or changing parent, timeouts, an existing PNG, two recipes and a retry.
+- [x] 2.1 Mint derivative links for a region or a tile; serve them on `/download` with `503` and `Retry-After` for a busy slot.
+- [x] 2.2 After release, have the operator's manager use a real client in an isolated vault. Render a generated image and save its PNG with the returned recipe through one server process. Confirm equal bytes, a parent link and `verified` with the decoder in the private receipt. Check that a separate process without the proof records `declared`.
+- [x] 2.3 Implement D4 in `save_source` with `options.derivative`. Prove the bound edge and unchanged original in file and store mode. Check partial and revoked access, an unreadable or changing parent, timeouts, an existing PNG, two recipes and a retry.
 
 Proof: a derivative link returns a PNG pixel-equal to its box, and an older checker refuses the same link without sending bytes.
 

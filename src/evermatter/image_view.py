@@ -16,6 +16,7 @@ serving process only.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
@@ -29,7 +30,9 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import BinaryIO
 
@@ -1196,7 +1199,10 @@ def _read_original(vault_root: Path, path: str, who) -> tuple[str, str, str, str
     from . import artifact_recovery, reserved_paths
 
     # The recovery slot covers the verified read only; downloads share the two slots.
-    with artifact_recovery.stage(vault_root, path, who) as (copied, descriptor):
+    with artifact_recovery.stage(
+        vault_root, path, who, additional_release=partial(artifact_recovery.permits_pixels, vault_root, who),
+        strict_exit=True,
+    ) as (copied, descriptor):
         original_path, file_name, suffix = _check_image_kind(copied, descriptor, path)
         # `stage` hands over a held handle; read_held refuses bytes read across a change.
         return original_path, file_name, suffix, descriptor["sha256"], reserved_paths.read_held(copied, 0, copied.size)
@@ -1213,7 +1219,10 @@ def _spool_original(vault_root: Path, path: str, who):
     """
     from . import artifact_recovery, private_state, reserved_paths
 
-    with artifact_recovery.stage(vault_root, path, who) as (copied, descriptor):
+    with artifact_recovery.stage(
+        vault_root, path, who, additional_release=partial(artifact_recovery.permits_pixels, vault_root, who),
+        strict_exit=True,
+    ) as (copied, descriptor):
         original_path, file_name, suffix = _check_image_kind(copied, descriptor, path)
         store = private_state.store(vault_root, _SPOOL_STORE)
         spool = tempfile.TemporaryFile(dir=store)
@@ -1415,13 +1424,18 @@ def _text(value: object, *, optional: bool = False) -> str | None:
     return value
 
 
-def _part_of(item: object, data: bytes, request: ViewRequest) -> Part:
+def _part_of(item: object, data: bytes, request: ViewRequest, *, spooled_length: int | None = None) -> Part:
     if not isinstance(item, dict):
         raise ValueError("not a part")
     image_format = item.get("format")
-    signed = _is_png(data) if image_format == "png" else _is_jpeg(data) if image_format == "jpeg" else False
+    if spooled_length is None:
+        valid_format = _is_png(data) if image_format == "png" else _is_jpeg(data) if image_format == "jpeg" else False
+        length = len(data)
+    else:
+        valid_format = image_format == "png"  # The spool reader checked the PNG markers.
+        length = spooled_length
     scale = item.get("scale")
-    if not signed or _wire(len(data)) > request.inline_bytes or type(scale) is not float or not 0 < scale <= 1:
+    if not valid_format or _wire(length) > request.inline_bytes or type(scale) is not float or not 0 < scale <= 1:
         raise ValueError("not an image within its bounds")
     if not isinstance(item.get("lossy"), bool) or not isinstance(item.get("shrunk"), bool):
         raise ValueError("not a flag")
@@ -1448,7 +1462,8 @@ class _FrameRefused(Exception):
 
 
 def _read_frame(
-    output, path: str, request: ViewRequest, vault_root: Path | None = None, *, refuse_later: bool = False,
+    output, path: str, request: ViewRequest, vault_root: Path | None = None, *,
+    refuse_later: bool = False, keep_png_spooled: bool = False,
 ) -> Rendered:
     """The child's bounded, validated answer; a malformed or oversized frame refuses.
 
@@ -1479,13 +1494,22 @@ def _read_frame(
         # A payload past the call's bound is not the child's answer: refuse it whole rather than serve a
         # truncated image. The child stops before the call's bytes; only its first image may pass them.
         bound = request.inline_bytes + request.call_bytes
-        payload = output.read(min(sum(lengths), bound) + 1)
-        if sum(lengths) > bound or len(payload) != sum(lengths):
-            raise ValueError("a payload that does not match its frame")
-        parts, offset = [], 0
-        for item, length in zip(items, lengths, strict=True):
-            parts.append(_part_of(item, payload[offset:offset + length], request))
-            offset += length
+        size = sum(lengths)
+        if size > bound:
+            raise ValueError("a payload that exceeds its frame bound")
+        if keep_png_spooled:
+            if len(items) != 1:
+                raise ValueError("a download must name one box")
+            _require_spooled_png(output, size)
+            parts = [_part_of(items[0], b"", request, spooled_length=size)]
+        else:
+            payload = output.read(size + 1)
+            if len(payload) != size:
+                raise ValueError("a payload that does not match its frame")
+            parts, offset = [], 0
+            for item, length in zip(items, lengths, strict=True):
+                parts.append(_part_of(item, payload[offset:offset + length], request))
+                offset += length
         skipped = meta.get("skipped") or []
         reason = meta.get("skipped_reason")
         if not isinstance(skipped, list) or reason not in (None, "size", "time"):
@@ -1501,6 +1525,17 @@ def _read_frame(
         raise _undecodable(path) from None
 
 
+def _require_spooled_png(output: BinaryIO, size: int) -> None:
+    """Check the child's complete PNG without reading its payload into the server heap."""
+    start = output.tell()
+    if size <= len(_PNG_SIGNATURE) + len(_PNG_END) or output.read(len(_PNG_SIGNATURE)) != _PNG_SIGNATURE:
+        raise ValueError("not a PNG")
+    output.seek(start + size - len(_PNG_END))
+    if output.read(len(_PNG_END) + 1) != _PNG_END:
+        raise ValueError("a PNG that does not match its frame")
+    output.seek(start)
+
+
 def _decode_deadline(clock: Callable[[], float]) -> float:
     """When a decode must end: the request's deadline, else the request budget from now, less the delivery's time."""
     budget = request_budget.current()
@@ -1511,6 +1546,7 @@ def _decode_deadline(clock: Callable[[], float]) -> float:
 def _decode_in_child(
     spool, store: Path, suffix: str, request: ViewRequest, path: str,
     *, vault_root: Path | None = None, download_deadline: float | None = None,
+    download_output: BinaryIO | None = None,
     # Test seams: no product caller passes them; tests inject the clock and the process starter.
     clock: Callable[[], float] | None = None,
     start_process: Callable[..., subprocess.Popen] | None = None,
@@ -1543,12 +1579,13 @@ def _decode_in_child(
     try:
         spool.seek(0)
         try:
-            output = tempfile.TemporaryFile(dir=store)
+            output_file = (tempfile.TemporaryFile(dir=store) if download_output is None
+                           else nullcontext(download_output))
         except OSError as error:
             # A spool filesystem that cannot hold the decode's frame is the refusal the
             # personal path's failed read answers: the original cannot be shown now.
             raise artifact_recovery.RecoveryUnavailable from error
-        with output:
+        with output_file as output:
             if clock() >= deadline:
                 raise ImageViewError("IMAGE_TIMEOUT", "the image decode deadline has passed")
             try:
@@ -1593,7 +1630,7 @@ def _decode_in_child(
             if child.returncode != 0:
                 raise _undecodable(path)
             output.seek(0)
-            return _read_frame(output, path, request, refuse_later=True)
+            return _read_frame(output, path, request, refuse_later=True, keep_png_spooled=download_output is not None)
     except _FrameRefused as refused:
         frame = refused.frame
     finally:
@@ -1758,10 +1795,21 @@ def derivative_request(derivative: dict) -> ViewRequest:
     raise ImageViewError("DERIVATIVE_NO_BOX", "a derivative link names a region or a tile of the original")
 
 
+def derivative_spool(root: Path) -> BinaryIO:
+    """Open an unlinked file in the same disk-backed store as the decoder's output."""
+    from . import artifact_recovery, private_state
+
+    try:
+        return tempfile.TemporaryFile(dir=private_state.store(root, _SPOOL_STORE))
+    except OSError as error:
+        raise artifact_recovery.RecoveryUnavailable from error
+
+
 def render_derivative(
     root: Path, held, descriptor: dict, request: ViewRequest, deadline: float,
-) -> tuple[Part, str, str]:
-    """Cut a held original in the bounded decoder, then hash the PNG once for the header and receipt."""
+    output: BinaryIO,
+) -> tuple[Part, str, str, int]:
+    """Cut one box into a caller-owned spool positioned at the start of the PNG."""
     from . import artifact_recovery, private_state
 
     path = descriptor["path"]
@@ -1769,8 +1817,12 @@ def render_derivative(
     if held.held is None:
         raise artifact_recovery.RecoveryUnavailable
     store = private_state.store(root, _SPOOL_STORE)
-    rendered = _decode_in_child(held.held.stream, store, suffix, request, path, download_deadline=deadline)
-    import hashlib
-
-    part = rendered.parts[0]
-    return part, rendered.decoder, hashlib.sha256(part.data).hexdigest()
+    # Do not pass vault_root into the child refusal handler. A box refusal cannot mint an original's link.
+    rendered = _decode_in_child(
+        held.held.stream, store, suffix, request, path, download_deadline=deadline, download_output=output,
+    )
+    start = output.tell()
+    length = os.fstat(output.fileno()).st_size - start
+    digest = hashlib.file_digest(output, "sha256").hexdigest()
+    output.seek(start)
+    return rendered.parts[0], rendered.decoder, digest, length

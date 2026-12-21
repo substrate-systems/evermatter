@@ -29,7 +29,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, field
@@ -12930,6 +12930,51 @@ def append_frontmatter_list_item(text: str, key: str, value: str) -> str:
     except FrontmatterError:
         return text
     return candidate if after == {**before, key: [*items, value]} else text
+
+
+def set_frontmatter_entries(text: str, keys: Collection[str], values: Mapping[str, Any]) -> str | None:
+    """Return the page with its frontmatter entries for `keys` replaced by `values`, or None when that cannot be done.
+
+    Every byte outside those entries stays as it was, so a writer that owns a few keys leaves the rest of the page,
+    which other readers compare, exactly as they read it. The YAML parser reports the line on which each entry
+    starts, and an entry ends where the next one starts. A key in `keys` that `values` lacks loses its entry; the
+    entries of `values` follow the page's other entries. The result is accepted only when the strict frontmatter
+    parser reads it as the old mapping with exactly those entries changed. Otherwise (no frontmatter, unreadable
+    YAML, a flow mapping, or a layout that the edit cannot keep) this returns None.
+    """
+    match = _FM_PATTERN.match(text)
+    if match is None or not set(values) <= set(keys):
+        return None
+    block = match.group(1)
+    try:
+        before, _body, _raw = parse_frontmatter(text, strict=True)
+        root = yaml.compose(block)
+    except (FrontmatterError, yaml.YAMLError):
+        return None
+    if root is not None and (not isinstance(root, yaml.MappingNode) or root.flow_style):
+        return None
+    entries = [] if root is None else root.value
+    lines = block.splitlines(keepends=True)
+    dropped: set[int] = set()
+    for index, (name, _value) in enumerate(entries):
+        if isinstance(name, yaml.ScalarNode) and name.value in keys:
+            end = entries[index + 1][0].start_mark.line if index + 1 < len(entries) else len(lines)
+            dropped.update(range(name.start_mark.line, end))
+    patched = "".join(line for number, line in enumerate(lines) if number not in dropped)
+    newline = document_newline(text)
+    if not block.endswith("\n"):
+        patched = patched.removesuffix(newline)  # the closing fence supplies the last line's newline
+    if added := with_newline(serialize_frontmatter(dict(values)), newline):
+        patched = (patched + newline if patched and not patched.endswith("\n") else patched) + added
+        if block.endswith("\n"):
+            patched += newline
+    candidate = text[: match.start(1)] + patched + text[match.end(1) :]
+    try:
+        after, _body, _raw = parse_frontmatter(candidate, strict=True)
+    except FrontmatterError:
+        return None
+    expected = {key: value for key, value in before.items() if key not in keys} | dict(values)
+    return candidate if after == expected else None
 
 
 def _find_log_separator(log_text: str) -> tuple[int, str]:

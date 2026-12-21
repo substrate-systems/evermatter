@@ -3818,6 +3818,8 @@ class TermsRoutingAdvice:
         return None
 
     def inside(self) -> dict[str, Any]:
+        # Its one step only reads, so it may be skipped whole.
+        write_advice.stop_at_deadline()
         with call_spans.span("post_commit.records_routing"):
             routing, unverified = _routing_outcome(lambda: _records_routing_from_terms(
                 self.vault_root, self.terms, self.facets, require_visible_claims=True,

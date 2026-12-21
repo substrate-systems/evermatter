@@ -598,18 +598,14 @@ class ContextCatalogue:
         if conn is None or not wanted:
             return {}
         rows: dict[str, tuple[str, str | None, str]] = {}
-        for start in range(0, len(wanted), SQL_VARIABLE_CHUNK):
-            chunk = wanted[start : start + SQL_VARIABLE_CHUNK]
-            for path, skill, ref, lifecycle_class, skill_mode, signature in conn.execute(
-                "SELECT path, skill, ref, lifecycle_class, skill_mode, source_signature FROM entries "
-                f"WHERE skill != '' AND path IN ({', '.join('?' * len(chunk))}) "
-                "AND path NOT IN (SELECT path FROM pending)",
-                chunk,
-            ):
-                if signature == working_set_index._source_signature(self.vault_root / path):  # noqa: SLF001 - the signature the catalogue's own fold stored
-                    rows[str(path)] = (str(skill), ref, vault_skills.mode(
-                        str(skill_mode), None if lifecycle_class is None else str(lifecycle_class),
-                    ))
+        for path, skill, ref, lifecycle_class, skill_mode, signature in _selected(
+            conn, "SELECT path, skill, ref, lifecycle_class, skill_mode, source_signature FROM entries", "path", wanted,
+            where="skill != '' AND path NOT IN (SELECT path FROM pending)",
+        ):
+            if signature == working_set_index._source_signature(self.vault_root / path):  # noqa: SLF001 - the signature the catalogue's own fold stored
+                rows[str(path)] = (str(skill), ref, vault_skills.mode(
+                    str(skill_mode), None if lifecycle_class is None else str(lifecycle_class),
+                ))
         return rows
 
     def profile_ids(self) -> list[str]:
@@ -627,15 +623,9 @@ class ContextCatalogue:
             return None
         declared = (str(row[0]) for row in conn.execute("SELECT DISTINCT raw FROM declared_topics_raw"))
         values = [value for value in declared if accepts(value)]
-        paths: set[str] = set()
-        for start in range(0, len(values), SQL_VARIABLE_CHUNK):
-            chunk = values[start : start + SQL_VARIABLE_CHUNK]
-            paths.update(str(row[0]) for row in conn.execute(
-                "SELECT e.path FROM declared_topics_raw t JOIN entries e ON e.entry_id = t.entry_id "
-                f"WHERE t.raw IN ({', '.join('?' * len(chunk))})",
-                chunk,
-            ))
-        return paths
+        return {str(row[0]) for row in _selected(
+            conn, "SELECT e.path FROM declared_topics_raw t JOIN entries e ON e.entry_id = t.entry_id", "t.raw", values,
+        )}
 
     def reached_ids(self, kind: str, match: str) -> list[str]:
         """The ids of the entries one carrier reaches: a project key, a folder (by `folder_reaches`) or a tag form."""
@@ -982,20 +972,10 @@ def _grouped(
     conn: sqlite3.Connection, table: str, column: str, ids: list[str] | None = None, *, yielding: bool = False
 ) -> dict[str, tuple[str, ...]]:
     out: dict[str, list[str]] = {}
-    if ids is None:
-        rows: Iterable[tuple[str, str]] = _scanned(
-            conn.execute(f"SELECT entry_id, {column} FROM {table} ORDER BY entry_id, {column}"), yielding
-        )
-    else:
-        rows = (
-            row
-            for start in range(0, len(ids), SQL_VARIABLE_CHUNK)
-            for row in conn.execute(
-                f"SELECT entry_id, {column} FROM {table} WHERE entry_id IN "
-                f"({', '.join('?' * len(ids[start : start + SQL_VARIABLE_CHUNK]))}) ORDER BY entry_id, {column}",
-                ids[start : start + SQL_VARIABLE_CHUNK],
-            )
-        )
+    rows = _selected(
+        conn, f"SELECT entry_id, {column} FROM {table}", "entry_id", ids,
+        yielding=yielding, order_by=("entry_id", column),
+    )
     for entry_id, value in rows:
         out.setdefault(entry_id, []).append(value)
     return {entry_id: tuple(values) for entry_id, values in out.items()}
@@ -1022,18 +1002,7 @@ def _load(
         # Streamed, so a pause between batches also covers the entries built from the rows before it.
         rows = _scanned(conn.execute(sql + " ORDER BY entry_id", () if kind is None else (kind,)), yielding)
     else:
-        rows = sorted(
-            (
-                row
-                for start in range(0, len(ids), SQL_VARIABLE_CHUNK)
-                for row in conn.execute(
-                    f"SELECT {', '.join(columns)} FROM entries WHERE entry_id IN "
-                    f"({', '.join('?' * len(ids[start : start + SQL_VARIABLE_CHUNK]))})",
-                    ids[start : start + SQL_VARIABLE_CHUNK],
-                )
-            ),
-            key=lambda row: row[0],
-        )
+        rows = sorted(_selected(conn, f"SELECT {', '.join(columns)} FROM entries", "entry_id", ids), key=lambda row: row[0])
     out = []
     for row in rows:
         values = dict(zip(columns, row, strict=True))
@@ -1766,19 +1735,24 @@ def _stored(conn: sqlite3.Connection, ids: list[str] | None = None, *, yielding:
 
 
 def _selected(
-    conn: sqlite3.Connection, sql: str, column: str, keys: list[str] | None, *, yielding: bool = False
+    conn: sqlite3.Connection, sql: str, column: str, keys: list[str] | None, *, yielding: bool = False,
+    where: str = "", order_by: tuple[str, ...] = (),
 ) -> Iterable[tuple[Any, ...]]:
     """The rows of `sql`, a query with no WHERE clause; only those whose `column` is in `keys` when given.
 
+    `where`, a fixed condition with no parameters, narrows every read. `order_by`, column names, orders the whole
+    read, or each chunk of `keys` (the order within one key holds).
     `yielding` pauses a read of the whole table for a request in flight (`_scanned`).
     """
+    narrowed = f" AND ({where})" if where else ""
+    ordered = f" ORDER BY {', '.join(order_by)}" if order_by else ""
     if keys is None:
-        return _scanned(conn.execute(sql), yielding)
+        return _scanned(conn.execute(f"{sql}{f' WHERE ({where})' if where else ''}{ordered}"), yielding)
     return [
         row
         for start in range(0, len(keys), SQL_VARIABLE_CHUNK)
         for row in conn.execute(
-            f"{sql} WHERE {column} IN ({', '.join('?' * len(keys[start : start + SQL_VARIABLE_CHUNK]))})",
+            f"{sql} WHERE {column} IN ({', '.join('?' * len(keys[start : start + SQL_VARIABLE_CHUNK]))}){narrowed}{ordered}",
             keys[start : start + SQL_VARIABLE_CHUNK],
         )
     ]

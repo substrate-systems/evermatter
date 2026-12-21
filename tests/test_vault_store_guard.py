@@ -74,6 +74,35 @@ class _Checkpoint(request_budget.ReadCheckpoint):
         super().__init__(request_budget.RequestBudget(seconds=60), bound_store_reads=True)
 
 
+def test_one_read_lends_its_reader_again_and_the_reader_sees_the_latest_commit(tmp_path):
+    """Defect: each lend of one read paid a fresh open, or a reader lent again kept its earlier lend's snapshot."""
+    path = tmp_path / "collections.sqlite"
+    store_writer = connection.open_writer(path, lease_check=lambda: True)
+    try:
+        with connection.read_readers():
+            with connection._budgeted_reader(path, head=False, oldest=0, checkpoint=_Checkpoint()) as first:
+                before = first.execute("SELECT count(*) FROM store_meta").fetchone()[0]
+            store_writer.connection.execute("INSERT INTO store_meta(key, value) VALUES ('a_later_commit', '1')")
+            with connection._budgeted_reader(path, head=False, oldest=0, checkpoint=_Checkpoint()) as second:
+                after = second.execute("SELECT count(*) FROM store_meta").fetchone()[0]
+        assert second is first
+        assert after == before + 1
+        with pytest.raises(sqlite3.ProgrammingError):
+            first.execute("SELECT 1")  # the read closed it as it ended
+    finally:
+        store_writer.close()
+
+
+def test_a_reader_left_with_a_governed_view_bound_is_not_lent_again(empty_store):
+    """Defect: a borrower that left its caller's admitted view bound handed that view to the read's next lend."""
+    with connection.read_readers():
+        with connection._budgeted_reader(empty_store, head=False, oldest=0, checkpoint=_Checkpoint()) as first:
+            governed_views.bind(first, object())
+        with connection._budgeted_reader(empty_store, head=False, oldest=0, checkpoint=_Checkpoint()) as second:
+            assert governed_views.bound(second) is None
+    assert second is not first
+
+
 def test_a_catalogue_query_under_a_request_budget_answers_on_a_guarded_reader(stored, writer):  # noqa: F811
     """Defect: the guard refuses the lock-wait setting that a budgeted catalogue query makes, so the read answers stale."""
     commit(writer, {OPEN: page("title: Open\ntype: note\n")})

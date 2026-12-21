@@ -430,6 +430,36 @@ def test_the_translations_carry_upload_to_the_leaf(upload_env):  # noqa: F811
     assert leaf == "preserve_artifacts" and arguments["upload"] == {"path": "/data/x.bin", "filename": "y.bin"}
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments", "inline"),
+    [("save_source", {"title": "Notes", "source_kind": "session"}, ["`content`"]),
+     ("save_evidence", {"scope": "Test", "category": "Audio"}, ["`text`", "`name`"])],
+    ids=["source", "evidence"],
+)
+def test_a_file_path_over_a_connection_without_a_web_session_names_the_inline_argument(
+        upload_env, monkeypatch, tmp_path, tool, arguments, inline):  # noqa: F811
+    """Defect: the refusal told an agent on a local connection to switch connections, which it cannot do, so it
+    gave up and the text of a file it could have sent inline was lost."""
+    file = tmp_path / "notes.txt"
+    file.write_text("plain notes\n")
+    before = sorted(path for path in upload_env[0].rglob("*") if path.is_file())
+
+    async def call():
+        client = _mcp_client(upload_env, monkeypatch, tmp_path)
+        # A local (stdio) caller carries no HTTP session.
+        monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: principal.owner_principal(surface="mcp"))
+        async with client:
+            return await _reply(client, tool, {**arguments, "upload": {"path": str(file)}})
+    reply = asyncio.run(call())
+
+    text = reply["error"]["message"]
+    assert reply["error"]["code"] == "UPLOAD_HANDOFF_UNAVAILABLE"
+    assert "cannot take a file by its path" in text and all(argument in text for argument in inline)
+    assert "binary file cannot be kept" in text and "Nothing was saved" in text and "personal HTTP MCP" not in text
+    assert "capture_source" not in text and "preserve_artifacts" not in text
+    assert sorted(path for path in upload_env[0].rglob("*") if path.is_file()) == before
+
+
 def _invoke_upload_save(upload_env, which, source_schema=None, **arguments):  # noqa: F811
     """One save with `upload` through `invoke_command` under a shared implicit retry scope."""
     vault, who, *_ = upload_env

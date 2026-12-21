@@ -19,7 +19,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import media_store, mode
+from . import disk_report, media_store, mode
 from .originals import OriginalSnapshot
 
 log = logging.getLogger(__name__)
@@ -123,8 +123,9 @@ class _Restore:
                 waits += 1
                 continue
             except media_store.HydrationSpaceRefused as error:
-                # The space refusal itself, with its figures, not the busy code that inline callers retry on.
-                raise error.refusal from None
+                # The space refusal itself, with its figures, not the busy code that inline callers retry on. It is
+                # explained here, with no lock held, so it says whether waiting helps and wakes the eviction worker.
+                raise disk_report.explain_refusal(error.refusal) from None
             break
         # Timed from the first byte, as the live rate in `answer` is: a restore's fixed start cost is not transfer.
         if hydrated and self._timed_bytes() and self.first_byte is not None:

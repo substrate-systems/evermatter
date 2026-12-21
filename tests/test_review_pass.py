@@ -25,6 +25,7 @@ from evermatter import (
     due_state,
     find,
     foreground_priority,
+    request_budget,
     review_pass,
     review_state,
     writer_lease,
@@ -643,6 +644,152 @@ def test_an_unknown_id_is_refused_without_an_audit(
 
     assert refused.value.code == "ITEM_NOT_FOUND"
     assert len(passes.runs) == ran
+
+
+#: A prediction past its date: a page-level item that the due-state projection names.
+FORECAST = "## Prediction\n\n- id: p1\n- check_by: 2026-01-01\n\nThe queue drains.\n"
+
+
+@contextmanager
+def _corpus_parse_that_cannot_finish(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple]]:
+    """Run a call whose whole-corpus parse runs until the call's deadline; yield the parses it started.
+
+    The budget leaves the lookup two seconds: a large corpus on a starved host takes longer than any
+    deadline, and a small fixture needs a parse that does the same.
+    """
+    started: list[tuple] = []
+    real = audit._parse_all
+
+    def parse(*args, **kwargs):
+        if request_budget.current() is None:
+            return real(*args, **kwargs)  # the refresh worker has no deadline
+        started.append(args)
+        while True:
+            request_budget.checkpoint()
+            time.sleep(0.02)
+
+    monkeypatch.setattr(audit, "_parse_all", parse)
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=7.0))
+    try:
+        yield started
+    finally:
+        request_budget.reset_current(token)
+
+
+def _open_item(vault: Path, surface: str, ref: str) -> dict:
+    """Open one review item on the review surface or as the curation work item's first step."""
+    if surface == "review_memory":
+        return writer_lease.invoke_command(_command("review_memory"), vault, mode="item", ref=ref)
+    return writer_lease.invoke_command(
+        _command("maintain_memory"), vault,
+        mode="curation", curation_action="work-item", review_ref=ref,
+    )
+
+
+@pytest.mark.parametrize("surface", ["review_memory", "curation_work_item"])
+def test_a_page_level_ref_opens_from_its_page_when_no_pass_is_held(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, surface: str
+) -> None:
+    """With no held pass a lookup parsed the whole corpus, and a large corpus never finished: the
+    item stayed unreachable for as long as the next pass was far off, while its page was one read."""
+    forecast = _note(vault, "forecast", FORECAST)
+    _unlinked_notes(vault, 3)
+    _serve(vault, warm_managed_cell)
+    with request_scope(OWNER):
+        ref = next(
+            item for item in _list(vault)["items"]
+            if item["path"] == forecast and item["categories"] == ["prediction_window"]
+        )["ref"]
+        with _corpus_parse_that_cannot_finish(monkeypatch) as parses:
+            opened = _open_item(vault, surface, ref)
+
+    assert parses == []
+    assert forecast in json.dumps(opened)
+
+
+@pytest.mark.parametrize("surface", ["review_memory", "curation_work_item"])
+def test_a_restricted_caller_gets_the_answer_it_got_before_for_a_page_it_may_not_see(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, surface: str
+) -> None:
+    """The page's own check must not tell a caller that a page it may not see exists, or what it holds:
+    the answer is the one of a ref that names nothing, and the one the whole-vault lookup gave."""
+    from evermatter import attention
+
+    withheld = _note(vault, "withheld-forecast", FORECAST)
+    _serve(vault, warm_managed_cell)
+    _withhold_from(vault, "client-a")
+    with request_scope(OWNER):
+        ref = next(item for item in _list(vault)["items"] if item["path"] == withheld)["ref"]
+    unknown = review_state.review_ref("0" * 24)
+
+    def refusal(asked: str) -> tuple[str, str]:
+        with request_scope(CLIENT), pytest.raises((OpError, ValueError)) as refused:
+            _open_item(vault, surface, asked)
+        return type(refused.value).__name__, str(refused.value).replace(asked, "<ref>")
+
+    with_the_page_check = refusal(ref)
+    monkeypatch.setattr(attention, "_item_from_projection", lambda *args, **kwargs: None)
+    before = refusal(ref)
+
+    assert with_the_page_check == before == refusal(unknown)
+
+
+@pytest.mark.parametrize("ended", ["failed", "abandoned"])
+def test_a_lookup_cut_short_says_how_the_last_pass_ended_and_when_the_next_may_start(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, passes: _Passes, ended: str
+) -> None:
+    """A lookup that no held pass answered asked its caller to retry "shortly" while the next pass
+    was hours away, so a caller retried for nothing. It now names the pass and the wait."""
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "1000")
+    debt = _unlinked_notes(vault, 3)[0]
+    _serve(vault, warm_managed_cell)
+    with request_scope(OWNER):
+        ref = _item(_list(vault), debt)["ref"]
+    if ended == "failed":
+        passes.fail_in_worker = True
+    else:
+        monkeypatch.setenv("EVERMATTER_REVIEW_PASS_LIMIT_SECONDS", "0.2")
+        passes.delay = 0.6
+    review_pass.start(vault)
+    _wait_for(lambda: review_pass.status(vault).state == ended)
+    passes.delay = 0.0
+
+    with request_scope(OWNER), _corpus_parse_that_cannot_finish(monkeypatch):
+        with pytest.raises(OpError) as refused:
+            _open_item(vault, "review_memory", ref)
+
+    pass_state = refused.value.details["diagnostics"]["review_pass"]
+    assert refused.value.code == "REVIEW_QUEUES_WARMING"
+    assert pass_state["state"] == ended
+    assert pass_state["next_pass_in_seconds"] > 600
+    assert "next_pass_at" in pass_state
+    assert "retry_after_ms" not in refused.value.details
+    assert "shortly" not in str(refused.value).lower()
+    assert "can start in about" in refused.value.details["user_summary"]
+
+
+def test_a_lookup_cut_short_while_a_pass_runs_asks_for_a_retry(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, passes: _Passes
+) -> None:
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    debt = _unlinked_notes(vault, 3)[0]
+    _serve(vault, warm_managed_cell)
+    with request_scope(OWNER):
+        ref = _item(_list(vault), debt)["ref"]
+    passes.delay = 4.0
+    review_pass.start(vault)
+    _wait_for(lambda: review_pass.status(vault).state == "running")
+
+    with request_scope(OWNER), _corpus_parse_that_cannot_finish(monkeypatch):
+        with pytest.raises(OpError) as refused:
+            _open_item(vault, "review_memory", ref)
+
+    pass_state = refused.value.details["diagnostics"]["review_pass"]
+    assert refused.value.code == "REVIEW_QUEUES_WARMING"
+    assert pass_state["state"] == "running"
+    assert pass_state["running_for_seconds"] >= 0
+    assert refused.value.details["retry_after_ms"] > 0
 
 
 def test_a_pass_waits_for_a_request_in_flight_and_finds_what_an_undisturbed_pass_finds(
