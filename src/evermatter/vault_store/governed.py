@@ -292,25 +292,33 @@ def recovery_turns(
                 m["event_id"], m["guard_id"], m["operation_nonce"], m["event_id"] + ":committed",
             )}
             proof = receipts.RecoveryEvidence(root, wanted)
-            # Cheap parts can share a turn. Sleeping after each one delays an already embedded page.
-            deadline = time.monotonic() + projector.HOLD_BUDGET_SECONDS
-            for _ in proof.prepare():
-                if stop.is_set():
-                    return
-                if time.monotonic() >= deadline:
-                    yield True
-                    deadline = time.monotonic() + projector.HOLD_BUDGET_SECONDS
-            pending = _classified(lifecycle.pending_recoveries(root, ready, proof), ready, park)
-            group = list(islice(pending, limit))
-            while group and not stop.is_set():
-                try:
+            try:
+                # Cheap parts can share a turn. Sleeping after each one delays an already embedded page.
+                deadline = time.monotonic() + projector.HOLD_BUDGET_SECONDS
+                for _ in proof.prepare():
+                    if stop.is_set():
+                        return
+                    if time.monotonic() >= deadline:
+                        yield True
+                        deadline = time.monotonic() + projector.HOLD_BUDGET_SECONDS
+                pending = _classified(lifecycle.pending_recoveries(root, ready, proof), ready, park)
+                group = list(islice(pending, limit))
+                while group and not stop.is_set():
                     completed = settle(group, proof)
-                except (projector.BoundaryBusy, projector.StoreNotServed):
-                    break  # The markers stay staged for the next sweep.
-                if not completed:
-                    break
-                group = group[completed:] or list(islice(pending, limit))
-                yield True
+                    if not completed:
+                        break
+                    group = group[completed:] or list(islice(pending, limit))
+                    yield True
+            except receipts.RecoveryChanged:
+                raise  # A concurrent receipt is ordinary traffic: the caller retries soon, with its own bound.
+            except Exception as error:  # noqa: BLE001 - parks, then raises all but a busy store, which only waits
+                # An error that ends the proof parks no page of its own (`_classified` parks only the pages that
+                # the proof judged), so each idle poll would build the whole proof again. Park the pages it was for.
+                for path, _ in ready:
+                    park(path)
+                if not isinstance(error, (projector.BoundaryBusy, projector.StoreNotServed)):
+                    raise
+                # The markers stay staged until their park ends.
             del proof
         yield False
 

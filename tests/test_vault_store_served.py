@@ -3921,6 +3921,45 @@ def test_a_recovery_only_reconcile_can_settle_is_not_proven_again_at_every_sweep
     assert len(proofs) == 2
 
 
+def test_an_error_that_ends_the_recovery_proof_is_not_retried_at_every_sweep(stored, service, monkeypatch):
+    """Defect: an error that ended the proof itself, as a conflict copy of the receipts does, parked no page, so
+    every idle poll read and verified the whole receipt history again for the same staged recovery."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    from evermatter.governance import receipts
+    from evermatter.vault_store import governed
+
+    install_encoder(monkeypatch)
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    [item] = tombstones(stored)[0]["manifest"]
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    catch_up(stored)
+    proofs = []
+    prove = receipts.RecoveryEvidence.__init__
+
+    def counted(self, *args, **kwargs):
+        proofs.append(1)
+        prove(self, *args, **kwargs)
+
+    monkeypatch.setattr(receipts.RecoveryEvidence, "__init__", counted)
+    monkeypatch.setattr(receipts, "_conflicted_evidence", lambda _directory: True)
+    parked: dict = {}
+    sweeps, failures = 5, 0
+    for _ in range(sweeps):
+        try:
+            for more in governed.recovery_turns(stored, threading.Event(), 8, parked):
+                if not more:
+                    break  # a whole sweep finished
+        except receipts.ReceiptError:
+            failures += 1
+    assert (len(proofs), failures) == (1, 1), f"{sweeps} sweeps built {len(proofs)} proofs"
+    assert lifecycle.is_tombstoned(stored, BETA)
+
+
 def test_a_hold_that_lapses_between_the_recovery_record_and_its_terminal_still_serves_the_page(
     stored, service, monkeypatch
 ):
