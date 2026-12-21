@@ -61,8 +61,8 @@ The `antigravity` edition SHALL carry a level-neutral activation text, generated
 - **THEN** the turn sees the activation text through the rule, and the root conversation's Stop records one turn mark
 
 #### Scenario: A person who saved off
-- **WHEN** the saved level is `off` and the person asks a work question without asking for memory
-- **THEN** the agent neither recalls nor saves
+- **WHEN** the saved level is `off` and, on a fresh conversation's first turn, the person asks a work question without asking for memory
+- **THEN** the agent may call `read_instructions`, and neither recalls nor saves
 
 #### Scenario: A subagent's save
 - **WHEN** a subagent saves through an Evermatter tool
