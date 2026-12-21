@@ -48,6 +48,7 @@ from . import (
     extract,
     extraction_parts,
     foreground_activity,
+    foreground_priority,
     graph_sync,
     index_sync,
     media_brakes,
@@ -3823,11 +3824,18 @@ class MediaWorker:
             return False
         return self._store.finalize_result(result, requeue_remaining=True, keep_ocr=True)
 
-    def scan_pending(self) -> int:
-        """Restart recovery: re-enqueue pending OCR + CLIP-index un-indexed images."""
+    def scan_pending(self, stop: threading.Event | None = None) -> int:
+        """Restart recovery: re-enqueue pending OCR + CLIP-index un-indexed images.
+
+        ``stop`` is the runtime's shutdown: it ends the two walks between two files.
+        """
         from . import media_store
 
-        queued = media_store.enqueue_offloads(self._vault_root) + self._scan_pending_ocr() + self._scan_unindexed_images()
+        queued = media_store.enqueue_offloads(self._vault_root)
+        # The walks cover every managed file and every unplaced original: as a bulk pass their per-file
+        # yields park for a recall in flight. The offload queue, eviction and drain keep their own passes.
+        with foreground_priority.bulk(stop=stop):
+            queued += self._scan_pending_ocr() + self._scan_unindexed_images()
         media_store.evict_to_target(self._vault_root)
         _drain(self._vault_root)
         return queued
@@ -3842,7 +3850,8 @@ class MediaWorker:
         n = 0
         skipped_strays = 0
         pending_parents: dict[str, bool] = {}  # insertion-ordered dedup
-        for sidecar in iter_kb_files(kb):
+        # A request runs ahead of each file when the start-up scan runs as a bulk pass.
+        for sidecar in foreground_priority.yielding_in_bulk(iter_kb_files(kb)):
             if sidecar.suffix.lower() != ".md":
                 continue
             if not self._is_automatic_media_sidecar(sidecar):
@@ -3936,7 +3945,7 @@ class MediaWorker:
         from . import media_processing
 
         unplaced = (item.path for item in media_processing.unplaced_originals(self._vault_root))
-        for f in chain(iter_kb_files(kb), unplaced):
+        for f in foreground_priority.yielding_in_bulk(chain(iter_kb_files(kb), unplaced)):
             mt = extract.media_type_for(f)
             if mt not in media_types.VISUAL_KINDS:
                 continue

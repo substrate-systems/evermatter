@@ -2180,6 +2180,9 @@ def test_a_job_ledger_domain_that_another_holder_keeps_past_the_mutation_timeout
         media_worker.MediaWorker, "present_runtime_requeue", present_once_another_holder_keeps_the_domain
     )
     monkeypatch.setattr(media_jobs.MediaJobStore, "requeue_runtime_block", requeue_and_note_a_refusal)
+    # The start-up scan yields to the held domain, which counts as foreground, and the domain is held until
+    # the start returns: the scan would only lengthen the hold that this test times.
+    monkeypatch.setattr(media_worker.MediaWorker, "scan_pending", lambda _worker, stop=None: 0)
     monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     worker = None
     try:
