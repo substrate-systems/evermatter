@@ -22,6 +22,7 @@ from . import (
     call_spans,
     capabilities,
     collection_claims,
+    collection_profiles,
     context_refs,
     find_corpus,
     freshness,
@@ -63,6 +64,20 @@ _MAX_LINK_INDEX_ENTRY_BYTES = 256 * 1024
 _PRESENTATION_FINDING_LIMIT = 128
 #: Held references are a route back to a blocked candidate, not a listing of one.
 _HELD_REFERENCE_LIMIT = 20
+_OBSERVATION_REFERENCE_LIMIT = 20
+#: Why coverage is unknown, and what ends it. A recompute ends an incomplete
+#: projection by itself; only the owner's declaration ends the other one.
+_UNKNOWN_COVERAGE = {
+    "no_declaration": {
+        "reason": "no_declaration",
+        "next_action": (
+            "When pages feed this collection, propose `claims.match` to the owner, with the "
+            "type, category, project or page tags that those pages carry. Until it is declared, "
+            "no page is compared with this collection."
+        ),
+    },
+    "incomplete": {"reason": "incomplete"},
+}
 MAX_DERIVED_VALUES = 12  # PROVISIONAL
 MIN_CLAIM_TERMS = 2  # PROVISIONAL
 _CLAIM_LISTS = frozenset({"tags", "terms", "entity_types", "evidence_kinds"})
@@ -905,7 +920,10 @@ def _validate_record_inspection(payload: Mapping[str, Any]) -> dict[str, Any] | 
 
 def _inspection_coverage(value: Any) -> dict[str, Any] | None:
     """Rebuild the coverage block; a reference names a candidate, never its values."""
-    if not isinstance(value, Mapping) or set(value) != {
+    if not isinstance(value, Mapping):
+        return None
+    explained = {key: value[key] for key in ("reason", "next_action") if key in value}
+    if set(value) - set(explained) != {
         "committed",
         "held",
         "held_refs",
@@ -931,17 +949,12 @@ def _inspection_coverage(value: Any) -> dict[str, Any] | None:
         or not isinstance(references, list)
         or len(references) > _HELD_REFERENCE_LIMIT
         or len(references) > held
-        or type(unreflected) is not int
-        or unreflected < 0
-        or type(pending) is not int
-        or pending < 0
-        or not isinstance(unreflected_refs, list)
-        or not isinstance(pending_refs, list)
-        or len(unreflected_refs) > 20
-        or len(pending_refs) > 20
-        or len(unreflected_refs) > unreflected
-        or len(pending_refs) > pending
+        or not _observation_count(unreflected, unreflected_refs)
+        or not _observation_count(pending, pending_refs)
         or value.get("state") not in {"complete", "partial", "blocked", "unknown"}
+        # Only an unknown state is explained, and only by what `observation_coverage` says.
+        or explained
+        not in (_UNKNOWN_COVERAGE.values() if value["state"] == "unknown" else ({},))
         or not all(
             context_refs.parse_ref(ref) is not None and len(ref) <= 256
             for ref in [*unreflected_refs, *pending_refs]
@@ -985,7 +998,17 @@ def _inspection_coverage(value: Any) -> dict[str, Any] | None:
         "pending": pending,
         "pending_refs": list(pending_refs),
         "state": value["state"],
+        **explained,
     }
+
+
+def _observation_count(count: Any, references: Any) -> bool:
+    """Whether a count and its references fit each other; an unknown count is null, never 0."""
+    return (
+        isinstance(references, list)
+        and len(references) <= _OBSERVATION_REFERENCE_LIMIT
+        and (count is None or (type(count) is int and count >= len(references)))
+    )
 
 
 egress.register_projector(
@@ -2713,6 +2736,46 @@ def inspect_collection(
     return projected
 
 
+def observation_coverage(
+    manifest: collections.CollectionManifest,
+    observations: Mapping[str, Any],
+    *,
+    held: int,
+    readable: bool = True,
+) -> dict[str, Any]:
+    """The coverage state, and the observations that still wait for a row.
+
+    The one builder for a collection kept in files and for one kept in the
+    store. No page is compared with a Records collection that declares no
+    `claims.match`, and an incomplete projection or an unreadable item set may
+    miss a page, so none of them has a count: each is null, also while held
+    candidates block the collection. Planning is never compared with pages, so
+    it needs no declaration and no page waits for it.
+    """
+    compared = manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name
+    unknown = (
+        "no_declaration"
+        if compared and not manifest.claim_match
+        else None
+        if readable and (not compared or observations["complete"] is True)
+        else "incomplete"
+    )
+    unreflected, pending = list(observations["unreflected"]), list(observations["pending"])
+    state = (
+        "blocked"
+        if held
+        else "unknown" if unknown else "partial" if unreflected else "complete"
+    )
+    return {
+        "unreflected": None if unknown else len(unreflected),
+        "unreflected_refs": unreflected[:_OBSERVATION_REFERENCE_LIMIT],
+        "pending": None if unknown else len(pending),
+        "pending_refs": pending[:_OBSERVATION_REFERENCE_LIMIT],
+        "state": state,
+        **(_UNKNOWN_COVERAGE[unknown] if state == "unknown" else {}),
+    }
+
+
 def _collection_coverage(
     root: Path,
     manifest: collections.CollectionManifest,
@@ -2737,23 +2800,12 @@ def _collection_coverage(
         observations = due_state.collection_observation_coverage(
             root, str(manifest.path), authorize_path=authorize
         )
-    unreflected_refs = list(observations["unreflected"])
-    pending_refs = list(observations["pending"])
-    state = (
-        "blocked"
-        if census.held
-        else (
-            "unknown"
-            if committed is None or observations["complete"] is not True
-            else ("partial" if unreflected_refs else "complete")
-        )
-    )
     coverage: dict[str, Any] = {
         "committed": committed,
         "held": census.held,
-        "unreflected": len(unreflected_refs),
-        "pending": len(pending_refs),
-        "state": state,
+        **observation_coverage(
+            manifest, observations, held=census.held, readable=committed is not None
+        ),
     }
     if references:
         coverage["unreadable"] = census.unreadable
@@ -2766,8 +2818,6 @@ def _collection_coverage(
             }
             for candidate in census.candidates[:_HELD_REFERENCE_LIMIT]
         ]
-        coverage["unreflected_refs"] = unreflected_refs[:20]
-        coverage["pending_refs"] = pending_refs[:20]
     return coverage
 
 
@@ -2832,10 +2882,11 @@ def _inventory_coverage(
     observations: Mapping[str, Any] | None = None,
     writer: Any,
 ) -> tuple[dict[str, Any], Any, frozenset[str]]:
-    """Inventory-grade coverage: counts only, and `None` when items are unreadable.
+    """Inventory-grade coverage: counts only, and `None` for a count nothing can prove.
 
-    A collection this sweep cannot read has no honest committed count, and zero
-    would claim one. Absent is not an option here because every row carries the
+    A collection this sweep cannot read has no honest committed count, and
+    `observation_coverage` says when the unreflected one is unknown; zero would
+    claim either. Absent is not an option here because every row carries the
     same keys, so the hole is named rather than filled.
 
     ``writer`` is the collection's selected store writer, already resolved by the caller; `None` means a file collection.
@@ -2851,8 +2902,9 @@ def _inventory_coverage(
             observations = due_state.collection_observation_coverage(
                 root, str(manifest.path), authorize_path=authorize
             )
+        waiting = observation_coverage(manifest, observations, held=held)
         return {"committed": committed, "held": held,
-                "unreflected": len(observations["unreflected"])}, selection, frozenset()
+                "unreflected": waiting["unreflected"]}, selection, frozenset()
     snapshot = None
     try:
         snapshot = record_formats.load_adapter(root, manifest, authorize_path=authorize).read()

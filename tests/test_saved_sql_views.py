@@ -952,7 +952,8 @@ def test_five_saved_views_with_long_descriptions_never_crowd_the_newest_rows_out
     for name in names:
         call(store, action="save_view", collection=ledgers.LEDGER, name=name, description=LONG,
              sql=f'SELECT label, amount * 60 AS minutes FROM "ref:{ledgers.LEDGER}"')
-    block = _activate(store.root, turn=ledgers.TURN, max_chars=4000)["subject_records"]
+    # Room for the newest rows with their ages and ids, and for all five descriptions beside them.
+    block = _activate(store.root, turn=ledgers.TURN, max_chars=5000)["subject_records"]
     [entry] = block["entries"]
     assert entry["state"] == "ready" and [row["values"]["note"] for row in entry["newest"]] == [
         "train tickets", "amount to confirm", "lunch"]

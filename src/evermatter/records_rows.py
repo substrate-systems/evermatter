@@ -85,7 +85,7 @@ class Row(NamedTuple):
     """One row as served: its natural key or its record ref, its last write time, its readable values in order.
 
     ``id`` is the row id that `query_records` returns and `edit_record` accepts. Only a caller who may edit the row
-    whole gets one: the unrestricted owner (`_edits_whole`), on a store row that carries its age or a versioned file
+    whole gets one: the unrestricted owner (`edits_whole`), on a store row that carries its age or a versioned file
     row; else None, and a derived or dataset row has none. ``basis`` is `row_ages.AT_OR_BEFORE`
     when ``changed`` only bounds the last change from above (a legacy row), else None. ``key_values`` holds the key's
     parts by field, so a date that only the key shows gets its date-passed note; a row shown by its ref holds none.
@@ -121,7 +121,8 @@ class Read:
     #: Why the rows carry no `changed`: `AGES_WITHHELD`, `AGES_LINK_HELD` or `AGES_UNKNOWN`; None when each row carries
     #: its own.
     ages: str | None = None
-    #: The shown fields typed `date`, which the date-passed note reads.
+    #: Every field the caller may read that is typed `date`, shown or not, the key's included. The date-passed note
+    #: reads it against the values a row shows.
     dates: frozenset[str] = frozenset()
     #: The read's columns in the order its query selects them, so a call can repeat them.
     select: tuple[str, ...] = ()
@@ -223,7 +224,7 @@ def _ages_held(session, lookup) -> str | None:
     return None
 
 
-def _edits_whole(vault_root: Path) -> bool:
+def edits_whole(vault_root: Path) -> bool:
     """Whether a served row may carry its edit id for this caller: only the unrestricted owner, with RAW authority on a
     connection that no connector boundary limits (`egress.caller_restricted`).
 
@@ -244,9 +245,9 @@ def _aged(session, lookup, rows: list[Row], row_ids, *, whole: bool) -> tuple[Ro
     """
     if not whole:
         return tuple(rows)
-    ages = row_ages.by_row_id(session.connection, lookup.collection_id, row_ids)
-    # Not `plan.owner`: the owner through a limiting connector reads whole rows but may not edit them (`_edits_whole`).
-    editable = _edits_whole(session.vault_root)
+    ages = row_ages.by_row_id(session.connection, row_ids)
+    # Not `plan.owner`: the owner through a limiting connector reads whole rows but may not edit them (`edits_whole`).
+    editable = edits_whole(session.vault_root)
     out = []
     for row, row_id in zip(rows, row_ids, strict=True):
         age = ages.get(row_id)
@@ -426,8 +427,8 @@ def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds
     natural = manifest.schema.natural_key
     key_parts = () if any(_is_link(manifest.schema.fields[name]) for name in natural) else tuple(natural)
     shown, fields_left = _shown(manifest, None, key_parts)
-    # A file row's version hashes its stored bytes (`_edits_whole`). A dataset row has none, so `row_id` gives it no id.
-    editable = _edits_whole(vault_root)
+    # A file row's version hashes its stored bytes (`edits_whole`). A dataset row has none, so `row_id` gives it no id.
+    editable = edits_whole(vault_root)
     served = []
     for record in result.rows:
         # A part the caller may not read is absent from the row, so the key is shown only when every part is there.
