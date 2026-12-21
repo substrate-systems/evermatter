@@ -776,3 +776,30 @@ def test_a_catalogue_read_the_deadline_stops_cuts_the_value_lane_and_raises_noth
     hits = _paths(response["hits"])
     assert "Knowledge Base/Notes/shared/ledger.md" in hits, "the lane's stop cost the page hits the call held"
     assert result.path not in hits, "only the value lane finds this dataset"
+
+
+def test_a_search_while_a_managed_service_builds_its_private_path_check_keeps_its_page_hits(vault, monkeypatch):
+    # A started or promoted service builds the private-identity inventory in the background, and
+    # every card read checks it. The value lane must answer warming at once: waiting on the build
+    # spends the request's budget, and the refusal at its end refused the whole search.
+    from evermatter import readiness, reserved_paths
+
+    result = _preserve(vault, "supplier-profile.json", PROFILE)
+    _note(vault, "supplier.md", f"Brightwater Haulage pays into {ACCOUNT}.", updated="2026-01-01", number=1)
+    _find(vault, "Brightwater Haulage")  # warm the recall index while the inventory may still build inline
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda vault_root: None)
+    monkeypatch.setattr(reserved_paths, "identity_catalogue_ready", lambda vault_root: False)
+    reserved_paths._BASELINE_IDENTITY_CATALOGUES.clear()
+    dataset_values._CARDS.clear()
+
+    started = time.monotonic()
+    with request_budget.bound_to(4.0):
+        reply = _find_response(vault, "Brightwater Haulage")
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 2.0, f"the search waited {elapsed:.1f} s on the private path check"
+    assert isinstance(reply, dict), "the reply carried no warming notice"
+    assert "Knowledge Base/supplier.md" in _paths(reply["hits"])
+    assert result.path not in _paths(reply["hits"])
+    assert dataset_values.LANE in reply["warming"]["components"]
