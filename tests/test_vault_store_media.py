@@ -842,6 +842,44 @@ def test_a_media_result_that_lands_while_the_store_is_busy_commits_on_the_store_
     assert threads and set(threads) == {store_thread.ident}
 
 
+def test_a_picture_read_before_its_offload_commits_still_gets_its_text(
+    stored, selected_store, store_thread, monkeypatch
+):
+    """The media child reads the page, then the parent's offload commits where the original is kept, and the
+    picture's text waits for the next publication. A result compared with the whole page failed for good there and
+    left the page pending, so the picture never got its text."""
+    settling = importer.Importer(stored, run=store_thread.run)
+    (stored / PICTURE).write_bytes(PICTURE_BYTES)
+    settling.import_paths([PICTURE])
+    assert media_bindings.recover(stored)
+    jobs = media_jobs.MediaJobStore(stored)
+    media_store.enqueue_offload(stored, stored / PICTURE)
+    assert jobs.get_by_binary(stored / PICTURE, media_type=media_jobs.OFFLOAD_MEDIA_TYPE) is not None
+    monkeypatch.setattr(
+        extract,
+        "extract_text",
+        lambda *_args, **_kwargs: extract.ExtractResult(
+            text="Words read from the picture.", media_type="image", engine="test"
+        ),
+    )
+    with monkeypatch.context() as child:
+        child.setattr(runtime, "_server", lambda _root: None)  # the media child serves no store
+        assert media_worker.run_child(stored, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+    assert b"stored_object" not in stored_sidecar(stored, PICTURE)
+
+    worker = media_worker.MediaWorker(stored, execution_mode="process")
+    worker._start_handoff()
+    assert worker._handoff_thread is not None
+    worker._handoff_thread.join(60)
+    assert b"stored_object" in stored_sidecar(stored, PICTURE)
+    worker._drain_parent_results()
+
+    page = stored_sidecar(stored, PICTURE)
+    assert b"Words read from the picture." in page and b"stored_object" in page
+    assert b"processing_state: completed" in page
+    assert jobs.pending_result_count() == 0
+
+
 def test_a_running_watcher_derives_the_rows_of_a_media_file_that_a_person_adds(
     stored, store_thread, caplog
 ):

@@ -1127,6 +1127,23 @@ def test_a_changed_kept_sender_is_not_run_and_a_refused_fetch_keeps_the_upload(s
 
 
 @needs_shell
+def test_a_busy_gateway_on_the_sender_fetch_reads_as_busy_and_the_same_line_then_saves(sandbox, tmp_path):
+    """Catches a busy gateway read as a refusal, which tells the agent the send failed for good."""
+    file = tmp_path / "recording.bin"
+    file.write_bytes(DATA)
+    line = sandbox.save(file)
+    sandbox.gateway.answers[("GET", CONTRACT["paths"]["sender"])] = (429, {"Retry-After": "30"})
+
+    rc, output = sandbox.run(line)
+
+    assert rc == 1 and output[0] == upload_handoff._NOT_KEPT % upload_handoff._CLOUD_BUSY.rstrip("."), output
+    del sandbox.gateway.answers[("GET", CONTRACT["paths"]["sender"])]
+    rc, output = sandbox.run(line)
+    assert rc == 0 and output[0] == upload_handoff._CLOUD_SAVED, output
+    assert sandbox.stored(DATA), output
+
+
+@needs_shell
 def test_a_refusal_of_the_check_keeps_the_kept_upload_and_says_run_again_only_when_that_can_help(sandbox, tmp_path):
     """Catches a refusal that every rerun repeats, such as a 403, sold as one that running the line again fixes."""
     file = tmp_path / "recording.bin"

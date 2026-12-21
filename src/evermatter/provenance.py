@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -57,11 +57,13 @@ def _canonical_value(value: object) -> list:
     raise ValueError("unsupported frontmatter value")
 
 
-def evidence_version(content: str) -> str:
-    """Bind retained body and typed YAML metadata, excluding only backlinks."""
+def evidence_version(content: str, *, excluding: Collection[str] = ()) -> str:
+    """Bind retained body and typed YAML metadata, excluding backlinks and the `excluding` keys."""
     try:
         frontmatter, body, _ = parse_frontmatter(content, strict=True)
-        material = {key: value for key, value in frontmatter.items() if key != "ingested_into"}
+        material = {
+            key: value for key, value in frontmatter.items() if key != "ingested_into" and key not in excluding
+        }
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         encoded = _canonical_json(["exomem-evidence-v1", _canonical_value(material), body])
     except (

@@ -1020,10 +1020,8 @@ def _visible_observation(vault_root, entry, keep, routing, page_exists, reflecti
     if not collection or not page_path or not keep(collection) or not keep(page_path):
         return None
 
-    advisory = collection_claims.route(
-        component.get("terms") or (),
-        routing(),
-        facets=component.get("facets") or None,
+    advisory = collection_claims.route_page(
+        component.get("terms") or (), component.get("facets"), routing()
     )
     if not advisory or advisory.get("collection") != collection:
         return None
@@ -1754,6 +1752,7 @@ def _routing_targets(
                     manifest.schema.fields[name].type for name in manifest.schema.natural_key
                 ),
                 natural_key_values=frozenset(natural_values),
+                declared=record_governance.declared_claims(manifest.claims),
                 match=collection_claims.normalize_match(manifest.claim_match),
                 capture_method=manifest.capture_method,
             )
@@ -1815,13 +1814,13 @@ def _store_claim_items(root: Path, writer: Any, manifest_path: str) -> list[dict
 
 def _routing_snapshot(
     vault_root: Path, payload: dict[str, Any], keep: Any, *,
-    projected: bool = False, manifests: Mapping[str, Any] | None = None,
+    manifests: Mapping[str, Any] | None = None,
 ) -> Callable[[], Any]:
     """Reuse routing only within one projection read and its audience.
 
     The snapshot is a `collection_claims.RoutingCorpus`: it iterates as the
-    targets, and `route` reuses its normalised claims instead of deriving them
-    again for every entry it routes. `projected` and `manifests` are as `routing_targets` takes them.
+    targets, and `route_page` reuses its normalised claims instead of deriving
+    them again for every entry it routes. `manifests` are as `routing_targets` takes them.
     """
     from . import collection_claims
 
@@ -1833,8 +1832,7 @@ def _routing_snapshot(
             # Reloading the whole projection for every finding multiplies
             # carrier latency by the number of collection candidates.
             corpus = collection_claims.RoutingCorpus.of(
-                routing_targets(vault_root, payload=payload, authorize_path=keep, projected=projected,
-                                manifests=manifests)
+                routing_targets(vault_root, payload=payload, authorize_path=keep, manifests=manifests)
             )
         return corpus
 
@@ -1895,6 +1893,31 @@ def _collection_observation_coverages(
         )
         for path in paths
     }
+
+
+@canonical_read
+def standing_ids(vault_root: Path, payload: Mapping[str, Any], family: str) -> set[str]:
+    """The review ids of one family's stored entries, before any audience filter.
+
+    An observation entry outlives the route that made it until the next
+    recompute, so each one is checked as a serve checks it.
+    """
+    root = Path(vault_root)
+    pages = (payload.get("categories") or {}).get(family)
+    entries = [
+        entry for bucket in (pages.values() if isinstance(pages, Mapping) else ()) for entry in _unbucket(bucket)
+    ]
+    if family == _OBSERVATION_FAMILY:
+        def keep(_path: str) -> bool:
+            return True
+
+        routing, page_exists = _routing_snapshot(root, payload, keep), _page_exists_memo(root)
+        entries = [
+            entry for entry in entries
+            if not isinstance(entry.get("component"), Mapping)
+            or _visible_observation(root, entry, keep, routing, page_exists) is not None
+        ]
+    return {_ref_id(str(entry.get("ref") or "")) for entry in entries}
 
 
 def _decided_once(keep: Callable[[str], bool]) -> Callable[[str], bool]:

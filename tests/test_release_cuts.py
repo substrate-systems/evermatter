@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -1374,12 +1375,49 @@ def test_a_scheduled_run_counts_changes_from_the_last_release_source(
         return [{"subject": subject} for subject in log if subject.split(":")[0] in released]
 
     monkeypatch.setattr(cuts, "changelog_changes", changes)
+    monkeypatch.setenv("RELEASE_MIN_HOURS", "0")  # this test counts changes; the hold has its own
 
     decision = cuts.schedule()
 
     assert decision["cut"] is cuts_now, decision
     if cuts_now:
         assert decision["source"] == shas["tested"]
+
+
+@pytest.mark.parametrize(
+    ("hours_since_last_release", "urgent", "cuts_now"),
+    [(2, False, False), (2, True, True), (11, False, True)],
+)
+def test_a_release_waits_until_the_last_one_is_min_hours_old(
+    tmp_path, monkeypatch, hours_since_last_release, urgent, cuts_now
+):
+    """Releases at most every RELEASE_MIN_HOURS unless a fix is urgent, though callbacks decide often."""
+    repository(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "source.txt").write_text("source")
+    source = commit(tmp_path, "feat: the last released change")
+    (tmp_path / "reconciliation.txt").write_text("reconciliation")
+    landed = int(time.time() - hours_since_last_release * 3600)
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{landed} +0000")
+    reconciliation = commit(tmp_path, "chore: reconcile published metadata for v1.2.3")
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+    (tmp_path / "fix.txt").write_text("fix")
+    tested = commit(tmp_path, "fix: keep a save a restart interrupted")
+    quiet_controller(monkeypatch)
+    monkeypatch.setattr(
+        cuts, "pick_source", lambda: {"source": tested, "main": tested, "evidence_run": "11"}
+    )
+    monkeypatch.setattr(
+        cuts,
+        "predecessor",
+        lambda source_, main: ({"source": source, "reconciliation_commit": reconciliation}, None),
+    )
+    monkeypatch.setattr(cuts, "changelog_changes", lambda start, end: [{"subject": "fix: x"}])
+    monkeypatch.setenv("RELEASE_MIN_HOURS", "10")
+
+    decision = cuts.schedule(urgent=urgent)
+
+    assert decision["cut"] is cuts_now, decision
 
 
 def test_a_scheduled_run_resumes_an_open_cut_that_no_run_is_working_on(monkeypatch):

@@ -33,6 +33,8 @@ The held pass holds findings and their coverage only. Everything that decides wh
   that no request met.
 - A process with no refresh worker (a stdio server, the CLI, a standby) and a vault with no live
   change generation hold nothing.
+- `status` says where the pass stands, for a lookup that no held pass answered: none yet, running,
+  failed, abandoned at its limit, or not kept in this process, and when the worker may try next.
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ import time
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import call_spans, foreground_activity, foreground_priority, freshness
 
@@ -146,16 +148,33 @@ class _Worker:
     #: Keys that a read asked the worker to run, and the key it runs now.
     requested: set[tuple] = field(default_factory=set)
     running: tuple | None = None
+    #: When the pass named by `running` started, in monotonic seconds.
+    running_since: float | None = None
     cancel: threading.Event | None = None
 
     def serving(self) -> bool:
         return self.thread is not None and self.thread.is_alive() and not self.stop.is_set()
 
 
+#: How a pass that held nothing ended: it raised, or it ran past its limit.
+FAILED = "failed"
+ABANDONED = "abandoned"
+
+
+class _Last(NamedTuple):
+    """The last pass the worker tried for a key."""
+
+    end: float
+    duration: float
+    #: Failures in a row, counting this pass.
+    failures: int
+    #: How this pass ended when it held nothing (`FAILED` or `ABANDONED`); unused after a success.
+    outcome: str
+
+
 _LOCK = threading.Lock()
 _HELD: dict[tuple, _Pass] = {}
-#: `(end, duration, failures in a row)` of the last pass the worker tried for each key.
-_LAST: dict[tuple, tuple[float, float, int]] = {}
+_LAST: dict[tuple, _Last] = {}
 _WORKERS: dict[str, _Worker] = {}
 
 
@@ -185,11 +204,76 @@ def view(
         return None
     if not _current(held, generation):
         _ask(worker, key)
-        if last is not None and last[2]:
+        if last is not None and last.failures:
             # The last pass failed, so this one would stay stale: answer as before.
             return None
     wanted = None if categories is None else frozenset(categories)
     return _view(vault_root, key, held, wanted, generation)
+
+
+#: Where a pass stands (`Status.state`). `FAILED` and `ABANDONED` are also how a pass ended.
+HELD = "held"
+STALE = "stale"
+NONE_YET = "none"
+RUNNING = "running"
+#: This process keeps no pass for the vault: no worker serves it, or the vault has no change generation.
+UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True)
+class Status:
+    """Where the review pass stands, for a lookup that no held pass answered."""
+
+    state: str
+    #: Whether a held pass can serve the bound caller at all. A restricted caller never reads one.
+    serves_caller: bool
+    #: Seconds until the worker may start the next pass when a read asks; 0 when it may now. None
+    #: when no pass is coming: one is running, or this process keeps none.
+    next_pass_in: float | None
+    #: Seconds the running pass has run, when one runs.
+    running_for: float | None
+    #: Seconds after which the worker abandons a pass.
+    limit: float
+
+
+def status(vault_root: Path) -> Status:
+    """Where the pass that a review lookup waits on stands: the first of the two that is not current.
+
+    This reads the worker's own record and never runs or asks for a pass.
+    """
+    generation = _generation(vault_root)
+    serves = _unrestricted(vault_root)
+    now = time.monotonic()
+    found: Status | None = None
+    for part in (AUDIT, ACTIVATION):
+        found = _part_status(vault_root, (_canonical(vault_root), part), generation, serves, now)
+        if found.state != HELD:
+            break
+    assert found is not None
+    return found
+
+
+def _part_status(
+    vault_root: Path, key: tuple, generation: int | None, serves: bool, now: float
+) -> Status:
+    with _LOCK:
+        held, last = _HELD.get(key), _LAST.get(key)
+        worker = _WORKERS.get(key[0])
+        running = worker is not None and worker.running == key
+        started = worker.running_since if worker is not None else None
+    limit = limit_seconds()
+    if generation is None or worker is None or not worker.serving():
+        return Status(UNAVAILABLE, serves, None, None, limit)
+    if running and started is not None:
+        return Status(RUNNING, serves, None, now - started, limit)
+    wait = 0.0 if last is None else max(0.0, _next_attempt(last) - now)
+    if last is not None and last.failures:
+        state = last.outcome
+    elif held is not None:
+        state = HELD if _current(held, generation) else STALE
+    else:
+        state = NONE_YET
+    return Status(state, serves, wait, None, limit)
 
 
 def _generation(vault_root: Path) -> int | None:
@@ -427,10 +511,18 @@ def _due(worker: _Worker, key: tuple) -> bool:
         asked = key in worker.requested
     if last is None:
         return asked or foreground_activity.idle_seconds(worker.vault_root) >= quiet_seconds()
-    end, duration, failures = last
-    if failures:
-        duration = max(duration, _FAILED_PASS_SECONDS) * 2 ** min(failures, _GAP_DOUBLINGS)
-    return asked and time.monotonic() - end >= gap_factor() * duration
+    return asked and time.monotonic() >= _next_attempt(last)
+
+
+def _next_attempt(last: _Last) -> float:
+    """The monotonic time from which the worker may try this pass again once a read asks.
+
+    The last pass ended at least the gap ago, and the gap doubles with each failure in a row.
+    """
+    duration = last.duration
+    if last.failures:
+        duration = max(duration, _FAILED_PASS_SECONDS) * 2 ** min(last.failures, _GAP_DOUBLINGS)
+    return last.end + gap_factor() * duration
 
 
 def _refresh(worker: _Worker, key: tuple) -> None:
@@ -441,12 +533,14 @@ def _refresh(worker: _Worker, key: tuple) -> None:
     cancel = foreground_priority.StopEvent()
     timer = threading.Timer(limit_seconds(), cancel.set)
     timer.daemon = True
+    started = time.monotonic()
     with _LOCK:
         worker.requested.discard(key)
         worker.running = key
+        worker.running_since = started
         worker.cancel = cancel
-    started = time.monotonic()
     fresh: _Pass | None = None
+    outcome = FAILED
     try:
         with (
             principal_module.library_scope(),
@@ -463,8 +557,9 @@ def _refresh(worker: _Worker, key: tuple) -> None:
                 fresh = _compute(worker.vault_root, key, generation)
         if cancel.is_set():
             log.warning("review pass took longer than %.0f s; abandoned", limit_seconds())
-            fresh = None
+            fresh, outcome = None, ABANDONED
     except foreground_priority.BulkCancelled:
+        outcome = ABANDONED
         # The pass now sees the limit at its next unit, so the limit ends it here as often as a stop does.
         if worker.stop.is_set():
             log.info("review pass abandoned")
@@ -475,9 +570,11 @@ def _refresh(worker: _Worker, key: tuple) -> None:
     finally:
         timer.cancel()
         with _LOCK:
-            failures = 0 if fresh is not None else _LAST.get(key, (0.0, 0.0, 0))[2] + 1
-            _LAST[key] = (time.monotonic(), time.monotonic() - started, failures)
+            previous = _LAST.get(key)
+            failures = 0 if fresh is not None else (previous.failures if previous else 0) + 1
+            _LAST[key] = _Last(time.monotonic(), time.monotonic() - started, failures, outcome)
             worker.running = None
+            worker.running_since = None
             worker.cancel = None
     if fresh is not None:
         _hold(key, fresh)
