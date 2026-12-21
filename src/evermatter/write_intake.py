@@ -4536,6 +4536,83 @@ def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
     return " ".join(sentences)
 
 
+#: The owner's list of every login's saves on a local service's host, which a reply or the settings may name.
+LOCAL_LIST = "evermatter intake list"
+#: Where a login checks a save that its list leaves out because the save came before an access renewal.
+OLDER_SAVES = "Check an older save by its receipt reference."
+
+
+def _kept_past_grace() -> tuple[str, str]:
+    """The source and condition of a scope's kept saves past their grace that no later edit superseded."""
+    from .write_intake_kept import KEPT
+
+    # A literal state, not a parameter: SQLite uses the partial kept-grace index only for its own predicate.
+    return ("FROM intake INDEXED BY intake_kept_grace",
+            f"WHERE intake.scope = ? AND intake.state = '{KEPT}' AND intake.superseded_at IS NULL "
+            "AND COALESCE(intake.told_at, 0) <= ?")
+
+
+@dataclass(frozen=True)
+class FailedSaves:
+    """One caller's failed saves, sorted the one way that the reply block and `memory_settings` both state."""
+
+    #: Failed under the caller's current scopes: the queued-write list counts these.
+    listed: int
+    #: Failed under this login's older access identifiers, which the issuer matched to it; its list leaves them out.
+    older: int
+    #: Failed under an older access identifier of the caller's client that no login is matched to yet.
+    unmatched: int
+    #: Every other login's failed saves, and its kept saves past their grace.
+    others: int
+    #: False when the caller's list may leave out its saves under an older access identifier.
+    complete: bool
+    #: Per caller scope, in order: its kept saves past their grace, retired ones included.
+    kept: tuple[int, ...]
+
+    @property
+    def own(self) -> int:
+        return self.listed + self.older
+
+
+def failed_saves(conn: sqlite3.Connection, scopes: tuple[str, ...], told_before: float) -> FailedSaves:
+    """Split the store's failed saves, and its kept saves past their grace, by whose they are to the caller.
+
+    Reads count rows and the capped open kept rows only; the store must hold its scope index.
+    """
+    from .write_intake_kept import KEPT
+
+    kept_source, kept_where = _kept_past_grace()
+    listed, kept = 0, []
+    for scope in scopes:
+        listed += conn.execute(
+            "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE scope = ? AND state = ?", (scope, FAILED),
+        ).fetchone()[0]
+        # Stores without the kept schema have no kept receipts, and no kept-grace index to read.
+        holds_kept = conn.execute(
+            "SELECT 1 FROM intake_receipt_counts WHERE scope = ? AND state = ? AND n > 0", (scope, KEPT),
+        ).fetchone()
+        kept.append(0 if holds_kept is None else conn.execute(
+            f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before),
+        ).fetchone()[0])
+    all_failed = conn.execute(
+        "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
+    ).fetchone()[0]
+    # Another login's kept save past its grace waits on a sender who may never return, so it counts with the
+    # failed ones. The partial index holds only open kept rows, which the cell cap bounds.
+    all_kept = 0
+    if conn.execute("SELECT 1 FROM intake_receipt_counts WHERE state = ? AND n > 0", (KEPT,)).fetchone():
+        all_kept = conn.execute(
+            f"SELECT COUNT(*) {kept_source} WHERE state = '{KEPT}' AND superseded_at IS NULL "
+            "AND COALESCE(told_at, 0) <= ?", (told_before,),
+        ).fetchone()[0]
+    # Failures under this login's older access identifiers are its own once the issuer verified them;
+    # unresolved ones are neither its own nor another login's, and the coverage says so.
+    complete = write_intake_access.complete_coverage(conn, scopes)
+    older, unmatched = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
+    others = max(0, all_failed - listed - older - unmatched) + max(0, all_kept - sum(kept))
+    return FailedSaves(listed, older, unmatched, others, complete, tuple(kept))
+
+
 def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, Any] | None:
     """The caller's `unsettled_writes` block, read from current state before the final release check.
 
@@ -4597,9 +4674,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                        f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
                        f"{'title_row.title' if titled else 'NULL'} AS title")
             titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
-            # Failures under this login's older access identifiers are its own once the issuer verified them;
-            # unresolved ones are neither its own nor another login's, and the coverage says so.
-            complete = write_intake_access.complete_coverage(conn, scopes)
+            split = failed_saves(conn, scopes, told_before)
+            complete = split.complete
             # The registration's age read runs only for a caller whose own scopes hold a save it could leave out.
             own_holds = conn.execute(
                 f"SELECT 1 FROM intake_receipt_counts WHERE scope IN ({', '.join('?' for _scope in scopes)}) "
@@ -4610,12 +4686,11 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             retire = (write_intake_notice.retirement(conn, scopes, time.time()) if complete and own_holds
                       else write_intake_notice.Retirement.none(time.time()))
             failed_rows, queued_rows, kept_rows = [], [], []
-            own_failed, own_queued, own_kept, own_later = 0, 0, 0, 0
-            # The caller's kept saves past their grace, retired ones too: the other-login count must not take them.
-            own_kept_all = 0
+            kept_source, kept_where = _kept_past_grace()
+            own_queued, own_kept, own_later = 0, 0, 0
             # The caller's retired failed saves, those of them a later save answered, and its retired kept saves.
             retired_failed, retired_later, retired_kept = 0, 0, 0
-            for scope in scopes:
+            for scope, scope_kept in zip(scopes, split.kept, strict=True):
                 announced, since = retire.announced(scope)
                 if (aged := retire.scopes.get(scope)) is not None:
                     retired_failed += aged.failed
@@ -4633,10 +4708,6 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     "AND scope_row.accepted_at <= ? ORDER BY scope_row.accepted_at LIMIT ?",
                     (scope, queued_before, _UNSETTLED_LIMIT),
                 ).fetchall()
-                own_failed += conn.execute(
-                    "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE scope = ? AND state = ?",
-                    (scope, FAILED),
-                ).fetchone()[0]
                 if answered:
                     own_later += conn.execute(
                         f"SELECT COALESCE(SUM(n), 0) FROM {write_intake_kept.LATER_COUNTS} WHERE scope = ?", (scope,),
@@ -4653,54 +4724,27 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     (scope, queued_before),
                 ).fetchone()[0]
                 own_queued += max(0, open_total - waiting)
-                # Stores without the kept schema have no kept receipts.
-                holds_kept = conn.execute(
-                    "SELECT 1 FROM intake_receipt_counts WHERE scope = ? AND state = ? AND n > 0",
-                    (scope, KEPT),
-                ).fetchone()
-                if holds_kept is not None:
+                if scope_kept:
                     # Custody records the same owner scope as the receipt projection. Use the
                     # active index so both reads visit only the scope's capped open kept rows.
-                    kept_source = "FROM intake INDEXED BY intake_kept_grace"
-                    kept_where = (f"WHERE intake.scope = ? AND intake.state = '{KEPT}' "
-                                  "AND intake.superseded_at IS NULL AND COALESCE(intake.told_at, 0) <= ?"
-                                  f"{announced}")
                     kept_rows += conn.execute(
                         f"SELECT {columns}, intake.redeem_fill, "
                         f"{write_intake_kept.overrides_not_kept_sql('intake')} AS overrides_not_kept "
-                        f"{kept_source}{titles} {kept_where} "
+                        f"{kept_source}{titles} {kept_where}{announced} "
                         "ORDER BY intake.seq DESC LIMIT ?",
                         (scope, told_before, *since, _UNSETTLED_LIMIT),
                     ).fetchall()
-                    announced_kept = conn.execute(
-                        f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before, *since),
+                    own_kept += scope_kept if not announced else conn.execute(
+                        f"SELECT COUNT(*) {kept_source} {kept_where}{announced}", (scope, told_before, *since),
                     ).fetchone()[0]
-                    own_kept += announced_kept
-                    own_kept_all += announced_kept if not announced else conn.execute(
-                        f"SELECT COUNT(*) {kept_source} {kept_where.removesuffix(announced)}", (scope, told_before),
-                    ).fetchone()[0]
-            all_failed = conn.execute(
-                "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
-            ).fetchone()[0]
-            # Another login's kept save past its grace waits on a sender who may never return, so it counts
-            # with the failed ones. The partial index holds only open kept rows, which the cell cap bounds.
-            all_kept = 0
-            if conn.execute("SELECT 1 FROM intake_receipt_counts WHERE state = ? AND n > 0", (KEPT,)).fetchone():
-                all_kept = conn.execute(
-                    "SELECT COUNT(*) FROM intake INDEXED BY intake_kept_grace "
-                    f"WHERE state = '{KEPT}' AND superseded_at IS NULL AND COALESCE(told_at, 0) <= ?",
-                    (told_before,),
-                ).fetchone()[0]
-            older_own, older_unresolved = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
-            own_failed += older_own
     except FileNotFoundError:
         return None
     except Exception:  # noqa: BLE001 - an unreadable intake is a visible unknown and never fails the reply
         log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
         return dict(_UNKNOWN_UNSETTLED)
-    others = max(0, all_failed - own_failed - older_unresolved) + max(0, all_kept - own_kept_all)
-    # After `others`, which subtracts the caller's every failed save from the store's: a retired one is no other's.
-    own_failed = max(0, own_failed - retired_failed)
+    # One split for this block and the settings (`failed_saves`); a retired failure leaves only the block's own count.
+    others, older_own, older_unresolved = split.others, split.older, split.unmatched
+    own_failed = max(0, split.own - retired_failed)
     own_later = max(0, own_later - retired_later)
     retired = retired_failed + retired_kept
     own = own_failed + own_queued
@@ -4775,7 +4819,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         **({"other_logins_failed": others} if others else {}),
         **({"unmatched_failed": older_unresolved} if older_unresolved else {}),
         # An older own failure is counted but not named, and a retired one neither; the owner's local list names both.
-        **({"next_step": "evermatter intake list"}
+        **({"next_step": LOCAL_LIST}
            if not cloud and (others or older_unresolved or older_own or retired) else {}),
         # The person's own way to remove a failed save; each save's `ref` is in `saves`.
         **({"dismiss_command": "evermatter intake dismiss <ref>"} if own_failed and not cloud else {}),
@@ -5909,7 +5953,7 @@ def read(
 def _coverage(complete: bool) -> dict[str, Any]:
     if complete:
         return {}
-    return {"coverage": "partial", "older_saves": "Check an older save by its receipt reference."}
+    return {"coverage": "partial", "older_saves": OLDER_SAVES}
 
 
 def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> dict[str, Any]:
@@ -5946,6 +5990,42 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
         "oldest_open_age_seconds": None if oldest is None else round(time.time() - oldest, 1),
         **coverage,
     }
+
+
+def caller_saves(vault_root: Path, principal: RequestPrincipal) -> dict[str, Any]:
+    """The caller's waiting saves and its failed-save split (`failed_saves`), read as its queued-write list reads.
+
+    `withheld` for a caller whose saves no list shows, and `unknown` when the store, its scope index or the
+    caller's login cannot be read; never a zero for either. `lists_all` says that the caller's list shows every
+    login's saves.
+    """
+    from .write_intake_kept import GRACE_SECONDS
+
+    own = _unsettled_scopes(principal)
+    try:
+        scopes = _read_scope(principal)
+    except _ReceiptUnavailable:
+        own = None
+    if own is None:
+        return {"state": "withheld"}
+    try:
+        with _receipt_list_reader(vault_root, principal, counts=True) as conn:
+            if not write_intake_access.indexed(conn):
+                # As in the reply block: until the index exists no split is known, and nothing else asks for it.
+                if (drainer := drainer_for(vault_root)) is not None:
+                    drainer.mark_scope_index_needed()
+                return {"state": "unknown"}
+            counts = _counts(conn, scopes)
+            split = failed_saves(conn, own, time.time() - GRACE_SECONDS)
+    except FileNotFoundError:
+        counts, split = {}, FailedSaves(0, 0, 0, 0, True, ())
+    except _ScopedRetryUnavailable:
+        return {"state": "unknown"}
+    except Exception:  # noqa: BLE001 - an unreadable store is a visible unknown, never zero
+        log.warning("write intake could not count the caller's saves", exc_info=True)
+        return {"state": "unknown"}
+    return {"state": "ready", "waiting": counts.get(QUEUED, 0) + counts.get(APPLYING, 0), "failed": split,
+            "lists_all": scopes is None}
 
 
 # The lowest open `seq` of each open state is one seek on `intake_state`, whatever the queue's length.

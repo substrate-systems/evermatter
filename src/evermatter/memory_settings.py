@@ -492,6 +492,49 @@ def _count(n: int, one: str, many: str | None = None) -> str:
     return f"{n} {one if n == 1 else (many or one + 's')}"
 
 
+def _save_sentences(saves: dict[str, Any], call: str, *, cloud: bool) -> list[str]:
+    """The caller's waiting and failed saves, each count with where a person sees exactly those saves.
+
+    The caller's list (`call`) shows its current saves. What it leaves out the owner sees on a local service's
+    host with `write_intake.LOCAL_LIST`; on Cloud no list shows them, so the sentence says so.
+    """
+    from .write_intake import LOCAL_LIST, OLDER_SAVES
+
+    def them(n: int) -> str:
+        return "it" if n == 1 else "them"
+
+    def host_list(n: int) -> str:
+        return f"`{LOCAL_LIST}` on the vault's host shows {them(n)}."
+
+    split = saves["failed"]
+    found = []
+    if waiting := saves["waiting"]:
+        found.append(f"{_count(waiting, 'save')} {'is' if waiting == 1 else 'are'} still waiting to be applied; "
+                     f"{call} shows {them(waiting)}.")
+    if own := split.own:
+        failed = f"{_count(own, 'save')} failed and {'stays' if own == 1 else 'stay'} listed until dismissed"
+        if split.complete or split.listed == own:
+            where = f"{call} shows {them(own)}."
+        elif not cloud:
+            where = host_list(own)
+        else:
+            where = (f"{call} lists {split.listed} of them" if split.listed else f"{call} does not list {them(own)}")
+            where += f". {OLDER_SAVES}"
+        # Saves this login sent before an access renewal that the issuer has not matched yet may be its own too.
+        found.append(f"{failed}{'' if split.complete else ', by a partial count'}; {where}")
+    if unmatched := split.unmatched:
+        sent = (f"{_count(unmatched, 'save')} sent through this app before its access was renewed failed and "
+                f"{'is' if unmatched == 1 else 'are'} not matched to a login yet")
+        found.append(f"{sent}. {OLDER_SAVES}" if cloud else f"{sent}; {host_list(unmatched)}")
+    if others := split.others:
+        sent = f"{_count(others, 'save')} sent through another app or login connected to this memory failed"
+        if saves["lists_all"]:
+            found.append(f"{sent}; {call} shows {them(others)}.")
+        else:
+            found.append(f"{sent}; {call} does not list {them(others)}." if cloud else f"{sent}; {host_list(others)}")
+    return found
+
+
 def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tuple[list[str], int]:
     """Plain sentences for what Evermatter is doing, each naming the call that acts, and how many parts went uncounted.
 
@@ -509,37 +552,19 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
         uncounted.append(sentence)
 
     try:
-        from . import write_intake
+        from . import cloud_cell, write_intake
         from .governance.principal import effective_principal
 
-        # Count what the named route lists: the caller's own saves. A count of every login's saves said
-        # "3 saves failed" beside a list that showed none.
-        principal = effective_principal()
-        own = write_intake.principal_record(principal) is not None
-        status = write_intake.status(vault_root, principal=principal if own else None)
+        # Each count is the reply block's own (`write_intake.failed_saves`) and names a list that shows those saves.
+        saves = write_intake.caller_saves(vault_root, effective_principal())
         call = capabilities.active_call_text("review_memory", {"mode": "queued-write"})
-        if status.get("state") == "unknown":
+        if saves["state"] == "withheld":
+            not_counted("Saves waiting to be applied, and failed ones, are shown to the vault owner only, "
+                        "so this session gets no count of them.")
+        elif saves["state"] == "unknown":
             not_counted(f"Saves waiting to be applied could not be counted; {call} checks them.")
         else:
-            waiting = int(status.get("queued") or 0) + int(status.get("applying") or 0)
-            failed = int(status.get("failed") or 0)
-            if waiting:
-                sentences.append(
-                    f"{_count(waiting, 'save')} {'is' if waiting == 1 else 'are'} still waiting "
-                    f"to be applied; {call} shows {'it' if waiting == 1 else 'them'}."
-                )
-            if failed:
-                sentences.append(
-                    f"{_count(failed, 'save')} failed and {'stays' if failed == 1 else 'stay'} "
-                    f"listed until dismissed; {call} shows {'it' if failed == 1 else 'them'}."
-                )
-            if own and (every := write_intake.status(vault_root)).get("state") != "unknown":
-                others = int(every.get("failed") or 0) - failed
-                if others > 0:
-                    sentences.append(
-                        f"{_count(others, 'save')} sent through another app or login connected to this memory "
-                        f"failed; only that app or login lists {'it' if others == 1 else 'them'}."
-                    )
+            sentences.extend(_save_sentences(saves, call, cloud=cloud_cell.cloud_mode_enabled()))
     except Exception:  # noqa: BLE001 - an unreadable part says so, never a zero
         not_counted("Saves waiting to be applied could not be counted.")
 

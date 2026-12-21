@@ -6019,7 +6019,9 @@ def test_a_save_admitted_unverified_is_never_applied_when_its_login_has_ended(va
     # so they said a save had failed where that list showed none.
     settings = " ".join(map(str, _send(_command("memory_settings"), vault, {}, scope=None)["state"]))
     assert "1 save failed and stays listed" not in settings
-    assert "1 save sent through another app or login connected to this memory failed" in settings
+    # The login that sent it has ended and lists nothing; the owner's list on the vault's host shows it.
+    assert ("1 save sent through another app or login connected to this memory failed; "
+            "`evermatter intake list` on the vault's host shows it.") in settings
     # A reply that accepts a save before its login is verified counts none of that login's other saves.
     with _Hold(holder, vault):
         authority = auth_sessions.OriginLogin.UNREADABLE
@@ -6907,6 +6909,121 @@ def test_a_refreshed_logins_own_older_failed_save_counts_as_its_own_with_partial
     assert block["diagnostics"]["next_step"] == "evermatter intake list"
     # A loaded host can queue this reply's own save too, so the sentence is checked for what it must not say.
     assert "from another login" not in block["summary"]
+
+
+_OLDER_LOGIN = replace(local_owner_principal(surface="mcp"), issuer_family="mcp-oauth:fixture",
+                       client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                       origin_session=OriginSessionBinding("earlier-access", "1", "mcp"))
+_REFRESHED_LOGIN = replace(_OLDER_LOGIN, origin_session=OriginSessionBinding("refreshed-access", "1", "mcp"))
+_OTHER_LOGIN = replace(local_owner_principal(surface="mcp"),
+                       client_binding=ClientBinding("https://issuer.invalid", "client-two"),
+                       origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+_DELEGATED = replace(local_owner_principal(surface="mcp"), authorization_session_id="delegated-session")
+
+
+def _failed_save_sentences(sentences: list[str]) -> dict[str, list[tuple[int, str]]]:
+    """The settings sentences that count failed saves, by whose saves each one counts, with its count."""
+    kinds = {"other": "another app or login", "unmatched": "not matched to a login", "own": " failed and stay"}
+    found: dict[str, list[tuple[int, str]]] = {kind: [] for kind in kinds}
+    for sentence in sentences:
+        for kind, phrase in kinds.items():
+            if phrase in sentence:
+                found[kind].append((int(sentence.split(" ", 1)[0]), sentence))
+                break
+    return found
+
+
+@pytest.mark.parametrize("cloud", [False, True], ids=["local", "cloud"])
+@pytest.mark.parametrize(("path", "expected"), [
+    # (the caller's own failed count, what its list counts, other logins' failed, unmatched, partial)
+    ("own", (1, 1, 0, 0, False)),
+    ("refreshed-own-older", (1, 0, 0, 0, True)),
+    ("other-login", (0, 0, 1, 0, False)),
+    ("unmatched", (0, 0, 0, 1, True)),
+    ("no-principal-record", None),
+], ids=["own", "refreshed-own-older", "other-login", "unmatched", "no-principal-record"])
+def test_memory_settings_count_each_failed_save_as_the_block_does_and_name_a_list_that_shows_it(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, path: str, expected, cloud: bool,
+) -> None:
+    """Defect (21 Dec 2026): the settings split failed saves into the caller's and other logins' by their own
+    formula. A refreshed login's older failure read as another login's, the partial mark was lost, and the
+    sentence said that only the other login could list a save that the owner's local list showed."""
+    _, holder = managers
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    monkeypatch.setattr(auth_sessions, "current_receipt_family", {_REFRESHED_LOGIN: "family-a"}.get)
+    resolved = (auth_sessions.OriginLogin.UNREADABLE, None) if path == "unmatched" else (
+        auth_sessions.OriginLogin.VALID, "family-a")
+    monkeypatch.setattr(auth_sessions, "legacy_receipt_family", lambda _who: resolved)
+    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.2 if path != "unmatched" else 30)
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    owner = local_owner_principal(surface="mcp")
+    sender, caller = {
+        "own": (owner, owner),
+        "refreshed-own-older": (_OLDER_LOGIN, _REFRESHED_LOGIN),
+        "other-login": (_OTHER_LOGIN, owner),
+        "unmatched": (_OLDER_LOGIN, _REFRESHED_LOGIN),
+        "no-principal-record": (owner, _DELEGATED),
+    }[path]
+    with _Hold(holder, vault):
+        _send(_command("remember"), vault, _remember_kwargs(vault, 1001), principal=sender)
+    write_intake._finish_failed(vault, claim_head(vault), "FIXTURE_REFUSAL", {"committed": False})
+    if path == "refreshed-own-older":
+        deadline = time.monotonic() + _LAND_SECONDS
+        while True:
+            with write_intake._store(vault, mode="read") as database:
+                if database.execute("SELECT 1 FROM intake_legacy_aliases WHERE done = 1").fetchone():
+                    break
+            assert time.monotonic() < deadline, "the issuer never matched the older access identifier to the login"
+            time.sleep(0.1)
+    # The owner's `evermatter intake list` on the vault's host shows every login's saves.
+    host_list = write_intake.read(vault)
+    if cloud:
+        monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda: True)
+
+    settings = _send(_command("memory_settings"), vault, {}, principal=caller, scope=None)["state"]
+    counted = _failed_save_sentences(settings)
+    with request_scope(caller):
+        block = write_intake.with_unsettled_writes(vault, {"user_summary": "ok"}).get("unsettled_writes")
+    if expected is None:
+        # A caller with no receipt record lists no saves, so the settings give it no count of them.
+        with pytest.raises(OpError) as refused:
+            _send(_command("review_memory"), vault, {"mode": "queued-write"}, principal=caller, scope=None)
+        assert refused.value.code == "QUEUED_WRITE_OWNER_ONLY"
+        assert block is None
+        assert counted == {"other": [], "unmatched": [], "own": []}
+        assert any("vault owner only" in sentence for sentence in settings), settings
+        return
+
+    listing = _send(_command("review_memory"), vault, {"mode": "queued-write"}, principal=caller, scope=None)
+    own, listed, others, unmatched, partial = expected
+    diagnostics = block.get("diagnostics", {})
+    # The block and the list are the fixed points: each path reaches the state it names.
+    assert (block["failed"], diagnostics.get("other_logins_failed", 0),
+            diagnostics.get("unmatched_failed", 0)) == (own, others, unmatched)
+    assert (listing["counts"]["failed"], listing.get("coverage") == "partial") == (listed, partial)
+    assert (block.get("coverage") == "partial") == partial
+    assert host_list["counts"]["failed"] == own + others + unmatched
+    # The settings attribute exactly the saves the block attributes, to the same owner.
+    assert [n for n, _ in counted["own"]] == ([own] if own else [])
+    assert [n for n, _ in counted["other"]] == ([others] if others else [])
+    assert [n for n, _ in counted["unmatched"]] == ([unmatched] if unmatched else [])
+    for _n, sentence in counted["own"]:
+        assert ("partial" in sentence) == partial, sentence
+    for kind in counted:
+        for n, sentence in counted[kind]:
+            if "evermatter intake list" in sentence:
+                # Only a local service has that list, and it shows every save the sentence counts.
+                assert not cloud, sentence
+                assert host_list["counts"]["failed"] >= n
+            elif " shows " in sentence:
+                # The named route's own list shows exactly the saves the sentence counts.
+                assert listing["counts"]["failed"] == n, sentence
+            else:
+                # No list shows them to this caller: the sentence says so and promises no other login's list.
+                assert cloud, sentence
+            assert "only that app or login" not in sentence, sentence
 
 
 def test_a_replay_that_stopped_before_its_commit_gate_lands_once_under_a_fresh_identity(
