@@ -3594,14 +3594,16 @@ def _record_row_text(row: dict) -> str:
 def _views_and_units_text(entry: dict) -> str:
     """An entry's saved views, each with the call that runs it, and the unit of each value it serves.
 
-    A description is the collection's own text, so it is JSON-quoted, as a row's string value is.
+    A description is the collection's own text, so it is JSON-quoted, as a row's string value is. An entry short of
+    room serves its views without descriptions, or by name with one call, so each part is shown only when present.
     """
     views = [view for view in entry.get("views") or () if isinstance(view, dict)]
     text = ""
     if views:
         text += " Saved views: " + " | ".join(
-            f"{view.get('name') or ''} ({json.dumps(str(view.get('description') or ''), ensure_ascii=False)}): "
-            f"{view.get('call') or ''}" for view in views) + "."
+            str(view.get("name") or "")
+            + (f" ({json.dumps(str(view['description']), ensure_ascii=False)})" if view.get("description") else "")
+            + (f": {view['call']}" if view.get("call") else "") for view in views) + "."
     if type(entry.get("views_left")) is int and entry["views_left"] > 0:
         text += f" {entry['views_left']} more saved views not shown."
     units = entry.get("units") if isinstance(entry.get("units"), dict) else {}
