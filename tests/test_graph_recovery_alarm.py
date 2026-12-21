@@ -13,11 +13,13 @@ Two conditions must stop being silent:
 
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
 
 import pytest
 
-from evermatter import doctor, graph_sync
+from evermatter import doctor, graph_drain, graph_sync
 
 
 def _durable_checkpoint(vault: Path) -> graph_sync.GraphSyncCheckpoint:
@@ -235,3 +237,61 @@ def test_the_recovery_marker_is_reserved_owner_bound_state(vault: Path) -> None:
 
     assert result.disposition is reserved_paths.PathDisposition.RESERVED
     assert result.descriptor_id == "graph-handoff"
+
+
+def _backdate_the_clock(vault: Path, seconds: float) -> None:
+    """Move the recorded start of recovery back in time, as hours of a stuck sync would."""
+    marker = graph_sync.recovery_marker_path(vault)
+    marker.write_text(json.dumps({"since": time.time() - seconds}), encoding="utf-8")
+
+
+def test_the_graph_drain_starts_the_clock_that_fails_doctor_past_the_bound(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stuck recovery fails doctor once it passes the bound, with no one calling the clock by hand.
+
+    The clock had no production writer, so a vault that stayed `recovery_required` for days
+    reported pass. A drain that can make no progress stands for the stuck sync.
+    """
+    _durable_checkpoint(vault)
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_DRAIN", raising=False)
+    monkeypatch.setattr(graph_drain, "_work_once", lambda _root: 0)
+    monkeypatch.setattr(graph_drain, "_pending", lambda _root: True)
+
+    graph_drain.start(vault)
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and graph_sync.recovery_clock_state(vault) != "valid":
+        time.sleep(0.02)
+    graph_drain.stop()
+    assert graph_sync.recovery_clock_state(vault) == "valid"
+    assert doctor.check_graph_recovery_age(vault).status == "warn"
+
+    _backdate_the_clock(vault, doctor.RECOVERY_AGE_FAIL_SECONDS + 60.0)
+
+    check = doctor.check_graph_recovery_age(vault)
+
+    assert check.status == "fail"
+    assert "recovery" in check.message.lower()
+
+
+def test_a_recovery_with_no_clock_is_unproven_not_a_pass(vault: Path) -> None:
+    """Recovery required and no start time recorded must not read as healthy."""
+    _durable_checkpoint(vault)
+    assert graph_sync.recovery_clock_state(vault) == "absent"
+
+    check = doctor.check_graph_recovery_age(vault)
+
+    assert check.status == "warn"
+    assert "unproven" in check.message
+
+
+def test_a_clock_left_behind_by_a_recovered_graph_is_not_an_alarm(vault: Path) -> None:
+    """A stopped drain cannot clear its clock, and a graph that recovered offline must still read clean."""
+    _durable_checkpoint(vault)
+    graph_sync.observe_recovery_state(vault)
+    graph_sync.checkpoint_path(vault).unlink()
+    assert graph_sync.status(vault)["state"] == "current"
+    _backdate_the_clock(vault, doctor.RECOVERY_AGE_FAIL_SECONDS + 60.0)
+    assert graph_sync.recovery_age_seconds(vault) > doctor.RECOVERY_AGE_FAIL_SECONDS
+
+    assert doctor.check_graph_recovery_age(vault).status == "pass"

@@ -379,6 +379,35 @@ def _availability_pending(vault_root: Path) -> bool:
         return False
 
 
+def _sidecar_missing_debt(vault_root: Path) -> bool:
+    """True when a committed checkpoint stands, no sidecar exists and nobody is building one.
+
+    `_barrier_pending` and `_availability_pending` stay False without a sidecar,
+    because a fresh vault has nothing to repair yet. A first build that stopped
+    at shutdown, or a sidecar lost since, leaves the same files, and per-path
+    repair reads a missing sidecar as "not ready yet", so no receipt can repair
+    it, and the vault would stay at `recovery_required` until an unrelated write.
+
+    Only a coherent epoch counts. A vault with no checkpoint is fresh, and the
+    other epochs have their own recovery. The kill switches are the ones that
+    stop new graph work, and a flight already running is the rebuild this
+    would ask for.
+    """
+    from . import epistemic_graph, graph_sync
+
+    try:
+        if not epistemic_graph.graph_scheduling_enabled():
+            return False
+        if epistemic_graph.sidecar_path(vault_root).exists():
+            return False
+        if graph_sync.rebuild_in_flight(vault_root):
+            return False
+        return graph_sync.classify_epoch(vault_root).kind == "coherent"
+    except Exception:  # noqa: BLE001 - an unreadable epoch must not kill the worker
+        log.debug("graph drain: sidecar debt unreadable", exc_info=True)
+        return False
+
+
 #: Why the drain queued whole-vault debt, as its log line says it. Two branches
 #: reach `_request_full_rebuild`, and the 2026-09-27 cold fallback was diagnosed
 #: from a line that named the other one: it said "unreadable with no barrier"
@@ -388,6 +417,7 @@ _FULL_REBUILD_CAUSES = {
     "barrier_external_epoch": "barrier holds an unpublished external epoch",
     "queue_stalled": "graph unreadable and its repair queue made no progress",
     "external_change_stalled": "graph unreadable behind an external change nobody repaired",
+    "sidecar_missing": "a checkpoint stands and the graph sidecar does not exist",
 }
 
 
@@ -436,6 +466,26 @@ def _acknowledged_label(vault_root: Path) -> str:
     return str(acknowledged.generation) if acknowledged is not None else state
 
 
+def _observe_recovery_clock(vault_root: Path) -> None:
+    """Record, or clear, the durable start of a `recovery_required` condition. Never raises.
+
+    Doctor's six-hour recovery bound reads this clock and no one else writes it. A
+    drain pass does: it is the one worker that wakes on a cadence while a vault
+    waits in recovery, and the drain runs only for a file-mode vault. A store has no
+    recovery clock, and reading file mode's epoch there would stamp or clear a marker
+    that means nothing (the removed readiness caller carried the same guard).
+    """
+    from . import graph_sync
+    from .vault_store import mode as store_mode
+
+    try:
+        if store_mode.store_mode_for_reads(vault_root):
+            return
+        graph_sync.observe_recovery_state(vault_root)
+    except Exception:  # noqa: BLE001 - an unreadable clock must not stop the drain
+        log.debug("graph drain: recovery clock unreadable", exc_info=True)
+
+
 def _queue_pending(vault_root: Path) -> bool:
     """True when the durable queue owes work. Never raises."""
     from . import deferred_index
@@ -473,6 +523,7 @@ def _pending(vault_root: Path) -> bool:
         _queue_pending(vault_root)
         or _barrier_pending(vault_root)
         or _availability_pending(vault_root)
+        or _sidecar_missing_debt(vault_root)
     )
 
 
@@ -704,7 +755,13 @@ def _work_once(vault_root: Path) -> int:
     if attempted:
         return processed
     queued_after = _queue_pending(vault_root)
-    if _barrier_pending(vault_root):
+    if _sidecar_missing_debt(vault_root):
+        # Whatever is queued, nothing per path can repair a graph that has no
+        # sidecar, so the whole-vault marker is the only route. It runs on the
+        # next pass, under the same quiet window as any other marker.
+        if _request_full_rebuild(vault_root, cause="sidecar_missing"):
+            processed += 1
+    elif _barrier_pending(vault_root):
         if not queued_after and _cover_unacknowledged_checkpoint(vault_root):
             return processed + 1
         if _recover_once(vault_root):
@@ -867,6 +924,7 @@ def _run_owned(vault_root: Path) -> None:
             if _stop.wait(DEBOUNCE_SECONDS):
                 break
         _requeue_quarantined(vault_root)
+        _observe_recovery_clock(vault_root)
         if not _pending(vault_root):
             backoff = 0.0
             held_since = None
@@ -889,6 +947,8 @@ def _run_owned(vault_root: Path) -> None:
         held_since = None
         with _bulk_pass():
             processed = _work_once(vault_root)
+        # Again after the pass, so a recovery that this pass finished clears its clock now rather than a poll later.
+        _observe_recovery_clock(vault_root)
         if not _pending(vault_root):
             from . import epistemic_graph
 
