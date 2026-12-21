@@ -3977,9 +3977,8 @@ class CollectionWriter:
         record_formats.validate_storage_contract(proposed)
         reference_declarations.require_declarations(self._operation, proposed, current)
         link_declarations.require_relations(self.root, proposed, current)
-        unit_declarations.require_units(self.root, proposed, current, populated=lambda name: any(
-            values.get(name) is not None
-            for _, values in typed_storage.collection_values(self.connection, current.collection_id)))
+        unit_declarations.require_units(self.root, proposed, current,
+                                        populated=unit_declarations.ever_held(self.connection, current.collection_id))
         if declared.kind == "intended":
             planning.require_planning_profile(proposed)
         newly_required = records._newly_required(current, proposed)

@@ -353,9 +353,9 @@ def readings(root, count: str, *values) -> None:
                 time.sleep(0.1)
 
 
-def revise_count(root, count: str) -> dict:
-    """Revise Readings so its `count` field is declared as `count`, every other byte as created."""
-    text = SQLITE_MANIFEST.replace("    count: {type: integer}\n", f"    count: {count}\n")
+def revise_count(root, count: str | None) -> dict:
+    """Revise Readings so its `count` field is declared as `count`, or has none, every other byte as created."""
+    text = SQLITE_MANIFEST.replace("    count: {type: integer}\n", "" if count is None else f"    count: {count}\n")
     guards = inspected(root, READINGS)["lifecycle_guards"]
     return served_call(root, "record_memory", action="revise", collection=READINGS, manifest_text=text, why=WHY,
                        **guards)
@@ -391,6 +391,26 @@ def test_a_unit_removed_and_then_added_back_in_two_revises_never_reaches_the_sto
 
     assert refused == ["UNIT_CHANGE_REFUSED", "UNIT_CHANGE_REFUSED"]
     assert count_unit(served) == "g" and [row["count"] for row in rows(served, READINGS)] == [5]
+
+
+@pytest.mark.parametrize("gone", ["retract", "clear", "retract-and-remove-the-field"])
+def test_a_unit_stays_fixed_while_only_history_holds_a_value(served, gone):
+    # Defect: 5 g retracted, overwritten with nothing, or left behind by a removed field, left no current value, so
+    # the field took kilograms and history read the earlier 5 as 5 kg.
+    readings(served, "{type: number, unit: g}", 5)
+    [row] = served_call(served, "record_memory", action="query", collection=READINGS)["rows"]
+    if gone == "clear":
+        served_call(served, "record_memory", action="update", collection=READINGS, item_id=row["id"], why=WHY,
+                    changes={"count": None})
+    else:
+        served_call(served, "record_memory", action="retract", collection=READINGS, item_id=row["id"], why=WHY)
+    if gone == "retract-and-remove-the-field":
+        revise_count(served, None)
+
+    with pytest.raises(OpError) as refused:
+        revise_count(served, "{type: number, unit: kilogram}")
+
+    assert refused.value.as_public_dict()["code"] == "UNIT_CHANGE_REFUSED"
 
 
 @pytest.mark.parametrize("count", ["{type: number}", "{type: number, units: [g]}"], ids=["bare", "units-list"])

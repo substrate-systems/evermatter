@@ -132,9 +132,9 @@ A column of a SQL statement that combines SELECTs, with `UNION`, `INTERSECT`, `E
 - **WHEN** a SQL statement selects a field in `gram` and, with `UNION ALL`, a field in `kilogram`, a field with no unit, or a computed value such as `salted_gross * 1000`, `count(*)` or `length(run)` into the same column
 - **THEN** the `units` map gives that column no unit
 
-### Requirement: A declared unit changes only where no value depends on it
+### Requirement: A declared unit is fixed once a value was stored
 
-A revise SHALL add, change or remove a field's `unit` only while the field stores no value. On a field that stores a value, each of these SHALL be refused with `UNIT_CHANGE_REFUSED`, and the refusal SHALL say to add a new field instead. A field's `units` list SHALL NOT allow a unit on a field that stores values, because any revise rewrites that list. Where a writer cannot tell cheaply whether a field stores values, the field SHALL count as storing them.
+A revise SHALL add, change or remove a field's `unit`, or give a unit to a field it adds, only while no current, retracted or earlier version of a row has stored a value under that field's name, because history reads those values in the current unit. Otherwise it SHALL be refused with `UNIT_CHANGE_REFUSED`, saying to add a new field. A `units` list SHALL NOT vouch for stored values. Where a writer cannot tell cheaply, a field SHALL count as having stored values.
 
 #### Scenario: A populated field without a unit
 - **WHEN** a revise adds unit `gram` to a field that stores values, whether or not its `units` list holds `g`
@@ -148,6 +148,14 @@ A revise SHALL add, change or remove a field's `unit` only while the field store
 - **WHEN** one revise removes unit `gram` from a field that stores 5 and sets its `units` list to `[kg]`, and a second revise declares unit `kilogram`
 - **THEN** both revises are refused, and the field still reads 5 g
 
+#### Scenario: Only history holds the value
+- **WHEN** a field in `gram` stored 5 in a row that was then retracted, or whose value was later cleared, and a revise declares unit `kilogram`
+- **THEN** the revise is refused, and history still reads 5 g
+
+#### Scenario: A field added under an earlier field's name
+- **WHEN** the only row that stored 5 in `count` was retracted, a revise removed `count`, and a later revise adds `count` with unit `kilogram`
+- **THEN** the revise is refused, and the refusal says to give the new field another name
+
 #### Scenario: An empty field takes a unit
-- **WHEN** a revise adds unit `gram` to a field that stores no value
+- **WHEN** a revise adds unit `gram` to a field that never stored a value
 - **THEN** the revise is stored, and a later `{value: 0.002, unit: "kg"}` stores 2

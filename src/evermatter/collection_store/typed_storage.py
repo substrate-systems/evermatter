@@ -649,6 +649,18 @@ def iter_version_values(
         raise TypedStorageError("immutable version values are incomplete")
 
 
+def fields_ever_held(conn, collection_id: str) -> set[str]:
+    """Every field that a current, retracted or earlier version of a row of the collection gave a value."""
+    held = {name for _, values in collection_values(conn, collection_id)
+            for name, value in values.items() if value is not None}
+    versions = conn.execute("SELECT v.row_id, v.row_version FROM version_identity v JOIN item_rows r "
+                            "ON r.row_id = v.row_id WHERE r.collection_id = ?", (collection_id,)).fetchall()
+    with closing(iter_version_values(conn, versions)) as found:
+        for _, values in found:
+            held.update(name for name, value in values.items() if value is not None)
+    return held
+
+
 # --- writes -----------------------------------------------------------------
 
 

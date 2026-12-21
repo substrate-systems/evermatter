@@ -1,12 +1,14 @@
 """The author's check of the measurement unit a manifest's number fields declare, run by create and revise.
 
 A number or integer field may declare `unit`, a `measurement-units` registry key. A stored value means a number in
-that unit, so a revise adds, changes or removes a field's unit only while the field holds no value.
+that unit, and history reads earlier values under the current declaration, so a revise adds, changes or removes a
+field's unit only while no version of a row ever gave the field a value.
 An author may write the unit's exact symbol instead (`mm`); `with_unit_keys` stores the key it names.
 """
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ import yaml
 
 from .. import measurement_units, vault
 from .. import structured_collections as collections
+from . import typed_storage
 
 
 def with_unit_keys(root: Path, manifest_text: str) -> str:
@@ -61,12 +64,13 @@ def require_units(root: Path, proposed: collections.CollectionManifest,
                   current: collections.CollectionManifest | None = None, *,
                   populated: Callable[[str], bool] | None = None) -> None:
     """Refuse a `unit` of `proposed` that the registry does not hold, and any added, changed or removed `unit` of a
-    field that holds values.
+    field that a row ever gave a value.
 
-    `populated(field)` says whether a current row holds a value in the field. None means the caller cannot tell
-    cheaply (a file collection), and the field counts as holding values: a wrong guess costs one new field, while the
-    opposite guess would make stored numbers mean another unit. A legacy `units` list vouches for nothing, because
-    any revise rewrites it: grams to no unit with `units: [kg]`, then kilograms, would turn 5 g into 5 kg.
+    `populated(field)` says whether a current, retracted or earlier version of a row gave the field a value. None
+    means the caller cannot tell cheaply (a file collection), and an existing field counts as holding values: a
+    wrong guess costs one new field, while the opposite guess would make stored numbers mean another unit. A legacy
+    `units` list vouches for nothing, because any revise rewrites it: grams to no unit with `units: [kg]`, then
+    kilograms, would turn 5 g into 5 kg.
     """
     held = {} if current is None else {name: spec for name, spec in current.schema.fields.items()}
     named = {name: spec for name, spec in proposed.schema.fields.items()
@@ -96,7 +100,17 @@ def require_units(root: Path, proposed: collections.CollectionManifest,
                 + (f"; the unit it names is {hint!r}" if hint else "; add the unit to the vocabulary overlay first"),
                 {"field": at, "received": spec.unit, "example": f"{name}: {{type: {spec.type}, unit: {hint or 'gram'}}}"},
             )
-        if before is None or not (True if populated is None else populated(name)):
+        if before is None:
+            # A field this revise adds: history still reads an earlier field's values under the same name.
+            if populated is not None and populated(name):
+                raise collections.CollectionError(
+                    "UNIT_CHANGE_REFUSED",
+                    f"rows of this collection stored values in an earlier field named {name}, and history still reads "
+                    f"them under that name; give the new field with unit {spec.unit} another name",
+                    {"field": at, "received": spec.unit},
+                )
+            continue
+        if populated is not None and not populated(name):
             continue
         if before.unit is not None:
             raise collections.CollectionError(
@@ -111,6 +125,21 @@ def require_units(root: Path, proposed: collections.CollectionManifest,
             f"add a new field with unit {spec.unit} instead",
             {"field": at, "received": spec.unit},
         )
+
+
+def ever_held(conn, collection_id: str) -> Callable[[str], bool]:
+    """`require_units`'s `populated` for a store collection: it reads every version once, on the first question.
+
+    History it cannot read counts as holding every field.
+    """
+    @functools.cache
+    def names() -> frozenset[str] | None:
+        try:
+            return frozenset(typed_storage.fields_ever_held(conn, collection_id))
+        except typed_storage.TypedStorageError:
+            return None
+
+    return lambda field: names() is None or field in names()
 
 
 def _key_for(root: Path, named: str) -> str | None:
