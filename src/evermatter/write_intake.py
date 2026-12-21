@@ -4190,6 +4190,7 @@ def _index_answer(intake_id: str, state: str, *, committed: bool | None = None) 
 
 def _failed_answer(row: sqlite3.Row, error: str | None) -> dict[str, Any]:
     """Answer a resend of a failed save from its retry binding row and stored refusal."""
+    touched(row["id"])
     if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
         return _index_answer(row["id"], FAILED, committed=True)
     if row["unresolved_effect"]:
@@ -4335,6 +4336,8 @@ class ReceiptDelivery:
     reference_renderer: Callable[[Any], Any] | None = None
     read_reservation: write_intake_access._ReferenceIssuerReservation | None = None
     counts: bool = False
+    #: The intake ids of the saves that this call resent or settled: its notice names them whatever their age.
+    touched: set[str] = field(default_factory=set)
     defer_diagnostics: bool = False
     #: An exact lookup could not open the store before reading its row.
     unchecked: bool = False
@@ -4412,6 +4415,13 @@ def receipt_delivery(
             delivery.read_reservation.close()
 
 
+def touched(intake_id: str) -> None:
+    """Mark that this call resends or settles the save `intake_id`, so its reply's save notice names it in full."""
+    delivery = _RECEIPT_DELIVERY.get()
+    if delivery is not None:
+        delivery.touched.add(intake_id)
+
+
 def unverified_acceptance() -> bool:
     """Whether this call's reply accepts a save whose login check could not finish, so it may name nothing else."""
     delivery = _RECEIPT_DELIVERY.get()
@@ -4467,23 +4477,30 @@ _LATER_SAVE_CHECK = (
 )
 
 
+def review_route() -> str:
+    """The call, spelled for the serving surface, that lists every queued save with the reason it failed."""
+    from . import capabilities
+
+    return capabilities.active_call_text("review_memory", {"mode": MODE})
+
+
 def _later_save_next_step(count: int) -> str:
     """The one next step a failure that a later save of its target answered gives; the save notice's
     named line for the failure carries the same step."""
-    from . import capabilities
-
-    route = capabilities.active_call_text("review_memory", {"mode": MODE})
-    return f"Read what {_plural(count, 'it', 'each one')} carried with {route} and its ref. {_LATER_SAVE_CHECK}"
+    return (f"Read what {_plural(count, 'it', 'each one')} carried with {review_route()} and its ref. "
+            f"{_LATER_SAVE_CHECK}")
 
 
 def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
-                        later_names: Sequence[str] = (), later: int = 0) -> str:
-    """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics."""
+                        later_names: Sequence[str] = (), later: int = 0, past: int = 0) -> str:
+    """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics.
+
+    `past` counts failed and kept saves whose naming window has ended: the sentence counts them and names the review
+    that lists them, with no title or reference.
+    """
     sentences = []
     if own:
-        from . import capabilities
-
         # An older save outside the index is counted but not named.
         listed = f": {', '.join(names)}" if names else ""
         if names and own > len(names):
@@ -4491,7 +4508,7 @@ def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
         if cloud:
             sentences.append(f"{own} earlier {_plural(own, 'save needs', 'saves need')} attention{listed}.")
         else:
-            route = capabilities.active_call_text("review_memory", {"mode": MODE})
+            route = review_route()
             sentences.append(
                 f"{own} {_plural(own, 'save', 'saves')} from earlier {_plural(own, 'is', 'are')} not confirmed{listed}. "
                 f"Check {_plural(own, 'it', 'them')} with {route} before you tell the user "
@@ -4512,6 +4529,9 @@ def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
         each = _plural(kept, "it", "each one")
         sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
                          f"named, then redeem {each} with the call in its entry.")
+    if past:
+        sentences.append(f"{past} earlier {_plural(past, 'save', 'saves')} failed; {review_route()} lists "
+                         f"{_plural(past, 'it', 'them')}.")
     if can_gather and not cloud:
         from .write_intake_settle import DISMISSAL_GATHER
 
@@ -4594,20 +4614,29 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                       else write_intake_notice.Retirement.none(time.time()))
             failed_rows, queued_rows, kept_rows = [], [], []
             own_failed, own_queued, own_kept, own_later = 0, 0, 0, 0
+            # The caller's counted saves whose naming window has ended, which the rows below leave out, and
+            # whether one of them can be dismissed with others.
+            past_failed, past_later, past_kept, gather_past = 0, 0, 0, False
             # The caller's kept saves past their grace, retired ones too: the other-login count must not take them.
             own_kept_all = 0
             # The caller's retired failed saves, those of them a later save answered, and its retired kept saves.
             retired_failed, retired_later, retired_kept = 0, 0, 0
             for scope in scopes:
                 announced, since = retire.announced(scope)
+                # The counts below cover every announced save; the rows name only those inside their window.
+                windowed, in_window = retire.named(scope)
                 if (aged := retire.scopes.get(scope)) is not None:
                     retired_failed += aged.failed
                     retired_later += aged.later
                     retired_kept += aged.kept
+                    past_failed += aged.past_failed
+                    past_later += aged.past_later
+                    past_kept += aged.past_kept
+                    gather_past = gather_past or aged.gather
                 failed_rows += conn.execute(
                     f"SELECT {columns} FROM intake_scoped_receipts AS scope_row INDEXED BY intake_receipt_scope "
                     f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? AND scope_row.state = ?"
-                    f"{announced} ORDER BY scope_row.seq DESC LIMIT ?", (scope, FAILED, *since, _UNSETTLED_LIMIT),
+                    f"{windowed} ORDER BY scope_row.seq DESC LIMIT ?", (scope, FAILED, *in_window, _UNSETTLED_LIMIT),
                 ).fetchall()
                 # Literal states, not parameters: SQLite uses the partial open-age index only for its own predicate.
                 queued_rows += conn.execute(
@@ -4651,9 +4680,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     kept_rows += conn.execute(
                         f"SELECT {columns}, intake.redeem_fill, "
                         f"{write_intake_kept.overrides_not_kept_sql('intake')} AS overrides_not_kept "
-                        f"{kept_source}{titles} {kept_where} "
+                        f"{kept_source}{titles} {kept_where.removesuffix(announced)}{windowed} "
                         "ORDER BY intake.seq DESC LIMIT ?",
-                        (scope, told_before, *since, _UNSETTLED_LIMIT),
+                        (scope, told_before, *in_window, _UNSETTLED_LIMIT),
                     ).fetchall()
                     announced_kept = conn.execute(
                         f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before, *since),
@@ -4687,6 +4716,12 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     own_later = max(0, own_later - retired_later)
     retired = retired_failed + retired_kept
     own = own_failed + own_queued
+    # What the lead sentence names: the saves still inside their window, the unconfirmed and the queued. The past
+    # ones stay in `own_failed`, `own_kept` and `truncated`, so a counted failure is never dropped or shown as 0.
+    named_own = max(0, own_failed - past_failed) + own_queued
+    named_later = max(0, own_later - past_later)
+    named_kept = max(0, own_kept - past_kept)
+    past = past_failed + past_kept
     if not own and not own_kept and not others and not older_unresolved:
         return None
     # Failed saves, newest first, then kept saves, newest first, then the saves that have waited
@@ -4697,7 +4732,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     from .write_intake_settle import shared_dismissal_allowed
 
     saves = []
-    can_gather = False
+    # A counted save past its window offers the dismissal too: its reply has no name to offer it by.
+    can_gather = gather_past
     for row in rows[:_UNSETTLED_LIMIT]:
         can_gather |= row["state"] in (FAILED, KEPT) and shared_dismissal_allowed(
             row["error_code"], row["commit_reached"],
@@ -4730,13 +4766,13 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     names = {save["ref"]: save.get("title") or f"untitled ({save['command']})" for save in saves}
     # The later-save sentence asks the agent to read the failed save's content, which only a reader of stored
     # details on a local service can do; any other reader keeps the plain "not confirmed" sentence.
-    later = own_later if details and not cloud else 0
+    later = named_later if details and not cloud else 0
     summary = _unsettled_sentence(
         [names[save["ref"]] for save in saves
          if save["state"] != KEPT and not (later and save.get("later_save"))],
-        own - later, can_gather,
-        [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
-        later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
+        named_own - later, can_gather,
+        [names[save["ref"]] for save in saves if save["state"] == KEPT], named_kept, cloud=cloud,
+        later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later, past=past,
     )
     if summary and retired:
         # Beside what it announces only: a block of old saves alone is silent about them, as the notice is.

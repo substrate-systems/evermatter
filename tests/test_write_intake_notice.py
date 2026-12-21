@@ -1623,3 +1623,257 @@ def test_another_sign_ins_old_save_leaves_a_list_with_nothing_old_as_it_was(
     # The other sign-in's kept save past its grace is counted as another login's, and nothing else changes.
     assert after["unsettled_writes"].pop("diagnostics")["other_logins_failed"] == 1
     assert after == before
+
+
+# --------------------------------------------------------------------------- a failure is named only for its window
+
+
+def _window_started(vault: Path, ref: str, seconds: float) -> None:
+    """Move a save's failure back, and with it the telling of a kept row, so its naming window began `seconds` ago.
+
+    A kept row's window starts when its grace ends, so the telling moves back by the grace as well.
+    """
+    then = time.time() - seconds
+    conn = sqlite3.connect(write_intake.store_path(vault))
+    try:
+        conn.execute("UPDATE intake SET finished_at = ?, updated_at = ?, "
+                     "told_at = CASE WHEN told_at IS NULL THEN NULL ELSE ? END WHERE id = ?",
+                     (then, then, then - kept.GRACE_SECONDS, ref.rsplit("/", 1)[1]))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _named_refs(notice: str | None) -> list[str]:
+    """The saves whose title or reference the notice carries, by the titles these tests give them."""
+    return [title for title in ("Fresh notes", "Stale notes", "Maybe lost notes") if notice and title in notice]
+
+
+def test_a_failed_save_is_named_inside_its_window_and_only_counted_after_it(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: every failure was named on every reply until it was dismissed, so a conversation that began hours
+    after a failure was told, in full, about a save it never sent. After its window a reply keeps the count and the
+    way to every name, and nothing the agent would repeat as news."""
+    sender = _login("login-a")
+    ref = _keep_as(vault, sender, "Fresh notes")
+    window = write_intake_notice.naming_window_seconds()
+    _window_started(vault, ref, window - 60)
+
+    inside = _notice_for(vault, sender)
+
+    assert _counts(inside) == "1 save failed; see review."
+    assert inside.splitlines()[1].startswith('Earlier, "Fresh notes" was not saved.')
+    assert write_intake_settle.DISMISSAL_OFFER in inside and f"Diagnostics: {ref}" in inside
+
+    _window_started(vault, ref, window + 60)
+    after = _notice_for(vault, sender)
+
+    assert after.splitlines() == [
+        f"1 save failed; {write_intake.review_route()} lists them. {write_intake_settle.DISMISSAL_GATHER}"]
+    assert _named_refs(after) == [] and ref not in after
+    # The save is counted and listed, and it still clears only the ways it did before.
+    assert _stored_state(vault, ref) == kept.KEPT
+
+
+def test_the_window_can_be_shortened_by_the_environment(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a window fixed at its default leaves the outcome runner no way to reach a reply after it in seconds,
+    so the count line could never be exercised against a real model."""
+    monkeypatch.setenv(write_intake_notice.NAMING_WINDOW_ENV, "30")
+    sender = _login("login-a")
+    ref = _keep_as(vault, sender, "Fresh notes")
+    _window_started(vault, ref, 20)
+    assert "Fresh notes" in _notice_for(vault, sender)
+
+    _window_started(vault, ref, 40)
+
+    assert _named_refs(_notice_for(vault, sender)) == []
+
+
+def test_a_kept_saves_window_starts_when_its_grace_ends(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a window that began at the refusal would run out while the grace hid the save, so the sender that
+    waited the grace was never told, and a window from the reply would name an old failure to anyone."""
+    sender = _login("login-a")
+    ref = _keep_as(vault, sender, "Fresh notes")
+    window = write_intake_notice.naming_window_seconds()
+    then = time.time() - (kept.GRACE_SECONDS + window - 60)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET finished_at = ?, updated_at = ?, told_at = ? WHERE id = ?",
+                     (then, then, then, ref.rsplit("/", 1)[1]))
+
+    # Refused longer ago than the window, but its grace ended less than a window ago.
+    assert "Fresh notes" in _notice_for(vault, sender)
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET told_at = told_at - 120 WHERE id = ?", (ref.rsplit("/", 1)[1],))
+
+    assert _named_refs(_notice_for(vault, sender)) == []
+
+
+def test_a_save_passes_its_window_without_any_store_change_and_leaves_the_names(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the counts are cached until a commit, so a failure that left its window with no commit after it would
+    be named until the next write, as a failure that turned a week old was before the cache expired at that edge."""
+    sender = _login("login-a")
+    ref = _keep_as(vault, sender, "Fresh notes")
+    _window_started(vault, ref, write_intake_notice.naming_window_seconds() - 5)
+    assert "Fresh notes" in _notice_for(vault, sender)
+
+    real = time.time
+    monkeypatch.setattr(write_intake_notice, "time", types.SimpleNamespace(
+        time=lambda: real() + 10, monotonic=time.monotonic, sleep=time.sleep))
+    after = _notice_for(vault, sender)
+
+    assert _named_refs(after) == [] and after.startswith("1 save failed; ")
+    assert write_intake.review_route() in after
+
+
+def test_a_save_not_confirmed_keeps_its_lead_beside_a_failure_past_its_window(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: windowing the unconfirmed save with the failures would hide the one save that may have lost data,
+    and the step that tells the agent how to settle it."""
+    sender = _login("login-a")
+    unknown = _keep_as(vault, sender, "Maybe lost notes", unknown=True)
+    stale = _keep_as(vault, sender, "Stale notes")
+    window = write_intake_notice.naming_window_seconds()
+    _window_started(vault, unknown, window + 60)
+    _window_started(vault, stale, window + 60)
+
+    notice = _notice_for(vault, sender)
+
+    lines = notice.splitlines()
+    assert lines[0].startswith("1 save failed, 1 save not confirmed; ") and write_intake.review_route() in lines[0]
+    assert _named_refs(notice) == ["Maybe lost notes"]
+    assert lines[1].startswith('Not confirmed: "Maybe lost notes".') and stale not in notice
+    assert lines[-2] == "Tell the person what failed and why." and lines[-1].startswith(f"Diagnostics: {unknown} ")
+    # The count line carries the offer once, and the named unconfirmed save adds none of its own.
+    assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
+    assert "And " not in notice
+
+
+def test_an_idle_senders_failure_reaches_another_conversation_of_the_login_as_a_count_only(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a failure stayed named until it was dismissed, so an unrelated conversation of the same login,
+    hours after the sender went idle, was handed the sender's titles and refusal as if they were its own."""
+    login = _login("login-a")
+    ref = _keep_as(vault, login, "Stale notes")
+    _window_started(vault, ref, 4 * 3600)
+
+    # A conversation of the same login, and a later sign-in of the same client: neither is the sender.
+    for conversation in (login, _login("login-b")):
+        notice = _notice_for(vault, conversation)
+        assert notice.startswith("1 save failed; ") and _named_refs(notice) == [] and ref not in notice
+    reply = _reply_with_list(vault, login)
+
+    listed = reply["unsettled_writes"]
+    assert listed["saves"] == [] and (listed["failed"], listed["kept"]) == (0, 1)
+    assert "Stale notes" not in str(reply) and ref not in str(reply)
+    assert write_intake.review_route() in reply["user_summary"]
+
+
+def test_a_failure_past_its_window_stays_counted_and_listed_while_both_replies_stop_naming_it(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: the two channels read different ages, so the notice stopped naming a failure while the unsettled
+    list still did, or the list dropped it and the count with it, and a person with one failure open was told 0."""
+    sender = _login("login-a")
+    kept_ref = _keep_as(vault, sender, "Stale notes")
+    gone = write_intake.ref_for(_failed_in_the_replay(vault, sender, {"title": "Fresh notes"}))
+    window = write_intake_notice.naming_window_seconds()
+    for ref in (kept_ref, gone):
+        _window_started(vault, ref, window - 60)
+    inside = _reply_with_list(vault, sender)
+    assert {save["ref"] for save in inside["unsettled_writes"]["saves"]} == {kept_ref, gone}
+    named = _notice_for(vault, sender)
+    assert "Stale notes" in named and gone in named
+
+    for ref in (kept_ref, gone):
+        _window_started(vault, ref, window + 60)
+    notice = _notice_for(vault, sender)
+    reply = _reply_with_list(vault, sender)
+
+    listed = reply["unsettled_writes"]
+    assert (listed["saves"], listed["failed"], listed["kept"], listed["truncated"]) == ([], 1, 1, True)
+    assert notice.startswith("2 saves failed; ") and _named_refs(notice) == []
+    for text in (notice, reply["user_summary"]):
+        assert write_intake.review_route() in text and write_intake_settle.DISMISSAL_GATHER in text
+        assert kept_ref not in text and gone not in text and "Stale notes" not in text
+    # The review that the count names lists every one of them with its reason.
+    with request_scope(sender):
+        listing = write_intake.read(vault, principal=sender)
+    assert {save.get("ref") for save in listing["items"]} == {kept_ref, gone}
+    assert (_stored_state(vault, kept_ref), _stored_state(vault, gone)) == (kept.KEPT, write_intake.FAILED)
+
+
+def test_the_reply_to_a_resend_or_a_settle_of_a_failed_save_names_it_after_its_window(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a window that applied to every reply would leave the agent that resends a failed save, or settles it,
+    with a count and no name for the very save it just touched."""
+    sender = _login("login-a")
+    _, holder = managers
+    test_write_intake.setup_ledger_collection(vault)
+    record = test_write_intake._command("record_memory")
+    collection = test_write_intake.LEDGER_COLLECTION_PATH
+    test_write_intake._send(record, vault, {
+        "action": "append", "collection": collection, "item": test_write_intake.ledger_item(),
+        "why": "record an entry"}, principal=sender)
+    (row,) = test_write_intake._send(record, vault, {"action": "query", "collection": collection}, principal=sender)["rows"]
+    update = {"action": "update", "collection": collection, "item_id": row["id"], "changes": {"word_count": 43},
+              "why": "correct the count"}
+    test_write_intake._send(record, vault, update, principal=sender)
+    stale = {**update, "new_fields": [], "changes": {"word_count": 44}}
+    failed = _queue_a_save_that_fails_in_the_replay(vault, holder, monkeypatch, record, stale, sender)
+    ref = failed["ref"]
+    # A save that landed and whose follow-up failed is answered to a resend as the failure it is, while its retry
+    # binding lives (here as long as an explicit key's); a no-effect failure is queued again instead.
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET commit_reached = 1, error_code = ?, origin_ttl = 1e999 WHERE id = ?",
+                     (write_intake_access.CONFIRMED_CLEANUP, ref.rsplit("/", 1)[1]))
+    _window_started(vault, ref, write_intake_notice.naming_window_seconds() + 3600)
+    assert ref not in _notice_for(vault, sender)
+
+    with write_intake.receipt_delivery():
+        resent = test_write_intake._send(record, vault, stale, principal=sender)
+        resend_notice = _notice_for(vault, sender)
+    with write_intake.receipt_delivery():
+        write_intake_settle.prepare(vault, ref, "dismiss", None, "the person dropped it")
+        settle_notice = _notice_for(vault, sender)
+    elsewhere = _notice_for(vault, sender)
+
+    assert resent["state"] == write_intake.FAILED
+    for notice in (resend_notice, settle_notice):
+        # Named in full and counted once, as a failure inside its window is.
+        assert notice.startswith("1 save failed; see review.") and f"Diagnostics: {ref} " in notice
+        assert write_intake.review_route() not in notice
+    assert ref not in elsewhere and elsewhere.startswith("1 save failed; ")
+
+
+def test_the_unsettled_list_keeps_a_save_not_confirmed_with_its_step_beside_a_counted_failure(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: after the window the list lost its lead sentence and the unconfirmed save's step together with the
+    failure's title, so the one save that may have lost data was no longer named or told how to settle."""
+    sender = _login("login-a")
+    unknown = _keep_as(vault, sender, "Maybe lost notes", unknown=True)
+    stale = _keep_as(vault, sender, "Stale notes")
+    for ref in (unknown, stale):
+        _window_started(vault, ref, write_intake_notice.naming_window_seconds() + 60)
+
+    reply = _reply_with_list(vault, sender)
+
+    listed = reply["unsettled_writes"]
+    (pending,) = listed["saves"]
+    assert pending["ref"] == unknown and pending["next_step"] and stale not in str(reply)
+    assert (listed["failed"], listed["kept"]) == (1, 1)
+    summary = reply["user_summary"]
+    # The lead sentence still names the save that is not confirmed, and the failure is counted beside it.
+    assert "Maybe lost notes" in summary and "Stale notes" not in summary
+    assert write_intake.review_route() in summary and write_intake_settle.DISMISSAL_GATHER in summary
