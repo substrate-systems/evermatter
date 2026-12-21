@@ -165,6 +165,10 @@ def test_an_approved_override_ships_a_confirmed_miss_and_says_so(repository, mon
     assert result["proceed"] is True
     assert result["statements"] == [
         "Shipped above the armed recall latency bar for read_page, approved by the owner: known cost of a fix."]
+    # The override lives in one controller run's input; the next cut, dispatched without it, is refused.
+    monkeypatch.delenv("RECALL_OVERRIDE_REASON")
+    with pytest.raises(ValueError, match="read_page"):
+        cut.gate()
 
 
 def test_an_override_without_the_approved_environment_job_is_refused(repository, monkeypatch):
