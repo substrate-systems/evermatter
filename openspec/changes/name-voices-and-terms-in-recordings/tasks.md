@@ -49,7 +49,7 @@
 ## 8. Proof and ship
 
 - [ ] 8.1 On a development machine with a GPU, process public recordings end to end through the real service with `EVERMATTER_DIARIZE` on: turns present, a far-field turn and an interjection named, a public enrolled profile matched, a second recording raising the item after the opt-in, and "Keep a voice" relabelling both. Where task 2.6 failed, check instead that no turn is matched and no item arises.
-- [ ] 8.2 Update the shipped media skill, the reference page and the generated files: the line splits, the opt-in, the review item, the speech terms and the restore wait. Add the user note.
+- [x] 8.2 Update the shipped media skill, the reference page and the generated files: the line splits, the opt-in, the review item, the speech terms and the restore wait. Add the user note.
 - [ ] 8.3 Get the blind review of the finished change. The voice-print store, its opt-in and its deletion are reviewed as stored biometric data.
 - [ ] 8.4 Release. On the personal server, check that a new recording made after the release gets turns with the owner named, and that a read of a recording's transcript carries `speech_terms` once the vault lists terms. Diarising earlier recordings again is the owner's separate decision.
 - [ ] 8.5 Archive this change with `openspec archive`, with the strict gate before and after.
