@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import call_ledger, call_spans, thread_cpu, thread_roles
+from evermatter import call_ledger, call_spans, thread_cpu, thread_dump, thread_roles
 from evermatter import server as server_module
 
 pytestmark = pytest.mark.skipif(not os.path.isdir("/proc/self/task"), reason="needs Linux /proc")
@@ -31,6 +31,10 @@ def isolated(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(thread_cpu, "_shared", None)
     monkeypatch.setattr(thread_cpu, "SLOW_COMMAND_SECONDS", 0.0)
+    # The tally and the exit hook are process-wide: a test starts with an empty tally and puts the hook back after.
+    monkeypatch.setattr(thread_cpu, "_exited", {})
+    monkeypatch.setattr(thread_dump, "_on_exit", None)
+    assert thread_cpu.install()
     call_ledger.reset_chain_cache()
     yield
     call_ledger.reset_chain_cache()
@@ -99,18 +103,11 @@ def test_another_busy_thread_is_named_apart_from_the_command_thread():
     assert not any(char.isdigit() for entry in sample["threads"] for char in entry["label"])
 
 
-def test_a_helper_that_exits_before_the_command_ends_is_left_in_the_residual():
-    started = threading.Event()
-
-    def work() -> None:
-        started.set()
-        burn(0.3)
-
-    helper = threading.Thread(target=work, name="exited-helper")
-
+def test_a_helper_that_starts_and_ends_inside_the_command_is_named_not_left_in_the_residual():
+    """A matrix catch-up or a respawned warm slot that starts and ends inside a call read as unknown CPU."""
     def body():
+        helper = threading.Thread(target=burn, args=(0.3,), name="catch-up-helper-7")
         helper.start()
-        started.wait()
         helper.join()  # gone before the exit snapshot
         return "answer"
 
@@ -118,8 +115,90 @@ def test_a_helper_that_exits_before_the_command_ends_is_left_in_the_residual():
 
     sample = outcome["sample"]
     assert outcome["value"] == "answer"
-    assert all(entry["label"] != "exited-helper" for entry in sample["threads"])
-    assert sample["residual_cpu_ms"] >= 100
+    by_label = {entry["label"]: entry for entry in sample["threads"]}
+    assert 250 <= by_label["catch-up-helper"]["cpu_ms"] < 700
+    assert sample["residual_cpu_ms"] < 100
+    assert "shared" not in by_label["catch-up-helper"]
+
+
+def test_a_thread_born_inside_the_command_and_still_running_counts_from_its_start():
+    """The matching used to need a thread at both snapshots, so a thread that began in the window read as residual."""
+    stop = threading.Event()
+    helper = threading.Thread(target=spin, args=(stop,), name="warm-slot-3")
+
+    def body():
+        helper.start()
+        stop.wait(0.5)
+        return "answer"
+
+    try:
+        outcome = run_command(body)
+    finally:
+        stop.set()
+        helper.join()
+
+    by_label = {entry["label"]: entry for entry in outcome["sample"]["threads"]}
+    assert by_label["warm-slot"]["cpu_ms"] >= 150
+    assert outcome["sample"]["residual_cpu_ms"] < 100
+
+
+def test_a_long_lived_thread_that_ends_inside_the_command_is_not_charged_its_earlier_life():
+    """The tally holds a thread's whole CPU; without the start snapshot's share taken off, one respawn showed its lifetime."""
+    release, burned = threading.Event(), threading.Event()
+
+    def long_life() -> None:
+        burn(0.4)  # before any command: not inside the sampled window
+        burned.set()
+        release.wait(30)
+        burn(0.1)
+
+    helper = threading.Thread(target=long_life, name="warm-respawn-5")
+    helper.start()
+    assert burned.wait(30)
+
+    def body():
+        release.set()
+        helper.join()
+        return "answer"
+
+    sample = run_command(body)["sample"]
+
+    by_label = {entry["label"]: entry for entry in sample["threads"]}
+    assert 50 <= by_label["warm-respawn"]["cpu_ms"] < 300
+    assert sample["residual_cpu_ms"] < 100
+
+
+def test_an_exited_thread_that_served_many_requests_keeps_the_shared_mark():
+    def serve() -> None:
+        thread_roles.mark_shared()
+        burn(0.2)
+
+    def body():
+        helper = threading.Thread(target=serve, name="store-reader-2")
+        helper.start()
+        helper.join()
+
+    sample = run_command(body)["sample"]
+
+    by_label = {entry["label"]: entry for entry in sample["threads"]}
+    assert by_label["store-reader"]["shared"] is True
+
+
+def test_the_tally_keeps_a_fixed_number_of_labels_and_pools_the_rest(monkeypatch):
+    """Thread names a label cut does not tame would otherwise grow the tally without bound."""
+    monkeypatch.setattr(thread_cpu, "MAX_EXIT_LABELS", 2)
+
+    def body():
+        for name in ("helper-a", "helper-b", "helper-c", "helper-d"):
+            thread = threading.Thread(target=burn, args=(0.1,), name=name)
+            thread.start()
+            thread.join()
+
+    sample = run_command(body)["sample"]
+
+    labels = {entry["label"] for entry in sample["threads"]}
+    assert labels == {"helper-a", "helper-b", thread_cpu.OTHER_LABEL}
+    assert sample["residual_cpu_ms"] < 100
 
 
 @pytest.mark.parametrize("command_thread", ["took-the-snapshot", "born-after-the-snapshot"])
@@ -210,7 +289,7 @@ def test_a_thread_that_reuses_a_shared_threads_id_is_not_shared():
     assert not thread_roles.is_shared(marked["id"], marked["started"] + 1)
 
 
-def test_a_reused_native_id_with_a_new_start_time_is_not_attributed(tmp_path, monkeypatch):
+def test_a_reused_native_id_with_a_new_start_time_counts_from_its_own_start(tmp_path, monkeypatch):
     tasks = tmp_path / "task"
     write_task(tasks, 111, started=100, ticks=10, name="old-thread")
     write_task(tasks, 222, started=100, ticks=10, name="steady-thread")
@@ -223,8 +302,11 @@ def test_a_reused_native_id_with_a_new_start_time_is_not_attributed(tmp_path, mo
 
     sample = run_command(body)["sample"]
 
-    assert [entry["label"] for entry in sample["threads"]] == ["steady-thread"]
-    assert sample["threads"][0]["cpu_ms"] == 50 * TICK_MS
+    # The new thread is a thread born in the window: all 5000 ticks are its own, none are set against the old thread's 10.
+    assert [(entry["label"], entry["cpu_ms"]) for entry in sample["threads"]] == [
+        ("new-thread", 5000 * TICK_MS),
+        ("steady-thread", 50 * TICK_MS),
+    ]
 
 
 def test_the_tail_beyond_six_threads_is_counted(tmp_path, monkeypatch):
