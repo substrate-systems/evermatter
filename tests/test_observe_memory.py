@@ -2130,7 +2130,7 @@ def test_supersede_accepts_the_path_unit_ref_of_a_note_without_an_id(tmp_path: P
     call = dict(path=PAGE, operation="supersede", content="Opens at ten.", reason="The hours changed.")
     # Another page can use the same anchor; its path reference must not land here.
     elsewhere = unit_ref.replace("observe.md#", "other.md#")
-    with pytest.raises(ValueError, match="UNIT_NOT_FOUND"):
+    with pytest.raises(ValueError, match="belongs to another note"):
         commands.op_observe_memory(tmp_path, unit=elsewhere, **call)
 
     result = commands.op_observe_memory(tmp_path, unit=unit_ref, **call)
