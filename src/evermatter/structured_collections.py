@@ -367,6 +367,21 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
                             "one of them. Refused when the target's natural key is one field."
                         ),
                     },
+                    "unique": {
+                        "type": "boolean",
+                        "description": (
+                            "At most one current row of this collection holds a given value of this field; a row "
+                            "without a value is exempt. A key string and a row ref of one row are different "
+                            "values. Only for a top-level, single-valued field of a one-field key."
+                        ),
+                    },
+                    "on_retract": {
+                        "enum": ["refuse"],
+                        "description": (
+                            "A row of the target cannot be retracted while a current row of this collection "
+                            "names it. Declaring it needs write authority on the target collection."
+                        ),
+                    },
                 },
                 "additionalProperties": False,
                 "description": (
@@ -1313,6 +1328,10 @@ class FieldReference:
     collection: str
     #: A composite target's mapping as written: ``(target key field, field of this row)``, sorted by the target's field.
     key: tuple[tuple[str, str], ...] = ()
+    #: At most one current row of the declaring collection holds a value of this field.
+    unique: bool = False
+    #: ``"refuse"`` keeps a target row that a current row names from being retracted.
+    on_retract: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1389,6 +1408,10 @@ class ReferenceDeclaration:
     many: bool
     #: A composite target's mapping, by target key field; empty for a one-field key.
     key: tuple[KeyPart, ...] = ()
+    #: The integrity options govern writes, never what a value resolves to, so they are no part of equality: a
+    #: changed option is no new declaration, and no reference index is rebuilt for it.
+    unique: bool = field(default=False, compare=False)
+    on_retract: str | None = field(default=None, compare=False)
 
     @property
     def dotted(self) -> str:
@@ -4224,7 +4247,9 @@ def _parse_field_reference(value: object, at: str) -> FieldReference | None:
         return None
     target = None
     key: tuple[tuple[str, str], ...] | None = ()
-    if isinstance(value, Mapping) and "collection" in value and set(value) <= {"collection", "key"}:
+    options = {"collection", "key", "unique", "on_retract"}  # nosemgrep: ep-word-set -- the manifest schema fixes these keys
+    if (isinstance(value, Mapping) and "collection" in value and set(value) <= options
+            and type(value.get("unique", False)) is bool and value.get("on_retract", "refuse") == "refuse"):
         if type(value["collection"]) is str:
             target = memory_refs.parse_memory_ref(value["collection"]) or memory_refs.normalize_id(value["collection"])
         if "key" in value:
@@ -4236,7 +4261,8 @@ def _parse_field_reference(value: object, at: str) -> FieldReference | None:
         raise CollectionError(
             "INVALID_FIELD_REFERENCE",
             "references must be a mapping with the key collection, holding the target collection's evermatter_id, "
-            "and optionally the key key, mapping each key field of the target to a field of this collection",
+            "and optionally the key key, mapping each key field of the target to a field of this collection, "
+            "unique (true or false) and on_retract (refuse)",
             {
                 "field": f"{at}.references",
                 "received": value,
@@ -4245,7 +4271,7 @@ def _parse_field_reference(value: object, at: str) -> FieldReference | None:
                 "example": "references: {collection: 15dd81cd-9ae2-488c-bd9e-14771d86343e}",
             },
         )
-    return FieldReference(target, key)
+    return FieldReference(target, key, value.get("unique", False), value.get("on_retract"))
 
 
 #: The field types whose values are numbers, the only ones a measurement unit applies to.
@@ -4279,7 +4305,7 @@ def declared_references(schema: ItemSchema) -> tuple[ReferenceDeclaration, ...]:
     return tuple(
         ReferenceDeclaration(path, carrier.references.collection, many, tuple(
             KeyPart(target, source, schema.fields[source].type if source in schema.fields else None)
-            for target, source in carrier.references.key))
+            for target, source in carrier.references.key), carrier.references.unique, carrier.references.on_retract)
         for name, spec in schema.fields.items()
         for path, carrier, many in _reference_slots(name, spec)
         if carrier.references is not None
