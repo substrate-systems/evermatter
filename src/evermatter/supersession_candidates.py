@@ -49,8 +49,6 @@ log = logging.getLogger(__name__)
 KEY = "possible_supersedes"
 #: The grouped commands whose saves can carry a standing choice: `create_note` and `add_observation`.
 REMEMBER, OBSERVE = "remember", "observe_memory"
-#: The `observe_memory` operation that checks an observation without writing it.
-OBSERVE_VALIDATE = "validate"
 MAX_CANDIDATES = 3
 #: Resource bounds, not vault vocabulary: the pages of one subject that a save reads for rules (the most recently
 #: active that the caller sees), and the seconds the reading may take. Under the save's answer budget the reading
@@ -146,7 +144,6 @@ def serving(
     """
     from . import write_intake
     from .governance.egress import is_vault_root
-    from .vault_store import read as store_read
 
     reading = None
     with ExitStack() as scope:
@@ -155,11 +152,7 @@ def serving(
             and is_vault_root(injected[0]) and not write_intake.intake_replay_running()
         ):
             root = Path(injected[0])
-            if _validates(request, arguments):
-                # A preview reads and writes nothing, so it answers from one store snapshot: this read and the
-                # call's own reads join it. A save keeps its own snapshots, which its commit must not wait behind.
-                scope.enter_context(store_read.request_snapshot(root, holder=STAGE))
-            reading = read(root, command.name, arguments)
+            reading = _read_in_request_snapshot(scope, root, command, request, arguments)
         token = _SERVING.set(True)
         try:
             yield lambda: None if reading is None else reading.reply(command.name, request)
@@ -167,12 +160,27 @@ def serving(
             _SERVING.reset(token)
 
 
-def _validates(request: Mapping[str, Any], arguments: Mapping[str, Any]) -> bool:
-    """Whether the call only checks its save: a preview (`validate_only`) or an observation's `validate`."""
-    return any(
-        source.get("validate_only") is True or source.get("operation") == OBSERVE_VALIDATE
-        for source in (request, arguments)
-    )
+def _read_in_request_snapshot(
+    scope: ExitStack, root: Path, command: Any, request: Mapping[str, Any], arguments: Mapping[str, Any]
+) -> Reading | None:
+    """Read the candidates, inside the request snapshot that the dispatcher would open for this call.
+
+    A call that the dispatcher counts read-only (a preview) reads one store snapshot for the whole request, and that
+    snapshot waits for the rows of every save acknowledged before it. This read runs before the dispatcher, so it opens
+    that same snapshot with the dispatcher's arguments, and the dispatcher's own scope joins it. A save keeps its own
+    snapshots, which its commit must not wait behind. When the snapshot cannot open, the call goes on without the
+    candidates, and the dispatcher reports the store's error through the call's own error path.
+    """
+    from .commands import invocation_dispatches_write, invocation_is_read_only
+    from .vault_store import read as store_read
+
+    try:
+        call = dict(request)
+        if invocation_is_read_only(command, call) and not invocation_dispatches_write(command, call):
+            scope.enter_context(store_read.request_snapshot(root, catch_up=True, holder=command.name))
+    except Exception:  # noqa: BLE001 - the candidates are an addition; the call itself reports the store's state
+        return None
+    return read(root, command.name, arguments)
 
 
 def read(root: Path, command: str, arguments: Mapping[str, Any]) -> Reading | None:

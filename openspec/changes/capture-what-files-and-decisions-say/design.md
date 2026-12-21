@@ -33,6 +33,11 @@ The list is the standing-rules block that recall reads, over the pages of the su
 
 No new argument: the edge is the existing same-page supersession.
 
+A preview reads one store snapshot for its whole request, as every call that the dispatcher counts read-only does. The candidate reading runs before the dispatcher, so it opens that request snapshot itself, with the dispatcher's own classifier and arguments: it waits for the rows of every save acknowledged before it (catch-up) and names the tool as the holder. The dispatcher's scope then joins it, so the reading and the call read one revision. A real save opens no such scope, because its commit must not wait behind a held snapshot. When the snapshot cannot open, the save goes on without candidates and the dispatcher reports the store's state through the call's own error path.
+
+- Rejected: a second snapshot for the reading. The store contract allows one per read-only request, and a preview right after a save could then read lagging rows.
+- Rejected: no candidates on a preview. The preview scenario promises the same list without a write.
+
 - Rejected: a cross-page `supersedes` link. Recall applies supersession on the same page only, deliberately, because an edge on another page may sit on a page the reader cannot see (`working_set_currency.py`). Recall accuracy keeps cross-page reading deferred, with itself as owner.
 - Rejected: superseding automatically on similarity. Two decisions on one subject can both hold.
 - Rejected: no server help. Agents rarely search before saving, which is how an older and a newer decision on one subject stay in force together.
