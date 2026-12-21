@@ -1313,12 +1313,17 @@ def _schedule_refresh(
     if family is None:
         return
     root = family[0]
-    asker = _Asker(caller, purpose, map_chars, principal_module.effective_principal())
-    with _OWNER_MAPS_LOCK:
-        due = _DUE.setdefault(root, OrderedDict())
-        due[family] = (asker, freshness_key)
-        due.move_to_end(family)
+    _owe(family, _Asker(caller, purpose, map_chars, principal_module.effective_principal()), freshness_key)
     _schedule_pass(root, cold=cold)
+
+
+def _owe(family: tuple[Any, ...], asker: _Asker, freshness_key: str, *, newest: bool = True) -> None:
+    """Record that the vault's next owner-map pass must rebuild `family`; `newest=False` keeps an entry already owed."""
+    with _OWNER_MAPS_LOCK:
+        due = _DUE.setdefault(family[0], OrderedDict())
+        if newest or family not in due:
+            due[family] = (asker, freshness_key)
+            due.move_to_end(family)
 
 
 def follow_index_build(root: Path) -> None:
@@ -1332,7 +1337,7 @@ def follow_index_build(root: Path) -> None:
     root = Path(root).absolute()
     context_catalogue.follow_index_build(root)
     with _OWNER_MAPS_LOCK:
-        if not any(family[0] == root for family in _ASKERS):
+        if not _DUE.get(root) and not any(family[0] == root for family in _ASKERS):
             return
         _FOLLOW.add(root)
     _schedule_pass(root)
@@ -1414,8 +1419,10 @@ def _refresh_owner_map(
     if index is not None:
         index.close()
     if index_stale:
-        # Skipped, not brought current here: a request that scheduled this pass may still read the index, and
-        # the build `ensure_index` just scheduled publishes the map when it lands (`follow_index_build`).
+        # Skipped, not brought current here: a request that scheduled this pass may still read the index. The
+        # family stays owed at the key the index will hold, so the pass that follows the build `ensure_index`
+        # just scheduled publishes the map (`follow_index_build`). A newer request's entry wins.
+        _owe(family, _Asker(caller, purpose, map_chars, principal_module.effective_principal()), "", newest=False)
         return False
     prepared = _prepare(
         root, MAP_REF, caller, purpose, freshness_key, fold=context_catalogue.FOLD_BACKGROUND, keyed=True

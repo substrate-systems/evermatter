@@ -433,6 +433,30 @@ def test_a_build_that_moves_only_the_freshness_key_rebuilds_no_owner_map(served,
     assert builds == []
 
 
+
+def test_a_map_refresh_that_finds_the_index_behind_is_published_after_the_index_build(
+    served, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refresh that found the index behind skipped, and the pass after the index build only rebuilt held maps.
+
+    So a family with no map yet got none until its next request, which then had nothing to serve.
+    """
+    root, call = served
+    with context_views._OWNER_MAPS_LOCK:
+        family, asker = next((f, a) for f, a in context_views._ASKERS.items() if f[0] == root.absolute())
+        context_views._OWNER_MAPS.clear()  # a family with no map held, as a new caller has
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, str(6 * WINDOW))  # the write's index build waits
+    _bake(call, "2026-03-02")
+    with principal.request_scope(asker.who):
+        key = working_set_runtime._live_stamp(root)
+        context_views._schedule_refresh(root, asker.caller, asker.purpose, key, asker.map_chars, family, cold=True)
+    working_set_runtime.join_builds(root)
+
+    with context_views._OWNER_MAPS_LOCK:
+        held = context_views._OWNER_MAPS.get(family)
+    assert held is not None
+    assert held[1].freshness_key == key
+
 def _built_from(root: Path) -> tuple:
     """The index's freshness key and generation, and the catalogue's token."""
     index = working_set_index.WorkingSetIndex(root)
