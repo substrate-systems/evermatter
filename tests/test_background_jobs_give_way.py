@@ -28,6 +28,8 @@ from evermatter import (
     lexstore,
     media_engines,
     media_jobs,
+    media_processing,
+    media_worker,
     original_pool,
     server_runtime,
 )
@@ -48,6 +50,8 @@ DERIVATION_PROBE_CALLS = 500_000
 DERIVED_NOTES = 1200
 #: Notes in the media test's vault: enough that the bound-originals walk outlasts the probe.
 NOTES = 9000
+#: Notes in the scan test's vault: enough that the scan's two walks outlast the probe.
+SCAN_NOTES = 20000
 
 
 def _probe(calls: int = PROBE_CALLS) -> float:
@@ -179,6 +183,36 @@ def test_the_startup_media_reconcile_gives_way_to_a_recall(
     }
 
 
+def test_the_startup_media_scan_gives_way_to_a_recall(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811 - the imported fixture
+) -> None:
+    """The start-up scan walks every managed file and every unplaced original to queue owed media work.
+
+    The vault has no original pool, so the walks' own per-file yields carry the test: the pool's binding walk
+    yields on its own and is the reconcile test's subject.
+    """
+    notes = vault / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    for index in range(SCAN_NOTES):
+        (notes / f"note-{index:05d}.md").write_text(f"---\ntitle: Note {index}\n---\nBody {index}\n", encoding="utf-8")
+    worker = media_worker.MediaWorker(vault)
+    monkeypatch.setattr(worker, "start", lambda: None)  # the scan alone: no supervisor claims jobs
+    monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _root: worker)
+    # The reconcile before the scan has its own test above; here it would share the probe with the scan.
+    monkeypatch.setattr(media_processing, "reconcile_all_media", lambda *_args, **_kwargs: None)
+    quiet = _quiet_seconds()
+    begun, stop = threading.Event(), foreground_priority.StopEvent()
+
+    def job() -> None:
+        begun.set()
+        assert server_runtime._start_media_worker(vault, stop=stop) is worker
+
+    beside, still_running, thread = _beside(job, begun)
+    thread.join(60)
+    assert not thread.is_alive(), "the scan did not finish"
+    _assert_gives_way(max(quiet, _quiet_seconds()), beside, still_running)
+
+
 def test_a_derivation_turn_gives_way_to_a_recall(stored: Path, store_thread: StoreThread, monkeypatch: pytest.MonkeyPatch) -> None:
     """A store-thread turn derives the rows that commits owe, a batch to a transaction, between two requests."""
     with monkeypatch.context() as parked:
@@ -206,7 +240,7 @@ def test_a_derivation_turn_gives_way_to_a_recall(stored: Path, store_thread: Sto
 def test_a_shutdown_during_the_media_reconcile_keeps_the_started_worker(
     vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811 - the imported fixture
 ) -> None:
-    """A stop ends the reconcile only: the worker that started still belongs to the runtime, which stops it."""
+    """A stop ends the reconcile and the scan only: the worker that started still belongs to the runtime, which stops it."""
     activation = server_runtime.LocalRuntimeActivation(vault)
 
     class Worker:
@@ -216,11 +250,11 @@ def test_a_shutdown_during_the_media_reconcile_keeps_the_started_worker(
         def requeue_runtime_blocks(self) -> None:
             pass
 
-        def scan_pending(self) -> None:
-            # The shutdown lands while the start-up scan runs, which opens its own bulk pass.
+        def scan_pending(self, stop: threading.Event | None = None) -> None:
+            # The shutdown lands while the start-up scan walks, which ends the walk at its next yield.
             activation._shutdown.set()
-            with foreground_priority.bulk():
-                pass
+            with foreground_priority.bulk(stop=stop):
+                foreground_priority.yield_in_bulk()
 
     worker = Worker()
     monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _root: worker)

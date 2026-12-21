@@ -563,13 +563,16 @@ def resolve(vault_root: Path, reference: str) -> Resolved:
                     str(record.get("filename") or ""), status if isinstance(status, str) else None)
 
 
-def held_by(conn: sqlite3.Connection, intake_id: str) -> tuple[str, ...]:
-    """The pinned files of the row `intake_id`, read inside the caller's transaction."""
+def held_by(conn: sqlite3.Connection, *intake_ids: str) -> tuple[str, ...]:
+    """The pinned files of the named rows, read inside the caller's transaction."""
+    if not intake_ids:
+        return ()
+    marks = ", ".join("?" for _ in intake_ids)
     try:
-        row = conn.execute("SELECT file_states FROM intake WHERE id = ?", (intake_id,)).fetchone()
+        rows = conn.execute(f"SELECT file_states FROM intake WHERE id IN ({marks})", intake_ids).fetchall()
     except sqlite3.OperationalError:
         return ()  # a store from before kept rows pins nothing
-    return pinned_ids(row[0] if row is not None else None)
+    return tuple(pin for row in rows for pin in pinned_ids(row[0]))
 
 
 def upload_custody(vault_root: Path, ref: str) -> Literal["kept", "missing", "unknown"]:

@@ -19,7 +19,7 @@ each change, whichever process makes it: the receipt counts, the kept totals and
 outcome-unknown counts. So the serving process records no transition itself and never recounts
 rows. Each count is one range aggregate over the caller's client registration, however many scopes
 it holds. The process caches each caller's counts with the grace deadlines of its kept rows, and reads
-them again only after `PRAGMA data_version` shows a commit. A kept row joins the failed group when its
+them again after `PRAGMA data_version` shows a commit, when a cached save reaches its retirement mark, or soon after a read dropped its names. A kept row joins the failed group when its
 grace ends with no store read. A read is a few aggregates, one read of the kept rows still in their
 grace (which the kept caps bound) and the names, under a time bound. A read whose names do not
 finish inside the bound keeps its counts and goes without names.
@@ -119,6 +119,8 @@ class Named:
     read_first: bool = True
     #: When the save failed, as the stored row records it; None when the row records no time.
     failed_at: float | None = None
+    #: Whether its commit boundary permits a shared dismissal.
+    can_gather: bool = True
 
     def retired(self, now: float) -> bool:
         """Whether the save failed long enough ago that the notice stops announcing it."""
@@ -251,7 +253,11 @@ def lines(counts: Counts) -> list[str]:
                       else f"{counts.unconfirmed} saves not confirmed")
     found = [", ".join(groups) + "; see review."] if groups else []
     if counts.named:
+        from .write_intake_settle import DISMISSAL_GATHER
+
         found += [_named_line(save) for save in counts.named]
+        if any(save.outcome != NOT_CONFIRMED and save.can_gather for save in counts.named):
+            found.append(DISMISSAL_GATHER)
         more = counts.failed + counts.unconfirmed - len(counts.named)
         if more > 0:
             found.append(f"And {more} more; see review.")
@@ -376,21 +382,25 @@ class _Counter:
             if ask is None:
                 ask = self.asked[scopes] = _Ask()
                 self.wake.notify()
-            self._start()
+            if not self._start():
+                # No thread serves the ask while a failed start backs off: answer now, and so does any other waiter.
+                self.asked.pop(scopes, None)
+                ask.done.set()
+                return self._last(self.cached.get(scopes), asked_at)
         finally:
             self.lock.release()
         if ask.done.wait(max(0.0, asked_at + _READ_SECONDS - time.monotonic())) and ask.fresh:
             return ask.read.counts(time.time()) if ask.read is not None else None
         return self._last(self.cached.get(scopes), time.monotonic())
 
-    def _start(self) -> None:
-        """Start the refresh thread on first use, or again if it ended."""
+    def _start(self) -> bool:
+        """Start the refresh thread on first use, or again if it ended; whether a thread now runs."""
         if self.thread is not None and self.thread.is_alive():
-            return
+            return True
         # A process that cannot start a thread would otherwise log a traceback on every reply.
         if (self.thread_failed_at is not None
                 and time.monotonic() - self.thread_failed_at < _RETRY_MOST_SECONDS):
-            return
+            return False
         # One thread for the life of the process, not one per refresh: on a busy service a thread start alone
         # takes most of a reply's wait.
         # An empty context: the thread serves every caller, so no request's context may reach its reads.
@@ -404,9 +414,10 @@ class _Counter:
             else:
                 log.debug("the save notice could not start its refresh thread")
             self.thread_failed_at = time.monotonic()
-            return
+            return False
         self.thread_failed_at = None
         self.thread = thread
+        return True
 
     def _refresh_loop(self) -> None:
         while True:
@@ -764,6 +775,7 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
     store change; the notice drops it until then.
     """
     from . import write_intake, write_intake_access, write_intake_kept
+    from .write_intake_settle import shared_dismissal_allowed
 
     titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
     titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
@@ -773,7 +785,7 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
                                                         ("remediation", "remediation"), ("held", "held.held_id")))
     # A store that no target-keyed failure has touched yet has no `later_save_at` column.
     marked = write_intake._has_table(conn, write_intake_kept.LATER_COUNTS)
-    columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, "
+    columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, intake.commit_reached, "
                "intake.kept_custody AS holds_input, "
                + ("intake.later_save_at IS NOT NULL AS later, " if marked else "0 AS later, ")
                + f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
@@ -805,6 +817,7 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
         told_at=row["told_at"] if row["state"] == write_intake_kept.KEPT and row["told_at"] else None,
         queued=not row["holds_input"], later=bool(row["later"]), read_first=bool(row["read_first"]),
         failed_at=row["failed_at"],
+        can_gather=shared_dismissal_allowed(row["error_code"], row["commit_reached"]),
     ) for row in rows]
 
 
@@ -872,3 +885,11 @@ def without_names(result: Any, notice: str) -> Any:
     if not isinstance(result, Mapping) or NOTICE_KEY not in result:
         return result
     return {**result, NOTICE_KEY: notice}
+
+
+def log_names_withheld(reason: str) -> None:
+    """Log that a save notice left with its counts only: the person sees no sign of why a failure went unnamed."""
+    from .log_events import log_event
+
+    log_event(logging.getLogger("exomem.calls"), logging.WARNING, "save_notice_names_withheld",
+              fields={"reason": reason})

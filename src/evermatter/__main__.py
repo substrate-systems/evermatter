@@ -3273,8 +3273,8 @@ def _intake_main(argv: list[str]) -> int:
 
     ref_help = f"the save's {context_refs.SCHEME}://queued-write/<id> ref or its id"
     show_parser.add_argument("ref", help=ref_help)
-    dismiss_parser = subcommands.add_parser("dismiss", help="remove one failed or kept save")
-    dismiss_parser.add_argument("ref", help=ref_help)
+    dismiss_parser = subcommands.add_parser("dismiss", help="remove failed or kept saves")
+    dismiss_parser.add_argument("refs", nargs="+", help=ref_help)
     dismiss_parser.add_argument(
         "--effect-checked", action="store_true",
         help="also remove a save that may have committed, after checking whether its effect landed",
@@ -3302,6 +3302,18 @@ def _intake_main(argv: list[str]) -> int:
         print("evermatter intake: no vault found; pass --vault <vault root> or set "
               "EVERMATTER_VAULT_PATH to the vault the service uses", file=sys.stderr)
         return 1
+    if args.command == "dismiss" and len(args.refs) > 1:
+        results = []
+        failed = False
+        for ref in args.refs:
+            try:
+                result = write_intake.dismiss(root, ref, effect_checked=args.effect_checked)
+            except OpError as error:
+                result = error.as_public_dict()
+                failed = True
+            results.append({"ref": ref, **result})
+        print(json.dumps(results, indent=2, ensure_ascii=False))
+        return int(failed)
     try:
         if args.command == "list":
             result = write_intake.read(root, limit=args.limit, continuation=args.continuation)
@@ -3314,7 +3326,7 @@ def _intake_main(argv: list[str]) -> int:
             ref = args.ref if named else write_intake.ref_for(args.ref)
             result = write_intake_settle.settle(root, ref, args.outcome)
         else:
-            result = write_intake.dismiss(root, args.ref, effect_checked=args.effect_checked)
+            result = write_intake.dismiss(root, args.refs[0], effect_checked=args.effect_checked)
     except OpError as error:
         print(json.dumps(error.as_public_dict(), indent=2, ensure_ascii=False), file=sys.stderr)
         return 1
@@ -6038,6 +6050,9 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
             print(json.dumps(reply, default=str))
         else:
             print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
+            # Where a refused save's input is kept, and its reference; without it a person cannot find the save.
+            if fate := cli_ops.person_fate(err):
+                print(fate, file=sys.stderr)
             if err.get("remediation"):
                 print(err["remediation"], file=sys.stderr)
         return 1

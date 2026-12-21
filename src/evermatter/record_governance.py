@@ -40,9 +40,9 @@ from . import structured_collections as collections
 from .collection_store import capability, connection, ownership
 from .collection_store.preview import (
     QUERY_RECEIPT_BOUNDARY,
-    UNSERVED,
     bound_writer,
     canonical_read,
+    is_unserved_notice,
     production_bound,
     require_file_collection,
     selected_writer,
@@ -2902,10 +2902,10 @@ def visible_collection_titles(
         )
     titles = tuple((manifest.title, manifest.path) for manifest in manifests
                    if manifest.semantic_profile == semantic_profile)
-    # Discovery lists an unserved store collection with the message it names this state by, and only
+    # Discovery lists an unserved store collection with one of the notices it names this state by, and only
     # where the caller may learn of it (`store_notice`); a file it could not parse is no store collection.
     unserved = sum(1 for row in unreadable
-                   if row.message == UNSERVED and row.semantic_profile in (None, semantic_profile))
+                   if is_unserved_notice(row.message) and row.semantic_profile in (None, semantic_profile))
     return titles, unserved
 
 
