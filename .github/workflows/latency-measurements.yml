@@ -10,6 +10,13 @@ on:
   schedule:
     - cron: "37 4 * * *"
   workflow_dispatch:
+    inputs:
+      recall_door:
+        # A string, not a choice: the contract's recall-door-series reference is the one list of doors.
+        description: Time only this recall door and skip every other measurement (empty runs everything)
+        required: false
+        type: string
+        default: ""
 
 # The jobs run `gh release view` (scripts/recall_latency_gate.py) and local git only.
 permissions:
@@ -21,6 +28,7 @@ concurrency:
 
 jobs:
   retrieval-latency:
+    if: ${{ !inputs.recall_door }}
     name: retrieval latency (2k synthetic vault, shard ${{ matrix.shard }}/4)
     # Keep this benchmark on its calibrated Ubuntu 24.04 runtime.
     runs-on: ubuntu-24.04
@@ -79,6 +87,7 @@ jobs:
           path: *duration-snapshot-path
 
   lineage-latency:
+    if: ${{ !inputs.recall_door }}
     name: crop parent read under the save budget
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -97,6 +106,7 @@ jobs:
           --durations=3
 
   recall-latency-series:
+    if: ${{ !inputs.recall_door }}
     name: recall latency paired series
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -269,7 +279,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Read the doors from the contract
         id: doors
-        run: echo "doors=$(jq -c '[.references["recall-door-series"].doors[].id]' src/evermatter/request_latency_contract.json)" >> "$GITHUB_OUTPUT"
+        env:
+          ONLY: ${{ inputs.recall_door }}
+        run: echo "doors=$(jq -c --arg only "$ONLY" '[.references["recall-door-series"].doors[].id | select($only == "" or . == $only)]' src/evermatter/request_latency_contract.json)" >> "$GITHUB_OUTPUT"
 
   recall-door:
     name: recall door series (${{ matrix.door }})
@@ -306,7 +318,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DOOR: ${{ matrix.door }}
         run: >-
-          .venv/bin/python scripts/recall_door_series.py --door "$DOOR"
+          .venv/bin/python -I scripts/recall_door_series.py --door "$DOOR"
           --candidate-python "$GITHUB_WORKSPACE/.venv/bin/python" --output "$RUNNER_TEMP/verdicts"
       - name: Record elapsed door workload
         if: always()
@@ -346,6 +358,7 @@ jobs:
         run: python3 scripts/recall_ratchet.py nightly-issue --current door-verdicts
 
   governance-projection-wire:
+    if: ${{ !inputs.recall_door }}
     name: governance projected wire characterization (${{ matrix.route }})
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -374,6 +387,7 @@ jobs:
           --session-timeout=360
 
   governance-projection-wire-vector-cpu:
+    if: ${{ !inputs.recall_door }}
     name: governance projected vector CPU wire (${{ matrix.route }})
     runs-on: ubuntu-latest
     timeout-minutes: 12

@@ -1,10 +1,14 @@
 # The recall door ratchet for one release cut: the release controller dispatches this on the cut branch.
 # Each door job runs that door's armed instrument, extracted from the tag `recall-ratchet/<door>`,
-# against the cut's source. The tag's commit is the reference arm, so the cut's own tree never
-# judges itself. release_cuts.py reads the verdict artifacts; this workflow refuses nothing itself.
+# against the cut's source. The tag points at the instrument commit and its annotation names the
+# reference commit, so the cut's own tree never judges itself. The run-name lists the requested doors:
+# release_cuts.py counts a run that left no verdict for a door as unknown for it. release_cuts.py reads
+# the verdict artifacts; this workflow refuses nothing itself.
 # Runner cost: one ubuntu-24.04 job per armed door, about 25 to 40 minutes each at 220 samples
 # per arm (an estimate; the nightly door jobs record the measured elapsed time).
 name: recall ratchet
+# recall_ratchet.RUN_NAME_PREFIX reads this name; change both together.
+run-name: recall ratchet doors=${{ inputs.doors }}
 
 on:
   workflow_dispatch:
@@ -54,7 +58,8 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: true
-      - name: Extract the armed instrument
+      - name: Extract the armed instrument and read its reference
+        id: armed
         env:
           DOOR: ${{ matrix.door }}
           REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
@@ -63,6 +68,8 @@ jobs:
           git rev-parse --verify "refs/tags/recall-ratchet/$DOOR^{commit}"
           mkdir "$RUNNER_TEMP/instrument"
           git archive "recall-ratchet/$DOOR" | tar -x -C "$RUNNER_TEMP/instrument"
+          python3 -I "$RUNNER_TEMP/instrument/scripts/recall_ratchet.py" armed --root "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/armed.json"
+          echo "reference=$(jq -r --arg d "$DOOR" '.[$d].reference' "$RUNNER_TEMP/armed.json")" >> "$GITHUB_OUTPUT"
       - name: Prepare the candidate runtime
         env:
           UV_PYTHON: /usr/bin/python3
@@ -78,9 +85,10 @@ jobs:
         timeout-minutes: 70
         env:
           DOOR: ${{ matrix.door }}
+          REFERENCE: ${{ steps.armed.outputs.reference }}
         run: >-
-          .venv/bin/python "$RUNNER_TEMP/instrument/scripts/recall_door_series.py"
-          --door "$DOOR" --reference-tag "recall-ratchet/$DOOR" --instrument-tag "recall-ratchet/$DOOR"
+          .venv/bin/python -I "$RUNNER_TEMP/instrument/scripts/recall_door_series.py"
+          --door "$DOOR" --reference "$REFERENCE" --instrument-tag "recall-ratchet/$DOOR"
           --candidate-source "$GITHUB_WORKSPACE" --candidate-python "$GITHUB_WORKSPACE/.venv/bin/python"
           --output "$RUNNER_TEMP/verdicts"
       - name: Upload the door verdict

@@ -2,9 +2,11 @@
 # every later release cut runs that door's instrument from the tag and refuses a confirmed tail miss.
 # The owner approves each dispatch in the latency-ratchet environment; only then does the write job,
 # in the release environment, mint the release App token and create, move or delete the tag.
-# Actions: arm (create), move (an armed door to a newer release), harness-only (keep the bars, take a
-# newer harness), delete (disarm). Arm and move need the owner's statement of the installed service's
-# live outcome and a nightly series run on that release that was not unknown.
+# The annotated tag points at the instrument commit and names the reference commit. Actions: arm
+# (create), move (instrument and reference to a newer release), harness-only (take a newer release's
+# harness, keep the reference, the bars and the data byte for byte), delete (disarm; the only way to
+# disarm a door). Arm and move need the owner's statement of the installed service's live outcome and a
+# nightly series run on that release that was not unknown.
 name: recall ratchet arm
 
 on:
@@ -79,13 +81,14 @@ jobs:
     steps:
       - name: Mint the release App token
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.RELEASE_PLEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+      # The approved check ran on the dispatched commit; the write runs the same code, not a newer main.
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
       - name: Recheck and write the tag

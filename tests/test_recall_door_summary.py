@@ -79,7 +79,8 @@ def test_the_hook_ready_share_counts_on_time_states_across_client_homes(tmp_path
                                        "2026-01-01 00:00:00 session start | lane=mcp hits=0 session=ready"])
     second = write(tmp_path / "b.log", [hook_line("cadence"), hook_line("timeout", ago=3 * 86400)])
     hook = summarize(tmp_path / "absent.jsonl", [first, second], now=NOW)["hook"]
-    assert hook["prompts"] == 4 and hook["ready_share"] == 0.75 and hook["live_ready_share"] == 0.95
+    # `cadence` is the reply that follows a timeout, so it is not a ready state.
+    assert hook["prompts"] == 4 and hook["ready_share"] == 0.5 and hook["live_ready_share"] == 0.95
     assert hook["met"] is False
 
 

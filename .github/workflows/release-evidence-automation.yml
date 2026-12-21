@@ -18,7 +18,7 @@ on:
         required: false
         type: string
       recall_override_reason:
-        description: Ship this one cut above an armed recall door's bar, with this reason on the release page; the owner approves it in the latency-ratchet environment
+        description: Ship this cut only, never a later one, above an armed recall door's bar or without its check, with this reason on the release page; the owner approves it in the latency-ratchet environment
         required: false
         type: string
 
@@ -154,6 +154,8 @@ jobs:
         if: env.LAND == 'true'
         env:
           GH_TOKEN: ${{ steps.landing-token.outputs.token }}
+          # The publish step reuses the evidence step's ratchet decision; the reason keeps an override valid.
+          RECALL_OVERRIDE_REASON: ${{ inputs.recall_override_reason }}
         run: python3 scripts/release_cuts.py publish
       - name: Reconcile current main and publish only after origin acceptance
         if: env.LAND == 'true'
