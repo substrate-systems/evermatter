@@ -14,11 +14,15 @@ The Records update SHALL accept `delete_fields`, a list of declared field names,
 
 ### Requirement: A revise refused by a removed field names the remedy
 
-A store-mode revise refused because a removed field is held by some current item SHALL keep `SCHEMA_UNKNOWN_FIELD` and SHALL name the field, how many items hold it, at most ten of their item keys, the `is_missing` query that lists them and the call that removes the field for that collection. For a required field it SHALL say to make the field optional with a revise first.
+A store-mode revise refused because a removed field is held by some current item SHALL keep `SCHEMA_UNKNOWN_FIELD` and SHALL name the field, how many items hold it, at most ten of their item keys, the `is_missing` query, in the Records tool's `query` argument, that lists them and the call that removes the field for that collection. For a required field it SHALL say to make the field optional with a revise first.
 
 #### Scenario: The refusal leads to a revise that commits
 - **WHEN** a store-mode Records revise removing an optional field is refused because two items hold it, and the caller removes it from the items that the named query lists with the named call
-- **THEN** the same revise then commits
+- **THEN** a revise of the same manifest, with fresh guards from validate, commits
+
+#### Scenario: A field held only as blanks refuses with the remedy
+- **WHEN** a store-mode Records revise removes an optional field that current items hold only as empty strings or `null`
+- **THEN** the revise refuses before any write, changes nothing, and names the items and the `delete_fields` update
 
 #### Scenario: A required field asks for the optional step
 - **WHEN** a store-mode revise removes a required field that items hold
