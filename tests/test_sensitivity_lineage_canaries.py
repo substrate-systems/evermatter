@@ -575,15 +575,23 @@ def test_a_binary_citation_inherits_from_the_page_that_embeds_it(served, writer,
 
 def test_a_trash_and_a_recovery_in_one_derivation_batch_keep_the_citer_classified(served, writer, monkeypatch):  # noqa: F811
     """Defect: one derivation batch that sees the cited page leave for the trash and come back drops the class of
-    the note that cites it."""
+    the note that cites it.
+
+    A served recovery is refused while its deletion's derived rows still wait in the batch, so the page leaves and
+    comes back in two batches here. A change that lets a recovery overtake a pending deletion restores the one-batch
+    form, and must keep this class."""
     restrict_external(served, HEALTH)
     commit(writer, {CLINIC: clinic("sensitivity: [Health]\n"), SUMMARY: CITING, OPEN: WALK})
 
     with monkeypatch.context() as waiting:
-        waiting.setattr(derivation, "committed", lambda *_arguments: None)  # both commits wait for one batch
+        waiting.setattr(derivation, "committed", lambda *_arguments: None)  # the deletion waits in the batch
         with request_scope(OWNER):
             trashed = commands.op_delete(served, CLINIC, confirm=True, force_orphan=True)
-            commands.op_recover_from_trash(served, trashed["trash_path"])
+            with pytest.raises(ValueError, match="GOVERNED_DELETION_PENDING"):
+                commands.op_recover_from_trash(served, trashed["trash_path"])
+    derivation.drain(served, writer)
+    with request_scope(OWNER):
+        commands.op_recover_from_trash(served, trashed["trash_path"])
     derivation.drain(served, writer)
 
     assert stored_body(served, CLINIC) == clinic("sensitivity: [Health]\n")
