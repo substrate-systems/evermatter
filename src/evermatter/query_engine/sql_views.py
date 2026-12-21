@@ -30,7 +30,7 @@ COLLISION_MARK = "#"
 #: Between a view's name and its host collection's title or alias in a relation name.
 HOST_MARK = "@"
 #: At most this many views ride one recall entry; the entry counts the rest, and inspect lists them all. The bound
-#: keeps the entry's smallest form (`recalled_forms`) small, which is what keeps the views from crowding out the rows.
+#: keeps the entry's smallest view form (`recalled_forms`) small enough to fit beside the rows more often.
 RECALLED_VIEWS = 5
 #: A recalled view's description is cut to this many characters, since the manifest bounds it by nothing.
 RECALLED_DESCRIPTION_CHARS = 200
@@ -470,9 +470,27 @@ def recalled_members(views: tuple[tuple[str, str], ...], collection: str) -> tup
         listed.append({"name": name, "description": description, "call": capabilities.active_call_text(
             "record_memory", {"action": "query", "collection": collection, "view": name})})
     left = len(views) - len(listed)
-    names = ", ".join(view["name"] for view in listed) + (f" and {left} more" if left else "")
-    sentence = f"Saved views over these rows: {names}; run one rather than computing its figure again."
-    return sentence, {"views": listed, **({"views_left": left} if left else {})}
+    members = {"views": listed, **({"views_left": left} if left else {})}
+    return recalled_sentence(members), members
+
+
+def recalled_sentence(members: Mapping[str, Any]) -> str:
+    """The sentence that leads a recall entry's ``members`` (`recalled_members`): the names of its saved views, and the
+    rule to run one rather than compute its figure again. Empty when it carries none."""
+    if not members.get("views"):
+        return ""
+    left = members.get("views_left", 0)
+    names = ", ".join(view["name"] for view in members["views"]) + (f" and {left} more" if left else "")
+    return f"Saved views over these rows: {names}; run one rather than computing its figure again."
+
+
+def without_views(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """``entry`` without its saved views or the sentence that names them, which closes its summary."""
+    sentence = recalled_sentence(entry)
+    out = {key: value for key, value in entry.items() if key not in ("views", "views_left")}
+    if sentence and isinstance(out.get("summary"), str):
+        out["summary"] = out["summary"].removesuffix(sentence).rstrip()
+    return out
 
 
 def recalled_forms(members: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -480,8 +498,8 @@ def recalled_forms(members: Mapping[str, Any]) -> list[dict[str, Any]]:
     to the smallest: as given; without the descriptions; each view by its name, the first with its call. ``[{}]``
     when there are none.
 
-    A recall entry tries each of these before it gives up a row or a field (`records_digest._forms`,
-    `subject_records._forms`): the rows are the answer, and a view's name and one call are enough to run any of them.
+    A recall entry takes the first of these that fits in the room its rows left (`records_digest._forms`,
+    `subject_records._forms`), and none when none fits: a view's name and one call are enough to run any of them.
     The sentence stays the same in every form, so it never names a view that a form left out.
     """
     views = members.get("views")

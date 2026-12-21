@@ -701,7 +701,8 @@ LONG = ("the share of salt in each batch as a percentage of its flour, rounded t
         "review; a batch with no flour reads as unknown, and a batch still proving counts as not baked")[:200]
 
 
-def test_five_saved_views_with_long_descriptions_never_crowd_the_rows_out_of_recall(store, monkeypatch, corpus_cache_on):
+def test_five_saved_views_with_long_descriptions_never_crowd_the_rows_out_of_recall(
+        store, monkeypatch, corpus_cache_on, sql_config):
     """Defect: five saved views took the room of the collection's rows, so recall served a header with neither."""
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
     create(store, BATCHES, collection_text(BATCHES, "Batches", "code", WEIGHED), "Batches")
@@ -720,11 +721,57 @@ def test_five_saved_views_with_long_descriptions_never_crowd_the_rows_out_of_rec
     assert [view["name"] for view in entry["views"]] == names and "'yield_0'" in entry["views"][0]["call"]
     [line] = hook()._format_records_block(block, 6000).splitlines()
     assert "Rows, newest first" in line and all(name in line for name in names)
-    # A block with no room for a row still names every view, and one call that runs it.
+    # In a block too small for both, the rows stay exactly what they are with no saved view at all.
     _override(store.root, {"schema_version": 1, "budgets": {"records_max_chars": 900}})
-    [entry] = _activate(store.root, turn="How are the Batches?")["records"]["entries"]
-    assert entry["state"] == "header" and "rows" not in entry and all(name in entry["summary"] for name in names)
-    assert [view["name"] for view in entry["views"]] == names and "'yield_0'" in entry["views"][0]["call"]
+    [viewed] = _activate(store.root, turn="How are the Batches?")["records"]["entries"]
+    sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
+    [plain] = _activate(store.root, turn="How are the Batches?")["records"]["entries"]
+    assert "views" not in plain and viewed["rows"] and viewed["rows"] == plain["rows"]
+
+
+def test_saved_views_on_several_collections_never_cost_another_collections_rows(store, monkeypatch, sql_config):
+    """Defect: one saved view on each of three collections a turn named took every row from the first, the lead."""
+    monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
+    named = {BATCHES: "Batches", SITES: "Sites", ODD: "Odd"}
+    create(store, BATCHES, collection_text(BATCHES, "Batches", "code", WEIGHED), "Batches")
+    create(store, SITES, sites_text(), "Sites")
+    create(store, ODD, collection_text(ODD, "Odd", "code", FIELDS), "Odd")
+    for key, item in BATCH_ROWS.items():
+        row(store, BATCHES, key, item)
+        row(store, ODD, key, item)
+    row(store, SITES, NORTH, {"code": "North-Field", "name": "North field"})
+    for collection in named:
+        call(store, action="save_view", collection=collection, name="tally", description=LONG,
+             sql=f'SELECT count(*) AS n FROM "ref:{collection}"')
+
+    def rows():
+        leads = [{"kind": "collection", "collection_profile": "records", "title": title,
+                  "path": f"Knowledge Base/Records/{title}/_collection.md", "ref": f"exomem://memory/{collection}",
+                  "match": "resolved", "evidence": ["exact_alias"]} for collection, title in named.items()]
+        packet = {"turn_slice": {"items": leads}, "budget": {"limit_chars": 6000, "used_chars": 0}}
+        with request_scope(OWNER):
+            records_digest.for_packet(store.root, packet)
+        return [(entry["state"], entry.get("rows")) for entry in packet["records"]["entries"]]
+
+    viewed = rows()
+    sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
+    assert viewed == rows() and viewed[0][1]
+
+
+def test_saved_views_never_cost_a_second_ledger_entry_its_newest_rows(store, monkeypatch, corpus_cache_on, sql_config):
+    """The ledger places its entries one after another, so a first entry's views must not take a later one's rows."""
+    ledgers.build(store, monkeypatch)
+    for number in range(5):
+        call(store, action="save_view", collection=ledgers.LEDGER, name=f"minutes_{number}", description=LONG,
+             sql=f'SELECT label, amount * 60 AS minutes FROM "ref:{ledgers.LEDGER}"')
+
+    def newest():
+        block = _activate(store.root, turn="what do Mara and Ivel owe me", max_chars=6000)["subject_records"]
+        return [(entry["state"], entry.get("newest")) for entry in block["entries"]]
+
+    viewed = newest()
+    sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
+    assert len(viewed) == 2 and viewed == newest() and viewed[1][1]
 
 
 def test_five_saved_views_with_long_descriptions_never_crowd_the_newest_rows_out_of_a_ledger(

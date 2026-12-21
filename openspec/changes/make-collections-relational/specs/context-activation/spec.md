@@ -18,16 +18,20 @@ When recall serves Records rows, in the `records` block or a `subject_records` l
 
 ### Requirement: Saved views never crowd rows out of recall
 
-When a recall entry that names saved views does not fit its room, recall SHALL drop the views' descriptions first, then every call except the first view's, and only then a row, a field or a ledger's newest rows. Every form, down to a header with no row, SHALL name each listed view, keep the first view's call and count the rest.
+Recall SHALL place every listed entry's rows, fields and a ledger's newest rows first, as it would with no saved view. An entry's saved views SHALL then take only the room those rows left, in lead order: their fullest form that fits, else without descriptions, else each view's name with the first view's call, else none.
 
 #### Scenario: Five long descriptions beside two rows
-- **WHEN** a turn names a collection with two rows and five saved views whose descriptions run to 200 characters, and its entry cannot hold them all
-- **THEN** recall serves both rows, names all five views and keeps the first view's call
+- **WHEN** a turn names a collection with two rows and five saved views whose descriptions run to 200 characters, and the room holds the rows and a smaller form of the views
+- **THEN** recall serves both rows, and names all five views with the first view's call
 
-#### Scenario: No room for a row
-- **WHEN** the `records` block's room cannot hold one row of that collection
-- **THEN** recall serves a header that names all five views and gives the call that runs the first
+#### Scenario: No room beside the rows
+- **WHEN** the `records` block's room holds that collection's rows but no form of its views
+- **THEN** recall serves the same rows it serves with no saved view, and names no view
 
-#### Scenario: A ledger short of room
-- **WHEN** a ledger entry with five such views does not fit beside its newest rows
-- **THEN** recall serves the sums and the newest rows, and names all five views with the first view's call
+#### Scenario: Several collections
+- **WHEN** a turn names three collections that each hold one saved view, and the room is tight
+- **THEN** each collection gets the rows it gets with no saved view, and only room left over names views
+
+#### Scenario: A ledger with two entries
+- **WHEN** a turn names two people in a ledger whose collection holds five saved views
+- **THEN** both entries serve the newest rows they serve with no saved view

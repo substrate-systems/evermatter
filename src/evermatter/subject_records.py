@@ -195,35 +195,46 @@ def _attach(packet: dict[str, Any], block: Block) -> dict[str, set[tuple[str, st
     if spent > room:
         log.debug("subject records: no room for %d entries", len(block.entries))
         return {}
-    kept, omitted, listed = [], 0, {}
-    for entry, cites in zip(block.entries, block.cites, strict=True):
-        fitted = next((form for form in _forms(entry) if spent + _size(form) <= room), None)
+    # The sums and newest rows first, for every entry; saved views then share the room left, in order, and never cost
+    # a newest row.
+    placed, omitted, listed = [], 0, {}
+    for entry in block.entries:
+        groups = _forms(entry)
+        shape = next((number for number, group in enumerate(groups) if spent + _size(group[-1]) <= room), None)
+        fitted = groups[shape][-1] if shape is not None else None
         if fitted is None or fitted["state"] == "omitted":
             omitted += 1
         if fitted is not None:
-            kept.append(fitted)
             spent += _size(fitted)
-            if fitted["state"] == "ready" and fitted.get("newest"):
-                listed.setdefault(fitted["anchor"]["ref"], set()).add(cites)
+        placed.append((groups, fitted, shape))
+    kept = []
+    for (groups, fitted, shape), cites in zip(placed, block.cites, strict=True):
+        if fitted is None:
+            continue
+        viewed = next((form for form in groups[shape][:-1] if spent - _size(fitted) + _size(form) <= room), None)
+        if viewed is not None:
+            spent += _size(viewed) - _size(fitted)
+            fitted = viewed
+        kept.append(fitted)
+        if fitted["state"] == "ready" and fitted.get("newest"):
+            listed.setdefault(fitted["anchor"]["ref"], set()).add(cites)
     served = {**block.state, "entries": kept, "omitted": omitted}
     packet["subject_records"] = served
     context_views.count_attached(packet, len('"subject_records":,') + len(_compact(served)))
     return listed
 
 
-def _forms(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    """An entry's forms from the fullest to the smallest: itself, then smaller saved views, its sums without
-    `newest`, and its stub.
-
-    The views' descriptions go first, then every call but one, and only then the newest rows: five long descriptions
-    otherwise cost the entry its rows. The sums without `newest` still name the views.
+def _forms(entry: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    """An entry's forms, one group per shape: itself, its sums without `newest`, and its stub. Each group holds that
+    shape with its saved views from the fullest form to the smallest (`sql_views.recalled_forms`), then without them.
     """
     if entry["state"] == "omitted":
-        return [entry]
-    forms = [{**entry, **members} for members in sql_views.recalled_forms(entry)]
+        return [[entry]]
+    viewed = [{**entry, **members} for members in sql_views.recalled_forms(entry)] if entry.get("views") else []
+    shapes = [viewed + [sql_views.without_views(entry)]]
     if "newest" in entry:
-        forms.append({key: value for key, value in forms[-1].items() if key != "newest"})
-    return [*forms, _stub(entry, _NO_ROOM)]
+        shapes.append([{key: value for key, value in form.items() if key != "newest"} for form in shapes[0]])
+    return [*shapes, [_stub(entry, _NO_ROOM)]]
 
 
 def _stub(entry: Mapping[str, Any], reason: str) -> dict[str, Any]:

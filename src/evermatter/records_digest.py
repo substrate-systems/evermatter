@@ -698,25 +698,27 @@ def _views(item: _Item) -> tuple[str, list[dict[str, Any]]]:
     return sentence, sql_views.recalled_forms(members)
 
 
-def _forms(item: _Item, now: dt.datetime, settings: _Settings, day: record_currency.Day) -> list[dict[str, Any]]:
-    """An entry's forms from the fullest to the smallest listable one, ending in its header."""
+def _forms(item: _Item, now: dt.datetime, settings: _Settings, day: record_currency.Day) -> list[list[dict[str, Any]]]:
+    """An entry's forms, one group per shape from the most rows to the header. Each group holds that shape with its
+    saved views from the fullest form to the smallest (`sql_views.recalled_forms`), then without them.
+    """
     read = item.read
     if item.state == "omitted":
-        return [_header(item, _CAPPED.format(n=settings.max_collections) + " Read this one alone.", "omitted")]
+        return [[_header(item, _CAPPED.format(n=settings.max_collections) + " Read this one alone.", "omitted")]]
     if read is None:
-        return [_header(item, _WEAK_REASONS[item.reach.route])]
+        return [[_header(item, _WEAK_REASONS[item.reach.route])]]
     sentence, views = _views(item)
+    listed = [(sentence, members) for members in views if members]
     if read.state in (records_rows.HEADER, records_rows.UNAVAILABLE):
-        return [_header(item, read.reason, read.state, views=(sentence, members)) for members in views]
+        return [[*(_header(item, read.reason, read.state, views=each) for each in listed),
+                 _header(item, read.reason, read.state)]]
     wide = max((len(row.values) for row in read.rows), default=0)
     shapes = [(count, wide) for count in range(len(read.rows), 0, -1)]
     shapes += [(1, fields) for fields in (6, 3, 1, 0) if fields < wide and read.rows]
-    (count, fields), *smaller = dict.fromkeys(shapes or [(0, 0)])
-    # The views' descriptions go first, then every call but one, and only then a row or a field: five long
-    # descriptions otherwise left a header with no row. The last form still names the views.
-    forms = [_rows_entry(item, now, count, fields, wide, day, (sentence, members)) for members in views]
-    forms += [_rows_entry(item, now, count, fields, wide, day, (sentence, views[-1])) for count, fields in smaller]
-    return [*forms, _header(item, _NO_ROOM_ROWS, views=(sentence, views[-1]))]
+    groups = [[*(_rows_entry(item, now, count, fields, wide, day, each) for each in listed),
+               _rows_entry(item, now, count, fields, wide, day, ("", {}))]
+              for count, fields in dict.fromkeys(shapes or [(0, 0)])]
+    return [*groups, [*(_header(item, _NO_ROOM_ROWS, views=each) for each in listed), _header(item, _NO_ROOM_ROWS)]]
 
 
 def _served_row(row: records_rows.Row, fields: int) -> dict[str, Any]:
@@ -833,20 +835,34 @@ def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now
         if gap not in missing:
             missing.append(gap)
         return [_cut(item) for item in items if item.reach.strong]
-    tail = sum(_size(each[-1]) for each in forms)
-    kept: list[tuple[_Item, dict[str, Any]]] = []
+    # Rows first, across the whole block: each entry takes the most rows that fit without its saved views, while
+    # every later entry keeps room for its bare header. Saved views then share the room left, in lead order, and never
+    # cost a row. One view on each of three collections otherwise took every row from the first.
+    tail = sum(_size(groups[-1][-1]) for groups in forms)
+    placed: list[tuple[_Item, list[list[dict[str, Any]]], dict[str, Any], int | None]] = []
     cuts: list[Cut] = []
-    for item, each in zip(listed, forms, strict=True):
-        tail -= _size(each[-1])
-        fitted = next((form for form in each if spent + _size(form) + tail <= room), None)
+    for item, groups in zip(listed, forms, strict=True):
+        tail -= _size(groups[-1][-1])
+        shape = next((number for number, group in enumerate(groups) if spent + _size(group[-1]) + tail <= room), None)
+        fitted = groups[shape][-1] if shape is not None else None
         if fitted is None:
             stub = _header(item, _NO_ROOM, "no_room")
             fitted = stub if spent + _size(stub) <= room else None
         if fitted is None or fitted["state"] in ("omitted", "no_room"):
             omitted += 1
         if fitted is not None:
-            kept.append((item, fitted))
+            placed.append((item, groups, fitted, shape))
             spent += _size(fitted)
+    kept: list[tuple[_Item, dict[str, Any]]] = []
+    for item, groups, fitted, shape in placed:
+        if shape is not None:
+            viewed = next((form for form in groups[shape][:-1] if spent - _size(fitted) + _size(form) <= room), None)
+            if viewed is not None:
+                spent += _size(viewed) - _size(fitted)
+                fitted = viewed
+        kept.append((item, fitted))
+    for item in listed:
+        fitted = next((entry for each, entry in kept if each is item), None)
         if item.reach.strong and _was_cut(item, fitted):
             cuts.append(_cut(item))
     cuts += [_cut(item) for item in items[MAX_LISTED:] if item.reach.strong]
