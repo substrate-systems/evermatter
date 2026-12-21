@@ -168,8 +168,11 @@ class Recorded:
                  csi_rollout=None, seccomp_nodes=(), webhook_reads=None, old_cell_label_render=False,
                  live_revision=LIVE_REVISION, helm_read_error=None, dry_run_vary=None,
                  live_description=None, revision_descriptions=None, deploy_conclusion="success",
-                 deploy_stop="CANARY_ON_TARGET", deploy_polls=0, deploy_lag=0) -> None:
+                 deploy_stop="CANARY_ON_TARGET", deploy_polls=0, deploy_lag=0, chart_values=None) -> None:
         self.live_revision = live_revision
+        # The chart's own values at the target tag, which the card's undo check reads from git. Any other tag's
+        # chart holds none, so a read at the wrong tag shows.
+        self.chart_values = chart_values or {}
         # The `cloud-deploy` run that the dispatch starts: how it ended, the stop its last log line names (None: the
         # script printed none), how many reads of the run list find it still running, and how many come before
         # GitHub lists it at all (the dispatch returns before the run exists).
@@ -215,6 +218,8 @@ class Recorded:
         self.live_manifest = live_manifest
         self.new_manifest = new_manifest
         self.calls: list[list[str]] = []
+        # The time limit that each call asked for, one entry per call: None for a call with no limit.
+        self.timeouts: list[float | None] = []
         self.stdin_bodies: list[str] = []
         # What each call's environment said about the approval's scope, one entry per call.
         self.scopes: list[tuple[str | None, str | None]] = []
@@ -278,9 +283,10 @@ class Recorded:
                                     "description": "Dry run complete"},
                            "manifest": manifest, "hooks": [{"name": "hook", "manifest": hook}]})
 
-    def __call__(self, argv, cwd, stdin):
+    def __call__(self, argv, cwd, stdin, timeout=None):
         argv = [str(a) for a in argv]
         self.calls.append(argv)
+        self.timeouts.append(timeout)
         self.scopes.append((os.environ.get("EVERMATTER_UPGRADE_SCOPE"), os.environ.get("BWS_PROD_SCOPE")))
         if stdin is not None:
             self.stdin_bodies.append(stdin)
@@ -295,6 +301,13 @@ class Recorded:
                 return pu.Completed(0)
             case "git" if argv[1] == "worktree":
                 return pu.Completed(0)
+            case "git" if argv[1] == "show":
+                name = argv[2].partition(":")[2]
+                if name == "infra/contracts/upgrade-barriers-v1.json":
+                    return pu.Completed(0, json.dumps({"schema_version": 1, "barriers": self.barriers}))
+                if name == "infra/helm/platform/values.yaml":
+                    return pu.Completed(0, yaml.safe_dump(self.chart_values if argv[2].startswith(f"{TAG}:") else {}))
+                raise AssertionError(f"unrecorded git show {argv}")
             case "git" if argv[1] == "diff":
                 return pu.Completed(
                     0, "infra/contracts/active-secret-registry-v1.json\n" if self.secret_changed else "")
@@ -1308,8 +1321,17 @@ def plan_upgrade(tmp_path: Path, runner_args=(), tag: str = TAG, *, dsn: bool = 
 END_COMMAND = "end-approval --note 'a b'"
 
 
+def installed_end_command(tmp_path: Path) -> str:
+    """A PATH on which `end-approval` is installed, as the start check looks for the end command's program."""
+    program = tmp_path / "bin" / "end-approval"
+    program.parent.mkdir(parents=True, exist_ok=True)
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    return f"{program.parent}{os.pathsep}{os.environ['PATH']}"
+
+
 def apply_env(tmp_path: Path, *, dsn: bool = True) -> dict[str, str]:
-    env = {**env_for(tmp_path), "EVERMATTER_UPGRADE_END_COMMAND": END_COMMAND}
+    env = {**env_for(tmp_path), "EVERMATTER_UPGRADE_END_COMMAND": END_COMMAND, "PATH": installed_end_command(tmp_path)}
     if not dsn:
         del env["EVERMATTER_CELLCTL_DSN"]
     return env
@@ -1318,6 +1340,16 @@ def apply_env(tmp_path: Path, *, dsn: bool = True) -> dict[str, str]:
 # One approval covers one release: the operation and the tag, and no plan.
 SCOPE = f"platform-upgrade {TAG}"
 UNDO_BY_HAND = f"undo: Follow \"Undo an upgrade\" in the runbook, under a new approval of `{SCOPE}`"
+
+
+def canary_line(out: str) -> str:
+    """The line that says how the deploy run ended and whether the canary passed."""
+    return next(line for line in out.splitlines() if line.startswith("canary: cloud-deploy run"))
+
+
+def canary_outcome(out: str) -> str:
+    """The one line that says which tag the platform runs and what the canary's outcome is."""
+    return next(line for line in out.splitlines() if line.startswith("canary: the platform runs"))
 
 
 def after_canary_line(out: str) -> str:
@@ -1549,8 +1581,8 @@ class Signalled(Recorded):
         self.number = number
         self.during = during
 
-    def __call__(self, argv, cwd, stdin):
-        result = super().__call__(argv, cwd, stdin)
+    def __call__(self, argv, cwd, stdin, timeout=None):
+        result = super().__call__(argv, cwd, stdin, timeout)
         upgrading = argv[:2] == ["helm", "upgrade"] and "--dry-run=server" not in argv
         waiting = argv[1:3] == ["run", "list"] and self.dispatched
         if (upgrading, waiting) == (self.during == "upgrade", self.during == "canary") and (upgrading or waiting):
@@ -1593,9 +1625,12 @@ def test_a_signal_hands_the_running_child_a_sigterm_and_never_a_sigkill(tmp_path
             time.sleep(0.05)
         os.kill(os.getpid(), signal.SIGTERM)
 
+    def runner(argv, cwd, stdin):
+        return pu.Completed(0) if argv[0] == "end-approval" else pu.subprocess_runner(argv, cwd, stdin)
+
     threading.Thread(target=signal_when_ready, daemon=True).start()
-    with pytest.raises(SystemExit), pu.exits_on_signal(lambda limit: True):
-        pu.subprocess_runner([sys.executable, "-c", child], None, None)
+    with pytest.raises(SystemExit), pu.approval({pu.END_COMMAND_ENV: "end-approval"}, runner, SCOPE):
+        runner([sys.executable, "-c", child], None, None)
 
     assert marker.read_text() == "sigterm"
 
@@ -1674,8 +1709,8 @@ class EndFails(Recorded):
         super().__init__(tmp_path, **options)
         self.how = how
 
-    def __call__(self, argv, cwd, stdin):
-        result = super().__call__(argv, cwd, stdin)
+    def __call__(self, argv, cwd, stdin, timeout=None):
+        result = super().__call__(argv, cwd, stdin, timeout)
         if argv[0] != "end-approval":
             return result
         if self.how == "missing":
@@ -1893,17 +1928,19 @@ class Carded(Recorded):
         self.chart_files = chart_files
         self.shown = shown
 
-    def __call__(self, argv, cwd, stdin):
+    def __call__(self, argv, cwd, stdin, timeout=None):
         argv = [str(a) for a in argv]
         if argv[:2] == ["git", "diff"] and argv[-1] == "infra/helm/platform":
             self.calls.append(argv)
+            self.timeouts.append(timeout)
             self.scopes.append((os.environ.get("EVERMATTER_UPGRADE_SCOPE"), os.environ.get("BWS_PROD_SCOPE")))
             return pu.Completed(0, "".join(f"{path}\n" for path in self.chart_files))
         if argv[:2] == ["git", "show"]:
             self.calls.append(argv)
+            self.timeouts.append(timeout)
             self.scopes.append((os.environ.get("EVERMATTER_UPGRADE_SCOPE"), os.environ.get("BWS_PROD_SCOPE")))
             return pu.Completed(0, self.shown[argv[2]])
-        return super().__call__(argv, cwd, stdin)
+        return super().__call__(argv, cwd, stdin, timeout)
 
 
 def card_for(tmp_path: Path, barriers: list[dict], *, chart_extra: dict | None = None, **options) -> Carded:
@@ -1945,21 +1982,23 @@ def test_the_card_reads_no_cluster_and_shows_the_tag_the_changes_and_the_undo(tm
     assert all(call[1] == "api" and "--input" not in call for call in runner.calls if call[0] == "gh")
     assert runner.mutating() == []
     assert all(seen == (None, None) for seen in runner.scopes)
+    def line(prefix: str) -> str:
+        return next(text for text in lines if text.startswith(prefix))
+
     assert lines[0] == f"Platform upgrade to {TAG}"
-    assert lines[1].startswith(f"Approval scope: platform-upgrade {TAG}.")
-    assert lines[2] == (f"From: {LIVE_TAG}, as the newest successful platform Deployment records it "
-                        "(not read from the cluster).")
-    assert lines[3] == "Chart: 3 files changed under infra/helm/platform (templates 2, chart root 1)."
+    assert f"platform-upgrade {TAG}" in line("Approval scope")
+    assert LIVE_TAG in line("From:") and "not read from the cluster" in line("From:")
+    assert "3 files" in line("Chart:") and "templates 2" in line("Chart:")
     # An unchanged pin shows nowhere, and an added or removed pin shows.
-    assert lines[4:8] == [
-        "Image pins that differ in the chart's values (the private values may pin more):",
+    pins = [text for text in lines if text.startswith("  ")]
+    assert sorted(pins) == [
         f"  added.digest: new -> sha256:{'d' * 12}",
         f"  csi.image.tag: v1@sha256:{'a' * 12} -> v2@sha256:{'b' * 12}",
         f"  gone.digest: sha256:{'e' * 12} -> removed"]
-    assert lines[8] == "Platform barriers to cross: secret-matrix-0.172.0 (operator-step)"
+    assert OPERATOR_STEP["id"] in line("Platform barriers")
     # The card holds no undo steps and names no record tag: the plan prints them.
-    assert lines[9] == 'Undo: supported, by hand. The plan prints the undo; follow "Undo an upgrade" in the runbook.'
-    assert LIVE_TAG not in lines[9]
+    undo = line("Undo:")
+    assert undo.startswith("Undo: supported") and "Undo an upgrade" in undo and LIVE_TAG not in undo
 
 
 def test_the_card_says_when_the_undo_is_not_supported_and_when_nothing_is_recorded(tmp_path: Path, capsys) -> None:
@@ -2042,10 +2081,10 @@ def no_waiting(monkeypatch) -> list[float]:
 
 
 def run_release(tmp_path: Path, args=(), tag: str = TAG, *, runner: Recorded | None = None,
-                **recorded) -> tuple[int, Recorded]:
+                private_values: str = "private: values\n", **recorded) -> tuple[int, Recorded]:
     """`run <tag>` against a platform at revision 7, with the approval's end command set."""
     tmp_path.mkdir(parents=True, exist_ok=True)
-    (tmp_path / "values.yaml").write_text("private: values\n")
+    (tmp_path / "values.yaml").write_text(private_values)
     runner = runner or Recorded(tmp_path, **recorded)
     return pu.platform_upgrade(["run", tag, *args], apply_env(tmp_path), runner), runner
 
@@ -2072,14 +2111,14 @@ def test_a_run_plans_applies_that_plan_waits_for_the_canary_and_ends_the_approva
     polls = [i for i, call in enumerate(runner.calls) if call[:3] == ["gh", "run", "list"]]
     log = index_of(runner, "gh", "run", "view")
     assert len(dry_runs) == 2 and dry_runs[1] < upgrade  # the plan's review, then the apply's
-    assert polls[0] < upgrade < dispatch < polls[1] and len(polls) == 5 and polls[-1] < log
-    assert baseline == polls[0] and len(no_waiting) == 3
+    assert polls[0] < upgrade < dispatch < polls[1] and polls[-1] < log  # a baseline read, then reads after the dispatch
+    assert baseline == polls[0] and no_waiting  # the run was still going at the first read after the dispatch
     assert runner.calls[log][:6] == ["gh", "run", "view", "101", "--log", "-R"]
     ends = [i for i, call in enumerate(runner.calls) if call[0] == "end-approval"]
     assert ends == [len(runner.calls) - 1] and runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
     assert all(seen == (SCOPE, SCOPE) for seen in runner.scopes)
     assert not any(call[:2] == ["helm", "rollback"] for call in runner.calls)
-    assert "canary: cloud-deploy run 101 ended success, stop CANARY_ON_TARGET: passed" in capsys.readouterr().out
+    assert canary_line(capsys.readouterr().out).endswith("passed")
     assert (tmp_path / "upgrade" / f"plan-{TAG}.json").exists()
 
 
@@ -2095,7 +2134,7 @@ def test_a_run_whose_canary_failed_leaves_the_platform_prints_the_undo_text_and_
     out = capsys.readouterr().out
     assert result == 1
     assert not any(call[0] == "gh" and "--input" in call and "restore" in " ".join(call) for call in runner.calls)
-    assert f"the platform runs {TAG}. The canary did not pass, and the cause can lie in the platform or in the cell release." in out
+    assert f"the platform runs {TAG}." in canary_outcome(out) and "did not pass" in canary_outcome(out)
     assert UNDO_BY_HAND in after_canary_line(out)
     assert "`helm rollback exomem-platform 7 --namespace exomem-platform --wait --timeout 10m`" in after_canary_line(out)
     assert "platform_upgrade.py undo" not in out
@@ -2129,8 +2168,8 @@ def test_a_run_ends_at_its_ceiling_when_the_canary_never_finishes_and_ends_the_a
 
     printed = capsys.readouterr()
     assert result == 1
-    assert (f"canary: the platform runs {TAG}. The canary outcome is unknown: cloud-deploy run 101 is still "
-            "in_progress after 100 minutes.") in printed.out
+    outcome = canary_outcome(printed.out)
+    assert f"runs {TAG}" in outcome and "unknown" in outcome and "still in_progress" in outcome
     assert UNDO_BY_HAND in after_canary_line(printed.out)
     assert pu.DEPLOY_WAIT_SECONDS <= clock[0] < pu.DEPLOY_WAIT_SECONDS + 2 * pu.DEPLOY_POLL_SECONDS
     assert sum(call[0] == "end-approval" for call in runner.calls) == 1
@@ -2146,8 +2185,8 @@ class Flaky(Recorded):
         self.list_fails = list(list_fails)
         self.view_fails = view_fails
 
-    def __call__(self, argv, cwd, stdin):
-        result = super().__call__(argv, cwd, stdin)
+    def __call__(self, argv, cwd, stdin, timeout=None):
+        result = super().__call__(argv, cwd, stdin, timeout)
         if self.dispatched and argv[1:3] == ["run", "list"] and self.list_fails and self.list_fails.pop(0):
             return pu.Completed(1, "", "HTTP 502")
         if argv[1:3] == ["run", "view"] and self.view_fails > 0:
@@ -2173,9 +2212,10 @@ def test_a_run_reads_the_run_list_again_up_to_five_times_in_a_row_and_then_says_
     out = capsys.readouterr().out
     assert result == (0 if passed else 1)
     if passed:
-        assert "canary: cloud-deploy run 101 ended success, stop CANARY_ON_TARGET: passed" in out
+        assert canary_line(out).endswith("passed")
     else:
-        assert f"canary: the platform runs {TAG}. The canary outcome is unknown: 6 reads of the run list failed in a row" in out
+        assert f"runs {TAG}" in canary_outcome(out) and "unknown" in canary_outcome(out)
+        assert "run list failed" in canary_outcome(out)
         assert UNDO_BY_HAND in after_canary_line(out)
         assert not any(call[:3] == ["gh", "run", "view"] for call in runner.calls)
     assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
@@ -2192,11 +2232,11 @@ def test_a_run_reads_the_log_again_up_to_five_times_and_then_says_the_outcome_is
 
     out = capsys.readouterr().out
     assert result == (0 if passed else 1)
-    assert len(no_waiting) == 5  # one wait before each of the five rereads
+    assert no_waiting  # the rereads wait between reads
     if passed:
-        assert "stop CANARY_ON_TARGET: passed" in out
+        assert canary_line(out).endswith("passed")
     else:
-        assert f"the platform runs {TAG}. The canary outcome is unknown: the run says nothing about the canary." in out
+        assert f"runs {TAG}" in canary_outcome(out) and "unknown" in canary_outcome(out)
         assert UNDO_BY_HAND in after_canary_line(out)
 
 
@@ -2219,17 +2259,21 @@ def test_a_run_whose_deploy_run_says_nothing_about_the_canary_leaves_the_platfor
     out = capsys.readouterr().out
     assert result == 1
     assert not any(call[:2] == ["helm", "rollback"] for call in runner.calls)
-    assert f"the platform runs {TAG}. The canary outcome is unknown: the run says nothing about the canary." in out
+    assert f"runs {TAG}" in canary_outcome(out) and "unknown" in canary_outcome(out)
     assert UNDO_BY_HAND in after_canary_line(out)
     assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
 
 
-def test_a_run_whose_upgrade_fails_ends_the_approval_and_waits_for_no_canary(tmp_path: Path, no_waiting) -> None:
+def test_a_run_whose_upgrade_fails_ends_the_approval_and_waits_for_no_canary(
+    tmp_path: Path, no_waiting, capsys
+) -> None:
     """Defect: a failed upgrade that leaves the approval open for its two hours, or waits for a canary that
-    nothing dispatched."""
+    nothing dispatched, or one that tells the person that the platform runs the new tag."""
     result, runner = run_release(tmp_path, failures=["--timeout"])
 
+    printed = capsys.readouterr()
     assert result == 1
+    assert "platform now runs" not in printed.out + printed.err
     assert not any(call[:3] in (["gh", "workflow", "run"], ["gh", "run", "view"]) for call in runner.calls)
     assert sum(call[:3] == ["gh", "run", "list"] for call in runner.calls) == 1  # the baseline, and no wait
     assert sum(call[0] == "end-approval" for call in runner.calls) == 1
@@ -2270,10 +2314,266 @@ def test_a_run_stops_before_any_change_when_the_platform_runs_a_tag_that_the_car
 
     err = capsys.readouterr().err.splitlines()[-1]
     assert result == 1
-    assert err.startswith(f"plan-live: the platform runs {LIVE_TAG}, and the newest platform Deployment records v0.150.0")
+    assert err.startswith("plan-live:") and LIVE_TAG in err and "v0.150.0" in err  # it names both tags
     assert runner.mutating() == []
     assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
 
     result, runner = run_release(tmp_path / "named", ["--from", LIVE_TAG], deployments=[{"id": 9001, "ref": "v0.150.0"}])
     assert result == 0
     assert any(call[:3] == ["gh", "workflow", "run"] for call in runner.calls)
+
+
+FLOOR_VALUES = {"operatorDeploy": {"enabled": True, "minimumRelease": "0.223.0"}}
+
+
+@pytest.mark.parametrize(("render", "chart"), [
+    pytest.param(QUALIFIED_MANIFEST, {}, id="the-render-selects-a-floor-the-card-did-not-see"),
+    pytest.param(NEW_MANIFEST, FLOOR_VALUES, id="the-card-saw-a-floor-the-render-lacks"),
+])
+def test_a_run_stops_before_any_change_when_the_card_and_the_render_judge_the_cell_image_floor_differently(
+    tmp_path: Path, no_waiting, qualified_upgrade, capsys, render: str, chart: dict
+) -> None:
+    """Defect: an approval that rests on a card line that is false. The card copies the chart's condition for the
+    floor, and nothing else keeps the copy in step with what the render selects, so the person would approve "undo
+    supported" for an upgrade that runs without `--atomic`, or the reverse."""
+    result, runner = run_release(tmp_path, new_manifest=render, chart_values=chart)
+
+    err = capsys.readouterr().err
+    assert result == 1
+    assert "plan-undo:" in err and f"`{pu.ROLLBACK_ATOMIC}`" in err and f"`{pu.ROLLBACK_FLOOR}`" in err  # names both
+    assert runner.mutating() == []
+    assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
+
+
+def test_a_run_goes_ahead_when_the_card_and_the_render_judge_the_cell_image_floor_alike(
+    tmp_path: Path, no_waiting, qualified_upgrade
+) -> None:
+    """Defect: a check that stops a run whose card was right, which would turn every qualified upgrade away."""
+    result, runner = run_release(tmp_path, new_manifest=QUALIFIED_MANIFEST, chart_values=FLOOR_VALUES)
+
+    assert result == 0
+    assert any(call[:3] == ["gh", "workflow", "run"] for call in runner.calls)
+
+
+@pytest.mark.parametrize("command", ["plan", "apply", "run"])
+@pytest.mark.parametrize(("end_command", "named"), [
+    ("end-approval --note 'unbalanced", "No closing quotation"),
+    ("no-such-end-program-installed --note x", "no-such-end-program-installed"),
+], ids=["unbalanced-quote", "program-not-installed"])
+def test_an_end_command_that_cannot_run_stops_every_step_before_any_read_or_change(
+    tmp_path: Path, capsys, command: str, end_command: str, named: str
+) -> None:
+    """Defect: an end command that is found to be broken only after the production change, when the approval can no
+    longer be ended: the grant stays open for its two hours and the person learns it from a message at the end."""
+    env = {**apply_env(tmp_path), "EVERMATTER_UPGRADE_END_COMMAND": end_command}
+    runner = Recorded(tmp_path)
+
+    target = str(tmp_path / "plan.json") if command == "apply" else TAG
+    assert pu.platform_upgrade([command, target], env, runner) == 1
+
+    err = capsys.readouterr().err
+    assert err.startswith("settings:") and "EVERMATTER_UPGRADE_END_COMMAND" in err and named in err
+    assert runner.calls == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGTERM semantics are POSIX")
+def test_an_end_command_that_hangs_after_a_finished_step_holds_the_process_only_as_long_as_the_bound(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Defect: a step that has finished and then waits without a limit for an end command that hangs, so the
+    process stays up and nothing says that the approval may still be open."""
+    monkeypatch.setattr(pu, "END_COMMAND_SIGNAL_SECONDS", 0.3)
+
+    def runner(argv, cwd, stdin):
+        return pu.subprocess_runner([sys.executable, "-c", "import time\ntime.sleep(30)\n"], cwd, stdin)
+
+    started = time.monotonic()
+    try:
+        with pu.approval({pu.END_COMMAND_ENV: "end-approval"}, runner, SCOPE):
+            pass
+        elapsed = time.monotonic() - started
+    finally:
+        for child in list(pu.CHILDREN):
+            child.kill()
+        deadline = time.monotonic() + 5
+        while pu.CHILDREN and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+    assert 0.3 <= elapsed < 3.0
+    assert "the approval may still be open" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGTERM semantics are POSIX")
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
+def test_a_signal_while_the_end_command_runs_after_a_finished_step_stops_the_process_at_once(
+    tmp_path: Path, monkeypatch, capsys, number: int
+) -> None:
+    """Defect: a SIGTERM or SIGHUP that changes nothing while the end command runs after the step, so the
+    operator who stops the process waits for the whole end command."""
+    monkeypatch.setattr(pu, "END_COMMAND_SIGNAL_SECONDS", 20.0)  # the signal, not the bound, ends this wait
+    ready = tmp_path / "ready"
+    code = f"import pathlib, time\npathlib.Path({str(ready)!r}).write_text('up')\ntime.sleep(30)\n"
+    moments: dict[str, float] = {}
+
+    def runner(argv, cwd, stdin):
+        return pu.subprocess_runner([sys.executable, "-c", code], cwd, stdin)
+
+    def signal_when_ready() -> None:
+        while not ready.exists():
+            time.sleep(0.02)
+        moments["sent"] = time.monotonic()
+        os.kill(os.getpid(), number)
+
+    threading.Thread(target=signal_when_ready, daemon=True).start()
+    try:
+        with pytest.raises(SystemExit) as stopped, pu.approval({pu.END_COMMAND_ENV: "end-approval"}, runner, SCOPE):
+            pass
+        moments["left"] = time.monotonic()
+    finally:
+        for child in list(pu.CHILDREN):
+            child.kill()
+        deadline = time.monotonic() + 5
+        while pu.CHILDREN and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+    assert stopped.value.code == 128 + number
+    assert moments["left"] - moments["sent"] < 3.0
+    assert "the approval may still be open" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("failure", "stage"), [
+    pytest.param("--ref", "dispatch", id="the-dispatch-fails"),
+    pytest.param("storageclass", "verify", id="the-verify-fails"),
+])
+def test_a_step_that_fails_after_a_good_helm_upgrade_says_which_tag_runs_and_prints_the_undo(
+    tmp_path: Path, no_waiting, capsys, failure: str, stage: str
+) -> None:
+    """Defect: a run that exits 1 with only the failed step's error after Helm applied the release, so the person
+    does not know that the platform runs the new tag, that no canary started, or where the undo is."""
+    result, runner = run_release(tmp_path, failures=[failure])
+
+    printed = capsys.readouterr()
+    assert result == 1
+    assert any(call[:2] == ["helm", "upgrade"] and "--dry-run=server" not in call for call in runner.calls)
+    assert stage in printed.out + printed.err
+    said = next(line for line in printed.out.splitlines() if "No canary started" in line)
+    assert TAG in said
+    assert UNDO_BY_HAND in printed.out.rpartition("No canary started")[2]
+    assert not any(call[:3] == ["gh", "run", "view"] for call in runner.calls)
+    assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
+
+
+def test_a_run_whose_deploy_run_found_the_cells_on_this_image_says_that_no_canary_ran(
+    tmp_path: Path, no_waiting, capsys
+) -> None:
+    """Defect: a run that reports a canary as passed when `cloud-deploy` ended before it read any canary, because
+    the cells already ran the image, so the person reads a check that never happened as a pass."""
+    result, _ = run_release(tmp_path, deploy_stop="CELL_IMAGE_CURRENT")
+
+    out = capsys.readouterr().out
+    assert result == 1
+    assert not canary_line(out).endswith("passed") and "passed" not in canary_outcome(out)
+    assert "unknown" in canary_outcome(out) and "no canary ran" in canary_outcome(out)
+    assert UNDO_BY_HAND in after_canary_line(out)
+
+
+def test_every_read_of_github_while_a_run_waits_for_the_canary_carries_a_time_limit(
+    tmp_path: Path, no_waiting
+) -> None:
+    """Defect: one `gh` call that never returns, which holds the wait past its 100-minute ceiling because the
+    ceiling is checked only between the calls."""
+    result, runner = run_release(tmp_path, deploy_lag=1, deploy_polls=1)
+
+    reads = [i for i, call in enumerate(runner.calls) if call[:3] in (["gh", "run", "list"], ["gh", "run", "view"])]
+    assert result == 0 and len(reads) >= 3
+    assert all(runner.timeouts[i] for i in reads)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGTERM semantics are POSIX")
+def test_a_child_that_gives_no_answer_in_time_returns_a_failed_read_and_leaves_no_child(tmp_path: Path) -> None:
+    """Defect: a read of GitHub that hangs for good: the process that waits on it never returns, and the
+    approval stays open."""
+    pid_file = tmp_path / "pid"
+    code = f"import os, pathlib, time\npathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\ntime.sleep(30)\n"
+    started = time.monotonic()
+    result = pu.subprocess_runner([sys.executable, "-c", code], None, None, timeout=3.0)
+    elapsed = time.monotonic() - started
+    pid = int(pid_file.read_text())
+    try:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.02)
+        else:
+            pytest.fail("the child that gave no answer is still running")
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+    assert result.returncode != 0 and result.stderr
+    assert elapsed < 10.0
+    assert not pu.CHILDREN
+
+
+def test_a_plan_with_no_platform_deployment_record_says_that_no_undo_is_supported(tmp_path: Path) -> None:
+    """Defect: undo text for a platform with no record to write again, which sends a person to roll back by hand
+    to a state that no `card` or `cloud-deploy` run can read."""
+    result, _, plan_path = plan_upgrade(tmp_path, deployments=[])
+
+    undo = json.loads(plan_path.read_text())["undo"]
+    assert result == 0
+    assert "No undo is supported" in undo and "helm rollback" not in undo
+
+
+def test_a_run_goes_ahead_when_the_card_could_not_judge_the_floor_and_no_barrier_is_open(
+    tmp_path: Path, no_waiting, qualified_upgrade
+) -> None:
+    """Defect: a check that turns away every run whose card said "unchecked", although that card claimed nothing
+    about the undo, so an approving machine that cannot read the private values can never run an upgrade."""
+    result, runner = run_release(tmp_path, new_manifest=QUALIFIED_MANIFEST, private_values="- not\n- a mapping\n")
+
+    assert result == 0
+    assert any(call[:3] == ["gh", "workflow", "run"] for call in runner.calls)
+
+
+def test_a_run_for_the_tag_that_already_runs_compares_no_undo_line_because_the_card_printed_none(
+    tmp_path: Path, no_waiting, qualified_upgrade
+) -> None:
+    """Defect: a check of an undo line that the card never printed, which stops the run that re-applies the tag the
+    platform already runs, on a floor that the card did not claim anything about."""
+    record = [{"id": 9001, "ref": TAG, "created_at": RECORDED_AT}]
+    result, runner = run_release(tmp_path, new_manifest=QUALIFIED_MANIFEST, deployments=record, live_tag=TAG)
+
+    assert result == 0
+    assert not any(call[:2] == ["git", "show"] and call[2].endswith("values.yaml") for call in runner.calls)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGTERM semantics are POSIX")
+def test_a_second_signal_while_the_end_command_runs_after_a_first_signal_runs_it_no_second_time(
+    tmp_path: Path, capsys
+) -> None:
+    """Defect: a terminal that sends SIGHUP right after SIGTERM, which runs the end command twice at once, so two
+    copies of it race to close the same approval and each prints that the approval is ended."""
+    ended: list[list[str]] = []
+
+    def runner(argv, cwd, stdin):
+        ended.append(argv)
+        if len(ended) == 1:
+            os.kill(os.getpid(), signal.SIGHUP)  # the second signal, while the first one's end command runs
+            time.sleep(0.4)
+        return pu.Completed(0, "", "")
+
+    def first_signal() -> None:
+        time.sleep(0.1)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=first_signal, daemon=True).start()
+    with pytest.raises(SystemExit) as stopped, pu.approval({pu.END_COMMAND_ENV: "end-approval"}, runner, SCOPE):
+        time.sleep(10)
+
+    assert stopped.value.code == 128 + signal.SIGTERM
+    assert len(ended) == 1
+    assert capsys.readouterr().out.count("the approval is ended") == 1

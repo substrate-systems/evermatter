@@ -53,16 +53,21 @@ The platform upgrade command SHALL offer `apply <plan.json>`. Before any change,
 
 ### Requirement: One approval covers one release
 
-`plan`, `apply` and `run` SHALL set `EVERMATTER_UPGRADE_SCOPE` and `BWS_PROD_SCOPE` to `platform-upgrade <tag>`, with no plan hash, in the environment of every child process from the first cluster read. Each SHALL refuse to start when `EVERMATTER_UPGRADE_END_COMMAND` is unset, and no step SHALL detach from its caller.
+`plan`, `apply` and `run` SHALL set `EVERMATTER_UPGRADE_SCOPE` and `BWS_PROD_SCOPE` to `platform-upgrade <tag>`, with no plan hash, in the environment of every child process from the first cluster read. Each SHALL refuse to start, before any read or change, when `EVERMATTER_UPGRADE_END_COMMAND` is unset or cannot start, and no step SHALL detach from its caller.
 
 #### Scenario: The end command is unset
 
 - **WHEN** a person runs `plan`, `apply` or `run` with no `EVERMATTER_UPGRADE_END_COMMAND`
 - **THEN** the command stops at `settings` before it runs any command
 
+#### Scenario: The end command cannot start
+
+- **WHEN** a person runs `plan`, `apply` or `run` with an end command that has unbalanced quotes or a first word that is no installed program
+- **THEN** the command stops at `settings`, names the variable and what is wrong with it, and runs no command
+
 ### Requirement: The command that holds the scope ends it however it ends
 
-`plan`, `apply` and `run` SHALL run `EVERMATTER_UPGRADE_END_COMMAND` with the scope words appended after a success or a failure, and SHALL print that the approval is ended only after it returned 0. After a SIGTERM or SIGHUP they SHALL run it first, wait at most 4 seconds for it, then stop the children and exit with the signal's status. `run` SHALL run it once, at its end. A stop before the scope is set SHALL run no end command.
+`plan`, `apply` and `run` SHALL run `EVERMATTER_UPGRADE_END_COMMAND` with the scope words appended after a success or a failure, wait at most 4 seconds for it on every exit, and print that the approval is ended only after it returned 0. After a SIGTERM or SIGHUP they SHALL run it first, then stop the children and exit with the signal's status. `run` SHALL run it once, at its end.
 
 #### Scenario: The apply fails
 
@@ -78,6 +83,11 @@ The platform upgrade command SHALL offer `apply <plan.json>`. Before any change,
 
 - **WHEN** a SIGTERM or SIGHUP arrives while Helm upgrades or while `run` waits for the canary
 - **THEN** the end command runs at once, even while a child ignores SIGTERM, then the running child gets SIGTERM, and the command exits with the signal's status within seconds. The command leaves Helm running, and with `--atomic` Helm may roll back by itself, so a person reads `helm status` afterwards
+
+#### Scenario: A signal arrives while the end command runs after the step
+
+- **WHEN** a SIGTERM or SIGHUP arrives while the end command runs after the step has finished
+- **THEN** the process stops at once with the signal's status and says that the approval may still be open
 
 ### Requirement: A person reads the approval card before approving
 
@@ -109,8 +119,23 @@ The platform upgrade command SHALL offer `apply <plan.json>`. Before any change,
 
 #### Scenario: The canary passes
 
-- **WHEN** the run ends in success with `CANARY_ON_TARGET` or `CELL_IMAGE_CURRENT`
+- **WHEN** the run ends in success with `CANARY_ON_TARGET`
 - **THEN** `run` exits 0 and ends the approval once
+
+#### Scenario: The cells already run the image
+
+- **WHEN** the run ends in success with `CELL_IMAGE_CURRENT`
+- **THEN** `run` never says that the canary passed, says that no canary ran because the cells already run the image, exits 1 and prints the plan's undo text
+
+#### Scenario: The card and the render disagree on the undo
+
+- **WHEN** the plan's `rollback_mode` differs from the undo judgement that the card gave
+- **THEN** `run` stops before any change, names both modes, and ends the approval
+
+#### Scenario: A step fails after the upgrade
+
+- **WHEN** the verify, the record or the dispatch fails after `helm upgrade` succeeded
+- **THEN** `run` exits 1 and prints the tag that the platform now runs, that no canary started, and the plan's undo text
 
 #### Scenario: The canary fails
 
@@ -129,7 +154,7 @@ The platform upgrade command SHALL offer `apply <plan.json>`. Before any change,
 
 #### Scenario: GitHub fails while the run waits
 
-- **WHEN** a read of the run list or of the log fails
+- **WHEN** a read of the run list or of the log fails or gives no answer within its time limit
 - **THEN** `run` reads again up to 5 times in a row, and the next failure ends the wait with the canary outcome unknown
 
 ### Requirement: A person undoes an upgrade by hand

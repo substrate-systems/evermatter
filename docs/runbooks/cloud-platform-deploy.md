@@ -680,14 +680,17 @@ changes, because the apply stops at the first difference from it.
    When the newest record already names the tag, the card says that the platform already runs it, and that an approval of
    `platform-upgrade <tag>` then covers only the undo in "Undo an upgrade". It prints no upgrade card.
 2. Ask for the approval of `platform-upgrade <tag>`, and show the card.
-3. Set `EVERMATTER_UPGRADE_END_COMMAND` to the command that ends the approval. `plan`, `apply` and `run` refuse to start without it.
+3. Set `EVERMATTER_UPGRADE_END_COMMAND` to the command that ends the approval. `plan`, `apply` and `run` refuse to start
+   without it, before any read, and also when the value has unbalanced quotes or its first word is not an installed program.
 
 `plan`, `apply` and `run` set the scope in the environment of every child process from their first cluster
 read, because Helm keeps its release records in Secrets. A harness that grants production access reads it there.
 The scope grants the write verbs, so `plan` runs under the same scope as `apply`. Each of the three runs the end command
 when it finishes, also after a stop before the first change. Each prints `the approval is ended` only after the end
 command returned 0. When the end command fails, it prints `the approval may still be open` with the command's error.
-The end command must return within 4 seconds: a SIGTERM or SIGHUP waits that long for it, then goes on without it.
+The end command must return within 4 seconds: after the step, and on a SIGTERM or SIGHUP, the command waits that long for it,
+then goes on without it. A SIGTERM or SIGHUP that arrives while the end command runs after the step stops the process at
+once, with the signal's status, and says that the approval may still be open.
 No command leaves a write grant open, so a rerun after a
 stop needs a new approval, and an `apply` after a `plan` does too. `run` is the command that keeps one approval from
 its plan to its end. If a command is killed before it can end the approval, or says that the approval may still be
@@ -723,7 +726,8 @@ The plan writes three files to `EVERMATTER_UPGRADE_DIR`:
   `live_revision` (the Helm revision), `crossed`, `rollback_mode`, `values` (the path and sha256 of each
   values file), `dry_run_sha256`, `schema_check`, `live_values` and `undo`. `schema_check` holds the local check's
   result, or `deferred to apply` when no DSN is set.
-- `plan-<tag>.json.sha256`, the plan file's sha256. Approve the release against that hash.
+- `plan-<tag>.json.sha256`, the plan file's sha256. `apply` checks the plan file against it. The approval comes before the
+  plan and names no hash.
 - `live-values-<tag>.yaml`, the live release's own values (`helm get values -o yaml`). It is evidence of what ran at
   plan time and restores nothing: `helm rollback` takes its values from the revision it restores. It holds secrets,
   so keep it at mode 0600 and out of tickets and chat.
@@ -880,22 +884,28 @@ newest platform Deployment record names that tag, and the next `plan` needs no `
 In order, `run` does these steps:
 
 1. It writes the plan, then stops when the platform runs another tag than the newest platform Deployment records, which is the tag that the card showed.
-   Pass `--from <tag>` when you mean the tag that Helm reports.
-2. It applies that plan: every check of "Apply the plan" runs again, and the upgrade follows.
+   Pass `--from <tag>` when you mean the tag that Helm reports. It then stops when the plan's `rollback_mode` contradicts the
+   undo line of the card that the person approved, and names both: the card's reading of the cell image floor differs from
+   the render. It changes nothing then. A card that said "unchecked", a first install and the tag that the platform already
+   runs are exempt, because the card claimed nothing about the undo.
+2. It applies that plan: every check of "Apply the plan" runs again, and the upgrade follows. A verify, record or dispatch
+   step that fails after Helm applied the release ends `run` with exit 1. It prints the error, the tag that the platform now
+   runs, that no canary started, and the plan's undo text.
 3. It waits for the `cloud-deploy` run that the upgrade dispatched, up to 100 minutes. The dispatch prints no run id,
    so `run` takes the newest `workflow_dispatch` run on `main` whose id is above the newest one before the dispatch.
-   A read of the run list or of the log that fails is read again up to 5 times in a row, 30 seconds apart. When the run
+   A read of the run list or of the log that fails, or gives no answer in 60 seconds, is read again up to 5 times in a row, 30 seconds apart. When the run
    has not ended after 100 minutes, or a sixth read in a row fails, `run` exits 1 and prints that the platform runs `<tag>`, that
    the canary outcome is unknown, and the plan's undo text. Read the run on GitHub.
 4. It reads the stop code in the last `cloud-deploy:` line of that run's log, the line `cloud_deploy.py` prints. A run that
-   ended in success with `CANARY_ON_TARGET` or `CELL_IMAGE_CURRENT` passes, and `run` exits 0.
+   ended in success with `CANARY_ON_TARGET` passes, and `run` exits 0.
 5. A run that failed with `CANARY_WAIT_TIMEOUT` or `ROLLOUT_PAUSED` did not take the canary. The cause can lie in the
    platform or in the cell release. `run` exits 1, prints that the platform runs the new tag, and prints the plan's
    undo text. It undoes nothing. Read "Undo an upgrade" before you run its rollback. A paused
    rollout stays paused until a person clears it: follow "Read and clear a paused rollout".
 6. Any other result says nothing about the canary: a cancelled or replaced run, a registry, Substrate or attestation
-   failure, an unreadable log, or a success that checked no canary. `run` exits 1 and says that the canary outcome is
-   unknown, with the tag that the platform runs and the undo text. Read the run, then decide whether the canary failed.
+   failure, an unreadable log, or a success that checked no canary, such as `CELL_IMAGE_CURRENT`, where the cells already run
+   the image. `run` exits 1 and says that the canary outcome is unknown (for `CELL_IMAGE_CURRENT`, that no canary ran), with
+   the tag that the platform runs and the undo text. Read the run, then decide whether the canary failed.
 7. It runs the end command once, whichever step ends it, and prints whether the approval is ended.
 
 A SIGTERM or SIGHUP while `run` waits for the canary runs the end command first and exits with the signal's status, as

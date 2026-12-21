@@ -20,20 +20,26 @@ verbs, so `plan` runs under the same scope as `apply`. The plan file still binds
   difference between the plan and what it finds now, runs steps 1 to 7 again, then runs step 8 and the upgrade below.
 - `platform_upgrade.py run <tag>` is the attended command: plan, apply that plan, wait for the `cloud-deploy` run that
   the upgrade dispatched and read its outcome. The outcome is the stop code on the last `cloud-deploy: <CODE>` line
-  of the run's log, as `cloud_deploy.py` prints it. The canary passed on a success with `CANARY_ON_TARGET` or
-  `CELL_IMAGE_CURRENT`, and failed on a failure with `CANARY_WAIT_TIMEOUT` or `ROLLOUT_PAUSED`. A canary
-  that failed, or whose outcome is unknown (the wait reached its ceiling, or `POLL_RETRIES` rereads of GitHub
-  failed), exits 1 and prints the tag that the platform runs and the plan's undo text. `run` never undoes, because
+  of the run's log, as `cloud_deploy.py` prints it. The canary passed on a success with `CANARY_ON_TARGET`, and
+  failed on a failure with `CANARY_WAIT_TIMEOUT` or `ROLLOUT_PAUSED`. A success with `CELL_IMAGE_CURRENT` checked
+  no canary, because the cells already run the image, so its outcome is unknown. A canary that failed, or whose
+  outcome is unknown (the wait reached its ceiling, `POLL_RETRIES` rereads of GitHub failed, or no canary ran),
+  exits 1 and prints the tag that the platform runs and the plan's undo text. `run` never undoes, because
   `cloud-deploy` has already moved the fleet's cell image to the new release and Substrate refuses an older one.
+  Before any change, `run` stops when the plan's rollback mode contradicts the undo line that the card showed.
 - No command undoes an upgrade. The plan holds the undo as text for a person, and the runbook's "Undo an upgrade"
   is the procedure: a rollback that stops half-way leaves a release that only a person can repair.
 - `platform_upgrade.py <tag>` runs the review and the upgrade in one process, with no plan file and no scope.
 
-Each command that sets the scope runs the end command, with the scope words appended, after it succeeds, fails
-or is stopped. The command prints that the approval is ended only after the end command returned 0, and otherwise
-that the approval may still be open. A SIGTERM or SIGHUP runs the end command first, before any child is stopped,
-and waits at most `END_COMMAND_SIGNAL_SECONDS` for it. Then it sends the running children SIGTERM and waits at
-most `CHILD_STOP_SECONDS` for them. A stop before the scope is set (an unreadable plan file) ends nothing.
+`plan`, `apply` and `run` check, before any read, that the end command splits into a command line and that its
+first word is an installed program. Each command that sets the scope runs the end command, with the scope words
+appended, after it succeeds, fails or is stopped, and waits at most `END_COMMAND_SIGNAL_SECONDS` for it on every
+exit. The command prints that the approval is ended only after the end command returned 0, and otherwise that the
+approval may still be open. A SIGTERM or SIGHUP runs the end command first, before any child is stopped. Then it
+sends the running children SIGTERM and waits at most `CHILD_STOP_SECONDS` for them. A signal while the end command
+runs after the step stops the process at once. A stop before the scope is set (an unreadable plan file) ends
+nothing. A step that fails after `helm upgrade` succeeded exits 1 and prints the tag that now runs, that no canary
+started, and the plan's undo text.
 
 `$EVERMATTER_UPGRADE_DIR/live.json` holds `live_tag` and `recorded_at` (UTC) for the approval card that a harness
 shows. An upgrade writes it after each completed change, with the tag that runs afterwards. `card` seeds
@@ -184,13 +190,17 @@ SHA256_RE = re.compile(r"[0-9a-f]{64}")  # the shape of a lower-case hex digest,
 DIGEST_PIN_RE = re.compile(r"sha256:([0-9a-f]{12})[0-9a-f]{52}")
 CHART_PATH = "infra/helm/platform"
 # How a `cloud-deploy` run ends the canary (infra/scripts/cloud_deploy.py): its last `cloud-deploy:` log line says
-# which stop it ended with. A success code means the canary runs the target or the fleet already ran it.
-CANARY_PASSED = (CANARY_ON_TARGET, CELL_IMAGE_CURRENT)
+# which stop it ended with. Only `CANARY_ON_TARGET` says that the canary ran the target. `CELL_IMAGE_CURRENT` ends the
+# run in success before any canary starts, so `run` reports it as unknown and never as passed.
+CANARY_PASSED = (CANARY_ON_TARGET,)
 # Only these two failures say that the canary did not pass: it never ran the target, or the rollout paused. The
 # cause can lie in the platform or in the cell release. A registry, Substrate or attestation failure says nothing
 # about the canary, and `run` reports it as unknown.
 CANARY_FAILED = (CANARY_WAIT_TIMEOUT, PAUSED_STOP)
 DEPLOY_POLL_SECONDS = 30.0
+# A read of GitHub while `run` waits for the canary gives up after this long, and counts as a failed read. Without
+# it, one `gh` call that never returns would hold the wait past `DEPLOY_WAIT_SECONDS`.
+GITHUB_READ_SECONDS = 60.0
 # The workflow's own limit is 90 minutes; a run that outlasts this wait has no outcome for `run` to read.
 DEPLOY_WAIT_SECONDS = 100 * 60.0
 # How the upgrade can be undone, which its `helm upgrade` flags follow (see `read_review`).
@@ -229,14 +239,24 @@ Runner = Callable[[list[str], Path | None, str | None], Completed]
 CHILDREN: list[subprocess.Popen] = []
 
 
-def subprocess_runner(argv: list[str], cwd: Path | None = None, stdin: str | None = None) -> Completed:
+def subprocess_runner(argv: list[str], cwd: Path | None = None, stdin: str | None = None,
+                      timeout: float | None = None) -> Completed:
     # Not `subprocess.run`: its `with` waits for the child without a limit, so a child that ignores SIGTERM would
     # hold this process, and the approval, open. `stop_children` bounds the wait, and nothing here sends SIGKILL.
     child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE if stdin is not None else None,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     CHILDREN.append(child)
     try:
-        stdout, stderr = child.communicate(stdin)
+        stdout, stderr = child.communicate(stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # A read that gives no answer in time is a failed read, which the caller reads again. The child gets the
+        # same SIGTERM and bounded wait as on a signal.
+        stop_children([child])
+        for pipe in (child.stdin, child.stdout, child.stderr):
+            if pipe is not None:
+                with contextlib.suppress(OSError):
+                    pipe.close()
+        return Completed(124, "", f"`{' '.join(argv[:3])} ...` gave no answer within {timeout:g} s")
     except BaseException:
         # A signal's handler has already sent SIGTERM and waited. An interrupt that has no handler gets the same
         # SIGTERM and no wait: this process is leaving, and its `finally` blocks must run now.
@@ -313,8 +333,10 @@ def parse_release(tag: str) -> tuple[int, int, int] | None:
 
 
 def run(runner: Runner, step: str, argv: list[str], *, cwd: Path | None = None,
-        stdin: str | None = None) -> Completed:
-    result = runner(argv, cwd, stdin)
+        stdin: str | None = None, timeout: float | None = None) -> Completed:
+    # A runner takes a fourth argument only when a caller asks for a time limit: the runners of the other commands
+    # that import this module take three.
+    result = runner(argv, cwd, stdin) if timeout is None else runner(argv, cwd, stdin, timeout=timeout)
     if result.returncode != 0:
         raise Stop(step, f"`{' '.join(argv[:3])} ...` failed: {result.stderr.strip() or result.stdout.strip()}")
     return result
@@ -880,8 +902,8 @@ def all_crossed_up_to(barriers: list[dict], tag: tuple[int, int, int]) -> list[s
                   if (v := parse_release(str(entry.get("version", "")))) is not None and v <= tag)
 
 
-def gh_api(runner: Runner, step: str, argv: list[str]) -> str:
-    return run(runner, step, argv).stdout
+def gh_api(runner: Runner, step: str, argv: list[str], timeout: float | None = None) -> str:
+    return run(runner, step, argv, timeout=timeout).stdout
 
 
 class PlatformRecord(NamedTuple):
@@ -1233,8 +1255,17 @@ def pod_schema_review(review: Review, env: dict[str, str], runner: Runner) -> No
         print(f"review: schema check — {schema_check(runner, env, review.checkout, in_pod=True)}")
 
 
-def apply_upgrade(review: Review, runner: Runner) -> int:
-    """The upgrade, the verify, the record and the dispatch: every step that changes something."""
+def after_upgrade_failure(tag: str, undo: str) -> None:
+    """What a person needs once a step failed after `helm upgrade` succeeded: the platform runs the new tag, no
+    canary started (the dispatch is the last step), and the undo text that the plan holds."""
+    print(f"The platform now runs {tag}: `helm upgrade` succeeded before this step failed. No canary started.")
+    print(f"undo: {undo}")
+
+
+def apply_upgrade(review: Review, runner: Runner, undo: str) -> int:
+    """The upgrade, the verify, the record and the dispatch: every step that changes something.
+
+    `undo` is the text that a step prints with the tag when it fails after the upgrade succeeded."""
     settings, checkout, tag, previous = review.settings, review.checkout, review.tag, review.previous
     print("upgrade: applying the namespaces")
     namespaces = render(runner, "upgrade", settings, checkout, ["--show-only", "templates/namespaces.yaml"])
@@ -1247,8 +1278,10 @@ def apply_upgrade(review: Review, runner: Runner) -> int:
     if review.rollback_mode == ROLLBACK_ATOMIC:
         upgrade_argv.append("--atomic")
     print(f"upgrade: {' '.join(upgrade_argv[:3])} ... ({review.rollback_mode})")
+    upgraded = False
     try:
         run(runner, "upgrade", upgrade_argv)
+        upgraded = True
         print("verify: waiting for the CSI node driver rollout")
         verify_csi_node_rollout(runner)
         print("verify: waiting for cellctl and the gateway")
@@ -1277,20 +1310,27 @@ def apply_upgrade(review: Review, runner: Runner) -> int:
             print(f"recorded a failed platform Deployment for {tag}")
         except Stop as record_error:
             print(f"the failure record itself failed: {record_error.message}")
+        if upgraded:
+            after_upgrade_failure(tag, undo)
         return 1
 
     # --- Record and dispatch. ---
-    if previous is None:
-        crossed_ids = all_crossed_up_to(review.barriers, review.target_version)
-    else:
-        crossed_ids = sorted(set(previous.get("barriers_crossed", [])) | set(review.crossed))
-    record_deployment(runner, settings, tag, crossed_ids, "success")
-    print(f"recorded the platform Deployment for {tag}")
-    remember_live_tag(settings.upgrade_dir, tag)
+    try:
+        if previous is None:
+            crossed_ids = all_crossed_up_to(review.barriers, review.target_version)
+        else:
+            crossed_ids = sorted(set(previous.get("barriers_crossed", [])) | set(review.crossed))
+        record_deployment(runner, settings, tag, crossed_ids, "success")
+        print(f"recorded the platform Deployment for {tag}")
+        remember_live_tag(settings.upgrade_dir, tag)
 
-    run(runner, "dispatch",
-        ["gh", "workflow", "run", DEPLOY_WORKFLOW, "--ref", "main", "-R", settings.repository])
-    print(f"dispatched {DEPLOY_WORKFLOW} on main")
+        run(runner, "dispatch",
+            ["gh", "workflow", "run", DEPLOY_WORKFLOW, "--ref", "main", "-R", settings.repository])
+        print(f"dispatched {DEPLOY_WORKFLOW} on main")
+    except Stop as error:
+        print(f"{error.step}: {error.message}", file=sys.stderr)
+        after_upgrade_failure(tag, undo)
+        return 1
     return 0
 
 
@@ -1320,6 +1360,9 @@ def platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> in
         return 1
 
 
+NO_PLAN_UNDO = "This form writes no plan, so it holds no undo text. Read \"Undo an upgrade\" in the runbook."
+
+
 def upgrade_command(argv: list[str], env: dict[str, str], runner: Runner) -> int:
     """The original form, `platform_upgrade.py <tag>`: the review, then the upgrade, in one process.
 
@@ -1336,7 +1379,7 @@ def upgrade_command(argv: list[str], env: dict[str, str], runner: Runner) -> int
     settings = prepare_settings(env, args.tag, args.from_tag, args.timeout)
     review = read_review(runner, env, settings, args.tag, args.crossed, args.from_tag)
     pod_schema_review(review, env, runner)
-    return apply_upgrade(review, runner)
+    return apply_upgrade(review, runner, NO_PLAN_UNDO)
 
 
 def values_record(settings: Settings) -> list[dict[str, str]]:
@@ -1419,8 +1462,8 @@ def plan_undo(review: Review, timeout: str) -> str:
     if (note := undo_refusal(review.rollback_mode)) is not None:
         return note
     if review.previous is None or not isinstance(review.previous.get("barriers_crossed"), list):
-        return ("No platform Deployment record exists, so there is no record to write again. "
-                "Roll back by hand with the runbook's Helm command. " + UNDO_NEVER_DOWNGRADES)
+        return ("No undo is supported: no platform Deployment record exists, so there is no record to write "
+                "again. " + UNDO_NEVER_DOWNGRADES)
     command = shlex.join(rollback_argv(review.live_revision, timeout))
     return (f"Follow \"Undo an upgrade\" in the runbook, under a new approval of `{scope_for(review.tag)}`. Read the "
             f"rollout view first, and decide on the cells. Run `{command}`. Write the platform Deployment record for "
@@ -1568,21 +1611,33 @@ def scoped_environment(scope: str) -> Iterator[None]:
 
 
 def require_end_command(env: dict[str, str]) -> None:
-    """A step that sets the scope needs the command that ends it, so it refuses to start without one."""
-    if not env.get(END_COMMAND_ENV, "").strip():
+    """A step that sets the scope needs a command that ends it, so it refuses to start without one that can run.
+
+    The check runs before any read or change. An end command that cannot start is otherwise found only after the
+    production change, when the approval can no longer be ended. It reads `PATH` from `env`, the environment that
+    the command will run in."""
+    command = env.get(END_COMMAND_ENV, "").strip()
+    if not command:
         raise Stop("settings", f"set {END_COMMAND_ENV} to the command that ends the approval; it runs with the "
                                "scope words appended (see docs/runbooks/cloud-platform-deploy.md)")
+    try:
+        program = shlex.split(command)[0]
+    except ValueError as error:
+        raise Stop("settings", f"{END_COMMAND_ENV} is not a command line ({error}); fix its quoting") from error
+    if shutil.which(program, path=env.get("PATH")) is None:
+        raise Stop("settings", f"{END_COMMAND_ENV} runs `{program}`, which is not an installed program; "
+                               "install it, or set the variable to its full path")
 
 
-def run_end_command(env: dict[str, str], runner: Runner, scope: str, limit: float | None = None) -> str | None:
+def run_end_command(env: dict[str, str], runner: Runner, scope: str, limit: float) -> str | None:
     """Run `EVERMATTER_UPGRADE_END_COMMAND` with the scope words appended, split by `shlex` and run with no shell.
 
     Returns None when the command exited 0, else why it did not: the approval may still be open then. The caller
     says in this command how the approval ends. It runs as a child of this process, never detached, after a step
     that succeeded and one that failed alike, and its failure never replaces the step's result.
 
-    With a `limit`, the command runs in a daemon thread and this returns after `limit` seconds whether it has
-    returned or not, because a command that hangs must not hold the process, and with it the stop, open."""
+    The command runs in a daemon thread, and this returns after `limit` seconds whether it has returned or not,
+    because a command that hangs must not hold the process open, and a signal must still reach the main thread."""
     answer: list[str | None] = []
 
     def attempt() -> None:
@@ -1596,37 +1651,27 @@ def run_end_command(env: dict[str, str], runner: Runner, scope: str, limit: floa
         answer.append(None if result.returncode == 0 else
                       f"`{argv[0]}` exited {result.returncode}: {result.stderr.strip() or result.stdout.strip()}")
 
-    if limit is None:
-        attempt()
-    else:
-        worker = threading.Thread(target=attempt, daemon=True)
-        worker.start()
-        worker.join(limit)
+    worker = threading.Thread(target=attempt, daemon=True)
+    worker.start()
+    worker.join(limit)
     return answer[0] if answer else f"the end command did not return within {limit:g} s"
 
 
 @contextlib.contextmanager
-def exits_on_signal(end: Callable[[float | None], bool]) -> Iterator[None]:
-    """A SIGTERM or SIGHUP ends the approval first, then stops the children, then ends the process with the
-    signal's exit status.
+def exits_on_signal(on_signal: Callable[[int], None]) -> Iterator[None]:
+    """Run `on_signal(number)` on a SIGTERM or SIGHUP, in the main thread, and put the old handlers back after.
 
-    The end command runs before anything waits for a child: a child that ignores SIGTERM must not keep the
-    approval open. It gets `END_COMMAND_SIGNAL_SECONDS`, and the stop goes on when that time has passed. The end
-    command's own process is no child to stop, so the list of children is taken before it starts. Python's
-    default for either signal ends the process at once and skips every `finally`. `end` returns False when the
-    approval is already ending, so a signal that arrives then changes nothing."""
-    def stop(number: int, _frame: object) -> None:
-        running = list(CHILDREN)
-        if end(END_COMMAND_SIGNAL_SECONDS):
-            stop_children(running)
-            raise SystemExit(128 + number)
+    Python's default for either signal ends the process at once and skips every `finally`, so the approval's end
+    command would never run."""
+    def handler(number: int, _frame: object) -> None:
+        on_signal(number)
 
-    previous = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP)}
+    previous = {number: signal.signal(number, handler) for number in (signal.SIGTERM, signal.SIGHUP)}
     try:
         yield
     finally:
-        for number, handler in previous.items():
-            signal.signal(number, handler)
+        for number, old in previous.items():
+            signal.signal(number, old)
 
 
 @contextlib.contextmanager
@@ -1634,27 +1679,45 @@ def approval(env: dict[str, str], runner: Runner, scope: str) -> Iterator[None]:
     """The scope on every child process in the block, and the end command after it, however it ends.
 
     The end command runs once, after a success, a failure, a SIGTERM and a SIGHUP alike, and only once the
-    scope is set: a stop before this block has set nothing to end. This block alone says that the approval is
-    ended, and only after the end command returned 0, so no other message claims it."""
-    ending = False
+    scope is set: a stop before this block has set nothing to end. It gets `END_COMMAND_SIGNAL_SECONDS` on every
+    path, so a command that hangs never holds the process open. This block alone says that the approval is
+    ended, and only after the end command returned 0, so no other message claims it.
 
-    def end(limit: float | None = None) -> bool:
+    A signal ends the approval first, before anything waits for a child: a child that ignores SIGTERM must not keep
+    the approval open. The end command's own process is no child to stop, so the list of children is taken before
+    it starts. A signal that arrives while an earlier signal ends the approval changes nothing. A signal that
+    arrives while the end command runs after the step stops the process at once, with the signal's status, and
+    says that the approval may still be open, because the end command may not have finished."""
+    ending: str | None = None  # None, then "signal" or "step" while the end command runs, then "done"
+
+    def end(why: str) -> None:
         nonlocal ending
-        if ending:
-            return False
-        ending = True
-        error = run_end_command(env, runner, scope, limit)
+        ending = why
+        error = run_end_command(env, runner, scope, END_COMMAND_SIGNAL_SECONDS)
         if error is None:
             print(f"approval: the approval is ended ({scope})")
         else:
             print(f"approval: the approval may still be open: {error}", file=sys.stderr)
-        return True
+        ending = "done"
 
-    with scoped_environment(scope), exits_on_signal(end):
+    def on_signal(number: int) -> None:
+        if ending in ("signal", "done"):
+            return
+        if ending == "step":
+            print(f"approval: signal {number} stopped the command while the end command ran, so the approval may "
+                  "still be open", file=sys.stderr)
+            raise SystemExit(128 + number)
+        running = list(CHILDREN)
+        end("signal")
+        stop_children(running)
+        raise SystemExit(128 + number)
+
+    with scoped_environment(scope), exits_on_signal(on_signal):
         try:
             yield
         finally:
-            end()
+            if ending is None:
+                end("step")
 
 
 def sha256_argument(value: str) -> str:
@@ -1707,7 +1770,7 @@ def apply_plan(plan: dict, digest: str, path: Path, settings: Settings, env: dic
         raise Stop(error.step, f"{error.message}. {RETRY}") from error
     print(f"apply: the plan {path.name} (sha256 {digest}) holds; scope: {scope_for(plan['tag'])}")
     pod_schema_review(review, env, runner)
-    return apply_upgrade(review, runner)
+    return apply_upgrade(review, runner, plan["undo"])
 
 
 def digest_pins(values: object, path: str = "") -> dict[str, str]:
@@ -1746,6 +1809,21 @@ def git_show(runner: Runner, tag: str, path: str) -> str:
     return run(runner, "card", ["git", "show", f"{tag}:{path}"], cwd=ROOT).stdout
 
 
+def tag_chart_values(runner: Runner, tag: str) -> dict:
+    """The chart's own values at one release tag, read from git."""
+    return yaml.safe_load(git_show(runner, tag, f"{CHART_PATH}/values.yaml"))
+
+
+def due_platform_barriers(runner: Runner, tag: str, record: PlatformRecord) -> list[dict]:
+    """The platform barriers that an upgrade from the recorded release to `tag` has to cross, from the tag's own
+    barrier file in git. `card` and `run` read them the same way."""
+    barriers = json.loads(git_show(runner, tag, "infra/contracts/upgrade-barriers-v1.json"))["barriers"]
+    live_version = parse_release(record.ref)
+    return [entry for entry in open_barrier_entries(barriers, record.ref, live_version, parse_release(tag),
+                                                    record.payload)
+            if entry.get("scope") == "platform"]
+
+
 def card_command(argv: list[str], env: dict[str, str], runner: Runner) -> int:
     """Print what one release's approval covers. It reads no cluster, and needs no approval of its own.
 
@@ -1758,7 +1836,7 @@ def card_command(argv: list[str], env: dict[str, str], runner: Runner) -> int:
     if target is None:
         raise Stop("settings", f"{args.tag}: not a release tag")
     record = newest_platform_record(runner, configured_repository(env))
-    live_tag, previous = (record.ref, record.payload) if record else (None, None)
+    live_tag = record.ref if record else None
     live_version = parse_release(live_tag) if live_tag else None
     if live_tag and live_version is None:
         raise Stop("deployment-record", f"the newest platform Deployment names {live_tag}, which is not a release tag")
@@ -1790,17 +1868,13 @@ def card_command(argv: list[str], env: dict[str, str], runner: Runner) -> int:
         areas[area] = areas.get(area, 0) + 1
     by_area = ", ".join(f"{area} {count}" for area, count in sorted(areas.items(), key=lambda item: (-item[1], item[0])))
     print(f"Chart: {len(changed)} files changed under {CHART_PATH}" + (f" ({by_area})." if changed else "."))
-    values = f"{CHART_PATH}/values.yaml"
-    target_values = yaml.safe_load(git_show(runner, args.tag, values))
-    pins = pin_changes(digest_pins(yaml.safe_load(git_show(runner, live_tag, values))),
-                       digest_pins(target_values))
+    target_values = tag_chart_values(runner, args.tag)
+    pins = pin_changes(digest_pins(tag_chart_values(runner, live_tag)), digest_pins(target_values))
     print("Image pins that differ in the chart's values (the private values may pin more)"
           + (":" if pins else ": none."))
     for line in pins:
         print(f"  {line}")
-    barriers = json.loads(git_show(runner, args.tag, "infra/contracts/upgrade-barriers-v1.json"))["barriers"]
-    due = [entry for entry in open_barrier_entries(barriers, live_tag, live_version, target, previous)
-           if entry.get("scope") == "platform"]
+    due = due_platform_barriers(runner, args.tag, record)
     one_way = [entry["id"] for entry in due if entry["kind"] == "one-way"]
     print("Platform barriers to cross: " + (", ".join(f"{entry['id']} ({entry['kind']})" for entry in due) or "none."))
     print(undo_line(one_way, *private_cell_image_floor(env, target_values)))
@@ -1849,6 +1923,32 @@ def private_cell_image_floor(env: dict[str, str], chart_values: dict) -> tuple[s
     return values_cell_image_floor(merged_values(chart_values, private)), None
 
 
+def undo_state(rollback_mode: str) -> str:
+    return "not supported" if undo_refusal(rollback_mode) is not None else "supported, by hand"
+
+
+def check_card_undo(runner: Runner, env: dict[str, str], plan: dict, record: PlatformRecord) -> None:
+    """Stop before any change when the plan's rollback mode contradicts the undo line that the card showed.
+
+    The card judges the cell image floor from a copy of the chart's own condition and the private values, and the
+    plan reads the render. Nothing but this check keeps the two in step: when they differ, the person approved a
+    line that is false. A card that said "unchecked" claimed nothing about the floor, and one that named only an
+    open one-way barrier claimed only that there is no undo."""
+    one_way = [entry["id"] for entry in due_platform_barriers(runner, plan["tag"], record) if entry["kind"] == "one-way"]
+    floor, unchecked = private_cell_image_floor(env, tag_chart_values(runner, plan["tag"]))
+    carded = rollback_mode_for(floor, bool(one_way))
+    planned = plan["rollback_mode"]
+    if unchecked is None:
+        agrees = planned == carded
+    else:
+        agrees = undo_refusal(planned) is not None if one_way else True
+    if not agrees:
+        raise Stop("plan-undo", f"the card judged the rollback mode as `{carded}` (undo {undo_state(carded)}), and the "
+                                f"plan renders `{planned}` (undo {undo_state(planned)}). The card's reading of the "
+                                "chart's cell image floor differs from the render. Nothing was changed. Fix the "
+                                "card's rule, read a new `card`, and get a new approval.")
+
+
 def undo_line(one_way: list[str], floor: str | None, unchecked: str | None) -> str:
     """The card's one line on the undo: whether one is supported, and where the steps are. It writes no steps of
     its own, so that the plan's text and the runbook stay the only two places that hold them. Mode and refusal text
@@ -1866,7 +1966,7 @@ def deploy_runs(runner: Runner, repository: str) -> list[dict]:
     """The newest dispatched runs of the `cloud-deploy` workflow on main, as GitHub lists them."""
     listing = gh_api(runner, "canary", [
         "gh", "run", "list", "--workflow", DEPLOY_WORKFLOW, "--branch", "main", "--event", "workflow_dispatch",
-        "--limit", "10", "--json", "databaseId,status,conclusion", "-R", repository])
+        "--limit", "10", "--json", "databaseId,status,conclusion", "-R", repository], GITHUB_READ_SECONDS)
     try:
         runs = json.loads(listing)
     except json.JSONDecodeError:
@@ -1920,7 +2020,8 @@ def deploy_outcome_code(runner: Runner, repository: str, run_id: int) -> str | N
     for attempt in range(POLL_RETRIES + 1):
         if attempt:
             time.sleep(DEPLOY_POLL_SECONDS)
-        log = runner(["gh", "run", "view", str(run_id), "--log", "-R", repository], None, None)
+        log = runner(["gh", "run", "view", str(run_id), "--log", "-R", repository], None, None,
+                     timeout=GITHUB_READ_SECONDS)
         if log.returncode == 0:
             break
     else:
@@ -1965,6 +2066,11 @@ def follow_canary(plan: dict, settings: Settings, runner: Runner, baseline: int)
           f"stop {code or 'not readable'}: {verdict}")
     if verdict == "passed":
         return 0
+    if code == CELL_IMAGE_CURRENT and finished.get("conclusion") == "success":
+        # `cloud-deploy` ends here before it reads a canary, so the run succeeded and no canary ran.
+        return canary_not_passed(plan, "The canary outcome is unknown: no canary ran, because the cells already run "
+                                       "this image. Read the run, then decide whether the platform needs a check "
+                                       "of its own.")
     if verdict == "unknown":
         return canary_not_passed(plan, "The canary outcome is unknown: the run says nothing about the "
                                                   "canary. Read the run, then decide whether the canary failed.")
@@ -1986,16 +2092,19 @@ def run_command(argv: list[str], env: dict[str, str], runner: Runner) -> int:
     with approval(env, runner, scope_for(args.tag)):
         path, digest = make_plan(runner, env, settings, args.tag, args.crossed, args.from_tag)
         plan, digest = load_plan(path, digest)
-        if not args.from_tag:
+        record = newest_platform_record(runner, settings.repository)
+        recorded = record.ref if record else None
+        if not args.from_tag and plan["live_tag"] != recorded:
             # The approval card names the tag of the newest record. A platform that runs another tag is not the
             # upgrade that the person approved, and `--from` is how they say they mean it.
-            record = newest_platform_record(runner, settings.repository)
-            recorded = record.ref if record else None
-            if plan["live_tag"] != recorded:
-                raise Stop("plan-live", f"the platform runs {plan['live_tag'] or 'nothing'}, and the newest platform "
-                                        f"Deployment records {recorded or 'nothing'}, which the approval card shows. "
-                                        "Nothing was changed. Check the record, or pass --from <tag> to name the "
-                                        "release that the platform runs.")
+            raise Stop("plan-live", f"the platform runs {plan['live_tag'] or 'nothing'}, and the newest platform "
+                                    f"Deployment records {recorded or 'nothing'}, which the approval card shows. "
+                                    "Nothing was changed. Check the record, or pass --from <tag> to name the "
+                                    "release that the platform runs.")
+        if record is not None and recorded == plan["live_tag"] and recorded != plan["tag"]:
+            # The card says nothing on the undo for a first install or for the tag that already runs, and it shows
+            # the record's tag, which `--from` can override.
+            check_card_undo(runner, env, plan, record)
         baseline = max((entry["databaseId"] for entry in deploy_runs(runner, settings.repository)), default=0)
         if apply_plan(plan, digest, path, settings, env, runner) != 0:
             return 1
