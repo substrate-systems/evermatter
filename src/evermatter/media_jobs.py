@@ -876,7 +876,7 @@ _NEEDS_HYDRATION = (
     "AND media_cache.evicted = 1))"
 )
 # Claimed but unfinished jobs whose original the worker hydrated at the claim, and those whose result still holds the
-# hydrated original until it is published (`media_store._JOB_PINS`), so waiting results cannot pile up copies. Each
+# hydrated original until it is published (`media_store._job_pin`), so waiting results cannot pile up copies. Each
 # OR term names `hydrated = 1`, so both seek (the pinned index and the results' rowids) rather than scan every copy.
 _HYDRATED_CLAIMS = ("SELECT COUNT(*) FROM jobs WHERE hydrated = 1 AND pinned = 1 "
                     "OR hydrated = 1 AND id IN (SELECT job_id FROM media_job_results)")

@@ -3395,8 +3395,10 @@ def test_the_ledger_queries_of_each_eviction_pass_and_claim_read_through_an_inde
         }[query]
         plan = [row[3] for row in connection.execute("EXPLAIN QUERY PLAN " + sql, parameters)]
 
-    # SQLite's plan names a read of a whole table or index SCAN, and a lookup through an index SEARCH.
-    assert not [step for step in plan if step.startswith("SCAN ")], plan
+    # SQLite's plan names a read of a whole table or index SCAN, and a lookup through an index SEARCH. The one scan
+    # allowed reads the results that wait for the parent's next publication, which drive their pin read
+    # (`media_store._WAITING_RESULT_JOBS`): driven from `jobs`, that read visits every unclaimed job.
+    assert not [step for step in plan if step.startswith("SCAN ") and step != "SCAN waiting"], plan
 
 
 def test_a_store_outage_ends_the_eviction_pass_at_its_first_head(vault: Path, selected_store, monkeypatch):

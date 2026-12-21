@@ -3070,14 +3070,13 @@ def object_facts(conn: sqlite3.Connection, key: str, *, binding_limit: int | Non
         if row[0] == 0 or row[1] != row[2] or row[3] != row[4]:
             return None
         # Legacy NULL pins retain bytes until startup recovery resolves them. A claimed
-        # pending job pins; an unclaimed pending job deliberately does not (`media_store._JOB_PINS`).
-        from .media_store import _JOB_PINS
+        # pending job pins; an unclaimed pending job deliberately does not (`media_store._job_pin`).
+        from .media_store import _job_pin
 
         pinned = bool(conn.execute(
-            "SELECT EXISTS(SELECT 1 FROM media_access WHERE object_key = ? OR object_key IS NULL) "
-            f"OR EXISTS(SELECT 1 FROM jobs WHERE {_JOB_PINS} "
-            "AND (jobs.object_key = ? OR jobs.object_key IS NULL)) "
-            "OR EXISTS(SELECT 1 FROM media_drain WHERE latched = 1 AND proof_version = 1)", (key, key)).fetchone()[0])
+            "SELECT EXISTS(SELECT 1 FROM media_access WHERE object_key = :key OR object_key IS NULL) "
+            f"OR {_job_pin('jobs.object_key = :key OR jobs.object_key IS NULL')} "
+            "OR EXISTS(SELECT 1 FROM media_drain WHERE latched = 1 AND proof_version = 1)", {"key": key}).fetchone()[0])
         pointers = conn.execute(
             f"SELECT reference, MIN(binary_rel) FROM {bindings} b WHERE object_key = :key AND reference IS NOT NULL "
             "GROUP BY reference ORDER BY reference", parameters).fetchall()
