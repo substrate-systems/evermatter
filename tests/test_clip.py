@@ -177,7 +177,7 @@ def test_backfill_reindexes_legacy_single_vector_video(vault, monkeypatch: pytes
     embeddings.ClipIndex(vault).upsert(rel, _unit(7), 1.0)  # pre-existing single-vector row
     monkeypatch.setattr(
         embeddings, "embed_video_frames",
-        lambda f: [(1.0, _unit(0)), (2.0, _unit(1)), (3.0, _unit(2))],
+        lambda f, **_: [(1.0, _unit(0)), (2.0, _unit(1)), (3.0, _unit(2))],
     )
     stats = backfill.backfill_media(vault, do_ocr=False, log_fn=lambda *a: None)
     assert stats.clip_indexed == 1  # re-indexed, not skipped

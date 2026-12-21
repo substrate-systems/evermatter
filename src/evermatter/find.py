@@ -43,6 +43,7 @@ from . import (
     find_results,
     find_types,
     foreground_priority,
+    frame_choice,
     freshness,
     lifecycle_statuses,
     media_types,
@@ -1321,6 +1322,7 @@ def _pending_keyword_paths(
     pending: Any,
     query_norm: str,
     scope: str,
+    count_generated: bool = True,
 ) -> list[str]:
     """Pending identities the keyword contract admits, most recent first.
 
@@ -1341,10 +1343,20 @@ def _pending_keyword_paths(
             continue
         if not recall_policy.is_recall_candidate(vault_root, vault_root / rel):
             continue
-        if query_norm and _make_excerpt(row.page, query_norm) is None:
+        if query_norm and not _keyword_gate(row.page, query_norm, count_generated=count_generated):
             continue
         admitted.append(rel)
     return admitted
+
+
+def _keyword_gate(page: ParsedPage, query_norm: str, *, count_generated: bool) -> bool:
+    """The keyword lane's all-needles test; without a frame's tag paragraph unless `count_generated` (D11)."""
+    if _make_excerpt(page, query_norm) is None:
+        return False
+    return count_generated or not page.generated_text or all(
+        needle in page.title_norm or needle in page.ordinary_body_norm
+        for needle in find_results.literal_needles(query_norm)
+    )
 
 
 def _freshness_key(
@@ -1775,6 +1787,7 @@ def find(
     dimension_check_out: dict[str, int] | None = None,
     dimension_groups_out: list[dimension_display.GroupRequest] | None = None,
     partial_coverage_out: list[str] | None = None,
+    picture_search_out: list[bool] | None = None,
     _catalog_admission: Any | None = None,
     _pending_coverage: Any | None = None,
     _cache_probe: bool = False,
@@ -1810,6 +1823,9 @@ def find(
     cached with the marker and a cache hit reports it again. A stopped keyword
     scan appends `KEYWORD_SCAN_BOUND` instead, which the caller settles on its
     released hits with `settle_partial_coverage`.
+
+    `picture_search_out`: optional caller-owned list. A search that the caller restricted to pictures
+    appends True here, as a cache hit does, so a video hit's next action can center on the picture match.
 
     `dimension_groups_out`: optional caller-owned list. When the filter asks for
     dimension groups (`structured_filters.requested_groups`) and the search
@@ -2197,6 +2213,9 @@ def find(
             filter_plan, dimension_lookups, result_level=result_level, stored=lexstore.store_catalogue()
         )
     filter_plan = _withhold_positions(vault_root, filter_plan)
+    # Here, before the hot cache answers: a cached result reports the restriction too.
+    if picture_search_out is not None and _asks_for_pictures(filter_plan, face_restriction):
+        picture_search_out.append(True)
     if filter_plan.root is not None and (managed_runtime or filter_plan.index_dimensions):
         # A managed reader refuses a field no index can evaluate, and refuses it
         # HERE — before the freshness key, the hot cache, any catalogue query or
@@ -2961,10 +2980,7 @@ def find(
     # Only the caller's own filters size the candidate pool. Admission narrows
     # what every lane ranks; it never deepens the pool (`collect_candidates`).
     filtered = eligible_paths is not None
-    # The caller asked for pictures only: its own filters require an image or video kind, or it named people.
-    media_restricted = filtered and (face_restriction is not None or structured_filters.requires_one_of(
-        filter_plan, "page.file_type", media_types.VISUAL_KINDS
-    ))
+    media_restricted = filtered and _asks_for_pictures(filter_plan, face_restriction)
     if admitted_paths is not None:
         eligible_paths = admitted_paths if eligible_paths is None else eligible_paths & admitted_paths
 
@@ -3441,6 +3457,13 @@ def _eligible_unit_records(
             ):
                 eligible[unit.unit_ref] = (page, unit, source_order)
     return eligible
+
+
+def _asks_for_pictures(filter_plan: structured_filters.FilterPlan, face_restriction: object | None) -> bool:
+    """Whether the caller asked for pictures only: its own filters require an image or video kind, or it named people."""
+    return face_restriction is not None or structured_filters.requires_one_of(
+        filter_plan, "page.file_type", media_types.VISUAL_KINDS
+    )
 
 
 def _withhold_positions(
@@ -7428,38 +7451,91 @@ def _frame_image_page(frame_image: str) -> str:
     return originals.sidecar_path(Path(frame_image)).as_posix()
 
 
+class _KeywordFrames:
+    """A keyword search's video hits that await their frame, chosen for a result page by one catalogue read (D10).
+
+    Only the shown frame lends its page as the hit's frame: a matched frame that the hit does not show supplies
+    nothing, so withholding it leaves the hit as it is.
+    """
+
+    def __init__(self, vault_root: Path, query_norm: str, scope: str) -> None:
+        self._vault_root, self._query_norm, self._scope = vault_root, query_norm, scope
+        self._wanted: dict[int, tuple[Hit, ParsedPage, list[ParsedPage], float | None]] = {}
+
+    def want(self, hit: Hit, page: ParsedPage, child: ParsedPage | None, speech_ts: float | None) -> None:
+        """Record a video hit, the frame page that matched it, if any, and the speech time a match gave."""
+        self._wanted.setdefault(id(hit), (hit, page, [], speech_ts))
+        if child is not None:
+            self.add_child(hit, child)
+
+    def wants(self, hit: Hit) -> bool:
+        return id(hit) in self._wanted
+
+    def add_child(self, hit: Hit, child: ParsedPage) -> None:
+        """Record another page that matched a video hit already built; only a page with an image is a frame."""
+        if id(hit) in self._wanted and child.media_file:
+            self._wanted[id(hit)][2].append(child)
+
+    def resolve(self, hits: list[Hit]) -> list[Hit]:
+        """Give each video hit of the result page its frame, by D10's precedence without the picture lane."""
+        chosen = [self._wanted[id(hit)] for hit in hits if id(hit) in self._wanted]
+        if not chosen:
+            return hits
+        frames = frame_choice.VideoFrames.read(
+            self._vault_root, [page.rel_path for _hit, page, _children, _speech in chosen],
+            [child.rel_path for _hit, _page, children, _speech in chosen for child in children], scope=self._scope,
+        )
+        groups = find_policy.query_word_stem_groups(self._query_norm)
+        for hit, page, children, speech_ts in chosen:
+            folded = [
+                frame_choice.FoldedFrame(child.media_file, child.frame_ts, child.rel_path)
+                for child in children if child.media_file
+            ]
+            shown = frame_choice.shown_frame(
+                frames, page.rel_path, page.media_file or "", lanes={frame_choice.KEYWORD_LANE: folded},
+                word_groups=groups, picture_seconds=None, speech_seconds=speech_ts,
+            )
+            hit.scene_frame, hit.scene_frame_ts = shown if shown is not None else (None, None)
+            if shown is None:
+                continue
+            lender = next((child for child in children if child.media_file == shown[0]), None)
+            if lender is not None:
+                hit.lend(lender, LENT_FRAME)
+            else:
+                # The frames folder or the catalogue names the image; the release step decides its page by path, unread.
+                hit.lend_path(_frame_image_page(shown[0]), LENT_FRAME)
+        return hits
+
+
 def _keyword_hit(
     vault_root: Path, page: ParsedPage, query_norm: str, excerpt: str,
-    *, type_basis: note_types.Basis, scene_frame: str | None = None, scene_frame_ts: float | None = None,
-    part_match: dict[str, object] | None = None,
+    *, type_basis: note_types.Basis, child: ParsedPage | None = None,
+    part_match: dict[str, object] | None = None, frames: _KeywordFrames | None = None,
 ) -> Hit:
-    """The keyword result projection, including its parent-first frame fallback."""
+    """The keyword result projection; a video hit's frame waits for `frames.resolve` (D10)."""
     hit = Hit(
         path=page.rel_path, type=page.listed_type, scope=page.scope_under(type_basis), title=page.title,
         updated=page.updated, excerpt=excerpt, media_type=page.media_type, media_file=page.media_file,
         capture_date_source=page.capture_date_source_under(type_basis), label=page.picture_label,
         status=page.status, superseded_by=page.superseded_by,
-        scene_frame=scene_frame, scene_frame_ts=scene_frame_ts if scene_frame else None,
+        scene_frame=None if child is None else child.media_file,
+        scene_frame_ts=None if child is None or child.media_file is None else child.frame_ts,
         snapshot_hash=page.snapshot_hash, **(part_match or {}),
     )
     transcript = _transcript_match(vault_root, page, query_norm, None, type_basis=type_basis)
+    speech_ts: float | None = None
     if transcript is not None:
         hit.passage = transcript.passage()
         hit.matched_part = 1
         hit.excerpt = _collapse(transcript.text)[:EXCERPT_MAX_LEN]
-    hit.transcript_ts = transcript.timestamp if transcript else _transcript_ts_for_hit(
-        page, None, query_norm, passage_ts=(part_match or {}).get("transcript_ts"),
-    )
-    # The persisted video handler defines this media family and its frame fallback.
-    if (hit.scene_frame is None and page.media_type == "video"
-            and page.media_file and hit.transcript_ts is not None):
-        from . import scene_frames
-
-        nearest = scene_frames.nearest_frame(vault_root, page.media_file, hit.transcript_ts)
-        if nearest is not None:
-            hit.scene_frame, hit.scene_frame_ts = nearest
-            # The frames folder lists the image; the release step decides its sidecar page by path, unread.
-            hit.lend_path(_frame_image_page(nearest[0]), LENT_FRAME)
+        hit.transcript_ts = speech_ts = transcript.timestamp
+    else:
+        hit.transcript_ts, timed_by = find_results.timed_match(
+            page, None, query_norm, passage_ts=(part_match or {}).get("transcript_ts"),
+        )
+        speech_ts = hit.transcript_ts if timed_by != find_results.TIME_FROM_SUBSTRING else None
+    if frames is not None and page.media_type == "video" and page.media_file:
+        frames.want(hit, page, child, speech_ts)
     return hit
 
 
@@ -7489,12 +7565,13 @@ class _KeywordReader:
 
     def __init__(
         self, vault_root: Path, *, query_norm: str, type_basis: note_types.Basis, pending: Any | None,
-        pages: dict[str, ParsedPage | None], keeps: Callable[[ParsedPage], bool],
+        pages: dict[str, ParsedPage | None], keeps: Callable[[ParsedPage], bool], scope: str = "kb",
     ) -> None:
         from . import lexstore
 
         self.vault_root = vault_root
         self.query_norm = query_norm
+        self.frames = _KeywordFrames(vault_root, query_norm, scope)
         self.keeps = keeps
         self._type_basis = type_basis
         self._pending = pending
@@ -7552,10 +7629,8 @@ class _KeywordReader:
         child = source.rel_path != page.rel_path
         hit = _keyword_hit(
             self.vault_root, page, self.query_norm, excerpt,
-            type_basis=self._type_basis,
-            scene_frame=source.media_file if child else None,
-            scene_frame_ts=source.frame_ts if child else None,
-            part_match=_part_match(self.vault_root, page, source, self.query_norm),
+            type_basis=self._type_basis, child=source if child else None,
+            part_match=_part_match(self.vault_root, page, source, self.query_norm), frames=self.frames,
         )
         hit.bm25_rank = ranked.get(group.path)
         if not literal:
@@ -7571,8 +7646,11 @@ class _KeywordReader:
             frame = self._proved(group.frame_path, group.hashes[group.frame_path])
             if frame is None:
                 return None
-            hit.scene_frame, hit.scene_frame_ts = frame.media_file, frame.frame_ts
-            hit.lend(frame, LENT_FRAME)
+            if self.frames.wants(hit):
+                self.frames.add_child(hit, frame)  # a video hit's frame waits for `frames.resolve`
+            else:
+                hit.scene_frame, hit.scene_frame_ts = frame.media_file, frame.frame_ts
+                hit.lend(frame, LENT_FRAME)
         return hit
 
 
@@ -7819,7 +7897,9 @@ def _find_managed_keyword(
     if select_pages is not None:
         selected_paths = select_pages([group.path for group in groups])
         groups = [group for group in groups if group.path in selected_paths]
-    return [hit for group in groups if (hit := reader.hit(group, ranked, recall.linked)) is not None]
+    return reader.frames.resolve(
+        [hit for group in groups if (hit := reader.hit(group, ranked, recall.linked)) is not None]
+    )
 
 
 def _find_keyword(
@@ -7868,6 +7948,7 @@ def _find_keyword(
             _passes_filters, type_basis=type_basis, vault_root=vault_root, types=types, projects=projects,
             tags=tags, speakers=speakers, file_types=file_types, exclude_file_types=exclude_file_types,
         ),
+        scope=scope,
     )
     if query_norm and reads_catalogue:
         # The documented Python backend retains its exhaustive rollback path.
@@ -7969,8 +8050,6 @@ def _find_keyword(
         # A scene-frame child groups under its parent video: the parent becomes
         # the hit (carrying the matched frame + timestamp); an orphan frame
         # (parent gone) surfaces standalone. Filters apply to the EMITTED page.
-        scene_frame: str | None = None
-        scene_frame_ts: float | None = None
         part_match: dict[str, object] | None = None
         child: ParsedPage | None = None  # the page that lends its text and frame to its parent's hit
         if page.emitted_parent:
@@ -7988,12 +8067,13 @@ def _find_keyword(
                     part_match = _part_match(vault_root, parent_page, page, query_norm)
                 else:
                     if existing is not None:
-                        if existing.scene_frame is None:
+                        if reader.frames.wants(existing):
+                            reader.frames.add_child(existing, page)  # a video hit's frame waits for `resolve`
+                        elif existing.scene_frame is None:
                             existing.scene_frame = page.media_file
                             existing.scene_frame_ts = page.frame_ts
                             existing.lend(page, LENT_FRAME)
                         continue
-                    scene_frame, scene_frame_ts = page.media_file, page.frame_ts
                 child = page
                 page = parent_page
         if page.rel_path in by_path:
@@ -8011,9 +8091,8 @@ def _find_keyword(
             continue
         hit = _keyword_hit(
             vault_root, page, query_norm, excerpt or "",
-            type_basis=type_basis,
-            scene_frame=scene_frame, scene_frame_ts=scene_frame_ts,
-            part_match=part_match or _part_match(vault_root, page, page, query_norm),
+            type_basis=type_basis, child=None if child is None or child.part_of else child,
+            part_match=part_match or _part_match(vault_root, page, page, query_norm), frames=reader.frames,
         )
         if child is not None:
             hit.lend(child)
@@ -8023,7 +8102,7 @@ def _find_keyword(
 
     hits.sort(key=lambda t: (t[0], t[1].path), reverse=True)
     if not query_norm:
-        return [h for _, h in hits[:limit]]
+        return reader.frames.resolve([h for _, h in hits[:limit]])
     groups, ranked = _beyond_literal(
         reader,
         [
@@ -8042,7 +8121,7 @@ def _find_keyword(
         or reader.hit(group, ranked, recall.linked)
         for group in groups
     )
-    return [hit for hit in answer if hit is not None]
+    return reader.frames.resolve([hit for hit in answer if hit is not None])
 
 
 def _find_semantic(
@@ -8104,7 +8183,6 @@ def _find_semantic(
             lexstore,
             media_engines,
             readiness,
-            scene_frames,
             transcript_passages,
         )
 
@@ -8620,6 +8698,16 @@ def _find_semantic(
                 if pair in texts:
                     chunk_text_by_path[rel_path] = texts[pair]
 
+        # One catalogue read serves every video hit's frame and the stems of their lexical frames (D10).
+        video_pages = [path for path, row, _excerpt in selected if row.media_type == "video" and row.media_file]
+        shown_frames = frame_choice.VideoFrames.read(
+            vault_root, video_pages, frame_choice.lexical_frame_pages(bundle.frame_lanes, video_pages),
+            scope=scope,
+            freshness=None if snapshot is None else snapshot.for_scope(scope),
+            recall_checkpoint=None if snapshot is None else snapshot.recall_checkpoint(scope),
+            count_generated=bundle.generated_counted,
+        ) if video_pages else None
+        word_groups = find_policy.query_word_stem_groups(query_norm) if video_pages else []
         for rel_path, page, keyword_excerpt in selected:
             sources = {page.rel_path: page.snapshot_hash}
             ref = chunk_refs.get(rel_path)
@@ -8658,6 +8746,9 @@ def _find_semantic(
             attr = frame_attribution.get(rel_path)
             if frame_page is not None and frame_page.part_of is not None:
                 attr = None  # a part is text of the Source, not a scene frame
+            video = shown_frames is not None and page.media_type == "video" and bool(page.media_file)
+            if video:
+                attr = None  # a video hit's frame follows D10's precedence below
             # The page whose text matched: where the semantic chunk came from, else the part
             # that collapsed into this Source, else the Source itself.
             matched_page = (chunk_page if ref is not None else frame_page) or page
@@ -8706,32 +8797,33 @@ def _find_semantic(
                 snapshot_hash=page.snapshot_hash,
                 **(part_match or {}),
             )
+            speech_ts: float | None = None
             if transcript is not None:
-                hit.transcript_ts = transcript.timestamp
+                hit.transcript_ts = speech_ts = transcript.timestamp
             elif page.rel_path not in pending_passages:
                 # Only the chosen passage can supply a deferred recording's time.
-                hit.transcript_ts = _transcript_ts_for_hit(
+                hit.transcript_ts, timed_by = find_results.timed_match(
                     page, chunk, query_norm, passage_ts=(part_match or {}).get("transcript_ts"),
                 )
-            if hit.scene_frame is None and page.media_type == "video" and page.media_file:
-                # A localized match on a video — CLIP keyframe first (existing), else a
-                # timed-transcript match — attaches the nearest PERSISTED frame so the
-                # moment is viewable, not just timestamped.
-                anchor_ts = (
-                    hit.clip_frame_ts if hit.clip_frame_ts is not None else hit.transcript_ts
+                # A substring's line fills `transcript_match_at` and chooses no frame (D10).
+                speech_ts = hit.transcript_ts if timed_by != find_results.TIME_FROM_SUBSTRING else None
+            if video:
+                assert shown_frames is not None
+                shown = frame_choice.shown_frame(
+                    shown_frames, page.rel_path, page.media_file,
+                    lanes=frame_choice.lanes_of(bundle.frame_lanes, page.rel_path), word_groups=word_groups,
+                    picture_seconds=hit.clip_frame_ts, speech_seconds=speech_ts,
                 )
-                if anchor_ts is not None:
-                    nf = scene_frames.nearest_frame(vault_root, page.media_file, anchor_ts)
-                    if nf is not None:
-                        hit.scene_frame, hit.scene_frame_ts = nf
-                        frame_page = _page_of(_frame_image_page(hit.scene_frame))
-                        if frame_page is None:
-                            incomplete()
-                            continue
-                        if frame_page.rel_path not in sources:
-                            # It supplied the frame only; the excerpt stays the hit's own if it is withheld.
-                            hit.lent_roles[frame_page.rel_path] = (LENT_FRAME,)
-                        sources[frame_page.rel_path] = frame_page.snapshot_hash
+                if shown is not None:
+                    hit.scene_frame, hit.scene_frame_ts = shown
+                    shown_page = _page_of(_frame_image_page(shown[0]))
+                    if shown_page is None:
+                        incomplete()
+                        continue
+                    if shown_page.rel_path not in sources:
+                        # It supplied the frame only; the excerpt stays the hit's own if it is withheld.
+                        hit.lent_roles[shown_page.rel_path] = (LENT_FRAME,)
+                    sources[shown_page.rel_path] = shown_page.snapshot_hash
             hit.evidence_sources = sources
             hits.append(hit)
 
@@ -9634,6 +9726,7 @@ def _keyword_match_paths(
     k: int | None = None,
     pending: Any | None = None,
     allowed_paths: set[str] | None = None,
+    count_generated: bool = True,
 ) -> list[str]:
     """Return paths that satisfy keyword mode's all-tokens-present gate.
 
@@ -9659,6 +9752,9 @@ def _keyword_match_paths(
 
     Both backends bound the result identically, so parity holds at any `k`.
 
+    `count_generated=False` finds no needle in a frame's tag paragraph alone: a search restricted to
+    pictures while its picture lane runs (keep-every-slide-change D11). Both backends apply it.
+
     `pending` supplies the exact committed generations the persistent catalogue
     has not published yet. Its identities shadow every catalogue row they own --
     only the overlay can attest that generation -- and are merged back ahead of
@@ -9680,6 +9776,7 @@ def _keyword_match_paths(
             pending=pending,
             query_norm=query_norm,
             scope=scope,
+            count_generated=count_generated,
         )
         if allowed_paths is not None:
             admitted_pending = [path for path in admitted_pending if path in allowed_paths]
@@ -9717,6 +9814,7 @@ def _keyword_match_paths(
             freshness=freshness,
             k=persistent_k,
             allowed_paths=allowed_paths,
+            count_generated=count_generated,
         )
         if not catalog_result.readiness.complete:
             # A deadline stop ends the search with a retry, and its budget names this lane.
@@ -9731,6 +9829,7 @@ def _keyword_match_paths(
             repair=repair,
             k=persistent_k,
             allowed_paths=allowed_paths,
+            count_generated=count_generated,
         )
     except lexstore.CatalogUnavailable as unavailable:
         # The older path's query stopped at the deadline: the same retry and stage as the maintained branch.
@@ -9787,7 +9886,7 @@ def _keyword_match_paths(
         page = _resolve_page(vault_root, rel_path, pending)
         if page is None:
             continue
-        if _make_excerpt(page, query_norm) is None:
+        if not _keyword_gate(page, query_norm, count_generated=count_generated):
             continue
         matches.append((page.updated or "0000-00-00", page.rel_path))
     matches.sort(reverse=True)  # most-recent first

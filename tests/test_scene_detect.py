@@ -196,18 +196,30 @@ def _fake_pil(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "PIL", types.SimpleNamespace(Image=object))
 
 
+def _scene_frames(path: Path, *, capacity: int | None = None) -> list[tuple[embeddings.Scene, object]]:
+    """Each scene that the picture step embeds, with its frame, as a job reads them batch by batch."""
+    return [pair for batch in embeddings.detect_video_scenes(path, capacity=capacity).batches() for pair in batch]
+
+
+def _decode_landing_on_each_time(path, ts_list, *, landed_out=None, **_):
+    """A fake exact read: each read lands on the time it asked for."""
+    if landed_out is not None:
+        landed_out.extend(ts_list)
+    return [_FakeImg(_GRAY) for _ in ts_list]
+
+
 def test_gate_off_uses_uniform_sampler(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
     _fake_pil(monkeypatch)
     frames = [(float(t), _FakeImg(_GRAD)) for t in range(0, 40, 8)]
     called: dict[str, object] = {}
     monkeypatch.setattr(
-        embeddings, "_sample_video_keyframes", lambda p: called.setdefault("uniform", frames)
+        embeddings, "_sample_video_keyframes", lambda p, **_: called.setdefault("uniform", frames)
     )
     monkeypatch.setattr(
         embeddings,
-        "sample_video_scenes",
-        lambda p: (_ for _ in ()).throw(AssertionError("scene path used with gate off")),
+        "detect_video_scenes",
+        lambda p, **_: (_ for _ in ()).throw(AssertionError("scene path used with gate off")),
     )
     monkeypatch.setattr(embeddings, "get_clip_model", lambda: _FakeClip())
     out = embeddings.embed_video_frames(Path("v.mp4"))
@@ -222,9 +234,9 @@ def test_gate_on_embed_video_frames_returns_scene_vectors(
     monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
     _fake_pil(monkeypatch)
     series = [(float(t), 0 if t < 30 else _bits(20), FLAT) for t in range(0, 60, 2)]
-    monkeypatch.setattr(embeddings, "_iter_iframe_metrics", lambda p: series)
+    monkeypatch.setattr(embeddings, "_iter_iframe_metrics", lambda p, **_: series)
     monkeypatch.setattr(
-        embeddings, "_decode_frames_at", lambda p, ts, **_: [_FakeImg(_GRAY) for _ in ts]
+        embeddings, "_decode_frames_at", _decode_landing_on_each_time
     )
     monkeypatch.setattr(embeddings, "get_clip_model", lambda: _FakeClip())
     out = embeddings.embed_video_frames(Path("v.mp4"))
@@ -236,11 +248,11 @@ def test_scene_sampling_falls_back_when_pass1_fails(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(
         embeddings,
         "_iter_iframe_metrics",
-        lambda p: (_ for _ in ()).throw(RuntimeError("codec exploded")),
+        lambda p, **_: (_ for _ in ()).throw(RuntimeError("codec exploded")),
     )
     frames = [(float(t), _FakeImg(_GRAD)) for t in range(0, 40, 8)]
-    monkeypatch.setattr(embeddings, "_sample_video_keyframes", lambda p: frames)
-    pairs = embeddings.sample_video_scenes(Path("v.mp4"))
+    monkeypatch.setattr(embeddings, "_sample_video_keyframes", lambda p, **_: frames)
+    pairs = _scene_frames(Path("v.mp4"))
     assert len(pairs) == 1  # identical frames → one scene
     assert pairs[0][0].rep_ts in {ts for ts, _ in frames}
 
@@ -249,14 +261,14 @@ def test_scene_sampling_falls_back_on_too_few_candidates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        embeddings, "_iter_iframe_metrics", lambda p: [(0.0, 0, FLAT)]
+        embeddings, "_iter_iframe_metrics", lambda p, **_: [(0.0, 0, FLAT)]
     )  # < MIN_VIDEO_KEYFRAMES
     frames = [(float(t), _FakeImg(_GRAD)) for t in range(0, 40, 8)]
     called: dict[str, object] = {}
     monkeypatch.setattr(
-        embeddings, "_sample_video_keyframes", lambda p: called.setdefault("uniform", frames)
+        embeddings, "_sample_video_keyframes", lambda p, **_: called.setdefault("uniform", frames)
     )
-    pairs = embeddings.sample_video_scenes(Path("v.mp4"))
+    pairs = _scene_frames(Path("v.mp4"))
     assert "uniform" in called
     assert len(pairs) == 1
 
@@ -425,6 +437,271 @@ def test_real_two_scene_video_end_to_end(tmp_path: Path) -> None:
     scenes = detect_scenes(metrics)
     assert len(scenes) == 2
     assert 4.0 <= scenes[1].start_ts <= 8.0  # boundary near the 6s switch
-    pairs = embeddings.sample_video_scenes(path)
+    pairs = _scene_frames(path)
     assert len(pairs) == 2
     assert all(img is not None for _, img in pairs)
+
+
+def test_a_scene_whose_read_lands_elsewhere_gets_no_vector_or_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A frame names its scene's time, so a read that landed on a neighbour would store the wrong picture there."""
+    series = [(float(t), 0 if t < 30 else _bits(20), FLAT) for t in range(0, 60, 2)]
+    monkeypatch.setattr(embeddings, "_iter_iframe_metrics", lambda p, **_: series)
+
+    def decode(path, ts_list, *, landed_out=None, **_):
+        # The first scene's read lands 2 s early; the second lands on its own time.
+        landed_out.extend([ts_list[0] - 2.0, ts_list[1]])
+        return [_FakeImg(_GRAY) for _ in ts_list]
+
+    monkeypatch.setattr(embeddings, "_decode_frames_at", decode)
+    pairs = _scene_frames(Path("v.mp4"))
+    assert [scene.rep_ts for scene, _ in pairs] == [44.0]
+
+
+def test_a_read_without_a_time_counts_as_a_miss(monkeypatch: pytest.MonkeyPatch) -> None:
+    series = [(float(t), 0 if t < 30 else _bits(20), FLAT) for t in range(0, 60, 2)]
+    monkeypatch.setattr(embeddings, "_iter_iframe_metrics", lambda p, **_: series)
+
+    def decode(path, ts_list, *, landed_out=None, **_):
+        landed_out.extend([None, ts_list[1]])
+        return [_FakeImg(_GRAY) for _ in ts_list]
+
+    monkeypatch.setattr(embeddings, "_decode_frames_at", decode)
+    assert [scene.rep_ts for scene, _ in _scene_frames(Path("v.mp4"))] == [44.0]
+
+
+# --- Scene budget (keep-every-slide-change D4) --------------------------------
+
+
+_SETTINGS = (
+    "MAX_VIDEO_KEYFRAMES", "VIDEO_SCENE_MAX_FRAMES", "VIDEO_SCENE_FRAMES_PER_MINUTE", "VIDEO_SCENE_MAX_GAP_SECS",
+    "VIDEO_SCENE_TILE_GRID", "VIDEO_SCENE_TILE_THRESHOLD", "VIDEO_SCENE_TILE_STILL_STEPS",
+)
+
+
+@pytest.fixture
+def budget_settings(monkeypatch: pytest.MonkeyPatch):
+    """Isolate the scene settings from this machine's config file and environment."""
+    monkeypatch.setattr(mode, "read_config", lambda: {})
+    for name in _SETTINGS:
+        monkeypatch.delenv(f"EVERMATTER_{name}", raising=False)
+
+    def configure(**env: str) -> None:
+        for name, value in env.items():
+            monkeypatch.setenv(f"EVERMATTER_{name.upper()}", value)
+
+    return configure
+
+
+@pytest.mark.parametrize(
+    ("minutes", "env", "capacity", "budget"),
+    [
+        (60, {}, None, 120),  # a long presentation keeps two scenes a minute
+        (15, {}, None, 40),  # a short video keeps the keyframe cap
+        (600, {}, None, 1000),  # a very long video stops at the default ceiling
+        (600, {"video_scene_max_frames": "200"}, None, 200),
+        (600, {"video_scene_max_frames": "39"}, None, 1000),  # a ceiling below its range reads as the default
+        (600, {"video_scene_max_frames": "20001"}, None, 1000),  # and so does one above it
+        (10, {"max_video_keyframes": "300"}, None, 300),  # an override above the ceiling keeps its budget
+        (30, {"video_scene_frames_per_minute": "15"}, None, 450),
+        (30, {"video_scene_frames_per_minute": "600"}, None, 60),  # a density above its range reads as 2
+        (600, {}, 40, 40),  # exact-v4 keeps the catalog's capacity
+        (None, {}, None, 40),  # an unknown length keeps the keyframe cap
+    ],
+)
+def test_the_scene_budget_follows_the_video_length(budget_settings, minutes, env, capacity, budget) -> None:
+    budget_settings(**env)
+    duration = minutes * 60.0 if minutes is not None else None
+    assert embeddings.scene_budget(duration, capacity=capacity) == budget
+
+
+@pytest.mark.parametrize(("ceiling", "cap"), [(None, 2000), ("200", 900), ("20000", 40000)])
+def test_the_candidate_cap_keeps_two_candidates_per_frame_the_ceiling_allows(budget_settings, ceiling, cap) -> None:
+    """Too few candidates would merge boundaries that the ceiling has room for."""
+    budget_settings(**({"video_scene_max_frames": ceiling} if ceiling else {}))
+    assert embeddings.scene_candidate_cap() == cap
+
+
+def _metrics_of(series, seconds: float):
+    def metrics(path, *, duration_out=None, **_):
+        if duration_out is not None:
+            duration_out.append(seconds)
+        return series
+
+    return metrics
+
+
+def test_a_long_presentation_keeps_a_scene_per_slide(budget_settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    budget_settings(video_scene_max_frames="120")
+    # 80 slides of 20 s each in a 60-minute recording; consecutive slides differ in their hash.
+    series = [(20.0 * i, 0 if i % 2 else _bits(20), FLAT) for i in range(80)]
+    monkeypatch.setattr(embeddings, "_iter_iframe_metrics", _metrics_of(series, 3600.0))
+    monkeypatch.setattr(embeddings, "_decode_frames_at", _decode_landing_on_each_time)
+    assert len(_scene_frames(Path("talk.mp4"))) == 80
+    assert len(_scene_frames(Path("talk.mp4"), capacity=40)) == 40
+
+
+# --- Gap frames (keep-every-slide-change D13) ----------------------------------
+
+
+def _still(seconds: float, *, every: float = 2.0, hole: tuple[float, float] | None = None):
+    """A still video's keyframe metrics: one candidate every `every` seconds, none inside `hole`."""
+    times = [i * every for i in range(int(seconds / every))]
+    return [(t, 0, FLAT) for t in times if hole is None or not hole[0] < t < hole[1]]
+
+
+def _detected(path: str = "still.mp4", *, capacity: int | None = None) -> list[float]:
+    return [scene.rep_ts for scene in embeddings.detect_video_scenes(Path(path), capacity=capacity).scenes]
+
+
+def _longest(times: list[float], end: float) -> float:
+    points = [0.0, *times, end]
+    return max(b - a for a, b in zip(points, points[1:], strict=False))
+
+
+def test_a_still_stretch_gains_frames_so_no_stretch_exceeds_the_gap(budget_settings, monkeypatch) -> None:
+    budget_settings()
+    monkeypatch.setattr(embeddings, "_iter_iframe_metrics", _metrics_of(_still(600), 600.0))
+    times = _detected()
+    assert len(times) > 1
+    assert _longest(times, 600.0) <= 60.0 + 2.0  # the nearest keyframe is at most one candidate step away
+    assert _detected() == times  # a re-detection at unchanged settings finds the same times
+
+
+def test_a_video_over_an_hour_gets_at_most_sixty_gap_frames_spread_evenly(budget_settings, monkeypatch) -> None:
+    budget_settings()
+    monkeypatch.setattr(embeddings, "_iter_iframe_metrics", _metrics_of(_still(3 * 3600, every=4.0), 3 * 3600.0))
+    times = _detected()
+    assert len(times) - 1 <= embeddings.VIDEO_SCENE_GAP_FRAMES  # one detected scene, the rest gap frames
+    assert _longest(times, 3 * 3600.0) <= 3 * 3600 / embeddings.VIDEO_SCENE_GAP_FRAMES + 4.0
+
+
+def test_gap_frames_spend_no_budget_but_stay_within_the_ceiling(budget_settings, monkeypatch) -> None:
+    # 20 minutes: 50 slides of 12 s, then 10 still minutes. The budget is 40 scenes.
+    slides = [(12.0 * i + k, 0 if i % 2 else _bits(20), FLAT) for i in range(50) for k in (0.0, 6.0)]
+    series = slides + [(600.0 + 2 * i, 0, FLAT) for i in range(300)]
+    monkeypatch.setattr(embeddings, "_iter_iframe_metrics", _metrics_of(series, 1200.0))
+    budget_settings()
+    times = _detected()
+    assert len([t for t in times if t < 600]) == 40  # the budget merged the slides
+    assert len(times) > 40 and _longest(times, 1200.0) <= 62.0  # the still minutes gained gap frames
+    budget_settings(video_scene_max_frames="42")
+    assert len(_detected()) == 42
+    budget_settings(video_scene_max_frames="1000")
+    assert len(_detected(capacity=40)) == 40  # exact-v4 capacity bounds them too
+
+
+def test_a_gap_of_zero_adds_no_frame_and_a_stretch_without_keyframes_stays(budget_settings, monkeypatch) -> None:
+    budget_settings()
+    monkeypatch.setattr(embeddings, "_iter_iframe_metrics", _metrics_of(_still(600, hole=(100.0, 500.0)), 600.0))
+    times = _detected()
+    assert not [t for t in times if 100.0 < t < 500.0]  # no keyframe there, so no frame either
+    assert _longest([t for t in times if t <= 100.0], 100.0) <= 62.0
+    budget_settings(video_scene_max_gap_secs="0")
+    assert len(_detected()) == 1
+
+
+def test_each_gap_scene_gets_a_picture(budget_settings, monkeypatch) -> None:
+    budget_settings()
+    monkeypatch.setattr(embeddings, "_iter_iframe_metrics", _metrics_of(_still(600), 600.0))
+    monkeypatch.setattr(embeddings, "_decode_frames_at", _decode_landing_on_each_time)
+    pairs = _scene_frames(Path("still.mp4"))
+    assert len(pairs) == len(_detected()) > 1 and all(image is not None for _scene, image in pairs)
+
+
+# --- Tile rule (keep-every-slide-change D12) -----------------------------------
+
+
+def _layout_video(path: Path, seconds: int, picture) -> Path:
+    """A 128-pixel video with a keyframe every 2 s; `picture(second)` gives each second's RGB frame."""
+    av = pytest.importorskip("av")
+    pytest.importorskip("PIL")
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("mpeg4", rate=1)
+        stream.width = stream.height = 128
+        stream.pix_fmt = "yuv420p"
+        stream.codec_context.gop_size = 2
+        stream.bit_rate = 20_000_000  # rate control would otherwise blur the whole frame around the inset
+        for second in range(seconds):
+            for packet in stream.encode(av.VideoFrame.from_ndarray(picture(second), format="rgb24")):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return path
+
+
+# A checker of 16-pixel cells far from its mean, so a change in one tile flips no other hash bit.
+_BACKDROP = np.where((np.indices((128, 128)) // 16).sum(axis=0) % 2, 30, 220).astype(np.uint8)
+
+
+def _frame(*, box: int | None = None, inset: tuple[int, int] | None = None, second: int = 0) -> np.ndarray:
+    """The backdrop with a slide box in the top-left tile and a moving camera inset in the tile at `inset`."""
+    gray = _BACKDROP.copy()
+    if box is not None:
+        gray[:32, :32] = box
+    if inset is not None:
+        row, col = inset
+        gray[row:row + 32, col:col + 32] = np.random.default_rng(second).integers(0, 256, (32, 32), dtype=np.uint8)
+    return np.stack([gray] * 3, axis=-1)
+
+
+def _starts(path: Path) -> list[float]:
+    return [scene.start_ts for scene in embeddings.detect_video_scenes(path).scenes]
+
+
+def test_a_small_slide_beside_a_moving_inset_cuts_at_each_change(budget_settings, tmp_path: Path) -> None:
+    """A slide box changes three times beside a camera inset; the whole frame barely changes."""
+    shades = {0: 0, 20: 200, 40: 60, 60: 250}
+
+    def picture(second: int) -> np.ndarray:
+        return _frame(box=shades[max(t for t in shades if t <= second)], inset=(96, 96), second=second)
+
+    path = _layout_video(tmp_path / "talk.mp4", 80, picture)
+    budget_settings(video_scene_max_gap_secs="0")
+    assert _starts(path) == pytest.approx([0, 20, 40, 60], abs=1)
+    budget_settings(video_scene_max_gap_secs="0", video_scene_tile_grid="1")
+    assert _starts(path) == [0.0]  # the whole-frame rule alone misses every change
+
+
+def test_a_moving_inset_alone_cuts_nothing(budget_settings, tmp_path: Path) -> None:
+    path = _layout_video(tmp_path / "camera.mp4", 80, lambda second: _frame(inset=(96, 96), second=second))
+    budget_settings(video_scene_max_gap_secs="0")
+    assert _starts(path) == [0.0]
+
+
+def test_a_still_tile_cuts_after_the_inset_moved(budget_settings, tmp_path: Path) -> None:
+    def picture(second: int) -> np.ndarray:
+        inset = (96, 96) if second < 30 else (96, 0)
+        return _frame(box=0 if second < 50 else 200, inset=inset, second=second)
+
+    path = _layout_video(tmp_path / "moved.mp4", 80, picture)
+    budget_settings(video_scene_max_gap_secs="0")
+    starts = _starts(path)
+    assert any(abs(start - 50) <= 1 for start in starts)
+
+
+def test_a_full_frame_slide_deck_keeps_its_boundaries(budget_settings, tmp_path: Path) -> None:
+    def picture(second: int) -> np.ndarray:
+        return _frame() if second // 10 % 2 == 0 else np.stack([255 - _BACKDROP] * 3, axis=-1)
+
+    path = _layout_video(tmp_path / "deck.mp4", 80, picture)
+    budget_settings(video_scene_max_gap_secs="0", video_scene_tile_grid="1")
+    whole = _starts(path)
+    budget_settings(video_scene_max_gap_secs="0")
+    assert _starts(path) == whole == pytest.approx([0, 10, 20, 30, 40, 50, 60, 70], abs=1)
+
+
+@pytest.mark.parametrize(
+    ("stored", "capacity"),
+    [(4, 40), (3, None), (None, None), ("unreadable", 40)],
+)
+def test_the_picture_sample_capacity_binds_only_exact_v4(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stored, capacity) -> None:
+    from evermatter import scene_frames
+    from evermatter.governance import store
+
+    def version(vault_root):
+        if stored == "unreadable":
+            raise store.GovernanceStoreUnreadable
+        return stored
+
+    monkeypatch.setattr(store, "authorization_session_schema_version", version)
+    assert scene_frames.picture_sample_capacity(tmp_path) == capacity

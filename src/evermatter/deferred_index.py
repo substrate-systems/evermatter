@@ -2984,7 +2984,8 @@ def inspect_embedding_freshness(
         disk_identities: dict[str, tuple[int, int, int, int]] = {}
         chunked: dict[str, bool] = {}
         # Picture pages: their chunks also carry picture terms, so a page cut with older terms is stale.
-        pictures: set[str] = set()
+        #: Each picture page's cut (`picture_terms.cut_version`).
+        pictures: dict[str, int] = {}
         parent_states: dict[str, Any] = {}
         for rel in rels:
             path = vault_root / rel
@@ -2996,7 +2997,7 @@ def inspect_embedding_freshness(
                     continue
                 chunked[rel] = bool(embeddings._chunks_for_page(vault_root, page))
                 if picture_terms.is_picture(page.frontmatter):
-                    pictures.add(rel)
+                    pictures[rel] = picture_terms.cut_version(page.frontmatter)
                 try:
                     parent_states[rel] = semantic_index.build_parent_index_state(
                         vault_root, path
@@ -3073,7 +3074,7 @@ def inspect_embedding_freshness(
                 mtime_current
                 and (
                     rel not in pictures
-                    or stored_terms.get(rel) == picture_terms.PICTURE_TERMS_VERSION
+                    or stored_terms.get(rel) == pictures[rel]
                 )
                 if chunked.get(rel, False)
                 else row_mtime is None

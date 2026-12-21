@@ -16,6 +16,9 @@ POINTER = "Follow `next_action` when present."
 # the seconds each side of a hit's matched moment that its media move reads.
 WINDOW_HALF_SETTING = "media_moment_window_half_seconds"
 DEFAULT_WINDOW_HALF_SECONDS = 15
+# The frames a video hit's move reads around its moment (keep-every-slide-change D1): enough to show the slide and
+# the change on either side of it, at a fraction of a whole-video read's image tokens.
+VIDEO_MOMENT_FRAMES = 4
 
 
 def templates(activate: str, read: str, search: str) -> dict[str, str]:
@@ -72,26 +75,31 @@ def _offered(command: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str,
     return tool, spelled
 
 
-def moment_window(hit: Mapping[str, Any]) -> dict[str, int] | None:
+def moment_window(hit: Mapping[str, Any], *, picture_search: bool = False) -> dict[str, int] | None:
     """The window a hit's media move reads around its matched moment, or None when the hit names no moment.
 
     The one window rule (keep-every-slide-change D1, serve-media-moments D8): the setting's seconds each side of
-    `transcript_match_at`, starting no earlier than 0. The read cuts the end at the recording's end.
+    the matched time, starting no earlier than 0. The read cuts the end at the recording's end. The matched time is
+    `transcript_match_at`, else `clip_match_at`, else `scene_match_at`; in a search restricted to pictures the
+    person described what was on screen, so `clip_match_at` comes first.
     """
     from .find_types import parse_timestamp
 
-    at = parse_timestamp(hit.get("transcript_match_at"))
+    order = ("transcript_match_at", "clip_match_at", "scene_match_at")
+    if picture_search:
+        order = ("clip_match_at", "transcript_match_at", "scene_match_at")
+    at = next((seconds for field in order if (seconds := parse_timestamp(hit.get(field))) is not None), None)
     if at is None:
         return None
     half = mode.int_setting(WINDOW_HALF_SETTING, DEFAULT_WINDOW_HALF_SECONDS)
     return {"start_sec": max(0, at - half), "end_sec": at + half}
 
 
-def _viewable(hit: object) -> tuple[str, dict[str, Any], str] | None:
+def _viewable(hit: object, *, picture_search: bool = False) -> tuple[str, dict[str, Any], str] | None:
     """The spelled call that reads this hit and its media kind, or None when this surface cannot read it.
 
     `media_type` is the hit's media kind; `read_media` selects on the same closed kind names, so a kind
-    it does not carry gets no move. An audio hit's call reads the window around its matched moment.
+    it does not carry gets no move. An audio or video hit's call reads the window around its matched moment.
     """
     if not isinstance(hit, Mapping):
         return None
@@ -101,6 +109,8 @@ def _viewable(hit: object) -> tuple[str, dict[str, Any], str] | None:
     arguments: dict[str, Any] = {"media": kind, "path": path}
     if kind == "audio":
         arguments.update(moment_window(hit) or {})
+    elif kind == "video" and (window := moment_window(hit, picture_search=picture_search)) is not None:
+        arguments.update(window, max_frames=VIDEO_MOMENT_FRAMES)
     call = _offered("read_media", arguments)
     return None if call is None else (*call, kind)
 
@@ -412,10 +422,17 @@ def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
     `say` adds the download where it is offered.
     """
     hits = packet.get("hits", packet.get("results", packet.get("items"))) or ()
-    tool, args, kind = next(found for found in map(_viewable, _shown(hits)) if found)
+    picture_search = packet.get("picture_search") is True
+    tool, args, kind = next(
+        found for found in (_viewable(hit, picture_search=picture_search) for hit in _shown(hits)) if found
+    )
     if kind == "audio":
         # An agent cannot hear: the read measures the passage and returns a link a person can play.
         text = f"Call {tool} with these args to read this audio; the reply has a measurement and a link the person can play."
+    elif kind == "video" and "start_sec" in args.get("arguments", args):
+        half = mode.int_setting(WINDOW_HALF_SETTING, DEFAULT_WINDOW_HALF_SECONDS)
+        text = (f"Call {tool} with these args to see this video's matched moment; for another video hit, "
+                f"use {half} s each side of its matched time.")
     else:
         more = ("to show several, pass their media_file values as paths in one call" if kind == "image"
                 else "for another hit of that kind, use its media_file as the path")

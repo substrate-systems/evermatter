@@ -309,8 +309,12 @@ def test_turning_faces_off_during_a_backfill_processes_no_further_picture(
     assert len({row[0] for row in face_rows(vault)}) == 1  # The picture in flight stored nothing.
 
 
-def test_a_changed_original_drops_the_faces_of_its_old_bytes(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Catches faces of a replaced photo still matching a person after its new bytes hold none."""
+@pytest.mark.parametrize("new_bytes_scan", ["fails", "is off"])
+def test_a_changed_original_drops_the_faces_of_its_old_bytes(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, new_bytes_scan: str
+) -> None:
+    """Catches faces of a replaced photo still matching a person after its new bytes hold none, also when
+    the owner turned faces off before the change."""
     pytest.importorskip("PIL")  # The core tier has no image decoder; the face step decodes the picture.
     import os
 
@@ -333,7 +337,12 @@ def test_a_changed_original_drops_the_faces_of_its_old_bytes(vault: Path, monkey
         original.write(b"\x00")
     os.utime(held, (held.stat().st_atime, held.stat().st_mtime + 5))
     monkeypatch.setattr(embeddings, "embed_image", lambda path: np.full(embeddings.CLIP_DIM, 0.5, dtype=np.float32))
-    monkeypatch.setattr(face_scan, "detect", lambda *args, **kwargs: None)  # The face step fails on the new bytes.
+    if new_bytes_scan == "fails":
+        monkeypatch.setattr(face_scan, "detect", lambda *args, **kwargs: None)
+    else:
+        with closing(face_store.connect_index(vault)) as index:
+            face_store.record_opt_out(index)
+            index.commit()
     worker._process(clip_job(vault, stored, "image"))
 
     assert face_rows(vault) == []

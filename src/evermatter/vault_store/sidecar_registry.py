@@ -48,6 +48,8 @@ EMBEDDINGS: dict[str, Cut | Excluded] = {
                 "chunk matrix instead", *_vec0("vec_chunks"), *_vec0("vec_chunks_bin")),
     **_excluded("the vector stamps: a path, a hash and a revision and no text; every caller's withheld check reads them",
                 "store_page_vectors"),
+    **_excluded("the chunk kinds: a path and a chunk number and no text; a chunk reader reads them only to mask the "
+                "chunk rows that it already cut", "generated_chunks"),
     **_excluded("a build's staging rows, which no reader serves before the build publishes them as chunk and unit rows",
                 "embedding_build_runs", "embedding_build_chunks", "embedding_build_units", "embedding_build_coverage"),
     **_excluded("the passage lane's term index: only a caller with the whole namespace reaches that lane (D8)",

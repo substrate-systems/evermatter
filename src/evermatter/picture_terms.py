@@ -31,6 +31,29 @@ def is_picture(frontmatter: Mapping[str, Any]) -> bool:
     return isinstance(media_type, str) and media_type.lower() == PICTURE_KIND
 
 
+def cut_version(frontmatter: Mapping[str, Any]) -> int:
+    """The version a picture page's chunks are cut with, which the index records beside them.
+
+    A scene frame that the retired image tagger touched has its tag chunks' kind recorded too, which a search
+    restricted to pictures leaves out (keep-every-slide-change D11). Its cut is `newest_cut`, one above the terms
+    version, so a record cut before kinds existed, or with older terms, never equals it. It reads only frontmatter,
+    so the store-mode stamp basis names it without the page body.
+    """
+    from . import find_types
+
+    return cut_of(tagged=find_types.tagger_touched(frontmatter))
+
+
+def cut_of(*, tagged: bool) -> int:
+    """The cut of a picture page, by whether the retired image tagger touched it (`cut_version`)."""
+    return newest_cut() if tagged else PICTURE_TERMS_VERSION
+
+
+def newest_cut() -> int:
+    """The newest cut that any picture page records (`cut_version`)."""
+    return PICTURE_TERMS_VERSION + 1
+
+
 def terms(frontmatter: Mapping[str, Any], rel_path: str) -> str:
     """One line of the picture's album names, folder names, capture day and camera; empty for any other page.
 

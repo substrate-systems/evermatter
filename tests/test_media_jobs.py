@@ -398,6 +398,26 @@ def test_malformed_oldest_result_is_quarantined_without_starving_later_result(va
 
 
 
+def test_a_request_from_before_the_deeper_pass_reads_and_the_next_write_adds_its_columns(vault: Path) -> None:
+    """Catches an upgraded store whose waiting request makes `status` unknown, or whose next request fails,
+    because its request row lacks a deeper pass's range and progress columns."""
+    rel = "Knowledge Base/Notes/talk.mp4"
+    store = media_jobs.MediaJobStore(vault)
+    store.request_redetection(rel)
+    with sqlite3.connect(store.path) as connection:
+        for column in ("start_ms", "end_ms", "max_gap_ms", "encoded", "committed"):
+            connection.execute(f"ALTER TABLE scene_redetection DROP COLUMN {column}")
+
+    retained = media_jobs.MediaJobStore(vault, create=False)
+    assert retained.scene_state(rel)["window"] is None
+    assert retained.redetection(rel)["state"] == "waiting"
+
+    window = media_jobs.SceneWindow(0, 60_000, 10_000)
+    media_jobs.MediaJobStore(vault).request_redetection(rel, window, bound=5)
+    state = media_jobs.MediaJobStore(vault).scene_state(rel)
+    assert (state["window"], state["request"], state["encoded"], state["committed"]) == (window, 2, 0, 0)
+
+
 def test_legacy_result_migration_retains_hashes_and_nullable_versions(vault: Path) -> None:
     store = media_jobs.MediaJobStore(vault)
     store.enqueue(_job(vault))

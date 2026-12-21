@@ -9,9 +9,11 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import logging
+import math
 import os
 import re
 import stat
+import textwrap
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -139,6 +141,12 @@ class ReconcileResult:
     attached: bool = False  # the job row carries the request that reconcile_media was given
     document_container: dict | None = None
     preview_intent_sha256: str | None = None
+    #: The other stages of a failed or blocked job that a scene re-detection returned to the queue, in a reply's words.
+    reran: tuple[str, ...] = ()
+    #: Why a scene re-detection waits and the step that clears it, as `status` derives them; None when a job runs it.
+    waits: str | None = None
+    #: A deeper pass's reply facts (`deeper_pass_reply`), or the job that a request found queued; None otherwise.
+    scene_reply: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -1764,6 +1772,283 @@ def _queue_extraction(
         job_id,
         requeued=1,
         attached=True,
+    )
+
+
+def redetect_scenes(
+    vault_root: Path,
+    binary_path: str | Path,
+    *,
+    queue_guard: Callable[[], AbstractContextManager[object]] | None = None,
+    window: media_jobs.SceneWindow | None = None,
+) -> ReconcileResult:
+    """Queue the owner's re-detection of one stored video's scenes (keep-every-slide-change D6).
+
+    The request is recorded first, then a frame-vector job is queued. The worker runs re-detection on
+    the video's next frame-vector job while the request stands, and its start-up scan queues a job for
+    a request whose job was lost. A failed or blocked job row returns to pending, as `retry` returns it,
+    and the reply carries the row's state that results. When no worker will run the request, such as on
+    a row that `retry` leaves, the request stays stored and the reply says why it waits and the step
+    that clears it, as `status` derives them (`MediaJobStore.redetection`). The caller checks the
+    vault-wide refusals first.
+
+    `window` asks for a deeper pass over one range (D15). While a request for the video is queued, a
+    new one of either kind records and queues nothing, and the reply names that job. A pass that the
+    stored frames already meet queues nothing either. A queued pass replies with its cost first.
+    """
+    vault = Path(vault_root).resolve()
+    binary = Path(binary_path)
+    binary = Path(os.path.abspath(binary if binary.is_absolute() else vault / binary))
+    media_type = classify_media(binary)
+    if media_type != "video":
+        raise MediaProcessingError("UNSUPPORTED_MEDIA", "scene re-detection applies to videos only")
+    relative = _require_media_access(vault, binary)
+    sidecar = originals.sidecar_path(binary)
+    _confine_sidecar(vault, sidecar)
+    if _read_sidecar_text(vault, sidecar) is None:
+        raise MediaProcessingError("MEDIA_NOT_FOUND", "media artifact does not exist")
+    store = media_jobs.MediaJobStore(vault)
+    reran: tuple[str, ...] = ()
+    with queue_guard() if queue_guard is not None else nullcontext():
+        running = store.redetection(relative)
+        if running is not None and running["state"] == "queued":
+            # One request row holds one range, so a request made while one runs waits for it to end (D15).
+            job = store.get(running["job_id"]) if running["job_id"] is not None else None
+            return ReconcileResult(
+                media_type, job.state if job is not None else media_jobs.PENDING, sidecar, running["job_id"],
+                attached=True, scene_reply=_busy_reply(running["job_id"], running["window"]),
+            )
+        if window is not None:
+            met = _met_by_stored_frames(vault, binary, store.scene_state(relative), window)
+            if met is not None:
+                return ReconcileResult(media_type, media_jobs.COMPLETED, sidecar, None, attached=True, scene_reply=met)
+        bound = _pass_bound(vault, binary, window) if window is not None else None
+        store.request_redetection(relative, window, bound=bound.most if bound is not None else None)
+        job_id = store.enqueue(_frame_vector_job(binary, sidecar, media_type))
+        if _runtime_unavailable(vault) is None:
+            # The merge keeps a failed or blocked row's state, which no worker claims, so the request
+            # would wait for good. Without a runtime the row stays as it is, as an owner's retry leaves
+            # it, and the first start with a runtime queues the request again.
+            ended = store.get(job_id)
+            if store.retry(binary_path=binary, media_type=media_type, include_failed=True) and ended is not None:
+                reran = _other_stages(ended)
+        job = store.get(job_id)
+        request = store.redetection(relative)
+    waits = None
+    if request is not None and request["state"] == "waiting":
+        # The reply leads with this text, so it takes the error's first line, cut; `status` gives the whole error.
+        error = textwrap.shorten(next(iter((request["error"] or "").splitlines()), ""), 200, placeholder="...")
+        waits = "; ".join(part for part in (error, request["next_action"]) if part)
+    reply = deeper_pass_reply(binary, store, job_id, bound) if bound is not None and waits is None else None
+    return ReconcileResult(
+        media_type, job.state if job is not None else media_jobs.PENDING, sidecar, job_id, requeued=1, attached=True,
+        reran=reran, waits=waits, scene_reply=reply,
+    )
+
+
+def _seconds_text(seconds: float) -> str:
+    """A video time as a reply names it: m:ss, or h:mm:ss from an hour."""
+    whole = int(seconds)
+    hours, rest = divmod(whole, 3600)
+    return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
+
+
+def _range_text(window: media_jobs.SceneWindow) -> str:
+    return f"{_seconds_text(window.start_ms / 1000)} to {_seconds_text(window.end_ms / 1000)}"
+
+
+def _busy_reply(job_id: int | None, window: media_jobs.SceneWindow | None) -> dict:
+    """The reply to a request made while another for the video is queued or running (D15)."""
+    kind = "deeper pass" if window is not None else "re-detection"
+    what = f"a deeper pass over {_range_text(window)}" if window is not None else "a re-detection"
+    job = f"Job {job_id}" if job_id is not None else "A job"
+    reply: dict = {
+        "queued": False,
+        "kind": kind,
+        "job_id": job_id,
+        "summary": f"{job} already runs {what} of this video, so nothing was queued; ask again when that job ends",
+    }
+    if window is not None:
+        reply["range"] = {"start_sec": window.start_ms / 1000, "end_sec": window.end_ms / 1000,
+                          "max_gap_secs": window.max_gap_ms / 1000}
+    return reply
+
+
+def _frame_times(vault: Path, binary: Path) -> list[float]:
+    from . import scene_frames
+
+    return sorted(frame.ms / 1000 for frame in scene_frames.stored_frames(vault, binary))
+
+
+def _longest_stretch(times: Sequence[float], start: float, end: float) -> float:
+    """The longest stretch from `start` to `end` without a frame, in seconds."""
+    points = [start, *(t for t in times if start < t < end), end]
+    return max((b - a for a, b in zip(points, points[1:], strict=False)), default=0.0)
+
+
+def _met_by_stored_frames(
+    vault: Path, binary: Path, state: dict | None, window: media_jobs.SceneWindow
+) -> dict | None:
+    """The reply when the stored frames already meet a deeper pass, else None (D15).
+
+    They meet it when the last finished pass covered the range at a gap no wider, and no stretch of the
+    range is longer than the gap now, so no frame of that pass has left since. An end past the video, as
+    that pass's report recorded its length, reads as the video's end.
+    """
+    last = state["window"] if state is not None and not state["requested"] else None
+    report = (state or {}).get("report") or {}
+    if last is None or report.get("outcome") != "done":
+        return None
+    length = report.get("video_seconds")
+    if isinstance(length, (int, float)):
+        window = window._replace(end_ms=min(window.end_ms, max(round(length * 1000), window.start_ms)))
+    if not last.covers(window):
+        return None
+    times = _frame_times(vault, binary)
+    start, end = window.start_ms / 1000, window.end_ms / 1000
+    if _longest_stretch(times, start, end) > window.max_gap_ms / 1000:
+        return None
+    in_range = sum(start <= t <= end for t in times)
+    return {
+        "queued": False,
+        "summary": (
+            f"{_range_text(window)} of this video is already indexed at a gap of {window.max_gap_ms / 1000:g} seconds; "
+            f"nothing was queued. It holds {in_range} frames there, and the video holds {len(times)}"
+        ),
+        "frames_in_range": in_range,
+        "frames_in_video": len(times),
+    }
+
+
+#: Bytes of one picture row (512 float32 values) and of one text row (1,024 float32 values) per OCR paragraph (D4).
+PICTURE_ROW_BYTES = 512 * 4
+TEXT_ROW_BYTES = 1024 * 4
+
+
+@dataclass(frozen=True)
+class _PassBound:
+    """What a deeper pass's reply states before it runs: the stored frames and the most it can add (D15)."""
+
+    window: media_jobs.SceneWindow
+    in_range: int
+    in_video: int
+    longest: float
+    most: int
+    ceiling: int
+    bytes_bound: int | None
+    frames_at_end: bool
+
+
+def _pass_bound(vault: Path, binary: Path, window: media_jobs.SceneWindow) -> _PassBound:
+    """The bound a deeper pass's reply states, from the stored frames and the install's settings only.
+
+    The most frames is the range over the minimum scene length plus the range over the gap, within the
+    ceiling's room. The bytes take the mean JPEG size of the video's stored frames plus one picture row each.
+    """
+    from . import embeddings, scene_frames
+    from .vault_store import mode as store_mode
+
+    frames = scene_frames.stored_frames(vault, binary)
+    times = sorted(frame.ms / 1000 for frame in frames)
+    start, end, gap = window.start_ms / 1000, window.end_ms / 1000, window.max_gap_ms / 1000
+    span = end - start
+    ceiling = embeddings.scene_ceiling()
+    room = max(ceiling - len(frames), 0)
+    min_scene = embeddings._scene_min_secs()
+    # A minimum scene length of 0 lets every keyframe cut, so only the ceiling's room bounds the boundaries.
+    boundaries = math.ceil(span / min_scene) if min_scene > 0 else room
+    most = min(boundaries + math.ceil(span / gap), room)
+    sizes = [size for size in (_jpeg_size(frame.jpg) for frame in frames) if size is not None]
+    return _PassBound(
+        window,
+        sum(start <= t <= end for t in times),
+        len(frames),
+        _longest_stretch(times, start, end),
+        most,
+        ceiling,
+        round(most * (sum(sizes) / len(sizes) + PICTURE_ROW_BYTES)) if sizes else None,
+        store_mode.store_mode_active(vault) and media_engines.worker_mode() == "process",
+    )
+
+
+def deeper_pass_reply(binary: Path, store: media_jobs.MediaJobStore, job_id: int | None, bound: _PassBound) -> dict:
+    """What a queued deeper pass replies before it runs: the video, range and start, then its cost (D15).
+
+    Every number is a bound or a figure the install recorded; none comes from the pass itself, which has
+    not run. The frames-appear sentence follows where the frames commit: per batch, or at the job's end
+    in a store-mode vault run by a media child, which hands its frames to the parent in one result.
+    """
+    from . import scene_frames
+
+    window = bound.window
+    ahead = store.jobs_ahead(job_id) if job_id is not None else 0
+    median = store.median_redetection_seconds()
+    if ahead == 0:
+        expected, starts = "now", "now"
+    elif median is None:
+        expected, starts = f"after {ahead} job(s) ahead of it; the wait is unknown", "unknown"
+    else:
+        starts = f"in about {math.ceil(ahead * median / 60)} minutes"
+        expected = f"after {ahead} job(s) ahead of it, {starts}"
+    appear = (
+        "Frames appear when the job ends; status reports the frames encoded while it runs"
+        if bound.frames_at_end
+        else f"Frames appear in the video's frames folder as each batch of {scene_frames.FRAME_BATCH} commits"
+    )
+    size = (
+        f", about {_size_text(bound.bytes_bound)} plus {_size_text(TEXT_ROW_BYTES)} per paragraph of text found"
+        if bound.bytes_bound is not None else "; the size of a frame is unknown until one is stored"
+    )
+    summary = (
+        f"Queued a deeper pass over {_range_text(window)} of {binary.name}, expected to start {expected}. "
+        f"It adds at most {bound.most} frames{size}. {appear}"
+    )
+    return {
+        "queued": True,
+        "summary": summary,
+        "range": {"start_sec": window.start_ms / 1000, "end_sec": window.end_ms / 1000,
+                  "max_gap_secs": window.max_gap_ms / 1000},
+        "expected_start": starts,
+        "jobs_ahead": ahead,
+        "frames_in_range": bound.in_range,
+        "frames_in_video": bound.in_video,
+        "longest_stretch_without_frame_secs": round(bound.longest, 1),
+        "most_frames_added": bound.most,
+        "ceiling": bound.ceiling,
+        "estimated_bytes": bound.bytes_bound if bound.bytes_bound is not None else "unknown",
+        "estimate_basis": (
+            "the mean JPEG size of this video's stored frames plus one 2 KiB picture row per frame, "
+            "and 4 KiB of text row per paragraph of text found"
+        ),
+        "work_per_frame": "one exact decode, one picture encode and one OCR run; a text embedding only for a frame with text",
+        "frames_appear": "at_job_end" if bound.frames_at_end else "per_batch",
+    }
+
+
+def _jpeg_size(path: Path) -> int | None:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
+def _size_text(size: int) -> str:
+    if size >= 1024 * 1024:
+        return f"{size / (1024 * 1024):.1f} MB"
+    return f"{max(size // 1024, 1)} KB"
+
+
+def _other_stages(job: media_jobs.MediaJob) -> tuple[str, ...]:
+    """The stages of a video's job besides its pictures, in the words of a reply: one per stage column of the job."""
+    return tuple(
+        words
+        for held, words in (
+            (job.do_ocr, "transcription"),
+            (job.do_reembed, "search update"),
+            (job.do_match, "transcript comparison"),
+            (job.do_offload, "offload"),
+        )
+        if held
     )
 
 

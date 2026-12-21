@@ -59,10 +59,27 @@ def prose_units(
     )
 
 
+#: Which source gave a hit's speech time (`timed_match`): the matched passage's line, the matched vector
+#: chunk's first timed line, or the line before the first query word's first substring in the body.
+TIME_FROM_PASSAGE = "passage"
+TIME_FROM_CHUNK = "chunk"
+TIME_FROM_SUBSTRING = "substring"
+
+
 def transcript_ts_for_hit(
     page: ParsedPage, chunk: str | None, query_norm: str, *, passage_ts: float | None = None
 ) -> float | None:
-    """Localize a text match inside a TIMED transcript -> seconds, or None.
+    """Localize a text match inside a TIMED transcript -> seconds, or None (`timed_match`)."""
+    return timed_match(page, chunk, query_norm, passage_ts=passage_ts)[0]
+
+
+def timed_match(
+    page: ParsedPage, chunk: str | None, query_norm: str, *, passage_ts: float | None = None
+) -> tuple[float | None, str | None]:
+    """Localize a text match inside a TIMED transcript -> `(seconds, source)`, or `(None, None)`.
+
+    The source is one of the `TIME_FROM_*` values. A substring time fills `transcript_match_at` but
+    chooses no frame (keep-every-slide-change D10): the first substring of a word is no match of the query.
 
     `passage_ts` is the time of the matched line in the hit's whole-line passage
     (`find_parts.passage_in`), and wins: the reported time is then one the passage shows.
@@ -73,25 +90,25 @@ def transcript_ts_for_hit(
     ever return a value; flat pages cost one media_type check.
     """
     if page.media_type not in ("audio", "video"):
-        return None
+        return None, None
     if passage_ts is not None:
-        return passage_ts
+        return passage_ts, TIME_FROM_PASSAGE
     from . import semantic_segments as ss
 
     if chunk:
         for line in chunk.splitlines():
             m = ss.TIMED_LINE_RE.match(line)
             if m and m.group(2) is not None:
-                return ss.ts_from_match(m)
+                return ss.ts_from_match(m), TIME_FROM_CHUNK
     needles = literal_needles(query_norm or "")
     if not needles:
-        return None
+        return None, None
     body = page.body or ""
     if "[" not in body:
-        return None
+        return None, None
     pos = body.lower().find(needles[0])
     if pos == -1:
-        return None
+        return None, None
     offset = 0
     best: float | None = None
     for line in body.splitlines(keepends=True):
@@ -101,7 +118,7 @@ def transcript_ts_for_hit(
         if m and m.group(2) is not None:
             best = ss.ts_from_match(m)
         offset += len(line)
-    return best
+    return best, None if best is None else TIME_FROM_SUBSTRING
 
 
 def stem_tokens_present(page: ParsedPage | RankingInputs, query_norm: str) -> bool:

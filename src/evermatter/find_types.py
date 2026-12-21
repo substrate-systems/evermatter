@@ -12,7 +12,7 @@ from datetime import date
 from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from . import call_spans, date_precision, project_membership, recall_timing, temporal
 
@@ -66,6 +66,49 @@ def searched_media_body(body: str, frontmatter: Mapping[str, Any]) -> str:
     from . import media_readings
 
     return media_readings.searched_body(without_low_confidence_ocr(body, frontmatter), frontmatter)
+
+
+class _TaggerFormat(NamedTuple):
+    component: str
+    prefix: str
+
+
+#: The retired image tagger's output format (OpenSpec retire-legacy-image-annotations): the component it added
+#: to a frame's `extracted_by` and the prefix of the paragraph it wrote last. No writer produces either any more,
+#: so both are closed values of a retired format, not a vocabulary (keep-every-slide-change D11).
+RETIRED_TAGGER = _TaggerFormat(component="tags", prefix="Tags:")
+
+
+def tagger_touched(frontmatter: Mapping[str, Any]) -> bool:
+    """Whether the retired tagger wrote into this scene frame: its `extracted_by` names the tagger's component."""
+    if not frontmatter.get("parent_media"):
+        return False
+    engine = str(frontmatter.get("extracted_by") or "").rpartition(":")[2]
+    return RETIRED_TAGGER.component in engine.split("+")
+
+
+def split_tag_paragraph(body: str, frontmatter: Mapping[str, Any]) -> tuple[str, str]:
+    """`body` without the retired tagger's tag paragraph, and that paragraph; `(body, "")` when it has none.
+
+    Only a scene frame whose `extracted_by` names the tagger's component has one: the last paragraph of its
+    extracted text, when that paragraph starts with the tagger's prefix. The index holds the paragraph in a field
+    of its own, which a search restricted to pictures does not count (keep-every-slide-change D11).
+    """
+    from . import preserve
+
+    if not tagger_touched(frontmatter):
+        return body, ""
+    bounds = preserve.extracted_text_bounds(body)
+    if bounds is None:
+        return body, ""
+    start, end = bounds
+    cut = body.rfind("\n\n", start, end)
+    begins = start if cut == -1 else cut + 2
+    paragraph = body[begins:end].strip()
+    if not paragraph.startswith(RETIRED_TAGGER.prefix):
+        return body, ""
+    # Whitespace stays on both sides of the cut, so no kept word runs into another.
+    return body[:begins] + body[end:], paragraph
 
 
 @dataclass
@@ -264,6 +307,28 @@ class ParsedPage:
         body = searched_media_body(self.body, self.frontmatter)
         body = passage_evidence.without_passage_keys(body, self.frontmatter, self.vault_root)
         return provenance.withheld_prose(body, owner_path=self.rel_path)
+
+    @cached_property
+    def _tag_split(self) -> tuple[str, str]:
+        return split_tag_paragraph(self.search_body, self.frontmatter)
+
+    @property
+    def generated_text(self) -> str:
+        """The retired tagger's tag paragraph of a frame page (`split_tag_paragraph`); empty for any other page."""
+        return self._tag_split[1]
+
+    @property
+    def ordinary_body_norm(self) -> str:
+        """`body_norm` without `generated_text`: the body the index holds in its ordinary field."""
+        return self._tag_split[0].strip().lower() if self._tag_split[1] else self.body_norm
+
+    @property
+    def ordinary_lexical_text(self) -> str:
+        """`lexical_text` without `generated_text`: the text the index stems into its ordinary field."""
+        if not self._tag_split[1]:
+            return self.lexical_text
+        text = self.title + " " + self._tag_split[0]
+        return f"{text}\n{self.metadata_terms}" if self.metadata_terms else text
 
     @cached_property
     def body_stripped(self) -> str:

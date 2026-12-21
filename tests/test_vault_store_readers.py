@@ -235,6 +235,33 @@ def test_find_get_page_and_listing_answer_from_the_store_when_every_projected_fi
     assert scheduled == []
 
 
+def test_a_windowed_video_read_takes_its_spoken_lines_from_the_stored_pages_when_their_files_are_poisoned(
+    vault, monkeypatch  # noqa: F811
+):
+    """A speech read that takes a recording's page from its file: in store mode that file is a projection that may
+    lag or be damaged, so the slide's words come from a stale or poisoned file, or not at all (keep-every-slide-change
+    D2). The window's lines sit on a later part page, so the read must also find the parts from the stored page."""
+    import test_video_moment_read as moment
+    from test_collection_store_migration import stop_writer
+
+    from evermatter import preserve, speech_attach
+
+    monkeypatch.setattr(preserve, "_MAX_EXTRACT_BYTES", 600)
+    monkeypatch.setattr(speech_attach, "container_duration", lambda _path: 600.0)
+    moment._recording(vault, moment._talk(40))
+    before = commands._spoken_in_window(vault, moment.VIDEO, 91.0, 100.0)
+    assert [line["timestamp_sec"] for line in before["spoken"]] == [90.0, 93.0, 96.0, 99.0]
+
+    stop_writer()  # file mode's writes started this process's writer; the offline route refuses it
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    damage_every_owned_projection(vault, "poisoned")
+    # The store owns the page; its part pages sit in a dot-named folder, which stays the files' own.
+    assert (vault / f"{moment.VIDEO}.md").read_bytes() == SENTINEL
+
+    assert commands._spoken_in_window(vault, moment.VIDEO, 91.0, 100.0) == before
+
+
 def restrict_external(root, selector):
     """An active policy: pages that `selector` (a scope selector line) names are withheld from the
     external audience."""

@@ -1995,13 +1995,27 @@ video's hit and surfaces `scene_frame` + `scene_match_at`. Detection is a cheap
 I-frame-only metrics pass (PyAV `skip_frame NONKEY`, 64×64 grayscale hash +
 histogram) — no new dependency, and it soft-fails back to the uniform sampler.
 The worker budget stays modest: decoding I-frames of an hour-long 1080p video
-takes seconds, plus at most `EVERMATTER_MAX_VIDEO_KEYFRAMES` (40) full-res seeks.
+takes seconds, plus one full-res seek per kept frame.
 Tune boundaries with `EVERMATTER_VIDEO_SCENE_THRESHOLD` (hash bits, 1 to 64, default 10),
 `EVERMATTER_VIDEO_SCENE_HIST_THRESHOLD` (0 to 2, default 0.35) and
 `EVERMATTER_VIDEO_SCENE_MIN_SECS` (default 4). Each can instead be a key in the mode
 config file: `video_scene_threshold`, `video_scene_hist_threshold` and
 `video_scene_min_secs`. The environment wins, and a change applies to videos processed
-after it. To upgrade already-indexed videos,
+after it. A long video keeps more scenes than the keyframe cap: its budget is the larger
+of the cap and the smaller of the ceiling and its minutes times
+`EVERMATTER_VIDEO_SCENE_FRAMES_PER_MINUTE` (0.5 to 15, default 2). The ceiling,
+`EVERMATTER_VIDEO_SCENE_MAX_FRAMES` (40 to 20,000, default 1,000), bounds detected, gap and
+deeper-pass frames together. A change inside part of the picture also starts a scene: detection
+compares a grid of `EVERMATTER_VIDEO_SCENE_TILE_GRID` tiles a side (1 to 8, default 4; 1 turns
+the rule off), and a tile starts a scene when its change exceeds
+`EVERMATTER_VIDEO_SCENE_TILE_THRESHOLD` (0.01 to 1, default 0.08) after
+`EVERMATTER_VIDEO_SCENE_TILE_STILL_STEPS` still steps (1 to 8, default 3). Gap frames fill any
+stretch longer than `EVERMATTER_VIDEO_SCENE_MAX_GAP_SECS` (15 to 3,600, default 60; 0 turns
+them off), at most 60 per video. A value outside its range reads as its default, and an
+exact-v4 vault keeps its catalogue's capacity. Config file keys: `video_scene_max_frames`,
+`video_scene_frames_per_minute`, `video_scene_tile_grid`, `video_scene_tile_threshold`,
+`video_scene_tile_still_steps` and `video_scene_max_gap_secs`. Each frame is one
+more page, OCR run and picture-search row. To upgrade already-indexed videos,
 run `evermatter backfill-media` with the flag set — idempotent, and it replaces the
 old uniform CLIP rows with scene-aware ones.
 

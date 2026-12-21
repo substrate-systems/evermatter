@@ -222,7 +222,8 @@ TOOL_CEILINGS: dict[str, int] = {
     # `records.refresh_source` and `records.deliver_list` joined it, and its description names them
     # (add-connected-sources): 3,108 B.
     # Its description names a skill's files (skill-lifecycle): 3,148 B.
-    "manage_memory": 3150,
+    # `media.redetect_scenes` joined it (keep-every-slide-change): 3,172 B.
+    "manage_memory": 3180,
     "memory_settings": 1080,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on

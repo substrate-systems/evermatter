@@ -1502,14 +1502,20 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
 #: 22: `name_mention_fts` indexes the name-mention terms of each page's prose. A v21 catalogue is rebuilt from
 #: canonical pages, which also derives the terms of every page that exists.
 #: 23: the capture day and source can come from the original's saved day. Rebuild those projections on either version change.
+#: 24: `fts.generated` and `tri.generated_lower` hold the retired tagger's tag paragraph of a frame page
+#: (`find_types.split_tag_paragraph`), which a search restricted to pictures does not count. A v23 catalogue
+#: re-declares both tables (`_without_stale_fulltext_shape`) and is rebuilt from canonical pages.
 #: Raise `semantic_index.PARSER_VERSION`, not this, when only derived values change: an upgrade that finds both
 #: versions behind refuses every search until its pass ends (`rederive.Registry.serving_upgrade`).
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 #: FTS5 tokenizer for every pre-stemmed full-text column. Tokens arrive
 #: already NFKC-casefolded and stemmed; unicode61 must store each one verbatim:
 #: no diacritic removal, and letters, numbers and marks all token characters
 #: (the default drops marks, which splits Indic words at every vowel sign).
+#: A page's every stemmed word: the ordinary field and a frame's tag paragraph (schema 24), which an
+#: earlier release leaves NULL.
+_FTS_WORDS = "(fts.stemmed || ' ' || COALESCE(fts.generated, ''))"
 _FTS_TOKENIZE = "tokenize=\"unicode61 remove_diacritics 0 categories 'L* N* Co M*'\""
 CATALOG_FOREGROUND_DELTA_CAP = 32
 #: Steps a lagging-delta catch-up may take beyond the ones its first lag needs.
@@ -5328,6 +5334,7 @@ def search_bm25_result(
     term_budget: QueryTermBudget | None = None,
     term_selection: dict[str, int] | None = None,
     retained_query_units: list | None = None,
+    count_generated: bool = True,
 ) -> CatalogQueryResult[list[tuple[str, float]]]:
     """Non-walking maintained-catalog BM25 query with explicit readiness.
 
@@ -5360,6 +5367,9 @@ def search_bm25_result(
     `k` may be a function of the number of pages the request admits, with a
     `query_context`: it is applied to the count read in the ranking's own
     snapshot, so a caller needs no second catalogue read to size the window.
+
+    `count_generated=False` matches and counts no frame's tag paragraph (`fts.generated`): a search
+    restricted to pictures while the picture lane runs (keep-every-slide-change D11).
     """
     if not _usable():
         return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
@@ -5396,6 +5406,7 @@ def search_bm25_result(
         query_units=units if term_budget is not None or excluded_corroboration_stems else None,
         term_selection=term_selection,
         retained_query_units=retained_query_units,
+        count_generated=count_generated,
     )
 
 
@@ -5629,10 +5640,12 @@ def search_substring(
     repair: bool = True,
     k: int | None = None,
     allowed_paths: set[str] | None = None,
+    count_generated: bool = True,
 ) -> list[str] | None:
     """The keyword lane's match set (every literal needle a substring of
     title or body), ordered `updated` desc then path desc, navigation files
     excluded — exactly `_keyword_match_paths`' contract. None → fall back.
+    `count_generated=False` leaves a frame's tag paragraph out of the body (D11).
     """
     if not _usable():
         return None
@@ -5642,7 +5655,7 @@ def search_substring(
     if not tokens:
         return []
     store = get_store(vault_root)
-    result = store.search_substring(tokens, scope, freshness, repair, k, allowed_paths)
+    result = store.search_substring(tokens, scope, freshness, repair, k, allowed_paths, count_generated)
     if repair:
         _admit_after_bounded_runtime_repair(vault_root, result)
     return result
@@ -5656,6 +5669,7 @@ def search_substring_result(
     freshness: tuple | None = None,
     k: int | None = None,
     allowed_paths: set[str] | None = None,
+    count_generated: bool = True,
 ) -> CatalogQueryResult[list[str]]:
     """Non-walking maintained-catalog substring query with explicit readiness."""
     if not _usable():
@@ -5671,6 +5685,7 @@ def search_substring_result(
         freshness,
         k,
         allowed_paths,
+        count_generated,
     )
 
 
@@ -5770,6 +5785,41 @@ def emitted_parent_hints_result(
         return CatalogQueryResult({}, CatalogReadiness("available", True, backend()))
     return get_store(vault_root).emitted_parent_hints_result(
         paths, scope, freshness, recall_checkpoint
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class VideoFrameFacts:
+    """The stored frames of a result page's videos, and the stemmed text of some frame pages (D10)."""
+
+    #: Each video page's frames as `(frame image, time in seconds, frame page)`.
+    frames: dict[str, list[tuple[str, float, str]]]
+    #: Each asked frame page's stemmed text, the columns asked joined by a space.
+    stems: dict[str, str]
+
+
+def video_frames_result(
+    vault_root: Path,
+    videos: set[str],
+    stem_paths: set[str],
+    *,
+    scope: str = "kb",
+    freshness: tuple | None = None,
+    recall_checkpoint: Any | None = None,
+    count_generated: bool = True,
+) -> CatalogQueryResult[VideoFrameFacts]:
+    """The frames of every video page in `videos`, and the stemmed text of `stem_paths`, from one snapshot.
+
+    A complete result names every stored frame of each video; an incomplete one leaves the caller to the
+    frames folders (`scene_frames.nearest_frame`). `count_generated=False` reads the stems without a frame's
+    tag paragraph (D11).
+    """
+    if not _catalog_usable():
+        return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
+    if not videos and not stem_paths:
+        return CatalogQueryResult(VideoFrameFacts({}, {}), CatalogReadiness("available", True, backend()))
+    return get_store(vault_root).video_frames_result(
+        videos, stem_paths, scope, freshness, recall_checkpoint, count_generated=count_generated,
     )
 
 
@@ -6848,6 +6898,16 @@ def paths_of_file_type(vault_root: Path, file_type: str, *, after: str = "", lim
     return get_store(vault_root).paths_of_file_type(file_type, after=after, limit=limit)
 
 
+def paths_with_tag_paragraph(vault_root: Path, paths: Sequence[str]) -> list[str] | None:
+    """Those of `paths` whose catalogued row holds a retired tag paragraph (`tri.generated_lower`, D11).
+
+    None while the catalogue cannot say, as `paths_of_file_type`.
+    """
+    if not _custody_catalogue_live(vault_root):
+        return None
+    return get_store(vault_root).paths_with_tag_paragraph(paths)
+
+
 def phrase_candidates(
     vault_root: Path,
     phrases: Sequence[Sequence[str]],
@@ -7275,6 +7335,28 @@ def create_browse_index(conn: sqlite3.Connection) -> None:
     conn.execute(f"CREATE INDEX IF NOT EXISTS {BROWSE_INDEX} ON pages(in_vault, updated, path)")
 
 
+#: The last column of each page full-text table that holds a frame's tag paragraph (schema 24, D11).
+_GENERATED_COLUMNS = {"fts": "generated", "tri": "generated_lower"}
+
+
+def _without_stale_fulltext_shape(conn: sqlite3.Connection) -> None:
+    """Drop a page full-text table that an earlier schema declared without its tag paragraph column.
+
+    `CREATE ... IF NOT EXISTS` keeps an existing declaration, so a v23 table would refuse the new rows. The
+    tables are disposable and a catalogue below schema 24 reads as not current, so the rebuild or the store's
+    pass that follows refills them. An earlier release keeps the newer declaration and leaves the column empty.
+    """
+    for table, column in _GENERATED_COLUMNS.items():
+        columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+        if columns and column not in columns:
+            conn.execute(f"DROP TABLE {table}")
+
+
+def has_generated_field(conn: sqlite3.Connection) -> bool:
+    """Whether `conn`'s page full-text tables hold the tag paragraph column (schema 24)."""
+    return "generated" in {row[1] for row in conn.execute("PRAGMA table_info(fts)")}
+
+
 def create_catalogue_schema(conn: sqlite3.Connection) -> None:
     """Create the catalogue's tables, indexes, triggers and full-text tables on ``conn``.
 
@@ -7370,8 +7452,10 @@ class PageRows:
     """Every catalogue row one page derives, as plain data; `write_page_rows` writes them.
 
     `columns` is the `pages` row keyed by column. `stemmed`, `title_stemmed`, `title_lower` and `body_lower`
-    are the text that the full-text tables index under that row's id. `structure_json` is the page's structural
-    summary, None when the page has no semantic state and so no unit rows.
+    are the text that the full-text tables index under that row's id. `generated` and `generated_lower` are a
+    frame page's tag paragraph, which the other fields leave out (`find_types.split_tag_paragraph`); empty
+    for any other page. `structure_json` is the page's structural summary, None when the page has no semantic
+    state and so no unit rows.
     """
 
     columns: Mapping[str, Any]
@@ -7385,6 +7469,8 @@ class PageRows:
     unit_rows: tuple[unit_rows_module.UnitRow, ...] = ()
     mention_terms: str = ""
     mention_regions: ProseRegions | None = None
+    generated: str = ""
+    generated_lower: str = ""
 
 
 def _structure_with_body_offset(raw: str | None) -> dict[str, Any] | None:
@@ -7433,8 +7519,9 @@ def page_rows(
     if page is not None:
         title = page.title
         title_lower = page.title_norm if title else ""
-        body_lower = page.body_norm
-        stemmed = " ".join(bm25_module.tokenize(page.lexical_text))
+        body_lower = page.ordinary_body_norm
+        stemmed = " ".join(bm25_module.tokenize(page.ordinary_lexical_text))
+        generated_text = page.generated_text
         updated = page.updated or UNDATED
         # Scene-frame children carry the parent video they collapse into;
         # unparseable rows (page is None) stay NULL like ordinary pages.
@@ -7446,7 +7533,7 @@ def page_rows(
         ranking = _ranking_metadata_json(page)
     else:
         title = None
-        title_lower = body_lower = stemmed = ""
+        title_lower = body_lower = stemmed = generated_text = ""
         updated = UNDATED
         emitted_parent_path = None
         # An unparseable page has no frontmatter to filter on. Every axis is
@@ -7503,7 +7590,8 @@ def page_rows(
         if regions is not None:
             terms = name_mentions.candidate_terms(state.body, regions=regions)
     return PageRows(columns, stemmed, " ".join(bm25_module.tokenize(title or "")),
-                    title_lower, body_lower, structure_json, tuple(units), built, terms, regions)
+                    title_lower, body_lower, structure_json, tuple(units), built, terms, regions,
+                    " ".join(bm25_module.tokenize(generated_text)), generated_text.lower())
 
 
 def _membership_of_parts(rel_parts: tuple[str, ...]) -> tuple[bool, bool]:
@@ -7600,16 +7688,29 @@ def write_page_rows(conn: sqlite3.Connection, rows: PageRows, *, projections: fr
         conn.execute("INSERT INTO wikilink_keys(path, path_key, stem_key, title_key) VALUES (?, ?, ?, ?)",
                      (rows.columns["path"], *wikilink_keys(rows.columns["path"], rows.columns["title"])))
     if fts5_available():
-        conn.execute("INSERT INTO fts(rowid, stemmed) VALUES(?, ?)", (rowid, rows.stemmed))
+        generated = has_generated_field(conn)
+        if generated:
+            conn.execute("INSERT INTO fts(rowid, stemmed, generated) VALUES(?, ?, ?)",
+                         (rowid, rows.stemmed, rows.generated))
+        else:
+            # An older store before its pass re-declares the table: the row it reads as not current (see below).
+            conn.execute("INSERT INTO fts(rowid, stemmed) VALUES(?, ?)",
+                         (rowid, " ".join(filter(None, (rows.stemmed, rows.generated)))))
         if projections is None or NAME_MENTION_FTS in projections:
             conn.execute(f"INSERT INTO {NAME_MENTION_FTS}(rowid, terms) VALUES (?, ?)",
                          (rowid, rows.mention_terms))
         if projections is None or "title_fts" in projections:
             conn.execute("INSERT INTO title_fts(rowid, stemmed) VALUES(?, ?)", (rowid, rows.title_stemmed))
-        conn.execute(
-            "INSERT INTO tri(rowid, title_lower, body_lower) VALUES(?, ?, ?)",
-            (rowid, rows.title_lower, rows.body_lower),
-        )
+        if generated:
+            conn.execute(
+                "INSERT INTO tri(rowid, title_lower, body_lower, generated_lower) VALUES(?, ?, ?, ?)",
+                (rowid, rows.title_lower, rows.body_lower, rows.generated_lower),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO tri(rowid, title_lower, body_lower) VALUES(?, ?, ?)",
+                (rowid, rows.title_lower, "\n\n".join(filter(None, (rows.body_lower, rows.generated_lower)))),
+            )
     if rows.structure_json is not None:
         conn.execute(
             "UPDATE pages SET structure_json = ? WHERE path = ?",
@@ -9321,8 +9422,9 @@ class LexicalStore:
         if not fts5_available():
             return
         try:
+            _without_stale_fulltext_shape(conn)
             conn.execute(
-                f"CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(stemmed, {_FTS_TOKENIZE})"
+                f"CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(stemmed, generated, {_FTS_TOKENIZE})"
             )
             conn.execute(
                 f"CREATE VIRTUAL TABLE IF NOT EXISTS {NAME_MENTION_FTS} "
@@ -9336,7 +9438,7 @@ class LexicalStore:
             )
             conn.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS tri USING fts5("
-                "title_lower, body_lower, tokenize='trigram case_sensitive 1')"
+                "title_lower, body_lower, generated_lower, tokenize='trigram case_sensitive 1')"
             )
             conn.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS unit_fts "
@@ -13293,6 +13395,7 @@ class LexicalStore:
         query_units: list | None = None,
         term_selection: dict[str, int] | None = None,
         retained_query_units: list | None = None,
+        count_generated: bool = True,
     ) -> CatalogQueryResult[list[tuple[str, float]]]:
         return self._serve_from_ready_catalog_result(
             scope,
@@ -13312,6 +13415,7 @@ class LexicalStore:
                 query_units=query_units,
                 term_selection=term_selection,
                 retained_query_units=retained_query_units,
+                count_generated=count_generated,
             ),
             "lexical sidecar BM25 query failed (%s)",
             allow_delta=allow_delta,
@@ -13844,15 +13948,17 @@ class LexicalStore:
                 conn.rollback()
 
     @staticmethod
-    def _stemmed_texts(conn: sqlite3.Connection, col: str, paths: list[str]) -> dict[str, str]:
-        """The stemmed text of each of `paths` in the scope."""
+    def _stemmed_texts(
+        conn: sqlite3.Connection, col: str, paths: list[str], *, generated: bool = True,
+    ) -> dict[str, str]:
+        """The stemmed text of each of `paths` in the scope; without a frame's tag paragraph unless `generated`."""
         if not paths:
             return {}
         # The wanted paths lead the join, each found by its key. Led by the full-text table (`_fts_pages`, which
         # a MATCH needs), or by `pages`, SQLite read every row of the scope to keep a few: 19 ms for one page of
         # a 15,600-page catalogue (2026-11-24).
         return dict(conn.execute(
-            "SELECT p.path, fts.stemmed FROM json_each(?) AS wanted "
+            f"SELECT p.path, {_FTS_WORDS if generated else 'fts.stemmed'} FROM json_each(?) AS wanted "
             f"CROSS JOIN {lexical_source(conn, 'pages')} p ON p.path = wanted.value CROSS JOIN fts ON fts.rowid = p.rowid "
             f"WHERE p.{col} = 1",
             (json.dumps(sorted(paths), ensure_ascii=False),),
@@ -13934,7 +14040,7 @@ class LexicalStore:
                 counted = postings.counted_from_page_terms(missing, document_frequency)
             else:
                 rows = conn.execute(
-                    f"SELECT p.path, fts.stemmed FROM {_fts_pages(conn)} WHERE fts MATCH ? AND p.{col} = 1",
+                    f"SELECT p.path, {_FTS_WORDS} FROM {_fts_pages(conn)} WHERE fts MATCH ? AND p.{col} = 1",
                     (" OR ".join('"' + word.replace('"', '""') + '"' for word in missing),),
                 )
                 try:
@@ -14252,6 +14358,7 @@ class LexicalStore:
         query_units: list | None = None,
         term_selection: dict[str, int] | None = None,
         retained_query_units: list | None = None,
+        count_generated: bool = True,
     ) -> list[tuple[str, float]]:
         _require_current_parser(conn)  # answer read: ranking over the snapshot's rows
         if query_context is not None:
@@ -14320,6 +14427,11 @@ class LexicalStore:
         # syntax can hide in them, but quote anyway; OR mirrors get_scores()
         # membership (any-term match).
         match = " OR ".join(f'"{t}"' for t in tokens)
+        # The words a corroboration test looks for. FTS5's bm25() takes a row's length over all its columns, so a
+        # tag paragraph that is not counted still lengthens its row, as the whole text did before D11.
+        words = "fts.stemmed" if not count_generated else _FTS_WORDS
+        if not count_generated:
+            match = "{stemmed} : (" + match + ")"
         col = "in_vault" if scope == "vault" else "in_kb"
         allowed_clause = ""
         params: list[object] = [match]
@@ -14363,7 +14475,7 @@ class LexicalStore:
                 clauses.append(
                     "(SELECT COUNT(*) FROM ("
                     "SELECT json_extract(term.value, '$[1]') AS unit FROM json_each(?) AS term "
-                    "WHERE instr(' ' || fts.stemmed || ' ', "
+                    f"WHERE instr(' ' || {words} || ' ', "
                     "' ' || json_extract(term.value, '$[0]') || ' ') > 0 "
                     "GROUP BY unit HAVING COUNT(*) >= MAX(json_extract(term.value, '$[2]')))) >= ?"
                 )
@@ -14374,7 +14486,7 @@ class LexicalStore:
                 # rank: the MATCH above is unchanged. Distinct stems count.
                 clauses.append(
                     "(SELECT COUNT(*) FROM json_each(?) AS term "
-                    "WHERE instr(' ' || fts.stemmed || ' ', ' ' || term.value || ' ') > 0) >= ?"
+                    f"WHERE instr(' ' || {words} || ' ', ' ' || term.value || ' ') > 0) >= ?"
                 )
                 params.extend(
                     (
@@ -14388,7 +14500,7 @@ class LexicalStore:
                 clauses.append(
                     "EXISTS (SELECT 1 FROM json_each(?) AS grp WHERE NOT EXISTS ("
                     "SELECT 1 FROM json_each(grp.value) AS gt WHERE "
-                    "instr(' ' || fts.stemmed || ' ', ' ' || gt.value || ' ') = 0))"
+                    f"instr(' ' || {words} || ' ', ' ' || gt.value || ' ') = 0))"
                 )
                 params.append(
                     json.dumps([sorted(set(group)) for group in groups], ensure_ascii=False)
@@ -14428,7 +14540,9 @@ class LexicalStore:
                 conn.execute("BEGIN")
             try:
                 postings = None
-                if admitted_entry.postings is not None and self._snapshot_generation(conn) == admitted_generation:
+                # The admitted postings count every column, so an uncounted tag paragraph scores from the text.
+                if (count_generated and admitted_entry.postings is not None
+                        and self._snapshot_generation(conn) == admitted_generation):
                     with call_spans.span(call_spans.LexicalStage.POSTINGS):
                         postings = self._admitted_postings(
                             conn, admitted_entry, col, admitted_paths,
@@ -14460,7 +14574,7 @@ class LexicalStore:
                         return admitted_entry.postings.score(
                             admitted, paths, postings, tokens, k, **filters,
                         )
-                columns = "p.path, fts.stemmed" if postings is None else "p.path"
+                columns = f"p.path, {words}" if postings is None else "p.path"
                 # SQLite steps to the first row during execute, before iteration starts.
                 with call_spans.span(call_spans.LexicalStage.MATCH, {}) as stage:
                     cursor = conn.execute("SELECT " + columns + " " + ranked_rows, ranking_params)
@@ -14781,12 +14895,12 @@ class LexicalStore:
 
         eligibility = ", ".join(f"p.{column}" for column in (*_ELIGIBILITY_COLUMNS, "content_hash"))
         use_fts = fts5_available() and any(digest is not None for digest in expected.values())
-        fts_columns = "NULL, NULL, NULL"
+        fts_columns = "NULL, NULL, NULL, NULL"
         fts_joins = ""
         if use_fts:
             from . import bm25 as bm25_module
 
-            fts_columns = "title_index.stemmed, tri.title_lower, tri.body_lower"
+            fts_columns = "title_index.stemmed, tri.title_lower, tri.body_lower, tri.generated_lower"
             fts_joins = (
                 "LEFT JOIN title_fts AS title_index ON title_index.rowid = p.rowid AND p.content_hash = wanted.value "
                 "LEFT JOIN tri ON tri.rowid = p.rowid AND p.content_hash = wanted.value"
@@ -14813,7 +14927,9 @@ class LexicalStore:
                 return answers
             type_basis = catalogue_type_basis(self.vault_root)
             answers.update({rel: True for rel, digest in expected.items() if digest is None})
-            for rel, title, updated, parent, keys, stemmed, tri_title, tri_body, *stored_eligibility in rows_at(conn):
+            for rel, title, updated, parent, keys, stemmed, tri_title, tri_body, tri_generated, *stored_eligibility in (
+                rows_at(conn)
+            ):
                 digest = expected[rel]
                 if digest is None:
                     # Proven absence: the catalogue must hold no row either.
@@ -14846,7 +14962,8 @@ class LexicalStore:
                 if use_fts:
                     title_lower = page.title_norm if expected_title else ""
                     if (stemmed != " ".join(bm25_module.tokenize(expected_title or ""))
-                            or tri_title != title_lower or tri_body != page.body_norm):
+                            or tri_title != title_lower or tri_body != page.ordinary_body_norm
+                            or (tri_generated or "") != page.generated_text.lower()):
                         continue
                 answers[rel] = True
             return answers
@@ -14913,6 +15030,28 @@ class LexicalStore:
                 ]
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical file-type listing declined (%s)")
+            return None
+
+    def paths_with_tag_paragraph(self, paths: Sequence[str]) -> list[str] | None:
+        """Those of `paths` whose `tri` row holds a tag paragraph; None when this catalogue cannot answer."""
+        if self._sidecar_unreadable():
+            return None
+        if not paths or not fts5_available():
+            return []  # A catalogue without full-text tables keeps no tag paragraph field.
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return None
+                return [
+                    str(path)
+                    for (path,) in conn.execute(
+                        f"SELECT p.path FROM json_each(?) AS wanted CROSS JOIN {lexical_source(conn, 'pages')} AS p "
+                        "ON p.path = wanted.value JOIN tri ON tri.rowid = p.rowid WHERE tri.generated_lower != ''",
+                        (json.dumps(list(paths), ensure_ascii=False),),
+                    )
+                ]
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical tag paragraph listing declined (%s)")
             return None
 
     def phrase_candidates(
@@ -16723,6 +16862,42 @@ class LexicalStore:
         ).fetchall()
         return {str(path): parent for path, parent in rows}
 
+    def video_frames_result(
+        self,
+        videos: set[str],
+        stem_paths: set[str],
+        scope: str,
+        freshness: tuple | None,
+        recall_checkpoint: Any | None = None,
+        *,
+        count_generated: bool = True,
+    ) -> CatalogQueryResult[VideoFrameFacts]:
+        """Read the frames of `videos` and the stemmed text of `stem_paths` from one ready snapshot."""
+
+        def query(conn: sqlite3.Connection) -> VideoFrameFacts:
+            col = "in_vault" if scope == "vault" else "in_kb"
+            # Each video is one probe of `pages_emitted_parent`; a frame page is a page with a frame time.
+            rows = conn.execute(
+                "SELECT p.emitted_parent_path, json_extract(p.ranking_json, '$.media_file'), "
+                "json_extract(p.ranking_json, '$.frame_ts'), p.path FROM json_each(?) AS wanted "
+                f"CROSS JOIN {lexical_source(conn, 'pages')} p ON p.emitted_parent_path = wanted.value "
+                f"WHERE p.{col} = 1 AND json_extract(p.ranking_json, '$.frame_ts') IS NOT NULL",
+                (json.dumps(sorted(videos), ensure_ascii=False),),
+            ).fetchall() if videos else []
+            frames: dict[str, list[tuple[str, float, str]]] = {}
+            for video, image, seconds, path in rows:
+                if isinstance(image, str) and isinstance(seconds, (int, float)):
+                    frames.setdefault(video, []).append((image, float(seconds), path))
+            return VideoFrameFacts(
+                frames, self._stemmed_texts(conn, col, sorted(stem_paths), generated=count_generated),
+            )
+
+        return self._serve_from_ready_catalog_result(
+            scope, freshness, query,
+            "lexical video frame query failed (%s); frames come from the frames folders",
+            recall_checkpoint=recall_checkpoint,
+        )
+
     def search_substring(
         self,
         tokens: list[str],
@@ -16731,6 +16906,7 @@ class LexicalStore:
         repair: bool = True,
         k: int | None = None,
         allowed_paths: set[str] | None = None,
+        count_generated: bool = True,
     ) -> list[str] | None:
         if self._sidecar_unreadable() and (self._failed or not repair):
             # A store-mode vault never gets here: its rows answer at the store's snapshot.
@@ -16742,7 +16918,9 @@ class LexicalStore:
                 scope,
                 freshness,
                 repair=repair,
-                query_fn=lambda conn: self._substring_query(conn, tokens, scope, k, allowed_paths),
+                query_fn=lambda conn: self._substring_query(
+                    conn, tokens, scope, k, allowed_paths, count_generated=count_generated,
+                ),
             )
         except sqlite3.Error as e:
             self._note_query_failure(
@@ -16758,11 +16936,12 @@ class LexicalStore:
         freshness: tuple | None,
         k: int | None = None,
         allowed_paths: set[str] | None = None,
+        count_generated: bool = True,
     ) -> CatalogQueryResult[list[str]]:
         return self._serve_from_ready_catalog_result(
             scope,
             freshness,
-            lambda conn: self._substring_query(conn, tokens, scope, k, allowed_paths),
+            lambda conn: self._substring_query(conn, tokens, scope, k, allowed_paths, count_generated=count_generated),
             "lexical sidecar substring query failed (%s)",
         )
 
@@ -16897,12 +17076,13 @@ class LexicalStore:
 
     @staticmethod
     def _substring_predicate(
-        tokens: list[str], scope: str, *, page_filters: bool = True,
+        tokens: list[str], scope: str, *, page_filters: bool = True, count_generated: bool = True,
     ) -> tuple[list[str], list[object]]:
         """The shared trigram accelerator and exact all-token substring predicate.
 
         `page_filters=False` leaves the scope and navigation tests out, for a reader that applies
-        them to its paths before the query and reads `tri` alone.
+        them to its paths before the query and reads `tri` alone. `count_generated=False` verifies
+        no token against a frame's tag paragraph (`tri.generated_lower`, D11).
         """
         col = "in_vault" if scope == "vault" else "in_kb"
         clauses: list[str] = [f"p.{col} = 1", "p.is_nav = 0"] if page_filters else []
@@ -16912,17 +17092,19 @@ class LexicalStore:
             match = " AND ".join('"' + t.replace('"', '""') + '"' for t in long_tokens)
             clauses.insert(0, "tri MATCH ?")
             params.insert(0, match)
+        fields = ("title_lower", "body_lower", *(("generated_lower",) if count_generated else ()))
+        clause = "(" + " OR ".join(f"instr(tri.{field}, ?) > 0" for field in fields) + ")"
         for t in tokens:
-            clauses.append("(instr(tri.title_lower, ?) > 0 OR instr(tri.body_lower, ?) > 0)")
-            params.extend((t, t))
+            clauses.append(clause)
+            params.extend((t,) * len(fields))
         return clauses, params
 
     def _matched_substring_paths(
         self, conn: sqlite3.Connection, tokens: list[str], scope: str,
-        allowed_paths: Set[str] | None = None, *, limit: int | None = None,
+        allowed_paths: Set[str] | None = None, *, limit: int | None = None, count_generated: bool = True,
     ) -> list[str]:
         """Read exact matches in batches without a SQLite sort."""
-        clauses, params = self._substring_predicate(tokens, scope)
+        clauses, params = self._substring_predicate(tokens, scope, count_generated=count_generated)
         sql = f"SELECT p.path FROM tri CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid WHERE "
         sql += " AND ".join(clauses)
         if limit is not None:
@@ -16940,19 +17122,23 @@ class LexicalStore:
 
     def _substring_query(
         self, conn: sqlite3.Connection, tokens: list[str], scope: str, k: int | None = None,
-        allowed_paths: set[str] | None = None,
+        allowed_paths: set[str] | None = None, *, count_generated: bool = True,
     ) -> list[str]:
         """Return the recency-ordered exact substring matches, capped after ordering."""
         pages = None if allowed_paths is None else self._stored_page_rows(conn)
         if pages is not None:
-            return self._pool_substring_query(conn, tokens, scope, k, allowed_paths, pages)
+            return self._pool_substring_query(
+                conn, tokens, scope, k, allowed_paths, pages, count_generated=count_generated,
+            )
         if allowed_paths is None:
-            clauses, params = self._substring_predicate(tokens, scope)
+            clauses, params = self._substring_predicate(tokens, scope, count_generated=count_generated)
             # With a plain JOIN, SQLite can read the scope's page index first and run the MATCH again for each page.
             source = f"FROM tri CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
         else:
             # The surrounding catalogue callback pins both statements to one proven snapshot.
-            matched = self._matched_substring_paths(conn, tokens, scope, allowed_paths)
+            matched = self._matched_substring_paths(
+                conn, tokens, scope, allowed_paths, count_generated=count_generated,
+            )
             source = f"FROM json_each(?) matched CROSS JOIN {lexical_source(conn, 'pages')} p ON p.path = matched.value"
             params = [json.dumps(matched, ensure_ascii=False)]
         limit = ""
@@ -16968,7 +17154,7 @@ class LexicalStore:
 
     def _pool_substring_query(
         self, conn: sqlite3.Connection, tokens: list[str], scope: str, k: int | None,
-        allowed_paths: Set[str], pages: Mapping[str, _PageRow],
+        allowed_paths: Set[str], pages: Mapping[str, _PageRow], *, count_generated: bool = True,
     ) -> list[str]:
         """`_substring_query` for a store's pool of paths: the same matches, in the same order.
 
@@ -16982,7 +17168,9 @@ class LexicalStore:
             row.rowid: (row.updated, path) for path in allowed_paths
             if (row := pages.get(path)) is not None and in_scope(row) == 1 and row.is_nav == 0
         }
-        clauses, params = self._substring_predicate(tokens, scope, page_filters=False)
+        clauses, params = self._substring_predicate(
+            tokens, scope, page_filters=False, count_generated=count_generated,
+        )
         matches = bool(clauses) and clauses[0] == "tri MATCH ?"
         # MATCH stays first, as above. The unary plus keeps the pool test out of the full-text
         # cursor, which would otherwise run the MATCH again for each row of the pool. Without a

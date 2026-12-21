@@ -365,12 +365,14 @@ def gather_events(vault_root: Path, media_rel: str) -> Events:
         frames_dir = vault_root / (media_rel + scene_frames.FRAMES_DIR_SUFFIX)
         if not frames_dir.is_dir():
             return Events([], [])
-        frames: list[tuple[float, Path]] = []
+        # One frame per time: where two share one, the higher index is the frame that re-detection
+        # wrote to replace an unmarked one, so its text is the current picture's.
+        latest: dict[int, tuple[int, Path]] = {}
         for f in frames_dir.iterdir():
-            ts = scene_frames.parse_frame_ts(f.name)
-            if ts is not None:
-                frames.append((ts, f))
-        frames.sort()
+            parsed = scene_frames.parse_frame_name(f.name)
+            if parsed is not None and (parsed[1] not in latest or parsed[0] > latest[parsed[1]][0]):
+                latest[parsed[1]] = (parsed[0], f)
+        frames = sorted((milliseconds / 1000.0, f) for milliseconds, (_index, f) in latest.items())
         scene_ts: list[float] = []
         ocr_ts: list[float] = []
         for (ts_a, f_a), (ts_b, f_b) in zip(frames, frames[1:], strict=False):

@@ -179,7 +179,9 @@ _MAX_DERIVED_DIAGNOSTICS = 9
 
 #: Each media operation and the outcome its result reports.
 # nosemgrep: ep-word-set -- the media tool's closed operations, each implemented by the media command.
-MEDIA_OUTCOMES = {"process": "processed", "retry": "retried", "reprocess": "reprocessed"}
+MEDIA_OUTCOMES = {"process": "processed", "retry": "retried", "reprocess": "reprocessed", "redetect-scenes": "queued"}
+#: The outcome of a row whose job was not queued: its request waits on a job that stopped (`waits`).
+MEDIA_WAITING = "waiting"
 #: The speech-result fields of an attach or rename reply, which the agent reads as built.
 #: `speech_attach.reply` and `speaker_rename` bound each: the lists hold at most `MAX_NAMES` entries.
 _SPEECH_REPLY_FIELDS = (
@@ -194,6 +196,10 @@ _READINGS_REPLY_FIELDS = (
 )
 #: The media operations whose result reports how many jobs they requeued.
 MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
+#: The media operations that only queue a job, so a single path settles as a batch does, each with the
+#: heads of the sentence that its reply leads with: queued, and waiting on a job that stopped (`waits`).
+# nosemgrep: ep-word-set -- the media tool's closed operations, each implemented by the media command.
+MEDIA_QUEUE_ONLY_OPERATIONS = {"redetect-scenes": ("Queued scene re-detection", "Scene re-detection waits")}
 
 #: How an agent tells the user about a write. One sentence, carried by the bootstrap
 #: `canonical_loop` and by the shipped SKILL.md; `tests/test_plain_write_outcomes.py`
@@ -592,6 +598,19 @@ def _media_result_projection(result: Any) -> dict[str, Any]:
             and "\x00" not in value
         )
 
+    def waits(value: Any) -> bool:
+        """Whether a re-detection's `waits` is there to keep: why it waits and the step that clears it."""
+        return isinstance(value, str) and 0 < len(value) <= 2048
+
+    def scene_reply(value: Any) -> bool:
+        """Whether a deeper pass's reply, or the job a request found queued, is there to keep (D15)."""
+        if not isinstance(value, Mapping) or not isinstance(value.get("summary"), str):
+            return False
+        try:
+            return len(json.dumps(value)) <= 4096
+        except (TypeError, ValueError):
+            return False
+
     if results is None:
         if not (
             path(result.get("path"))
@@ -614,6 +633,10 @@ def _media_result_projection(result: Any) -> dict[str, Any]:
             if not integer(result.get("requeued")):
                 return {}
             projected["requeued"] = result["requeued"]
+        if waits(result.get("waits")):
+            projected["waits"] = result["waits"]
+        if scene_reply(result.get("scene_reply")):
+            projected["scene_reply"] = dict(result["scene_reply"])
         return projected
 
     if not isinstance(results, (list, tuple)) or not 1 <= len(results) <= 32:
@@ -646,7 +669,7 @@ def _media_result_projection(result: Any) -> dict[str, Any]:
             )
             continue
         # nosemgrep: ep-word-membership -- the media job's closed states, which this projection reports.
-        if outcome not in MEDIA_OUTCOMES.values() or state not in {
+        if outcome not in {*MEDIA_OUTCOMES.values(), MEDIA_WAITING} or state not in {
             "pending",
             "running",
             "blocked",
@@ -676,6 +699,8 @@ def _media_result_projection(result: Any) -> dict[str, Any]:
                     "requeued",
                 )
             }
+            | ({"waits": item["waits"]} if waits(item.get("waits")) else {})
+            | ({"scene_reply": dict(item["scene_reply"])} if scene_reply(item.get("scene_reply")) else {})
         )
     return {
         **base,
@@ -2649,6 +2674,8 @@ def _user_summary(
             return partial
     elif result.get("status") == "replayed":
         head = f"Already {verb}"
+    elif result.get("status") == "settled":
+        return _queued_media_summary(result, batch)
     else:
         return None
     names = written_paths(result)
@@ -2667,6 +2694,86 @@ def _user_summary(
         # A replacement stores `paths` as [old, new]. The person now has the new page, so it leads.
         return f"{head} -> {names[1]}, was {names[0]}"
     return _lead(head, names) + _capture_clauses(result, head, verb)
+
+
+def _queued_media_summary(result: Mapping[str, Any], batch: Sequence[tuple[str, str]]) -> str | None:
+    """The sentence of a settled media call that only queued jobs (`MEDIA_QUEUE_ONLY_OPERATIONS`), else None.
+
+    A single path has no rows, so its stored `path` is the file queued; a batch counts its rows.
+    """
+    leaf = result.get("leaf_result")
+    heads = MEDIA_QUEUE_ONLY_OPERATIONS.get(leaf.get("operation")) if isinstance(leaf, Mapping) else None
+    if heads is None:
+        return None
+    head, waiting_head = heads
+    reply = leaf.get("scene_reply")
+    if isinstance(reply, Mapping) and isinstance(reply.get("summary"), str) and not batch:
+        # A deeper pass, or a request that found the video's job queued, leads with its own sentence (D15).
+        return reply["summary"]
+    stored = [path for state, path in batch if state == "stored"] if batch else written_paths(result)
+    failed = sum(state == "failed" for state, _ in batch)
+    lost = f"{failed} {'file' if failed == 1 else 'files'} could not be queued"
+    if not stored:
+        return f"Nothing queued; {lost}" if failed else None
+    waits = _waits(leaf, stored)
+    if len(stored) == 1 and not failed:
+        [only] = stored
+        return f"{waiting_head} -> {only}: {waits[only]}" if only in waits else _lead(head, stored) + _reran_clause(leaf)
+    # A file whose video already had a request running queued nothing new; its row names that job (D15).
+    busy = [path for path in stored if path in _already_running(leaf)]
+    waiting = [path for path in stored if path in waits]
+    queued = [path for path in stored if path not in waits and path not in busy]
+    steps = "its row names the step that clears it" if len(waiting) == 1 else "their rows name the step that clears each"
+    total = len(stored) + failed
+    if not queued and not waiting:
+        lead = f"Nothing new queued; {_lead('a job already runs scene work for', busy)}; ask again when it ends"
+    elif not queued:
+        lead = f"{_lead(f'{waiting_head} for', waiting, of=total if failed or busy else None)}; {steps}"
+    else:
+        lead = _lead(f"{head} for", queued, of=total if failed or waiting or busy else None) + _reran_clause(leaf)
+        if waiting:
+            lead += f"; {len(waiting)} {'waits' if len(waiting) == 1 else 'wait'} on a job that stopped, and {steps}"
+    if busy and (queued or waiting):
+        lead += f"; {len(busy)} already {'has' if len(busy) == 1 else 'have'} a job running, so nothing new was queued"
+    return f"{lead}; {lost}" if failed else lead
+
+
+def _already_running(leaf: Mapping[str, Any]) -> set[str]:
+    """The files of a batch whose request found the video's job already running, so it queued nothing (D15)."""
+    rows = leaf.get("results")
+    return {
+        str(row["path"]) for row in (rows if isinstance(rows, list) else ())
+        if isinstance(row, Mapping) and row.get("path") and isinstance(row.get("scene_reply"), Mapping)
+        and row["scene_reply"].get("queued") is False
+    }
+
+
+def _waits(leaf: Mapping[str, Any], stored: Sequence[str]) -> dict[str, str]:
+    """Each file whose request waits -> why, and the step that clears it (`waits`). A single path has no rows."""
+    rows = leaf.get("results")
+    rows = rows if isinstance(rows, list) else [{"path": stored[0], "waits": leaf.get("waits")}]
+    return {
+        str(row["path"]): row["waits"] for row in rows
+        if isinstance(row, Mapping) and isinstance(row.get("waits"), str) and row["waits"] and row.get("path")
+    }
+
+
+def _reran_clause(leaf: Mapping[str, Any]) -> str:
+    """The clause naming the stages of a failed or blocked job that the queued job runs again (`reran`), else ""."""
+    rows = leaf.get("results")
+    rows = rows if isinstance(rows, list) else [leaf]
+    reran = [
+        [str(stage) for stage in row["reran"]]
+        for row in rows
+        if isinstance(row, Mapping) and isinstance(row.get("reran"), list) and row["reran"]
+    ]
+    if not reran:
+        return ""
+    if len(rows) > 1:
+        return f"; {len(reran)} of them also {'runs' if len(reran) == 1 else 'run'} a job that had stopped"
+    stages = reran[0]
+    named = stages[0] if len(stages) == 1 else f"{', '.join(stages[:-1])} and {stages[-1]}"
+    return f"; the {named} that had stopped {'runs' if len(stages) == 1 else 'run'} again too"
 
 
 def written_paths(result: Mapping[str, Any]) -> list[str]:

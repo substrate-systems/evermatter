@@ -1210,7 +1210,7 @@ def test_process_media_has_one_generated_registry_rest_and_openapi_contract(
     assert command.cli_writes is True
     operation_param = next(param for param in command.params if param.name == "operation")
     expected_operations = (
-        "process", "status", "retry", "reprocess", "replicate", "attach-speech", "rename-speakers", "attach-readings",
+        "process", "status", "retry", "reprocess", "replicate", "attach-speech", "rename-speakers", "attach-readings", "redetect-scenes",
     )
     assert get_args(get_type_hints(command.leaf)["operation"]) == expected_operations
     assert operation_param.choices == expected_operations

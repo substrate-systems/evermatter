@@ -928,7 +928,7 @@ _TOOL_HELP = {
     "read_review": ("read", "Read review", "Read review queues, provenance, drift, backlog or one review item's bounded context. Submit meaning questions through triage_memory."),
     "triage_memory": ("write", "Triage memory", "Save a review decision or submit a meaning question. These writes do not grant mutation authority."),
     "read_media": ("read", "Read media", "Show images, video frames or stored previews, measure audio, or inspect media processing status."),
-    "change_media": ("write", "Change media", "Process, retry, reprocess, replicate or attach speech to media, or rename its speakers."),
+    "change_media": ("write", "Change media", "Process, retry, reprocess, replicate or attach speech to media, rename its speakers, or detect a video's scenes again."),
     "read_connections": ("read", "Read connections", "Find links, relations and entity candidates, or inspect a bounded graph neighborhood."),
     "change_connections": ("write", "Change connections", "Create a governed entity or accept a reviewed relation using current fingerprints."),
     "read_schema": ("read", "Read schema", "Inspect schemas without saving changes. Use preview for a registry delta merged with its live overlay, including collision and cap checks. Pass proposal={\"upsert\":{\"<key>\":{...}}}. Use validate-document for a complete registry document."),
@@ -1037,6 +1037,8 @@ _REMAINING = {
         _row("attach-speech", "change_media", ("path", "binary_sha256", "binary_size", "segments", "turns", "engine", "asr", "names", "replace_labelled"), ("path", "binary_sha256", "binary_size", "segments", "engine"), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
         _row("rename-speakers", "change_media", ("path", "renames"), ("path", "renames"), verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
         _row("attach-readings", "change_media", ("path", "binary_sha256", "binary_size", "readings", "retract", "engine", "reader"), ("path", "binary_sha256", "binary_size", "engine", "reader"), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
+        # Destructive: it trashes unlinked frame pages, and recovery cannot put a page back into Evidence.
+        _row("redetect-scenes", "change_media", ("path", "paths", "start_sec", "end_sec", "max_gap_secs"), destructive=True, verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
     )),
     # Preparing the link updates the proposed decision. The owner performs the dismissal.
     "dismiss_saves": (None, (_row("dismiss", "triage_memory", verb="updated", queues_when_busy=False),)),

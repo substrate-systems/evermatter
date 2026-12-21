@@ -3235,6 +3235,7 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
             "attach-speech": False,
             "rename-speakers": False,
             "attach-readings": False,
+            "redetect-scenes": False,
         },
         ("observe_memory", "operation"): {
             "add": False,

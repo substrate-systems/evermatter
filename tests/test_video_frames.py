@@ -245,7 +245,10 @@ def test_a_read_without_a_window_of_an_unknown_duration_keeps_the_first_frames(v
     shown = _shown(video_vault, path, result)
     assert result.duration_sec is None and shown and all(label == own for label, own in shown)
     assert [own for _label, own in shown] == sorted(own for _label, own in shown)
-    assert _code(lambda: video_frames.get_frames(video_vault, path, start_sec=1.0)) == "NO_DECODABLE_FRAMES"
+    with pytest.raises(video_frames.VideoFramesError) as refusal:
+        video_frames.get_frames(video_vault, path, start_sec=1.0)
+    # A video hit's move reads a window, so the refusal names the read that still works.
+    assert refusal.value.code == "NO_DECODABLE_FRAMES" and "retry without start_sec/end_sec" in refusal.value.reason
 
 
 @codecs

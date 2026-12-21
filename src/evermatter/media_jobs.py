@@ -16,13 +16,14 @@ import math
 import os
 import re
 import sqlite3
+import statistics
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import cloud_cell, held_fs, media_brakes, media_engines, reserved_paths, speech_tracks
 from .asr_facts import AsrFacts
@@ -116,6 +117,8 @@ HANDOFF_KINDS = frozenset({"offload", "scene_frames", "links"})
 _OCR_RAN_KINDS = frozenset({"extraction", "scene_frames"})
 _MAX_SCENE_FRAME_BYTES = 16 * 1024 * 1024
 _MAX_CLIP_VECTOR_LENGTH = 4096
+# The most detected times one re-detection result carries: far above any scene budget, so only a corrupt result meets it.
+_MAX_SCENE_FRAME_TIMES = 100_000
 # Typed blocked reasons (the `blocked_reason` column), a closed set this module
 # implements. A row's reason counts only while the row is blocked, and every write
 # that blocks a row sets it.
@@ -235,21 +238,40 @@ def _bounded_text(value: object, limit: int) -> str | None:
     return value
 
 
+def _validated_ms(value: object) -> bool:
+    """A frame time in whole milliseconds, or a scene's place; `scene_frames.frame_timestamp_ms` bounds the time."""
+    return not isinstance(value, bool) and isinstance(value, int) and value >= 0
+
+
 def _validated_scene_frames(payload: dict[str, object]) -> dict[str, object] | None:
-    """The scene frames of one video: each encoded JPEG (base64) with its timestamp, and the CLIP vectors."""
+    """A video's scene work: each encoded JPEG (base64) with its time and place, the exact-v4 CLIP
+    samples, a re-detection's detected times or a deeper pass's report facts, the request count the
+    job read and the video's hash.
+
+    The frames may be empty: a re-detection or a changed video still removes frames. The samples are
+    empty outside exact-v4, which alone binds them to the whole set (keep-every-slide-change D5).
+    """
     frames, samples = payload.get("frames"), payload.get("clip_samples")
+    detected, request, digest = payload.get("detected_ms"), payload.get("request", 0), payload.get("video_sha256")
     if (
         not isinstance(frames, list)
         or not isinstance(samples, list)
-        or not frames  # the sampler bounds the count (`EVERMATTER_MAX_VIDEO_KEYFRAMES`); the byte bounds below hold the rest
-        or len(samples) != len(frames)
+        # the sampler bounds the count (`EVERMATTER_MAX_VIDEO_KEYFRAMES`, the scene budget); the byte bounds below hold the rest
+        or (samples and len(samples) != len(frames))
+        or (detected is not None and (not isinstance(detected, list) or len(detected) > _MAX_SCENE_FRAME_TIMES))
+        or not _validated_ms(request)
+        or (digest is not None and not _is_sha256(digest))
     ):
         return None
+    deeper = _validated_deeper(payload.get("deeper"))
+    if deeper is False:
+        return None
     clean_frames: list[dict[str, object]] = []
-    for frame in frames:
+    for position, frame in enumerate(frames):
         if not isinstance(frame, dict):
             return None
         timestamp, jpeg = frame.get("rep_ts"), frame.get("jpeg")
+        place = frame.get("place", position)  # a result recorded before places numbered its frames in order
         if jpeg is not None:  # a frame that failed to encode is None; its scene keeps its CLIP vector
             jpeg = _bounded_text(jpeg, _MAX_SCENE_FRAME_BYTES)
         if (
@@ -259,27 +281,51 @@ def _validated_scene_frames(payload: dict[str, object]) -> dict[str, object] | N
             or timestamp < 0
             or jpeg == ""
             or (jpeg is None and frame.get("jpeg") is not None)
+            or not _validated_ms(place)
         ):
             return None
-        clean_frames.append({"rep_ts": float(timestamp), "jpeg": jpeg})
-    if all(frame["jpeg"] is None for frame in clean_frames):
-        return None
+        clean_frames.append({"rep_ts": float(timestamp), "jpeg": jpeg, "place": place})
     clean_samples: list[dict[str, object]] = []
     for sample in samples:
         if not isinstance(sample, dict):
             return None
         milliseconds, vector = sample.get("ms"), sample.get("vector")
         if (
-            isinstance(milliseconds, bool)
-            or not isinstance(milliseconds, int)
-            or milliseconds < 0
+            not _validated_ms(milliseconds)
             or not isinstance(vector, list)
             or not 0 < len(vector) <= _MAX_CLIP_VECTOR_LENGTH
             or any(isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item) for item in vector)
         ):
             return None
         clean_samples.append({"ms": milliseconds, "vector": [float(item) for item in vector]})
-    return {"frames": clean_frames, "clip_samples": clean_samples}
+    clean: dict[str, object] = {"frames": clean_frames, "clip_samples": clean_samples, "request": request}
+    if digest is not None:
+        clean["video_sha256"] = digest
+    if detected is not None:
+        if not all(_validated_ms(milliseconds) for milliseconds in detected):
+            return None
+        clean["detected_ms"] = list(detected)
+    if deeper is not None:
+        clean["deeper"] = deeper
+    return clean
+
+
+def _validated_deeper(value: object) -> dict[str, object] | None | bool:
+    """A deeper pass's report facts (D15): None when absent, False when malformed."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        return False
+    left_out = value.get("left_out")
+
+    def seconds(item: object) -> bool:
+        return item is None or (
+            not isinstance(item, bool) and isinstance(item, (int, float)) and math.isfinite(item) and item >= 0
+        )
+
+    if not _validated_ms(left_out) or not seconds(value.get("started_at")) or not seconds(value.get("video_seconds")):
+        return False
+    return {"left_out": left_out, "started_at": value.get("started_at"), "video_seconds": value.get("video_seconds")}
 
 
 _CAPTURE_DETAILS = "capture_details"
@@ -466,6 +512,92 @@ def is_compute_runtime_error(error: object) -> bool:
 
 def _presents_as_waiting(state: object, blocked_reason: object) -> bool:
     return state == BLOCKED and blocked_reason in _WAITING_REASONS
+
+
+class SceneWindow(NamedTuple):
+    """A deeper pass's range and longest gap without a frame, in milliseconds (D15)."""
+
+    start_ms: int
+    end_ms: int
+    max_gap_ms: int
+
+    def covers(self, other: SceneWindow) -> bool:
+        """Whether a pass over this window already met a request for `other`: its range holds it at a gap no wider."""
+        return self.start_ms <= other.start_ms and other.end_ms <= self.end_ms and self.max_gap_ms <= other.max_gap_ms
+
+
+def _window_of(row: sqlite3.Row | None) -> SceneWindow | None:
+    """A request row's deeper-pass window; None for a plain request or a row from before the columns."""
+    if row is None or "start_ms" not in row.keys() or row["start_ms"] is None:
+        return None
+    return SceneWindow(int(row["start_ms"]), int(row["end_ms"]), int(row["max_gap_ms"]))
+
+
+def _report_of(text: str | None) -> dict[str, Any]:
+    try:
+        report = json.loads(text) if text else {}
+    except ValueError:
+        return {}
+    return report if isinstance(report, dict) else {}
+
+
+def _with_running(text: str | None, running: dict[str, Any] | None) -> str | None:
+    """A request row's report with a running deeper pass's facts under `running`, or without them (D15).
+
+    The last finished report stays beside them, so `status` keeps its frames named as settled while a pass
+    runs; the pass's own report replaces the whole of it when the pass ends.
+    """
+    report = _report_of(text)
+    report.pop("running", None)
+    if running is not None:
+        report["running"] = running
+    return json.dumps(report, ensure_ascii=False, sort_keys=True) if report else None
+
+
+def redetection_report(
+    outcome: str, *, kept: int = 0, added: int = 0, replaced: bool = False, trashed: int = 0,
+    linked: list[str] | None = None, reason: str | None = None, stayed: list[str] | None = None,
+    unrepaired: list[str] | None = None, left_out: int | None = None, seconds: float | None = None,
+) -> dict[str, object]:
+    """A re-detection's report, as `status` shows it under `last_redetection`.
+
+    A deeper pass (D15) adds `left_out`, the frames the ceiling left out; a finished run adds `seconds`,
+    the time it took, which the next pass's reply reads for its wait.
+    """
+    report: dict[str, object] = {"outcome": outcome, "kept": kept, "added": added, "trashed": trashed,
+                                 "linked": linked or []}
+    if left_out is not None:
+        report["left_out"] = left_out
+    if seconds is not None:
+        report["seconds"] = round(seconds, 1)
+    if replaced:
+        report["replaced"] = True
+    if reason is not None:
+        report["reason"] = reason
+    if stayed:
+        report["stayed"] = stayed
+    if unrepaired:
+        # Frames without a picture whose time the video no longer decodes: no run can give them one.
+        report["unrepaired"] = unrepaired
+    return report
+
+
+#: Whether a worker will run a video's waiting re-detection (D6), over its request `r` (`scene_redetection`) and
+#: its job row `j`, NULL when none: a result that the parent settles, then checks again, or a row that a worker
+#: claims (pending, running, or blocked where `status` shows the job as pending) and that holds the picture stage
+#: or whose settlement queues it once (`requeue_waiting_redetection`). An over-budget block shows as blocked, so
+#: it does not count. `status` derives the request's state from this when it
+#: reads it; nothing writes the queue to make the state true.
+_REDETECTION_RUNS_SQL = (
+    "coalesce(EXISTS (SELECT 1 FROM media_job_results WHERE media_job_results.job_id = j.id) "
+    "OR ((j.state IN ('pending', 'running') OR (j.state = 'blocked' AND j.blocked_reason IN ("
+    + ",".join(f"'{reason}'" for reason in sorted(_WAITING_REASONS))
+    + "))) AND (j.do_clip = 1 OR r.requeued_seq < r.request_seq)), 0)"
+)
+#: The step for a waiting re-detection that no job row will run.
+_ASK_AGAIN = "ask for re-detection again"
+#: The queue kind of the job rows that run scene work: scene state exists for videos only.
+_SCENE_MEDIA_TYPE = "video"
 
 
 def _returns_by_itself(state: object, blocked_reason: object) -> bool:
@@ -1195,6 +1327,19 @@ class MediaJobStore:
                 self._migrate_reprocess(conn)
                 self._migrate_extraction_preferences(conn)
                 self._migrate_match_stage(conn)
+                # A video's scene-frame state that outlives its jobs (keep-every-slide-change D5, D6): the
+                # "needs re-detection" verdict for the page hash a rebuild missed on, an owner's request
+                # to re-detect with the count of requests made and the count a settled claim queued again,
+                # the last re-detection's report, and the page hash a failed one ran on. The scan compares
+                # stored values only.
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS scene_redetection ("
+                    "binary_rel TEXT PRIMARY KEY, verdict_sha256 TEXT, "
+                    "requested INTEGER NOT NULL DEFAULT 0, request_seq INTEGER NOT NULL DEFAULT 0, "
+                    "requeued_seq INTEGER NOT NULL DEFAULT 0, "
+                    "report TEXT, failed_sha256 TEXT, updated_at REAL NOT NULL)"
+                )
+                self._migrate_scene_redetection(conn)
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS media_job_results (
@@ -1441,6 +1586,17 @@ class MediaJobStore:
         columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
         if "do_match" not in columns:
             conn.execute("ALTER TABLE jobs ADD COLUMN do_match INTEGER NOT NULL DEFAULT 0")
+
+    @staticmethod
+    def _migrate_scene_redetection(conn: sqlite3.Connection) -> None:
+        # A deeper pass's range and gap in milliseconds, NULL for a plain request, and its progress (D15).
+        columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(scene_redetection)").fetchall()}
+        for column, kind in (
+            ("start_ms", "INTEGER"), ("end_ms", "INTEGER"), ("max_gap_ms", "INTEGER"),
+            ("encoded", "INTEGER NOT NULL DEFAULT 0"), ("committed", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE scene_redetection ADD COLUMN {column} {kind}")
 
     @staticmethod
     def _migrate_extraction_preferences(conn: sqlite3.Connection) -> None:
@@ -3116,6 +3272,351 @@ class MediaJobStore:
         finally:
             conn.close()
 
+    def _scene_row(self, conn: sqlite3.Connection, binary_rel: str, **values: object) -> None:
+        columns = ", ".join(values)
+        updates = ", ".join(f"{column} = excluded.{column}" for column in values)
+        conn.execute(
+            f"INSERT INTO scene_redetection (binary_rel, {columns}, updated_at) "
+            f"VALUES (?, {', '.join('?' for _ in values)}, ?) "
+            f"ON CONFLICT(binary_rel) DO UPDATE SET {updates}, updated_at = excluded.updated_at",
+            (binary_rel, *values.values(), time.time()),
+        )
+
+    def record_scene_verdict(self, binary_rel: str, page_sha256: str | None) -> None:
+        """Record "needs re-detection" for the video bytes its page names: a rebuild missed a stored time."""
+        conn = self._connect()
+        try:
+            with conn:
+                self._scene_row(conn, binary_rel, verdict_sha256=page_sha256 or "")
+        finally:
+            conn.close()
+
+    def clear_scene_verdict(self, binary_rel: str) -> None:
+        """Drop the verdict: the video's frames were detected again, or its bytes changed."""
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE scene_redetection SET verdict_sha256 = NULL, updated_at = ? "
+                    "WHERE binary_rel = ? AND verdict_sha256 IS NOT NULL",
+                    (time.time(), binary_rel),
+                )
+        finally:
+            conn.close()
+
+    def request_redetection(
+        self, binary_rel: str, window: SceneWindow | None = None, *, bound: int | None = None
+    ) -> None:
+        """Record an owner's request to re-detect the video's scenes; its next picture job runs it.
+
+        Each request counts up `request`, so a run that read an earlier count leaves this one waiting
+        (`finish_redetection`). A new request ends the failed state of an earlier one. `window` makes it
+        a deeper pass (D15), and `bound` is the most frames its reply said it can add; a plain request
+        clears the range. Either zeroes the progress counts.
+        """
+        start, end, gap = window if window is not None else (None, None, None)
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            with conn:
+                row = conn.execute("SELECT report FROM scene_redetection WHERE binary_rel = ?", (binary_rel,)).fetchone()
+                report = _with_running(row["report"] if row is not None else None, {"bound": bound} if window else None)
+                conn.execute(
+                    "INSERT INTO scene_redetection (binary_rel, requested, request_seq, start_ms, end_ms, max_gap_ms, "
+                    "report, updated_at) VALUES (?, 1, 1, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(binary_rel) DO UPDATE SET requested = 1, request_seq = request_seq + 1, "
+                    "failed_sha256 = NULL, start_ms = excluded.start_ms, end_ms = excluded.end_ms, "
+                    "max_gap_ms = excluded.max_gap_ms, encoded = 0, committed = 0, report = excluded.report, "
+                    "updated_at = excluded.updated_at",
+                    (binary_rel, start, end, gap, report, time.time()),
+                )
+        finally:
+            conn.close()
+
+    def record_pass_progress(
+        self, binary_rel: str, request: int, *, encoded: int, committed: int, step: str | None = None,
+        started_at: float | None = None,
+    ) -> None:
+        """Write a running deeper pass's counts after a batch (D15), and its step and start when they change.
+
+        Only the request that the job read takes them, so a request made since keeps its zeroed counts.
+        The step and start sit under the report's `running` key until the pass's report replaces it.
+        """
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            with conn:
+                row = conn.execute(
+                    "SELECT report FROM scene_redetection WHERE binary_rel = ? AND request_seq = ?", (binary_rel, request)
+                ).fetchone()
+                if row is None:
+                    return
+                report = row["report"]
+                if step is not None or started_at is not None:
+                    running = dict(_report_of(report).get("running") or {})
+                    running.update({key: value for key, value in (("step", step), ("started_at", started_at))
+                                    if value is not None})
+                    report = _with_running(report, running)
+                conn.execute(
+                    "UPDATE scene_redetection SET encoded = ?, committed = ?, report = ?, updated_at = ? "
+                    "WHERE binary_rel = ? AND request_seq = ?",
+                    (encoded, committed, report, time.time(), binary_rel, request),
+                )
+        finally:
+            conn.close()
+
+    def median_redetection_seconds(self) -> float | None:
+        """The median time of the install's recorded re-detections and deeper passes; None when it has none."""
+        conn = self._connect(readonly=True)
+        try:
+            rows = conn.execute(
+                "SELECT json_extract(report, '$.seconds') AS seconds FROM scene_redetection "
+                "WHERE json_valid(report) AND json_extract(report, '$.seconds') IS NOT NULL"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return None
+        finally:
+            conn.close()
+        values = sorted(float(row["seconds"]) for row in rows)
+        return statistics.median(values) if values else None
+
+    def jobs_ahead(self, job_id: int) -> int:
+        """How many pending or running jobs a worker takes before this one."""
+        conn = self._connect(readonly=True)
+        try:
+            return int(conn.execute(
+                "SELECT count(*) FROM jobs WHERE id < ? AND state IN ('pending', 'running')", (job_id,)
+            ).fetchone()[0])
+        finally:
+            conn.close()
+
+    def finish_redetection(self, binary_rel: str, report: dict[str, Any], request: int) -> None:
+        """End a re-detection with its report; it clears the verdict, and the request that the run read.
+
+        `request` is the count the run read (`scene_state`). A request made since then stays waiting.
+        """
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE scene_redetection SET requested = CASE WHEN request_seq = ? THEN 0 ELSE requested END, "
+                    "verdict_sha256 = NULL, failed_sha256 = NULL, report = ?, updated_at = ? WHERE binary_rel = ?",
+                    (request, json.dumps(report, ensure_ascii=False, sort_keys=True), time.time(), binary_rel),
+                )
+        finally:
+            conn.close()
+
+    def fail_redetection(
+        self, binary_rel: str, report: dict[str, Any], page_sha256: str | None, request: int
+    ) -> bool:
+        """End the waiting re-detection that its job read and could not finish; False when none waited.
+
+        `status` reports it failed, with the report's reason, until a new request or new bytes
+        (`settle_scene_state`); the startup scan does not queue it again. A request made since the
+        run read `request` stays waiting, and so does the verdict, since the failed run settled nothing.
+        """
+        conn = self._connect()
+        try:
+            with conn:
+                cursor = conn.execute(
+                    "UPDATE scene_redetection SET requested = 0, failed_sha256 = ?, report = ?, updated_at = ? "
+                    "WHERE binary_rel = ? AND requested = 1 AND request_seq = ?",
+                    (
+                        page_sha256 or "",
+                        json.dumps(report, ensure_ascii=False, sort_keys=True),
+                        time.time(),
+                        binary_rel,
+                        request,
+                    ),
+                )
+        finally:
+            conn.close()
+        return cursor.rowcount > 0
+
+    def settle_scene_state(self, binary_rel: str, page_sha256: str | None) -> dict[str, Any] | None:
+        """The video's scene state once a verdict or a failed re-detection of other bytes is dropped.
+
+        Each names the hash that the video's page recorded when it was stored; a page that records
+        other bytes now has new bytes, which neither describes (D5, D6). Writes only when one is dropped.
+        """
+        state = self.scene_state(binary_rel)
+        current = page_sha256 or ""
+        if state is None or all(value in (None, current) for value in (state["verdict_sha256"], state["failed_sha256"])):
+            return state
+        conn = self._connect()
+        try:
+            with conn:
+                # SQLite reads every right-hand side before it assigns, so `report` sees the old failure hash.
+                conn.execute(
+                    "UPDATE scene_redetection SET "
+                    "verdict_sha256 = CASE WHEN verdict_sha256 = ? THEN verdict_sha256 END, "
+                    "report = CASE WHEN failed_sha256 IS NULL OR failed_sha256 = ? THEN report END, "
+                    "failed_sha256 = CASE WHEN failed_sha256 = ? THEN failed_sha256 END, "
+                    "updated_at = ? WHERE binary_rel = ?",
+                    (current, current, current, time.time(), binary_rel),
+                )
+        finally:
+            conn.close()
+        return self.scene_state(binary_rel)
+
+    def drop_scene_state(self, binary_rels: Sequence[str]) -> None:
+        """Forget the scene state of videos that left these paths: no job can run a request for them."""
+        if not binary_rels:
+            return
+        conn = self._connect()
+        try:
+            with conn:
+                conn.executemany(
+                    "DELETE FROM scene_redetection WHERE binary_rel = ?", [(rel,) for rel in binary_rels]
+                )
+        finally:
+            conn.close()
+
+    def scene_state(self, binary_rel: str) -> dict[str, Any] | None:
+        """The video's verdict hash, whether a re-detection waits and the count of requests made, its
+        last report and the page hash a failed one ran on; None when none."""
+        conn = self._connect(readonly=True)
+        try:
+            row = conn.execute(
+                "SELECT * FROM scene_redetection WHERE binary_rel = ?", (binary_rel,)
+            ).fetchone()
+        except sqlite3.OperationalError:
+            row = None  # a store from before the table, opened read-only, holds no scene state
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        keys = row.keys()
+        window = _window_of(row)
+        return {
+            "verdict_sha256": row["verdict_sha256"],
+            "requested": bool(row["requested"]),
+            "request": int(row["request_seq"]),
+            "report": json.loads(row["report"]) if row["report"] else None,
+            "failed_sha256": row["failed_sha256"],
+            "window": window,
+            "encoded": int(row["encoded"]) if "encoded" in keys else 0,
+            "committed": int(row["committed"]) if "committed" in keys else 0,
+        }
+
+    def scene_summary(self) -> dict[str, int] | None:
+        """How many videos hold the rebuild's verdict "needs re-detection", how many re-detections a job will
+        run, how many wait on a stopped job and how many failed; None when none.
+
+        Counts only: the paths are exact-path facts, which `status` reports per video. It also names a frame
+        without its JPEG, which this summary does not count: finding one reads every frame page of a video.
+        One query joins each request to its video's job row (`_REDETECTION_RUNS_SQL`).
+        """
+        conn = self._connect(readonly=True)
+        try:
+            count, queued, waiting, failed = conn.execute(
+                "SELECT count(r.verdict_sha256), "
+                f"coalesce(sum(r.requested = 1 AND {_REDETECTION_RUNS_SQL}), 0), "
+                f"coalesce(sum(r.requested = 1 AND NOT {_REDETECTION_RUNS_SQL}), 0), "
+                "count(r.failed_sha256) FROM scene_redetection AS r "
+                "LEFT JOIN jobs AS j ON j.job_key = r.binary_rel || char(0) || ?",
+                (_SCENE_MEDIA_TYPE,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None  # a store from before the table holds no scene state
+        finally:
+            conn.close()
+        if not count and not queued and not waiting and not failed:
+            return None
+        return {
+            "needs_redetection_count": int(count),
+            "redetection_queued_count": int(queued),
+            "redetection_waiting_count": int(waiting),
+            "redetection_failed_count": int(failed),
+        }
+
+    def redetection(self, binary_rel: str) -> dict[str, Any] | None:
+        """The state of the video's waiting re-detection as `status` reports it; None when none waits.
+
+        "queued" while a worker will run it (`_REDETECTION_RUNS_SQL`). Otherwise "waiting", with the job
+        row's state, error and next action as `status` names them for the job; with no row, or a row that
+        ends without the picture stage, the step is to ask again. The request stays stored either way, so
+        the job runs it once the owner clears the row.
+        """
+        conn = self._connect(readonly=True)
+        try:
+            row = conn.execute(
+                f"SELECT j.*, j.id AS job_id, {_REDETECTION_RUNS_SQL} AS runs FROM scene_redetection AS r "
+                "LEFT JOIN jobs AS j ON j.job_key = ? WHERE r.binary_rel = ? AND r.requested = 1",
+                (self._key(binary_rel, _SCENE_MEDIA_TYPE), binary_rel),
+            ).fetchone()
+            # Read apart, so a store that a read-only open has not migrated yet reads as a plain request.
+            request = conn.execute("SELECT * FROM scene_redetection WHERE binary_rel = ?", (binary_rel,)).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        if row["runs"]:
+            # The job id and a pass's range let a request made meanwhile name the job it waits for (D15).
+            return {"state": "queued", "job_id": row["job_id"], "window": _window_of(request)}
+        if row["job_id"] is None:
+            return {"state": "waiting", "job_state": None, "error": None, "next_action": _ASK_AGAIN}
+        shown = _status_job(row)
+        if shown["state"] not in (FAILED, BLOCKED):
+            # The row runs without the picture stage, and the request's one requeue is spent.
+            return {"state": "waiting", "job_state": shown["state"], "error": None, "next_action": _ASK_AGAIN}
+        return {"state": "waiting", "job_state": shown["state"], "error": shown["error"], "next_action": shown["next_action"]}
+
+    def scene_verdicts(self) -> dict[str, str]:
+        """Each video with the "needs re-detection" verdict → the page hash the verdict names."""
+        conn = self._connect(readonly=True)
+        try:
+            rows = conn.execute(
+                "SELECT binary_rel, verdict_sha256 FROM scene_redetection WHERE verdict_sha256 IS NOT NULL"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        finally:
+            conn.close()
+        return {str(row["binary_rel"]): str(row["verdict_sha256"]) for row in rows}
+
+    def requested_redetections(self) -> list[str]:
+        """The videos whose re-detection was asked for and has not finished."""
+        conn = self._connect(readonly=True)
+        try:
+            rows = conn.execute(
+                "SELECT binary_rel FROM scene_redetection WHERE requested = 1 ORDER BY binary_rel"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        finally:
+            conn.close()
+        return [str(row["binary_rel"]) for row in rows]
+
+    def requeue_waiting_redetection(self, binary_path: Path, media_type: str, *, live_jobs: bool = True) -> bool:
+        """Whether a settled claim queues the video's picture stage again for its waiting re-detection (D6).
+
+        True at most once for each request, so a job that cannot run it never loops. With `live_jobs`, a
+        pending or running picture stage of the video, or a result that the parent has yet to settle,
+        runs the request, so this is False. An inline worker passes False: it never claims these rows.
+        """
+        binary_rel = self._relative(binary_path)
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT requested, request_seq, requeued_seq FROM scene_redetection WHERE binary_rel = ?", (binary_rel,)
+            ).fetchone()
+            if row is None or not row["requested"] or row["requeued_seq"] >= row["request_seq"]:
+                return False  # the common case writes nothing
+            live = (
+                " AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.job_key = ? AND ("
+                "(jobs.state IN ('pending', 'running') AND jobs.do_clip = 1) "
+                "OR EXISTS (SELECT 1 FROM media_job_results WHERE media_job_results.job_id = jobs.id)))"
+            )
+            with conn:
+                return conn.execute(
+                    "UPDATE scene_redetection SET requeued_seq = request_seq, updated_at = ? "
+                    "WHERE binary_rel = ? AND requested = 1 AND requeued_seq < request_seq" + (live if live_jobs else ""),
+                    (time.time(), binary_rel, *((self._key(binary_rel, media_type),) if live_jobs else ())),
+                ).rowcount == 1
+        finally:
+            conn.close()
+
     def record_gpu_preflight(self, result: str, reason: str | None, *, serving_worker_cuda_hidden: bool) -> None:
         """Record the preflight verdict ("passed", "failed" or "not tested", and why) and how CUDA is split.
 
@@ -3351,6 +3852,7 @@ class MediaJobStore:
         self,
         *,
         include_failed: bool = False,
+        include_blocked: bool = True,
         binary_path: Path | None = None,
         media_type: str | None = None,
         allow_reconciliation_required: bool = False,
@@ -3358,8 +3860,8 @@ class MediaJobStore:
         conn = self._connect()
         try:
             admitted = self._retry_candidates(
-                conn, include_failed=include_failed, binary_path=binary_path, media_type=media_type,
-                allow_reconciliation_required=allow_reconciliation_required,
+                conn, include_failed=include_failed, include_blocked=include_blocked, binary_path=binary_path,
+                media_type=media_type, allow_reconciliation_required=allow_reconciliation_required,
             )
             if not admitted:
                 return 0
@@ -3397,12 +3899,13 @@ class MediaJobStore:
         conn: sqlite3.Connection,
         *,
         include_failed: bool,
+        include_blocked: bool = True,
         binary_path: Path | None,
         media_type: str | None,
         allow_reconciliation_required: bool,
     ) -> list[tuple[int, str, str | None]]:
         """The rows `retry` resets: its eligibility rule, kept in one place for the reset and for a plan."""
-        states = [BLOCKED]
+        states = [BLOCKED] if include_blocked else []
         if include_failed:
             states.append(FAILED)
         placeholders = ",".join("?" for _ in states)
@@ -4162,6 +4665,10 @@ def tool_status(vault_root: Path | None, *, path: str | None = None) -> dict[str
             result["offload_refusals"], refusal_coverage = media_store.offload_refusals(vault_root, path=path)
             result["media_inventory"] = {"stored_originals": stored_coverage, "offload_refusals": refusal_coverage}
             _add_replica_status(vault_root, result, path)
+    if vault_root is not None and full["available"]:
+        scenes = _scene_status(vault_root, path)
+        if scenes is not None:
+            result["scene_frames"] = scenes
     if vault_root is not None and path is not None:
         from . import media_store, originals
 
@@ -4198,6 +4705,106 @@ def tool_status(vault_root: Path | None, *, path: str | None = None) -> dict[str
             result["counts"] = None
             result["reconciliation_required_count"] = None
     return result
+
+
+def _scene_status(vault_root: Path, path: str | None) -> dict[str, Any] | None:
+    """What `status` says of scene frames: one video's verdict, frames and re-detection, or the vault's summary.
+
+    A video needs re-detection when rebuilding its lost picture vectors met a stored frame time that
+    the video does not show, or when a frame of its current bytes has lost its JPEG; the owner's
+    `redetect-scenes` replaces those frames. A waiting re-detection's state is derived when it is read
+    (`MediaJobStore.redetection`).
+    """
+    store = MediaJobStore(vault_root, create=False)
+    try:
+        if path is None:
+            return store.scene_summary()
+        state = store.scene_state(path)
+        waiting = store.redetection(path) if state is not None and state["requested"] else None
+    except sqlite3.Error:
+        return {"state": "unknown"}
+    lost = _frames_without_picture(vault_root, path)
+    if state is None and lost == []:
+        return None
+    state = state or {"verdict_sha256": None, "requested": False, "failed_sha256": None, "report": None}
+    if waiting is not None:
+        redetection = waiting["state"]
+    elif state["failed_sha256"] is not None:
+        redetection = "failed"  # `last_redetection.reason` says why
+    else:
+        redetection = "finished" if state["report"] else None
+    # A finished re-detection keeps a frame without its JPEG when a page links to it or its time no longer
+    # decodes. Another run would keep it again, so that frame stays named below but asks for nothing.
+    report = state["report"] or {}
+    settled = {*(report.get("linked") or ()), *(report.get("unrepaired") or ())} if report.get("outcome") == "done" else set()
+    out: dict[str, Any] = {
+        "needs_redetection": state["verdict_sha256"] is not None or bool(set(lost or ()) - settled),
+        "redetection": redetection,
+    }
+    if waiting is not None and waiting["state"] == "waiting":
+        out["redetection_wait"] = {key: waiting[key] for key in ("job_state", "error", "next_action")}
+    if lost is None:
+        out["frames_without_picture"] = {"state": "unknown"}
+    elif lost:
+        out["frames_without_picture"] = {"count": len(lost), "names": lost[:_LOST_FRAME_NAMES]}
+    running = report.get("running") if waiting is not None else None
+    if waiting is not None and state.get("window") is not None:
+        out["deeper_pass"] = _pass_progress(vault_root, state, running if isinstance(running, dict) else {})
+    last = {key: value for key, value in report.items() if key != "running"}
+    if last:
+        out["last_redetection"] = last
+    return out
+
+
+def _pass_progress(vault_root: Path, state: dict[str, Any], running: dict[str, Any]) -> dict[str, Any]:
+    """A waiting deeper pass as `status` reports it (D15): its range, step, counts against the reply's bound,
+    and the time so far.
+
+    A store-mode vault run by a media child commits the frames only when the job ends, so its committed
+    count stays 0 until then and `frames_appear` says so.
+    """
+    from . import media_engines
+    from .vault_store import mode as store_mode
+
+    window: SceneWindow = state["window"]
+    started = running.get("started_at")
+    at_end = store_mode.store_mode_active(vault_root) and media_engines.worker_mode() == "process"
+    progress: dict[str, Any] = {
+        "range": {"start_sec": window.start_ms / 1000, "end_sec": window.end_ms / 1000,
+                  "max_gap_secs": window.max_gap_ms / 1000},
+        "step": running.get("step") or "queued",
+        "frames_encoded": state["encoded"],
+        "frames_committed": state["committed"],
+        "most_frames_added": running.get("bound") if running.get("bound") is not None else "unknown",
+        "frames_appear": "at_job_end" if at_end else "per_batch",
+    }
+    if isinstance(started, (int, float)):
+        progress["seconds_so_far"] = round(max(time.time() - started, 0.0), 1)
+    return progress
+
+
+#: How many names of frames without their JPEG one video's `status` lists; `count` gives the whole number.
+_LOST_FRAME_NAMES = 10
+
+
+def _frames_without_picture(vault_root: Path, path: str) -> list[str] | None:
+    """The names of the frames of the video's current bytes whose JPEG is missing, none when `path` is no video;
+    None when the listing cannot be read. A job or `backfill-media` keeps such a page, which still covers its
+    time; only the owner's re-detection replaces it (D5)."""
+    from . import media_processing, originals, scene_frames
+
+    video = Path(vault_root) / path
+    if media_processing.classify_media(video) != _SCENE_MEDIA_TYPE:
+        return []
+    try:
+        current = scene_frames.recorded_video_sha256(vault_root, originals.sidecar_path(video))
+        return [
+            frame.jpg.name
+            for frame in scene_frames.stored_frames(vault_root, video)
+            if not frame.picture and frame.parent_sha256 in (None, current)
+        ]
+    except Exception:  # noqa: BLE001 - a frame listing that cannot be read is unknown, never "no frame lost"
+        return None
 
 
 def _add_replica_status(vault_root: Path, result: dict[str, Any], path: str | None) -> None:

@@ -91,6 +91,8 @@ class ClipIndex:
         self._lock = threading.RLock()
         #: Matrix served or loaded: the use signal the idle reaper watches.
         self._hits = 0
+        #: The row blocks of each file in the last matrix searched (`_rows_of`), with the path list they came from.
+        self._blocks: tuple[list[str], list[str], np.ndarray] | None = None
         self._vec = vecstore.SqliteVecStore("images", "vector", CLIP_DIM, "vec_images")
         self._vec_ready: bool | None = None
         self._vec_quant_synced = False
@@ -282,6 +284,50 @@ class ClipIndex:
             [rel_path] * len(ordered),
             [float(ts) for ts, _ in ordered],
             np.stack([np.asarray(vec, dtype=np.float32) for _, vec in ordered], axis=0),
+            own_epoch,
+            own_gen,
+            own_instance,
+        )
+
+    def add_frames(self, rel_path: str, frames: list[tuple[float, np.ndarray]], mtime: float) -> None:
+        """Store one row per keyframe, replacing rows only at these times; the video's other rows stay.
+
+        A deeper pass stores each batch this way before it commits the batch's frames (D15).
+        """
+        if not frames:
+            return
+        rows = [(rel_path, float(ts), np.asarray(vec, dtype=np.float32).tobytes(), mtime) for ts, vec in frames]
+        conn = self._connect()
+        try:
+            vec_on = vec_gate(self, conn)
+            with conn:
+                self._claim_space(conn)
+                times = [(rel_path, float(ts)) for ts, _vec in frames]
+                if vec_on:
+                    for time_row in times:
+                        self._vec.dual_delete(conn, "file_path = ? AND frame_ts = ?", time_row)
+                conn.executemany("DELETE FROM images WHERE file_path = ? AND frame_ts = ?", times)
+                conn.executemany(
+                    "INSERT INTO images (file_path, frame_ts, vector, file_mtime) VALUES (?, ?, ?, ?)", rows
+                )
+                if vec_on:
+                    for time_row in times:
+                        self._vec.dual_insert(conn, "file_path = ? AND frame_ts = ?", time_row)
+                # The cache splice replaces the video's whole block, so it reads every row the video holds now.
+                held = conn.execute(
+                    "SELECT frame_ts, vector FROM images WHERE file_path = ? AND frame_ts IS NOT NULL "
+                    "ORDER BY frame_ts",
+                    (rel_path,),
+                ).fetchall()
+                sidecar_store.bump_meta(conn, "generation")
+                own_epoch, own_gen, own_instance = sidecar_store.read_meta_token(conn)
+        finally:
+            conn.close()
+        self._patch_cache(
+            rel_path,
+            [rel_path] * len(held),
+            [float(row[0]) for row in held],
+            np.stack([np.frombuffer(row[1], dtype=np.float32) for row in held], axis=0),
             own_epoch,
             own_gen,
             own_instance,
@@ -718,6 +764,23 @@ class ClipIndex:
         band = (alpha, min_population) if 0.0 < alpha < 1.0 else None
         return self._brute_force(query_vec, k, allowed_paths, band)
 
+    def _rows_of(self, paths: list[str], allowed: set[str]) -> np.ndarray:
+        """The rows whose file is in `allowed`, by one mask over the files' row blocks.
+
+        A file's rows sit in one block (`sidecar_store.file_block`), so the test runs once per file, not
+        once per row: a loop per row grows with every stored frame. The blocks are kept for the matrix
+        they were read from, which the held list reference identifies.
+        """
+        blocks = self._blocks
+        if blocks is None or blocks[0] is not paths:
+            column = np.asarray(paths, dtype=object)
+            starts = np.concatenate(([0], np.flatnonzero(column[1:] != column[:-1]) + 1)) if len(paths) else np.zeros(0, np.intp)
+            blocks = (paths, [paths[i] for i in starts], np.diff(np.append(starts, len(paths))))
+            self._blocks = blocks
+        _, files, counts = blocks
+        mask = np.repeat(np.fromiter((path in allowed for path in files), bool, len(files)), counts)
+        return np.flatnonzero(mask)
+
     def _brute_force(
         self,
         query_vec: np.ndarray,
@@ -731,7 +794,7 @@ class ClipIndex:
         scores = matrix @ query_vec.astype(np.float32, copy=False)
         rows = np.arange(len(paths))
         if allowed_paths is not None:
-            rows = np.array([i for i, path in enumerate(paths) if path in allowed_paths], dtype=np.intp)
+            rows = self._rows_of(paths, allowed_paths)
         wanted = min(k, len(rows))
         if wanted <= 0:
             return ClipSearch([], 0, "not_attempted")

@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import (
+    find_types,
     index_paths,
     kbdir,
     picture_terms,
@@ -168,27 +169,33 @@ def current_cursor(record: StoreRecord) -> tuple[int, int] | None:
     rows predate the current picture terms.
     """
     cursor = record.cursor()
-    return cursor if record.picture_terms() == picture_terms.PICTURE_TERMS_VERSION else None
+    # The cursor records the newest picture cut, so that a newer cut calls for one census.
+    return cursor if record.picture_terms() == picture_terms.newest_cut() else None
 
 
-#: Whether the page with these bytes is a picture, per byte hash. A census reads every page's
-#: frontmatter on each query until it finishes, and the same bytes always give the same answer.
-_PICTURED: dict[str, bool] = {}
+#: Per byte hash, whether the page with these bytes is a picture the retired tagger touched, None when it is no
+#: picture. A census reads every page's frontmatter on each query until it finishes, and the same bytes always give
+#: the same answer. The cut itself is not kept: it follows the picture-terms version of the running release.
+_PICTURED: dict[str, bool | None] = {}
 _PICTURED_LIMIT = 65536
 
 
 def _basis(meta: read.PageMeta) -> str:
-    """What a current stamp of this page records: its byte hash, plus the picture-terms version for a picture."""
-    pictured = _PICTURED.get(meta.sha256)
-    if pictured is None:
+    """What a current stamp of this page records: its byte hash, plus the picture cut for a picture."""
+    if meta.sha256 in _PICTURED:
+        pictured = _PICTURED[meta.sha256]
+    else:
         if len(_PICTURED) >= _PICTURED_LIMIT:
             _PICTURED.clear()
         try:
             frontmatter = json.loads(meta.frontmatter_json) if meta.frontmatter_json else None
         except ValueError:
             frontmatter = None
-        pictured = _PICTURED[meta.sha256] = isinstance(frontmatter, dict) and picture_terms.is_picture(frontmatter)
-    return stamp_basis(meta.sha256, picture_terms.PICTURE_TERMS_VERSION if pictured else None)
+        pictured = _PICTURED[meta.sha256] = (
+            find_types.tagger_touched(frontmatter)
+            if isinstance(frontmatter, dict) and picture_terms.is_picture(frontmatter) else None
+        )
+    return stamp_basis(meta.sha256, None if pictured is None else picture_terms.cut_of(tagged=pictured))
 
 
 def proves_page(stamp: StoreStamp | None, meta: read.PageMeta) -> bool:
@@ -470,7 +477,7 @@ def _carry_out(
         for start in range(0, len(drop), PURGES_PER_CALL):
             purged += index.purge_paths_if_present(drop[start : start + PURGES_PER_CALL])
         if plan.cursor is not None:
-            index.set_store_cursor(*plan.cursor, picture_terms=picture_terms.PICTURE_TERMS_VERSION)
+            index.set_store_cursor(*plan.cursor, picture_terms=picture_terms.newest_cut())
     return Drained(
         embedded=embedded,
         purged=purged,

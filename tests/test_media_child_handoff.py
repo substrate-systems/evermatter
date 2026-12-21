@@ -18,7 +18,15 @@ from test_scene_frames import _FakeImg, _scene
 from test_vault_store_media import PICTURE, PICTURE_BYTES, serve_through
 from test_vault_store_projector import NOTES
 
-from evermatter import embeddings, media_bindings, media_engines, media_jobs, media_store, media_worker
+from evermatter import (
+    embeddings,
+    media_bindings,
+    media_engines,
+    media_jobs,
+    media_processing,
+    media_store,
+    media_worker,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import runtime
 from evermatter.vault_store import importer
@@ -58,14 +66,13 @@ def _claimed_video(stored, store_thread, monkeypatch):
     video = jobs.claim_next()
     assert video is not None and video.do_clip
     scene = _scene(12.0)
-    monkeypatch.setattr(
-        embeddings,
-        "embed_video_scenes",
-        lambda _path: (
-            [(scene.rep_ts, np.ones(embeddings.CLIP_DIM, dtype=np.float32))],
-            [(scene, _FakeImg())],
-        ),
-    )
+
+    def embed(_path, *, on_batch=None, **_):
+        batch = [(scene, _FakeImg())]
+        kept = on_batch(batch) if on_batch is not None else [image for _scene, image in batch]
+        return [(scene.rep_ts, np.ones(embeddings.CLIP_DIM, dtype=np.float32))], [(scene, kept[0])]
+
+    monkeypatch.setattr(embeddings, "embed_video_scenes", embed)
     return jobs, video
 
 
@@ -189,6 +196,53 @@ def test_scene_frames_wait_for_the_next_pass_while_the_vault_boundary_stays_busy
 
     assert len(list((stored / VIDEO).parent.glob("scenes.mp4.frames/*.jpg"))) == 1
     assert jobs.pending_result_count() == 0
+
+
+class _FakeClip:
+    def encode(self, images, **_kwargs) -> np.ndarray:
+        return np.ones((len(images), embeddings.CLIP_DIM), dtype=np.float32)
+
+
+def _exact_reads(_path, times, *, landed_out=None, **_kwargs):
+    if landed_out is not None:
+        landed_out.extend(times)
+    return [_FakeImg() for _ in times]
+
+
+def test_a_child_hands_a_deeper_pass_to_the_serving_process_which_ends_the_request(stored, store_thread, monkeypatch):
+    """Catches a pass in a store-mode vault whose reply promises frames per batch that only the serving process
+    commits at the end, or whose frames land while `status` still reports the pass queued."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
+    (stored / VIDEO).write_bytes(b"video")
+    importer.Importer(stored, run=store_thread.run).import_paths([VIDEO])
+    jobs = media_jobs.MediaJobStore(stored)
+    jobs.retire_ocr(stored / VIDEO, "video")
+    times = [12.0, 30.0]
+    monkeypatch.setattr(embeddings, "detect_range_scenes", lambda _path, _start, _end: ([_scene(t) for t in times], times, 60.0))
+    monkeypatch.setattr(embeddings, "_decode_frames_at", _exact_reads)
+    monkeypatch.setattr(embeddings, "get_clip_model", lambda: _FakeClip())
+
+    queued = media_processing.redetect_scenes(stored, stored / VIDEO, window=media_jobs.SceneWindow(0, 40_000, 600_000))
+
+    assert queued.scene_reply["frames_appear"] == "at_job_end" and "when the job ends" in queued.scene_reply["summary"]
+    video = jobs.claim_next()
+    assert video is not None and video.do_clip
+    worker = media_worker.MediaWorker(stored, execution_mode="process")
+    with monkeypatch.context() as child:
+        as_the_child(child)
+        assert worker._process(video).state == media_worker._HANDOFF
+    frames = (stored / VIDEO).parent / "scenes.mp4.frames"
+    assert not list(frames.glob("*.jpg"))
+    running = media_jobs.tool_status(stored, path=VIDEO)["scene_frames"]["deeper_pass"]
+    assert (running["frames_encoded"], running["frames_committed"], running["frames_appear"]) == (2, 0, "at_job_end")
+
+    worker._drain_parent_results()
+    worker._handoff_thread.join(60)
+
+    assert len(list(frames.glob("*.jpg"))) == 2
+    status = media_jobs.tool_status(stored, path=VIDEO)["scene_frames"]
+    assert status["redetection"] == "finished" and status["last_redetection"]["added"] == 2
 
 
 def test_a_child_keeps_a_videos_stale_extraction_outcome_and_records_no_frames(stored, store_thread, monkeypatch):

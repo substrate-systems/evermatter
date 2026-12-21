@@ -74,7 +74,14 @@ class SemanticParentIndexState:
 
     @property
     def occurrences(self) -> tuple[semantic_units.StructuralOccurrence, ...]:
-        return semantic_units.structural_occurrences(self.candidates) if self.candidates else ()
+        """The occurrences the text-vector index encodes: none for a scene frame without text.
+
+        Only the vector index reads them (unit vectors, their rows and coverage), so a frame without text
+        publishes as a parent with no occurrences; its lexical unit rows come from `candidates` and stay.
+        """
+        if not self.candidates or frame_without_text(self.frontmatter, self.body):
+            return ()
+        return semantic_units.structural_occurrences(self.candidates)
 
     @property
     def instance_id(self) -> str | None:
@@ -493,6 +500,21 @@ def bind_stored_unit_refs(
             )
         bound[path] = replace(document, units=units)
     return bound
+
+
+def frame_without_text(frontmatter: Mapping[str, Any], body: str) -> bool:
+    """Whether a page is a scene frame whose OCR found no text: its extracted text is only the placeholder.
+
+    Its text vectors would hold the placeholder and page furniture, so neither its chunks
+    (`embeddings._chunks_for_page`) nor its occurrences get one; picture search, the lexical lanes and the
+    video's speech still find the frame (keep-every-slide-change D4). A frame whose words all fell under
+    the confidence floor holds empty text instead, and keeps its vectors.
+    """
+    from . import extract, preserve
+
+    if not (frontmatter or {}).get("parent_media"):
+        return False
+    return preserve.extracted_text(body or "").strip() == extract.NO_TEXT_DETECTED
 
 
 def current_parent_index_state(

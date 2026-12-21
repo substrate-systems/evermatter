@@ -3922,6 +3922,51 @@ def test_an_offload_waits_with_no_attempt_spent_while_a_hydration_holds_the_capa
     assert originals.original_state(vault, path).state == "cached"
 
 
+@pytest.mark.parametrize("answers_late", [True, False])
+def test_an_offload_waits_for_a_store_that_misses_its_deadline_and_fails_on_a_store_fault(
+    vault: Path, selected_store, monkeypatch, answers_late
+):
+    """Catches a slow store that fails a frame's offload, and a wait on every unavailable store, which would also
+    hold a job for good on a store that can never work."""
+    import os
+    import time
+
+    from evermatter import media_jobs, media_store, media_worker
+
+    path = _preserved(vault)
+    ledger = media_jobs.MediaJobStore(vault)
+    real = media_store._offload_member
+    late = media_store.StoreReadTimedOut() if answers_late else media_store.MediaStoreError(
+        "MEDIA_STORE_UNAVAILABLE", "no media store is configured for this vault"
+    )
+    calls = []
+
+    def first_call_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise late
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(media_store, "_offload_member", first_call_fails)
+
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+
+    row = ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE)
+    shown = next(job for job in media_jobs.status(vault)["jobs"] if job["id"] == row.id)
+    if not answers_late:
+        assert row.state == media_jobs.FAILED and "no media store is configured" in shown["error"]
+        return
+    assert row.state == media_jobs.PENDING and row.attempts == 0
+    assert shown["state"] == media_jobs.PENDING
+    assert shown["error"] == "waiting for the media store: MEDIA_STORE_UNAVAILABLE: the replica store operation exceeded its deadline"
+    with sqlite3.connect(ledger.path) as connection:
+        connection.execute("UPDATE jobs SET retry_at = ? WHERE id = ?", (time.time() - 1, row.id))
+
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+
+    assert originals.original_state(vault, path).state == "cached"
+
+
 def test_a_busy_capacity_keeps_the_offload_of_a_row_whose_other_stages_ran(vault: Path, selected_store):
     """Catches a busy capacity that fails a row from before offload had rows of its own, after its other stages ran."""
     import os

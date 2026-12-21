@@ -2255,15 +2255,22 @@ def drop_media_residue(vault_root: Path, removed_rel_paths: list[str]) -> None:
 
     A removed video drops its scene-frame derivatives: clear_scene_frames deletes the
     `<video>.frames/` jpg+sidecar pairs and their rows (recursive, idempotent). No-op (guarded
-    inside clear_scene_frames) when the video never had persisted frames. Each step is
+    inside clear_scene_frames) when the video never had persisted frames. It also drops the
+    video's scene state, so no request waits for a job that cannot run. Each step is
     best-effort: the removal it follows already happened.
     """
-    from . import media_previews, media_types, scene_frames
+    from . import media_jobs, media_previews, media_types, scene_frames
 
     try:
         media_previews.retire(vault_root, removed_rel_paths)
     except Exception as error:  # noqa: BLE001 - preview cleanup is best-effort
         log.warning("preview cleanup deferred (%s)", type(error).__name__)
+    videos = [rel for rel in removed_rel_paths if media_types.media_type_for(rel) == "video"]
+    if videos and media_jobs.job_store_path(vault_root).is_file():
+        try:
+            media_jobs.MediaJobStore(vault_root).drop_scene_state(videos)
+        except Exception:  # noqa: BLE001 - scene state cleanup is best-effort
+            log.warning("scene state cleanup failed", exc_info=True)
     for rel in removed_rel_paths:
         media_type = media_types.media_type_for(rel)
         if media_type in {"audio", "video"}:

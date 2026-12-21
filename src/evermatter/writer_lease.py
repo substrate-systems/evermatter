@@ -74,6 +74,7 @@ from .mutation_lock import _release_os_lock as _release_owner_lock
 from .mutation_lock import _try_os_lock as _try_owner_lock
 from .mutation_terminal import (
     _DERIVED_COMPONENT_NAMES,
+    MEDIA_QUEUE_ONLY_OPERATIONS,
     LeafWarning,
     ResponseDetail,
     _CanonicalRequestReplay,
@@ -8223,7 +8224,9 @@ class LeaseManager:
                             ),
                             gate_context,
                         )
-                    if command.name == "process_media" and kwargs.get("paths") is not None:
+                    if command.name == "process_media" and (
+                        kwargs.get("paths") is not None or kwargs.get("operation") in MEDIA_QUEUE_ONLY_OPERATIONS
+                    ):
                         terminal = settled_media_terminal(
                             leaf_result,
                             request_id=request_id,

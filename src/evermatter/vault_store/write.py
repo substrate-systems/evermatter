@@ -451,8 +451,8 @@ def _record_bytes(values: Iterable[Any]) -> int:
 def _lexical_allocation_bytes(rows: lexstore.PageRows | None) -> int:
     if rows is None:
         return 0
-    documents = (rows.stemmed, rows.title_stemmed, *(unit.stemmed for unit in rows.units))
-    columns = (rows.title_lower, rows.body_lower)
+    documents = (rows.stemmed, rows.generated, rows.title_stemmed, *(unit.stemmed for unit in rows.units))
+    columns = (rows.title_lower, rows.body_lower, rows.generated_lower)
     units = (rows.columns, *(unit.columns for unit in rows.units))
     structure_size = len((rows.structure_json or "").encode())
     records = sum(_record_bytes(unit.values()) for unit in units) + structure_size
@@ -534,21 +534,27 @@ def _source_fts_delete_bytes(
         return 0, 0
     postings = 0
     scrub_bytes = 0
+    # A store before its schema-24 pass has no tag paragraph columns (`lexstore.has_generated_field`).
+    generated = ", f.c1, t.c2" if lexstore.has_generated_field(tx) else ", NULL, NULL"
     for start in range(0, len(sources), read.KEYS_PER_QUERY):
         batch = sources[start : start + read.KEYS_PER_QUERY]
         within = ", ".join("?" * len(batch))
         columns = tx.execute(
-            f"SELECT f.c0, t.c0, t.c1 FROM {lexstore.lexical_source(tx, 'pages')} p "
+            f"SELECT f.c0, t.c0, t.c1{generated} FROM {lexstore.lexical_source(tx, 'pages')} p "
             "LEFT JOIN fts_content f ON f.id = p.rowid "
             "LEFT JOIN tri_content t ON t.id = p.rowid "
             f"WHERE p.path IN ({within})", batch,
         )
-        for words, title, body in columns:
+        for words, title, body, tag_words, tag_text in columns:
             postings += _fts_posting_bytes(words or "", trigram=False)
+            postings += _fts_posting_bytes(tag_words or "", trigram=False)
             postings += _fts_posting_bytes(title or "", trigram=True)
             postings += _fts_posting_bytes(body or "", trigram=True)
+            postings += _fts_posting_bytes(tag_text or "", trigram=True)
             if scrub:
-                scrub_bytes += sum(len(text.encode()) for text in (words, title, body) if text)
+                scrub_bytes += sum(
+                    len(text.encode()) for text in (words, tag_words, title, body, tag_text) if text
+                )
         for (words,) in tx.execute(
             f"SELECT f.c0 FROM {lexstore.lexical_source(tx, 'semantic_units')} u "
             "JOIN unit_fts_content f ON f.id = u.rowid "

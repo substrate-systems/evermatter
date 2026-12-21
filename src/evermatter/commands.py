@@ -23,6 +23,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import mimetypes
 import os
 import re
@@ -3161,6 +3162,8 @@ def op_find(
         {superseded, tension}, embeddings_available, truncation}}. `semantic_units`
         groups bounded citable units under one parent context; `semantic_blocks`
         is a bounded compatibility projection from those same rich units.
+        A search restricted to pictures, by a file type filter or by people, returns the envelope
+        {"hits": [...], "picture_search": true}.
         With detail="compact": each hit is the routing stub described under
         `detail` (a short `excerpt`, no signals) — same paths, same order.
         With include_timings on: {"hits": [...], ["pack": {...},]
@@ -3307,6 +3310,7 @@ def op_find(
     failed: list[str] = []
     dimension_check: dict[str, int] = {}
     partial_coverage: list[str] = []
+    picture_search: list[bool] = []
     dimension_groups: list[dimension_display_module.GroupRequest] = []
     group_blocks: list[dict[str, Any]] | None = None
     projected_continuation: str | None = None
@@ -3403,6 +3407,7 @@ def op_find(
                     dimension_check_out=dimension_check,
                     dimension_groups_out=dimension_groups,
                     partial_coverage_out=partial_coverage,
+                    picture_search_out=picture_search,
                 )
         # Values of small datasets are a separate lane that `find` does not run. It answers an
         # unfiltered text query, and `annotate_hits` below releases its hits only at full level.
@@ -3669,17 +3674,22 @@ def op_find(
         and group_blocks is None
         and registry_lag is None
     ):
-        if not pack and referents is None:
+        if not pack and referents is None and not picture_search:
             return hit_dicts
         out = {"hits": hit_dicts}
         if pack:
             out["pack"] = pack_obj
         if referents is not None:
             out["referents"] = referents
+        if picture_search:
+            out["picture_search"] = True
         return out
     out: dict = {"hits": hit_dicts}
     if pack:
         out["pack"] = pack_obj
+    if picture_search:
+        # A video hit's next action centers on the picture match (`read_next_action.moment_window`).
+        out["picture_search"] = True
     if timings_dict is not None:
         out["timings"] = timings_dict
     if timings_suppressed is not None:
@@ -7460,6 +7470,12 @@ def op_get_video_frames(
         dedup_dropped, max_frames_effective, max_side_effective, and
         not_shown when the call's byte limit left frames out} followed by
         one JPEG image content block per frame in `frames[].index` order.
+        A read with start_sec or end_sec adds `spoken`, the transcript lines
+        said in the window [{timestamp_sec, speaker?, text}], at most 2,000
+        characters (`spoken_truncated` marks a cut), or `spoken_unavailable`
+        (untimed, no_transcript, unreadable, or a processing state such as
+        pending) when there are none; a reader who may not see the video's
+        whole page gets neither.
 
     Errors:
         INVALID_PATH (escapes vault or empty); NOT_FOUND (no such file);
@@ -7526,6 +7542,9 @@ def _video_frames_result(
                    f"This is the frame on screen at {result.requested_sec:g} s. It appeared at {shown:g} s "
                    "and stays on screen until the next frame.")
         meta = {"outcome": outcome, **meta}
+    if (start_sec is not None or end_sec is not None) and at_sec is None and not cloud_cell_module.cloud_mode_enabled():
+        # A Cloud cell's speech has its own contract, so its video read stays as it was.
+        meta.update(_spoken_in_window(vault_root, result.path, start_sec, end_sec))
     if result.not_shown:
         # Left out at the call's byte limit, in time order: a window that starts at the first one shows them.
         meta["not_shown"] = list(result.not_shown)
@@ -7541,6 +7560,79 @@ def _video_frames_result(
         + [fastmcp_types.Image(data=f.jpeg, format="jpeg").to_image_content() for f in result.frames],
         structured_content=meta,
     )
+
+
+#: The most characters of speech a windowed video read returns (keep-every-slide-change D2).
+SPOKEN_MAX_CHARS = 2000
+
+
+def _spoken_in_window(
+    vault_root: Path, video: str, start_sec: float | None, end_sec: float | None,
+) -> dict[str, Any]:
+    """`spoken`, the timed transcript lines of a video's page in a read's window, or `spoken_unavailable` and why.
+
+    Only a reader that the page releases in full gets either field, so a lower release never shows whether a
+    transcript exists. The lines come through the page reader that `read_memory` uses: it releases the page,
+    withholds its carriers, reads its part pages and records the read. A line is in the window when it starts in
+    [start_sec, end_sec), and the line in progress at the start comes first. Lines carry no end time, so the line in
+    progress is the last one that started before the window.
+    """
+    from . import extraction_parts, media_store, originals, semantic_segments, transcript_passages
+
+    page = originals.sidecar_key(video)
+    if egress_module.release_level_for(vault_root, page, record=False) != egress_module.LEVEL_FULL:
+        return {}
+    state = media_store.processing_status(vault_root, path=video)[0][0].get("processing_state")
+    if state != "completed":
+        # `unknown` names no unfinished processing: the page holds no transcript.
+        return {"spoken_unavailable": "no_transcript" if state in (None, "unknown") else str(state)}
+    low, high = start_sec or 0.0, math.inf if end_sec is None else end_sec
+    lines: list[semantic_segments.TimedLine] = []
+    in_progress: semantic_segments.TimedLine | None = None
+    timed = False
+    offset: int | None = 0
+    try:
+        while offset is not None:
+            read = read_memory_stored(vault_root, page, offset=offset)
+            window = read.get("window")
+            # A page within one window comes back whole, as a page read returns it.
+            body = read.get("body") or ""
+            fields = read.get("frontmatter")
+            if not window and extraction_parts.count_of(fields if isinstance(fields, dict) else {}) > 1:
+                # The reader served the first part alone (the page changed meanwhile, or its file is not readable
+                # here), so the later parts' lines are unknown, never absent.
+                return {"spoken_unavailable": "unreadable"}
+            text = body if window else transcript_passages.source_text(body, media_sidecar=True)
+            offset = window["next_offset"] if window else None
+            for line in semantic_segments.parse_timed_lines(text):
+                timed = True
+                if line.ts >= high:
+                    offset = None
+                    break
+                if line.ts < low:
+                    in_progress = line
+                elif not lines and line.ts > low and in_progress is not None:
+                    lines += [in_progress, line]
+                else:
+                    lines.append(line)
+    except (OSError, ValueError):
+        # A missing part, or a page that changed during the read: the speech is unknown, never empty.
+        log.warning("spoken lines unavailable for %s", page, exc_info=True)
+        return {"spoken_unavailable": "unreadable"}
+    if not timed:
+        return {"spoken_unavailable": "untimed"}
+    if not lines and in_progress is not None:
+        lines = [in_progress]
+    spoken: list[dict[str, Any]] = []
+    room = SPOKEN_MAX_CHARS
+    for line in lines:
+        text = line.text[:room]
+        spoken.append({"timestamp_sec": line.ts, **({"speaker": line.speaker} if line.speaker else {}), "text": text})
+        room -= len(text)
+        if room <= 0:
+            break
+    cut = sum(len(item["text"]) for item in spoken) < sum(len(line.text) for line in lines)
+    return {"spoken": spoken, **({"spoken_truncated": True} if cut else {})}
 
 
 # ----- product command wrappers: public surface over canonical leaves -----
@@ -11926,7 +12018,7 @@ def op_transfer_artifact(
 
 
 ProcessMediaOperation = Literal[
-    "process", "status", "retry", "reprocess", "replicate", "attach-speech", "rename-speakers", "attach-readings"
+    "process", "status", "retry", "reprocess", "replicate", "attach-speech", "rename-speakers", "attach-readings", "redetect-scenes"
 ]
 
 
@@ -11953,6 +12045,9 @@ def op_process_media(
     readings: readings_schema_module.Readings = (),
     retract: readings_schema_module.Retract = (),
     reader: readings_schema_module.Reader | None = None,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
+    max_gap_secs: float | None = None,
 ) -> dict:
     """Check governed media; retry after remediation; extract again; replicate originals; attach speech or readings.
 
@@ -11970,6 +12065,10 @@ def op_process_media(
     Attach-readings saves text that a client or a person read in regions of one image, with the original's
     SHA-256 and size; search finds it beside the text, and no longer the OCR words it covers. A reading revises an earlier
     one by id, and retract withdraws readings from search while the page keeps them.
+    Redetect-scenes queues a new scene detection of stored videos with the current settings: frames at
+    detected times stay, the other scenes gain frames, and unmatched frames that no page links to move to the trash.
+    Redetect-scenes with `start_sec` and `end_sec` is a deeper pass over that range of one video, for a user who
+    asks to look closer: it adds frames and removes none. Its reply states the cost; relay it.
 
     Args:
         path: Governed KB media path; omit for bounded all-media work. Attach-speech and rename-speakers take one recording.
@@ -11994,6 +12093,9 @@ def op_process_media(
         readings: Attach-readings: text read from regions of the image.
         retract: Attach-readings: ids of readings to withdraw from search.
         reader: Attach-readings: client or person.
+        start_sec: Redetect-scenes deeper pass: where the range starts, in seconds. Needs end_sec.
+        end_sec: Redetect-scenes deeper pass: where the range ends, in seconds.
+        max_gap_secs: Redetect-scenes deeper pass: the longest stretch without a frame, 4 to 600; default 10.
     """
     from . import due_state as due_state_module
     from . import media_processing
@@ -12038,6 +12140,11 @@ def op_process_media(
     # One route per declaration: a set is `languages`, never a list in `language`.
     if language is not None and LANGUAGE_SET_SEPARATOR in language:
         raise OpError("INVALID_LANGUAGE", "language takes one code; give two or more codes as languages")
+    window = _deeper_pass_window(operation, path, paths, start_sec, end_sec, max_gap_secs)
+    if operation == "redetect-scenes":
+        if path is None and paths is None:
+            raise OpError("MEDIA_PATH_REQUIRED", "redetect-scenes needs the path or paths of the videos to detect again")
+        _require_scene_redetection(vault_root)
     try:
         language, mode = media_processing.declared_language(language, multilingual, languages)
     except media_processing.MediaProcessingError as error:
@@ -12073,11 +12180,95 @@ def op_process_media(
             multilingual=multilingual,
             diarize=diarize,
             tracks=declared,
+            window=window,
         )
     # `retry` re-enqueues in the machine-local job store and commits nothing, so
     # the commit gate inside the carrier keeps it silent — that is the contract,
     # not an omission.
     return _carrying_batch_advisories(vault_root, result)
+
+
+def _deeper_pass_window(
+    operation: str,
+    path: str | None,
+    paths: list[str] | None,
+    start_sec: float | None,
+    end_sec: float | None,
+    max_gap_secs: float | None,
+) -> Any:
+    """The deeper pass's range and gap that a request names (D15); None for a request without one.
+
+    Refused before anything is queued: a field outside re-detection, a pass over more than one video,
+    a range without both ends or whose start is not before its end, and a gap outside its bounds.
+    """
+    from . import embeddings, media_jobs
+    from .cli_ops import OpError
+
+    if start_sec is None and end_sec is None and max_gap_secs is None:
+        return None
+    if operation != "redetect-scenes":
+        raise OpError("DEEPER_PASS_NOT_APPLICABLE", "start_sec, end_sec and max_gap_secs apply to redetect-scenes only")
+    if paths is not None:
+        raise OpError("DEEPER_PASS_ONE_VIDEO", "a deeper pass names one video; give it in path, not paths")
+    if start_sec is None or end_sec is None:
+        raise OpError("DEEPER_PASS_RANGE_REQUIRED", "a deeper pass needs its range; name both start_sec and end_sec")
+    values = (start_sec, end_sec, max_gap_secs if max_gap_secs is not None else embeddings.DEEPER_PASS_GAP_SECS)
+    if not all(math.isfinite(value) for value in values) or start_sec < 0:
+        raise OpError("DEEPER_PASS_RANGE_INVALID", f"start_sec {start_sec:g} and end_sec {end_sec:g} must be times in the video")
+    if start_sec >= end_sec:
+        raise OpError(
+            "DEEPER_PASS_RANGE_INVALID",
+            f"start_sec {start_sec:g} is not before end_sec {end_sec:g}; give a start before the end",
+        )
+    low, high = embeddings.DEEPER_PASS_GAP_RANGE
+    if not low <= values[2] <= high:
+        raise OpError(
+            "DEEPER_PASS_GAP_INVALID",
+            f"max_gap_secs takes {low:g} to {high:g} seconds; {low:g} is the smallest gap, one minimum scene length",
+        )
+    if path is None:
+        raise OpError("MEDIA_PATH_REQUIRED", "a deeper pass needs the path of one video")
+    return media_jobs.SceneWindow(round(start_sec * 1000), round(end_sec * 1000), round(values[2] * 1000))
+
+
+def _require_scene_redetection(vault_root: Path) -> None:
+    """Refuse re-detection, before anything is queued, where no job could run it (keep-every-slide-change D6)."""
+    from . import embeddings, scene_frames
+    from .cli_ops import OpError
+
+    if not scene_frames.scene_frames_enabled():
+        raise OpError(
+            "SCENE_FRAMES_OFF",
+            "scene frames are off, so no video has scenes to detect again; set EVERMATTER_VIDEO_SCENE_FRAMES=1 "
+            "and restart the service, then ask again",
+        )
+    if not embeddings.clip_enabled():
+        raise OpError(
+            "PICTURE_SEARCH_OFF",
+            "picture search is off, and re-detection runs in its step; unset EVERMATTER_DISABLE_CLIP and restart "
+            "the service, then ask again",
+        )
+    from .governance import store as governance_store
+
+    try:
+        capacity = scene_frames.picture_sample_capacity(vault_root, strict=True)
+    except governance_store.GovernanceStoreUnreadable as error:
+        then = (
+            "ask again in a moment"
+            if isinstance(error, governance_store.GovernanceStoreContended)
+            else "make the vault's governance store readable by this release, then ask again"
+        )
+        raise OpError(
+            "GOVERNANCE_STORE_UNREADABLE",
+            "this vault's governance store could not be read, so re-detection cannot tell whether a scene frame "
+            f"can be removed; its stored frames are unchanged; {then}",
+        ) from None
+    if capacity is not None:
+        raise OpError(
+            "SCENE_REDETECTION_UNSUPPORTED",
+            "this vault's catalog cannot remove a scene frame yet, so it cannot re-detect a video; "
+            "its stored frames are unchanged",
+        )
 
 
 def _declared_tracks(operation: str, path: str | None, tracks: object) -> tuple[Any, ...] | None:
@@ -12264,6 +12455,7 @@ def _process_media(
     multilingual: bool = False,
     diarize: bool | None = None,
     tracks: tuple[Any, ...] | None = None,
+    window: Any = None,
 ) -> dict:
     from . import index_sync, media_jobs
     from .cli_ops import OpError
@@ -12395,12 +12587,16 @@ def _process_media(
             except FileNotFoundError:
                 return failure_row(relative, "MEDIA_NOT_FOUND")
             state = media_jobs.tool_job_state(vault_root, result.state, result.job_id)
-            terminal_row = terminal_job_row(relative, state)
+            # A waiting re-detection stays stored on its stopped job, so its row says why it waits, not that it failed.
+            terminal_row = terminal_job_row(relative, state) if result.waits is None else None
             if terminal_row is not None:
                 return terminal_row
             row: dict[str, object] = {
                 "path": relative,
-                "outcome": mutation_terminal_module.MEDIA_OUTCOMES[operation],
+                "outcome": (
+                    mutation_terminal_module.MEDIA_OUTCOMES[operation] if result.waits is None
+                    else mutation_terminal_module.MEDIA_WAITING
+                ),
                 "state": state,
                 "media_type": result.media_type,
                 "sidecar_path": result.sidecar_path.relative_to(vault_root).as_posix(),
@@ -12409,6 +12605,12 @@ def _process_media(
             }
             if result.document_container is not None:
                 row["document_container"] = result.document_container
+            if result.reran:
+                row["reran"] = list(result.reran)
+            if result.waits is not None:
+                row["waits"] = result.waits
+            if result.scene_reply is not None:
+                row["scene_reply"] = result.scene_reply
             return row
 
         results: list[dict[str, object]] = []
@@ -12488,7 +12690,9 @@ def _process_media(
     try:
         result = _run_media_operation(
             vault_root, binary, operation, language, multilingual, _commit_guard, diarize=diarize,
-            tracks=tracks,
+            tracks=tracks, window=window,
+            # Re-detection only queues a job, as in the multi-path call; other single paths keep their commit hold.
+            queue_guard=_queue_guard if operation in mutation_terminal_module.MEDIA_QUEUE_ONLY_OPERATIONS else None,
         )
     except media_processing.MediaProcessingError as exc:
         raise OpError(exc.code, exc.reason) from exc
@@ -12505,6 +12709,12 @@ def _process_media(
     }
     if result.document_container is not None:
         payload["document_container"] = result.document_container
+    if result.reran:
+        payload["reran"] = list(result.reran)
+    if result.waits is not None:
+        payload["waits"] = result.waits
+    if result.scene_reply is not None:
+        payload["scene_reply"] = result.scene_reply
     if operation in mutation_terminal_module.MEDIA_REQUEUE_OPERATIONS:
         payload["requeued"] = result.requeued
     payload["index_refreshed"] = 0
@@ -12514,11 +12724,11 @@ def _process_media(
 
 def _run_media_operation(
     vault_root: Path, binary: Path, operation: str, language, multilingual: bool, commit_guard,
-    *, queue_guard=None, diarize: bool | None = None, tracks=None,
+    *, queue_guard=None, diarize: bool | None = None, tracks=None, window=None,
 ):
     """Run one explicit media operation on one governed binary.
 
-    `queue_guard` (reprocess only) is the hold for queueing that commits no sidecar; see `reconcile_media`.
+    `queue_guard` (reprocess and redetect-scenes) is the hold for queueing that commits no sidecar; see `reconcile_media`.
     `tracks` is a declaration that `speech_tracks.declaration` has read; one the Source already records asks for nothing.
     """
     from . import document_containers, media_processing
@@ -12530,9 +12740,15 @@ def _run_media_operation(
             raise media_processing.MediaProcessingError(
                 "TRACKS_NOT_APPLICABLE", "a declaration of tracks applies to audio and video only"
             )
+        if operation == "redetect-scenes":
+            raise media_processing.MediaProcessingError("UNSUPPORTED_MEDIA", "scene re-detection applies to videos only")
         if language is not None or multilingual or operation == "reprocess":
             raise media_processing.MediaProcessingError("UNSUPPORTED_MEDIA", "process or retry the container; reprocess individual document payloads without a language option")
         return media_processing.process_container(vault_root, binary, retry=operation == "retry", commit_guard=commit_guard)
+    if operation == "redetect-scenes":
+        return media_processing.redetect_scenes(
+            vault_root, binary, queue_guard=queue_guard if queue_guard is not None else commit_guard, window=window
+        )
     tracks = media_processing.unapplied_tracks(vault_root, binary, tracks)
     if operation == "process" and (language is not None or multilingual or diarize is not None or tracks is not None):
         return media_processing.process_declared_media(
@@ -17876,7 +18092,7 @@ def validate_process_media_operation(operation: Any) -> None:
         raise OpError(
             "INVALID_MEDIA_OPERATION",
             "process_media operation must be process, status, retry, reprocess, replicate, attach-speech, "
-            "rename-speakers, or attach-readings",
+            "rename-speakers, attach-readings, or redetect-scenes",
         )
 
 

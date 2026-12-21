@@ -42,12 +42,24 @@ Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed 
 
 ### Requirement: A Video Hit Opens At Its Moment
 
-When a video hit carries a matched time, its next action's `read_media` call SHALL hold a window of 15 seconds each side of that time, starting no earlier than 0, and SHALL ask for at most 4 frames. The matched time SHALL be `transcript_match_at`, else `clip_match_at`, else `scene_match_at`. A hit without a matched time SHALL keep the call without a window. The move's text SHALL tell the agent to window another video hit the same way.
+A video hit's next action SHALL call `read_media` with a window of 15 seconds each side of its matched time, from no earlier than 0, and at most 4 frames. The matched time SHALL be `transcript_match_at`, else `clip_match_at`, else `scene_match_at`. A picture-restricted search SHALL carry `picture_search: true`, which puts `clip_match_at` first. A hit without a matched time SHALL keep the plain call. The text SHALL tell the agent to window other video hits too.
 
 #### Scenario: An agent hears the matched words
 
 - **WHEN** a search returns a video hit with `transcript_match_at` 12:30 and `scene_match_at` 13:10, the nearest stored frame
 - **THEN** the next action calls `read_media` for that video with `start_sec` 735, `end_sec` 765 and `max_frames` 4
+
+#### Scenario: A picture search opens at the picture match
+
+- **WHEN** a search restricted to video returns a hit with `clip_match_at` 31:40 and `transcript_match_at` 12:30
+- **THEN** the result carries `picture_search: true`
+- **AND** the next action's window runs from `start_sec` 1885 to `end_sec` 1915
+
+#### Scenario: A search without the restriction carries no marker
+
+- **WHEN** a search without a picture restriction returns a hit with `clip_match_at` 31:40 and `transcript_match_at` 12:30
+- **THEN** the result holds no `picture_search` field
+- **AND** the next action's window runs from `start_sec` 735 to `end_sec` 765
 
 #### Scenario: A frame match opens at its frame
 

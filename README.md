@@ -611,6 +611,12 @@ The server reads environment variables or a `.env` file. The main ones are:
 | `EVERMATTER_VIDEO_SCENE_THRESHOLD` | Scene-boundary hash threshold in bits, 1 to 64 (default 10). Config file key: `video_scene_threshold`. |
 | `EVERMATTER_VIDEO_SCENE_HIST_THRESHOLD` | Scene-boundary brightness-histogram threshold, 0 to 2 (default 0.35). Config file key: `video_scene_hist_threshold`. |
 | `EVERMATTER_VIDEO_SCENE_MIN_SECS` | Minimum scene duration in seconds; closer boundaries merge (default 4). Config file key: `video_scene_min_secs`. |
+| `EVERMATTER_VIDEO_SCENE_MAX_FRAMES` | The ceiling: the most frames one video keeps, detected, gap and deeper-pass frames together, from 40 to 20,000 (default 1,000). A value outside that range reads as the default. A keyframe cap above it raises it. Config file key: `video_scene_max_frames`. |
+| `EVERMATTER_VIDEO_SCENE_FRAMES_PER_MINUTE` | Detected scenes a video keeps per minute of its length, up to the ceiling: a number from 0.5 to 15 (default 2). A value outside that range reads as the default. Config file key: `video_scene_frames_per_minute`. |
+| `EVERMATTER_VIDEO_SCENE_TILE_GRID` | Tiles on each side of the picture that scene detection compares, so a change inside a small box starts a scene: 1 to 8 (default 4). 1 turns the tile rule off. Config file key: `video_scene_tile_grid`. |
+| `EVERMATTER_VIDEO_SCENE_TILE_THRESHOLD` | The change of one tile, from 0 to 1, that starts a scene: 0.01 to 1 (default 0.08). Config file key: `video_scene_tile_threshold`. |
+| `EVERMATTER_VIDEO_SCENE_TILE_STILL_STEPS` | The still steps a tile needs before its change starts a scene, so steady motion never does: 1 to 8 (default 3). Config file key: `video_scene_tile_still_steps`. |
+| `EVERMATTER_VIDEO_SCENE_MAX_GAP_SECS` | The longest stretch of a video without a frame, in seconds: 0 turns gap frames off, else 15 to 3,600 (default 60). A video gets at most 60 gap frames. Config file key: `video_scene_max_gap_secs`. |
 | `EVERMATTER_SEMANTIC_SEGMENTS` | Set to enable timed transcripts + semantic segment retrieval for audio/video (default off). |
 | `EVERMATTER_WHISPER_MODEL` | faster-whisper model size for ASR, such as `base` or `small`. |
 | `EVERMATTER_ASR_BACKEND` | ASR engine: `mlx` (Apple Silicon Metal GPU, needs the `media-mlx` extra) or `faster-whisper` (CUDA/CPU). Default auto-selects MLX on Apple Silicon, else faster-whisper. |

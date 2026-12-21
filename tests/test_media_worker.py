@@ -2315,7 +2315,7 @@ def test_scene_frames_are_findable_after_commit_and_index_with_no_boundary_held(
     monkeypatch.setattr(
         embeddings,
         "embed_video_scenes",
-        lambda _path: (
+        lambda _path, **_: (
             [(scene.rep_ts, np.ones(embeddings.CLIP_DIM, dtype=np.float32))],
             [(scene, _FakeImg())],
         ),
@@ -2354,7 +2354,7 @@ def test_parent_media_change_during_clip_compute_skips_stale_index_and_scenes(
     manager = _RecordingMutationManager(vault)
     worker = media_worker.MediaWorker(vault, execution_mode="inline")
 
-    def embed_then_replace(_path):
+    def embed_then_replace(_path, **_):
         assert manager.depth == 0
         binary.write_bytes(b"replacement-video-with-new-identity")
         return (

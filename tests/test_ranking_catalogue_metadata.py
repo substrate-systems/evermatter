@@ -654,11 +654,13 @@ def test_keyword_group_sources_keep_exhaustive_frame_precedence(
 
     assert actual == expected
     assert actual[0]["path"] == parent
-    assert actual[0]["scene_match_at"] == ("0:05" if parent_first else "1:15")
+    # The matched frame that holds every query word wins over the time the parent's text gives (D10).
+    assert actual[0]["scene_match_at"] == "1:15"
     assert ("parent text" if parent_first else "first child excerpt") in actual[0]["excerpt"]
-    assert reads.count == (1 if parent_first else 3), reads.report()
+    # The shown frame lends its page, so the matched frame's page is read even when the parent has a time (D10).
+    assert reads.count == (2 if parent_first else 3), reads.report()
     assert {Path(path).relative_to(vault).as_posix() for path, _caller in reads.read} == (
-        {parent} if parent_first else {parent, first, later}
+        {parent, later} if parent_first else {parent, first, later}
     )
 
 

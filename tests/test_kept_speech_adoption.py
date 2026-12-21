@@ -488,7 +488,7 @@ def test_with_the_speech_engine_on_a_kept_recording_queues_no_speech_job_and_a_k
     _stage(vault, video, video_page)
     monkeypatch.setattr(extract, "extract_text", lambda *_a, **_k: pytest.fail("the speech engine ran"))
     frames = [(1.0, np.ones(embeddings.CLIP_DIM, dtype=np.float32)), (2.0, np.ones(embeddings.CLIP_DIM, dtype=np.float32))]
-    monkeypatch.setattr(embeddings, "embed_video_frames", lambda _view: frames)
+    monkeypatch.setattr(embeddings, "embed_video_frames", lambda _view, **_: frames)
     asked: list[str] = []
     real_request = adoption_run._request_extraction
     monkeypatch.setattr(

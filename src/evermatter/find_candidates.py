@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .embedding_index import ChunkRef
 
-from . import find_policy, find_results, find_types, request_budget
+from . import find_policy, find_results, find_types, frame_choice, request_budget
 from .find_types import FindTimings, GraphProvenance, ParsedPage, RankingInputs
 from .graph_released import governed_reads
 from .ranking_config import LANE_ORDER, RankingConfig
@@ -281,6 +281,10 @@ class CandidateBundle:
     #: are the ones fusion used, so they no longer hold these pages.
     lexical_votes_withheld: dict[str, dict[str, int]] = field(default_factory=dict)
     frame_sources: dict[str, str] = field(default_factory=dict)
+    #: Each lane's folded frames, by lane, then video page, in the lane's rank order (D10).
+    frame_lanes: dict[str, dict[str, list[frame_choice.FoldedFrame]]] = field(default_factory=dict)
+    #: False when the lanes counted no frame's tag paragraph: a picture search whose picture lane ran (D11).
+    generated_counted: bool = True
     ranking_pages: Mapping[str, RankingInputs | None] = field(default_factory=dict)
     neutral_prefix: tuple[str, ...] = ()
     #: The fused candidates in final order for a reader that walks them; `fused`
@@ -345,8 +349,12 @@ def collapse_frame_children(
     recall_paths: AbstractSet[str] | None = None,
     metadata_paths: AbstractSet[str] | None = None,
     frame_sources: dict[str, str] | None = None,
+    lane_frames: dict[str, list[frame_choice.FoldedFrame]] | None = None,
 ) -> list[str]:
-    """Remap scene-frame candidates onto their parent video sidecar, and part pages onto their Source."""
+    """Remap scene-frame candidates onto their parent video sidecar, and part pages onto their Source.
+
+    `lane_frames` receives each folded frame under its video, in this lane's rank order (D10).
+    """
     if not ranking:
         return ranking
     out: list[str] = []
@@ -384,6 +392,10 @@ def collapse_frame_children(
                 )
             ):
                 attribution.setdefault(parent_sidecar, (page.media_file or rel, page.frame_ts))
+                if lane_frames is not None and page.media_file:
+                    lane_frames.setdefault(parent_sidecar, []).append(
+                        frame_choice.FoldedFrame(page.media_file, page.frame_ts, rel)
+                    )
                 if frame_sources is not None:
                     frame_sources.setdefault(parent_sidecar, rel)
                 for m in aux_maps:
@@ -443,11 +455,14 @@ def bm25_lane(
     repair: bool,
     timings: FindTimings | None = None,
     stage: str = "bm25",
+    count_generated: bool = True,
 ) -> list[tuple[str, float]]:
     """Rank pages by BM25: the maintained catalogue, or the in-process corpus where none is kept.
 
     Raises `lexstore.CatalogUnavailable` when the catalogue has no complete answer, so an index that is
     not ready never reads as no match. `stage` is the timing span that the caller opened around the read.
+    `count_generated=False` counts no frame's tag paragraph in the catalogue (D11); the in-process corpus,
+    the repair path, keeps no separate field and counts it.
     """
     from . import bm25, lexstore
 
@@ -460,6 +475,7 @@ def bm25_lane(
             freshness=freshness,
             allowed_paths=allowed_paths,
             admitted_paths=admitted_paths,
+            count_generated=count_generated,
         )
         if not result.readiness.complete:
             _mark_source(timings, stage, find_types.SOURCE_DECLINED)
@@ -575,9 +591,20 @@ def collect_candidates(
             if path in recall_paths and (eligible_paths is None or path in eligible_paths)
         ]
     frame_attribution: dict[str, tuple[str, float | None]] = {}
+    frame_lanes: dict[str, dict[str, list[frame_choice.FoldedFrame]]] = {}
     frame_sources: dict[str, str] = {}
     lane_statuses: dict[str, dict[str, Any]] = {}
 
+    # A picture search counts no retired tag paragraph while its picture lane runs (D11). The vector lane runs
+    # first, so it reads the prepared picture query; a picture lane that then cannot run gives the lexical
+    # lanes their count back.
+    clip_input: PreparedQuery | None = None
+    generated_counted = True
+    if media_restricted:
+        clip_input = prepared_queries.clip if prepared_queries is not None else _prepare_clip_query(vault_root, query)
+        generated_counted = (
+            clip_input is None or clip_input.non_applicable_reason is not None or clip_input.deferred
+        )
     vector_ranking: list[str] = []
     #: Scores pages the vector lane may rank, for the cited-recording step; None when the lane did not run.
     listed_scorer: Callable[[Collection[str]], ListedScores | None] | None = None
@@ -686,6 +713,7 @@ def collect_candidates(
                                     "incomplete_out": incomplete,
                                     # A ranking lane of `find` reads at its admission floor (D8, D9).
                                     "floor": "named_pages",
+                                    "count_generated": generated_counted,
                                     **({"population_out": population} if population is not None else {}),
                                 }
                                 if isinstance(source, embeddings.EmbeddingIndex)
@@ -822,10 +850,11 @@ def collect_candidates(
     clip_ranking: list[str] = []
     clip_score_by_path: dict[str, float] = {}
     clip_frame_ts_by_path: dict[str, float | None] = {}
-    clip_input = (
-        prepared_queries.clip if prepared_queries is not None
-        else _prepare_clip_query(vault_root, query)
-    )
+    if not media_restricted:
+        clip_input = (
+            prepared_queries.clip if prepared_queries is not None
+            else _prepare_clip_query(vault_root, query)
+        )
     if clip_input is not None and clip_input.non_applicable_reason is not None:
         if capture_trace:
             lane_statuses["clip"] = {
@@ -847,6 +876,7 @@ def collect_candidates(
         if degraded_out is not None:
             degraded_out.append("clip")
     elif request_budget.skipped_at_deadline("clip"):
+        generated_counted = True
         if capture_trace:
             lane_statuses["clip"] = {
                 "status": "unavailable",
@@ -906,6 +936,7 @@ def collect_candidates(
                         },
                     }
         except embeddings.ClipUnavailable as e:
+            generated_counted = True
             if capture_trace:
                 lane_statuses["clip"] = {
                     "status": "unavailable",
@@ -921,6 +952,7 @@ def collect_candidates(
         except runtime_resources.ModelBusyError:
             raise
         except Exception as e:  # noqa: BLE001 - image search is best-effort
+            generated_counted = True
             if capture_trace:
                 lane_statuses["clip"] = {
                     "status": "failed",
@@ -963,6 +995,7 @@ def collect_candidates(
                     admitted_paths=admitted_paths,
                     repair=lexical_repair,
                     timings=timings,
+                    count_generated=generated_counted,
                 )
                 bm25_ranking = [p for p, _ in bm25_hits]
                 bm25_score_by_path = {p: float(score) for p, score in bm25_hits}
@@ -1021,6 +1054,7 @@ def collect_candidates(
                 freshness=snapshot.for_scope(scope),
                 repair=lexical_repair,
                 k=candidate_k * 3,
+                count_generated=generated_counted,
             )
     if shadow is not None:
         # Before anything downstream reads a lane: a shadowed identity must not
@@ -1108,6 +1142,7 @@ def collect_candidates(
         recall_paths=recall_paths,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
+        lane_frames=frame_lanes.setdefault(frame_choice.VECTOR_LANE, {}),
     )
     vector_ranking = _eligible(vector_ranking)
     clip_ranking = collapse_frame_children(
@@ -1133,6 +1168,7 @@ def collect_candidates(
         recall_paths=recall_paths,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
+        lane_frames=frame_lanes.setdefault(frame_choice.BM25_LANE, {}),
     )
     bm25_ranking = _eligible(bm25_ranking)
     keyword_ranking = collapse_frame_children(
@@ -1144,6 +1180,7 @@ def collect_candidates(
         recall_paths=recall_paths,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
+        lane_frames=frame_lanes.setdefault(frame_choice.KEYWORD_LANE, {}),
     )
     keyword_ranking = _eligible(keyword_ranking)
     visibility = _LEXICALLY_VISIBLE
@@ -1601,6 +1638,8 @@ def collect_candidates(
         lexical_crossing=visibility.crossing,
         lexical_votes_withheld=lexical_votes_withheld,
         frame_sources=frame_sources,
+        frame_lanes=frame_lanes,
+        generated_counted=generated_counted,
         ranking_pages=rows if rows is not None else ranking_pages,
         neutral_prefix=neutral_prefix,
         ranked=ranked,

@@ -171,7 +171,13 @@ def enqueue_stale_pictures(root: Path) -> int | None:
             return None  # the caller asks again; queuing a path twice is idempotent
         if not pictures:
             return queued
-        stale = index.stale_picture_terms(pictures, picture_terms.PICTURE_TERMS_VERSION)
+        tagged = lexstore.paths_with_tag_paragraph(root, pictures)
+        if tagged is None:
+            return None
+        # Either current cut proves an untagged page here: the frontmatter that tells them apart is not read.
+        newest = picture_terms.newest_cut()
+        stale = index.stale_picture_terms(pictures, picture_terms.PICTURE_TERMS_VERSION, newest)
+        stale += index.stale_picture_terms(sorted(set(tagged) - set(stale)), newest)
         if stale:
             receipts = deferred_index.ensure_receipts(root, stale)
             signal(root, tuple(receipt.rel_path for receipt in receipts))

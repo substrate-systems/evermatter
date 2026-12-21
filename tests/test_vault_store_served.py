@@ -61,6 +61,7 @@ from evermatter import (
     relation_review,
     reserved_paths,
     scene_frames,
+    scene_work,
     schema,
     semantic_contract,
     semantic_drain,
@@ -4528,8 +4529,10 @@ def test_the_media_workers_own_frame_write_commits_through_the_served_door(store
     )
     worker = media_worker.MediaWorker(stored, execution_mode="process")
 
-    # No CLIP pass ran, so there are no parent samples to bind, as the direct write takes it.
-    worker._persist_scene_frames(job, [(_scene(10.0), _FakeImg())], parent_clip_samples=None)
+    # No CLIP pass ran, so there are no parent samples to bind, as a detection outside exact-v4 takes it.
+    jpeg = scene_frames.encode_jpeg(_FakeImg())
+    work = scene_work.SceneWork(scene_work.DETECT, False, candidates=[(_scene(10.0), jpeg, 0)])
+    worker._commit_scene_work(job, VIDEO, work, None)
 
     pages, records = frame_rows(stored)
     assert len(pages) == 1 and len(records) == 1

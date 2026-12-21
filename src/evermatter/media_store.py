@@ -522,7 +522,7 @@ class FilesystemStore:
                     raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the held replica changed during the read") from error
                 raise
             except reserved_paths.ReservedPathLeafError as error:
-                raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the replica check exceeded its deadline") from error
+                raise StoreDeadlineExpired("the replica check exceeded its deadline") from error
         if file.version() != before:
             raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the held replica changed during the read")
         return proof
@@ -2437,11 +2437,22 @@ class StoreReadPending(MediaStoreError):
         super().__init__(STORE_BUSY_CODE, "a preceding replica operation is still releasing its read")
 
 
-class StoreReadTimedOut(MediaStoreError):
+class StoreDeadlineExpired(MediaStoreError):
+    """A store operation that ran past its deadline: the one mark for a store that did not answer in time.
+
+    An offload that meets it waits and spends no attempt (`media_worker._offload_disposition`). The code stays
+    `MEDIA_STORE_UNAVAILABLE`, which also carries permanent faults, so the rule reads this class, not the code.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__("MEDIA_STORE_UNAVAILABLE", reason)
+
+
+class StoreReadTimedOut(StoreDeadlineExpired):
     """The maintenance worker ended its wait for a store operation."""
 
     def __init__(self) -> None:
-        super().__init__("MEDIA_STORE_UNAVAILABLE", "the replica store operation exceeded its deadline")
+        super().__init__("the replica store operation exceeded its deadline")
 
 
 class CopyStoreUnavailable(MediaStoreError):
@@ -3777,7 +3788,7 @@ def _hydrate_reserved(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobS
 
 def _require_transfer_time(deadline: float | None) -> None:
     if deadline is not None and time.monotonic() >= deadline:
-        raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "the sampled read exceeded its deadline")
+        raise StoreDeadlineExpired("the sampled read exceeded its deadline")
 
 
 def _decrypted_chunks(backend: Store, reference: StoredObject, identity: str, *, prove: bool = False,

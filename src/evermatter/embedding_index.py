@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from itertools import chain
 from operator import itemgetter
@@ -134,6 +134,31 @@ def _record_picture_terms(
             dropped.append((_PICTURE_TERMS_PREFIX + path,))
     conn.executemany("DELETE FROM meta WHERE key = ?", dropped)
     conn.executemany("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", kept)
+
+
+def _ensure_chunk_kinds(conn: sqlite3.Connection) -> None:
+    """The rows whose chunk is a frame's retired tag paragraph (`embeddings.GeneratedChunk`, keep-every-slide-change D11).
+
+    A table beside `chunks`, not a column: an earlier release inserts five values by position. The trigger clears a
+    kind with its row, so rows an earlier release writes again read as text.
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS generated_chunks (file_path TEXT NOT NULL, chunk_idx INTEGER NOT NULL, "
+        "PRIMARY KEY (file_path, chunk_idx)) WITHOUT ROWID"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS generated_chunks_delete AFTER DELETE ON chunks BEGIN "
+        "DELETE FROM generated_chunks WHERE file_path = OLD.file_path AND chunk_idx = OLD.chunk_idx; END"
+    )
+
+
+def _record_chunk_kinds(conn: sqlite3.Connection, path: str, chunks: Sequence[str]) -> None:
+    from .embeddings import GeneratedChunk
+
+    conn.executemany(
+        "INSERT OR REPLACE INTO generated_chunks VALUES (?, ?)",
+        ((path, index) for index, chunk in enumerate(chunks) if isinstance(chunk, GeneratedChunk)),
+    )
 
 
 def ordered_chunk_digest(chunks: Iterable[str]) -> str:
@@ -551,6 +576,13 @@ class _MaskCache(NamedTuple):
     allowed_paths: frozenset[str]
     mask: np.ndarray
     eligible: int
+
+
+class _KindMaskCache(NamedTuple):
+    """The memoized row mask of the rows that are not a tag paragraph (`EmbeddingIndex._kind_mask`), by metadata identity."""
+
+    metadata: list[tuple[str, int]]
+    mask: np.ndarray | None
 
 
 class _CutMaskCache(NamedTuple):
@@ -1313,6 +1345,8 @@ class EmbeddingIndex:
         self._mask_cache: _MaskCache | None = None
         # One-slot memo for a filtering caller's page-cut row mask (see _CutMaskCache).
         self._cut_mask_cache: _CutMaskCache | None = None
+        # One-slot memo for a picture search's chunk-kind row mask (see _KindMaskCache).
+        self._kind_mask_cache: _KindMaskCache | None = None
         # The resident semantic-unit matrix (see `_unit_vectors`).
         self._unit_cache: _UnitCache | None = None
         # Lock order, outermost first: `_catch_up_lock`, `_lock`, the
@@ -1410,6 +1444,7 @@ class EmbeddingIndex:
             """
         )
         sidecar_store.ensure_meta_table(conn, "chunks", self.path.name)
+        _ensure_chunk_kinds(conn)
         # Before any write on this connection: every writer must have the log, so
         # that a writer which bumps the generation without logging its paths is
         # DETECTED rather than silently caught up (see sidecar_store).
@@ -1655,6 +1690,7 @@ class EmbeddingIndex:
                         "VALUES (?, ?, ?, ?, ?)",
                         rows,
                     )
+                    _record_chunk_kinds(conn, rel_path, chunks)
                     if vec_on:
                         self._vec.dual_insert(conn, "file_path = ?", (rel_path,))
                 # Bump the write generation INSIDE this txn — declaring the path
@@ -1727,6 +1763,9 @@ class EmbeddingIndex:
             cut_mask = self._cut_mask_cache
             if cut_mask is not None and (cached is None or cut_mask.metadata is not cached.metadata):
                 self._cut_mask_cache = None
+            kind_mask = self._kind_mask_cache
+            if kind_mask is not None and (cached is None or kind_mask.metadata is not cached.metadata):
+                self._kind_mask_cache = None
 
     def upsert_batch(
         self,
@@ -1789,6 +1828,7 @@ class EmbeddingIndex:
                             for i, chunk in enumerate(chunks)
                         ),
                     )
+                    _record_chunk_kinds(conn, path, chunks)
                     if mirror is not None:
                         mirror.dual_insert(conn, "file_path = ?", (path,))
                 for state, rows in unit_rows:
@@ -2934,6 +2974,7 @@ class EmbeddingIndex:
                     self._cache = None
                     self._mask_cache = None
                     self._cut_mask_cache = None
+                    self._kind_mask_cache = None
                     self._matrix_invalidation = object()
             del cached
             self._matrix_load_failures += 1
@@ -2972,6 +3013,7 @@ class EmbeddingIndex:
             # on this — a reload builds a new list and simply misses.
             self._mask_cache = None
             self._cut_mask_cache = None
+            self._kind_mask_cache = None
             return loaded
 
     def cache_status(self) -> dict:
@@ -3222,12 +3264,13 @@ class EmbeddingIndex:
         incomplete_out: list[str] | None = None,
         floor: str = "released_pages",
         population_out: list[np.ndarray] | None = None,
+        count_generated: bool = True,
     ) -> list[tuple[str, int, str, float]]:
         """Top-k chunks with eager text, preserving the ordinary search API; its options match `select_chunks`."""
         return cast(list[tuple[str, int, str, float]], self._search(
             query_vec, k, allowed_paths=allowed_paths, encoded_for=encoded_for,
             defer_cold_load=defer_cold_load, incomplete_out=incomplete_out, floor=floor,
-            population_out=population_out,
+            population_out=population_out, count_generated=count_generated,
         ))
 
     @property
@@ -3240,18 +3283,19 @@ class EmbeddingIndex:
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
         encoded_for: Any = _UNSPECIFIED_SPACE, defer_cold_load: bool = False,
         incomplete_out: list[str] | None = None, floor: str = "released_pages",
-        population_out: list[np.ndarray] | None = None,
+        population_out: list[np.ndarray] | None = None, count_generated: bool = True,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Keep modern passages as references until final evidence selection.
 
         Generation-zero snapshots retain eager text: a cached legacy matrix
         has no durable token, and a different scorer can change tied winners.
         `population_out`, when given, receives the scores of every admitted row when a matrix scan scored them.
+        `count_generated=False` scores no row of a frame's tag paragraph: a search restricted to pictures (D11).
         """
         return self._search(
             query_vec, k, allowed_paths=allowed_paths, encoded_for=encoded_for,
             defer_cold_load=defer_cold_load, defer_text=True, incomplete_out=incomplete_out,
-            floor=floor, population_out=population_out,
+            floor=floor, population_out=population_out, count_generated=count_generated,
         )
 
     def page_scorer(self, floor: str = "released_pages") -> PageScorer | None:
@@ -3466,6 +3510,7 @@ class EmbeddingIndex:
         encoded_for: Any = _UNSPECIFIED_SPACE, defer_cold_load: bool = False,
         defer_text: bool = False, incomplete_out: list[str] | None = None,
         floor: str = "released_pages", population_out: list[np.ndarray] | None = None,
+        count_generated: bool = True,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Top-k chunk hits: list of `(file_path, chunk_idx, chunk_text, score)`.
 
@@ -3510,8 +3555,10 @@ class EmbeddingIndex:
                     encoded_for=encoded_for,
                     hydrate=True,
                     defer_text=defer_text,
+                    count_generated=count_generated,
                 )[0]
-        if allowed_paths is None and not withheld and cut is None and population_out is None:
+        # vec0 cannot mask rows, so a picture search's kind mask takes the scan below.
+        if allowed_paths is None and not withheld and cut is None and population_out is None and count_generated:
             vec_hits = (
                 self._vec_search(query_vec, k, defer_text=True, encoded_for=encoded_for)
                 if defer_text else self._vec_search(query_vec, k)
@@ -3533,7 +3580,7 @@ class EmbeddingIndex:
         return self._score_chunks(
             query_vec, k, metadata, matrix, resident=resident, allowed_paths=allowed_paths,
             withheld=withheld, encoded_for=encoded_for, defer_text=defer_text, cut=cut,
-            population_out=population_out,
+            population_out=population_out, count_generated=count_generated,
         )
 
     def _score_chunks(
@@ -3541,7 +3588,7 @@ class EmbeddingIndex:
         matrix: np.ndarray, *, resident: _EmbCache | None,
         allowed_paths: set[str] | None, withheld: Withheld,
         encoded_for: Any, defer_text: bool, cut: SidecarCut | None = None,
-        population_out: list[np.ndarray] | None = None,
+        population_out: list[np.ndarray] | None = None, count_generated: bool = True,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Score one immutable matrix through the ordinary masks and chunk proofs.
 
@@ -3565,6 +3612,10 @@ class EmbeddingIndex:
             # `&` makes a new array; neither memoized mask is changed in place, as requests share them.
             kept = self._cut_mask(metadata, cut)
             mask = kept if mask is None else mask & kept
+            k_ceiling = int(np.count_nonzero(mask))
+        text_rows = None if count_generated else self._kind_mask(metadata)
+        if text_rows is not None:
+            mask = text_rows if mask is None else mask & text_rows
             k_ceiling = int(np.count_nonzero(mask))
         lagging = resident is not None and resident.stale_paths is not None
         if lagging and resident.stale_paths:
@@ -3731,10 +3782,12 @@ class EmbeddingIndex:
         encoded_for: Any = _UNSPECIFIED_SPACE, hydrate: bool = False,
         defer_text: bool = False,
         in_snapshot: Callable[[sqlite3.Connection, tuple[int, ...], Any], None] | None = None,
+        count_generated: bool = True,
     ) -> list[list[tuple[str, int, str | ChunkRef, float]]]:
         """Exact eligible top-k with bounded vectors and one scoring snapshot.
 
-        `in_snapshot` runs once in that snapshot, with its connection, token and space.
+        `in_snapshot` runs once in that snapshot, with its connection, token and space. `count_generated=False`
+        admits no row of a frame's tag paragraph (D11).
         """
         if not self.path.exists():
             return [[] for _ in query_vecs]
@@ -3757,6 +3810,10 @@ class EmbeddingIndex:
             answers: list[list[tuple[str, int, float]]] = [[] for _ in queries]
             if k <= 0:
                 return [[] for _ in queries]
+            generated = (
+                frozenset() if count_generated
+                else frozenset(conn.execute("SELECT file_path, chunk_idx FROM generated_chunks"))
+            )
             for start in range(0, len(queries), SEARCH_MANY_BLOCK):
                 with call_spans.span("embeddings.disk_score.fetch"):
                     # Physical order avoids a table lookup per secondary-index row.
@@ -3785,6 +3842,8 @@ class EmbeddingIndex:
                         # Only this block's candidate verdicts live across queries.
                         verdicts: dict[str, bool] = {}
                         def admitted(row: int, metadata=metadata, verdicts=verdicts) -> bool:
+                            if generated and metadata[row] in generated:
+                                return False
                             path = metadata[row][0]
                             if path not in verdicts:
                                 verdicts[path] = bool(admits(path))
@@ -3945,6 +4004,27 @@ class EmbeddingIndex:
             return cached.mask
         mask = np.fromiter((cut.keeps(path) for path, _chunk in metadata), dtype=bool, count=len(metadata))
         self._cut_mask_cache = _CutMaskCache(metadata, cut.key, mask)
+        return mask
+
+    def _kind_mask(self, metadata: list[tuple[str, int]]) -> np.ndarray | None:
+        """The row mask of `metadata` without the rows of a frame's tag paragraph; None when it holds none.
+
+        Memoized in one slot by the metadata list's identity (`_KindMaskCache`). The kinds are read after the matrix,
+        so a tagged frame written between the two reads keeps its own row numbers: the cut of its text is the same.
+        """
+        cached = self._kind_mask_cache
+        if cached is not None and cached.metadata is metadata:
+            return cached.mask
+        conn = self._connect()
+        try:
+            generated = set(conn.execute("SELECT file_path, chunk_idx FROM generated_chunks"))
+        finally:
+            conn.close()
+        mask = (
+            np.fromiter((row not in generated for row in metadata), dtype=bool, count=len(metadata))
+            if generated else None
+        )
+        self._kind_mask_cache = _KindMaskCache(metadata, mask)
         return mask
 
     def _cut(self, floor: str) -> SidecarCut | None:
@@ -4547,8 +4627,8 @@ class EmbeddingIndex:
         finally:
             conn.close()
 
-    def stale_picture_terms(self, paths: Iterable[str], version: int) -> list[str]:
-        """Of `paths`, the pages that have chunks not recorded as cut with picture-terms `version`."""
+    def stale_picture_terms(self, paths: Iterable[str], *versions: int) -> list[str]:
+        """Of `paths`, the pages that have chunks recorded as cut with none of `versions`."""
         wanted = list(dict.fromkeys(paths))
         if not wanted or not self.path.exists():
             return []
@@ -4559,8 +4639,9 @@ class EmbeddingIndex:
                 for (path,) in conn.execute(
                     "SELECT wanted.value FROM json_each(?) AS wanted "
                     "WHERE EXISTS (SELECT 1 FROM chunks WHERE file_path = wanted.value) "
-                    "AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ? || wanted.value AND value = ?)",
-                    (json.dumps(wanted), _PICTURE_TERMS_PREFIX, int(version)),
+                    "AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ? || wanted.value "
+                    "AND value IN (SELECT value FROM json_each(?)))",
+                    (json.dumps(wanted), _PICTURE_TERMS_PREFIX, json.dumps([int(version) for version in versions])),
                 )
             ]
         finally:
@@ -4846,11 +4927,14 @@ class EmbeddingIndex:
 
             # The rebuild cuts every picture with the current terms; publication records that as the
             # incremental upsert does, or the next pass would embed every picture again.
-            picture_paths: list[str] = []
+            picture_cuts: dict[str, int] = {}
+            generated: list[tuple[str, int]] = []
             for page, chunks, state in chain((first,), inputs):
                 if chunks and picture_terms_module.is_picture(page.frontmatter):
-                    picture_paths.append(page.rel_path)
+                    picture_cuts[page.rel_path] = picture_terms_module.cut_version(page.frontmatter)
                 for idx, text in enumerate(chunks):
+                    if isinstance(text, embeddings_module.GeneratedChunk):
+                        generated.append((page.rel_path, idx))
                     pending_chunks.append((page.rel_path, idx, text, page.mtime))
                     if len(pending_chunks) >= limit:
                         flush(pending_chunks)
@@ -4890,6 +4974,7 @@ class EmbeddingIndex:
                     "FROM embedding_build_chunks WHERE run_key = ?",
                     (run_key,),
                 )
+                conn.executemany("INSERT OR REPLACE INTO generated_chunks VALUES (?, ?)", generated)
                 conn.execute(
                     f"INSERT INTO semantic_unit_vectors SELECT {', '.join(OCCURRENCE_COLUMNS)}, "
                     "vector, file_mtime FROM embedding_build_units WHERE run_key = ?",
@@ -4902,10 +4987,7 @@ class EmbeddingIndex:
                     (COVERAGE_PREFIX, run_key),
                 )
                 conn.execute("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(_PICTURE_TERMS_PREFIX), _PICTURE_TERMS_PREFIX))
-                _record_picture_terms(
-                    conn, ((path, True) for path in picture_paths),
-                    dict.fromkeys(picture_paths, picture_terms_module.PICTURE_TERMS_VERSION),
-                )
+                _record_picture_terms(conn, ((path, True) for path in picture_cuts), picture_cuts)
                 mirror = self._publication_vec(conn, producer)
                 if mirror is not None:
                     mirror.wipe(conn)

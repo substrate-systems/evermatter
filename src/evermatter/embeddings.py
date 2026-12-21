@@ -16,6 +16,7 @@ Sidecar lives outside `_Schema/` deliberately:
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import functools
 import gc
@@ -713,7 +714,7 @@ def fallback_frame_count(cap: int) -> int:
 
 def _sample_video_keyframes(
     path: Path | BinaryIO, *, max_edge: int | None = None,
-    hashes: list[int | None] | None = None,
+    hashes: list[int | None] | None = None, timed_only: bool = False,
 ) -> list[tuple[float, object]]:
     """Seek-sample duration-scaled candidate keyframes → `(timestamp_seconds, PIL image)`.
 
@@ -723,7 +724,8 @@ def _sample_video_keyframes(
     falls back to first-N sequential decode when the duration is unknown.
     A seek lands on the keyframe at or before the sample time, so each frame reports its
     own time, and samples that share a keyframe yield one frame.
-    When requested, keep original hashes beside resized images.
+    When requested, keep original hashes beside resized images. A frame without a time is named
+    by its sample time or position; `timed_only` skips it instead.
     """
     try:
         import av
@@ -750,6 +752,8 @@ def _sample_video_keyframes(
                 try:
                     frame = _keyframe_at(container, stream, t, exact=False)
                     at = _seconds(stream, frame.pts)
+                    if at is None and timed_only:
+                        continue
                     ts = t if at is None else at
                     if frames and ts <= frames[-1][0]:
                         continue  # the same keyframe as the sample before
@@ -761,6 +765,8 @@ def _sample_video_keyframes(
             fallback = fallback_frame_count(cap)
             for i, frame in enumerate(container.decode(stream)):
                 at = _seconds(stream, frame.pts)
+                if at is None and timed_only:
+                    continue
                 ts = float(i) if at is None else at
                 image = frame.to_image()
                 frames.append((ts, _retain_video_candidate(image, max_edge, hashes)))
@@ -830,6 +836,109 @@ def _scene_min_secs() -> float:
     return mode.float_setting("video_scene_min_secs", SCENE_MIN_SECS, low=0.0)
 
 
+VIDEO_SCENE_MAX_FRAMES = 1000  # `video_scene_max_frames`: the hard ceiling on one video's frames, 40 to 20,000
+VIDEO_SCENE_MAX_FRAMES_RANGE = (40, 20000)
+VIDEO_SCENE_FRAMES_PER_MINUTE = 2.0  # `video_scene_frames_per_minute`, 0.5 to 15: one frame per minimum scene length
+VIDEO_SCENE_FRAMES_PER_MINUTE_RANGE = (0.5, 15.0)
+VIDEO_SCENE_TILE_GRID = 4  # `video_scene_tile_grid`: tiles a side, 1 to 8; 1 turns the tile rule off (D12)
+VIDEO_SCENE_TILE_THRESHOLD = 0.08  # `video_scene_tile_threshold`: a tile's step that cuts, 0.01 to 1
+VIDEO_SCENE_TILE_STILL_STEPS = 3  # `video_scene_tile_still_steps`: still steps a tile needs before it cuts, 1 to 8
+VIDEO_SCENE_MAX_GAP_SECS = 60.0  # `video_scene_max_gap_secs`: 0 turns gap frames off, else 15 to 3,600 (D13)
+VIDEO_SCENE_MAX_GAP_RANGE = (15.0, 3600.0)
+VIDEO_SCENE_GAP_FRAMES = 60  # the most gap frames one video gets; a longer video spreads them evenly
+DEEPER_PASS_GAP_SECS = 10.0  # a deeper pass's longest stretch without a frame when the agent names none (D15)
+DEEPER_PASS_GAP_RANGE = (4.0, 600.0)  # from the minimum scene length up
+
+
+def scene_ceiling(*, capacity: int | None = None) -> int:
+    """The most frames one video holds: detected, gap and deeper-pass frames together (D4).
+
+    A keyframe cap above the setting raises the ceiling to it, so an override keeps its own budget.
+    `capacity` is the most picture samples one item may hold (exact-v4), and bounds the result.
+    """
+    low, high = VIDEO_SCENE_MAX_FRAMES_RANGE
+    setting = mode.int_setting("video_scene_max_frames", VIDEO_SCENE_MAX_FRAMES)
+    ceiling = max(_max_video_keyframes(), setting if low <= setting <= high else VIDEO_SCENE_MAX_FRAMES)
+    return min(ceiling, capacity) if capacity is not None else ceiling
+
+
+def scene_budget(duration_secs: float | None, *, capacity: int | None = None) -> int:
+    """How many detected scenes a video of this length keeps: max(keyframe cap, min(ceiling, minutes × density)).
+
+    `capacity` is the most picture samples one item may hold (exact-v4), and bounds the result.
+    """
+    low, high = VIDEO_SCENE_FRAMES_PER_MINUTE_RANGE
+    per_minute = mode.float_setting("video_scene_frames_per_minute", VIDEO_SCENE_FRAMES_PER_MINUTE, low=low, high=high)
+    minutes = duration_secs / 60.0 if duration_secs and math.isfinite(duration_secs) and duration_secs > 0 else 0.0
+    budget = max(_max_video_keyframes(), min(scene_ceiling(), math.ceil(minutes * per_minute)))
+    return min(budget, capacity) if capacity is not None else budget
+
+
+@dataclass(frozen=True)
+class TileRule:
+    """D12's tile rule: a tile cuts when its step exceeds `threshold` after `still_steps` steps below half of it."""
+
+    grid: int
+    threshold: float
+    still_steps: int
+
+    @classmethod
+    def configured(cls) -> TileRule:
+        grid = mode.int_setting("video_scene_tile_grid", VIDEO_SCENE_TILE_GRID)
+        steps = mode.int_setting("video_scene_tile_still_steps", VIDEO_SCENE_TILE_STILL_STEPS)
+        return cls(
+            grid=grid if grid <= 8 else VIDEO_SCENE_TILE_GRID,
+            threshold=mode.float_setting(
+                "video_scene_tile_threshold", VIDEO_SCENE_TILE_THRESHOLD, low=0.01, high=1.0
+            ),
+            still_steps=steps if steps <= 8 else VIDEO_SCENE_TILE_STILL_STEPS,
+        )
+
+
+def _tile_step(previous: np.ndarray, current: np.ndarray, grid: int) -> np.ndarray:
+    """Each tile's mean absolute difference between two 64×64 grayscale pictures, from 0 to 1."""
+    diff = np.abs(np.asarray(current, dtype=np.int16) - np.asarray(previous, dtype=np.int16)).astype(np.float32)
+    rows = (np.arange(grid) * diff.shape[0]) // grid
+    cols = (np.arange(grid) * diff.shape[1]) // grid
+    sums = np.add.reduceat(np.add.reduceat(diff, rows, axis=0), cols, axis=1)
+    counts = np.outer(np.diff(np.append(rows, diff.shape[0])), np.diff(np.append(cols, diff.shape[1])))
+    return (sums / counts / 255.0).ravel()
+
+
+def max_gap_secs() -> float:
+    """The install's longest stretch without a frame, in seconds; 0 turns gap frames off (D13)."""
+    low, high = VIDEO_SCENE_MAX_GAP_RANGE
+    gap = mode.float_setting("video_scene_max_gap_secs", VIDEO_SCENE_MAX_GAP_SECS, low=0.0, high=high)
+    return gap if gap == 0.0 or gap >= low else VIDEO_SCENE_MAX_GAP_SECS
+
+
+def gap_times(kept: Sequence[float], candidates: Sequence[float], start: float, end: float, gap: float) -> list[float]:
+    """Candidate times that leave no stretch from `start` to `end` longer than `gap`, between the `kept` times.
+
+    Each stretch longer than the gap gets the candidates nearest to evenly spaced times inside it. A
+    stretch without a candidate stays as it is, so every time is a keyframe that an exact read lands on.
+    """
+    if gap <= 0:
+        return []
+    points = [start, *sorted(t for t in kept if start < t < end), end]
+    ordered = sorted(candidates)
+    added: set[float] = set()
+    for a, b in zip(points, points[1:], strict=False):
+        if b - a <= gap:
+            continue
+        lo, hi = bisect.bisect_right(ordered, a), bisect.bisect_left(ordered, b)
+        inside = ordered[lo:hi]
+        if not inside:
+            continue
+        count = math.ceil((b - a) / gap) - 1
+        for j in range(1, count + 1):
+            want = a + j * (b - a) / (count + 1)
+            at = bisect.bisect_left(inside, want)
+            near = [inside[k] for k in (at - 1, at) if 0 <= k < len(inside)]
+            added.add(min(near, key=lambda t: abs(t - want)))
+    return sorted(added)
+
+
 @dataclass(frozen=True)
 class Scene:
     """One detected scene: `[start_ts, end_ts]` with a representative timestamp.
@@ -852,6 +961,8 @@ def detect_scenes(
     hist_threshold: float | None = None,
     min_scene_secs: float | None = None,
     max_scenes: int | None = None,
+    tile_steps: Sequence[np.ndarray] | None = None,
+    tile_rule: TileRule | None = None,
 ) -> list[Scene]:
     """Pure scene-boundary detection over `[(ts, hash64, hist)]` candidate metrics.
 
@@ -864,6 +975,13 @@ def detect_scenes(
     flicker and fades yield one boundary). When more than `max_scenes` result, the
     adjacent pair with the weakest opening boundary merges first. Representative
     timestamp = candidate nearest the scene's temporal midpoint.
+
+    `tile_steps`, aligned with `series`, holds each candidate's per-tile step from the one before it
+    (`_tile_step`). With it and a grid above 1, D12's tile rule also opens a boundary: a tile whose
+    step exceeds the rule's threshold after `still_steps` steps below half of it. It reads only
+    consecutive candidates, so it does not depend on the anchor. A tile boundary scores its step over
+    the threshold times the lowest whole-frame score, so a tile change at its threshold ranks with a
+    whole-frame change at its own.
     """
     if not series:
         return []
@@ -876,21 +994,34 @@ def detect_scenes(
     if max_scenes is None:
         max_scenes = _max_video_keyframes()
 
+    rule = tile_rule or TileRule.configured()
+    tiles = tile_steps if tile_steps is not None and rule.grid > 1 else None
+    tile_floor = min(hash_threshold / 64.0, hist_threshold / 2.0)
+
     ts0, h0, hist0 = series[0]
     # Working form: candidate timestamps + the anchor metrics + opening-boundary score.
     scenes: list[dict] = [
         {"ts": [ts0], "anchor": (h0, np.asarray(hist0, dtype=np.float32)), "score": math.inf}
     ]
     last_boundary_ts = ts0
-    for ts, h, hist in series[1:]:
+    for i in range(1, len(series)):
+        ts, h, hist = series[i]
         hist = np.asarray(hist, dtype=np.float32)
         anchor_h, anchor_hist = scenes[-1]["anchor"]
         d_hash = _hamming(h, anchor_h)
         d_hist = float(np.abs(hist - anchor_hist).sum())
-        if d_hash <= hash_threshold and d_hist <= hist_threshold:
+        whole = d_hash > hash_threshold or d_hist > hist_threshold
+        tile_score = 0.0
+        # Step i compares candidate i with i-1, so it has i-1 steps before it; fewer than N cannot cut.
+        if tiles is not None and i > rule.still_steps:
+            prior = np.max(np.stack(tiles[i - rule.still_steps:i]), axis=0)
+            cut = (tiles[i] > rule.threshold) & (prior < rule.threshold / 2.0)
+            if cut.any():
+                tile_score = float(tiles[i][cut].max()) / rule.threshold * tile_floor
+        if not whole and not tile_score:
             scenes[-1]["ts"].append(ts)
             continue
-        score = max(d_hash / 64.0, d_hist / 2.0)
+        score = max(max(d_hash / 64.0, d_hist / 2.0) if whole else 0.0, tile_score)
         if ts - last_boundary_ts < min_scene_secs:
             # Same transition (flicker/fade): absorb, re-anchor to the newest content.
             scenes[-1]["ts"].append(ts)
@@ -920,17 +1051,33 @@ def detect_scenes(
 
 
 SCENE_CANDIDATE_MIN_GAP_SECS = 2.0  # pass-1 thinning: at most one candidate per this
-SCENE_CANDIDATE_CAP = 900  # hard bound on pass-1 candidates (all-intra screen captures)
+SCENE_CANDIDATE_CAP = 900  # the least bound on pass-1 candidates (all-intra screen captures)
 
 
-def _iter_iframe_metrics(path: Path) -> list[tuple[float, int, np.ndarray]]:
+def scene_candidate_cap() -> int:
+    """The most pass-1 candidates: the larger of 900 and twice the ceiling, so the cap never holds a video below it."""
+    return max(SCENE_CANDIDATE_CAP, 2 * scene_ceiling())
+
+
+def _iter_iframe_metrics(
+    path: Path,
+    *,
+    duration_out: list[float] | None = None,
+    tiles_out: list[np.ndarray] | None = None,
+    grid: int = 1,
+    window: tuple[float, float] | None = None,
+) -> list[tuple[float, int, np.ndarray]]:
     """Pass 1 of scene detection: I-frame-only metrics scan → `[(ts, hash64, hist)]`.
 
     Decodes ONLY keyframes (`skip_frame NONKEY`), reformatted libav-side to 64×64
     grayscale — no full-res frame is ever materialized here. Encoder scenecut logic
     already concentrates I-frames at hard cuts, so candidate density adapts to the
     content. Thinned to one candidate per `SCENE_CANDIDATE_MIN_GAP_SECS`, with the
-    gap widened so a pathological all-intra stream stays under `SCENE_CANDIDATE_CAP`.
+    gap widened so a pathological all-intra stream stays under `scene_candidate_cap()`.
+    `duration_out`, when given, receives the video's length in seconds when the container states it.
+    `tiles_out`, when given, receives each candidate's per-tile step from the one before it, on a
+    `grid`×`grid` split (D12); the first candidate's steps are zero. `window`, `(start, end)` in
+    seconds, reads every keyframe in that range without thinning or a cap (a deeper pass, D15).
     """
     try:
         import av
@@ -948,20 +1095,37 @@ def _iter_iframe_metrics(path: Path) -> list[tuple[float, int, np.ndarray]]:
             total_secs = float(stream.duration * stream.time_base)
         elif container.duration:
             total_secs = container.duration / av.time_base
-        min_gap = SCENE_CANDIDATE_MIN_GAP_SECS
-        if total_secs:
-            min_gap = max(min_gap, total_secs / SCENE_CANDIDATE_CAP)
+        if total_secs and duration_out is not None:
+            duration_out.append(total_secs)
+        cap = scene_candidate_cap() if window is None else None
+        min_gap = SCENE_CANDIDATE_MIN_GAP_SECS if window is None else 0.0
+        if total_secs and cap is not None:
+            min_gap = max(min_gap, total_secs / cap)
+        if window is not None and window[0] > 0:
+            # 10 s early, because a seek can land after the wanted keyframe (D8); the loop skips what lies before it.
+            target = max(_file_start(stream) + window[0] - 10.0, _file_start(stream))
+            container.seek(round(target / float(stream.time_base)), stream=stream, backward=True)
         last_ts: float | None = None
+        previous: np.ndarray | None = None
         for frame in container.decode(stream):
             ts = _seconds(stream, frame.pts)
             if ts is None:
                 continue
+            if window is not None and ts < window[0]:
+                continue
+            if window is not None and ts > window[1]:
+                break
             if last_ts is not None and ts - last_ts < min_gap:
                 continue
+            if last_ts is not None and ts <= last_ts:
+                continue  # a repeated or reordered keyframe time would make two candidates of one time
             gray = frame.reformat(width=64, height=64, format="gray8").to_ndarray()
             out.append((ts, _hash_bits(_pool_gray(gray)), _gray_hist(gray)))
+            if tiles_out is not None:
+                tiles_out.append(np.zeros(grid * grid, np.float32) if previous is None else _tile_step(previous, gray, grid))
+                previous = gray
             last_ts = ts
-            if len(out) >= SCENE_CANDIDATE_CAP:
+            if cap is not None and len(out) >= cap:
                 break
     return out
 
@@ -969,13 +1133,15 @@ def _iter_iframe_metrics(path: Path) -> list[tuple[float, int, np.ndarray]]:
 def _decode_frames_at(
     path: Path | BinaryIO, ts_list: list[float], *, max_edge: int | None = None,
     hashes: list[int | None] | None = None, exact: bool = False,
+    landed_out: list[float | None] | None = None,
 ) -> list[object]:
     """Pass 2 of scene detection: seek+decode ONE full-res frame per timestamp.
 
     Reads through `_keyframe_at`, as `_sample_video_keyframes` does. Returns one entry per
     requested timestamp; a failed seek/decode yields None at that position.
     When requested, keep original hashes beside resized images. Pass `exact=True` when
-    each time is a keyframe's own (`_keyframe_at`).
+    each time is a keyframe's own (`_keyframe_at`). `landed_out`, when given, receives the time
+    each read landed on, or None where it failed or the frame has no time.
     """
     try:
         import av
@@ -987,17 +1153,24 @@ def _decode_frames_at(
         if not container.streams.video:
             if hashes is not None:
                 hashes.extend([None] * len(ts_list))
+            if landed_out is not None:
+                landed_out.extend([None] * len(ts_list))
             return [None] * len(ts_list)
         stream = container.streams.video[0]
         stream.thread_type = "AUTO"
         for t in ts_list:
             try:
-                image = _keyframe_at(container, stream, t, exact=exact).to_image()
+                frame = _keyframe_at(container, stream, t, exact=exact)
+                image = frame.to_image()
                 images.append(_retain_video_candidate(image, max_edge, hashes))
+                if landed_out is not None:
+                    landed_out.append(_seconds(stream, frame.pts))
             except Exception:  # noqa: BLE001 — best-effort; a bad seek skips one frame
                 images.append(None)
                 if hashes is not None:
                     hashes.append(None)
+                if landed_out is not None:
+                    landed_out.append(None)
     return images
 
 
@@ -1010,64 +1183,196 @@ def _metrics_from_frames(frames: list[tuple[float, object]]) -> list[tuple[float
     return out
 
 
-def sample_video_scenes(path: Path) -> list[tuple[Scene, object]]:
-    """Scene-aware sampling → `[(Scene, full-res PIL representative frame)]`.
+#: How many representative frames a scene job decodes at once (keep-every-slide-change D5): each batch
+#: passes the picture-search encode, the face scan and the JPEG encode, and is then released.
+SCENE_DECODE_BATCH = 8
 
-    Cheap I-frame metrics pass → `detect_scenes` → decode only the winners. Falls
-    back to the uniform seek-sampler's frames (metrics computed from the already-
-    decoded images — no second decode) when the I-frame pass fails or yields fewer
-    than `MIN_VIDEO_KEYFRAMES` candidates (unknown duration, sparse-keyframe encodes).
+
+def _landed(at: float | None, wanted: float) -> bool:
+    """Whether an exact read of ``wanted`` landed on it, within the slack of a time stored in whole ms."""
+    return at is not None and abs(at - wanted) <= _KEYFRAME_TIME_SLACK_SECS
+
+
+def read_frames_at(
+    path: Path | BinaryIO, times: Sequence[float], *, size: int = SCENE_DECODE_BATCH
+) -> Iterable[list[tuple[float, object]]]:
+    """Read each keyframe time exactly, `size` times per batch → `[(time, full-res image)]` per batch.
+
+    A time whose read lands more than 1 ms away, lands on a frame without a time, or raises is left
+    out: its picture would be a neighbour's. Rebuilding lost vectors and completing a partial frame
+    set read stored times this way, so a read by a stored time returns that frame's own picture.
+    """
+    for start in range(0, len(times), size):
+        wanted = list(times[start:start + size])
+        landed: list[float | None] = []
+        images = _decode_frames_at(path, wanted, exact=True, landed_out=landed)
+        batch = [
+            (float(t), image)
+            for t, image, at in zip(wanted, images, landed, strict=True)
+            if image is not None and _landed(at, t)
+        ]
+        # Released before the next decode, so a run holds one batch of decoded frames at a time.
+        del images
+        yield batch
+        del batch
+
+
+@dataclass
+class SceneDetection:
+    """A video's detected scenes, before their representative frames are decoded.
+
+    The I-frame path decodes each scene's frame later, in batches (`batches`). The uniform fallback
+    decoded its candidates to detect, so it keeps the representative ones in `decoded`.
+    """
+
+    path: Path | BinaryIO
+    scenes: list[Scene]
+    decoded: dict[float, object] | None = None
+
+    def batches(self, size: int = SCENE_DECODE_BATCH) -> Iterable[list[tuple[Scene, object]]]:
+        """Each batch of scenes with its decoded frame; a scene whose exact read missed is left out.
+
+        When no I-frame scene's read lands, the scenes become the uniform fallback's, as before batching.
+        """
+        if self.decoded is not None:
+            for start in range(0, len(self.scenes), size):
+                # Popped, so each batch is released once its caller is done with it.
+                yield [(scene, self.decoded.pop(scene.rep_ts)) for scene in self.scenes[start:start + size]]
+            return
+        by_time = {scene.rep_ts: scene for scene in self.scenes}
+        yielded = False
+        for batch in read_frames_at(self.path, [scene.rep_ts for scene in self.scenes], size=size):
+            if batch:
+                yielded = True
+                yield [(by_time[t], image) for t, image in batch]
+            del batch  # released before the next decode, as `read_frames_at` releases its own
+        if not yielded:
+            fallback = _uniform_detection(self.path)
+            self.scenes, self.decoded = fallback.scenes, fallback.decoded
+            yield from self.batches(size)
+
+
+def _uniform_detection(path: Path | BinaryIO) -> SceneDetection:
+    """Scenes from the uniform seek-sampler's frames, whose metrics come from the decoded images."""
+    frames = _sample_video_keyframes(path, timed_only=True)
+    if not frames:
+        return SceneDetection(path, [], {})
+    by_ts = dict(frames)
+    scenes = [s for s in detect_scenes(_metrics_from_frames(frames)) if s.rep_ts in by_ts]
+    return SceneDetection(path, scenes, {s.rep_ts: by_ts[s.rep_ts] for s in scenes})
+
+
+def detect_video_scenes(path: Path | BinaryIO, *, capacity: int | None = None) -> SceneDetection:
+    """Scene detection without decoding the representative frames: I-frame metrics → `detect_scenes`.
+
+    Falls back to the uniform seek-sampler's frames (metrics computed from the already-decoded
+    images, no second decode) when the I-frame pass fails or yields fewer than
+    `MIN_VIDEO_KEYFRAMES` candidates (unknown duration, sparse-keyframe encodes). The video's
+    length sets how many scenes it keeps (`scene_budget`, bounded by `capacity`). Gap scenes (D13)
+    then fill each stretch longer than the gap, within the ceiling's room.
     """
     candidates: list[tuple[float, int, np.ndarray]] = []
+    duration: list[float] = []
+    rule = TileRule.configured()
+    tiles: list[np.ndarray] = []
     try:
-        candidates = _iter_iframe_metrics(path)
+        candidates = _iter_iframe_metrics(
+            path, duration_out=duration, tiles_out=tiles if rule.grid > 1 else None, grid=rule.grid
+        )
     except ClipUnavailable:
         raise
     except Exception as e:  # noqa: BLE001 — pass 1 is an optimisation; fall back
-        log.warning("I-frame metrics pass failed for %s: %s; falling back", path.name, e)
+        log.warning("I-frame metrics pass failed for %s: %s; falling back", getattr(path, "name", path), e)
         candidates = []
     if len(candidates) >= MIN_VIDEO_KEYFRAMES:
-        scenes = detect_scenes(candidates)
-        images = _decode_frames_at(path, [s.rep_ts for s in scenes], exact=True)
-        pairs = [(s, img) for s, img in zip(scenes, images, strict=True) if img is not None]
-        if pairs:
-            return pairs
-    frames = _sample_video_keyframes(path)
-    if not frames:
+        length = duration[0] if duration else None
+        budget = scene_budget(length, capacity=capacity)
+        scenes = detect_scenes(candidates, max_scenes=budget, tile_steps=tiles or None, tile_rule=rule)
+        room = scene_ceiling(capacity=capacity) - len(scenes)
+        return SceneDetection(path, _with_gap_scenes(scenes, [c[0] for c in candidates], length, room=room))
+    return _uniform_detection(path)
+
+
+def _with_gap_scenes(scenes: list[Scene], candidates: list[float], duration: float | None, *, room: int) -> list[Scene]:
+    """`scenes` plus D13's gap scenes: at most `VIDEO_SCENE_GAP_FRAMES`, spread evenly when the room is smaller."""
+    gap = max_gap_secs()
+    if not gap or room <= 0 or not candidates:
+        return scenes
+    end = duration if duration and math.isfinite(duration) and duration > 0 else candidates[-1]
+    times = gap_times([s.rep_ts for s in scenes], candidates, 0.0, end, max(gap, end / VIDEO_SCENE_GAP_FRAMES))
+    if len(times) > room:
+        times = [times[i] for i in sorted({round(x) for x in np.linspace(0, len(times) - 1, room)})]
+    return sorted([*scenes, *(Scene(t, t, t, 0.0) for t in times)], key=lambda s: s.rep_ts)
+
+
+def detect_range_scenes(
+    path: Path | BinaryIO, start: float, end: float
+) -> tuple[list[Scene], list[float], float | None]:
+    """A deeper pass's detection (D15): every keyframe from `start` to `end`, every boundary kept.
+
+    Returns the scenes, merged for no budget, every candidate time, which the gap fill reads, and the
+    video's length when the container states it.
+    """
+    rule = TileRule.configured()
+    tiles: list[np.ndarray] = []
+    duration: list[float] = []
+    candidates = _iter_iframe_metrics(
+        path, duration_out=duration, tiles_out=tiles if rule.grid > 1 else None, grid=rule.grid, window=(start, end)
+    )
+    length = duration[0] if duration else None
+    if not candidates:
+        return [], [], length
+    scenes = detect_scenes(candidates, max_scenes=len(candidates), tile_steps=tiles or None, tile_rule=rule)
+    return scenes, [c[0] for c in candidates], length
+
+
+def encode_video_images(images: Sequence[object]) -> list[np.ndarray]:
+    """CLIP-encode decoded frames → one L2-normalized float32 vector each."""
+    if not images:
         return []
-    scenes = detect_scenes(_metrics_from_frames(frames))
-    by_ts = dict(frames)
-    return [(s, by_ts[s.rep_ts]) for s in scenes if s.rep_ts in by_ts]
+    model = _clip_image_tower()
+    with CLIP_GUARD.active(), runtime_resources.model_execution():
+        vecs = model.encode(list(images), convert_to_numpy=True, normalize_embeddings=True)
+    return [vecs[i].astype(np.float32, copy=False) for i in range(len(images))]
 
 
 def embed_video_scenes(
     path: Path,
+    *,
+    capacity: int | None = None,
+    detection: SceneDetection | None = None,
+    on_batch: Callable[[list[tuple[Scene, object]]], list[object]] | None = None,
 ) -> tuple[list[tuple[float, np.ndarray]], list[tuple[Scene, object]]]:
-    """Scene-aware variant of `embed_video_frames`: ONE decode pass yields both the
-    per-scene CLIP vectors (at representative timestamps) and the full-res
-    representative images for persistence. Raises ClipUnavailable like its sibling.
+    """Scene-aware variant of `embed_video_frames` → the per-scene CLIP vectors and each scene's frame.
+
+    Decodes, encodes and releases the representative frames in batches of `SCENE_DECODE_BATCH`.
+    `on_batch` sees each batch's decoded frames and returns what each scene keeps in place of its
+    image, such as its JPEG bytes; without it each scene keeps its image. Raises ClipUnavailable
+    like its sibling.
     """
     try:
         from PIL import Image  # noqa: F401 — decoded frames are PIL images
     except ImportError as e:
         raise ClipUnavailable(f"Pillow not installed: {e}") from e
-    model = _clip_image_tower()
-    pairs = sample_video_scenes(path)
+    _clip_image_tower()
+    found = detection if detection is not None else detect_video_scenes(path, capacity=capacity)
+    vectors: list[tuple[float, np.ndarray]] = []
+    pairs: list[tuple[Scene, object]] = []
+    for batch in found.batches():
+        if not batch:
+            continue
+        encoded = encode_video_images([image for _scene, image in batch])
+        vectors.extend((float(scene.rep_ts), vector) for (scene, _image), vector in zip(batch, encoded, strict=True))
+        kept = on_batch(batch) if on_batch is not None else [image for _scene, image in batch]
+        pairs.extend((scene, value) for (scene, _image), value in zip(batch, kept, strict=True))
+        del batch, encoded, kept
     if not pairs:
-        raise ClipUnavailable(f"no decodable video frames in {path.name}")
-    with CLIP_GUARD.active(), runtime_resources.model_execution():
-        vecs = model.encode(
-            [img for _, img in pairs], convert_to_numpy=True, normalize_embeddings=True
-        )
-    vectors = [
-        (float(s.rep_ts), vecs[i].astype(np.float32, copy=False))
-        for i, (s, _) in enumerate(pairs)
-    ]
+        raise ClipUnavailable(f"no decodable video frames in {getattr(path, 'name', path)}")
     return vectors, pairs
 
 
 def embed_video_frames(
-    path: Path, *, keyframes_out: list[tuple[float, object]] | None = None
+    path: Path, *, keyframes_out: list[tuple[float, object]] | None = None, capacity: int | None = None
 ) -> list[tuple[float, np.ndarray]]:
     """Encode a video → `[(timestamp_seconds, CLIP vector)]`, one per keyframe.
 
@@ -1081,10 +1386,11 @@ def embed_video_frames(
     detection (`embed_video_scenes`) instead of the uniform sampler.
 
     `keyframes_out`, when given, receives each embedded keyframe as `(timestamp, PIL image)`, so a caller
-    that also reads the frames (the face step) needs no second decode.
+    that also reads the frames (the face step) needs no second decode. `capacity` bounds the scenes kept,
+    as `detect_video_scenes` says.
     """
     if scene_frames_enabled():
-        vectors, pairs = embed_video_scenes(path)
+        vectors, pairs = embed_video_scenes(path, capacity=capacity)
         if keyframes_out is not None:
             keyframes_out.extend((float(scene.rep_ts), image) for scene, image in pairs)
         return vectors
@@ -1210,6 +1516,16 @@ def _split_by_characters(paragraph: str) -> list[str]:
     return [piece.strip() for piece in pieces if piece.strip()]
 
 
+class GeneratedChunk(str):
+    """A chunk of a frame's retired tag paragraph (keep-every-slide-change D11).
+
+    The text is the chunk's own; the type is its kind, which `EmbeddingIndex` records beside the row so a search
+    restricted to pictures can leave the row out without reading the page.
+    """
+
+    __slots__ = ()
+
+
 def chunk_text(title: str, body: str) -> list[str]:
     """Paragraph-split body with title prepended for retrieval context.
 
@@ -1271,6 +1587,10 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
         declared = declared_chunks(page)
         if declared is not None:
             return [chunk.text for chunk in declared]
+    from . import semantic_index
+
+    if semantic_index.frame_without_text(getattr(page, "frontmatter", None) or {}, getattr(page, "body", None) or ""):
+        return []
     from . import semantic_segments as ss
 
     if not (
@@ -1286,7 +1606,8 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
                 return [chunk for group in groups for chunk in chunk_text(page.title, group)]
         # A picture's metadata terms are a paragraph of their own (`picture_terms.PICTURE_TERMS_VERSION`).
         terms = getattr(page, "metadata_terms", "")
-        return chunk_text(page.title, f"{body}\n\n{terms}" if terms else body)
+        chunks = chunk_text(page.title, f"{body}\n\n{terms}" if terms else body)
+        return _with_chunk_kinds(page, body, terms, chunks)
     body = page.body or ""
     idx = body.find("## Extracted text")
     if idx == -1:
@@ -1317,6 +1638,23 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
     if tail.strip():
         out.extend(chunk_text(title, tail))
     return out
+
+
+def _with_chunk_kinds(page, body: str, terms: str, chunks: list[str]) -> list[str]:
+    """`chunks` with the chunks of a frame's tag paragraph as `GeneratedChunk`; the texts and their order unchanged.
+
+    The paragraph splits off at paragraph bounds, so its chunks are the ones that chunking it alone gives. A chunk the
+    kept text also gives stays ordinary text.
+    """
+    from . import find_types
+
+    kept, paragraph = find_types.split_tag_paragraph(body, getattr(page, "frontmatter", None) or {})
+    if not paragraph:
+        return chunks
+    generated = set(chunk_text(page.title, paragraph)) - set(
+        chunk_text(page.title, f"{kept}\n\n{terms}" if terms else kept)
+    )
+    return [GeneratedChunk(chunk) if chunk in generated else chunk for chunk in chunks]
 
 
 def encode_batch_size(model) -> int:
@@ -2147,11 +2485,6 @@ class EmbeddingSyncStatus:
         }
 
 
-def _picture_terms_versions(paths: Iterable[str]) -> dict[str, int]:
-    """The picture-terms version that the chunks of each of these picture pages were just cut with."""
-    from . import picture_terms
-
-    return dict.fromkeys(paths, picture_terms.PICTURE_TERMS_VERSION)
 
 
 def upsert_after_write_status(
@@ -2479,7 +2812,10 @@ def _upsert_after_write_status(
     from . import picture_terms, semantic_index
 
     # The picture pages of this batch: their chunks carry picture terms, so the upsert records the version.
-    pictures = {page.rel_path for _md, page, *_rest in per_file if picture_terms.is_picture(page.frontmatter)}
+    pictures = {
+        page.rel_path: picture_terms.cut_version(page.frontmatter)
+        for _md, page, *_rest in per_file if picture_terms.is_picture(page.frontmatter)
+    }
     published_paths: list[Path] = []
     prepared: list[tuple] = []
     prepared_count = 0
@@ -2506,7 +2842,7 @@ def _upsert_after_write_status(
             try:
                 publish = getattr(index, "upsert_batch", None)
                 if callable(publish):
-                    versions = _picture_terms_versions(item[1][0] for item in current if item[1][0] in pictures)
+                    versions = {item[1][0]: pictures[item[1][0]] for item in current if item[1][0] in pictures}
                     publication_token = publish(
                         [item[1] for item in current],
                         [item[2] for item in current if item[2] is not None],
@@ -3175,7 +3511,7 @@ def index_incremental(
     pending: list[tuple[str, list[str], float]] = []
     legacy_batch: list[tuple[str, list[str], float]] = []
     transcript_paths: set[str] = set()
-    picture_paths: set[str] = set()
+    picture_cuts: dict[str, int] = {}
     pending_units: list[tuple[semantic_index.SemanticParentIndexState, float]] = []
     seen_on_disk: set[str] = set()
     unit_seen_on_disk: set[str] = set()
@@ -3220,10 +3556,10 @@ def index_incremental(
         timed = transcript_passages.is_source(page.rel_path) and transcript_passages.is_transcript(page.search_body)
         picture = picture_terms.is_picture(page.frontmatter)
         if picture:
-            picture_paths.add(page.rel_path)
+            picture_cuts[page.rel_path] = picture_terms.cut_version(page.frontmatter)
         if prior is not None and page.mtime <= prior + 1.0:
-            # Same-mtime pictures can hold chunks cut before the current picture terms.
-            if picture and terms_version != picture_terms.PICTURE_TERMS_VERSION:
+            # Same-mtime pictures can hold chunks cut before the current picture terms or chunk kinds.
+            if picture and terms_version != picture_cuts[page.rel_path]:
                 pending.append(row)
                 continue
             # Same-mtime Sources can still have legacy paragraph chunks.
@@ -3286,7 +3622,7 @@ def index_incremental(
             offset += n
         index.upsert_batch(
             replacements, identity=producer, transcript_layout=transcript_paths,
-            picture_terms=_picture_terms_versions(rp for rp, _chs, _m in group if rp in picture_paths),
+            picture_terms={rp: picture_cuts[rp] for rp, _chs, _m in group if rp in picture_cuts},
         )
         done_files += len(group)
         stats["chunks_embedded"] += len(flat)

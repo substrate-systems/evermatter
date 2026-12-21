@@ -47,7 +47,7 @@ def test_worker_clip_embeds_video_via_keyframes(vault, monkeypatch: pytest.Monke
         vault, scope="Rental", category="clips", filename="demo.mp4", data=b"\x00\x00video", text="x",
     )
     called = {}
-    monkeypatch.setattr(embeddings, "embed_video_frames", lambda p: called.setdefault("v", _three_frames()))
+    monkeypatch.setattr(embeddings, "embed_video_frames", lambda p, **_: called.setdefault("v", _three_frames()))
     monkeypatch.setattr(embeddings, "embed_image", lambda p: (_ for _ in ()).throw(AssertionError("used embed_image for video")))
     w = media_worker.MediaWorker(vault, execution_mode="inline")
     w._process(media_worker._Job(
@@ -96,11 +96,11 @@ def test_worker_gate_on_writes_frames_and_queues_ocr(
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="clips", filename="demo.mp4", data=b"\x00video", text="x",
     )
-    monkeypatch.setattr(embeddings, "embed_video_scenes", lambda p: _two_scenes())
+    monkeypatch.setattr(embeddings, "embed_video_scenes", lambda p, **_: _two_scenes())
     monkeypatch.setattr(
         embeddings,
         "embed_video_frames",
-        lambda p: (_ for _ in ()).throw(AssertionError("uniform path used with gate on")),
+        lambda p, **_: (_ for _ in ()).throw(AssertionError("uniform path used with gate on")),
     )
     w = media_worker.MediaWorker(vault, execution_mode="inline")
     w._process(media_worker._Job(
@@ -129,11 +129,11 @@ def test_worker_gate_off_never_touches_scene_path(
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="clips", filename="demo.mp4", data=b"\x00video", text="x",
     )
-    monkeypatch.setattr(embeddings, "embed_video_frames", lambda p: _three_frames())
+    monkeypatch.setattr(embeddings, "embed_video_frames", lambda p, **_: _three_frames())
     monkeypatch.setattr(
         embeddings,
         "embed_video_scenes",
-        lambda p: (_ for _ in ()).throw(AssertionError("scene path used with gate off")),
+        lambda p, **_: (_ for _ in ()).throw(AssertionError("scene path used with gate off")),
     )
     w = media_worker.MediaWorker(vault, execution_mode="inline")
     w._process(media_worker._Job(
@@ -152,7 +152,7 @@ def test_worker_frame_write_failure_still_upserts_vectors(
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="clips", filename="demo.mp4", data=b"\x00video", text="x",
     )
-    monkeypatch.setattr(embeddings, "embed_video_scenes", lambda p: _two_scenes())
+    monkeypatch.setattr(embeddings, "embed_video_scenes", lambda p, **_: _two_scenes())
     monkeypatch.setattr(
         media_worker.scene_frames,
         "prepare_scene_frames",
@@ -178,20 +178,28 @@ def test_startup_scan_skips_frame_children(vault, monkeypatch: pytest.MonkeyPatc
     normal.with_name("photo.jpg.md").write_text(
         "---\ntype: source\nmedia_type: image\nevidence_file: x\n---\n", encoding="utf-8"
     )
-    # A scene-frame child (sidecar carries parent_media) → must be skipped.
+    # Scene-frame children (sidecar carries parent_media) → must be skipped. A governance
+    # companion puts the field far down the frontmatter on a stored frame page.
     frames_dir = kb / "demo.mp4.frames"
     frames_dir.mkdir()
-    child = frames_dir / "scene-000-t5000ms.jpg"
-    child.write_bytes(b"\xff\xd8x")
-    child.with_name(child.name + ".md").write_text(
-        "---\ntype: source\nmedia_type: image\nparent_media: Knowledge Base/Evidence/Test/clips/demo.mp4\n---\n",
-        encoding="utf-8",
-    )
+    companion = "governance_companion:\n" + "".join(f"  field_{i}: {'x' * 60}\n" for i in range(20))
+    children = [frames_dir / f"scene-00{i}-t{i}000ms.jpg" for i in range(2)]
+    for child in children:
+        child.write_bytes(b"\xff\xd8x")
+        child.with_name(child.name + ".md").write_text(
+            f"---\ntype: source\nmedia_type: image\n{companion}parent_media: Knowledge Base/Evidence/Test/clips/demo.mp4\n---\n",
+            encoding="utf-8",
+        )
+    # An earlier scan indexed one child as a picture of its own: the scan drops that row.
+    idx = embeddings.ClipIndex(vault)
+    indexed_child = children[1].relative_to(vault).as_posix()
+    idx.upsert(indexed_child, np.eye(1, embeddings.CLIP_DIM, 0, dtype=np.float32)[0], 0.0)
     w = media_worker.MediaWorker(vault, execution_mode="inline")
     n = w._scan_unindexed_images()
     assert n == 1
     job = w._q.get_nowait()
     assert job.binary_path == normal
+    assert not embeddings.ClipIndex(vault).has(indexed_child)
 
 
 def test_backfill_clip_indexes_video(vault, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,7 +207,7 @@ def test_backfill_clip_indexes_video(vault, monkeypatch: pytest.MonkeyPatch) -> 
     p = vault / "Knowledge Base/Evidence/Old/clips/legacy.mp4"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(b"\x00video")
-    monkeypatch.setattr(embeddings, "embed_video_frames", lambda f: _three_frames())
+    monkeypatch.setattr(embeddings, "embed_video_frames", lambda f, **_: _three_frames())
     stats = backfill.backfill_media(vault, do_ocr=False, log_fn=lambda *a: None)
     assert stats.clip_indexed == 1
     rel = "Knowledge Base/Evidence/Old/clips/legacy.mp4"
@@ -232,19 +240,12 @@ def test_backfill_upgrades_legacy_video_to_scene_frames(
     monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
     p, rel = _legacy_video(vault)
     calls = {"scenes": 0}
-    published_samples = []
-    real_write_scene_frames = scene_frames.write_scene_frames
 
-    def _fake_scenes(path):
+    def _fake_scenes(path, **_):
         calls["scenes"] += 1
         return _two_scenes()
 
-    def _record_scene_frames(*args, **kwargs):
-        published_samples.extend(kwargs["parent_clip_samples"])
-        return real_write_scene_frames(*args, **kwargs)
-
     monkeypatch.setattr(embeddings, "embed_video_scenes", _fake_scenes)
-    monkeypatch.setattr(scene_frames, "write_scene_frames", _record_scene_frames)
     monkeypatch.setattr(
         extract, "extract_text",
         lambda f, media_type=None, **options: extract.ExtractResult(
@@ -254,7 +255,6 @@ def test_backfill_upgrades_legacy_video_to_scene_frames(
     stats = backfill.backfill_media(vault, log_fn=lambda *a: None)
     assert stats.scene_frames_written == 2
     assert calls["scenes"] == 1
-    assert [sample.frame_timestamp_ms for sample in published_samples] == [5_000, 15_000]
     # Legacy 3 uniform rows replaced by 2 scene-aware rows (delete-then-insert).
     idx = embeddings.ClipIndex(vault)
     paths, _, _ = idx.all_vectors()
@@ -285,7 +285,7 @@ def test_backfill_gate_off_writes_no_frames(vault, monkeypatch: pytest.MonkeyPat
     p, rel = _legacy_video(vault)
     monkeypatch.setattr(
         embeddings, "embed_video_scenes",
-        lambda f: (_ for _ in ()).throw(AssertionError("scene path used with gate off")),
+        lambda f, **_: (_ for _ in ()).throw(AssertionError("scene path used with gate off")),
     )
     stats = backfill.backfill_media(vault, do_ocr=False, log_fn=lambda *a: None)
     assert stats.scene_frames_written == 0
@@ -304,7 +304,7 @@ def test_worker_gate_on_enqueues_parent_reembed_after_ocr(
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="clips", filename="demo.mp4", data=b"\x00video", text="x",
     )
-    monkeypatch.setattr(embeddings, "embed_video_scenes", lambda p: _two_scenes())
+    monkeypatch.setattr(embeddings, "embed_video_scenes", lambda p, **_: _two_scenes())
     w = media_worker.MediaWorker(vault, execution_mode="inline")
     w._process(media_worker._Job(
         binary_path=vault / res.path, sidecar_path=vault / res.sidecar_path,
@@ -326,7 +326,7 @@ def test_worker_reembed_gate_off_not_enqueued(vault, monkeypatch: pytest.MonkeyP
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="clips", filename="demo.mp4", data=b"\x00video", text="x",
     )
-    monkeypatch.setattr(embeddings, "embed_video_scenes", lambda p: _two_scenes())
+    monkeypatch.setattr(embeddings, "embed_video_scenes", lambda p, **_: _two_scenes())
     w = media_worker.MediaWorker(vault, execution_mode="inline")
     w._process(media_worker._Job(
         binary_path=vault / res.path, sidecar_path=vault / res.sidecar_path,

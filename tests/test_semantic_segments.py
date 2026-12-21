@@ -246,6 +246,29 @@ def test_gather_events_from_frames(vault) -> None:
     assert ev.ocr_ts == [200.0]  # only the low-Jaccard transition
 
 
+def test_gather_events_reads_the_replacement_where_two_frames_share_a_time(vault) -> None:
+    """Catches events read from a kept old frame instead of its replacement, which re-detection
+    wrote under a higher index at the same time: the old frame's wrong text makes false OCR boundaries."""
+    from evermatter import preserve, scene_frames
+    from evermatter.embeddings import Scene
+
+    rel = "Knowledge Base/Evidence/Test/clips/demo.mp4"
+    video = vault / rel
+    video.parent.mkdir(parents=True, exist_ok=True)
+    video.write_bytes(b"\x00video")
+    scenes = [Scene(t - 50.0, t + 50.0, t, 0.5) for t in (50.0, 150.0, 250.0)]
+    old = scene_frames.write_scene_frames(vault, video, [(scenes[1], _FakeImg())], indices=[1])
+    new = scene_frames.write_scene_frames(vault, video, [(scene, _FakeImg()) for scene in scenes], indices=[3, 4, 5])
+    preserve.update_sidecar_extraction(vault, old[0][1], text="incident timeline postmortem", engine="tesseract")
+    for _jpg, sidecar in new:
+        preserve.update_sidecar_extraction(vault, sidecar, text="quarterly revenue chart", engine="tesseract")
+
+    ev = ss.gather_events(vault, rel)
+
+    assert ev.scene_ts == [100.0, 200.0]
+    assert ev.ocr_ts == []
+
+
 def test_gather_events_missing_frames_dir_is_empty(vault) -> None:
     ev = ss.gather_events(vault, "Knowledge Base/Evidence/nope.mp4")
     assert ev.scene_ts == [] and ev.ocr_ts == []

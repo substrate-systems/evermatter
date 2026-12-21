@@ -937,6 +937,7 @@
             "media.attach_speech",
             "media.rename_speakers",
             "media.attach_readings",
+            "media.redetect_scenes",
             "review.decide_vocabulary",
             "review.redeem_save",
             "review.question",

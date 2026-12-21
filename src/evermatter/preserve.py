@@ -1569,6 +1569,7 @@ def _render_sidecar(
     extracted_by: str | None = None,
     parent_media: str | None = None,
     frame_ts: float | None = None,
+    frame_clock: str | None = None,
     binary_sha256: str | None = None,
     binary_size: int | None = None,
     governance_artifact_path: str | None = None,
@@ -1716,6 +1717,8 @@ def _render_sidecar(
         lines.append(f"parent_media: {parent_media}")
     if frame_ts is not None:
         lines.append(f"frame_ts: {frame_ts}")
+    if frame_clock is not None:
+        lines.append(f"frame_clock: {frame_clock}")
     tags = [label.lower(), *family_tags(scope, category)]
     if parent_media:
         tags.append("scene-frame")
@@ -2257,10 +2260,12 @@ def is_scene_frame(content: str) -> bool:
     """True for the sidecar of a video's scene frame: `parent_media` names the video it was cut from.
 
     The media worker's OCR call and both backfill OCR paths read this, so the second OCR reader never
-    reads a scene frame. The worker's CLIP-skip and parent lookups still test the marker themselves
-    (`_PARENT_MEDIA_MARKER`): old debt, not yet routed here.
+    reads a scene frame. The frame page's parser is `scene_frames.frame_page_parent`, which the
+    worker's scan also reads.
     """
-    return bool(parse_frontmatter(content)[0].get("parent_media"))
+    from . import scene_frames  # it imports this module, so the import waits for the call
+
+    return scene_frames.frame_page_parent(content) is not None
 
 
 def declared_speech_tracks(content: str) -> tuple[Track, ...] | None:
