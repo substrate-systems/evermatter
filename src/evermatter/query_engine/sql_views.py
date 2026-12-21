@@ -29,6 +29,11 @@ DAY_SUFFIX = "__day"
 COLLISION_MARK = "#"
 #: Between a view's name and its host collection's title or alias in a relation name.
 HOST_MARK = "@"
+#: At most this many views ride one recall entry, so a collection with many cannot crowd its rows out of the packet;
+#: the entry counts the rest, and inspect lists them all.
+RECALLED_VIEWS = 5
+#: A recalled view's description is cut to this many characters, since the manifest bounds it by nothing.
+RECALLED_DESCRIPTION_CHARS = 200
 #: The views that records.save_view compiled and is writing now, as (host collection id, name) to their sql and read
 #: set. A ContextVar, so the store thread that runs the save's revise reads it (`runtime._Call` copies the context).
 _SAVING: ContextVar[Mapping[tuple[str, str], tuple]] = ContextVar("sql_views_saving", default=MappingProxyType({}))
@@ -417,6 +422,46 @@ def inspection(root, operation, manifest) -> list[dict[str, Any]]:
             entry.update(stored(view))
         entries.append(entry)
     return entries
+
+
+def recalled(root, operation, manifest) -> tuple[tuple[str, str], ...]:
+    """The SQL views of ``manifest`` that recall names to this caller beside its rows, as (name, description).
+
+    Only while the SQL mode runs, and only a view whose statement `_statement_shown` shows the caller: that caller can
+    run it, while a view it cannot run answers as one that does not exist, so recall never names one.
+    """
+    from ..governance.principal import effective_principal
+    from . import governed_sql
+
+    if not manifest.sql_views or governed_sql.availability_error() is not None:
+        return ()
+    shown = _statement_shown(root, operation, effective_principal())
+    return tuple((name, view["description"]) for name, view in manifest.sql_views.items()
+                 if shown(manifest.collection_id, view))
+
+
+def recalled_members(views: tuple[tuple[str, str], ...], collection: str) -> tuple[str, dict[str, Any]]:
+    """The sentence and the members that a recall entry carries for ``views`` (`recalled`) of the collection that the
+    selector ``collection`` names: each view with its description and the call that runs it, and a count of the rest.
+
+    The sentence tells the agent to run a view rather than compute its figure again, the way a later session that
+    held only the rows did.
+    """
+    from .. import capabilities
+    from ..working_set_state import without_open_link
+
+    if not views:
+        return "", {}
+    listed = []
+    for name, description in views[:RECALLED_VIEWS]:
+        if len(description) > RECALLED_DESCRIPTION_CHARS:
+            description = without_open_link(description[:RECALLED_DESCRIPTION_CHARS - 1]).rstrip() + "…"
+        listed.append({"name": name, "description": description, "call": capabilities.active_call_text(
+            "record_memory", {"action": "query", "collection": collection, "view": name})})
+    left = len(views) - len(listed)
+    names = ", ".join(view["name"] for view in listed) + (f" and {left} more" if left else "")
+    sentence = f"Saved views over these rows: {names}; run one rather than computing its figure again."
+    return sentence, {"views": listed, **({"views_left": left} if left else {})}
 
 
 def released_page(root, page: dict[str, Any], principal) -> dict[str, Any]:

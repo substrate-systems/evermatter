@@ -8,10 +8,14 @@ rows the fixture wrote.
 
 from __future__ import annotations
 
+import importlib.util
 import json
+from pathlib import Path
 
 import pytest
+import test_subject_records as ledgers
 import yaml
+from test_activate_context_maps import _activate
 from test_collection_row_references import (
     NORTH,
     SITES,
@@ -25,8 +29,9 @@ from test_collection_store_governance import _record_writer
 from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import write_rule, write_scope
 
-from evermatter import automatic_collection, commands, envelope, vault
+from evermatter import automatic_collection, commands, envelope, records_digest, vault
 from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.query_engine import sql_policy, sql_views
@@ -562,3 +567,101 @@ def test_a_file_collection_takes_no_sql_view(tmp_path, write):
         error = refused(file_call, root, action=write, collection=ODD, manifest_text=planted, **extra)
     assert error["code"] == "INVALID_SAVED_VIEW" and error["field"] == "views.planted"
     assert "store" in error["message"]
+
+
+# --- recall serves each saved view and each unit beside the rows they read --------------------------------------
+
+WEIGHED = FIELDS.replace("flour: {type: number}", "flour: {type: number, unit: gram}")
+
+
+def recalled(store, monkeypatch, who=OWNER):
+    """The `records` block that recall serves ``who`` for a turn that names Batches exactly."""
+    monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
+    lead = {"kind": "collection", "collection_profile": "records", "title": "Batches", "path": PAGE,
+            "ref": f"exomem://memory/{BATCHES}", "match": "resolved", "evidence": ["exact_alias"]}
+    packet = {"turn_slice": {"items": [lead]}, "budget": {"limit_chars": 6000, "used_chars": 0}}
+    with request_scope(who):
+        records_digest.for_packet(store.root, packet)
+    return packet["records"]
+
+
+def hook():
+    """The hook as Claude Code runs it: a standalone script, loaded from the file the plugin ships."""
+    spec = importlib.util.spec_from_file_location(
+        "evermatter_retrieve_nudge_saved_views_under_test",
+        Path(records_digest.__file__).parent / "_hooks/evermatter_retrieve_nudge.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_recall_serves_each_saved_view_with_the_call_that_runs_it_and_the_unit_of_each_value(
+        store, monkeypatch, sql_config):
+    """Defect: a later session got the rows alone, so it computed a saved formula again by hand or guessed the unit."""
+    create(store, BATCHES, collection_text(BATCHES, "Batches", "code", WEIGHED), "Batches")
+    for key, item in BATCH_ROWS.items():
+        row(store, BATCHES, key, item)
+    save(store, "yield", YIELD)
+    block = recalled(store, monkeypatch)
+    [entry] = block["entries"]
+    assert entry["state"] == "ready" and entry["rows"] and entry["units"] == {"flour": "g"}
+    [view] = entry["views"]
+    assert (view["name"], view["description"]) == ("yield", "the yield formula") and "yield" in entry["summary"]
+    # The call that recall names runs the view, for the collection the entry reads.
+    assert PAGE in view["call"] and "'yield'" in view["call"]
+    ran = call(store, action="query", collection=PAGE, view="yield")
+    assert ran["rows"] == [[item["code"], 100.0 * item["salt"] / item["flour"]] for item in BATCH_ROWS.values()]
+    # A hook-served agent sees only the rendered line, so it carries the views and the units too.
+    [line] = hook()._format_records_block(block, 6000).splitlines()
+    assert f'Saved views: yield ("the yield formula"): {view["call"]}' in line and "Units: flour g." in line
+    # With the SQL mode off the call would be refused, so recall names no view.
+    sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
+    [entry] = recalled(store, monkeypatch)["entries"]
+    assert entry["rows"] and "views" not in entry and entry["units"] == {"flour": "g"}
+
+
+def test_recall_lists_only_the_views_whose_statement_the_caller_may_see(bakery, tmp_path, monkeypatch):
+    """A view that reads a collection withheld from the caller runs as one that does not exist, so recall never names it."""
+    author = partial_writer(bakery, tmp_path, monkeypatch)
+    [entry] = recalled(bakery, monkeypatch, author)["entries"]
+    assert entry["rows"] and [view["name"] for view in entry["views"]] == ["yield"]
+    assert not {"fed", SITES, "Sites"} & set(json.dumps(entry).replace('"', " ").split())
+    [entry] = recalled(bakery, monkeypatch)["entries"]
+    assert [view["name"] for view in entry["views"]] == ["yield", "fed"]
+
+
+def test_a_ledger_tally_names_the_unit_of_its_sums_and_the_views_over_its_rows(store, monkeypatch, corpus_cache_on):
+    """The ledger serves sums and newest rows of a collection, so it is one more path that must carry both."""
+    ledgers.build(store, monkeypatch, fields=ledgers.FIELDS.replace("amount: {type: integer,",
+                                                                    "amount: {type: integer, unit: hour,"))
+    call(store, action="save_view", collection=ledgers.LEDGER, name="minutes",
+         sql=f'SELECT label, amount * 60 AS minutes FROM "ref:{ledgers.LEDGER}"', description="each entry in minutes")
+    block = _activate(store.root, turn=ledgers.TURN)["subject_records"]
+    [entry] = block["entries"]
+    assert entry["units"] == {"amount": "h"} and entry["summary"].startswith("Mara Quillon in Tab: amount sums to 80 h ")
+    [view] = entry["views"]
+    assert view["name"] == "minutes" and "'minutes'" in view["call"] and entry["collection"]["ref"] in view["call"]
+    ran = call(store, action="query", collection=entry["collection"]["ref"], view="minutes")
+    assert sorted(ran["rows"]) == sorted([label, amount * 60 if amount is not None else None]
+                                         for label, _, amount, *_ in ledgers.ROWS)
+    [line] = hook()._format_subject_records_block(block, 6000).splitlines()
+    assert f'Saved views: minutes ("each entry in minutes"): {view["call"]}' in line and "Units: amount h." in line
+
+
+def test_recall_serves_the_unit_of_each_value_of_a_file_collection(tmp_path, monkeypatch):
+    """A file collection's rows reach recall through another read, which must carry the units as well."""
+    root = tmp_path / "files"
+    (root / "Knowledge Base").mkdir(parents=True)
+    (root / "Knowledge Base/log.md").write_text("# Activity\n", encoding="utf-8")
+    text = ledger_text().replace("    site: {type: string}\n", "    site: {type: string}\n    day: {type: date}\n")
+    file_call(root, action="create", manifest_path=LEDGER, why="declare",
+              manifest_text=text.replace("flour: {type: number}", "flour: {type: number, unit: gram}"))
+    file_call(root, action="append", collection=ODD, why="record",
+              item={"code": "b1", "flour": 500, "salt": 10, "day": "2026-11-01"})
+    lead = {"kind": "collection", "collection_profile": "records", "title": "Ledger", "path": LEDGER,
+            "ref": f"exomem://memory/{ODD}", "match": "resolved", "evidence": ["exact_alias"]}
+    packet = {"turn_slice": {"items": [lead]}, "budget": {"limit_chars": 6000, "used_chars": 0}}
+    with request_scope(OWNER):
+        records_digest.for_packet(root, packet)
+    [entry] = packet["records"]["entries"]
+    assert entry["rows"][0]["values"]["flour"] == 500 and entry["units"] == {"flour": "g"} and "views" not in entry

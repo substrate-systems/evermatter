@@ -42,6 +42,7 @@ from typing import Any, NamedTuple
 
 from . import (
     collection_claims,
+    measurement_units,
     memory_refs,
     page_citations,
     record_governance,
@@ -59,7 +60,7 @@ from .collection_store import (
 )
 from .collection_store.native_projections import NativeProjectionPlan
 from .collection_store.query_indexes import ScalarProjection
-from .query_engine import reductions, reference_resolution, runtime
+from .query_engine import reductions, reference_resolution, runtime, sql_views
 from .query_engine.errors import QueryError
 from .query_engine.scalars import (
     BOOLEAN_TAG,
@@ -482,7 +483,14 @@ class _Reader:
                                if subject.order is not None else {})}
         if subject.recent:
             entry["newest"] = newest
-        entry["summary"] = _summary(entry, subject)
+        # The sums and the newest values are read in each field's own unit, and a saved view computes over these rows.
+        served = (subject.measure, *(name for row in newest for name in row["values"]))
+        entry |= measurement_units.shown(self.root, {name: fields[name].unit for name in dict.fromkeys(served)
+                                                     if fields[name].unit is not None})
+        views, members = sql_views.recalled_members(
+            sql_views.recalled(self.root, self.session.authorization, lookup.manifest), head["collection"]["ref"])
+        entry |= members
+        entry["summary"] = " ".join(part for part in (_summary(entry, subject), views) if part)
         return entry
 
     def _aggregate(self, cells: _Cells, citing: tuple[str, str, dict[str, Any]]) -> list[dict[str, Any]] | None:
@@ -600,13 +608,18 @@ def _summary(entry: Mapping[str, Any], subject) -> str:
         return found if isinstance(found, str) else json.dumps(found, ensure_ascii=False)
 
     measure, total = subject.measure, entry["total"]
+    unit = entry.get("units", {}).get(measure)
+
+    def amount(found):
+        return value(found) + (f" {unit}" if unit is not None else "")
+
     sentence = (f"{entry['anchor']['title'] or entry['anchor']['ref']} in {entry['collection']['title']}: "
-                + (f"{measure} sums to {value(total['sum'])}" if total["sum"] is not None else f"no {measure} is known")
+                + (f"{measure} sums to {amount(total['sum'])}" if total["sum"] is not None else f"no {measure} is known")
                 + f" over {rows(total['rows'])}")
     if entry.get("by_state"):
         sentence += " (" + ", ".join(
             (f"{value(group['state'])} " if group["state"] is not None else f"no {subject.state} ")
-            + (value(group["sum"]) if group["sum"] is not None else f"no known {measure}")
+            + (amount(group["sum"]) if group["sum"] is not None else f"no known {measure}")
             + f" over {rows(group['rows'])}" for group in entry["by_state"]) + ")"
     for field, n in ((measure, entry["unknown"]["measure"]), (subject.order, entry["unknown"].get("order", 0))):
         if n:

@@ -36,6 +36,7 @@ Three decisions need a durable spec, because later work on capture, queries and 
 - **Measurement units.** A new `measurement-units` registry ships in the core vocabulary pack, and a vault can add units. A number or integer field declares `unit`. A write takes a bare number in that unit, or `{value, unit}` in any unit of the same quantity, and converts it. A wrong quantity or an unknown unit is refused with the fix. Replies carry a `units` map. The first value `{value, unit}` types a new field on the silent path, also when the value is null.
 - **Saved SQL views.** `manage_memory` `records.save_view` saves a governed SQL statement as `views.<name>` on a collection. Other statements read it as the relation `<view>@<collection>`, and `query_records options.view` runs it.
 - **`@` is reserved in SQL relation names.** A relation name with `@` names a saved view, so a collection title that contains `@` no longer names a SQL relation. Migration: no stored data changes, and no saved statement exists before this change. A statement that named such a collection by its title is refused with `QUERY_SQL_INVALID`; it names the collection by its `ref:` alias instead.
+- **Recall serves views and units.** When recall serves a collection's rows, it also serves each saved view the caller can run, with the call that runs it, and the unit of each value. A later session then runs the view rather than computing its formula again.
 - **Spec drift.** The legacy `units` list is stated as descriptive metadata, and the unit constraint moves to `unit`.
 
 ## Capabilities
@@ -47,6 +48,7 @@ Three decisions need a durable spec, because later work on capture, queries and 
 - `structured-collections`: measurement units on number fields.
 - `records`: silent-path references and unit-typed first values.
 - `governed-sql-queries`: a title that contains `@` names no relation.
+- `context-activation`: recall serves the saved views and units of the rows it serves.
 
 ## Impact
 
