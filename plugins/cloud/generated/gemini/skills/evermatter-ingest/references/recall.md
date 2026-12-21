@@ -122,6 +122,13 @@ after activation, use `search_memory` and then `read_page` on selected refs.
   that entry as `replaced`. Follow the block's `about` passage. Apply a rule that settles the turn and
   name its title and date; do not ask the question again. When `supersession` is `unchecked`, a later
   change may not be shown. A `partial` or `unavailable` block means rules may exist that are not shown.
+- **Matches across pages.** `found` searches individual entries, even on pages about other subjects.
+  Check whether a match applies before you use it. A match never overrides the person's current request.
+  `search` says whether recall used meaning or words. A cut, failed or disabled search leaves a gap.
+  When `pending` is true, the search may miss recent changes.
+- **After a save.** Check `reach` before promising that a rule will appear on every turn.
+  Only `every_turn` confirms it fits now. If the person wants it on every turn, use the supplied
+  preview call when available. Show the proposed change and follow the usual write permissions.
 - **Recent context.** `recent_context` leads every packet, abstained ones too. It is chosen by
   recency, not by the turn. Its date marks the last contact, not the event. A recap entry carries its
   `episode` key; open it with `read_page`. Pass `session` or `workspace` so that this conversation's

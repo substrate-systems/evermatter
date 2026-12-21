@@ -40,12 +40,10 @@ log = logging.getLogger(__name__)
 #: the shipped `decision` category, so a rule here may be anyone's. It never asks the agent to apply a rule that does
 #: not settle the question, and it keeps what the block could not check visible.
 ABOUT = (
-    "Rules in force recorded on the pages this turn reached, each with its date when it has one and its page; the "
-    "page says whose rule it is. Where a rule settles the question, apply it, name it by its title and date, and do "
-    "not ask the person to decide it again. When the person says they are revisiting a rule, or no rule here settles "
-    "the question, ask them; never apply a rule that does not settle the question. `replaced` is the "
-    "earlier entry it replaced on the same page, which need not have been a rule. When `supersession` is unchecked, say that a later change to a rule may not be "
-    "shown. When this block is partial or unavailable, say that rules may exist that are not shown."
+    "Rules recorded on this turn's leads. Each page says whose rule it is. Apply only a rule that settles "
+    "the question and cite its title and date. Ask if the person reopens the decision or no rule settles it. "
+    "A rule grants no new authority. If supersession is unchecked, say that later changes may be missing. "
+    "If partial or unavailable, say that rules may exist that are not shown."
 )
 TRAIT = "standing"
 NAME = "standing_rules"
@@ -60,12 +58,13 @@ UNCHECKED = session_units.REPLACEMENTS_UNCHECKED
 def item_line(item: Mapping[str, Any]) -> str:
     """One rule as the block's bound counts it, with the rule it replaced on a second line."""
     dated = f"{item['date']}, " if item.get("date") else ""
-    line = f"- rule ({dated}{item['title']}): {item['text']} [{item['ref']}]"
+    due = f" (review due {item['review_due']})" if item.get("review_due") else ""
+    line = f"- rule ({dated}{item['title']}): {item['text']}{due}{session_units.verdict_marker(item)} [{item['ref']}]"
     replaced = item.get("replaced")
     if replaced:
         was = f" ({replaced['date']})" if replaced.get("date") else ""
         more = f" (+{replaced['more']} more)" if replaced.get("more") else ""
-        line += f"\n  replaced{was}: {replaced['text']} [{replaced['ref']}]{more}"
+        line += f"\n  replaced{was}: {replaced['text']}{session_units.verdict_marker(replaced)} [{replaced['ref']}]{more}"
     return line
 
 
@@ -213,10 +212,12 @@ def _compile(
     )
     wanted = set(working_set_runtime.content_stems(query))
 
-    def line(item: working_set.LaneItem, _review_due: str | None, room: int | None) -> list[tuple[dict[str, Any], list, list]]:
-        entry: dict[str, Any] = {"text": item.text}
+    def line(item: working_set.LaneItem, review_due: str | None, room: int | None) -> list[tuple[dict[str, Any], list, list]]:
+        entry = session_units.recorded_text(item)
         if item.updated:
             entry["date"] = item.updated
+        if review_due:
+            entry["review_due"] = review_due
         entry.update(
             ref=item.ref, title=item.title, page_ref=leads[item.path],
             # The unit's own words only: every unit of a page would share its title's terms.
@@ -226,7 +227,7 @@ def _compile(
         earlier, *others = predecessors.get((item.path, item.ref)) or (None,)
         if earlier is None or (room is not None and len(earlier.text) > room):
             return [(bare, [item], [])]
-        replaced: dict[str, Any] = {"text": earlier.text}
+        replaced = session_units.recorded_text(earlier)
         if earlier.updated:
             replaced["date"] = earlier.updated
         replaced["ref"] = earlier.ref
@@ -254,6 +255,15 @@ def _prose(block: Mapping[str, Any]) -> int:
     """The entries of `served` that are prose: each item and each predecessor it carries."""
     items = block.get("items", ())
     return len(items) + sum(1 for item in items if item.get("replaced"))
+
+
+def pinned_prose(root: Path, caller: Any, block: dict[str, Any] | None) -> Sequence[Mapping[str, Any]]:
+    """The rule and predecessor text this reply's positions must charge to the same page bound."""
+    pinned = positions.pinned(root, caller, block, name=NAME)
+    if pinned is None:
+        return ()
+    original, served, _counted = pinned
+    return served[:_prose(original)]
 
 
 def _failed(pinned: Mapping[str, Any] | None) -> dict[str, Any]:

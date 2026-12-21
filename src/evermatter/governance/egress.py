@@ -5444,6 +5444,7 @@ def guard_working_set(
         # A slice is restored only beside the map it was compiled with, so one without a map is never served.
         guarded.pop("turn_slice", None)
         guarded.pop("task_context", None)
+        guarded.pop("found", None)
     profile_order_requires_full_source = False
     if "map" in guarded:
         from .. import context_views
@@ -5494,14 +5495,20 @@ def guard_working_set(
                 guarded["domain_profiles"], profile_order_requires_full_source = domain_profiles.guard_block(
                     vault_root, caller, guarded["domain_profiles"],
                 )
-            if "positions" in guarded:
-                from .. import positions
-
-                guarded["positions"] = positions.guard_block(vault_root, caller, guarded["positions"])
             if "standing_rules" in guarded:
                 from .. import standing_rules
 
                 guarded["standing_rules"] = standing_rules.guard_block(vault_root, caller, guarded["standing_rules"])
+            if "positions" in guarded:
+                from .. import positions
+
+                guarded["positions"] = positions.guard_block(
+                    vault_root, caller, guarded["positions"], rules=guarded.get("standing_rules"),
+                )
+            if "found" in guarded:
+                from .. import found_units
+
+                guarded["found"] = found_units.guard_block(vault_root, caller, guarded["found"])
             guarded["budget"]["used_chars"] = context_views.packet_chars(
                 map_block, slice_block, guarded.get("task_context"), guarded.get("next_action"),
             )
@@ -7983,6 +7990,11 @@ def _postfilter(
         return cleaned
     vault_root = Path(vault_root)
     parent_binding = None
+    if isinstance(result, Mapping) and isinstance(result.get("reach"), list):
+        from .. import source_result_attribution, write_reach
+
+        with policy_module.outside_request_policy_snapshot():
+            result = source_result_attribution.carry(result, write_reach.guard_reply(vault_root, result))
     # The guarded read returns a page's revision history as `read_memory` does, under the same binding.
     if (command_name in {"read_memory", "read_guarded_note"} and isinstance(result, Mapping)
             and ("unit_ref" in result or "revision_history" in result)):

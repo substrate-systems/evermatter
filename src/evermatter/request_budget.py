@@ -123,6 +123,19 @@ def standing_rules_seconds() -> float:
     return min(STANDING_RULES_MAX_SECONDS, budget.request.seconds * STANDING_RULES_SHARE)
 
 
+#: The vault search runs last and leaves the terminal guard its reserve. The 6 s door gives it at most 0.6 s.
+FOUND_SHARE = 0.1
+FOUND_MAX_SECONDS = 0.6
+
+
+def found_seconds() -> float:
+    """The vault search's share of the original request, capped even on a longer connector call."""
+    budget = current()
+    if budget is None:
+        return FOUND_MAX_SECONDS
+    return min(FOUND_MAX_SECONDS, budget.request.seconds * FOUND_SHARE)
+
+
 def task_projection_reserve(leads: int) -> float:
     """Seconds the task method search leaves for projecting `leads` found leads; none when there are none."""
     return task_context_reserve() if leads > 0 else 0.0
@@ -304,6 +317,11 @@ class RequestBudget:
             "skipped": self.skipped,
             "truncated": self.truncated,
         }
+
+
+def now() -> float:
+    """The clock every budget deadline is read on; compare a `deadline` only with this, never another module's clock."""
+    return time.monotonic()
 
 
 def current() -> RequestBudget | None:

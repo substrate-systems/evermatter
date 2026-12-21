@@ -114,6 +114,55 @@ def test_a_settling_rule_reaches_the_agent_with_the_rule_it_replaced(vault: Path
     assert undated["replaced"] is None
 
 
+@pytest.mark.parametrize(
+    ("extra_row", "supersession"),
+    [
+        ("- relations: kiln_annotation: [[#^weekday-schedule]]\n", "unchecked"),
+        ("- context:\n", "checked"),
+    ],
+)
+def test_a_readable_rule_with_a_bad_property_still_replaces_a_block_name(
+    vault: Path, maps: pytest.MonkeyPatch, extra_row: str, supersession: str,
+) -> None:
+    _schedule(vault, (
+        "Glaze firing schedule for the kiln.\n\n"
+        f"## Constraint\n- id: weekdays\n\n{EARLIER} ^weekday-schedule\n\n"
+        "## Decision\n- id: weekends\n- relations: supersedes: [[#^weekday-schedule]]\n"
+        f"- check_by: 2000-01-01\n- verdict: abandoned\n{extra_row}\n{LATER}\n"
+    ))
+    _ready(vault)
+
+    block = _recall_over_mcp(maps)["standing_rules"]
+
+    assert (block["state"], block["supersession"]) == ("ready", supersession)
+    [item] = block["items"]
+    assert item["text"] == LATER
+    assert item["replaced"]["text"] == EARLIER
+    assert item["replaced"]["ref"].endswith("#weekdays")
+    assert item["review_due"] == "2000-01-01"
+    assert item["verdict"] == "abandoned"
+    assert "abandoned" in hook._format_standing_rules_block(block)
+    assert f"{LATER} (review due 2000-01-01)" in hook._format_standing_rules_block(block)
+
+
+def test_a_readable_cross_page_replacement_survives_an_unreadable_relation(
+    vault: Path, maps: pytest.MonkeyPatch,
+) -> None:
+    page = _schedule(vault, f"Glaze firing schedule for the kiln.\n\n- [constraint] {EARLIER} ^weekdays\n")
+    target = page.removeprefix("Knowledge Base/").removesuffix(".md")
+    _page(vault, "studio-amendment", body=(
+        f"## Decision\n- id: amendment\n- relations: supersedes: [[{target}#weekdays]], "
+        "kiln_annotation: [[#amendment]]\n\nThe kiln can run on Saturday with a sitter.\n"
+    ))
+    _ready(vault)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    assert page in [item["path"] for item in packet["turn_slice"]["items"]]
+    assert packet["standing_rules"]["state"] in ("ready", "empty")
+    assert EARLIER not in [item["text"] for item in packet["standing_rules"]["items"]]
+
+
 def test_a_deadline_that_cuts_task_discovery_still_serves_the_slices_rule(vault: Path, maps: pytest.MonkeyPatch) -> None:
     """A slow turn lost the task context to the deadline, and with it every recorded decision of the page it reached."""
     _schedule(vault)

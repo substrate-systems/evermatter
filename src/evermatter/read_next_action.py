@@ -26,7 +26,7 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         "method_reset": "Discard the skills, collections and approaches you hold before reuse. Read the current page for its scope and exclusions before applying it within existing authority.",
         "method_selected": f"A saved skill or collection fits this turn: follow its contract in the returned methods where it fits, within existing authority; a skill's result says how to follow it. Use {read} on its read ref first when the contract is cut.",
         "skill_check": f"The owner's own skills and collections are listed in this recall. If one covers this turn, use {read} on it and follow it within existing authority before answering; a skill's result says how to follow it.",
-        "task_read": f"Use {read} to open a read ref from the task context before relying on it. Read its scope and exclusions before applying it within existing authority.",
+        "task_read": f"If you need a lead from the task context, open its read ref with {read} before relying on it. Check its scope and exclusions before applying it within existing authority.",
         "review_due": "Apply the served stance with its review caveat; its check date has passed, so verify it before relying on it.",
         "slice_empty": f"Map and slice cover compiled material only. Use {search} for captured Sources; an empty slice is not proof of absence.",
         # The text a REST or hook caller sees and the hook's fallback: it holds the hook's continuity itself, and the

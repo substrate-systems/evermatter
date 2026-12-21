@@ -7,9 +7,9 @@ names the packet itself lists.
 
 `project` is the MCP seam's split of that same packet into `compact` (the
 default) and `full`. Compact keeps one closed list of keys; everything else a
-full reply carries under `diagnostics`. A block that is empty, unavailable or
-unchanged leaves the compact reply, except the rules in force, which stay in
-every state; `limits` or `user_summary` say what that means for the agent.
+full reply carries under `diagnostics`. The rules in force and the vault-wide
+search stay in every state. Most empty, unavailable and unchanged blocks leave
+the compact reply.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this me
 _SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
 _SUMMARY_HELD = "What you hold from your earlier recall in this conversation still applies."
+_SUMMARY_FOUND = "A vault-wide search also returned entries in found; they may be unrelated."
 
 _ABSTAINED = {
     "empty_turn": "Memory did not search: the message was empty.",
@@ -57,6 +58,13 @@ _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records c
 _LIMIT_INCOMPLETE_BEYOND_RECORDS = "This reply holds every row of <names>. The rest of this recall was incomplete: check query_records before saying what the person has, bought or planned beyond those rows."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
 _LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
+_LIMIT_FOUND_SEARCH = {
+    "words": "Memory searched stored entries by words, so it may miss other phrasings.",
+    "cut": "The search of stored entries ran out of time.",
+    "fault": "The search of stored entries could not finish.",
+    "off": "The vault-wide search of stored entries did not run.",
+}
+_LIMIT_FOUND_PENDING = "Recent changes to stored entries may not be searchable yet."
 
 _LIMIT_CAP = 4
 
@@ -107,6 +115,7 @@ TOP_LEVEL_KEEP = frozenset(
         "positions",
         # The rules in force on the turn's leads, in every state: "no rule" and "could not check" differ.
         "standing_rules",
+        "found",
         # A resolved task can still leave the person's request ambiguous.
         "intent_resolution",
         # The owner's dated agenda, which follows `positions`: its counts, rows and what it could not check.
@@ -149,7 +158,7 @@ TOP_LEVEL_KEEP = frozenset(
 BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "positions": frozenset({"about", "items"}),
     "standing_rules": frozenset({"about", "state", "reason", "supersession", "items", "overflow_refs", "omitted"}),
-    "stance": frozenset({"items"}),
+    "stance": frozenset({"items", "state", "reason", "overflow_refs", "omitted"}),
     "task_context": frozenset({"candidates", "methods"}),
     "turn_slice": frozenset({"description", "items"}),
     "map": frozenset({"description", "items"}),
@@ -211,7 +220,8 @@ ITEM_KEEP = frozenset(
 METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
 #: Item keys a block keeps beyond ITEM_KEEP: a rule's page, whether it shares the turn's words, and the rule it replaced.
 _BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
-    "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
+    "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced", "review_due", "verdict"}),
+    "stance": ITEM_KEEP | frozenset({"review_due"}),
     # The route that put a profile in the block, with its floor and, for a caller who sees every line, its score.
     "domain_profiles": ITEM_KEEP | frozenset({"basis"}),
 }
@@ -264,6 +274,10 @@ def _leads(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     leads += _items(packet.get("turn_slice"))
     leads += _items(packet.get("positions"))
     return leads
+
+
+def _found_results(block: Any) -> bool:
+    return isinstance(block, Mapping) and block.get("state") == "ready"
 
 
 def _missing_entries(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -334,7 +348,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     reasons = {str(e.get("reason") or "") for e in entries}
 
     fired = dict.fromkeys(
-        ("out_of_time", "did_not_fit", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
+        ("out_of_time", "found_search", "found_coverage", "did_not_fit", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
          "collections_reached", "planning_reached", "incomplete_records"),
         False,
     )
@@ -355,6 +369,18 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     fired["did_not_fit"] = not fired["out_of_time"] and not abstained and bool(
         "task_candidates_truncated" in reasons or reasons & _FIT_REASONS
     )
+    found = packet.get("found")
+    found_limit = ""
+    found_stopped = False
+    if isinstance(found, Mapping):
+        found_limit = _LIMIT_FOUND_SEARCH.get(found.get("search"), "")
+        # nosemgrep: ep-word-membership -- closed search states of a found block that did not finish
+        found_stopped = found.get("search") in ("cut", "fault")
+        if found.get("pending"):
+            found_limit = " ".join(filter(None, (found_limit, _LIMIT_FOUND_PENDING)))
+    # Only a stopped search left memory unsearched. Words, off and pending writes are coverage notes.
+    fired["found_search"] = found_stopped
+    fired["found_coverage"] = bool(found_limit) and not found_stopped
 
     unavailable_words = []
     for name in _BLOCK_NAMES:
@@ -435,6 +461,8 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     whole = [] if any(e.get("role") == "records" for e in entries) else _served_whole(packet)
     sentences = {
         "out_of_time": _LIMIT_OUT_OF_TIME,
+        "found_search": found_limit,
+        "found_coverage": found_limit,
         "did_not_fit": _LIMIT_DID_NOT_FIT,
         "unavailable": (
             _LIMIT_UNAVAILABLE.replace("<blocks>", _join_names(unavailable_words))
@@ -454,13 +482,13 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
             if whole else _LIMIT_INCOMPLETE_RECORDS
         ),
     }
-    # Order and cap: keep at most four, dropping from the end except that a
-    # collection route is always kept when it fired.
+    # Keep a search coverage notice and each collection route inside the four-entry cap.
     collection_causes = ("collections_unavailable", "collections_reached", "planning_reached", "incomplete_records")
+    required = ("found_search", "found_coverage", *collection_causes)
     kept = [cause for cause in fired if fired[cause]][:_LIMIT_CAP]
-    for cause in (c for c in fired if fired[c] and c in collection_causes and c not in kept):
+    for cause in (c for c in fired if fired[c] and c in required and c not in kept):
         for index in range(len(kept) - 1, -1, -1):
-            if kept[index] not in collection_causes:
+            if kept[index] not in required:
                 kept.pop(index)
                 break
         else:
@@ -475,8 +503,9 @@ def _abstained(packet: Mapping[str, Any]) -> bool:
 
 def _found_nothing_unfinished(packet: Mapping[str, Any], fired: frozenset[str], *, empty_turn: bool) -> bool:
     """Whether recall served and left nothing for this message because it did not search all it should have."""
+    # Entries in `found` are no lead: a search that did not finish still says so, whatever `found` holds.
     return (
-        ("out_of_time" in fired or "unavailable" in fired)
+        ("found_search" in fired or "out_of_time" in fired or "unavailable" in fired)
         and not (empty_turn or _abstained(packet) or _leads(packet) or _any_unchanged(packet))
     )
 
@@ -507,7 +536,10 @@ def _user_summary(
         summary = _SUMMARY_HELD
     else:
         summary = _SUMMARY_NONE
-    if limits:
+    # The block has no score floor, so its entries point to `found` and never change the outcome sentence.
+    if _found_results(packet.get("found")):
+        summary += " " + _SUMMARY_FOUND
+    if limits and fired - {"found_coverage"}:
         summary += " " + _SUMMARY_INCOMPLETE
     return summary + _agenda_line(packet)
 
@@ -621,7 +653,11 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
     if not isinstance(block, Mapping):
         return block if block else None
     state = block.get("state") or block.get("reason")
-    if name not in _EVERY_STATE and (state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True):
+    # A held partial stance still carries its truncation notice and count.
+    truncated_stance = name == "stance" and block.get("reason") == "truncated"
+    if name not in _EVERY_STATE and not truncated_stance and (
+        state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True
+    ):
         return None
     kept = BLOCK_KEEP[name]
     out = {key: value for key, value in block.items() if key in kept}

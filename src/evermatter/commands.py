@@ -9049,6 +9049,7 @@ def _op_activate_context_body(
 
         # The pages the task context serves for this turn; the positions block reads only these.
         reach = context_task_module.Reach()
+        rules_for_positions = None
         # Already bounded by the caller; bounding a bounded value again would return none.
         task_conversation = conversation if conversation is not None else working_set_conversation_module.NONE
 
@@ -9070,15 +9071,17 @@ def _op_activate_context_body(
 
             return positions.compile_block(
                 vault_root, caller, reach=reach.paths, turn=turn, focus=task_conversation.focus, snapshot=snapshot,
-                discovery_gap=reach.gap(),
+                discovery_gap=reach.gap(), rules=rules_for_positions,
             )
 
         def standing_rules_in_force(caller, slice_block):
+            nonlocal rules_for_positions
             from . import standing_rules
 
-            return standing_rules.compile_block(
+            rules_for_positions = standing_rules.compile_block(
                 vault_root, caller, slice_block=slice_block, turn=turn, focus=task_conversation.focus, snapshot=snapshot,
             )
+            return rules_for_positions
 
         try:
             # This leaf guards the map it compiled, so a direct library call is an invocation of its own.
@@ -9100,7 +9103,7 @@ def _op_activate_context_body(
                         native_skills=native_skills, known_skills=(held_map or {}).get("skills_generation"),
                         known_stance=(held_map or {}).get("stance_generation"),
                         known_profiles=(held_map or {}).get("profile_generations"),
-                        turn=turn, snapshot=snapshot,
+                        turn=turn, focus=task_conversation.focus, snapshot=snapshot,
                         repository=repository, repositories=repositories, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,

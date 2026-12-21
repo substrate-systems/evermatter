@@ -1113,6 +1113,7 @@ class CreationCommit:
     not_a_skill: bool = False
     #: Where the request worker puts the advice it computes for this commit (`write_advice`).
     advice_slot: str | None = None
+    reach: list[dict[str, Any]] = field(default_factory=list)
 
     def receipt_warnings(self) -> list[str]:
         """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
@@ -1152,6 +1153,8 @@ class CreationCommit:
             value["after_hash"] = self.after_hash
         if self.advice_slot is not None:
             value[write_advice.SLOT_KEY] = self.advice_slot
+        if self.reach:
+            value["reach"] = self.reach
         return value
 
 
@@ -1291,6 +1294,7 @@ class ExistingCommit:
     not_a_skill: bool = False
     #: Where the request worker puts the advice it computes for this commit (`write_advice`).
     advice_slot: str | None = None
+    reach: list[dict[str, Any]] = field(default_factory=list)
 
     def receipt_warnings(self) -> list[str]:
         """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
@@ -1329,6 +1333,8 @@ class ExistingCommit:
             value["after_hash"] = self.after_hash
         if self.advice_slot is not None:
             value[write_advice.SLOT_KEY] = self.advice_slot
+        if self.reach:
+            value["reach"] = self.reach
         return value
 
 
@@ -3860,6 +3866,10 @@ def commit_existing(
             timings=timings,
             status_basis=status_basis,
         )
+    if committed.mutated:
+        from . import write_reach
+
+        committed = replace(committed, reach=write_reach.after_write(vault_root, preflight.after, preflight.before))
     record = None if preflight.committed_replay else functools.partial(
         promotions.record_page_write,
         vault_root, preflight.path,
@@ -6512,6 +6522,9 @@ def _creation_post_commit(
     promotion_origin: Mapping[str, Any] | None = None,
 ) -> CreationCommit:
     """Record one committed creation's promotion and attach its advisory feedback."""
+    from . import write_reach
+
+    committed = replace(committed, reach=write_reach.after_write(vault_root, preflight.semantic_state))
     # A successor page is a new version of an entity, not a new entity.
     record = None if predecessor_path is not None else functools.partial(
         promotions.record_page_write,

@@ -102,7 +102,7 @@ from .log_events import log_event
 from .published_admission import Admission, admission_of, deciding
 
 if TYPE_CHECKING:
-    from . import note_types
+    from . import note_types, unit_ranking
     from . import unit_rows as unit_rows_module
     from .bm25 import WordPosting
     from .governance.admitted_view import PageCut
@@ -668,6 +668,10 @@ def _sqlite_connect_owned(
     return sqlite3.connect(database, *args, **kwargs)
 
 _NAV_BASENAMES = frozenset({"index.md", "log.md"})
+
+
+def is_navigation_path(path: str) -> bool:
+    return path.rsplit("/", 1)[-1].casefold() in _NAV_BASENAMES
 
 #: Structured-filter eligibility columns on `pages`, in INSERT order. One tuple
 #: so the writer, the empty row and the schema cannot drift apart by an edit to
@@ -7466,7 +7470,7 @@ def page_rows(
         "updated": updated,
         "in_kb": int(in_kb),
         "in_vault": int(in_vault),
-        "is_nav": int(rel.rsplit("/", 1)[-1].lower() in _NAV_BASENAMES),
+        "is_nav": int(is_navigation_path(rel)),
         "emitted_parent_path": emitted_parent_path,
         **dict(zip(_ELIGIBILITY_COLUMNS, eligibility, strict=True)),
         "eligibility_view_json": eligibility_view,
@@ -16220,6 +16224,67 @@ class LexicalStore:
             "lexical semantic-unit sidecar failed (%s); unit retrieval degrades",
             recall_checkpoint=recall_checkpoint,
             allow_delta=allow_delta,
+        )
+
+    def rank_reachable_units(
+        self, queries: list[list[str]], k: int,
+    ) -> CatalogQueryResult[list[tuple[unit_ranking.Scored, unit_ranking.Scored]]]:
+        """Bounded FTS candidates for a full-source recall, grouping the selected units by trait."""
+        from . import note_types, unit_ranking
+        from .vocabulary.registry import PUBLIC_INSTANCE
+
+        if not fts5_available():
+            return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
+        types = catalogue_type_basis(self.vault_root).keys(note_types.ranks_as_compiled)
+
+        def rank(conn: sqlite3.Connection) -> list[tuple[unit_ranking.Scored, unit_ranking.Scored]]:
+            view = _SelectedUnits(self.vault_root, conn)
+            plans = []
+            for scope, snapshots in view.interpretations.admitted_instances():
+                categories, kinds = unit_ranking.standing_axes(snapshots["categories"].typed)
+                instance = None if scope == PUBLIC_INSTANCE else scope
+                if categories:
+                    plans.extend(view.plans(categories=categories, kinds=None, clauses=None, registry_scope=instance) or ())
+                if kinds:
+                    plans.extend(view.plans(categories=None, kinds=kinds, clauses=None, registry_scope=instance) or ())
+            proposal, labels = view.predicate(plans)
+            answers = []
+            for tokens in queries:
+                # The query plan is conservative. Its two partitions each get slots so many units
+                # of one class cannot crowd out every unit of the other before interpretation.
+                groups: tuple[dict[unit_ranking.CandidateKey, float], dict[unit_ranking.CandidateKey, float]] = ({}, {})
+                if tokens:
+                    match = " OR ".join(f'"{token}"' for token in tokens)
+                    for clause in (proposal, f"NOT ({proposal})"):
+                        ranked = conn.execute(
+                            f"SELECT {_OCCURRENCE_COLUMNS}, -bm25(unit_fts) "
+                            f"FROM {_unit_fts_units(conn)} "
+                            f"CROSS JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path "
+                            "WHERE unit_fts MATCH ? AND u.in_vault = 1 AND p.is_nav = 0 "
+                            "AND p.page_type IN (SELECT value FROM json_each(?)) "
+                            f"AND {clause} ORDER BY bm25(unit_fts), u.unit_source_hash, u.parent_path, u.unit_ref LIMIT ?",
+                            [match, json.dumps(types), *labels, k * 2],
+                        )
+                        for row, unit in view.served(ranked):
+                            unit_ranking.checkpoint()
+                            path = str(row[1])
+                            parent = view.parents.parent(path)
+                            group = groups[0 if parent.language.unit_has(unit, unit_ranking.STANDING_TRAIT) else 1]
+                            key, score = unit_ranking.CandidateKey(unit.source_hash, path, unit.unit_ref), float(row[18])
+                            group[key] = max(score, group.get(key, score))
+                rules, units = (
+                    sorted(group.items(), key=unit_ranking.score_order)[:k]
+                    for group in groups
+                )
+                answers.append((rules, units))
+            view.require_complete()
+            return answers
+
+        # Binding the turn's kb checkpoint also pinned this same transaction's vault view.
+        held = _request_catalog_view(self.vault_root)
+        return self._serve_from_ready_catalog_result(
+            "vault", None, rank, "lexical unit ranking failed (%s)", allow_delta=False,
+            recall_checkpoint=held.checkpoints["vault"] if held is not None else None,
         )
 
     def _semantic_unit_query(

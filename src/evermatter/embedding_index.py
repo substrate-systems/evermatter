@@ -354,6 +354,7 @@ CATCHUP_MAX_ROUNDS = 8
 # that read; the wait starts short, so a transient failure (a busy lock) costs
 # seconds of dense recall, and doubles with each consecutive failure up to 64x.
 MATRIX_LOAD_RETRY_SECONDS = 5.0
+UNIT_REACH_COALESCE_SECONDS = 0.05
 # Rows the background load copies between two yields to a request in flight. Measured
 # at 3.5 ms (dim 384) to 8.6 ms (dim 768), well inside a progress turn
 # (`foreground_priority.MAX_BULK_WORK_SECONDS`), so a request waits one short copy.
@@ -682,6 +683,34 @@ class _UnitCache(NamedTuple):
     @property
     def row_count(self) -> int:
         return sum(len(block.rows) for block in self.blocks)
+
+
+def _reach_definitions(view: semantic_index.Interpretations) -> tuple[frozenset[str], tuple]:
+    from . import lexstore, note_types
+
+    # The process generation advances even when a request first loads an unrelated registry.
+    types = lexstore.catalogue_type_basis(view.root).keys(note_types.ranks_as_compiled)
+    return frozenset(types), view.dependency()
+
+
+class UnitReachMatrix(NamedTuple):
+    """Selected unit refs and stored vectors for the full-source recall lane.
+
+    The blocks hold a unit's source hash in place of its parent's hash once the
+    build has matched the parent's stamp. Equal scores sort by the unit's own bytes.
+    """
+
+    epoch: int
+    generation: int
+    instance: int
+    identity: recall_space.SpaceIdentity | None
+    definitions: tuple[frozenset[str], tuple]
+    rules: tuple[_UnitBlock, ...]
+    units: tuple[_UnitBlock, ...]
+
+    @property
+    def token(self) -> tuple[int, int, int]:
+        return self.epoch, self.generation, self.instance
 
 
 _UNIT_COLUMNS = (
@@ -1310,12 +1339,19 @@ class EmbeddingIndex:
         self._cut_mask_cache: _CutMaskCache | None = None
         # The resident semantic-unit matrix (see `_unit_vectors`).
         self._unit_cache: _UnitCache | None = None
+        self._unit_reach: UnitReachMatrix | None = None
+        self._unit_reach_requested = False
+        self._unit_reach_revision = 0
+        self._unit_reach_target: tuple[int, int, int] | None = None
+        self._unit_reach_loading: threading.Thread | None = None
+        self._unit_reach_failed_at: float | None = None
+        self._unit_reach_lock = threading.Lock()
         # Lock order, outermost first: `_catch_up_lock`, `_lock`, the
         # embeddings-store coordination scope that `_connect` holds while it
         # opens a connection, then `_identity_lock`. A thread that holds one
         # may take a later one, never an earlier one: `_connect` may run under
         # `_lock`, and nothing inside `_connect` waits for `_lock`.
-        # `_unit_lock` and `_matrix_load_lock` are leaves. The background
+        # `_unit_lock`, `_unit_reach_lock` and `_matrix_load_lock` are leaves. The background
         # loader takes the four ordered locks, so no thread waits for it while
         # it holds one of them.
         #
@@ -1549,6 +1585,7 @@ class EmbeddingIndex:
         with self._lock:
             self._observe_identity(identity, token, same_instance=True)
             self._invalidate_before((self._identity_token or token)[:3])
+        self._unit_reach_changed((token[0], token[3], token[2]))
 
     def _vec_prepare(self, conn: sqlite3.Connection) -> bool:
         """Whether vec0 may be synced now: only once the sidecar has a width.
@@ -2203,6 +2240,7 @@ class EmbeddingIndex:
         if removed:
             cache_paths = set(paths) if not conditional else set(selected)
             self._purge_cache_paths(cache_paths, own_epoch, own_gen, own_instance)
+            self._unit_reach_changed()
         return removed
 
     def purge_exact_persisted_rows(
@@ -2350,8 +2388,10 @@ class EmbeddingIndex:
             with conn:
                 self._replace_occurrences(conn, state, rows)
                 sidecar_store.bump_generation_for_paths(conn, UNIT_PATH_LOG, [state.path])
+                token = sidecar_store.read_meta_token(conn, generation_key=SEMANTIC_UNIT_GENERATION)
         finally:
             conn.close()
+        self._unit_reach_changed(token)
 
     def delete_semantic_units(self, parent_path: str) -> None:
         conn = self._connect()
@@ -2362,8 +2402,10 @@ class EmbeddingIndex:
                 )
                 _delete_coverage(conn, [parent_path])
                 sidecar_store.bump_generation_for_paths(conn, UNIT_PATH_LOG, [parent_path])
+                token = sidecar_store.read_meta_token(conn, generation_key=SEMANTIC_UNIT_GENERATION)
         finally:
             conn.close()
+        self._unit_reach_changed(token)
 
     @staticmethod
     def _replace_occurrences(
@@ -2957,10 +2999,14 @@ class EmbeddingIndex:
     def unload_cache(self) -> bool:
         """Drop the resident chunk and unit matrices without deleting sidecar rows."""
         with self._lock:
-            loaded = self._cache is not None or self._unit_cache is not None
+            loaded = self._cache is not None or self._unit_cache is not None or self._unit_reach is not None
             self._matrix_invalidation = object()
             self._cache = None
             self._unit_cache = None
+            with self._unit_reach_lock:
+                self._unit_reach = None
+                self._unit_reach_requested = False
+                self._unit_reach_revision += 1
             # The mask memo pins the metadata list by strong reference, so an
             # unload that left it behind would keep those rows resident after
             # the caller asked for the memory back. Correctness never depended
@@ -2974,16 +3020,18 @@ class EmbeddingIndex:
 
         `rows` counts chunk rows and `unit_rows` unit rows; `bytes` sums both matrices.
         """
-        c, units = self._cache, self._unit_cache
-        if c is None and units is None:
+        c, units, reach = self._cache, self._unit_cache, self._unit_reach
+        if c is None and units is None and reach is None:
             return {"loaded": False, "rows": 0, "bytes": 0, "hits": self._hits}
         status = {
             "loaded": True,
             "hits": self._hits,
             "rows": len(c.metadata) if c is not None else 0,
             "unit_rows": units.row_count if units is not None else 0,
+            "unit_reach_rows": sum(len(block.rows) for block in chain(reach.rules, reach.units)) if reach else 0,
             "bytes": (int(c.matrix.nbytes) if c is not None else 0)
-            + (sum(block.matrix.nbytes for block in units.blocks) if units is not None else 0),
+            + (sum(block.matrix.nbytes for block in units.blocks) if units is not None else 0)
+            + (sum(block.matrix.nbytes for block in chain(reach.rules, reach.units)) if reach else 0),
         }
         if c is not None:
             status["epoch"] = c.epoch
@@ -3936,6 +3984,217 @@ class EmbeddingIndex:
         from .vault_store import read as store_read
 
         return store_read.sidecar_cut(self.vault_root, floor)
+
+    def prepare_unit_reach(self) -> threading.Thread | None:
+        """Enable the unit reach matrix and warm it outside the request thread."""
+        from . import unit_ranking
+
+        if not unit_ranking.memory_allowed():
+            return None
+        self._unit_reach_requested = True
+        return self._unit_reach_changed()
+
+    def _unit_reach_changed(self, token: tuple[int, int, int] | None = None) -> threading.Thread | None:
+        if not self._unit_reach_requested:
+            return None
+        from . import managed_stop, unit_ranking
+
+        if not unit_ranking.memory_allowed() or not self.path.exists():
+            return None
+        with self._unit_reach_lock:
+            resident = self._unit_reach
+            if token is not None and resident is not None and resident.token == token:
+                return None
+            if token is None or token != self._unit_reach_target:
+                self._unit_reach_target = token
+                self._unit_reach_revision += 1
+            if self._unit_reach_loading is not None:
+                return self._unit_reach_loading
+            failed = self._unit_reach_failed_at
+            if failed is not None and time.monotonic() - failed < MATRIX_LOAD_RETRY_SECONDS:
+                return None
+            try:
+                self._unit_reach_loading = managed_stop.start_work_thread(
+                    self._refresh_unit_reach, name="evermatter-unit-reach",
+                )
+            except (OSError, RuntimeError):
+                log.warning("could not start the unit reach matrix refresh", exc_info=True)
+                self._unit_reach_failed_at = time.monotonic()
+            return self._unit_reach_loading
+
+    def resident_unit_reach(self) -> tuple[UnitReachMatrix | None, bool]:
+        """Return the resident snapshot, with a pending bit for rows it doesn't hold yet."""
+        from . import deferred_index, readiness, request_budget
+        from .vault_store import read, vectors
+
+        resident = self._unit_reach
+        budget = request_budget.current()
+        if resident is None:
+            if self._unit_reach_loading is None:
+                if readiness.runtime_managed():
+                    self.prepare_unit_reach()
+                else:
+                    self._unit_reach_changed()
+        token = None
+        pending = False
+        if resident is not None or self._unit_reach_requested:
+            if vectors.in_store_mode(self.vault_root):
+                with read.snapshot(self.vault_root) as view:
+                    audit_head = vectors._audit_head(view)
+                try:
+                    token, pending = self._unit_reach_store_publication(audit_head)
+                except FileNotFoundError:
+                    return None, bool(audit_head)
+            else:
+                pending = deferred_index.semantic_publication_pending(
+                    self.vault_root, deadline=budget.deadline if budget is not None else None,
+                )
+        if resident is None:
+            return None, pending or self._unit_reach_target is not None
+        if resident.definitions != _reach_definitions(semantic_index.Interpretations(self.vault_root)):
+            # A registry change can change which units the search may read, so it ranks by words until the rebuild.
+            if self._unit_reach_loading is None:
+                self._unit_reach_changed()
+            return None, pending
+        if not pending:
+            if token is None:
+                token = sidecar_store.peek_sidecar_token(
+                    self.path, generation_key=SEMANTIC_UNIT_GENERATION, nonblocking=True,
+                )
+            if token is None:
+                raise RecallSpaceUnread("the unit vector publication could not be read")
+            if token != resident.token:
+                if self._unit_reach_loading is None:
+                    self._unit_reach_changed(token)
+                pending = True
+        # One write behind is served, not dropped to words: admission rereads every hit from its page, so a removed unit
+        # is not served and an edited one is served with its current text at its old rank, and in its old list until the
+        # refresh. `pending` names the writes the matrix does not hold yet.
+        self._hits += 1
+        return resident, pending
+
+    def _unit_reach_store_publication(self, audit_head: int) -> tuple[tuple[int, int, int], bool]:
+        """Check the vector token and store cursor under the same cheap sidecar read."""
+        with (
+            reserved_paths._subsystem_authority_scope("embedding_index"),
+            reserved_paths._identity_coordination_scope(
+                self.vault_root, descriptor_ids=("embeddings-store",), deadline=time.monotonic(),
+            ),
+            reserved_paths._sqlite_owner_target_scope(
+                self.vault_root, self.path, "embeddings-store", create=False,
+            ) as path,
+            contextlib.closing(_sqlite_connect_owned(f"{path.as_uri()}?mode=ro", uri=True, timeout=0.0)) as conn,
+        ):
+            conn.execute("BEGIN")
+            token = sidecar_store.read_meta_token(conn, generation_key=SEMANTIC_UNIT_GENERATION)
+            record = StoreRecord(conn)
+            cursor = record.cursor()
+            return token, audit_head != (cursor[1] if cursor else 0) or bool(record.owed_paths(1))
+
+    def _refresh_unit_reach(self) -> None:
+        from .governance.principal import owner_local_producer
+
+        try:
+            while True:
+                # Give successive publications one splice, including writes arriving during a load.
+                time.sleep(UNIT_REACH_COALESCE_SECONDS)
+                with self._unit_reach_lock:
+                    if not self._unit_reach_requested:
+                        return
+                    prior, revision = self._unit_reach, self._unit_reach_revision
+                with (
+                    foreground_priority.background_job(),
+                    owner_local_producer(self.vault_root, "unit_reach"),
+                    call_spans.span("embeddings.unit_reach_refresh"),
+                    contextlib.closing(self._connect()) as conn,
+                ):
+                    conn.execute("BEGIN")
+                    matrix = self._read_unit_reach(conn, prior)
+                with self._unit_reach_lock:
+                    if revision != self._unit_reach_revision:
+                        continue
+                    self._unit_reach = matrix
+                    self._unit_reach_failed_at = None
+                    self._unit_reach_loading = None
+                    return
+        except Exception:  # noqa: BLE001 - ranking can use the catalogue while its matrix is unavailable
+            log.warning("unit reach matrix refresh failed", exc_info=True)
+            self._unit_reach_failed_at = time.monotonic()
+        finally:
+            with self._unit_reach_lock:
+                if self._unit_reach_loading is threading.current_thread():
+                    self._unit_reach_loading = None
+
+    def _read_unit_reach(self, conn: sqlite3.Connection, prior: UnitReachMatrix | None) -> UnitReachMatrix:
+        from . import lexstore, unit_ranking
+
+        epoch, generation, instance = sidecar_store.read_meta_token(conn, generation_key=SEMANTIC_UNIT_GENERATION)
+        identity = recall_space.read_identity(conn, tables=_VECTOR_TABLES)
+        interpretation = semantic_index.Interpretations(self.vault_root)
+        definitions = _reach_definitions(interpretation)
+        if identity is None:
+            return UnitReachMatrix(epoch, generation, instance, None, definitions, (), ())
+        types, _ = definitions
+        changed = None
+        groups: tuple[list[_UnitBlock], list[_UnitBlock]] = ([], [])
+        if prior is not None and identity == prior.identity and definitions == prior.definitions:
+            if (epoch, generation, instance) == prior.token:
+                return prior
+            changed = sidecar_store.catchup_paths(
+                conn, UNIT_PATH_LOG, prior, epoch, generation, instance,
+                max_generations=CATCHUP_MAX_GENERATIONS, max_paths=CATCHUP_MAX_PATHS,
+            )
+            if changed is not None:
+                dropped = frozenset(changed)
+                empty = _unit_block((), 0, identity.dim)
+                for held, keep in zip((prior.rules, prior.units), groups, strict=True):
+                    for block in held:
+                        patched = block if dropped.isdisjoint(block.parents) else _splice_unit_block(block, dropped, empty)
+                        if patched.rows:
+                            keep.append(patched)
+        sql = f"SELECT {_UNIT_COLUMNS} FROM semantic_unit_vectors"
+        args = ()
+        if changed is not None:
+            sql += " WHERE parent_path IN (SELECT value FROM json_each(?))"
+            args = (json.dumps(changed, ensure_ascii=False),)
+        cursor = conn.execute(sql + " ORDER BY rowid", args)
+        accepted: tuple[list[tuple], list[tuple]] = ([], [])
+        while rows := cursor.fetchmany(self.DISK_BLOCK_ROWS):
+            foreground_priority.check_cancelled()
+            foreground_priority.yield_to_foreground()
+            paths = sorted({str(row[1]) for row in rows if not lexstore.is_navigation_path(str(row[1]))})
+            summaries = {
+                path: summary for path, summary in _coverage_records(conn, paths).items()
+                if summary.get("parser_version") == semantic_index.PARSER_VERSION and summary.get("structural_complete")
+            }
+            interpretation.prefetch_page_versions(summaries)
+            selected = {path: interpretation.parent(path, summary) for path, summary in summaries.items()}
+            for key, path, stamp, source, version, blob in rows:
+                parent = selected.get(path)
+                if parent is None or not parent.structure.complete or (parent.page_type or "").strip().casefold() not in types:
+                    continue
+                if (stamp, source, version) != (
+                    parent.metadata["parent_generation"], parent.metadata["parent_source_hash"],
+                    parent.metadata["parser_version"],
+                ):
+                    continue
+                unit = parent.structure.unit(key)
+                if unit is not None and unit.unit_ref:
+                    group = 0 if parent.language.unit_has(unit, unit_ranking.STANDING_TRAIT) else 1
+                    accepted[group].append((unit.unit_ref, path, stamp, unit.source_hash, version, blob))
+            for keep, batch in zip(groups, accepted, strict=True):
+                if len(batch) >= self.DISK_BLOCK_ROWS:
+                    keep.append(_unit_block(batch[:self.DISK_BLOCK_ROWS], self.DISK_BLOCK_ROWS, identity.dim))
+                    del batch[:self.DISK_BLOCK_ROWS]
+            # Only the matrix and compact refs survive a transport batch.
+            interpretation = semantic_index.Interpretations(self.vault_root)
+        for keep, batch in zip(groups, accepted, strict=True):
+            if batch:
+                fresh = _unit_block(batch, len(batch), identity.dim)
+                if keep and len(keep[-1].rows) + len(fresh.rows) <= self.DISK_BLOCK_ROWS:
+                    fresh = _splice_unit_block(keep.pop(), frozenset(), fresh)
+                keep.append(fresh)
+        return UnitReachMatrix(epoch, generation, instance, identity, definitions, tuple(groups[0]), tuple(groups[1]))
 
     def search_semantic_units(
         self,

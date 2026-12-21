@@ -17,4 +17,4 @@
 ## 3. Proof
 
 - [x] 3.1 Test each rule above through the search tool, as the owner and as a restricted caller, in both store modes.
-- [ ] 3.2 After release, ask one plain question in keyword mode on an installed service and confirm that its page comes back.
+- [x] 3.2 After release, ask one plain question in keyword mode on an installed service and confirm that its page comes back. The check passed on v0.252.0.

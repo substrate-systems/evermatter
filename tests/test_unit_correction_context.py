@@ -402,14 +402,14 @@ def test_discovery_discards_all_tentative_units_when_hydration_loses_its_proof(
 ) -> None:
     import time
 
-    from evermatter import unit_corrections
+    from evermatter import request_budget, unit_corrections
 
     root, index = _built(tmp_path)
     _publish(index)
     reference = semantic_index.current_parent_index_state(root, TARGET).document.resolve_fragment("rich-1").unit.unit_ref
     now = time.monotonic()
     clock = [now]
-    monkeypatch.setattr(unit_corrections.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(request_budget, "now", lambda: clock[0])
     admitted = []
 
     def accept(row):
@@ -428,7 +428,7 @@ def test_discovery_discards_all_tentative_units_when_hydration_loses_its_proof(
 def test_sql_discovery_stops_at_the_shared_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import time
 
-    from evermatter import epistemic_graph, unit_corrections
+    from evermatter import epistemic_graph, request_budget, unit_corrections
 
     root, index = _built(tmp_path)
     _publish(index)
@@ -436,7 +436,7 @@ def test_sql_discovery_stops_at_the_shared_deadline(tmp_path: Path, monkeypatch:
     now = time.monotonic()
     clock = [now]
     finished = []
-    monkeypatch.setattr(unit_corrections.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(request_budget, "now", lambda: clock[0])
 
     def expensive_scan(view, *_args, **_kwargs):
         clock[0] = now + 2

@@ -358,6 +358,15 @@ def warm_caches(
     def _step(name: str, fn) -> None:
         _run_step(durations, name, fn)
 
+    def _warm_unit_reach() -> None:
+        from . import index_paths, unit_ranking
+
+        # This snapshot uses stored vectors and does not start the encoder.
+        if unit_ranking.memory_allowed() and index_paths.sidecar_path(vault_root).exists():
+            from . import embeddings
+
+            embeddings.get_embedding_index(vault_root).prepare_unit_reach()
+
     def _warm_pages() -> None:
         if find._kb_missing(vault_root):
             return
@@ -367,6 +376,7 @@ def warm_caches(
                 continue
             find._CACHE.get(p, vault_root)
 
+    _step("unit_reach", _warm_unit_reach)
     _step("pages", _warm_pages)
     _step("bm25_kb", lambda: bm25.warm(vault_root, "kb"))
     _step("bm25_vault", lambda: bm25.warm(vault_root, "vault"))

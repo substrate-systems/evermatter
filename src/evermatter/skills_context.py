@@ -245,7 +245,7 @@ class Listing(NamedTuple):
     root: Path
     caller: Any
     block: dict[str, Any]
-    served: list[dict[str, Any]]
+    units: list[dict[str, Any]]
     offered: list[str]
     unlisted: list[_Candidate]
     turn_chars: int
@@ -316,13 +316,18 @@ def compile_listing(
     ]
     # The listing reads no turn data, so an owner's kept verdicts hold from one request to the next while every input
     # of them does (`egress.HeldVerdicts`). A restricted caller decides each unit live. Terminal egress (`guard_block`)
-    # never opts in: the guard decides the served units afresh, and a Records manifest or a unit that links another
+    # never opts in: the guard decides the admitted units afresh, and a Records manifest or a unit that links another
     # page is never held, because its verdict reads more than its own page.
     held = None if caller.restricted else egress.HeldUnits(_HELD, [c.signature for c in candidates])
-    verdicts = egress.classify_units(root, [candidate.unit() for candidate in candidates], purpose=caller.purpose, held=held)
-    admitted = [candidate for candidate, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
+    units = [candidate.unit() for candidate in candidates]
+    verdicts = egress.classify_units(root, units, purpose=caller.purpose, held=held)
+    admitted = []
+    admitted_units = []
+    for candidate, unit, verdict in zip(candidates, units, verdicts, strict=True):
+        if verdict == egress.UNIT_KEPT:
+            admitted.append(candidate)
+            admitted_units.append(unit)
     block = _empty()
-    served: list[dict[str, Any]] = []
     listed: list[_Candidate] = []
     unlisted: list[_Candidate] = []
     used = 0
@@ -334,7 +339,6 @@ def compile_listing(
             continue
         block["items"].append(candidate.item)
         listed.append(candidate)
-        served.append(candidate.unit())
         used += cost
     # Each item left without a line is still named while its name fits, so the agent sees every collection and
     # skill it may choose from and decides itself; `omitted` then counts only the items not even named.
@@ -354,14 +358,12 @@ def compile_listing(
         # The caller holds exactly these items: repeat none of them, and keep the count they were chosen with.
         block.update(state="unchanged", items=[])
         block.pop("names", None)
-        served = []
     elif block["items"] or named:
         block["advice"] = _advice()
         if named:
             block["names_advice"] = _names_advice()
-        # Terminal egress decides the whole unit each name comes from, so a name never outlives its page's release.
-        served.extend(candidate.unit() for candidate in named)
-    return Listing(root, caller, block, served, offered, unlisted, turn_chars)
+    # Every admitted item contributes a line, a name or a count, even when the caller holds this generation.
+    return Listing(root, caller, block, admitted_units, offered, unlisted, turn_chars)
 
 
 def overflows(listing: Listing) -> bool:
@@ -371,26 +373,25 @@ def overflows(listing: Listing) -> bool:
 
 def finish(listing: Listing, *, domains: Collection[str] = (), reached: Collection[str] = ()) -> dict[str, Any]:
     """Complete `listing` with the turn's unlisted items and record what it serves. Call it once per listing."""
-    block, served = listing.block, listing.served
+    block = listing.block
     turn_items, turn_used = [], 0
     for candidate in _of_the_turn(listing.root, listing.unlisted, domains, reached) if overflows(listing) else ():
         cost = len(vault_skills.item_line(candidate.item)) + 1
         if turn_used + cost > listing.turn_chars:
             continue
         turn_items.append(candidate.item)
-        served.append(candidate.unit())
         turn_used += cost
     if turn_items:
         block["turn_items"] = turn_items
-    _pin(listing.root, listing.caller, block, served, listing.offered)
+    _pin(listing.root, listing.caller, block, listing.units, listing.offered)
     return block
 
 
 class _Pinned(NamedTuple):
-    """What one invocation's compile served: the block, the units it delivered, and the skills it offered by reference."""
+    """The invocation's block, every unit it describes and the skills it offered by reference."""
 
     block: dict[str, Any]
-    served: list[dict[str, Any]]
+    units: list[dict[str, Any]]
     offered: list[str]
 
 
@@ -398,11 +399,11 @@ def _pin_key(root: Path, caller: Any, generation: Any, state: Any) -> tuple[Any,
     return ("skills", str(root), caller.binding, generation, state)
 
 
-def _pin(root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], offered: list[str]) -> None:
+def _pin(root: Path, caller: Any, block: dict[str, Any], units: list[dict[str, Any]], offered: list[str]) -> None:
     held = principal.invocation_served()
     if held is not None:
         held[_pin_key(root, caller, block["generation"], block["state"])] = _Pinned(
-            copy.deepcopy(block), copy.deepcopy(served), list(offered),
+            copy.deepcopy(block), copy.deepcopy(units), list(offered),
         )
 
 
@@ -419,10 +420,10 @@ def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> dict[str, Any
     pinned = None if held is None else held.get(_pin_key(root, caller, block.get("generation"), block.get("state")))
     if pinned is None:
         return _empty("unavailable")
-    block, served, _offered = pinned
+    block, units, _offered = pinned
     # The units carry the page path a release-gated vault needs for an identified page's memory ref.
     with egress.one_guard_pass(root):
-        verdicts = egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)
+        verdicts = egress.classify_units(root, copy.deepcopy(units), purpose=caller.purpose)
     if any(verdict != egress.UNIT_KEPT for verdict in verdicts):
-        return _empty("unavailable")
+        return {**_empty("unavailable"), "reason": "guard"}
     return copy.deepcopy(block)

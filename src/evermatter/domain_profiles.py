@@ -411,6 +411,7 @@ def compile_block(
     meanings: list[tuple[str, dict[str, Any]]] = []
     block = _empty(selection=reading.evidence)
     pinned: list[dict[str, Any]] = []
+    held_refs: set[str] = set()
     used = 0
     stopped = False
     for domain in order:
@@ -433,6 +434,7 @@ def compile_block(
         entry["generation"] = _digest([entry["generation"], offered])
         if entry["generation"] == known.get(domain):
             block["profiles"].append({**entry, "state": "unchanged", "lines": []})
+            held_refs.update(line["ref"] for line in entry["lines"])
             continue
         cost = sum(len(item_line(entry["label"], line)) + 1 for line in entry["lines"])
         if stopped or used + cost > total:
@@ -466,7 +468,8 @@ def compile_block(
         block["about"] = _about(root, caller)
     # A cut subject domain served as an ancestor, or with no profile here, is not this block's subject entry.
     _attribute(block, subjects, frozenset((*reading.subjects, *(domain for domain in reading.cut_subjects if domain in cut))))
-    _pin(root, caller, block, pinned, requires_full_source=order != inherited_order and block["state"] == "ready")
+    _pin(root, caller, block, pinned, requires_full_source=order != inherited_order and block["state"] == "ready",
+         held_refs=frozenset(held_refs))
     return block
 
 
@@ -506,23 +509,32 @@ def _profile(
 
 def _pin(
     root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], *, requires_full_source: bool = False,
+    held_refs: frozenset[str] = frozenset(),
 ) -> None:
     held = principal.invocation_served()
     if held is not None:
         held[("domain_profiles", str(root), caller.binding, _digest(block), block["state"])] = (
-            copy.deepcopy(block), copy.deepcopy(served), requires_full_source,
+            copy.deepcopy(block), copy.deepcopy(served), requires_full_source, held_refs,
         )
+
+
+def _pinned(root: Path, caller: Any, block: Mapping[str, Any]) -> tuple | None:
+    held = principal.invocation_served()
+    return None if held is None else held.get(("domain_profiles", str(root), caller.binding, _digest(block), block.get("state")))
+
+
+def held_refs(root: Path, caller: Any, block: Mapping[str, Any]) -> frozenset[str]:
+    """The prose refs the caller holds from the profiles answered `unchanged`."""
+    pinned = _pinned(root, caller, block)
+    return frozenset() if pinned is None else pinned[3]
 
 
 def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Restore the block and tell terminal egress if fitting requires full source access."""
-    held = principal.invocation_served()
-    pinned = None if held is None else held.get(
-        ("domain_profiles", str(root), caller.binding, _digest(block), block.get("state")),
-    )
+    pinned = _pinned(root, caller, block)
     if pinned is None:
         return _empty("unavailable"), False
-    block, served, requires_full_source = pinned
+    block, served, requires_full_source, _held_refs = pinned
     # A bare {ref, text} line lacks the page path a release-gated vault needs for an identified page's unit refs.
     if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose, whole_pages=True)):
         return _empty("unavailable"), requires_full_source

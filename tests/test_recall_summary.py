@@ -782,3 +782,59 @@ def test_a_lead_keeps_its_trimmed_links_and_expand_restores_them_whole():
     full = recall_summary.project(packet, "full")
     assert "The dog lives at the stable." not in json.dumps(full["diagnostics"])
     assert recall_summary.expand(full)["task_context"]["candidates"][0]["links"] == [link]
+
+
+def _found(search: str = "meaning", **block) -> dict:
+    """A `found` block of the vault-wide search; with no score floor it holds entries on most turns."""
+    entry = {"ref": "Knowledge Base/Notes/fence.md#gate", "page_ref": "Knowledge Base/Notes/fence.md",
+             "title": "Garden fence", "text": "Oil the gate hinge before winter."}
+    return {"about": "found", "state": "ready", "search": search, "rules": [entry], "units": [], **block}
+
+
+def _no_leads(**overrides) -> dict:
+    return _packet(
+        task_context={"state": "empty", "candidates": [], "methods": {"items": []}},
+        turn_slice={"state": "empty", "items": []},
+        positions={"state": "empty", "items": []},
+        **overrides,
+    )
+
+
+def test_entries_in_found_never_hide_a_recall_that_did_not_finish():
+    """An agent repeats the first sentence: a cut recall with found entries must still send it to search_memory."""
+    packet = _no_leads(found=_found(), request_budget={"applied": True, "seconds": 6.0})
+    recall_summary.attach(packet)
+    assert packet["user_summary"].startswith("Memory did not finish searching")
+    assert packet["next_action"]["tool"] == "search_memory"
+
+
+def test_entries_in_found_leave_a_finished_search_saying_nothing_matched():
+    packet = _no_leads(found=_found())
+    recall_summary.attach(packet)
+    assert packet["user_summary"].startswith("Nothing in the part of memory that was searched matches this message.")
+    assert "limits" not in packet
+    assert packet["next_action"]["tool"] != "search_memory"
+
+
+def test_entries_in_found_keep_the_advice_to_open_a_lead():
+    packet = _packet(found=_found())
+    recall_summary.attach(packet)
+    assert "Open one with read_page before relying on it." in packet["user_summary"]
+
+
+@pytest.mark.parametrize("found", [_found("words"), _found("off", state="unavailable", rules=[]), _found(pending=True)])
+def test_a_coverage_note_on_found_is_a_limit_not_an_incomplete_search(found):
+    """Every hosted cell ranks by words, so this note must not tell each recall that memory was not searched."""
+    packet = _no_leads(found=found)
+    recall_summary.attach(packet)
+    assert len(packet["limits"]) == 1
+    assert "could not search everything" not in packet["user_summary"]
+    assert not packet["user_summary"].startswith("Memory did not finish searching")
+
+
+@pytest.mark.parametrize("search", ["cut", "fault"])
+def test_a_stopped_found_search_is_an_unfinished_recall(search):
+    packet = _no_leads(found=_found(search, state="unavailable", rules=[]))
+    recall_summary.attach(packet)
+    assert packet["user_summary"].startswith("Memory did not finish searching")
+    assert packet["next_action"]["tool"] == "search_memory"
