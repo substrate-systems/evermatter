@@ -4094,6 +4094,73 @@ def test_inbound_links_to_a_withheld_target_reads_as_no_links(vault: Path, targe
         )
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        "[[kill-switch-for-risky-releases]]",
+        "[[kill-switch-for-risky-releases|the stance page]]",
+        "![[kill-switch-for-risky-releases]]",
+        RESTRICTED_PATH,
+    ],
+)
+def test_a_released_page_and_its_search_excerpt_name_no_withheld_page(vault: Path, link: str) -> None:
+    """A restricted reader reads a visible page whose body links a withheld one, in each form a body
+    writes a link. The body, its links and units, and the search result keep their prose and carry the
+    fixed marker where the link stood; the owner reads the body as written."""
+    from evermatter.governance.principal import library_scope, request_scope
+    from evermatter.writer_lease import invoke_command
+
+    def call(name: str, **kwargs):
+        command = next(c for c in (*commands.PRODUCT_COMMANDS, *commands.COMMANDS) if c.name == name)
+        return invoke_command(command, vault, **kwargs)
+
+    visible = "Knowledge Base/Notes/Insights/links-out.md"
+    (vault / visible).parent.mkdir(parents=True, exist_ok=True)
+    (vault / visible).write_text(
+        f"---\ntype: insight\n---\n- [decision] See {link} for the rollback stance. ^stance\n", encoding="utf-8"
+    )
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+    with request_scope(_external()):
+        page = call("read_memory", path=visible, include_raw=True, links=True, units=True)
+        found = call("find", query="rollback stance", limit=5)
+    answer = json.dumps(page) + json.dumps(found)
+    assert f"See {egress.WITHHELD_REFERENCE} for the rollback stance." in page["body"]
+    assert "content" not in page
+    assert [hit["excerpt"] for hit in found if hit["path"] == visible] == [
+        f"- [decision] See {egress.WITHHELD_REFERENCE} for the rollback stance. ^stance"
+    ]
+    assert "kill-switch" not in answer and "the stance page" not in answer
+    with library_scope():
+        owner = call("read_memory", path=visible)
+    assert link in owner["body"]
+
+
+def test_a_visible_page_that_shares_a_withheld_pages_filename_keeps_its_own_path(vault: Path) -> None:
+    """The gate reads a restricted answer whole, so a visible page named like a withheld one must still come back
+    under its own path, title and reference, in a read and in a search."""
+    from evermatter.governance.principal import request_scope
+    from evermatter.writer_lease import invoke_command
+
+    def call(name: str, **kwargs):
+        command = next(c for c in (*commands.PRODUCT_COMMANDS, *commands.COMMANDS) if c.name == name)
+        return invoke_command(command, vault, **kwargs)
+
+    twin = "Knowledge Base/Notes/Insights/kill-switch-for-risky-releases.md"
+    (vault / twin).parent.mkdir(parents=True, exist_ok=True)
+    (vault / twin).write_text("---\ntype: insight\n---\nA visible quorn note about releases.\n", encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+    with request_scope(_external()):
+        page = call("read_memory", path=twin)
+        found = call("find", query="quorn releases", limit=5)
+    assert page["path"] == twin and page["body"] == "A visible quorn note about releases.\n"
+    assert egress.WITHHELD_REFERENCE not in json.dumps(page) + json.dumps(found)
+    assert [hit["path"] for hit in found] == [twin]
+
+
 def test_inbound_links_withheld_matches_the_no_links_shape(vault: Path) -> None:
     """Byte-identical to a target that genuinely has no inbound links."""
     _link_to_restricted(vault)

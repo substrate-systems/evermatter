@@ -7509,6 +7509,49 @@ def _strip_page_provenance(
 # ---------------------------------------------------------------------------
 
 
+def _without_withheld_outbound(vault_root: Path, result: Any, *, purpose: str | None) -> Any:
+    """`result` without an outbound link that names a page withheld from the caller.
+
+    `links.outbound` holds the bare names that a body links, which free text never reads as references, so each is
+    decided as the link it was written as.
+    """
+    found: list[list[Any]] = []
+
+    def collect(value: Any) -> None:
+        if isinstance(value, Mapping):
+            links = value.get("links")
+            if isinstance(links, dict) and isinstance(links.get("outbound"), list):
+                found.append(links["outbound"])
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    collect(result)
+    if not found:
+        return result
+    gate = _ArtifactReferenceGate(Path(vault_root), principal=None, purpose=purpose)
+    gate.prepare_text(f"[[{name}]]" for names in found for name in names if isinstance(name, str))
+    for names in found:
+        names[:] = [name for name in names if not isinstance(name, str) or gate.gate_text(f"[[{name}]]") == f"[[{name}]]"]
+    return result
+
+
+def _without_changed_raw(original: Any, gated: Any) -> Any:
+    """`gated` without a raw `content` that the gate changed: raw text that is not the file's is not raw."""
+    if isinstance(original, Mapping) and isinstance(gated, dict):
+        for key in list(gated):
+            if key == "content" and isinstance(original.get(key), str) and gated[key] != original[key]:
+                del gated[key]
+            elif key in original:
+                gated[key] = _without_changed_raw(original[key], gated[key])
+        return gated
+    if isinstance(original, (list, tuple)) and isinstance(gated, list) and len(original) == len(gated):
+        return [_without_changed_raw(before, after) for before, after in zip(original, gated, strict=True)]
+    return gated
+
+
 @dataclass
 class _ArtifactScanDemand:
     required: bool = False
@@ -8044,12 +8087,23 @@ def _postfilter(
     title_projection = result if getattr(metadata_evidence, "title_lookup", None) is not None else None
     # Free text and nested resource/prompt strings have no structural entry
     # for the cross-check to drop. Resolve those only after structural paths
-    # have been removed; scanning an ordinary released page body would change
-    # the content the page decision explicitly authorized.
+    # have been removed. A restricted reader's page and search answers are read
+    # whole: a released body, its links, units and excerpts name no page withheld
+    # from it. The owner reads them as the page decision released them.
     scan_all = command_name in {"continue_adoption", "adoption_run", "adoption_runs", "adoption_studio"}
-    if (scan_all or isinstance(result, str) or not artifact_scan_demand.complete
+    # nosemgrep: ep-word-set -- The read commands that return page text, a fixed envelope set like the one above.
+    read_whole = command_name in {"read_memory", "get", "find", "ask_memory"} and caller_restricted(
+        vault_root, purpose=(request_kwargs or {}).get("purpose")
+    )
+    if (scan_all or read_whole or isinstance(result, str) or not artifact_scan_demand.complete
             or artifact_scan_demand.required):
-        result = gate_artifact_references(vault_root, result, scan_all=scan_all)
+        gated = gate_artifact_references(
+            vault_root, result, purpose=(request_kwargs or {}).get("purpose") if read_whole else None,
+            scan_all=scan_all or read_whole,
+        )
+        result = (_without_withheld_outbound(vault_root, _without_changed_raw(result, gated),
+                                             purpose=(request_kwargs or {}).get("purpose"))
+                  if read_whole else gated)
     if hasattr(result, "content") and hasattr(result, "structured_content"):
         with call_spans.span("egress.scrub"):
             cleaned, blocked = _scrub_tool_result(result, vault_root)
@@ -10043,19 +10097,22 @@ class _ArtifactReferenceGate:
         self.verdicts[rel_path] = allowed
         return allowed
 
-    def gate_text(self, text: str) -> str:
-        request_budget.checkpoint()
+    def _protected_lines(self, text: str) -> tuple[str, list[str]]:
+        """`text` with each raw-protected line it may not read replaced by the marker, and those lines."""
         if (raw_protection.PREFIX in text.casefold()
                 and not unrestricted_content_access(self.vault_root, self.who)):
             # The token is recognizable even in an orphan/bare-name citation.
             # Full path strings can prove an exact release without a corpus census.
             if not raw_protection.marked(text) or not content_permits(self.vault_root, text, self.who):
-                text = "\n".join(
-                    WITHHELD_REFERENCE if raw_protection.PREFIX in line.casefold() else line
-                    for line in text.split("\n")
-                )
+                lines = text.split("\n")
+                hidden = [line for line in lines if raw_protection.PREFIX in line.casefold()]
+                return "\n".join(WITHHELD_REFERENCE if line in hidden else line for line in lines), hidden
+        return text, []
+
+    def _blocked_spans(self, text: str) -> list[tuple[int, int]]:
+        """The disjoint, ordered spans of `text` that name an artifact withheld from the caller."""
         if not text or (self._policy_empty() and not self.tombstones):
-            return text
+            return []
         self._ensure_index()
 
         def _decision(token: str) -> tuple[bool, str]:
@@ -10109,14 +10166,34 @@ class _ArtifactReferenceGate:
             if _decision(text[start:end])[0]:
                 blocked.append((start, end))
 
+        # An embed's `!` belongs to the link it marks, so the marker replaces both.
+        blocked = [(start - 1, end) if start and text.startswith("![[", start - 1) else (start, end)
+                   for start, end in blocked]
+        merged: list[tuple[int, int]] = []
+        for start, end in sorted(blocked):
+            if merged and start < merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        return merged
+
+    def withheld_references(self, text: str) -> list[str]:
+        """Each passage of `text` that `gate_text` would replace with the marker, in order."""
+        request_budget.checkpoint()
+        text, hidden = self._protected_lines(text)
+        return [*hidden, *(text[start:end] for start, end in self._blocked_spans(text))]
+
+    def gate_text(self, text: str) -> str:
+        request_budget.checkpoint()
+        text, _ = self._protected_lines(text)
+        blocked = self._blocked_spans(text)
         if not blocked:
             return text
         output: list[str] = []
         cursor = 0
-        for start, end in sorted(blocked):
-            if start >= cursor:
-                output.extend((text[cursor:start], WITHHELD_REFERENCE))
-            cursor = max(cursor, end)
+        for start, end in blocked:
+            output.extend((text[cursor:start], WITHHELD_REFERENCE))
+            cursor = end
         output.append(text[cursor:])
         return "".join(output)
 
@@ -10180,6 +10257,19 @@ def redact_withheld_references(
     gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose)
     gate.prepare_text((text,))
     return gate.gate_text(text)
+
+
+def withheld_references(
+    vault_root: Path,
+    text: str,
+    *,
+    principal: RequestPrincipal | None = None,
+    purpose: str | None = None,
+) -> list[str]:
+    """Each passage of `text` that names a vault artifact withheld from the caller, in order."""
+    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose)
+    gate.prepare_text((text,))
+    return gate.withheld_references(text)
 
 
 def release_generated_listing(

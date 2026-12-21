@@ -7,7 +7,7 @@ import json
 import os
 import stat
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
@@ -1027,6 +1027,8 @@ def require_write(
     compiled = ceiling.compiled if ceiling is not None else policy.load(root)
     if content is not None and compiled.class_scope_ids and path.lower().endswith(".md"):
         _require_owner_removal(root, path, content)
+    if content is not None and ceiling is not None and path.lower().endswith(".md"):
+        _require_hidden_references_kept(root, path, content, who)
 
     def admitted(target: str, *, authored: bool = False, **evidence) -> bool:
         try:
@@ -1087,6 +1089,41 @@ def _require_owner_removal(root: Path, path: str, content: bytes) -> None:
         return  # A new path has no stored labels to remove.
     if stored is not None:
         sensitivity_classes.require_owner_removal(root, _labels(stored), _labels(content), item=path)
+
+
+class HiddenReferenceRefused(ValueError):
+    """A restricted writer's page write that would change a reference it reads as `[withheld]`."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "WRITE_REFUSED: this page links pages you cannot read, shown to you as [withheld]. "
+            "Change it with an edit that leaves those links in place, such as an append or a replacement of other text."
+        )
+
+
+def _require_hidden_references_kept(root: Path, path: str, content: bytes, who) -> None:
+    """Refuse a restricted writer's page write that drops or rewrites a reference withheld from it.
+
+    Its read shows each such reference as the marker, so writing that view back would put the marker over the
+    owner's link. An edit applied to the stored text keeps them and passes.
+    """
+    from ..vault_store import read
+    from . import egress
+
+    try:
+        # The store's page when the store serves it, else the file: a file-mode vault has no stored copy.
+        stored = read.owned_bytes(Path(root), path)
+        if stored is None:
+            stored = (Path(root) / path).read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return  # A new page holds no reference yet.
+    try:
+        before, after = stored.decode("utf-8"), content.decode("utf-8")
+    except UnicodeDecodeError:
+        return  # Text that is not UTF-8 holds no reference that the gate reads.
+    hidden = Counter(egress.withheld_references(root, before, principal=who))
+    if any(after.count(reference) < count for reference, count in hidden.items()):
+        raise HiddenReferenceRefused()
 
 
 def requirement_relative_path() -> str:

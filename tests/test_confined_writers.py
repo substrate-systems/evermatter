@@ -218,6 +218,25 @@ def test_a_fenced_writer_edits_and_appends_to_its_path_selected_page(confined, v
     assert "More text." in (vault / path).read_text()
 
 
+def test_a_confined_writer_reads_a_hidden_link_as_withheld_and_cannot_write_over_it(confined, vault):
+    """The writer's own page links a page it cannot read. Writing its gated read back would put the marker over
+    the owner's link, so that write is refused with what to do instead; an edit of other text keeps the link."""
+    _, authenticate = confined
+    writer = authenticate("writer")
+    (vault / OWN_PAGE).write_text("---\nproject: own-matter\n---\nown text, see [[private]].\n", encoding="utf-8")
+
+    read = _call(vault, writer, "read_memory", path=OWN_PAGE, include_raw=True)
+    written_back = _call(vault, writer, "manage_memory_file", operation="create", path=OWN_PAGE, overwrite=True,
+                         content=f"---\nproject: own-matter\n---\n{read['body']}")
+    edited = _call(vault, writer, *_edit(OWN_PAGE)[:1], **_edit(OWN_PAGE)[1])
+
+    assert read["body"] == f"own text, see {egress.WITHHELD_REFERENCE}.\n"
+    assert "private" not in json.dumps(read)
+    assert written_back["message"].startswith("WRITE_REFUSED: this page links pages you cannot read"), written_back
+    assert "__error__" not in edited, edited
+    assert "own edited text, see [[private]]." in (vault / OWN_PAGE).read_text()
+
+
 @pytest.mark.parametrize("detail", ["compact", "full"])
 def test_a_confined_observation_ack_and_exact_unit_read_keep_their_parent(confined, vault, detail):
     """A committed unit reference must survive terminal shaping and remain readable without revision history."""
