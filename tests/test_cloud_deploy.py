@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import re
+import shlex
 import sys
 import tomllib
 import types
@@ -492,7 +493,12 @@ def test_the_gate_covers_every_repository_path_the_controller_image_copies() -> 
     # Catches a path that the image copies from the repository and the gate misses, as the key custodian's source was.
     gate = cloud_deploy.load_gate()
     dockerfile = (ROOT / "infra/cellctl/Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
-    copied = re.findall(r"^COPY --from=repository (\S+) ", dockerfile, re.MULTILINE)
+    copied = []
+    for line in dockerfile.splitlines():
+        # shlex is the lexer: a COPY or ADD instruction is its flags, its sources and one destination.
+        words = shlex.split(line, comments=True)
+        if words[:1] in (["COPY"], ["ADD"]) and "--from=repository" in words:
+            copied += [word for word in words[1:-1] if not word.startswith("--")]
     probes = [f"{path}/module.py" if (ROOT / path).is_dir() else path for path in copied]
 
     assert len(probes) >= 3
