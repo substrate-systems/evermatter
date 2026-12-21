@@ -267,6 +267,8 @@ def update(writer, row, manifest, declared, arguments):
         raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
     resumed = writer._held(manifest.collection_id, arguments["held"], corrections=True)
     changes, delete_fields, body = arguments["changes"], arguments["delete_fields"], arguments["body"]
+    if declared.kind != "intended":  # Planning clears a field by a null value, and checks that name itself.
+        records.require_declared_deletions(manifest, delete_fields)
     operation, refresh = arguments["operation"], arguments["refresh_presentation"]
     if resumed:
         value = resumed["candidate"]

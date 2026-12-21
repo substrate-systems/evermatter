@@ -346,23 +346,6 @@ def test_typed_reads_match_json_reads(store):
     assert reads()["values"] == before["values"]
 
 
-def test_a_typed_row_that_holds_a_removed_field_only_empty_loses_it_in_the_revise(store):
-    """The rewrite lands in the typed layout the collection has: the next version decodes without the field."""
-    legacy = "    legacy: {type: string}\n"
-    text = manifest_text().replace("    count: {type: integer}\n", "    count: {type: integer}\n" + legacy)
-    store.create_collection(manifest_path(), text, why="fixture", scaffold=False)
-    _evidence(store.root)
-    bulk(store, {"title": "Blank", "legacy": "", "count": 1}, {"title": "Null", "legacy": None}, {"title": "Kept", "count": 2})
-    assert migrate(store) == "ready"
-    ids = row_ids(store)
-    store.revise_collection(CID, manifest_text=text.replace(legacy, ""), expected_manifest_hash=tokens.manifest_hash(text),
-                            expected_container_hash=guard(store), why="drop legacy")
-    values = {key: typed().item_values(store.connection, row_id) for key, row_id in ids.items()}
-    assert sorted(map(exact, values.values())) == sorted(
-        map(exact, [{"title": "Blank", "count": 1}, {"title": "Null"}, {"title": "Kept", "count": 2}]))
-    assert sorted(history(store, row_id)[-1][0] for row_id in ids.values()) == [1, 2, 2]
-
-
 def test_wide_typed_collection_reads_under_the_sqlite_function_argument_floor(store, monkeypatch):
     """SQLite before 3.48 caps function arguments at 127; field count must not become SQL function arity."""
     extra = "".join(f"    f{index:02d}: {{type: string}}\n" for index in range(45))

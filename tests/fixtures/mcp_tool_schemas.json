@@ -704,6 +704,13 @@
           "description": "Columns to change, by name.",
           "type": "object"
         },
+        "delete_fields": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Optional columns to remove from the row, by name; changes may then be empty."
+        },
         "why": {
           "type": "string"
         },

@@ -17462,6 +17462,7 @@ def op_record_memory(
     body: str | None = None,
     delivery: _OptionalArtifactDelivery = None,
     changes: dict[str, Any] | None = None,
+    delete_fields: list[str] | None = None,
     expected_item_version: str | None = None,
     refresh_presentation: bool | None = None,
     held: str | None = None,
@@ -17492,6 +17493,7 @@ def op_record_memory(
         title: The full title as stored, for find_title. Omit collection to search eligible Records collections.
         manifest_text: Manifest for validate/create/revise.
         expand_child: Exact declared child container.
+        delete_fields: Update only: declared field names to remove from the row; a required field cannot be removed.
         refresh_presentation: Rebuild managed Markdown with guards.
         item_key: Row UUID; on query, that row with its body; append uses the natural key.
         expected_container_hash: Current snapshot for guarded writes.
@@ -17550,6 +17552,7 @@ def op_record_memory(
         body=body,
         delivery=delivery,
         changes=changes,
+        delete_fields=delete_fields,
         expected_item_version=expected_item_version,
         refresh_presentation=refresh_presentation,
         held=held,

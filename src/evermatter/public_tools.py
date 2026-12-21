@@ -1304,6 +1304,9 @@ class EditRecord(Wire):
                       _not_a_record_key("add_record or edit_record", "query_records")] = Field(
         description="The row id from query_records, or the row's own id when the collection has an id column.")
     changes: dict[str, Any] = Field(description="Columns to change, by name.")
+    delete_fields: list[str] | None = Field(
+        default=None, description="Optional columns to remove from the row, by name; changes may then be empty."
+    )
     why: str
     body: str | None = None
     held: str | None = None
@@ -1319,7 +1322,7 @@ class EditRecord(Wire):
 def _edit_record(wire: dict[str, Any], ctx: Context) -> Translated:
     leaf = {
         "action": "update", "collection": wire["collection"], "item_id": wire["record"], "changes": wire["changes"],
-        "why": wire["why"], "body": wire.get("body"), "held": wire.get("held"),
+        "delete_fields": wire.get("delete_fields"), "why": wire["why"], "body": wire.get("body"), "held": wire.get("held"),
         "refresh_presentation": wire.get("refresh_presentation"), "effective_at": wire.get("effective_at"),
         "response_detail": wire.get("detail"),
     }

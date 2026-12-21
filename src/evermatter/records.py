@@ -5183,6 +5183,16 @@ def _refuse_excluded_authored_names(names: object) -> None:
     raise collections.CollectionError(vault.EXCLUDED_FIELD_CODE, reason, details={"field": field})
 
 
+def require_declared_deletions(manifest: collections.CollectionManifest, delete_fields: Iterable[str]) -> None:
+    """Refuse a deletion that names a field the schema does not declare, since it would remove nothing."""
+    unknown = [name for name in delete_fields if name not in manifest.schema.fields]
+    if unknown:
+        raise collections.CollectionError(
+            "INVALID_RECORD_CHANGES", f"delete_fields names fields the collection does not declare: {', '.join(unknown)}",
+            {"field": unknown[0],
+             "remediation": "Name only declared fields: " + collections.listed_within(manifest.schema.fields)})
+
+
 def _refuse_store_only_features(manifest: collections.CollectionManifest) -> None:
     """A file collection is one view per row; summary rows, row references and a class floor live only in a store collection."""
     if (refusal := store_only_refusal(manifest)) is not None:
