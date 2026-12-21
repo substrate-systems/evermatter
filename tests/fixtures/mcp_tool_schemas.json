@@ -276,6 +276,10 @@
           },
           "type": "array"
         },
+        "domain": {
+          "type": "string",
+          "description": "The subject domain, an open key such as meals; it joins the page's topics."
+        },
         "fields": {
           "type": "object",
           "description": "Type-specific metadata, such as severity or hypothesis."
@@ -1580,6 +1584,15 @@
         },
         "description": {
           "type": "string"
+        },
+        "title": {
+          "maxLength": 120,
+          "type": "string",
+          "description": "For one file: a line that says what it shows; else the description's first sentence. Several files keep their names."
+        },
+        "domain": {
+          "type": "string",
+          "description": "The subject domain, an open key such as meals; it joins the page's topics."
         },
         "sensitivity": {
           "items": {

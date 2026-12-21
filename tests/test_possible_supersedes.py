@@ -1,0 +1,161 @@
+"""A save of a standing choice names the earlier ones still in force on its subject, for the caller's own view."""
+
+from pathlib import Path
+from typing import Any
+
+from test_context_catalogue import KB, _built, _page, _write
+from test_governance_egress import _external
+from test_working_set_withheld_twins import _withhold
+from test_write_intake import _command, _Hold, _send
+from test_write_intake import (
+    _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
+)
+from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
+from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
+
+from evermatter import commands, lexstore, public_surface, supersession_candidates
+from evermatter.commands import op_remember
+from evermatter.governance import egress, principal
+from evermatter.writer_lease import invoke_command
+
+SUBJECT_PAGE = "kiln-schedule"
+EARLIER = "The kiln fires glaze loads on weekdays only"
+OTHER = "Bisque loads candle overnight"
+
+
+def _taxonomy(vault: Path) -> None:
+    _write(vault, f"{KB}/_Schema/source-taxonomy.yaml", "schema_version: 1\ndomains:\n  kilns: {label: Kilns, path_label: Kilns}\n  garden: {label: Garden, path_label: Garden}\n")
+
+
+def _ready(vault: Path) -> None:
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+
+def _call(vault: Path, tool: str, arguments: dict[str, Any], caller: Any = None) -> dict[str, Any]:
+    """One typed tool call as an agent makes it, translated and run through the command dispatcher as `caller`."""
+    surface = public_surface.public_surface()
+    command, leaf = surface.resolve(tool, arguments, commands.PRODUCT_COMMANDS, strict=False, passthrough=frozenset())
+    with principal.request_scope(caller or principal.owner_principal(surface="mcp")):
+        return invoke_command(command, vault, **leaf)
+
+
+def _decision_note(title: str, line: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "title": title, "type": "insight", "content": f"## Observations\n\n- [decision] {line}\n",
+        "unlinked_reason": "No other page concerns this kiln choice.", **extra,
+    }
+
+
+def _kiln_vault(vault: Path) -> str:
+    _taxonomy(vault)
+    page = _page(vault, SUBJECT_PAGE, "topics: [kilns]\n", f"- [decision] {EARLIER} ^weekdays\n\n- [fact] The kiln has two shelves ^shelves\n")
+    _ready(vault)
+    return page
+
+
+def test_a_newer_decision_on_the_subject_lists_the_older_one_and_a_preview_writes_nothing(
+    vault: Path,
+) -> None:
+    """Two decisions on one subject stayed in force together because the agent never searched before it saved."""
+    _kiln_vault(vault)
+    before = sorted(path.name for path in vault.rglob("*.md"))
+    note = _decision_note("Kiln weekend firing", "The kiln fires glaze loads on any day with a sitter present.", domain="kilns")
+
+    preview = _call(vault, "create_note", {**note, "preview": True})
+
+    assert [item["ref"].partition("#")[2] for item in preview["possible_supersedes"]] == ["weekdays"]
+    assert preview["possible_supersedes"][0]["line"] == EARLIER
+    assert sorted(path.name for path in vault.rglob("*.md")) == before
+
+    saved = _call(vault, "create_note", note)
+
+    assert [item["line"] for item in saved["possible_supersedes"]] == [EARLIER]
+    # The earlier rule is still in force: the list names it, it retires nothing.
+    assert f"- [decision] {EARLIER}" in (vault / KB / "Notes/Insights/kiln-schedule.md").read_text(encoding="utf-8")
+
+
+def test_an_observation_on_a_page_of_the_subject_lists_the_rules_in_force_on_that_page(
+    vault: Path,
+) -> None:
+    page = _kiln_vault(vault)
+
+    reply = _call(vault, "add_observation", {
+        "note": page, "category": "decision", "text": "Weekends are allowed with a sitter present.", "preview": True,
+    })
+
+    assert [item["line"] for item in reply["possible_supersedes"]] == [EARLIER]
+
+
+def test_a_save_that_is_not_a_standing_choice_or_has_no_subject_lists_nothing(
+    vault: Path,
+) -> None:
+    """A fact is not a rule; a decision with no domain, project or topic shares no subject with anything."""
+    _kiln_vault(vault)
+
+    fact = _call(vault, "create_note", {
+        "title": "Kiln shelf count", "type": "insight", "content": "## Observations\n\n- [fact] The kiln has two shelves.\n",
+        "domain": "kilns", "preview": True,
+    })
+    unfiled = _call(vault, "create_note", {**_decision_note("Unfiled kiln choice", "Fire on Sundays."), "preview": True})
+
+    assert "possible_supersedes" not in fact
+    assert "possible_supersedes" not in unfiled
+
+
+def test_the_list_holds_three_at_most_and_never_a_rule_already_replaced(vault: Path) -> None:
+    _taxonomy(vault)
+    for index in range(1, 5):
+        _page(vault, f"kiln-rule-{index}", "topics: [kilns]\n", f"- [decision] Kiln rule number {index} says fire at cone {index} ^rule\n")
+    _page(
+        vault, "kiln-retired", "topics: [kilns]\n",
+        "- [decision] The old kiln rule fires at cone zero ^old\n\n- [decision] The new kiln rule fires at cone six ^new\n\n"
+        "## Decision\n- id: newer\n- relations: supersedes: [[#old]]\n\nKiln rule fires at cone seven.\n",
+    )
+    _ready(vault)
+
+    reply = _call(vault, "create_note", {**_decision_note("Kiln cone", "Fire the kiln at cone five.", domain="kilns"), "preview": True})
+
+    lines = [item["line"] for item in reply["possible_supersedes"]]
+    assert len(lines) == 3
+    assert "The old kiln rule fires at cone zero" not in lines
+
+
+def test_a_page_the_caller_may_not_read_is_never_listed_and_the_owner_still_sees_it(vault: Path) -> None:
+    """A restricted connector learned a hidden decision's text from the list that its own save returned."""
+    page = _kiln_vault(vault)
+    _withhold(vault, page, ceiling=egress.LEVEL_NONE)
+    save = {
+        "title": "Kiln weekend firing", "note_type": "insight", "topics": ["kilns"],
+        "content": "## Observations\n\n- [decision] Fire on any day with a sitter present.\n",
+    }
+
+    with principal.request_scope(_external()):
+        guest = supersession_candidates.additions(vault, "remember", save)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        owner = supersession_candidates.additions(vault, "remember", save)
+
+    assert guest is None
+    assert [item["line"] for item in owner["possible_supersedes"]] == [EARLIER]
+
+
+def test_a_save_queued_behind_a_long_write_returns_the_candidates_in_its_receipt(vault: Path, managers, drainer) -> None:
+    """A busy vault queued the save and the agent got a receipt with no list, so the earlier decision stayed in force."""
+    _writer, holder = managers
+    _kiln_vault(vault)
+    kwargs = {
+        "content": "# Kiln weekend firing\n\n## Observations\n\n- [decision] Fire on any day with a sitter present.\n",
+        "title": "Kiln weekend firing", "slug": "kiln-weekend-firing", "suggestions": False, "topics": ["kilns"],
+    }
+    validation = op_remember(vault, validate_only=True, **kwargs)
+    kwargs.update(
+        draft_id=validation["draft_id"], draft_hash=validation["draft_hash"], draft_token=validation["draft_token"],
+        relation_disposition="reviewed_none", relation_review_hash=validation["draft_hash"],
+        relation_review_reason="No honest relation exists in the isolated fixture.",
+    )
+
+    with _Hold(holder, vault):
+        receipt = _send(_command("remember"), vault, kwargs)
+
+    assert receipt["state"] == "queued"
+    assert [item["line"] for item in receipt["possible_supersedes"]] == [EARLIER]

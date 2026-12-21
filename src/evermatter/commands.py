@@ -120,6 +120,7 @@ from . import episode_memory as episode_memory_module
 from . import episode_nudge as episode_nudge_module
 from . import episode_workflow as episode_workflow_module
 from . import epistemic_graph as epistemic_graph_module
+from . import evidence_title as evidence_title_module
 from . import evolution as evolution_module
 from . import find as find_module
 from . import find_corpus as find_corpus_module
@@ -6050,6 +6051,8 @@ def op_preserve(
     description: str | None = None,
     raw_protection: bool = False,
     sensitivity: Sequence[str] | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """Capture a TEXT artifact to Evidence/<scope>/<category>/.
 
@@ -6075,6 +6078,8 @@ def op_preserve(
             is written alongside the artifact with frontmatter and the
             description under `## Description`.
         sensitivity: Optional sensitivity classes the page records; the text is kept in full either way.
+        title: Optional page title; else the first sentence of `description`, else `Evidence: <filename>`.
+        domain: Optional subject domain; the page's `topics` hold its registered key.
 
     Returns:
         {path, sidecar_path, warnings}.
@@ -6090,6 +6095,8 @@ def op_preserve(
     )
     content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
     digest, redaction_warnings = text.digest, text.warnings
+    # A text save is one file: the title is the caller's, else the caption's first sentence.
+    page_title = evidence_title_module.capture_title(title, description)
     # The same lookup the batch command uses, under this command's mutation hold, which also covers the write
     # below: Evidence is append-only, so the same bytes in any family are one fact, and reporting the copy that is
     # already there, with the requested family added to its page, beats adding a second copy that no later
@@ -6134,6 +6141,8 @@ def op_preserve(
             description=description,
             raw_protection=raw_protection,
             sensitivity=sensitivity,
+            title=page_title,
+            domain=domain,
         )
     except preserve_module.PreserveError as e:
         raise ValueError(_leaf_error_message(e)) from e
@@ -11476,6 +11485,8 @@ def op_preserve_evidence(
     description: str | None = None,
     raw_protection: bool = False,
     sensitivity: Sequence[str] | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """Preserve text as append-only proof.
 
@@ -11491,6 +11502,8 @@ def op_preserve_evidence(
         description: Sidecar description.
         raw_protection: Keep the original owner-only until a whole-artifact release.
         sensitivity: Sensitivity classes you judge it to carry, such as identity, health or financial. Keep it in full.
+        title: One line, at most <MAX_TITLE_CHARS> characters, that says what it is; else the first sentence of the description.
+        domain: The subject domain, an open key such as meals; it lands in the page's topics.
     """
     return op_preserve(
         vault_root,
@@ -11501,6 +11514,8 @@ def op_preserve_evidence(
         description=description,
         raw_protection=raw_protection,
         sensitivity=sensitivity,
+        title=title,
+        domain=domain,
     )
 
 
@@ -11516,6 +11531,8 @@ def op_preserve_artifacts(
     description: str | None = None,
     sensitivity: Sequence[str] | None = None,
     upload: dict | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """Preserve client file handles as append-only Evidence.
 
@@ -11535,6 +11552,9 @@ def op_preserve_artifacts(
         upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's send line
             moves it once; the file is saved with these arguments as it arrives. Excludes files, adoption,
             archive and transcriptions.
+        title: The page title for a one-file call, one line of at most <MAX_TITLE_CHARS> characters; else the first
+            sentence of the description. Several files keep their file names.
+        domain: The subject domain, an open key such as meals; each new original's page holds it in topics.
     """
     from . import client_artifacts
     from . import due_state as due_state_module
@@ -11553,6 +11573,8 @@ def op_preserve_artifacts(
             if reason is not None:
                 raise ValueError(f"INVALID_PRESERVE: {reason}")
         _content, caption, _text, warnings = preserve_module.redact_capture_text(description=description)
+        # Refused at issue, as the arrival would refuse it, so a refused call never leaves a claim behind.
+        evidence_title_module.capture_title(title, caption)
         checked_sensitivity = _checked_sensitivity(vault_root, sensitivity)
         if type(raw_protection) is not bool:
             raise ValueError("INVALID_PRESERVE: raw_protection must be true or false")
@@ -11568,6 +11590,8 @@ def op_preserve_artifacts(
             save={"command": "preserve_artifacts",
                   "arguments": {"scope": scope, "category": category,
                                 **({"description": caption} if caption else {}),
+                                **({"title": title} if title else {}),
+                                **({"domain": domain} if domain else {}),
                                 **({"sensitivity": checked_sensitivity} if checked_sensitivity else {}),
                                 **({"raw_protection": True} if raw_protection else {})}})
         if warnings:
@@ -11588,6 +11612,8 @@ def op_preserve_artifacts(
             archive=archive,
             description=description,
             sensitivity=sensitivity,
+            title=title,
+            domain=domain,
         )
     _note_committed_artifact_targets(result)
     # No batch deltas: Evidence blobs author no predictions, questions,
@@ -11596,6 +11622,12 @@ def op_preserve_artifacts(
     # channel — a first qualifying response, and change-only deltas from
     # elsewhere in the conversation.
     return _carrying_batch_advisories(vault_root, result)
+
+
+# The title bound lives in `evidence_title`; the tool text reads it so it never states another bound.
+for _titled in (op_preserve_evidence, op_preserve_artifacts):
+    _titled.__doc__ = (_titled.__doc__ or "").replace("<MAX_TITLE_CHARS>", str(evidence_title_module.MAX_TITLE_CHARS))
+del _titled
 
 
 #: The most pages one download call takes; the public tool's schema states the same bound.

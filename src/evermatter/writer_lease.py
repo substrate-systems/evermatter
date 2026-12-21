@@ -11008,26 +11008,28 @@ def _busy_write_intake(
         The budget ends in the busy answer, built here while it is still current so the keeper above it keeps the
         input once (`save_answer.busy_answer`). A committed covered save closes a kept row of the same call.
         """
-        from . import save_answer
+        from . import save_answer, supersession_candidates
 
-        admission = _answer_admission(command, injected, kwargs)
-        scope = _answering_scope(command, injected, kwargs, admission) if save_answer.enabled() else None
-        if scope is None:
-            with _in_flight_listing(command, injected, kwargs):
-                result = _admitted(command, injected, kwargs, admission)
-        else:
-            with scope as budget:
-                try:
-                    result = _admitted(command, injected, kwargs, admission, budget=budget)
-                except OpError as error:
-                    answer = save_answer.busy_answer(error)
-                    if answer is None:
-                        raise
-                    raise answer from error
-        if admission is None or admission.claim_only:
-            # An admitted save settles in `_admitted`, before its reply's `unsettled_writes` block is read.
-            result = _settle_committed(command, injected, kwargs, admission, result, proof)
-        return result
+        # Before the save runs or is queued, so the list never holds the save itself, and a busy-intake receipt carries it.
+        with supersession_candidates.serving(command, injected, _leaf_arguments(kwargs)) as extra:
+            admission = _answer_admission(command, injected, kwargs)
+            scope = _answering_scope(command, injected, kwargs, admission) if save_answer.enabled() else None
+            if scope is None:
+                with _in_flight_listing(command, injected, kwargs):
+                    result = _admitted(command, injected, kwargs, admission)
+            else:
+                with scope as budget:
+                    try:
+                        result = _admitted(command, injected, kwargs, admission, budget=budget)
+                    except OpError as error:
+                        answer = save_answer.busy_answer(error)
+                        if answer is None:
+                            raise
+                        raise answer from error
+            if admission is None or admission.claim_only:
+                # An admitted save settles in `_admitted`, before its reply's `unsettled_writes` block is read.
+                result = _settle_committed(command, injected, kwargs, admission, result, proof)
+            return supersession_candidates.merge(result, extra())
 
     def _settle_committed(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], admission: Any,
                           result: Any, proof: _ResendCommit) -> Any:

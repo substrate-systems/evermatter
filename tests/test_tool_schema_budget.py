@@ -187,7 +187,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `add_record` and `edit_record` say to keep each measured number in its own number field named with its unit
 # and to list a missing field's name in new_fields (capture-structured-work-automatically), 158 B each on 2026-12-20:
 # a number left in prose cannot be compared or summed later. Round the two ceilings and the total up to the next 10 bytes.
-TOTAL_BUDGET = 42_040
+# `save_evidence` gained `title` and `domain`, and `create_note` gained `domain`, on 2026-12-21
+# (capture-what-files-and-decisions-say): a photo's page was titled by its file name and a note's subject never
+# reached its topics. save_evidence +293 B, create_note +118 B; the merged wire is 42,443 bytes. The two ceilings and the
+# total round up to the next 10 bytes.
+TOTAL_BUDGET = 42_450
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -197,7 +201,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
     "add_record": 1880,
     "cancel_uploads": 600,
-    "create_note": 2480,
+    "create_note": 2590,
     "decide_review_item": 1200,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
@@ -236,7 +240,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
     "save_episode": 1700,
-    "save_evidence": 2410,
+    "save_evidence": 2700,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
     "save_source": 2970,

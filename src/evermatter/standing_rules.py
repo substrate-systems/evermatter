@@ -250,6 +250,25 @@ def _compile(
     return block, filled.served, filled.counted
 
 
+def in_force(
+    root: Path, caller: Any, leads: Mapping[str, str], *, query: str, snapshot: Any, today: date | None = None,
+) -> dict[str, Any]:
+    """The rules in force on the pages `leads` maps (vault path to ref) that this caller may see, ranked for `query`.
+
+    The block a recall serves for its turn, read for pages a save chose instead. It is neither pinned nor guarded: the
+    caller of this function puts nothing of it on a recall's wire, and applies the caller's own view to what it names.
+    It raises what `_compile` raises; the recall's own entry (`compile_block`) is the one that turns a fault into a state.
+    """
+    slice_block: dict[str, Any] = (
+        {"state": "ready", "items": [{"path": path, "ref": ref} for path, ref in leads.items()]}
+        if leads else {"state": "empty"}
+    )
+    block, _served, _counted = _compile(
+        root, caller, slice_block=slice_block, query=query, snapshot=snapshot, today=today or date.today(), about=False,
+    )
+    return block
+
+
 def _prose(block: Mapping[str, Any]) -> int:
     """The entries of `served` that are prose: each item and each predecessor it carries."""
     items = block.get("items", ())

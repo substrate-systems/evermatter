@@ -25,6 +25,7 @@ from pydantic_core import PydanticCustomError
 from . import prominence, serving_vault, vault_skills
 from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS
+from .evidence_title import MAX_TITLE_CHARS
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
 from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
@@ -161,7 +162,8 @@ class WireTool:
                     continue
                 if key in route.inverse:
                     wire[route.inverse[key]] = value
-                elif key in self.model.model_fields and key != route.bag:
+                # A leaf field that `spelled` renames under the bag shares its name with another wire field.
+                elif key in self.model.model_fields and key != route.bag and key not in route.spelled:
                     wire[key] = value
                 elif route.bag is not None:
                     bag[key] = value
@@ -492,6 +494,7 @@ class CreateNote(Wire):
     projects: list[str] | None = Field(default=None, description="The note's project keys; a new one registers itself.")
     sources: list[str] | None = Field(default=None, description="Page titles, or the path a save_source reply gave.")
     tags: list[str] | None = None
+    domain: str | None = Field(default=None, description="The subject domain, an open key such as meals; it joins the page's topics.")
     fields: dict[str, Any] | None = Field(default=None, description="Type-specific metadata, such as severity or hypothesis.")
     unlinked_reason: str | None = _UNLINKED
     vocabulary_decision: VocabularyDecision | None = Field(
@@ -510,12 +513,32 @@ class CreateNote(Wire):
 _NO_SLUG = {"slug": None}
 
 
+def _topics_with_domain(wire: dict[str, Any]) -> Any:
+    """The note's `topics`: the topics the caller sent in `fields`, then the `domain` key, never one in place of the other.
+
+    The caller's `topics` leave the bag, because the translation owns the leaf field from here.
+    """
+    sent = (wire.get("fields") or {}).get("topics")
+    domain = wire.get("domain")
+    if domain is None:
+        return sent
+    if sent is None:
+        return [domain]
+    if isinstance(sent, str):
+        return [sent, domain]
+    # A value that is neither a key nor a list reaches the shared topic check, which names the field.
+    return [*sent, domain] if isinstance(sent, list) else sent
+
+
 def _create_note(wire: dict[str, Any], ctx: Context) -> Translated:
+    topics = _topics_with_domain(wire)
+    if "topics" in (wire.get("fields") or {}):
+        wire = {**wire, "fields": {key: value for key, value in wire["fields"].items() if key != "topics"} or None}
     leaf = {
         "title": wire["title"], "content": wire["content"], "note_type": wire.get("type"),
         "project": wire.get("project"), "projects": wire.get("projects"), "sources": wire.get("sources"),
-        "tags": wire.get("tags"), "suggestions": wire.get("suggest_links"), "validate_only": wire.get("preview"),
-        "sensitivity": wire.get("sensitivity"),
+        "tags": wire.get("tags"), "topics": topics, "suggestions": wire.get("suggest_links"),
+        "validate_only": wire.get("preview"), "sensitivity": wire.get("sensitivity"),
         "response_detail": wire.get("detail"), **_unlinked(wire), **_vocabulary(wire), **_NO_SLUG,
         **_creation_review(wire),
     }
@@ -973,6 +996,9 @@ class SaveEvidence(Wire):
         "Excludes files, text and the options passages, "
         "adoption, archive and transcriptions."))
     description: str | None = None
+    title: str | None = Field(default=None, max_length=MAX_TITLE_CHARS, description=(
+        "For one file: a line that says what it shows; else the description's first sentence. Several files keep their names."))
+    domain: str | None = Field(default=None, description="The subject domain, an open key such as meals; it joins the page's topics.")
     sensitivity: list[str] | None = _SENSITIVITY
     options: dict[str, Any] | None = Field(default=None, description="Rare settings: raw_protection, transcriptions, archive.")
     detail: Detail | None = _DETAIL
@@ -987,20 +1013,20 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
             if (wire.get("options") or {}).get(field) is not None:
                 raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}` in `options`.")
         leaf = {"scope": wire["scope"], "category": wire["category"], "upload": wire["upload"],
-                "description": wire.get("description"), "sensitivity": wire.get("sensitivity"),
-                "response_detail": wire.get("detail")}
+                "description": wire.get("description"), "title": wire.get("title"), "domain": wire.get("domain"),
+                "sensitivity": wire.get("sensitivity"), "response_detail": wire.get("detail")}
         return "preserve_artifacts", _leaf_call(wire, "options", ctx, "preserve_artifacts", "save_evidence", leaf)
     text, files = wire.get("text") is not None, wire.get("files") is not None
     if text == files or (text and wire.get("name") is None):
         raise Refusal("INVALID_ARGUMENT", "save_evidence takes `text` with `name`, or `files`, and not both.")
     if files:
         leaf = {"scope": wire["scope"], "category": wire["category"], "files": wire["files"],
-                "description": wire.get("description"), "sensitivity": wire.get("sensitivity"),
-                "response_detail": wire.get("detail")}
+                "description": wire.get("description"), "title": wire.get("title"), "domain": wire.get("domain"),
+                "sensitivity": wire.get("sensitivity"), "response_detail": wire.get("detail")}
         return "preserve_artifacts", _leaf_call(wire, "options", ctx, "preserve_artifacts", "save_evidence", leaf)
     leaf = {"scope": wire["scope"], "category": wire["category"], "filename": wire["name"],
-            "content": wire["text"], "description": wire.get("description"), "sensitivity": wire.get("sensitivity"),
-            "response_detail": wire.get("detail")}
+            "content": wire["text"], "description": wire.get("description"), "title": wire.get("title"),
+            "domain": wire.get("domain"), "sensitivity": wire.get("sensitivity"), "response_detail": wire.get("detail")}
     return "preserve_evidence", _leaf_call(wire, "options", ctx, "preserve_evidence", "save_evidence", leaf)
 
 
@@ -1550,7 +1576,9 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
     _tool("create_note", "Create note",
           "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
           CreateNote, "write", _create_note,
+          # The wire `domain` names the page's topic; the leaf's own `domain` is an experiment's, which the bag carries.
           [Route("remember", inverse={"note_type": "type", "suggestions": "suggest_links", **_NOTE_INVERSE},
+                 spelled={"domain": "fields.domain"},
                  bag="fields", derived=frozenset({"draft_id", "draft_hash", "draft_token"}))],
           example={"title": "Weekly releases beat batch releases", "type": "insight", "content": "Weekly releases cut rollback size.\n\n## Observations\n- [finding] Weekly releases halved rollback size #release\n\n## Relations\n- supports [[Release cadence]]"},
           captures=True,

@@ -62,12 +62,12 @@ def upload_env(vault, tmp_path, monkeypatch):
     return vault, who, app.http_app()
 
 
-def _send(app, token: str, data: bytes = LABEL, **fields):
+def _send(app, token: str, data: bytes = LABEL, *, name: str = "label.png", **fields):
     async def send():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://capture.example") as client:
             return await client.post(
                 "/upload", headers={"Authorization": "Bearer " + token},
-                files={"file": ("label.png", data, "image/png")},
+                files={"file": (name, data, "image/png")},
                 data={"hold": "1", "lane": "evidence", **fields},
             )
     return asyncio.run(send())
@@ -80,11 +80,11 @@ def _get(app, path: str):
     return asyncio.run(get())
 
 
-def _held_handle(env, data: bytes = LABEL) -> dict:
+def _held_handle(env, data: bytes = LABEL, name: str = "label.png") -> dict:
     vault, who, app = env
     with principal.request_scope(who):
         ticket = upload_handoff.prepare_upload(vault, lane="evidence", expected_sha256=hashlib.sha256(data).hexdigest())
-    reply = _send(app, ticket["token"], data)
+    reply = _send(app, ticket["token"], data, name=name)
     assert reply.status_code == 201, reply.text
     return reply.json()["file"]
 
@@ -278,6 +278,57 @@ def test_a_labelled_key_in_a_caption_is_removed(upload_env):
     page = (vault / result["sidecar_path"]).read_text(encoding="utf-8")
     assert "Zm9vYmFyYmF6cXV4MTIzNDU2" not in page
     assert any("password or key" in warning for warning in result["warnings"])
+
+
+def _evidence_page(vault, row: dict) -> str:
+    """The text of the Evidence page that a stored file's `cite` names."""
+    return (vault / (row["cite"].removeprefix("[[").split("|")[0] + ".md")).read_text(encoding="utf-8")
+
+
+def _evidence_title(upload_env, data: bytes, scope: str, **fields) -> tuple[str, dict]:
+    """The `title:` line that the Evidence page of one held file got, and the file's save row."""
+    vault, who, _app = upload_env
+    handle = _held_handle(upload_env, data)
+    with principal.request_scope(who):
+        result = commands.op_preserve_artifacts(vault, scope=scope, category="warranty", files=[handle], **fields)
+    row = result["files"][0]
+    line = next(line for line in _evidence_page(vault, row).splitlines() if line.startswith("title:"))
+    return line.removeprefix("title:").strip().strip("'\""), row
+
+
+def test_a_one_file_evidence_page_is_titled_by_its_title_then_its_caption_then_its_file_name(upload_env):
+    # Failure caught: every photo's Evidence page was titled by its file name, so recall and search saw "label.png".
+    caption = "A bowl of chicken salad on the kitchen table. Photographed at lunch."
+    by_title, _ = _evidence_title(upload_env, LABEL + b"1", "meal-a", title="Chicken salad lunch", description=caption)
+    by_caption, _ = _evidence_title(upload_env, LABEL + b"2", "meal-b", description=caption)
+    by_name, row = _evidence_title(upload_env, LABEL + b"3", "meal-c")
+
+    assert by_title == "Chicken salad lunch"
+    assert by_caption == "A bowl of chicken salad on the kitchen table"
+    assert "label" in by_name and by_name not in (by_title, by_caption)
+    assert row["state"] == "stored"
+
+
+def test_several_files_keep_their_names_and_a_title_is_named_as_not_used(upload_env):
+    # Failure caught: one title copied onto every file of a batch made the pages indistinguishable.
+    vault, who, _app = upload_env
+    handles = [_held_handle(upload_env, LABEL + bytes([number]), name=f"label-{number}.png") for number in (4, 5)]
+    with principal.request_scope(who):
+        result = commands.op_preserve_artifacts(
+            vault, scope="northwind-hp7", category="warranty", files=handles, title="Both labels",
+        )
+
+    texts = [_evidence_page(vault, row) for row in result["files"]]
+    assert all("Both labels" not in text.split("---")[1] for text in texts)
+    assert all("`title`" in " ".join(map(str, row.get("warnings", ()))) for row in result["files"])
+
+
+def test_an_over_long_title_is_refused_and_not_cut(upload_env):
+    # Failure caught: a long title was cut mid-word and the agent never learned the page's name was not its own.
+    vault, who, _app = upload_env
+    handle = _held_handle(upload_env, LABEL + b"6")
+    with principal.request_scope(who), pytest.raises(ValueError, match="title"):
+        commands.op_preserve_artifacts(vault, scope="northwind-hp7", category="warranty", files=[handle], title="x " * 100)
 
 
 def test_a_caption_with_an_archive_is_refused_before_anything_is_stored(upload_env):
