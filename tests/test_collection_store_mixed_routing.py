@@ -284,7 +284,8 @@ def test_mixed_hidden_file_item_never_surfaces_as_a_recurrence(service):
     write_rule(mixed.root, ceiling=0)
     def bound():
         result = records_disposition.disposition(
-            mixed.root, {"strength": "strong", "collection": path}, state, level="balanced",
+            mixed.root, {"strength": "strong", "collection": path, "matched_predicates": ["type"]},
+            state, level="balanced",
         )
         assert result is not None and result["disposition"] == "ask"
         assert OTHER not in json.dumps(result)
@@ -294,7 +295,7 @@ def test_mixed_hidden_file_item_never_surfaces_as_a_recurrence(service):
         runtime._SERVERS[mixed.root].call(bound, read_only=True)
 
 
-def test_mixed_file_routing_keeps_owner_natural_key_evidence(service):
+def test_mixed_file_turn_routing_keeps_owner_natural_key_evidence(service):
     mixed = service
     path = manifest_path().replace("Work", "Legacy")
     manifest = mixed.root / path
@@ -308,9 +309,8 @@ def test_mixed_file_routing_keeps_owner_natural_key_evidence(service):
         due_state.save(mixed.root, {"version": due_state.SCHEMA_VERSION, "categories": {},
                                    "claims": due_state._recompute_claims(mixed.root)})
         targets = due_state.routing_targets(mixed.root)
-        routed = collection_claims.route([title], targets)
-        assert routed is not None and routed["strength"] == "strong"
-        assert routed["collection"] == path
+        routed = collection_claims.route_turn([title], targets)
+        assert routed is not None and routed["collection"] == path
         target = next(target for target in targets if target.collection == path)
         assert collection_claims.normalize_text(title) in target.natural_key_values
 

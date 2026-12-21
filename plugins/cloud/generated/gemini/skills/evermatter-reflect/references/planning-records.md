@@ -41,15 +41,15 @@ Raw Records items do not appear in search.
    `edit_record(collection=..., record=<row id>, changes={...}, why=...)`. Copy the row `id` that `query_records`
    returned into `record`; a record key or a label is not a row id.
 
-Each row under a reply's `rows`, a `latest` row and each row of recall's `records` block carry `changed`, when the
-row last changed, for a store collection. No other reply shows an age: not an exact-title match, `subject_records`, a
-SQL result or a timeline. When such a row has a `record_ref` or `ref`, query it by that key to see its age:
-`filters=[{"column": "record_id", "op": "eq", "value": <key>}]`. `changed_basis: "at_or_before"` marks
-an imported row whose time is only an upper bound. For a collection kept in files and for a derived collection, the
-reply's `row_ages` says once that ages are unknown. `date_passed` lists each date field whose value passed since the
-row last changed. It is a fact about the row, not an outcome: say the date passed and was not confirmed since, never
-that something renewed or ended. No write is needed to clear it; revise the row only when a newer note or the person
-shows what happened.
+For a store collection, these rows carry `changed`, when the row last changed: each row under a reply's `rows`, a
+`latest` row, an exact-title match, and each row that recall shows under `records` or `subject_records`. A SQL result,
+a timeline and a related row show no age. A title match and a `subject_records` row carry no row id. To correct a row
+that shows no id, or to see an age it lacks, query it by the key in its `record_ref` or `ref`:
+`filters=[{"column": "record_id", "op": "eq", "value": <key>}]`. `changed_basis: "at_or_before"` marks an imported
+row whose time is only an upper bound. For a collection kept in files and for a derived collection, the reply's `row_ages` says once
+that ages are unknown. `date_passed` lists each date field whose value passed since the row last changed. It is a
+fact about the row, not an outcome: say the date passed and was not confirmed since, never that something renewed or
+ended. No write is needed to clear it; revise the row only when a newer note or the person shows what happened.
 
 A flat structured `query_records` page holds at most 32 KiB. When it carries `continuation`, send the same query again with
 `more=<continuation>` until it is empty. A plain browse leaves out a collection's long-text columns and reports how many
@@ -333,16 +333,17 @@ reference. Fix the named field and resume with `add_record(..., held=<reference>
 loop, and do not preserve diagnostic breadcrumbs as Evidence. A resumed call's `item` or `changes` override the held
 values, and a null removes a field. Pass `hold=false` to refuse instead of holding.
 
-A committed Note or Evidence write may return `records_routing` when its authored terms have one clear existing
-Records home. Read the observation before you append under the active capture disposition, and resume a returned
+A committed Note or Evidence write may return `records_routing` when the page fits what one Records collection
+declares. Read the observation before you append under the active capture disposition, and resume a returned
 held candidate when needed. The advisory never writes a record by itself. A strong `collection_candidate` is
 likewise a proposal. Under `silent` capture, create it with `add_record` and `new_collection`. When a bound
 refuses, or under `advisory` capture, ask one question in the user's domain language and create only after that
 inline confirmation. Backfill only exactly dated evidence units, citing each unit or artifact in `sources`. Prose
 notes stay where they are.
 
-A Records collection says what belongs in it through its manifest's `claims` block: `tags` and `terms` name its
-vocabulary, and an optional `match` block declares membership outright from a page's frontmatter:
+A Records collection says what belongs in it through its manifest's `claims` block. `match` declares which saved
+pages belong, by their frontmatter. `tags` and `terms` name the collection's vocabulary, which helps a turn find it.
+On a saved page, shared words alone never suggest a collection.
 
 ```yaml
 claims:
@@ -353,21 +354,27 @@ claims:
     project: [example-product]
 ```
 
-Every key under `match` must hold on the page (`type`, `category`, `project` or `tags`; `category` also reads the
-page's unit categories), and any value listed under a key may match. A page that satisfies every predicate routes
-to the collection as strong, even when its words share nothing with the claims. A page silent about a key can still
-route by shared words. A page whose `type` or `project` contradicts the declaration (another project, say) never
-routes there. Other `tags` or `category` values, or an Evidence page's `type: source`, do not count against it.
-When several collections' predicates all hold, the one holding the most predicates wins, then the one sharing more
-words. A full tie stays silent. Words come from the title and tags only, compared in a folded form, so
-`failure`/`failures` and `regression`/`regressions` meet, and function words such as "not" or "after" never count
-as shared vocabulary.
+When pages will feed a collection, declare `match` with the `type`, `category`, `project` or page `tags` that those
+pages carry. One distinctive tag is often enough. `tags` reads only the page's own tags, not the tags of its units.
+When only units carry the topic, declare a page tag, the project or a unit category: `category` also reads the
+page's unit categories.
 
-A declaration also decides when only part of it holds. When no collection's whole `match` holds, a collection the
-page does not contradict is still preferred by how many of its declared predicates the page holds (a page silent
-about `project` can hold `type`), and shared words only rank the collections that tie on that count. A partly held
-declaration never makes a route `strong` by itself, and the collection still needs the shared words that any word
-route needs.
+Every key under `match` must hold on the page, and any value listed under a key may match. Such a route is `strong`
+and lists its `matched_predicates`. When several collections' whole `match` holds, the one holding the most keys
+wins, then the one sharing more claim words. A full tie stays silent.
+
+A page that lost a field can still reach its collection as `moderate`. It holds at least one declared key, states no
+value for any other declared key, and shares two words with the manifest's `tags` and `terms`. A page that states
+another project, category, type or tag does not belong. An Evidence page's `type: source` counts as no type, unless
+the declaration lists `source`. Words come from the title, the tags and an artifact's description, compared in a
+folded form, so `failure`/`failures` and `regression`/`regressions` meet. Function words such as "not" or "after"
+never count.
+
+An automatic create refuses `claims`, because a declaration is the owner's choice. After one, when pages feed the
+collection, propose its `match` to the owner, and write it with `records.revise` after they confirm it once. Do the
+same for any collection that pages feed and that declares none. Until then `records.inspect` reads its coverage as
+`unknown` with the reason `no_declaration` and null counts: no page is compared with it, so never call it complete.
+The reason `incomplete` means that the next recompute ends it, and needs no action.
 
 A collection may also name how to capture into it:
 
@@ -420,17 +427,17 @@ holds no rows: its `summary` says why and gives the `query_records` call that re
 before you say what the person has, and report a total that is not given as unknown, never as zero. A collection
 reached only loosely, such as a partial or ambiguous match, always has a header.
 
-A strong route that a declared `match` produced carries a `disposition`, whatever the note's type, set by the
-user's prominence:
+A route that lists `matched_predicates` carries a `disposition`, whatever the note's type, set by the user's
+prominence. Any other route is only a hint:
 
 - `file`: perform the ready `add_record` call without asking.
 - `append_occurrence`: perform the ready update payload, which adds the note to the existing item it recurs.
 - `ask`: put the one precomposed question once, and act only on yes.
 - `hold`: leave it for review.
 
-Editing a note that is already filed raises none of these again. Creating a collection, or changing its claims,
-raises one grouped item naming the existing notes it now covers. Ask the user about it once, at any prominence, and
-file nothing from it without a yes.
+Editing a note that is already filed raises none of these again. Declaring a `match`, or changing the claims beside
+it, raises one grouped item naming the existing notes that satisfy it. Ask the user about it once, at any prominence,
+and file nothing from it without a yes.
 
 For a Planning or Records collection stored as Markdown items, YAML frontmatter is the sole canonical value source
 and the UUID remains the durable identity. A manifest may declare `item_filename` and `item_presentation` (or the

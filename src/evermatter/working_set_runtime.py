@@ -2990,6 +2990,10 @@ def _warm_index(root: Path, freshness_stamp: str, stop: threading.Event | None) 
         )
 
 
+#: The slot's default build, whose generation the owner map's key includes.
+_INDEX_LABEL = "activation index"
+
+
 def _ready_at(entry: _Pending, ended: float | None, gap: float) -> float:
     """When a pending build may start: at once when cold, else a gap after its own job's last build ended."""
     if entry.cold_since is not None:
@@ -3002,7 +3006,7 @@ def _schedule_build(
     *,
     freshness_stamp: str = "",
     job: Callable[[], None] | None = None,
-    label: str = "activation index",
+    label: str = _INDEX_LABEL,
     cold: bool = False,
     triggered_at: float | None = None,
 ) -> None:
@@ -3115,8 +3119,18 @@ def _run_slot(root: Path) -> None:
                         _BUILD_RECORD.ended(root)  # a wait the trigger or this thread recorded ends with it
                         return
                     ends = _JOB_ENDS.get(root, {})
-                    label, entry = min(jobs.items(), key=lambda item: _ready_at(item[1], ends.get(item[0]), gap))
-                    remaining = _ready_at(entry, ends.get(label), gap) - time.monotonic()
+                    now = time.monotonic()
+                    # Of the builds ready now the index goes first: the owner map's key includes the index
+                    # generation, so a map built before the index is built again after it, twice per key move.
+                    label, entry = min(
+                        jobs.items(),
+                        key=lambda item: (
+                            max(_ready_at(item[1], ends.get(item[0]), gap), now),
+                            item[0] != _INDEX_LABEL,
+                            _ready_at(item[1], ends.get(item[0]), gap),
+                        ),
+                    )
+                    remaining = _ready_at(entry, ends.get(label), gap) - now
                     if remaining <= 0.0:
                         del jobs[label]
                         if entry.stamp:

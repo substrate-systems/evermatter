@@ -551,6 +551,11 @@ def with_index(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
     return _with_entry(manifest_text, "indexes", name, spec, "an index")
 
 
+def with_rollup(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
+    """`manifest_text` with one more declared rollup under `rollups`, every byte outside that key's value kept."""
+    return _with_entry(manifest_text, "rollups", name, spec, "a rollup")
+
+
 def _with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any], what: str) -> str:
     """`manifest_text` with `<key>.<name>` set to `spec`, every byte outside the value of `key` kept.
 

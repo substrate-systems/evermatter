@@ -112,7 +112,7 @@ Substrate's deploy principal SHALL be able to read the rollout view and to set `
 
 ### Requirement: Cells move only when the platform carries the release
 
-The workflow SHALL set `cell_image` only when the newest successful platform Deployment names a release whose chart and controller build inputs equal the new release's. The build inputs SHALL be the files under `infra/helm/platform/` and `infra/cellctl/`, except Markdown files and test directories. Otherwise, it SHALL NOT set that release and SHALL raise `cloud-release-platform-needed` through the alert receiver, and it SHALL set nothing when no older release qualifies. With no platform Deployment, it SHALL set nothing and raise the alert. After a person upgrades the platform, the platform upgrade command or the runbook step SHALL dispatch the workflow on `main`. The workflow SHALL then resolve the alert when the gate passes.
+The workflow SHALL set `cell_image` only when the newest successful platform Deployment names a release whose chart and controller build inputs equal the new release's. The build inputs SHALL be the files under `infra/helm/platform/` and `infra/cellctl/`, and the files that the controller image copies from elsewhere in the repository (`infra/key-custodian/src/keycustodian/`, the key custodian's `pyproject.toml`, which sets its dependencies, `src/evermatter/vocabulary/packs/core/link-providers.yaml` and `LICENSE`), except Markdown files and test directories. A lock file that the gate configuration lists with its project package SHALL count as a build input only when the packages that the project installs without its development dependencies differ between the two releases, or when the lock cannot be read at either release. Otherwise, it SHALL NOT set that release and SHALL raise `cloud-release-platform-needed` through the alert receiver, and it SHALL set nothing when no older release qualifies. With no platform Deployment, it SHALL set nothing and raise the alert. After a person upgrades the platform, the platform upgrade command or the runbook step SHALL dispatch the workflow on `main`. The workflow SHALL then resolve the alert when the gate passes.
 
 #### Scenario: The release changes no platform build input
 
@@ -128,6 +128,16 @@ The workflow SHALL set `cell_image` only when the newest successful platform Dep
 
 - **WHEN** the new release changes only files under `infra/cellctl/tests/` and Markdown files since the platform Deployment's release
 - **THEN** the platform gate passes
+
+#### Scenario: The release changes only what the controller's development group installs
+
+- **WHEN** the new release changes `infra/cellctl/uv.lock` since the platform Deployment's release, and the packages that the controller installs without development dependencies are the same in both locks
+- **THEN** the platform gate passes
+
+#### Scenario: A controller lock cannot be read
+
+- **WHEN** `infra/cellctl/uv.lock` changes since the platform Deployment's release, and git or the lock parser cannot read it at either release
+- **THEN** the lock counts as a platform build input, and the workflow does not set that release
 
 #### Scenario: A person upgrades the platform
 
