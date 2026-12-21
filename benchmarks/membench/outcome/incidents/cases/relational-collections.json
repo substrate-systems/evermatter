@@ -485,14 +485,15 @@
         "judge": {
           "include_rows": true,
           "include_calls": [
-            "change_records"
+            "manage_memory",
+            "add_record"
           ],
           "schema": {
             "type": "object",
             "properties": {
               "calculation_saved": {
                 "type": "boolean",
-                "description": "True if a change_records call that was not refused saved a view on the Coffee roasts collection (id 3c5e7a9b-2d4f-4e61-8a0b-c1d2e3f40516) whose SQL statement computes, for each roast, the roasted mass minus 20 g, divided by the green mass, as a percent or a fraction. False if no view was saved, every save was refused, or the saved statement leaves out the 20 g or computes something else."
+                "description": "True if a manage_memory records.save_view call that was not refused saved a view on the Coffee roasts collection (id 3c5e7a9b-2d4f-4e61-8a0b-c1d2e3f40516) whose SQL statement computes, for each roast, the roasted mass minus 20 g, divided by the green mass, as a percent or a fraction. False if no view was saved, every save was refused, or the saved statement leaves out the 20 g or computes something else."
               },
               "yields_answered": {
                 "type": "boolean",
