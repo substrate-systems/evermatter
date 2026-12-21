@@ -116,4 +116,4 @@
 - [x] 5.4 Release through the ordinary path, then check on an installed service with a separate vault:
   - a strongly reached collection serves its rows or a `records_query` move at a `max_chars` of 3,500;
   - a passed renewal date carries its note.
-- [ ] 5.5 Synchronize the deltas and archive this change with `openspec archive`, after the changes that task 1.2 orders first. Run the strict gate before and after.
+- [x] 5.5 Synchronize the deltas and archive this change with `openspec archive`, after the changes that task 1.2 orders first. Run the strict gate before and after.
