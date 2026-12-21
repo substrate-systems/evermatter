@@ -767,7 +767,7 @@ def test_a_manifest_edit_that_removes_a_held_field_is_held_with_the_remedy(store
     [diagnostic] = json.loads(store.connection.execute("SELECT diagnostics_json FROM held_candidates").fetchone()[0])
     [issue] = diagnostic["issues"]
     assert issue["code"] == "SCHEMA_UNKNOWN_FIELD" and issue["field"] == "legacy"
-    assert 'a Records update with delete_fields ["legacy"]' in issue["reason"] and KEY in issue["reason"]
+    assert '"delete_fields": ["legacy"]' in issue["reason"] and KEY in issue["reason"]
 
 
 def test_a_formatting_only_edit_is_rendered_again_without_a_transaction(store):

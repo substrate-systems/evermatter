@@ -5184,13 +5184,35 @@ def _refuse_excluded_authored_names(names: object) -> None:
 
 
 def require_declared_deletions(manifest: collections.CollectionManifest, delete_fields: Iterable[str]) -> None:
-    """Refuse a deletion that names a field the schema does not declare, since it would remove nothing."""
-    unknown = [name for name in delete_fields if name not in manifest.schema.fields]
+    """Refuse a deletion of a name that the collection does not declare or that it requires.
+
+    The one check of every route: the file leaf, the store's update input and a busy save's snapshot check
+    (`record_memory.value_refusal`), so a name that the commit refuses is refused at the call, queue or not. Each
+    name echoed back came from the caller, so the listing is bounded, and `field` is left out when a name is too long
+    to quote whole.
+    """
+    names = list(delete_fields)
+    fields = manifest.schema.fields
+    unknown = [name for name in names if name not in fields]
     if unknown:
+        optional = [name for name, spec in fields.items() if not spec.required]
         raise collections.CollectionError(
-            "INVALID_RECORD_CHANGES", f"delete_fields names fields the collection does not declare: {', '.join(unknown)}",
-            {"field": unknown[0],
-             "remediation": "Name only declared fields: " + collections.listed_within(manifest.schema.fields)})
+            "INVALID_RECORD_CHANGES",
+            f"delete_fields names fields the collection does not declare: {collections.listed_within(unknown)}",
+            {**_quotable_field(unknown[0]),
+             "remediation": "Name only declared optional fields: " + collections.listed_within(optional)})
+    if required := [name for name in names if fields[name].required]:
+        raise collections.CollectionError(
+            "INVALID_RECORD_CHANGES",
+            f"delete_fields names required fields: {collections.listed_within(required)}",
+            {"field": required[0],
+             "remediation": f"A required field cannot be deleted: make {required[0]} optional with a revise first,"
+                            " then delete it."})
+
+
+def _quotable_field(name: str) -> dict[str, str]:
+    """`{"field": name}`, or nothing when `name` is past the listing budget a refusal echoes."""
+    return {"field": name} if len(name.encode("utf-8")) <= collections.LISTED_BUDGET else {}
 
 
 def _refuse_store_only_features(manifest: collections.CollectionManifest) -> None:

@@ -704,13 +704,6 @@
           "description": "Columns to change, by name.",
           "type": "object"
         },
-        "delete_fields": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "description": "Optional columns to remove from the row, by name; changes may then be empty."
-        },
         "why": {
           "type": "string"
         },
@@ -730,7 +723,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: new_fields; corrects, the transition id in the reply of a write to correct."
+          "description": "Rare settings: new_fields; delete_fields; corrects, the transition id of the write to correct."
         },
         "detail": {
           "enum": [

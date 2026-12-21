@@ -1508,8 +1508,12 @@ def value_refusal(
     if action == "create":
         return _manifest_create_exclusion(vault_root, arguments, budget)
     values = arguments.get("item") if action == "append" else arguments.get("changes") if action == "update" else None
+    deleted = arguments.get("delete_fields") if action == "update" else None
+    # A malformed list is the facade's refusal (`_validate_delete_fields`), which runs before the intake.
+    named = [*deleted] if isinstance(deleted, list | tuple) and all(type(name) is str for name in deleted) else []
     collection = arguments.get("collection")
-    if not isinstance(values, Mapping) or not values or type(collection) is not str:
+    has_values = isinstance(values, Mapping) and bool(values)
+    if not (has_values or named) or type(collection) is not str:
         return None
     # nosemgrep: ep-word-set -- closed facade fields of modes that prepare another writer call.
     if any(arguments.get(name) is not None for name in ("held", "new_fields", "new_collection")):
@@ -1519,7 +1523,7 @@ def value_refusal(
     if item_id is not None and (not snapshot_checks or type(item_id) is not str):
         return None
     root = Path(vault_root)
-    by_declaration = False
+    by_declaration = deletion = False
     routed: tuple[dict[str, Any], str] | None = None
 
     def route(first: CollectionError, manifest: Any, served: bool) -> CollectionError:
@@ -1539,9 +1543,18 @@ def value_refusal(
         return first
 
     def decide(selector, manifest):
-        nonlocal by_declaration
-        expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest, action), values)
+        nonlocal by_declaration, deletion
         served = preview.selected_writer(root, manifest) is not None
+        # The declaration alone decides a deleted name, as the commit's own check does (`require_declared_deletions`).
+        if named and (served or not timeline.given(arguments)):
+            try:
+                records.require_declared_deletions(record_governance.require_records_profile(manifest, action), named)
+            except CollectionError as error:
+                by_declaration = deletion = True
+                return error
+        if not has_values:
+            return None
+        expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest, action), values)
         call = dict(arguments)
         del call["action"]
         call.pop("item_id", None)
@@ -1589,7 +1602,7 @@ def value_refusal(
     if refusal is None or isinstance(refusal, OpError):
         return refusal
     remediation = (
-        collection_remediation(refusal) if refusal.code in records.DECLARATION_FIELD_CODES
+        collection_remediation(refusal) if deletion or refusal.code in records.DECLARATION_FIELD_CODES
         else collection_refs.RESEND_WITH_A_DECLARED_VALUE
     )
     details = _json_safe_details(refusal.details)

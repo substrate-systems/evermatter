@@ -9,12 +9,11 @@ from test_collection_store_writer import store as store
 
 from evermatter import commands
 from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
 from evermatter.collection_store import history, tokens
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.writer_lease import invoke_command
-
-LISTING = {"version": 1, "select": ["item_key"], "where": {"not": {"field": "legacy", "op": "is_missing"}}}
 
 
 @pytest.fixture(autouse=True)
@@ -95,18 +94,45 @@ def test_a_records_update_removes_an_optional_field_an_item_holds_as_blank(store
     history.verify(store.connection, CID)
 
 
-@pytest.mark.parametrize(("names", "refused"), [(["title"], "title"), (["nonesuch"], "does not declare")])
-def test_a_records_update_refuses_to_delete_a_required_or_undeclared_field(store, names, refused):
-    """Defect: a deletion that removes a required field or names a field that does not exist is taken or ignored."""
+def test_the_edit_record_tool_deletes_a_field_through_its_options(store):
+    """Defect: `edit_record` carries `delete_fields` in `options`, so a call that the tool's own schema allows must
+    reach the Records update, with the empty `changes` that the tool requires."""
+    from evermatter import public_surface, public_tools
+
+    declare(store)
+    hold(store, ["x"])
+    [row] = record_tool(store, action="query", collection=CID, item_key=key(1))["rows"]
+    tool = public_tools.TOOLS["edit_record"]
+    wire = tool.model.model_validate({
+        "collection": CID, "record": row["id"], "changes": {}, "why": "clear legacy",
+        "options": {"delete_fields": ["legacy"]}}).model_dump(exclude_none=True)
+    command, leaf = tool.translate(wire, public_surface._CONTEXT)  # noqa: SLF001
+
+    assert command == "record_memory"
+    record_tool(store, **leaf)
+
+    assert stored(store, key(1)) == {"title": "Item 1"}
+
+
+@pytest.mark.parametrize(("names", "refused", "remedy"), [
+    (["title"], "required fields: title", "make title optional with a revise first"),
+    (["nonesuch"], "does not declare: nonesuch", "Name only declared optional fields: count, legacy"),
+    (["x" * 400, "legacy"], "does not declare: 1 item", "Name only declared optional fields: count, legacy")])
+def test_a_records_update_refuses_to_delete_a_required_or_undeclared_field(store, names, refused, remedy):
+    """Defect: a deletion that removes a required field or names a field that does not exist is taken or ignored,
+    and a long caller-supplied name is echoed back whole."""
     declare(store)
     receipts = hold(store, ["x"])
     before = store.connection.execute("SELECT COUNT(*) FROM txns").fetchone()[0]
 
-    with pytest.raises(Exception, match=refused):
+    with pytest.raises(OpError) as error:
         record_tool(store, action="update", collection=CID, item_key=key(1), delete_fields=names, hold=False,
                     expected_container_hash=guard(store), expected_item_version=receipts[key(1)]["after_item_hash"],
                     why="clear legacy")
 
+    assert error.value.code == "INVALID_RECORD_CHANGES"
+    assert refused in error.value.message and remedy in error.value.remediation
+    assert "x" * 400 not in error.value.message
     assert stored(store, key(1)) == {"title": "Item 1", "legacy": "x"}
     assert store.connection.execute("SELECT COUNT(*) FROM txns").fetchone()[0] == before
 
@@ -145,8 +171,9 @@ def test_a_refused_removal_names_the_field_the_items_the_query_and_the_update(st
     assert set(named["item_keys"]) <= set(holders) - {absent}
     [issue] = error.details["issues"]
     assert f"{named['items_holding']} items still hold it, blank values included" in issue["reason"]
-    assert json.dumps(LISTING) in issue["reason"]
-    assert 'a Records update with delete_fields ["legacy"]' in issue["reason"]
+    assert named["clear_with"]["args"]["delete_fields"] == ["legacy"]
+    for route in (named["list_with"], named["clear_with"]):
+        assert json.dumps(route["args"]) in issue["reason"]
     assert issue["reason"] in error.details["remediation"]
     assert store.connection.execute("SELECT COUNT(*) FROM txns").fetchone()[0] == before
 
@@ -155,9 +182,11 @@ def test_the_refusal_leads_to_a_revise_that_commits(store):
     """Defect: a caller that follows the refusal still cannot remove the field."""
     declared, removed = declare(store)
     receipts = hold(store, ["x", "", None, ...])
-    refusals(store, declared, removed)
+    error = refusals(store, declared, removed)
 
-    listed = record_tool(store, action="query", collection=CID, query=LISTING)
+    # The query as the refusal gives it, with no other knowledge of its shape.
+    [named] = error.details["removed_fields"]
+    listed = record_tool(store, **named["list_with"]["args"])
     holders = [row["item_key"] for row in listed["rows"]]
     assert sorted(holders) == [key(1), key(2), key(3)]  # a value, an empty string and a null; not the absent one
     clear(store, receipts, holders)
@@ -195,7 +224,8 @@ def test_a_planning_refusal_names_the_update_that_sets_the_field_to_null(store):
     error = refusals(store, declared, removed)
 
     [issue] = error.details["issues"]
-    assert "a Planning update that sets legacy to null" in issue["reason"] and "delete_fields" not in issue["reason"]
+    [named] = error.details["removed_fields"]
+    assert named["clear_with"]["args"]["changes"] == {"legacy": None} and "delete_fields" not in issue["reason"]
     store.update_record(CID, item_key=key(1), changes={"legacy": None}, expected_container_hash=guard(store),
                         expected_item_version=receipts[key(1)]["after_item_hash"], why="clear legacy")
     guards = store.validate_revision(CID, manifest_text=removed)["lifecycle_guards"]
