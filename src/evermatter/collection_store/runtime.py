@@ -2256,8 +2256,8 @@ class _Call:
         self.take_before = take_before
         self.client = None
         self.client_write = False  # a client's write, which reads of its connection wait for
-        #: Something other than this request names where its outcome is read: a receipt, an import id or an
-        #: acquisition ref. A read owes visibility only to a save with no such name, whose caller waits or left blind.
+        #: A background save (`write_intake.background_call`), whose outcome its own handle names: a queued receipt,
+        #: an import id or an acquisition ref. A read owes visibility only to a save that no such handle names.
         self.outcome_named = False
         self.connection = None  # the login that a client write came over, whose reads wait for it
         self.collection = None  # the collection selector that a client write names, if any
@@ -2392,8 +2392,8 @@ class StoreServer:
         itself, just before the caller gets it: a timeout in the queue, or accepted work
         still running. A refusal the work or ``extend`` raises reaches the caller from there.
         ``client_write`` marks a write that a client sent, and ``collection`` is the selector it
-        names: that caller's store reads wait for it (``_await_own_writes``) unless something else
-        names where its outcome is read (``_Call.outcome_named``).
+        names: that caller's store reads wait for it (``_await_own_writes``) unless it is a background save
+        whose own handle names its outcome (``_Call.outcome_named``).
 
         One ``store.call@<site>`` span covers admission, queue and serve, so a slow site
         survives the ledger's span cap. ``pages`` is how many pages the work decides
@@ -2751,7 +2751,6 @@ class StoreServer:
                     request.redeem_owner = write_intake_redeem.detach(self.root)
                     if receipt is not None:
                         request.receipt = receipt
-                        request.outcome_named = True
                     elif request.attempt is not None:
                         request.attempt.abandoned = True
             if completed and receipt is not None:
@@ -3245,6 +3244,7 @@ class StoreServer:
                     if access_state is not None:
                         scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if snapshot_release:
+                    decided = True
                     with call_spans.span("store.release_decision"):
                         from . import unproven_release
 
@@ -3261,14 +3261,17 @@ class StoreServer:
                                 self.root, who, policy_unproven=policy_unproven, access_state=access_state))
                                 if policy_unproven or access_state is None else None)
                         except policy.SessionReleaseUnproven:
-                            # A session part that no fixed value names fails alike on every try, so the read queues,
-                            # where the store thread decides (task 4.7).
-                            return ordinary(scope, "release_policy_unproven",
-                                            rules_changed="the release policy changed while this read ran")
-                        if unproven is not None and unproven.access_state is not None:
-                            access_state = unproven.access_state
-                            scope.enter_context(access.bind_bounded_policy(self.root, access_state))
-                        session_decisions = scope.enter_context(policy.recording_session_decisions())
+                            decided = False
+                        else:
+                            if unproven is not None and unproven.access_state is not None:
+                                access_state = unproven.access_state
+                                scope.enter_context(access.bind_bounded_policy(self.root, access_state))
+                            session_decisions = scope.enter_context(policy.recording_session_decisions())
+                    if not decided:
+                        # A session part that no fixed value names fails alike on every try, so the read queues,
+                        # where the store thread decides (task 4.7). Outside the span: `ordinary` runs the whole read.
+                        return ordinary(scope, "release_policy_unproven",
+                                        rules_changed="the release policy changed while this read ran")
             checkout = scope.enter_context(ExitStack())
             handle = None
             # A runtime that is not yet reporting resolves its takeover in a checkout on the store
@@ -3833,10 +3836,10 @@ class StoreServer:
         It walks the queue under its lock and visits each queued or running request once. The number
         of request workers bounds them, so it reads no store and costs no query. An acquisition
         request is not one: it runs beside the store thread for as long as its download, so waiting
-        for it would hold every read of its caller as the queue did. A save whose outcome something else
-        names is not one either (``_Call.outcome_named``): a background save, such as the intake's replay or a
-        filer's, or a save whose caller left with an open receipt. A caller that left on
-        ``MUTATION_ACKNOWLEDGEMENT_PENDING`` with no receipt holds no such name, so its save still holds the read.
+        for it would hold every read of its caller as the queue did. A background save is not one either
+        (``_Call.outcome_named``): the intake's replay or a filer's save, whose own handle names the outcome. A
+        save whose caller left on ``MUTATION_ACKNOWLEDGEMENT_PENDING`` still holds the read, with an open receipt
+        or without, until task 6.1's block names it: that receipt promises the outcome on the next call.
         """
         with self._condition:
             return [request for request in (self._running, *self._requests)

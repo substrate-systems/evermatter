@@ -351,12 +351,12 @@ def test_an_open_receipts_claim_that_commits_after_its_row_ended_unknown_ends_th
     assert titles(root, CID) == ["Canonical", "Receipted row"]
 
 
-def test_a_read_waits_for_a_save_until_its_caller_holds_the_receipt_and_not_after(
+def test_a_read_is_held_for_a_save_before_and_after_its_caller_leaves_with_a_receipt(
     service, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Defect: a read of the saving login kept waiting for a save whose caller had left with an open receipt, and
-    ended `QUERY_BUSY` for a save that already answered "Not confirmed yet". Before the caller is answered the save
-    still holds the read; the receipt names where to read the outcome, so no read owes it visibility after."""
+    """The interim choice of design D9: the receipt says the outcome comes "on your next call", and a Records read
+    carries no block that names the save before task 6.1. So the read still waits, and ends `QUERY_BUSY`, while the
+    save runs, before and after its caller left with the receipt, and then sees the save once it ends."""
     from concurrent.futures import ThreadPoolExecutor
 
     from evermatter.collection_store import runtime
@@ -379,17 +379,19 @@ def test_a_read_waits_for_a_save_until_its_caller_holds_the_receipt_and_not_afte
             saving = pool.submit(_slow_save, root, "read-meets-receipt")
             # Queued behind other store-thread work counts too: the read waits for a queued client save as for a running one.
             _wait_for(lambda: any(r is not None and r.client_write for r in (server._running, *server._requests)))
-            with pytest.raises(OpError) as held:
-                read()  # the save's caller has not been answered, so the save still holds the read
+            with pytest.raises(OpError) as before:
+                read()  # the save's caller has not been answered
             receipt = saving.result(timeout=15)
             assert receipt["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
             assert not release.is_set()  # the save still runs on the store thread
+            with pytest.raises(OpError) as after:
+                read()  # the caller left with the receipt
+            release.set()
+            _wait_for(lambda: [row["state"] for row in _rows(root)] == ["applied"])
             served = read()
-        release.set()
-        _wait_for(lambda: [row["state"] for row in _rows(root)] == ["applied"])
     finally:
         release.set()
         write_intake.stop(root)
 
-    assert held.value.code == "QUERY_BUSY", held.value
-    assert [row["title"] for row in served["rows"]] == ["Canonical"]
+    assert before.value.code == after.value.code == "QUERY_BUSY", (before.value, after.value)
+    assert [row["title"] for row in served["rows"]] == ["Canonical", "Receipted row"]

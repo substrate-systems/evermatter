@@ -903,12 +903,14 @@ def intake_replay_running() -> bool:
     return _REPLAY.get() is not None
 
 
-#: Set while `background_call` runs a command: no client waits for its answer.
+#: Set while `background_call` runs a command, whose outcome its own handle names (a queued receipt, an import id or an acquisition ref).
 _BACKGROUND: contextvars.ContextVar[bool] = contextvars.ContextVar("exomem_background_call", default=False)
 
 
 def background_call_running() -> bool:
-    """Whether this call runs under `background_call`: a drainer replay or a filer's save, which no client awaits."""
+    """Whether this call runs under `background_call`: a drainer replay or a filer's save, which a handle of its own names.
+
+    A link acquisition's client waits its own bounded wait for its filing and then holds the acquisition ref."""
     return _BACKGROUND.get()
 
 
