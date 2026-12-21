@@ -181,8 +181,8 @@
 - **THEN** the refusal carries no call with `new_fields`
 
 #### Scenario: An automatic collection at the field bound refuses one more field
-- **WHEN** a collection on a file-only vault that was created automatically declares 11 fields, none of them filled by a saved import, and an agent adds one field and then a second
-- **THEN** the first call adds the twelfth field and the second is refused `AUTOMATIC_FIELDS_REFUSED` naming the field bound, with no field added and no row written
+- **WHEN** a collection on a file-only vault that was created automatically declares 23 fields, none of them filled by a saved import, and an agent adds one field and then a second
+- **THEN** the first call adds the 24th field and the second is refused `AUTOMATIC_FIELDS_REFUSED` naming the field bound, with no field added and no row written
 
 #### Scenario: An automatic store collection at the field bound refuses one more field
 - **WHEN** a store collection that was created automatically declares 24 fields that no saved import fills and an agent adds a field
@@ -190,11 +190,11 @@
 
 #### Scenario: A collection the owner made takes a field past 24 on a file-only vault
 - **WHEN** `proactive_capture` is `silent` and a collection that was created without `automatic` declares 24 fields, and an agent adds a field
-- **THEN** the call adds the thirteenth field and writes the row, and the reply names the added field
+- **THEN** the call adds the 25th field and writes the row, and the reply names the added field
 
 #### Scenario: A collection the owner made takes a field past 24 on a store vault
 - **WHEN** `proactive_capture` is `silent` and a store collection that was created without `automatic` declares 24 fields, and an agent adds a field
-- **THEN** the call adds the thirteenth field and writes the row, and the reply names the added field
+- **THEN** the call adds the 25th field and writes the row, and the reply names the added field
 
 #### Scenario: A create record that cannot be read does not refuse the write
 - **WHEN** the activity log cannot be read in full and a collection with 24 fields has no create line that the read found
