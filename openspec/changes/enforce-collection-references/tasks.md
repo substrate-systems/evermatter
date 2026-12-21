@@ -6,8 +6,8 @@
 
 ## 2. Reference integrity
 
-- [ ] 2.1 Red, at the tool boundary: `unique` (stored match, derived-ref match, readable-row match, a withheld parent tells nothing, refusal names the row, every covered write including `bulk_upsert`, import and revival, warm-up refused as retryable, revise over duplicates) and `on_retract` (write authority, retract refused, re-key refused only while a key-form referrer exists, warm-up refused, inverse-read hiding with "others" and its repair).
-- [ ] 2.2 Implement in `structured_collections.py`, `collection_store/writer.py` (including `retract_record`), `collection_store/bulk_inputs.py` and `collection_store/reference_index.py`.
+- [ ] 2.1 Red, at the tool boundary: `unique` (normalised match, a withheld or missing parent tells nothing, refusal names the row, every covered write including `bulk_upsert`, import and revival, no projection refuses the declaration, revise over duplicates) and `on_retract` (write authority, retract refused, re-key refused only while a key-form referrer exists, retract and re-key refused as retryable during warm-up naming no protector, inverse-read hiding with "others" and its repair).
+- [ ] 2.2 Implement in `structured_collections.py`, `collection_store/writer.py` (including `retract_record`), `collection_store/bulk_inputs.py`, `collection_store/reference_index.py` and the native projection index.
 
 ## 3. A typed path as one SQL join
 

@@ -2,23 +2,19 @@
 
 ### Requirement: A unique reference holds each value on at most one row
 
-A create or revise MAY declare `unique: true` on a reference. Create, append, update, `bulk_upsert`, import and a revival SHALL then refuse a row whose value another current row holds, naming that row. Values SHALL match when equal as stored, when one is a row ref derived from the other as a natural key, or when the writer can read the referenced row and its key equals the other. The check SHALL read no target row the writer cannot read.
+A create or revise MAY declare `unique: true` on a reference. Create, append, update, `bulk_upsert`, import and a revival SHALL then refuse a row whose value, after the field type's normalisation, another current row holds, naming that row. The check SHALL read only the declaring collection, through an index on its native projection, and nothing of the target. A key string and a row ref SHALL be different values.
 
 #### Scenario: A second row for one parent
 - **WHEN** `batch` declares a unique reference and an agent appends a second row whose `batch` holds the value an existing row holds
 - **THEN** the append is refused, naming the field, the value and the existing row
 
-#### Scenario: A row ref and a key name one parent
-- **WHEN** one row holds a parent's natural key and a second append holds the row ref derived from that key
-- **THEN** the second append is refused
+#### Scenario: A withheld or missing parent tells nothing
+- **WHEN** a writer who cannot read the parents collection appends rows to a collection with a unique reference to it
+- **THEN** every outcome is the same whether the parents collection, or any row of it, exists or not
 
-#### Scenario: A withheld parent tells nothing
-- **WHEN** a writer who cannot read the parents collection appends a row holding a key and a second holding a guessed row ref
-- **THEN** the outcome is the same whether a parent with that key exists or not
+### Requirement: Uniqueness is declared only where it can be checked
 
-### Requirement: Uniqueness is checked honestly while the index warms and on revise
-
-While the reference index of a `unique` reference warms, a write that the check covers SHALL be refused as retryable, naming the warm-up. A revise that adds `unique` to a reference whose current rows repeat a value SHALL be refused with the count of repeated values. The automatic create path SHALL declare no `unique` or `on_retract`.
+A collection without a published native projection SHALL refuse `unique`, naming the projection. A revise that adds `unique` to a reference whose current rows repeat a value SHALL be refused with the count of repeated values. The automatic create path SHALL declare no `unique` or `on_retract`.
 
 #### Scenario: Adding uniqueness over duplicates
 - **WHEN** an owner revises a reference to add `unique: true` and two current rows hold one value
@@ -26,7 +22,7 @@ While the reference index of a `unique` reference warms, a write that the check 
 
 ### Requirement: A reference can protect the rows it names from retraction
 
-A create or revise MAY declare `on_retract: "refuse"`, only from a principal with write authority on the target collection. While it holds, a retract of a target row that a current row resolves to SHALL be refused, and so SHALL an update of that row's natural key while a referrer holds the old key as a string. While the index warms, such a retract SHALL be refused as retryable; it SHALL never fail open.
+A create or revise MAY declare `on_retract: "refuse"`, only from a principal with write authority on the target collection. While it holds, a retract of a target row that a current row resolves to SHALL be refused, and so SHALL an update of that row's natural key while a referrer holds the old key as a string. While a protecting index warms, such a retract or key update SHALL be refused as retryable, naming no protector; it SHALL never fail open.
 
 #### Scenario: Retracting a parent with children
 - **WHEN** `batch` declares `on_retract: "refuse"` and an owner retracts a parent row that one batch names
@@ -42,7 +38,7 @@ A create or revise MAY declare `on_retract: "refuse"`, only from a principal wit
 
 ### Requirement: A retraction refusal names only what the writer could read as an inverse
 
-A refusal under `on_retract: "refuse"` SHALL name a referring collection and count its referring rows only where the writer can read that collection, its reference field and the natural key it maps to, and SHALL count only rows the writer can read. Every other referrer SHALL fold into "others exist" with no name and no count, and the repair SHALL say that a principal who can write the referring collection can lift it.
+A refusal under `on_retract: "refuse"` SHALL name a referring collection and count its referring rows only where the writer can read that collection, every field the reference reads and the target's natural key, and SHALL count only rows the writer can read. Every other referrer SHALL fold into "others exist" with no name and no count, and the repair SHALL say that a principal who can write the referring collection can lift it.
 
 #### Scenario: Readable and unreadable referrers together
 - **WHEN** a writer retracts a parent row that one readable collection and one unreadable collection refer to with `on_retract: "refuse"`

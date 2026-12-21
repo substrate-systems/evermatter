@@ -6,7 +6,7 @@ A reference between Records collections is always soft. An owner cannot declare 
 
 A child whose natural key is its reference field holds at most one row for each stored value of that field. A canonical row ref and the parent's key string are two stored values that name one parent, so two child rows can still name one parent.
 
-A filter, select or ordering through a reference runs on the base-row path, with a Python lookup per base row. Governed SQL already joins a child to its parent, so a typed row page can run the same path as one join and spend its time on the matching rows; it stays within the same row-visit budget.
+A filter, select or ordering through a reference runs on the base-row path, with a Python lookup per base row. Governed SQL already joins a child to its parent, so a typed row page can run the same path in SQL instead of a Python lookup per row; it stays within the same row-visit budget.
 
 This change was split from `make-collections-relational`, so that silent-path references, measurement units and saved SQL views ship without waiting on it.
 
@@ -18,7 +18,7 @@ This change was split from `make-collections-relational`, so that silent-path re
 
 ## What Changes
 
-- **`unique` on a reference.** At most one current row holds a given value. A key string and the row ref derived from it conflict; no target row the writer cannot read is consulted.
+- **`unique` on a reference.** At most one current row holds a given normalised value, checked through an index on the declaring collection alone, like a Postgres UNIQUE index. Nothing of the target is read.
 - **`on_retract: "refuse"` on a reference.** A retract of a target row that current rows resolve to is refused, and so is a re-key while a referrer holds the old key. Declaring it needs write authority on the target collection. The refusal names only what the writer could read as an inverse.
 - **`referred_by` on a row read.** Each readable referring collection, its field and its count of readable referring rows; an unreadable referrer adds nothing.
 - **A path through a reference as one SQL join.** A typed row page's filter, select or ordering through a single-valued reference may run as one join under the caller's own admission. Every aggregate stays on the row scan. This modifies the canonical rule that a path runs "not as SQL joins".

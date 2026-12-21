@@ -2,7 +2,7 @@
 
 ## Context
 
-Records references are soft. A write warns when a value names no target row and never refuses for it. The store writer already refuses a natural-key conflict after reading every row, whatever the writer can read. A typed query evaluates a path through a reference on the base-row path, within the row-visit budget. Governed SQL joins a child to its parent through `<field>__ref`.
+Records references are soft. A write warns when a value names no target row and never refuses for it. The store writer already refuses a natural-key conflict, and every mutation requires the writer to read the whole collection. A typed query evaluates a path through a reference on the base-row path, within the row-visit budget. Governed SQL joins a child to its parent through `<field>__ref`.
 
 `make-collections-relational` lets the silent create path declare a reference to an existing collection. This change adds the integrity options that an owner declares on a reference, and a join path for typed queries.
 
@@ -10,13 +10,14 @@ Records references are soft. A write warns when a value names no target row and 
 
 Goals:
 - An owner, or an agent through a revise, can declare one-to-one and "keep rows that others depend on".
-- A typed path through a reference costs time in proportion to the matching rows, not a Python lookup per base row, within the same row-visit budget.
+- A typed path through a reference runs in SQL instead of a Python lookup per base row, within the same row-visit budget.
 - A reader finds the rows that refer to a row without knowing the schema.
 
 Non-goals, decided:
 - Cascading deletes or updates; triggers, transactions and DDL.
 - `unique` on an arbitrary field set, and CHECK constraints. `unique` applies to a reference only.
 - A guarantee enforced by target-side writes. Integrity is checked at the writes named below.
+- Refusing an unresolved value at insert time. A reference stays soft unless an option says otherwise.
 
 ## Decisions
 
@@ -24,27 +25,26 @@ Non-goals, decided:
 
 `references: {collection, key?, unique?: true, on_retract?: "refuse"}`. Without them, behaviour is unchanged. Only a create or a revise declares them; the automatic create path's `references` stays a map of field to collection and declares neither.
 
-**`unique`.** At most one current row of the declaring collection holds a given value of the reference. Two values are the same when they are equal as stored, or when one is a canonical row ref and the other is a natural key whose derived identity is that ref (the identity the store derives from the collection id and the natural key, computed without reading the target), or when the writer can read the target row the ref names and its natural key equals the other value. The check reads no target row the writer cannot read, so a refusal tells nothing about a withheld row.
+**`unique`.** At most one current row of the declaring collection holds a given value of the reference field, like a UNIQUE index in Postgres. Two values are the same when they are equal after the field type's own normalisation (NFC text, an ISO date). The check reads only the declaring collection, through an index on the field's typed operand in its native projection, so it reads nothing of the target, row or manifest, and stays bounded.
 
-- *Limit, stated.* A key string and a ref to a target row that carries an explicit, non-derived identity, and that the writer cannot read, are not detected as the same value.
-- *Writes checked.* Create, append, update, `bulk_upsert`, import, and a write that revives a retracted child row. The check reads every current row of the declaring collection; every mutation already requires the complete collection, so the refusal names the conflicting row, like `RECORD_NATURAL_KEY_CONFLICT`.
-- *Index.* The check reads the reference index entries for the value. While the index warms, the write is refused as retryable, naming the warm-up, because a scan of a collection without a row cap is unbounded.
-- *Revise.* A revise that adds `unique` over current rows that repeat a value is refused with the count of repeated values.
+- *Limit, stated.* A key string and a row ref that name one parent are different values. The automatic create path and the agent guidance store the key form, so one collection holds one form in practice.
+- *Writes checked.* Create, append, update, `bulk_upsert`, import, and a write that revives a retracted row. Every mutation already requires the complete collection, so the refusal names the conflicting row, like `RECORD_NATURAL_KEY_CONFLICT`.
+- *Declaration.* A collection without a published native projection refuses `unique`, naming the projection as missing. A revise that adds `unique` over current rows that repeat a value is refused with the count of repeated values.
 
-**`on_retract: "refuse"`.** Declaring it needs write authority on the target collection, because it limits what the target's writers can do. A retract of a target row (`writer.retract_record`) is refused while a current row of the declaring collection resolves to it. An update that changes a target row's natural key is refused only while some referrer holds the old key as a string; a referrer holding the row ref still resolves after the change.
+**`on_retract: "refuse"`.** Declaring it needs write authority on the target collection, because it limits what the target's writers can do. It reads the reference index, which records which target row each referring value resolves to. A retract of a target row (`writer.retract_record`) is refused while a current row of the declaring collection resolves to it. An update that changes a target row's natural key is refused only while some referrer holds the old key as a string; a referrer holding the row ref still resolves after the change.
 
-- *Hiding.* The refusal names a referring collection and counts its rows only where the writer could expand that reference as an inverse read: the writer can read the collection, the reference field and the natural key it maps to (the conditions of inverse expansion, `admits_reference` and `natural_key_withheld`). It counts only referring rows the writer can read. Every other referrer folds into "others exist", with no name and no count, and the repair says that a principal who can write the referring collection can remove or change those references.
-- *Index.* While the index of any protecting declaration warms, a retract of a row in its target is refused as retryable, naming the warm-up. It never fails open.
+- *Hiding.* The refusal names a referring collection and counts its rows only where the writer could expand that reference as an inverse read: the writer can read the collection, every field the reference reads (`admits_reference`, which covers each mapped key part) and the target's natural key (`natural_key_withheld`), the conditions of inverse expansion. It counts only referring rows the writer can read. Every other referrer folds into "others exist", with no name and no count, and the repair says that a principal who can write the referring collection can remove or change those references.
+- *Index.* While the index of any protecting declaration warms, a retract or a natural-key update of a row in its target is refused as retryable, naming the warm-up and no protector. It never fails open.
 - *Other removals.* No product path retires a store collection or retracts rows by import today. An operation that adds either must honour `on_retract`.
 
 ### 2. A typed path as one SQL join
 
-A typed row page with no aggregate, whose filter, select or order goes through an indexed single-valued reference, runs in the collection store as one statement. The base rows outer-join their reference index entries, then the target rows the caller may read, then the typed operands of both sides. The filter, the order, `combined`, the unresolved counts and the keyset continuation run in SQL. Python decodes and resolves only the rows of the page, and reads the `related` values of a single-valued expansion for those rows.
+A typed row page with no aggregate, whose filter, select or order goes through an indexed single-valued reference, runs in the collection store as SQL: a page, its aggregate and its boundary are a few statements over one join. The base rows outer-join their reference index entries, then the target rows the caller may read, then the typed operands of both sides. The filter, the order, `combined`, the unresolved counts and the keyset continuation run in SQL. Python decodes and resolves only the rows of the page, and reads the `related` values of a single-valued expansion for those rows.
 
-- **What it buys.** Time, not reach: the join is charged the same row visits as the row scan, so a page the visit budget refuses on the scan is refused on the join too. The gain is CPU time per page, which a before-and-after run on a synthetic vault of invented collections must show before the release. Today the page's followed values are charged twice, once in the aggregate and again when the page resolves; the build stops the second charge.
+- **What it buys.** Time, not reach. The combine pass still joins and counts every admitted base row, but in SQL instead of a Python lookup per row: the join is charged the same row visits as the row scan, so a page the visit budget refuses on the scan is refused on the join too. The gain is CPU time per page, which a before-and-after run on a synthetic vault of invented collections must show before the release. Today the page's followed values are charged twice, once in the aggregate and again when the page resolves; the build stops the second charge.
 - **Same answers as the row scan.** An unresolved or withheld target leaves its path fields SQL NULL, so the filter keeps its three-valued logic, and `excluded_unresolved` counts what the scan counts.
 - **Continuation.** A cursor binds each target's maintained query basis when its release is uniform, and the cells the caller may read when release is decided row by row.
-- **What stays on the row scan, with the same answers:** every aggregate, grouped or not; grouping; many-valued `related` entries; many-valued, composite and member references; inverse reads; chains longer than two hops; a warming index; link fields; an order on `last_change`; a base collection that is not in the store; a filter or order on the raw stored reference or link value; folded and relative-date equality; a literal the store cannot compare; a field the caller reads only in part; and a row-by-row release that the store cannot test in one statement.
+- **What stays on the row scan, with the same answers:** every aggregate, grouped or not; grouping; many-valued `related` entries; many-valued, composite and member references; an inverse read alone and a field read through an inverse alias (an inverse expansion beside a forward path runs on the join, expanded per page row); a base or target collection without a published native projection; a filter or order on an array or object field; chains longer than two hops; a warming index; link fields; an order on `last_change`; a base collection that is not in the store; a filter or order on the raw stored reference or link value; folded and relative-date equality; a literal the store cannot compare; a field the caller reads only in part; and a row-by-row release that the store cannot test in one statement.
 - **Refusals.** A reference query that runs out of time names a change that cuts the work. The build pushes the filter's base-only conjuncts into the statement's WHERE so that a narrower base filter does finish the query; until then the repair does not name it.
 
 ### 3. A row read names what refers to it
@@ -60,13 +60,13 @@ A single-row read (`get` of a row) carries `referred_by`. For each collection th
 1. **Silent declaration.** The automatic create path declares neither option; its `references` stays a map of field to collection, so no tool schema changes. An agent adds `unique` or `on_retract` through a revise, where the refusal of a later write names the existing row to update.
 2. **Other ways to remove a target row.** None exists in the product today; see "Other removals".
 3. **"Others exist" discloses.** Accepted. A refusal must happen whatever the writer can read, so it tells the writer that something depends on the row. It reveals no name, count or value, and its repair names who can lift it.
-4. **Uniqueness cost on import.** An import reads the index entries for each value once, as a single write does; while the index warms, it is refused as retryable.
+4. **Uniqueness cost on import.** Each imported row is one lookup in the declaring collection's own index.
 
 ## Risks and trade-offs
 
-- **A `unique` refusal names a conflicting row of the writer's own collection.** The writer reads that collection completely, as the natural-key conflict already does. It never names or depends on a target row the writer cannot read.
-- **`unique` misses one pair.** A key string and a ref to an unreadable target row with an explicit identity; stated above.
-- **Warm-up refuses.** Both checks refuse as retryable while their index warms. That is a short window after a restart or a reindex, and failing open would break the promise.
+- **A `unique` refusal names a conflicting row of the writer's own collection,** which the writer reads completely, as the natural-key conflict already does. It reads nothing of the target.
+- **`unique` treats a key string and a row ref as different values.** Stated above; one-to-one holds per stored form.
+- **Warm-up refuses.** A retract or re-key in a protected target is refused as retryable while a protecting index warms, naming no protector. That is a short window after a restart or a reindex, and failing open would break the promise.
 - **`on_retract` limits the target's writers.** Only a principal with write authority on the target declares it.
 
 ## Migration
