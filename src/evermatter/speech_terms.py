@@ -28,9 +28,12 @@ FIELD = "speech_terms"
 #: The most characters of terms one result carries, counted over the terms themselves. About a hundred tokens: the
 #: field rides on every transcript read, so a long list must not crowd out the transcript it serves.
 MAX_CHARS = 400
+# The label tells the reader what to write, not only what it may read: a weaker model given only leave to read a
+# misheard name as a term kept the misheard spelling (task 4.3's reading check).
 LABEL = (
-    "Names and terms this vault lists for its recordings. Speech recognition can misspell them: read a similar word "
-    "in the transcript as one of these only when the context supports it."
+    "Names and terms this vault lists for its recordings. Speech recognition can misspell them: when a word in the "
+    "transcript sounds like one of these and the context supports it, write the term as spelled here. Keep every "
+    "other word as the transcript has it."
 )
 LEFT_OUT = " More are listed than fit here; schema_memory inspect with subject speech-terms lists them all."
 UNREAD = (
