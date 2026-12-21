@@ -191,16 +191,13 @@ def _sample(start: _Start, end: _Snapshot, command_native_id: int, command_ns: i
 
 
 def _finish(start: _Start | None) -> None:
-    """Record the command thread's CPU on every call, and the whole sample when the command was slow. Never raises."""
-    if start is None:
+    """Record the sample on the call's ledger facts when the command was slow. Never raises."""
+    if start is None or time.monotonic() - start.began < SLOW_COMMAND_SECONDS:
         return
     from . import call_ledger
 
-    command_ns = time.thread_time_ns()
-    call_ledger.note_command_cpu(max(0, command_ns - start.thread_ns) // 1_000_000)
-    if time.monotonic() - start.began < SLOW_COMMAND_SECONDS:
-        return
     try:
+        command_ns = time.thread_time_ns()
         sample = _sample(start, _snapshot(), threading.get_native_id(), command_ns)
     except Exception:  # noqa: BLE001 - observing a call must never change it
         log.debug("thread CPU sample failed", exc_info=True)

@@ -347,7 +347,7 @@ def _note_call_fact(record: Callable[[dict[str, Any]], None]) -> None:
                     token,
                     {
                         "at": now, "paths": [], "withheld": set(), "access": None, "released": None,
-                        "cpu_sample": None, "command_cpu_ms": None,
+                        "cpu_sample": None,
                     },
                 )
             )
@@ -402,16 +402,10 @@ def note_cpu_sample(sample: Mapping[str, Any]) -> None:
     _note_call_fact(lambda entry: entry.update(cpu_sample=sample))
 
 
-def note_command_cpu(milliseconds: int) -> None:
-    """Record the CPU time of this call's command thread, which every call carries (`thread_cpu`)."""
-    _note_call_fact(lambda entry: entry.update(command_cpu_ms=milliseconds))
-
-
 def pop_call_facts(token: str | None) -> dict[str, Any]:
     """Pop this call's facts. Unconditional, like the span pop."""
     empty: dict[str, Any] = {
         "paths": [], "withheld": set(), "access": None, "released": None, "cpu_sample": None,
-        "command_cpu_ms": None,
     }
     if token is None:
         return empty
@@ -477,7 +471,6 @@ def build_row(
     client_capabilities: Sequence[str] | None = None,
     client_extensions: Sequence[str] | None = None,
     cpu_sample: Mapping[str, Any] | None = None,
-    command_cpu_ms: int | None = None,
     refusal_holder: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble one complete, self-hashing ledger row."""
@@ -601,10 +594,6 @@ def build_row(
     if sample is not None and not content_private_logging_enabled():
         # Thread names are runtime text, so a hosted or cloud row never carries them.
         row["cpu_sample"] = sample
-    if isinstance(command_cpu_ms, int) and not isinstance(command_cpu_ms, bool) and command_cpu_ms >= 0:
-        # The command thread's own CPU on every call, so waiting (wall time less this) is measured on fast calls
-        # too; the per-thread `cpu_sample` stays on slow calls only. Absent on rows from before this field.
-        row["command_cpu_ms"] = command_cpu_ms
     if (holder := _clip_refusal_holder(refusal_holder)) is not None:
         # What held the store when a busy refusal fired. Absent on every other row, so a row from
         # before this field keeps the shape it was hashed with.
@@ -978,7 +967,6 @@ def record_call(
                 client_capabilities=client_capabilities,
                 client_extensions=client_extensions,
                 cpu_sample=facts["cpu_sample"],
-                command_cpu_ms=facts["command_cpu_ms"],
                 refusal_holder=refusal_holder,
             )
             append_row(row, path=path)
