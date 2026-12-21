@@ -66,6 +66,11 @@ VAULT_STORE_SCHEMA_VERSION = 15
 #: A migration that changes such a table keeps it readable at the earlier schema, or raises this to its own
 #: version; a store below this then refuses page reads, and so the start, until its writer migrates it.
 VAULT_STORE_READ_SCHEMA_VERSION = 16
+#: The oldest schema that the owner's adopt-local and reconcile previews read. What they read (``store_meta``,
+#: ``txns.store_head_hash`` and the ``audit_effects`` item effects) dates from schema 1, and no migration since
+#: changed it, so a restored store that an earlier release wrote still previews; its writer migrates it once the
+#: owner's step applies. A migration that changes what those previews read raises this to its own version.
+OWNER_PREVIEW_SCHEMA_VERSION = 1
 #: The first schema that the vault state manifest guards with an ID. Every release since the
 #: manifest's optional IDs (0.114.0) treats an unknown ID the same way, so an ID for schema 11
 #: would refuse 0.119.0 and 0.120.0, which read it; the launcher's schema check covers 11.

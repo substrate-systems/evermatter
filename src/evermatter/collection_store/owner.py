@@ -165,7 +165,7 @@ def adopt_local_preview(vault_root, *, recorded=UNKNOWN) -> dict:
     root = Path(vault_root).resolve()
     path = _live(root)
     directory = replica.replica_path(root).parent
-    with closing(connection.open_reader(path)) as local:
+    with closing(connection.open_reader(path, oldest=schema.OWNER_PREVIEW_SCHEMA_VERSION)) as local:
         local.execute("BEGIN")
         meta = legacy_originals.metadata(local)
         head = _head(meta)

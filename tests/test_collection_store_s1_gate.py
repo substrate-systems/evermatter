@@ -2074,3 +2074,14 @@ def test_a_vault_that_an_earlier_release_published_is_adopted_on_a_fresh_host(ab
     assert _schema(replica.replica_path(vault)) == 10  # the vault keeps the bytes the earlier release published
     assert run_host(tmp_path, tmp_path / "fresh-state", "fresh", _adopt_fresh_copy, root=vault,
                     database=tmp_path / "fresh-coordinator.sqlite") == "committed"
+
+
+def test_adopt_local_previews_a_store_that_an_earlier_release_wrote(abc, monkeypatch):
+    """Defect: a store restored from a backup that an earlier release wrote awaits its writer's migration, and the
+    owner's adopt-local preview refused it as pending, while only the step it previews opens that writer."""
+    abc.release()
+    _lease_environment(abc, monkeypatch)
+    monkeypatch.setattr(schema, "SCHEMA_VERSION", schema.SCHEMA_VERSION + 1)  # this store is now an earlier release's
+    assert connection.schema_pending(abc.session.path)
+    preview = admission.adopt_local_route(abc.root)
+    assert preview["step"] in {"adopt-local", "reconcile"} and preview["preview_id"]
