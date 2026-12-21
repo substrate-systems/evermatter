@@ -1277,6 +1277,23 @@ def bulk_argument_refusals(rows: Sequence[object], source: object) -> list[dict[
     return refusals
 
 
+def require_hidden_references_kept(root: Path, stored: str, proposed: str) -> None:
+    """Refuse a collection write whose text drops a reference that the writer reads as `[withheld]`, as a page write
+    of that text is refused."""
+    from .governance import connector_boundary
+
+    if any(connector_boundary.drops_hidden_references(root, [(stored, proposed)])):
+        raise collections.CollectionError("WRITE_REFUSED", connector_boundary.HIDDEN_REFERENCE_REFUSAL,
+                                          {"remediation": connector_boundary.HIDDEN_REFERENCE_REMEDY})
+
+
+def row_text(values: Mapping[str, Any], body: str | None) -> str:
+    """A row's strings, one a line: what the reference gate reads of its page."""
+    from .governance import egress
+
+    return "\n".join([*egress._artifact_texts(values, True), body or ""])
+
+
 def _bulk_error_row(index: int, error: collections.CollectionError, **extra: Any) -> dict[str, Any]:
     details = error.details if isinstance(error.details, Mapping) else {}
     fields = details.get("issues")
@@ -2813,7 +2830,8 @@ def _validate_collection_revision_for_profile(
     from .query_engine import sql_views
 
     # The commit's own keep of each SQL view whose statement is withheld from the writer (`_lifecycle_mutation`).
-    manifest_text = sql_views.kept_text(sql_views.withheld_views(root, None, current), current, manifest_text)
+    manifest_text = sql_views.kept_text(root, sql_views.withheld_views(root, None, current), current, manifest_text)
+    require_hidden_references_kept(root, current_text, manifest_text)
     proposed = _validate_revision_manifest(
         root,
         current,
@@ -3131,7 +3149,9 @@ def _lifecycle_mutation(
 
             # A file collection has no store release to read, so only a writer from whom nothing is withheld sees,
             # and changes, a SQL view's statement.
-            manifest_text = sql_views.kept_text(sql_views.withheld_views(root, None, current), current, manifest_text)
+            manifest_text = sql_views.kept_text(
+                root, sql_views.withheld_views(root, None, current), current, manifest_text)
+            require_hidden_references_kept(root, current_text, manifest_text)
             proposed = _validate_revision_manifest(
                 root,
                 current,

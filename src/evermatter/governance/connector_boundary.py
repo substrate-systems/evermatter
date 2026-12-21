@@ -8,7 +8,7 @@ import os
 import stat
 import threading
 from collections import Counter, OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
@@ -1014,9 +1014,9 @@ def require_write(
     # without a write ceiling. Passing `who` instead would refuse an unbound internal writer the read never gates.
     keeps_hidden = content is not None and path.lower().endswith(".md") and egress.caller_restricted(Path(root))
     if ceiling is None and folder is None:
-        if keeps_hidden:
-            _require_hidden_references_kept(root, path, content, who)
         _require_views_kept(root, path, content)
+        if keeps_hidden:
+            _require_hidden_references_kept(root, path, content)
         return
     refused = target_unavailable()
     # Portable aliases could expose hidden collision state. All writers use
@@ -1034,10 +1034,11 @@ def require_write(
     compiled = ceiling.compiled if ceiling is not None else policy.load(root)
     if content is not None and compiled.class_scope_ids and path.lower().endswith(".md"):
         _require_owner_removal(root, path, content)
-    if keeps_hidden:
-        _require_hidden_references_kept(root, path, content, who)
-    # Checked after the scope admission, so the refusal never tells a writer what a page outside its scopes holds.
+    # Both are checked after the scope admission, so a refusal never tells a writer what a page outside its scopes
+    # holds. The views come first: a statement withheld from the writer reads as an absent key, not as the marker.
     _require_views_kept(root, path, content)
+    if keeps_hidden:
+        _require_hidden_references_kept(root, path, content)
 
     def admitted(target: str, *, authored: bool = False, **evidence) -> bool:
         try:
@@ -1100,24 +1101,43 @@ def _require_owner_removal(root: Path, path: str, content: bytes) -> None:
         sensitivity_classes.require_owner_removal(root, _labels(stored), _labels(content), item=path)
 
 
+#: What a restricted writer is told when its write would change a reference that it reads as `[withheld]`: why, and
+#: what to send instead.
+HIDDEN_REFERENCE_REFUSAL = "this page links pages you cannot read, shown to you as [withheld]."
+HIDDEN_REFERENCE_REMEDY = (
+    "Change it with an edit that leaves those links in place, such as an append or a replacement of other text.")
+
+
 class HiddenReferenceRefused(ValueError):
     """A restricted writer's page write that would change a reference it reads as `[withheld]`."""
 
     def __init__(self) -> None:
-        super().__init__(
-            "WRITE_REFUSED: this page links pages you cannot read, shown to you as [withheld]. "
-            "Change it with an edit that leaves those links in place, such as an append or a replacement of other text."
-        )
+        super().__init__(f"WRITE_REFUSED: {HIDDEN_REFERENCE_REFUSAL} {HIDDEN_REFERENCE_REMEDY}")
 
 
-def _require_hidden_references_kept(root: Path, path: str, content: bytes, who) -> None:
+def drops_hidden_references(root: Path, changes: Sequence[tuple[str, str]]) -> list[bool]:
+    """For each `(stored, proposed)` text, whether the caller is restricted and `proposed` holds a reference withheld
+    from it fewer times than `stored` does. One gate decides every text, so a batch costs one."""
+    from . import egress
+
+    changed = [index for index, (stored, proposed) in enumerate(changes) if stored != proposed]
+    dropped = [False] * len(changes)
+    if not changed or not egress.caller_restricted(Path(root)):
+        return dropped
+    hidden = egress.withheld_references(root, [changes[index][0] for index in changed])
+    for index, references in zip(changed, hidden, strict=True):
+        proposed = changes[index][1]
+        dropped[index] = any(proposed.count(reference) < count for reference, count in Counter(references).items())
+    return dropped
+
+
+def _require_hidden_references_kept(root: Path, path: str, content: bytes) -> None:
     """Refuse a restricted writer's page write that drops or rewrites a reference withheld from it.
 
     Its read shows each such reference as the marker, so writing that view back would put the marker over the
     owner's link. An edit applied to the stored text keeps them and passes.
     """
     from ..vault_store import read
-    from . import egress
 
     try:
         # The store's page when the store serves it, else the file: a file-mode vault has no stored copy.
@@ -1130,8 +1150,7 @@ def _require_hidden_references_kept(root: Path, path: str, content: bytes, who) 
         before, after = stored.decode("utf-8"), content.decode("utf-8")
     except UnicodeDecodeError:
         return  # Text that is not UTF-8 holds no reference that the gate reads.
-    hidden = Counter(egress.withheld_references(root, before, principal=who))
-    if any(after.count(reference) < count for reference, count in hidden.items()):
+    if any(drops_hidden_references(root, [(before, after)])):
         raise HiddenReferenceRefused()
 
 

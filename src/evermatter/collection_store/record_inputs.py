@@ -310,6 +310,8 @@ def update(writer, row, manifest, declared, arguments):
         final = links.apply(final, written=changes)
     final_body = before["body"] if body is None else body
     records._validate_body(final_body)
+    records.require_hidden_references_kept(
+        writer.root, records.row_text(old_values, before["body"]), records.row_text(final, final_body))
     # A ref that an earlier release stored in the other scheme is no change either.
     unchanged = context_refs.stored_values(final) == context_refs.stored_values(old_values)
     if declared.kind == "intended" and unchanged and final_body == before["body"]:

@@ -10296,15 +10296,15 @@ def redact_withheld_references(
 
 def withheld_references(
     vault_root: Path,
-    text: str,
+    texts: Sequence[str],
     *,
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
-) -> list[str]:
-    """Each passage of `text` that names a vault artifact withheld from the caller, in order."""
+) -> list[list[str]]:
+    """For each text, its passages that name a vault artifact withheld from the caller, in order."""
     gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose)
-    gate.prepare_text((text,))
-    return gate.withheld_references(text)
+    gate.prepare_text(texts)
+    return [gate.withheld_references(text) for text in texts]
 
 
 def release_generated_listing(

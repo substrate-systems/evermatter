@@ -10,7 +10,7 @@ A released excerpt below full release already puts a fixed marker where such a l
 - The gate decides a wikilink in any form, an embed, and a literal vault path the same way. An embed's `!` goes with the link, so the marker replaces both.
 - An outbound link that names a withheld page is left out of `links.outbound`, because that list holds bare names that free text never reads as references.
 - When the gate changes the raw `content`, the answer leaves `content` out, because text that is not the file's is not raw. `content_hash` stays.
-- A restricted writer's page write that drops or rewrites a reference withheld from it is refused with `WRITE_REFUSED` and a message that tells it to keep those links. Writing its gated read back would otherwise put the marker over the owner's link. An edit applied to the stored text, such as an append or a replacement of other text, keeps the links and passes. A restricted writer therefore cannot delete text that holds such a link; the owner can.
+- A restricted writer's page write that drops or rewrites a reference withheld from it is refused with `WRITE_REFUSED` and a message that tells it to keep those links. Writing its gated read back would otherwise put the marker over the owner's link. An edit applied to the stored text, such as an append or a replacement of other text, keeps the links and passes. A restricted writer therefore cannot delete text that holds such a link; the owner can. The same check covers the collection writes that reach the store without a page write: a manifest revise, a record update and a bulk upsert.
 - The owner and a caller that the policy releases every page to read every answer as before. An ungoverned vault reads as before. Internal readers, such as an exact unit read or an episode's input, still decide on the stored text, so their own body checks are unchanged.
 
 ### Departures from the operator's choice
@@ -34,4 +34,4 @@ Two further guess checks stay open the same way. A restricted answer keeps `cont
 
 ## Impact
 
-`governance/egress.py` (the dispatcher's terminal gate and the reference gate) and `governance/connector_boundary.py` (the write check). Each restricted read or search answer now takes one reference-gate pass over its strings. The write check reads the stored page once per restricted page write. Neither cost has been measured; task 2.2 measures it. The owner's reads and writes do not pay either.
+`governance/egress.py` (the dispatcher's terminal gate and the reference gate) `governance/connector_boundary.py` (the write check), and the collection writes that ask it (`records.py`, `collection_store/`, `query_engine/sql_views.py`). Each restricted read or search answer now takes one reference-gate pass over its strings. The write check reads the stored text once per restricted write; a bulk upsert decides all its replaced rows in one gate. Neither cost has been measured; task 2.2 measures it. The owner's reads and writes do not pay either.

@@ -11,6 +11,7 @@ from test_collection_store_writer import store as store
 from test_governance_egress import SCOPE_ID, _external, write_rule, write_scope
 
 from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance import authorization_custody, connector_boundary, policy, schema_v4, tool
 from evermatter.governance import store as authority_store
@@ -1607,3 +1608,98 @@ def test_a_text_column_named_sensitivity_stays_an_ordinary_column(store):
     store.append_record(CID, item={"title": "One", "sensitivity": "high"}, item_key=KEY, why="capture")
 
     assert _sensitivity_of(store, KEY) == []
+
+
+FEED = "Knowledge Base/Sources/Other/2026-01-02-feed.md"
+
+
+def _hidden_link_ledger(store, tmp_path, monkeypatch):
+    """A ledger whose manifest page and one row each link a page withheld from its writer; the calls as that writer."""
+    from evermatter import commands
+    from evermatter.collection_store import capability
+    from evermatter.writer_lease import invoke_command
+
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.COLLECTION_VIEWS_V1})
+    hidden = store.root / "Knowledge Base/Notes/Private/quiet-plan.md"
+    hidden.parent.mkdir(parents=True)
+    hidden.write_text("---\ntype: insight\n---\nWithheld.\n", encoding="utf-8")
+    feed = store.root / FEED
+    feed.parent.mkdir(parents=True)
+    feed.write_text("---\ntype: source\nsource_type: other\n---\nFeed.\n", encoding="utf-8")
+    store.create_collection(manifest_path(), manifest_text() + "\nKept beside [[quiet-plan]].\n", why="declare",
+                            scaffold=False)
+    store.append_record(CID, item={"title": "First"}, body="Row beside [[quiet-plan]].\n", why="record")
+    store.reconcile_views()
+    write_scope(store.root, paths="Notes/Private/**")
+    write_rule(store.root, ceiling=0)
+    writer = _record_writer(store, tmp_path, monkeypatch)
+    # The writer also reads the feed that its bulk rows cite.
+    scope = store.root / "Knowledge Base/_Governance/scopes/record-writes.yaml"
+    scope.write_text(scope.read_text().replace('["Records/**"]', '["Records/**", "Sources/**"]'), encoding="utf-8")
+
+    def call(name, **arguments):
+        command = next(command for command in commands.COMMANDS if command.name == name)
+        with request_scope(writer), preview_store(store.root, store.handle):
+            return invoke_command(command, store.root, **arguments)
+
+    return call
+
+
+def _stored_row_body(store):
+    return store.connection.execute("SELECT body FROM items WHERE collection_id=?", (CID,)).fetchone()[0]
+
+
+@pytest.mark.parametrize("action", ["validate", "revise"])
+def test_a_restricted_revise_cannot_write_the_marker_over_a_manifests_hidden_link(store, tmp_path, monkeypatch, action):
+    """A revise takes the whole manifest page, so one sent from a gated page read would erase the owner's link."""
+    call = _hidden_link_ledger(store, tmp_path, monkeypatch)
+    page = call("get", path=manifest_path())
+    assert "Kept beside [withheld]." in page["body"] and "quiet-plan" not in json.dumps(page)
+    stored = store.manifest_text(CID)[1]
+    arguments = {} if action == "validate" else {"why": "revise", **store.inspect_collection(CID)["lifecycle_guards"]}
+
+    def send(text):
+        return call("record_memory", action=action, collection=CID, manifest_text=text, **arguments)
+
+    with pytest.raises(OpError, match="this page links pages you cannot read") as refusal:
+        send(stored.replace("[[quiet-plan]]", "[withheld]"))
+    assert "WRITE_REFUSED" in str(refusal.value) and "quiet-plan" not in str(refusal.value)
+    assert store.manifest_text(CID)[1] == stored
+
+    send(stored.replace("Kept beside", "Still beside"))
+    assert ("Still beside [[quiet-plan]]." in store.manifest_text(CID)[1]) == (action == "revise")
+
+
+def test_a_restricted_bulk_upsert_cannot_write_the_marker_over_a_rows_hidden_link(store, tmp_path, monkeypatch):
+    """A bulk upsert replaces a row whole, so one sent from a gated read of its page would erase the owner's link."""
+    call = _hidden_link_ledger(store, tmp_path, monkeypatch)
+
+    def send(body):
+        return call("record_memory", action="bulk_upsert", collection=CID, source=FEED, why="feed",
+                    rows=[{"item": {"title": "First", "count": 2}, "body": body}],
+                    expected_container_hash=store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"])
+
+    refused = send("Row beside [withheld].\n")
+    assert refused["committed"] is False and refused["rows"][0]["code"] == "WRITE_REFUSED"
+    assert "leaves those links in place" in refused["rows"][0]["message"]
+    assert _stored_row_body(store) == "Row beside [[quiet-plan]].\n"
+
+    send("Row still beside [[quiet-plan]].\n")
+    assert _stored_row_body(store) == "Row still beside [[quiet-plan]].\n"
+
+
+def test_a_restricted_update_keeps_a_rows_hidden_link_and_changes_its_other_fields(store, tmp_path, monkeypatch):
+    """A field read as the marker must not be stored as the marker; a change of another field is no such write."""
+    call = _hidden_link_ledger(store, tmp_path, monkeypatch)
+    title = "Second beside [[quiet-plan]]"
+    store.append_record(CID, item={"title": title}, item_key=OTHER, why="record")
+
+    def send(changes):
+        return call("record_memory", action="update", collection=CID, item_key=OTHER, changes=changes, why="update",
+                    expected_item_version=store._version(store._item(CID, OTHER)),
+                    expected_container_hash=store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"])
+
+    with pytest.raises(OpError, match="this page links pages you cannot read"):
+        send({"title": "Second beside [withheld]"})
+    send({"count": 2})
+    assert json.loads(store._item(CID, OTHER)["values_json"]) == {"title": title, "count": 2}

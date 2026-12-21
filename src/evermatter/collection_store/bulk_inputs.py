@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from .. import context_refs, origin_bindings, provenance, records
 from .. import structured_collections as collections
+from ..governance import connector_boundary, egress
 from ..kbdir import managed_join
 from . import (
     link_values,
@@ -268,7 +269,24 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
     _current(writer, manifest.collection_id, candidates)
     if settlement is not None:
         _keep_unnamed(writer.root, manifest, candidates, unnamed, links)
+    _keep_hidden_references(writer.root, candidates)
     return candidates
+
+
+def _keep_hidden_references(root, candidates):
+    """Reject each row whose replacement drops a reference that the writer reads as `[withheld]`."""
+    if not egress.caller_restricted(root):
+        return  # The owner's bulk write collects no row text.
+    replaced = [candidate for candidate in candidates if candidate.error is None and candidate.before is not None]
+    dropped = connector_boundary.drops_hidden_references(root, [
+        (records.row_text(candidate.prior, candidate.before["body"]),
+         records.row_text(candidate.values, candidate.before["body"] if candidate.body is None else candidate.body))
+        for candidate in replaced])
+    for candidate, drops in zip(replaced, dropped, strict=True):
+        if drops:
+            candidate.error = records._bulk_reject(
+                candidate.index, "WRITE_REFUSED",
+                f"{connector_boundary.HIDDEN_REFERENCE_REFUSAL} {connector_boundary.HIDDEN_REFERENCE_REMEDY}")
 
 
 def _keep_unnamed(root, manifest, candidates, unnamed, links):

@@ -34,3 +34,18 @@ A restricted writer's write of a page SHALL keep each reference of the stored pa
 
 - **WHEN** the same writer replaces other text of the page
 - **THEN** the edit is written and the page keeps the link
+
+### Requirement: A restricted collection write keeps the references it cannot read
+
+A manifest revise and its validation, a record update, and each row that a bulk upsert replaces SHALL keep the references withheld from a restricted writer, as its page write does. A call that would drop or rewrite one SHALL be refused with `WRITE_REFUSED`; a bulk upsert SHALL reject that row and name the reason in its outcome.
+
+#### Scenario: A writer revises a collection from its gated read
+
+- **WHEN** a restricted writer reads a collection's manifest page, which links a page withheld from it, and sends that text back as a revise or for validation
+- **THEN** the call is refused with `WRITE_REFUSED` and the stored manifest keeps the link
+
+#### Scenario: A writer replaces a record that links a withheld page
+
+- **WHEN** a restricted writer sends a bulk upsert row or a record update whose text carries `[withheld]` where the stored record holds the link
+- **THEN** that row or update is refused with `WRITE_REFUSED` and the stored record keeps the link
+- **AND** an update of the record's other fields is written
