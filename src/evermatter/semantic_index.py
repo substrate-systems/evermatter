@@ -413,8 +413,9 @@ def selected_parent_index_state(
     root = Path(vault_root)
     candidate = Path(path)
     rel_path = _parent_relative_path(root, candidate) if candidate.is_absolute() else candidate.as_posix()
-    # A stale sidecar is no authority to read a parent or its private definitions.
-    if not egress.quick_page_visible(root, rel_path):
+    # A stale sidecar is no authority to read a parent or its private definitions. The error already says
+    # "unavailable" for a hidden parent and for one whose check could not read its store.
+    if egress.page_visibility(root, rel_path) is not egress.PageVisibility.VISIBLE:
         raise ValueError("REGISTRY_UNAVAILABLE: parent is unavailable")
     neutral = state or current_parent_index_state(root, path, source=source)
     try:
