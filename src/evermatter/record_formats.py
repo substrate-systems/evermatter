@@ -2089,6 +2089,10 @@ class RecordQueryResult:
     # The saved link values that the reply shows as text because they name no page the reader can open,
     # sorted; only a reader that nothing could be withheld from gets such a value back.
     links_without_page: tuple[str, ...] = ()
+    # What the reply's returned names (a column, or an aggregate's output) measure, from the declaring fields:
+    # `units` maps a name to its unit's symbol, `unresolved_units` to a declared unit key the vocabulary lost.
+    units: Mapping[str, str] = field(default_factory=dict)
+    unresolved_units: Mapping[str, str] = field(default_factory=dict)
     # Set only on a flat structured MCP page: its query fingerprint, projection and fragment progress.
     page: record_page.PageInfo | None = None
 
@@ -4460,6 +4464,16 @@ def mint_flat_continuation(
     if fragment is not None:
         payload["frag"] = {"at": fragment[0], "sha256": fragment[1]}
     return _encode_continuation(payload)
+
+
+def resume_point(continuation: str, *, collection_id: str, fingerprint: str) -> tuple[int, str]:
+    """The offset and snapshot of a continuation that `mint_flat_continuation` issued for this query of this
+    collection; any other is refused."""
+    token = _decode_continuation(continuation)
+    if (token.get("collection_id") != collection_id or not isinstance(token.get("snapshot"), str)
+            or not _continuation_query_matches(token.get("query"), flat_cursor_query(fingerprint))):
+        raise collections.CollectionError("INVALID_RECORD_CONTINUATION", "continuation does not match query")
+    return token["offset"], token["snapshot"]
 
 
 def flat_resume(continuation: str | None) -> record_page.FragmentRequest | None:

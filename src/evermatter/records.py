@@ -34,7 +34,7 @@ from . import (
 )
 from . import structured_collections as collections
 from .collection_profiles import profile_for
-from .collection_store import link_declarations, reference_declarations
+from .collection_store import link_declarations, reference_declarations, unit_declarations
 from .kbdir import managed_join
 
 log = logging.getLogger(__name__)
@@ -2810,6 +2810,10 @@ def _validate_collection_revision_for_profile(
     current_guard.recheck(root)
     # The commit's own continuity check, at the commit's place before the manifest is validated.
     _lifecycle_audit_chain(root, current, revise=True)
+    from .query_engine import sql_views
+
+    # The commit's own keep of each SQL view whose statement is withheld from the writer (`_lifecycle_mutation`).
+    manifest_text = sql_views.kept_text(sql_views.withheld_views(root, None, current), current, manifest_text)
     proposed = _validate_revision_manifest(
         root,
         current,
@@ -3123,6 +3127,11 @@ def _lifecycle_mutation(
         chain = _lifecycle_audit_chain(root, current, revise=action == "revise")
         if action == "revise":
             assert manifest_text is not None
+            from .query_engine import sql_views
+
+            # A file collection has no store release to read, so only a writer from whom nothing is withheld sees,
+            # and changes, a SQL view's statement.
+            manifest_text = sql_views.kept_text(sql_views.withheld_views(root, None, current), current, manifest_text)
             proposed = _validate_revision_manifest(
                 root,
                 current,
@@ -3724,6 +3733,7 @@ def require_valid_manifest(
     record_formats.validate_storage_contract(manifest)
     reference_declarations.require_sources(manifest)
     link_declarations.require_relations(root, manifest, current, registry=relations)
+    unit_declarations.require_units(root, manifest, current)
 
 
 def _normalized_manifest_contract(
@@ -3753,7 +3763,9 @@ def _normalized_manifest_contract(
                 "type": spec.type,
                 "required": spec.required,
                 **({"enum": list(spec.enum)} if spec.enum else {}),
-                **({"units": list(spec.units)} if spec.units else {}),
+                **({"unit": spec.unit} if spec.unit is not None else {}),
+                # One unit key, so an agent never reads two: `unit` is what writes follow, `units` only text.
+                **({"units": list(spec.units)} if spec.units and spec.unit is None else {}),
                 **({"link_kind": spec.link_kind} if spec.link_kind is not None else {}),
                 **({"relation": spec.relation} if spec.relation is not None else {}),
                 **({"offset": spec.offset} if spec.offset is not None else {}),
@@ -5191,6 +5203,16 @@ def _refuse_store_only_features(manifest: collections.CollectionManifest) -> Non
 
 def store_only_refusal(manifest: collections.CollectionManifest) -> collections.CollectionError | None:
     """The refusal a file collection gives for a feature that only a store collection has, or None when it has none."""
+    if manifest.sql_views:
+        name = next(iter(manifest.sql_views))
+        return collections.CollectionError(
+            "INVALID_SAVED_VIEW",
+            "governed SQL reads only a store collection, so a file collection holds no saved SQL view",
+            {"field": f"views.{name}", "received": manifest.storage.strategy,
+             "expected": "a collection whose rows live in the store",
+             "remediation": f"Remove views.{name}. Save a SQL view with records.save_view on a collection whose rows "
+                            "live in the store, or save a JSON view here."},
+        )
     if manifest.sensitivity:
         return collections.CollectionError(
             "INVALID_COLLECTION_MANIFEST",

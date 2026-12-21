@@ -170,7 +170,7 @@ While the synchronous answer is on, a covered save in the serving process SHALL 
 
 - **WHEN** the intake wait is longer than W and a covered save meets a busy store
 - **THEN** the absorb ends no later than W
-- **AND** the save is answered within W of entry, applied, refused or busy
+- **AND** the save is answered within W of entry plus the kept-write bound, plus the store's creation on the vault's first refused save, applied, refused or busy
 
 #### Scenario: Stdio and the CLI absorb up to W while the switch is on
 
@@ -213,7 +213,7 @@ A save that cannot commit inside W SHALL answer with the existing MCP refusal en
 
 - **WHEN** a store hold lasts longer than W
 - **AND** the owner sends a covered save through MCP
-- **THEN** within W plus the kept-write bound the reply is the refusal with `error.code` `COLLECTION_STORE_BUSY` and the message "Not saved: Evermatter is busy. Your input is kept."
+- **THEN** within W plus the kept-write bound, plus the store's creation on the vault's first refused save the reply is the refusal with `error.code` `COLLECTION_STORE_BUSY` and the message "Not saved: Evermatter is busy. Your input is kept."
 - **AND** the message names no wait, no queue and no reference
 - **AND** the intake holds one `kept` row with the save's full arguments, and the reference is in diagnostics
 
@@ -314,7 +314,7 @@ Each client login SHALL hold at most 2 parked-writer slots, configurable, and th
 #### Scenario: An absorb frees its worker at W
 
 - **WHEN** a parked covered save reaches W with its store request not taken
-- **THEN** the call answers and releases its tool worker, held for at most W
+- **THEN** the call answers and releases its tool worker, held for at most W plus the kept-write bound, plus the store's creation on the vault's first refused save
 
 ### Requirement: An interactive covered save never queues
 
@@ -324,7 +324,7 @@ While the synchronous answer is on, an interactive covered save SHALL queue no i
 
 - **WHEN** a hold keeps the boundary longer than W
 - **AND** the owner sends an interactive covered save
-- **THEN** the call answers busy within W plus the kept-write bound and its row is `kept`
+- **THEN** the call answers busy within W plus the kept-write bound, plus the store's creation on the vault's first refused save and its row is `kept`
 - **AND** the intake holds no queued row for it, and after the hold ends the vault holds no write for it
 
 #### Scenario: The capture line wait ends at W
@@ -663,7 +663,7 @@ Only one redeem of a row SHALL run at a time, under an identity derived from the
 
 ### Requirement: A redeemed edit applies only to the version it was kept on
 
-An `update` row SHALL record its resolved target and guard values. A redeem that resolves to that target SHALL send them in the entry's guard paths, dropping what each written path replaces, or check them just before dispatch where the leaf has no guard; one that resolves to another row SHALL run as a new edit of it. The redeem SHALL be refused when the target changed since, when the overrides state another version of the target, or when no value was recorded and the target exists.
+An `update` row SHALL record its resolved target and guard values. A redeem that resolves to that target SHALL send them in the entry's guard paths, dropping what each path replaces, or check them just before dispatch where the leaf has no guard; one that resolves to another row SHALL run as a new edit of it. The redeem SHALL be refused when the target changed since, when the overrides state another version of it, or, outside collection rows, when no value was recorded.
 
 #### Scenario: A redeem of an edit whose target changed refuses
 
@@ -717,9 +717,47 @@ An `update` row SHALL record its resolved target and guard values. A redeem that
 - **AND** the agent redeems it with a corrected value
 - **THEN** the edit commits on that version of the target
 
+### Requirement: A collection-row redeem whose keep read no version is held to the version its call states
+
+Where the keep's read failed, a kept Records or Planning row edit records no version and may record no target. Its redeem SHALL read the kept call's target key at redeem time, and SHALL write nothing where that read fails. It SHALL hold the edit to the version that the kept call states, else, unless a later save superseded the row, to the one that the merged call states, and the leaf's guard SHALL refuse a stale one inside the commit. Otherwise it SHALL write nothing.
+
+#### Scenario: A filled row id lands when the keep read no version
+
+- **WHEN** a kept `edit_record` named its row by its record id, and the keep could not read the row
+- **AND** the agent redeems it with `record` set to the row's current versioned id
+- **THEN** the edit commits on that version
+- **AND** the row closes as `applied` and is no longer listed as kept
+
+#### Scenario: A stale filled row id is refused at commit
+
+- **WHEN** a kept `edit_record` named its row by its record id, and the keep could not read the row
+- **AND** another save changed the row, and the agent redeems it with `record` set to the row's id from before that save
+- **THEN** nothing is written, the newer values stay, and the reply says that the row changed after the save was kept
+- **AND** the row stays kept
+
+#### Scenario: A redeem that names another row runs as a new edit of it
+
+- **WHEN** a kept `edit_record` named its row by its record id, and the keep could not read the row
+- **AND** the agent redeems it with `record` set to another row's versioned id
+- **THEN** the edit commits on that row as a new edit would, and the kept row stays
+- **AND** where the kept call's key cannot be read at redeem time either, nothing is written
+
+#### Scenario: A version that the kept call stated holds the redeem
+
+- **WHEN** a kept `edit_record` named its row by a versioned id, and the keep could not read the row
+- **AND** the agent redeems it with a corrected value
+- **THEN** the edit commits on that version while the row is unchanged, and writes nothing once another save changed it
+
+#### Scenario: A filled row id does not redeem a superseded row whose keep read no version
+
+- **WHEN** a kept `edit_record` named its row by its record id, and the keep recorded the row's target but could not read its version
+- **AND** a later save to that row superseded the kept row, and the agent redeems it with `record` set to the row's current versioned id
+- **THEN** nothing is written, the later save's values stay, and the reply says that Evermatter could not verify the version of this kept save
+- **AND** the row stays kept
+
 ### Requirement: A redeem never turns a key into a version
 
-A kept edit that named its row by a key alone, such as a record id, stated no version. Its `kept.redeem` SHALL leave the `record` or `plan_item` override for the agent to fill with the row's current `id`, which the key refusal points to and `query_records` returns. The redeem SHALL write no version into the call, so a call without that override meets the key refusal again, and it SHALL commit only if the row is unchanged since it was kept.
+A kept edit that named its row by a key alone, such as a record id, stated no version. Its `kept.redeem` SHALL leave the `record` or `plan_item` override for the agent to fill with the row's current `id`, which the key refusal points to and `query_records` returns. The redeem SHALL write no version into the call, so a call without that override meets the key refusal again. Where the keep recorded the row's version, the redeem SHALL commit only if the row is unchanged since then.
 
 #### Scenario: The reply leaves the row id for the agent to fill
 
@@ -740,7 +778,7 @@ A kept edit that named its row by a key alone, such as a record id, stated no ve
 
 #### Scenario: A redeem after the row changed writes nothing
 
-- **WHEN** another save changed the row after the edit was kept
+- **WHEN** the keep recorded the row's version, and another save changed the row after the edit was kept
 - **AND** the agent redeems it with `record` set to the row's current versioned id
 - **THEN** nothing is written, and the reply says that the row changed after the save was kept and shows its current values
 
@@ -1020,13 +1058,19 @@ While a caller's scope or its cell is at a kept cap, the caller's `save_notice` 
 
 ### Requirement: Keeping an input fails open within a bound
 
-The kept write SHALL have its own wait bound within the write budget. A write that misses it SHALL reply `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count the miss and alert the operator. Under the measured load, misses SHALL stay under 0.1% of refused covered saves.
+The kept write SHALL have its own wait bound within the write budget. A write that misses it SHALL reply `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count the miss and alert the operator. Under the measured load, misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL first create its intake store before that bound starts, waiting for a lock no longer than that bound.
 
 #### Scenario: A kept write that misses its bound says so
 
 - **WHEN** the intake cannot take the kept write within its bound
 - **THEN** the reply carries `kept: unavailable` and the refusal
 - **AND** the service counts the miss
+
+#### Scenario: A vault's first refused save creates the store before the bound starts
+
+- **WHEN** a vault has no intake store and a covered save is refused
+- **THEN** the call first creates the store, waiting for another process's lock no longer than the kept-write bound, and its writes may take up to the store timeout
+- **AND** the kept write then has its own bound, and once creation succeeds, a later refused save of that vault waits for no store creation
 
 ### Requirement: Kept content lasts until the owner dismisses it
 
@@ -1635,5 +1679,5 @@ While the synchronous answer is off, and for explicit heavy work and early recei
 
 - **WHEN** the synchronous answer is on and a long writer holds the boundary
 - **AND** the owner sends an `observe_memory` save through MCP
-- **THEN** within W plus the kept-write bound the call answers busy with its input kept
+- **THEN** within W plus the kept-write bound, plus the store's creation on the vault's first refused save the call answers busy with its input kept
 - **AND** the reply carries no `queued_write.ref`

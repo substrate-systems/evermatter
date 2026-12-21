@@ -192,9 +192,9 @@ def test_twenty_fields_that_a_saved_import_fills_create_automatically(store):
     assert create(store, "Ledger", text, automatic=True)["automatic"] is True
 
 
-def test_thirteen_fields_that_no_import_fills_are_refused_beside_an_import(store):
-    """The import fills two of the fifteen fields, so thirteen still count."""
-    text = imported(records_manifest("Ledger", fields=15), ["title", "f1"])
+def test_fields_past_the_bound_are_refused_beside_an_import(store):
+    """The import fills two fields, so the rest still pass the bound by one."""
+    text = imported(records_manifest("Ledger", fields=automatic_collection.MAX_FIELDS + 3), ["title", "f1"])
 
     error = refused(store, "Ledger", text)
 
