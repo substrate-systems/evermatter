@@ -207,14 +207,16 @@ def test_the_capture_policy_comes_first(
     assert context.index("Capture is explicit-only.") < context.index("Depot Ledger")
 
 
+@pytest.mark.parametrize("pasted", ["", "log line\n" * 8000], ids=["short", "over-64KiB"])
 def test_a_checkpoint_binding_keeps_the_session_context_the_prompt_hook_serves(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, pasted: str
 ) -> None:
-    """Installing the checkpoint binding replaces the prompt hook's entry; it must not drop the map or the policy."""
+    """Installing the checkpoint binding replaces the prompt hook's entry; it must not drop the map or the policy,
+    also when the person pastes a long log into the prompt."""
     _serve(monkeypatch, _packet(capture_policy={"say": "Capture is explicit-only."}))
     event = {
         "hook_event_name": "UserPromptSubmit",
-        "prompt": SUBJECT,
+        "prompt": SUBJECT + "\n" + pasted,
         "prompt_id": "prompt-one",
         "session_id": SESSION,
         "cwd": str(Path.home()),

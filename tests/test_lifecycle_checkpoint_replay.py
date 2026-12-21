@@ -57,3 +57,16 @@ def test_a_session_on_the_wrong_surface_is_blocked_and_never_scored(tmp_path, ch
 
     assert record["status"] == "blocked"
     assert fault in record["fault"]
+
+
+def test_a_crashed_hook_blocks_the_run(tmp_path):
+    run = tmp_path / "run"
+    shutil.copytree(FIXTURE, run)
+    lines = (run / "hooks.jsonl").read_text().splitlines()
+    crashed = json.loads(lines[-1])
+    crashed["exit"] = 1
+    (run / "hooks.jsonl").write_text("\n".join([*lines[:-1], json.dumps(crashed)]) + "\n")
+
+    record = driver.classify(run, case=CASE, arm="controller", model="claude-sonnet-5-5")
+
+    assert record["status"] == "blocked" and "hook exited" in record["fault"]

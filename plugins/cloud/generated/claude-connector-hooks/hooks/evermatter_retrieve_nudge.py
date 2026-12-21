@@ -5096,6 +5096,11 @@ def _refresh_associate(scope: dict, declaration: dict) -> dict:
                 scope["active_checkpoint_id"] = checkpoint["checkpoint_id"]
             result = _refresh_summary(scope, "deduplicated")
             result["checkpoint_id"] = checkpoint["checkpoint_id"]
+            if checkpoint["ended"]:
+                result["association"] = (
+                    "none: this checkpoint has ended, so reads are not bounded; declare again only "
+                    "with a raised task_revision or a changed source version"
+                )
             result["deduplication"] = (
                 "partial"
                 if any(source["version"] is None for source in declaration["source_versions"])
@@ -5177,9 +5182,14 @@ def _refresh_declare_input(scope: dict, basis: str, boundary_ids: list[str]) -> 
 def _refresh_native(scope: dict, data: dict, metadata: dict) -> dict:
     event = data["hook_event_name"]
     if event == "UserPromptSubmit":
+        restore = [b["id"] for b in scope["boundaries"] if b["kind"] == "continuation_restore"]
         return {
             **_refresh_summary(scope, "ready"),
-            "_declare_input": _refresh_declare_input(scope, "task_transition", []),
+            "_declare_input": (
+                _refresh_declare_input(scope, "continuation_restore", restore[-1:])
+                if restore
+                else _refresh_declare_input(scope, "task_transition", [])
+            ),
         }
     operation, read_only = _refresh_operation(metadata, data["tool_name"])
     result = _refresh_summary(scope, "unassociated")
@@ -5285,12 +5295,12 @@ def _refresh_process(
     action: str | None = None,
 ) -> dict:
     safe = _state_core()
-    if (
-        not _refresh_identifier(session_id)
-        or not _refresh_identifier(actor_id, nullable=True)
-        or not isinstance(data, dict)
-    ):
+    if not _refresh_identifier(session_id) or not _refresh_identifier(actor_id, nullable=True):
         raise ValueError("invalid or oversized native identity")
+    if not isinstance(data, dict):
+        if action == "declare":
+            raise _DeclarationError("send one JSON object on standard input; start from controller.declare_input")
+        raise ValueError("invalid native input")
     if action == "declare":
         data = _refresh_declaration(data)
     elif action in {"end", "status"}:
@@ -5391,6 +5401,21 @@ def _refresh_process(
                 if scope is None:
                     if len(state["scopes"]) >= _REFRESH_MAX_SCOPES:
                         raise ValueError("scope identity bound reached; prior totals retained")
+                    # A restore lands on the scope that was live before it; the turn after the restore
+                    # opens a new scope, so a restore boundary still last in the actor's previous scope
+                    # moves with it. Otherwise the offered restore declaration would bound nothing.
+                    previous = [s for s in state["scopes"] if s["actor_id"] == actor_id]
+                    carried = (
+                        [previous[-1]["boundaries"][-1]]
+                        if previous
+                        and previous[-1]["boundaries"]
+                        and previous[-1]["boundaries"][-1]["kind"] == "continuation_restore"
+                        and not any(
+                            previous[-1]["boundaries"][-1]["id"] in checkpoint["boundary_ids"]
+                            for checkpoint in previous[-1]["checkpoints"]
+                        )
+                        else []
+                    )
                     scope = {
                         "scope_id": secrets.token_urlsafe(18),
                         "actor_id": actor_id,
@@ -5399,7 +5424,7 @@ def _refresh_process(
                         "reserved_activation_chars": 0,
                         "active_checkpoint_id": None,
                         "checkpoints": [],
-                        "boundaries": [],
+                        "boundaries": carried,
                         "reservations": [],
                     }
                     state["scopes"].append(scope)
@@ -5551,11 +5576,7 @@ def _refresh_main(args, data: object, deadline: float) -> bool:
             if "declare_args" not in result["controller"] and result["status"] != "exhausted":
                 del result["controller"]
     context = json.dumps(result, sort_keys=True)
-    if (
-        event == "UserPromptSubmit"
-        and not os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE")
-        and _prominence() != "off"
-    ):
+    if event == "UserPromptSubmit":
         # The binding adds accounting to the ordinary prompt hook and removes none of its session context,
         # capture policy or activation guidance. Native correlation still says nothing about human origin.
         prompt_context = _prompt_context(data)
@@ -5884,11 +5905,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # Native results can be large. Beyond this existing structural-state bound,
         # report uncovered accounting rather than parse or retain result prose.
-        refresh_input = (
-            args.refresh
-            or args.refresh_event
-            or _inject_mode() == _MCP_MODE
-            and os.path.lexists(Path(__file__).with_name(REFRESH_METADATA_NAME))
+        # A prompt is read whole, as the plain hook reads it: the bound guards tool results and
+        # declarations, and a long pasted prompt must keep its session context.
+        refresh_input = args.refresh or (
+            args.refresh_event is not None and args.refresh_event != "UserPromptSubmit"
         )
         raw = (
             sys.stdin.read(_state_core().MAX_CHECKPOINT_BYTES + 1)

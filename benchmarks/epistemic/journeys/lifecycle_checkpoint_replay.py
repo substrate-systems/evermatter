@@ -17,9 +17,10 @@ input, its output and its byte count beside the stream, so the trace shows what 
 **Account.** The child runs under ``--launch`` (the command that starts Claude Code with its subscription
 token on this machine) and ``CLAUDE_CONFIG_DIR``. The run aborts when a session reports an API key source.
 
-**Faults.** A run is ``blocked`` and never scored when the session exits non-zero, the memory server did
-not connect, the session reports an API key, the model or client version differs from the first run, or
-the result is not a success. The controller's own exhaustion deny is an expected event, not a fault.
+**Faults.** A run is ``blocked`` and never scored when the session exits non-zero or times out, a hook
+exits non-zero, the memory server did not connect, the session reports an API key, the model differs
+from ``--model``, the client version differs from the first run's, or the result is not a success. The
+controller's own exhaustion deny is an expected event, not a fault.
 """
 
 from __future__ import annotations
@@ -189,14 +190,18 @@ def run_case(case: Mapping[str, Any], arm: str, run: Path, *, launch: Sequence[s
     if case.get("resume_turn"):
         turns.append(("resume_turn", case["resume_turn"], True))
     for name, text, resume in turns:
-        proc = subprocess.run(
-            argv_for(launch, run, prepared, model=model, session=session, resume=resume),
-            cwd=prepared["work"], env=env, input=text, capture_output=True, text=True,
-            timeout=SESSION_TIMEOUT_SECONDS,
-        )
-        (run / f"stream-{name}.jsonl").write_text(proc.stdout, encoding="utf-8")
-        (run / f"stderr-{name}.txt").write_text(proc.stderr[-20000:], encoding="utf-8")
-        (run / f"exit-{name}.txt").write_text(str(proc.returncode), encoding="utf-8")
+        try:
+            proc = subprocess.run(
+                argv_for(launch, run, prepared, model=model, session=session, resume=resume),
+                cwd=prepared["work"], env=env, input=text, capture_output=True, text=True,
+                timeout=SESSION_TIMEOUT_SECONDS,
+            )
+            stdout, stderr, code = proc.stdout, proc.stderr, str(proc.returncode)
+        except subprocess.TimeoutExpired as expired:
+            stdout, stderr, code = _text(expired.stdout), _text(expired.stderr), "timeout"
+        (run / f"stream-{name}.jsonl").write_text(stdout, encoding="utf-8")
+        (run / f"stderr-{name}.txt").write_text(stderr[-20000:], encoding="utf-8")
+        (run / f"exit-{name}.txt").write_text(code, encoding="utf-8")
     record = classify(run, case=case, arm=arm, model=model)
     (run / "record.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return record
@@ -205,6 +210,10 @@ def run_case(case: Mapping[str, Any], arm: str, run: Path, *, launch: Sequence[s
 # --------------------------------------------------------------------------------------------------
 # Classification: what the agent did and what it was told, read from the stream and the tap.
 # --------------------------------------------------------------------------------------------------
+
+
+def _text(value: bytes | str | None) -> str:
+    return value.decode("utf-8", "replace") if isinstance(value, bytes) else value or ""
 
 
 def hook_events(path: Path) -> list[dict[str, Any]]:
@@ -293,6 +302,8 @@ def classify(run: Path, *, case: Mapping[str, Any], arm: str, model: str) -> dic
             "answer": _final_answer(stdout),
         }
     events = hook_events(run / "hooks.jsonl")
+    crashed = [e["event"] for e in events if e["exit"] != 0]
+    fault = fault or (f"hook exited non-zero on {', '.join(sorted(set(map(str, crashed))))}" if crashed else None)
     return {
         "case": case["id"],
         "clause": case["clause"],
@@ -359,13 +370,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         "runs": [],
     }
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    first_version = None
     for case in cases:
         for arm in [a for a in (args.arm or ARMS) if a in case["arms"]]:
             record = run_case(case, arm, args.out / f"{case['id']}-{arm}", launch=shlex.split(args.launch),
                               profile=args.profile, model=args.model, embeddings=args.embeddings)
+            versions = {s["client_version"] for s in record["sessions"].values() if s["client_version"]}
+            first_version = first_version or next(iter(versions), None)
+            if not record["fault"] and versions - {first_version}:
+                record.update(status="blocked", fault=f"client version {sorted(versions)} is not {first_version}")
             manifest["runs"].append({k: record[k] for k in ("case", "arm", "status", "fault", "summary")})
             (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             print(json.dumps({k: record[k] for k in ("case", "arm", "status", "fault")}), flush=True)
+            if (record["fault"] or "").startswith("credential source"):
+                # Every later session would bill the same key and could never be scored.
+                print("aborted: a session ran on an API key, not the subscription", file=sys.stderr)
+                return 2
     return 0
 
 

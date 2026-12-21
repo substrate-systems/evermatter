@@ -45,6 +45,10 @@ change made to a case after a run.
 3. The agent could not declare a checkpoint. The injected block named the declare command but not the
    declaration, and a refusal gave a generic reason. The hook now offers a ready declaration in
    `controller.declare_input`, and each refusal names the field to change.
+4. A long prompt lost its session context once the binding was on, because the bound entry read at
+   most 64 KiB of input. The bound now applies to tool and lifecycle events only.
+5. A restore offer landed on the scope from before the restore, so a declaration made from it
+   bounded no read. The turn after a restore now carries the restore boundary and offers it.
 
 ## Host coverage per client
 
@@ -63,3 +67,5 @@ change made to a case after a run.
 - Show a usefulness gain from the controller with the driver's cases, in both arms.
 - Native input origin and mixed-read accounting. The host provides neither.
 - A Codex real-client pass with the same driver.
+- Scope pruning within a session. The controller keeps at most 16 scopes per session and prunes none
+  while the session lives, so from the 17th human turn it reports `accounting_unavailable`.

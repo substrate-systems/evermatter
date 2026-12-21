@@ -1041,3 +1041,30 @@ def test_tool_events_repeat_only_what_changed_and_invite_once_per_turn(tmp_path)
     assert retrieve._REFRESH_GAP_GUIDANCE in first
     assert retrieve._REFRESH_GAP_GUIDANCE not in second
     assert json.loads(second.split("\n", 1)[0])["boundary"]["id"] == "two"
+
+
+def test_the_turn_after_a_resume_is_offered_a_restore_checkpoint_that_bounds_its_reads(tmp_path):
+    report = install(tmp_path / "profile", "claude", refresh_max_operations=1)
+    invoke(report, envelope("claude", "UserPromptSubmit", prompt="Start on the depot."))
+    invoke(report, {"hook_event_name": "SessionStart", "session_id": "session-one", "source": "resume"})
+    later = {"prompt_id": "correlation-two"}
+    offered = metadata(invoke(report, envelope("claude", "UserPromptSubmit", prompt="Continue.", **later)))
+
+    declare_input = offered["controller"]["declare_input"]
+    assert declare_input["basis"] == "continuation_restore" and declare_input["scope_id"] == offered["scope_id"]
+    assert controller(report, "declare", declare_input)["status"] == "associated"
+    assert metadata(invoke(report, envelope("claude", "PreToolUse", call="one", **later)))["status"] == "reserved"
+    denied = invoke(report, envelope("claude", "PreToolUse", call="two", **later))
+    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_repeating_an_ended_checkpoint_says_that_reads_are_not_bounded(tmp_path):
+    report = install(tmp_path / "profile", "claude")
+    prompt = invoke(report, envelope("claude", "UserPromptSubmit", prompt="A fixture prompt."))
+    first = controller(report, "declare", metadata(prompt)["controller"]["declare_input"])
+    controller(report, "end", {"scope_id": first["scope_id"], "checkpoint_id": first["checkpoint_id"]})
+
+    repeated = controller(report, "declare", metadata(prompt)["controller"]["declare_input"])
+
+    assert repeated["status"] == "deduplicated"
+    assert repeated["association"].startswith("none")
