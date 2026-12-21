@@ -4492,6 +4492,43 @@ def test_an_inventory_while_the_store_cannot_open_names_its_collection_as_unavai
     assert again == inventory
 
 
+def _coordinator_never_enrolled(client):
+    """A replaced coordinator that never enrolled this vault's store: only the owner's offline step clears it."""
+    raise admission.adoption_required()
+
+
+def test_an_inventory_while_only_the_owner_can_clear_the_refusal_names_it_and_says_not_to_retry(service, monkeypatch):
+    """Defect: a store that could not open until the owner took a step told every caller to send the same call
+    again later, which no retry clears."""
+    root = service.root
+    service.stop()
+    monkeypatch.setattr(writer_lease.LeaseCoordinatorClient, "collection_store_fence", _coordinator_never_enrolled)
+    restarted = Service(root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: runtime.opening_refusal(root) == (True, admission.ADOPTION_REQUIRED))
+        inventory = call(root, "record_memory", action="inspect")
+        with request_scope(OWNER):
+            again = egress.postfilter("record_memory", inventory, root)  # the MCP layer's second pass
+    finally:
+        restarted.stop()
+    notice = next(row for row in inventory["unreadable_manifests"] if row["path"] == manifest_path())
+    assert notice["error_code"] == "COLLECTION_STORE_UNAVAILABLE"
+    assert admission.ADOPTION_REQUIRED in notice["message"] and "only the owner" in notice["message"]
+    assert "same call again" not in notice["message"] and "retrying" not in notice["message"]
+    assert again == inventory
+
+
+def test_a_store_retired_on_this_host_does_not_tell_the_caller_that_only_the_owner_can_clear_it(tmp_path, monkeypatch):
+    """Defect: a retired store's notice said only the owner could clear it and not to retry, but it clears by
+    itself once the vault's export reaches this host."""
+    from evermatter.collection_store import preview
+
+    monkeypatch.setattr(runtime, "opening_refusal", lambda _root: (True, admission.RETIRED))
+    notice = preview.unserved_notice(tmp_path)
+    assert admission.RETIRED in notice and "same call again later" in notice
+    assert "only the owner" not in notice and preview.is_unserved_notice(notice)
+
+
 def test_served_field_release_and_summary_use_canonical_authority_without_preview_binding(service):
     """Public reads or governance that fall through to physical C bytes outside an explicit preview binding."""
     import yaml
