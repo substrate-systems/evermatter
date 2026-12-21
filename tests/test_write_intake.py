@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
-import inspect
 import json
 import logging
 import os
@@ -3267,10 +3266,14 @@ def test_a_busy_check_reads_an_omitted_argument_from_the_signature_the_replay_ru
         )
 
     assert busy_refusal() is None
-    signature = inspect.signature(operation)
-    monkeypatch.setattr(operation, "__signature__", signature.replace(parameters=[
-        p.replace(default=patched) if p.name == parameter else p for p in signature.parameters.values()
-    ]), raising=False)
+    # The default itself changes, as an edit of the operation's source would change it.
+    if parameter in (operation.__kwdefaults__ or {}):
+        monkeypatch.setattr(operation, "__kwdefaults__", {**operation.__kwdefaults__, parameter: patched})
+    else:
+        positional = operation.__code__.co_varnames[:operation.__code__.co_argcount]
+        defaults = list(operation.__defaults__)
+        defaults[positional.index(parameter) - (len(positional) - len(defaults))] = patched
+        monkeypatch.setattr(operation, "__defaults__", tuple(defaults))
     assert busy_refusal() is not None
 
 
@@ -4080,6 +4083,22 @@ def test_a_busy_file_plan_update_with_a_field_its_plan_refuses_is_refused_at_the
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
+
+
+def test_a_busy_file_plan_update_with_an_undeclared_field_queues_where_the_snapshot_checks_are_off(
+    vault, managers, drainer, monkeypatch,
+):
+    """A Cloud cell holds the checks that refuse before queueing until its switch is on, so its replay refuses."""
+    _, holder = managers
+    _, call = _file_plan_update(vault, {"mystery": "not declared"})
+    monkeypatch.setattr(write_intake_kept, "person_parts_on", lambda: False)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    receipt = _send(_command("plan_memory"), vault, call, scope="principal:session-b")
+    assert receipt["state"] == "queued"
+    paused.set()
+    _wait_for_state(vault, first, "applied")
+    failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
+    assert failed["error"]["message"] == "changes include an undeclared field"
 
 
 def test_a_busy_file_plan_update_with_a_field_a_queued_revision_declares_still_queues(
