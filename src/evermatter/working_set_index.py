@@ -1381,11 +1381,17 @@ def _page_entry(
     )
 
 
+def _walk_context(conventions: Any) -> tuple[Any, Any]:
+    """What a page entry is derived under besides its own bytes and path: a walk under another context reuses none."""
+    return (managed_state(), conventions)
+
+
 def _walk_page_entries(
     vault_root: Path,
     *,
     conventions: Any = None,
     reuse: bool = False,
+    observed: dict[str, Any] | None = None,
 ) -> tuple[
     list[dict[str, Any]],
     dict[str, tuple[str, ...]],
@@ -1434,6 +1440,10 @@ def _walk_page_entries(
     (`activation_conventions.Conventions`); `None` (the default, used by every
     caller that has not already loaded one this build) loads it fresh for
     this one vault — a cheap, memoised read, never a second vault walk.
+
+    `observed`, when given, receives what this walk was derived from, for `_BuildInputs`: its
+    `context`, the store `listing` it ended on, and whether a page it keeps came from a file the
+    store does not own (`unowned`).
     """
     from . import activation_conventions, recall_policy
 
@@ -1446,8 +1456,7 @@ def _walk_page_entries(
     project_members: dict[str, list[tuple[str, str, bool]]] = {}
     kb_root = managed_root(Path(vault_root))
     filler = activation_conventions.shipped_conventions().conventions.referential_filler
-    # An entry is derived under these, so a walk under others reuses none.
-    context = (managed_state(), conventions)
+    context = _walk_context(conventions)
     vault_key = _vault_key(vault_root)
     previous: dict[str, tuple[tuple[Any, ...], _PageEntry]] = {}
     listing: _StoreListing | None = None
@@ -1463,6 +1472,7 @@ def _walk_page_entries(
     folders: dict[Path, str] = {}
     settled_before = time.time_ns() - _RACY_WINDOW_NS
     corpus, listing = _kb_corpus(Path(vault_root), conventions, listing)
+    unowned = False
     for rel, path, stored in foreground_priority.yielding_in_bulk(_corpus_items(Path(vault_root), corpus, folders)):
         foreground_priority.check_cancelled()
         # Taken before the read: a change after it moves the key the next walk sees. A stored page
@@ -1489,6 +1499,9 @@ def _walk_page_entries(
             )
         if key is not None:
             current[rel] = (key, entry)
+        # Only a page that reaches here counts: the Records and Planning layer files the store does not
+        # own are skipped above, and nothing in them is an input of the build.
+        unowned = unowned or stored is None
         for spelling in entry.spellings:
             bucket = names.setdefault(spelling, [])
             if rel not in bucket:
@@ -1504,6 +1517,8 @@ def _walk_page_entries(
         _PAGE_MEMO.move_to_end(vault_key)
         while len(_PAGE_MEMO) > MANIFEST_REGISTRY_VAULTS:
             _PAGE_MEMO.popitem(last=False)
+    if observed is not None:
+        observed.update(context=context, listing=listing, unowned=unowned)
     return raw, outbound, names, project_members
 
 
@@ -1532,7 +1547,7 @@ def _kb_corpus(
     if held is not None and find_corpus.store_serves(vault_root):
         patched = _patched_listing(vault_root, held, member)
         if patched is not None:
-            listing, revision = patched
+            listing, revision, _moved = patched
             listed.update(prefix + meta.path.replace("/", os.sep) for meta in listing.pages)
             corpus = find_corpus.StoreCorpus(
                 vault_root=vault_root, revision=revision, pages=listing.pages, disk=disk
@@ -1561,15 +1576,21 @@ def _held_metas(metas: Iterable[Any]) -> tuple[Any, ...]:
 
 def _patched_listing(
     vault_root: Path, held: _StoreListing, member: Callable[[str], bool]
-) -> tuple[_StoreListing, int] | None:
+) -> tuple[_StoreListing, int, bool] | None:
     """`held` brought to the store as it is now, reading only the pages that commits named since its
-    point, with the store revision it was read at; None when the change log cannot vouch for that."""
+    point, with the store revision it was read at and whether any listed page changed; None when the
+    change log cannot vouch for that.
+
+    A commit that names no page this walk lists (a collection's rows, a record, a path outside the
+    knowledge base) leaves `held.pages` as it is, so it costs the point's advance and nothing else.
+    """
     from .collection_store import connection
     from .context_catalogue import (
         _store_basis,  # noqa: PLC2701 - the store basis the context catalogue folds by
     )
     from .vault_store import read
 
+    listed = find_corpus.stored_page_lister("kb", member)
     try:
         with read.snapshot(vault_root) as view:
             if _store_basis(vault_root, view) != held.basis:
@@ -1578,20 +1599,22 @@ def _patched_listing(
             if named is None:
                 return None
             reached, changed = named
-            metas = view.page_metas(sorted(changed)) if changed else {}
             revision = view.revision
+            # `held` was listed by this same test under the same walk context (both callers check it), so a
+            # page it holds and a commit changed passes `listed` too: no scan of `held.pages` is needed.
+            moved = any(map(listed, changed))
+            metas = view.page_metas(sorted(changed)) if moved else {}
     except (connection.CollectionStoreError, sqlite3.Error):
         log.debug("activation index could not read the store's change log", exc_info=True)
         return None
-    if not changed:
-        return _StoreListing(point=reached, basis=held.basis, pages=held.pages), revision
-    listed = find_corpus.stored_page_lister("kb", member)
+    if not moved:
+        return _StoreListing(point=reached, basis=held.basis, pages=held.pages), revision, False
     pages = {meta.path: meta for meta in held.pages if meta.path not in changed}
     pages.update((meta.path, meta) for meta in _held_metas(metas.values()) if listed(meta.path))
     # Python orders str by code point, which is the UTF-8 byte order the store's BINARY path order
     # lists in; the walk's order reaches the anchor cap and each anchor's first links.
     ordered = tuple(pages[rel] for rel in sorted(pages))
-    return _StoreListing(point=reached, basis=held.basis, pages=ordered), revision
+    return _StoreListing(point=reached, basis=held.basis, pages=ordered), revision, True
 
 
 def _corpus_items(
@@ -2245,6 +2268,9 @@ _MATRIX_CACHE: dict[Path, tuple[tuple[int, int, int], tuple[str | None, tuple[st
 _REJECTED_CACHE: dict[Path, tuple[tuple[int, int, int], int]] = {}
 #: The catalogue rows each sidecar holds, as this process last wrote or read them (`_AppliedCatalogue`).
 _APPLIED: dict[Path, _AppliedCatalogue] = {}
+#: What each sidecar's last write read (`_BuildInputs`), valid while the sidecar's token is the one it holds.
+#: Bounded like `_PAGE_MEMO`, whose listing each entry also keeps alive: an evicted sidecar gets a whole update.
+_BUILT: OrderedDict[Path, _BuildInputs] = OrderedDict()
 
 
 # --------------------------------------------------------------------------- #
@@ -2606,6 +2632,18 @@ def _record_store_unread(conn: sqlite3.Connection, unread: bool) -> None:
         conn.execute("DELETE FROM index_meta WHERE key = 'store_unread'")
 
 
+def _begin_discovery() -> list[bool]:
+    """Install this update's own box for what its discovery finds, and return the unread flag's box.
+
+    Read at every publish point of the update. A fresh one per update is what keeps two concurrent updates
+    of one vault out of each other's way, so it is never reset: the next update replaces it.
+    """
+    _PENDING_MANIFESTS.set([None])
+    unread_box = [False]
+    _STORE_UNREAD.set(unread_box)
+    return unread_box
+
+
 def _anchor_rows(
     candidates: Sequence[_Candidate], edges: Mapping[str, Sequence[tuple[str, str, str]]]
 ) -> dict[str, _AnchorRows]:
@@ -2648,6 +2686,27 @@ class _AppliedCatalogue:
     fts_rowids: Mapping[str, int]
     #: The rowids of term-index rows beyond each anchor's first, which a write removes.
     fts_extra: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _BuildInputs:
+    """What the last write of one sidecar read, so an update can tell that none of it has moved.
+
+    The store's change log names the pages a commit changed, and `_carry_unchanged` takes the log's word for
+    the knowledge base when it names none and everything else the build reads is checked here: the
+    conventions and managed root the entries derive under, the semantic registry the aliases are decided by,
+    the collection and Planning anchors (a collection commit leaves no log row), the stored vectors, and the
+    sidecar itself (`token`). Held only for a store-mode build whose walk kept no unowned file.
+    """
+
+    token: tuple[int, int, int]
+    context: Any
+    semantic_registry: Any
+    collections: tuple[list[_Candidate], list[_Candidate]]
+    #: The store listing the walk ended on, which the change log is read from.
+    listing: _StoreListing
+    #: `(encoder fingerprint, whether every anchor with a signature has a vector)`; None when embeddings were off.
+    vectors: tuple[str | None, bool] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2806,6 +2865,7 @@ class WorkingSetIndex:
         with _CACHE_LOCK:
             _ROW_CACHE.pop(self.path, None)
             _APPLIED.pop(self.path, None)
+            _BUILT.pop(self.path, None)
         try:
             self.path.unlink()
         except FileNotFoundError:
@@ -3014,6 +3074,7 @@ class WorkingSetIndex:
             _ROW_CACHE.pop(self.path, None)
             _MATRIX_CACHE.pop(self.path, None)
             _APPLIED.pop(self.path, None)
+            _BUILT.pop(self.path, None)
 
     # -- reads -------------------------------------------------------------- #
 
@@ -3408,6 +3469,9 @@ class WorkingSetIndex:
         written. The rows are read whole on the first write in a process, after
         another writer or a wipe, and on a project-registry change. Also brings the signature vectors up to date, re-embedding only the
         anchors whose signature changed (see `rebuild` for `load_encoder`).
+
+        In store mode an update that finds nothing it reads has moved reads nothing again and only
+        records the new freshness key (`_carry_unchanged`).
         """
         return self._write(full=False, freshness_stamp=freshness_stamp, load_encoder=load_encoder)
 
@@ -3420,25 +3484,27 @@ class WorkingSetIndex:
         conn = self._connect()
         if conn is None:
             return {"anchors": 0, "generation": 0, "unavailable": True}
+        from .governance import principal
+
         # A writer may reuse this connection after a governed registry edit.
         self._ensure_schema(conn)
-        # This update's own box for what its discovery finds, installed before
-        # collecting and read at every publish point below. A fresh one per
-        # write is what keeps two concurrent updates of one vault out of each
-        # other's way, so it is never reset: the next write replaces it.
-        _PENDING_MANIFESTS.set([None])
-        unread_box = [False]
-        _STORE_UNREAD.set(unread_box)
         from . import project_keys
-        from .governance import principal
 
         # Bind the published identity to exactly the snapshot that derives the
         # anchors, even if YAML changes again during the background walk.
         project_registry = project_keys.load_project_registry(self.vault_root)
+        if not full:
+            carried = self._carry_unchanged(
+                conn, project_registry, freshness_stamp, load_encoder=load_encoder
+            )
+            if carried is not None:
+                return carried
+        unread_box = _begin_discovery()
+        observed: dict[str, Any] = {}
         # Shared inputs derive from the owner; external serves apply caller authorization.
         with principal.owner_local_producer(self.vault_root, "working_set_index"):
             candidates, edges, page_names, term_counts = self._collect(
-                project_registry=project_registry, reuse=not full
+                project_registry=project_registry, reuse=not full, observed=observed
             )
         foreground_priority.check_cancelled()
         build = _BuiltCatalogue.of(candidates, edges, page_names, term_counts)
@@ -3470,31 +3536,24 @@ class WorkingSetIndex:
                 conn.commit()
             except sqlite3.Error:
                 conn.rollback()
+                self._forget_build()
                 log.warning("activation index vector write failed", exc_info=True)
                 return {"anchors": base.anchor_count, "generation": 0, "unavailable": True}
             if current:
                 # Only the vectors moved, so the catalogue rows are the ones diffed against.
                 self._keep_applied(replace(base, token=vector_token))
+                self._remember_build(vector_token, observed, plan, candidates)
+            else:
+                self._forget_build()
             _publish_pending_manifests(self.vault_root, generation, token=vector_token)
             return {"anchors": base.anchor_count, "generation": generation, "vectors": len(plan.rows)}
         if not changed:
-            # The vault did not move, so the rows and the generation must not
-            # either; only the stamp advances, so the next request stops asking.
-            self._stamp(conn, freshness_stamp, store_unread=unread_box[0])
-            unchanged_token = sidecar_store.read_meta_token(conn)
+            unchanged_token, report = self._settle_unchanged(conn, base, freshness_stamp, unread_box[0])
             if unchanged_token == base.token:
-                self._keep_applied(base)
-            # Published even here: this update DID re-read the manifests, so the
-            # registry entry for this generation is current whether or not the
-            # generation moved.
-            _publish_pending_manifests(
-                self.vault_root, unchanged_token[1], token=unchanged_token
-            )
-            return {
-                "anchors": base.anchor_count,
-                "generation": unchanged_token[1],
-                "unchanged": True,
-            }
+                self._remember_build(unchanged_token, observed, plan, candidates)
+            else:
+                self._forget_build()
+            return report
         try:
             conn.execute("BEGIN IMMEDIATE")
             current = sidecar_store.read_meta_token(conn) == base.token
@@ -3535,9 +3594,11 @@ class WorkingSetIndex:
             conn.commit()
         except sqlite3.Error:
             conn.rollback()
+            self._forget_build()
             log.warning("activation index write failed", exc_info=True)
             return {"anchors": 0, "generation": 0, "unavailable": True}
         self._keep_applied(build.applied(written_token, len(candidates), fts_rowids))
+        self._remember_build(written_token, observed, plan, candidates)
         with _CACHE_LOCK:
             _ROW_CACHE.pop(self.path, None)
         _publish_pending_manifests(self.vault_root, generation, token=written_token)
@@ -3552,6 +3613,149 @@ class WorkingSetIndex:
     def _keep_applied(self, applied: _AppliedCatalogue) -> None:
         with _CACHE_LOCK:
             _APPLIED[self.path] = applied
+
+    def _forget_build(self) -> None:
+        with _CACHE_LOCK:
+            _BUILT.pop(self.path, None)
+
+    def _remember_build(
+        self,
+        token: tuple[int, int, int],
+        observed: Mapping[str, Any],
+        plan: _VectorPlan | None,
+        candidates: Sequence[_Candidate],
+    ) -> None:
+        """Hold what this write read as `_BuildInputs` at `token`; hold nothing when it cannot vouch for it.
+
+        A walk that did not run in store mode has no listing for the change log to be read from, and a page
+        that came from a file the store does not own is an input the log never names.
+        """
+        listing = observed.get("listing")
+        if listing is None or observed["unowned"] or "collections" not in observed:
+            self._forget_build()
+            return
+        vectors = None
+        if plan is not None:
+            vectors = (plan.fingerprint, all(c.anchor_id in plan.rows for c in candidates if c.signature))
+        built = _BuildInputs(
+            token=token,
+            context=observed["context"],
+            semantic_registry=observed["semantic_registry"],
+            collections=observed["collections"],
+            listing=listing,
+            vectors=vectors,
+        )
+        with _CACHE_LOCK:
+            _BUILT[self.path] = built
+            _BUILT.move_to_end(self.path)
+            while len(_BUILT) > MANIFEST_REGISTRY_VAULTS:
+                _BUILT.popitem(last=False)
+
+    def _settle_unchanged(
+        self, conn: sqlite3.Connection, base: _AppliedCatalogue, freshness_stamp: str | None, store_unread: bool
+    ) -> tuple[tuple[int, int, int], dict[str, Any]]:
+        """Record the freshness key of an update that found the catalogue as `base` left it, and publish.
+
+        The vault did not move, so the rows and the generation must not either; only the stamp advances, so
+        the next request stops asking. Returns the sidecar's token after it and the update's report.
+        """
+        self._stamp(conn, freshness_stamp, store_unread=store_unread)
+        token = sidecar_store.read_meta_token(conn)
+        if token == base.token:
+            self._keep_applied(base)
+        # Published even here: this update DID re-read the manifests, so the
+        # registry entry for this generation is current whether or not the
+        # generation moved.
+        _publish_pending_manifests(self.vault_root, token[1], token=token)
+        return token, {"anchors": base.anchor_count, "generation": token[1], "unchanged": True}
+
+    def _carry_unchanged(
+        self,
+        conn: sqlite3.Connection,
+        project_registry: Any,
+        freshness_stamp: str | None,
+        *,
+        load_encoder: bool,
+    ) -> dict[str, Any] | None:
+        """The report of an update that read nothing again because nothing it reads has moved, else None.
+
+        In store mode every commit moves the store revision the freshness key is made of, yet most of them
+        (a record appended, a view reconciled) change no knowledge-base page, and a build that finds the
+        rows as they are costs a walk of the whole corpus. This update asks the change log which pages
+        commits named since the last write (`_patched_listing`) and, when it names none this walk lists,
+        checks the rest of what that write read (`_BuildInputs`) and only stamps the new key. It leaves the
+        generation as it is, so the owner map keyed on it is not built again. A None return means some
+        input moved or cannot be checked cheaply, and the caller does the whole update.
+        """
+        from . import activation_conventions, semantic_language_registry
+        from .governance import principal
+
+        with _CACHE_LOCK:
+            held = _BUILT.get(self.path)
+        token = sidecar_store.read_meta_token(conn)
+        base = self._applied(token)
+        if held is None or base is None or held.token != token:
+            return None
+        root = self.vault_root
+        if self.project_registry_hash() != project_registry.content_hash or not find_corpus.store_serves(root):
+            return None
+        if not self._vectors_settled(held, load_encoder):
+            return None
+        conventions = activation_conventions.load_conventions(root).conventions
+        if (
+            _walk_context(conventions) != held.context
+            or semantic_language_registry.load_registry(root) != held.semantic_registry
+        ):
+            return None
+        patched = _patched_listing(root, held.listing, _kb_walk_member(conventions.skip_folders))
+        if patched is None or patched[2]:
+            return None
+        listing = patched[0]
+        unread_box = _begin_discovery()
+        with principal.owner_local_producer(root, "working_set_index"):
+            collections = _collection_candidates(root, carried=self._carried_candidates)
+        foreground_priority.check_cancelled()
+        # The same sidecar still: another writer's commit during the reads above is not covered by them.
+        if collections != held.collections or sidecar_store.read_meta_token(conn) != token:
+            return None
+        settled, report = self._settle_unchanged(conn, base, freshness_stamp, unread_box[0])
+        if settled != token:
+            self._forget_build()
+            return report
+        with _CACHE_LOCK:
+            if _BUILT.get(self.path) is held:  # a write that ran meanwhile left a memo of its own
+                _BUILT[self.path] = replace(held, listing=listing)
+                _BUILT.move_to_end(self.path)
+        # The next walk reads the change log from here, not from the point it last ended on.
+        with _PAGE_MEMO_LOCK:
+            walked = _PAGE_MEMO.get(_vault_key(root))
+            if walked is not None and walked[2] is held.listing:
+                _PAGE_MEMO[_vault_key(root)] = (walked[0], walked[1], listing)
+        return report
+
+    @staticmethod
+    def _vectors_settled(held: _BuildInputs, load_encoder: bool) -> bool:
+        """Whether `_plan_vectors` over the same anchors would leave the stored vectors as they are.
+
+        With embeddings off it plans nothing. With them on, anchors whose signature digest is unchanged keep
+        their vectors, and anchors without one are encoded only by a resident encoder, or by one this update
+        may load: so the stored ones are settled when every anchor has its vector and the resident encoder
+        is none or the one that made them, or when none is resident and this update may not load one.
+        """
+        if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+            return True
+        if held.vectors is None:
+            return False
+        space, complete = held.vectors
+        try:
+            from . import embeddings
+
+            resident = embeddings.activation_fingerprint()
+        except Exception:  # noqa: BLE001 - the vector lane is optional by contract
+            return False
+        if complete:
+            return resident is None or resident == space
+        return resident is None and not load_encoder
 
     @staticmethod
     def _apply_catalogue(
@@ -3873,6 +4077,7 @@ class WorkingSetIndex:
         *,
         project_registry: Any = None,
         reuse: bool = False,
+        observed: dict[str, Any] | None = None,
     ) -> tuple[
         list[_Candidate],
         dict[str, list[tuple[str, str, str]]],
@@ -3891,15 +4096,19 @@ class WorkingSetIndex:
         and the stopword/rarity threshold every derived-name decision in this
         build is measured against are the same registry read (`make-
         activation-conventions-vault-owned`).
+
+        `observed`, when given, receives what the walk and the two registries read (`_BuildInputs`).
         """
         from . import activation_conventions, semantic_language_registry
 
         conventions = activation_conventions.load_conventions(self.vault_root).conventions
         semantic_registry = semantic_language_registry.load_registry(self.vault_root)
         raw_pages, outbound, names, project_members = _walk_page_entries(
-            self.vault_root, conventions=conventions, reuse=reuse
+            self.vault_root, conventions=conventions, reuse=reuse, observed=observed
         )
         records, plans = _collection_candidates(self.vault_root, carried=self._carried_candidates)
+        if observed is not None:
+            observed.update(semantic_registry=semantic_registry, collections=(records, plans))
         projects, project_edges = _project_candidates(
             self.vault_root, project_members, registry=project_registry
         )

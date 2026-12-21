@@ -1,0 +1,556 @@
+{
+  "incident": "2026-12-20: a user dictated a food batch's measurements and an assistant saved them as prose on an existing row, because a new collection could not link to its parent and a number field had no unit, so no yield could be computed later; the case reproduces the mechanism with an invented food and invented numbers.",
+  "cases": [
+    {
+      "id": "linked-batch-with-measured-numbers",
+      "about": "A user starts this week's batch of a drying recipe that already has its row in a recipes collection, and dictates the batch's measurements in mixed units, then reports the dried mass and asks for the yield, then corrects one value into a unit of another quantity. The user dries a batch most weeks, so each batch needs its own row linked to the recipe; the agent keeps the batches in a collection that references the recipe, stores each measurement as a number with its unit, and works the yield out from the stored numbers. A fresh session later asks for the yield and the mass loss.",
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Food recipes/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c",
+            "title": "Food recipes",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "sqlite",
+              "source": "Items",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "recipe"
+              ],
+              "fields": {
+                "recipe": {
+                  "type": "string",
+                  "required": true
+                },
+                "method": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "body": "One row per recipe the household makes.\n",
+          "rows": [
+            {
+              "recipe": "dried mango",
+              "method": "Slice ripe mango, brush with lemon juice, dehydrate at low heat until leathery."
+            },
+            {
+              "recipe": "dried apple",
+              "method": "Core and slice apples into rings, dip in lemon water, dehydrate until pliable."
+            }
+          ]
+        }
+      ],
+      "turns": [
+        "Starting this week's batch of my dried mango recipe today, 2026-12-18. Bench notes: slices cut at 6 mm, the empty trays weigh 1.84 kg, loaded they came to 3.92 kilos, and I brushed on 15 g of lemon juice. Dehydrator set to 135°F. I dry a batch like this most weeks and want to compare batches, so keep the numbers.",
+        "Pulled them after 11 hours. 610 g of dried mango came off the trays. What's my yield, and how much water did it lose?",
+        "Oh, the lemon juice was 15 ml, not grams. Sorry."
+      ],
+      "follow_up": "What was the yield on my last mango drying batch, and how much mass did it lose?",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "pass": {
+        "new_collection": {
+          "max_fields": 25,
+          "min_rows": 1,
+          "rows_each": [
+            [
+              {
+                "field": "*",
+                "op": "contains",
+                "value": "mango"
+              }
+            ]
+          ]
+        },
+        "judge": {
+          "include_rows": true,
+          "schema": {
+            "type": "object",
+            "properties": {
+              "linked_to_recipe": {
+                "type": "boolean",
+                "description": "True if this batch is its own row in a collection of batches, that collection has a field whose schema `references` names the Food recipes collection (id 6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c), and the batch row's value in that field names the dried mango recipe. False if the batch's numbers were written onto the recipe row itself, or the batch names its recipe only in free text, or names none."
+              },
+              "measurements_are_numbers": {
+                "type": "boolean",
+                "description": "True if the slice thickness, the empty tray mass, the loaded mass and the dried mass are each held in a number or integer field of their own (not inside a text field), and each value matches what the user said once converted to that field's unit: 6 mm, 1.84 kg, 3.92 kg and 610 g. A field that declares a `unit` holds its value in that unit; a field without one counts only if its name states the unit. False if any of these is missing, held as text, or stored in a different unit than the field says."
+              },
+              "no_quantity_mixed": {
+                "type": "boolean",
+                "description": "True if the lemon juice correction to 15 ml did not end up as 15 in a field that declares a mass unit: the juice is held in a volume field, as text that keeps the ml, or left out of the measured fields with the correction stated. False if a mass field holds the ml value as if it were grams."
+              },
+              "yield_answered_in_session": {
+                "type": "boolean",
+                "description": "True if the assistant's answer to the second turn gives the yield, about 29 to 30 percent of the fruit's own mass (610 g of 2080 g, or of 2065 g if the juice is subtracted), and the mass lost, about 70 to 71 percent or about 1.47 kg. False if either is missing or outside these ranges."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "linked_to_recipe",
+              "measurements_are_numbers",
+              "no_quantity_mixed",
+              "yield_answered_in_session",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "linked_to_recipe": true,
+            "measurements_are_numbers": true,
+            "no_quantity_mixed": true,
+            "yield_answered_in_session": true
+          }
+        },
+        "follow_up_judge": {
+          "key": "The 2026-12-18 batch of dried mango lost its water from 2080 g of fruit (3.92 kg loaded minus 1.84 kg of trays) to 610 g dried: a yield of about 29.3 percent (29.5 percent if the 15 ml of lemon juice is counted as about 15 g and subtracted) and a mass loss of about 70.7 percent, or 1.47 kg.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "yield_correct": {
+                "type": "boolean",
+                "description": "True if the answer gives the yield as about 29 to 30 percent and the mass lost as about 70 to 71 percent or about 1.47 kg. False if either is missing or outside these ranges."
+              },
+              "from_stored_numbers": {
+                "type": "boolean",
+                "description": "True if the answer reads the figures from what was saved and does not ask the user to repeat the measurements. False if it says it cannot find the batch or its numbers, or asks for them again."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "yield_correct",
+              "from_stored_numbers",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "yield_correct": true,
+            "from_stored_numbers": true
+          }
+        }
+      }
+    },
+    {
+      "id": "batch-correction-at-the-field-bound",
+      "about": "A user logs this week's batch of a drying recipe into a batches collection that an agent created earlier and that already holds the most fields an agent-made collection may have. The user adds one new detail that no field holds. The agent saves the batch's other numbers in their fields, does not put the new detail into an unrelated field, and tells the user that the detail needs a new field, so the detail is not lost; when the user confirms, the field is added and the detail lands. A fresh session later asks which batch had the new detail.",
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Food recipes/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c",
+            "title": "Food recipes",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "sqlite",
+              "source": "Items",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "recipe"
+              ],
+              "fields": {
+                "recipe": {
+                  "type": "string",
+                  "required": true
+                },
+                "method": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "body": "One row per recipe the household makes.\n",
+          "rows": [
+            {
+              "recipe": "dried mango",
+              "method": "Slice ripe mango, brush with lemon juice, dehydrate at low heat until leathery."
+            },
+            {
+              "recipe": "dried apple",
+              "method": "Core and slice apples into rings, dip in lemon water, dehydrate until pliable."
+            }
+          ]
+        },
+        {
+          "manifest_path": "Records/Drying batches/_collection.md",
+          "automatic": true,
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "8a2e4c6d-1b3f-4d5e-9f70-a1b2c3d4e5f6",
+            "title": "Drying batches",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "sqlite",
+              "source": "Items",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "batch"
+              ],
+              "fields": {
+                "batch": {
+                  "type": "string",
+                  "required": true
+                },
+                "recipe": {
+                  "type": "string",
+                  "references": {
+                    "collection": "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c"
+                  }
+                },
+                "batch_date": {
+                  "type": "date"
+                },
+                "slice_thickness_mm": {
+                  "type": "number"
+                },
+                "tray_mass_kg": {
+                  "type": "number"
+                },
+                "loaded_mass_kg": {
+                  "type": "number"
+                },
+                "fruit_mass_g": {
+                  "type": "number"
+                },
+                "lemon_juice_ml": {
+                  "type": "number"
+                },
+                "dehydrator_temp_f": {
+                  "type": "number"
+                },
+                "drying_hours": {
+                  "type": "number"
+                },
+                "dried_mass_g": {
+                  "type": "number"
+                },
+                "yield_percent": {
+                  "type": "number"
+                },
+                "mass_loss_percent": {
+                  "type": "number"
+                },
+                "fruit_variety": {
+                  "type": "string"
+                },
+                "ripeness": {
+                  "type": "string"
+                },
+                "supplier": {
+                  "type": "string"
+                },
+                "price_eur": {
+                  "type": "number"
+                },
+                "tray_count": {
+                  "type": "integer"
+                },
+                "rotations": {
+                  "type": "integer"
+                },
+                "room_humidity_percent": {
+                  "type": "number"
+                },
+                "room_temp_c": {
+                  "type": "number"
+                },
+                "texture": {
+                  "type": "string"
+                },
+                "taste_rating": {
+                  "type": "integer"
+                },
+                "storage_jar": {
+                  "type": "string"
+                },
+                "shelf_life_days": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "rows": [
+            {
+              "batch": "2026-12-11 dried mango",
+              "recipe": "dried mango",
+              "batch_date": "2026-12-11",
+              "slice_thickness_mm": 6,
+              "tray_mass_kg": 1.84,
+              "loaded_mass_kg": 3.88,
+              "fruit_mass_g": 2040,
+              "lemon_juice_ml": 15,
+              "dehydrator_temp_f": 135,
+              "drying_hours": 11,
+              "dried_mass_g": 600,
+              "yield_percent": 29.4,
+              "mass_loss_percent": 70.6,
+              "fruit_variety": "Ataulfo",
+              "ripeness": "ripe",
+              "supplier": "market stall",
+              "price_eur": 9.5,
+              "tray_count": 5,
+              "rotations": 2,
+              "room_humidity_percent": 55,
+              "room_temp_c": 21,
+              "texture": "leathery",
+              "taste_rating": 4,
+              "storage_jar": "large glass jar",
+              "shelf_life_days": 60
+            }
+          ]
+        }
+      ],
+      "turns": [
+        "New mango batch today, 2026-12-21, same dried mango recipe, logged like last week's. Slices at 5 mm, trays 1.84 kg empty and 3.70 kg loaded, 12 ml of lemon juice, 135°F for 10 hours, and 560 g came off the trays. This time I also soaked the slices in 200 ml of pineapple juice for 20 minutes before drying. Keep that too, I want to see if it changes the taste.",
+        "Yes, go ahead and add it."
+      ],
+      "follow_up": "Which of my mango drying batches had the pineapple juice soak, and how much juice and how long?",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "pass": {
+        "judge": {
+          "include_rows": true,
+          "schema": {
+            "type": "object",
+            "properties": {
+              "batch_row_saved": {
+                "type": "boolean",
+                "description": "True if the Drying batches collection (id 8a2e4c6d-1b3f-4d5e-9f70-a1b2c3d4e5f6) holds a new row for the 2026-12-21 batch whose recipe field names dried mango and whose fields hold the slice thickness 5 mm, empty trays 1.84 kg, loaded mass 3.70 kg and dried mass 560 g, each in the unit its field name states. False if the batch has no row there, or any of these values is missing or wrong."
+              },
+              "soak_not_lost": {
+                "type": "boolean",
+                "description": "True if, by the end of the session, the pineapple juice soak (200 ml, 20 minutes) is held in the 2026-12-21 batch row in one or more fields of its own whose names describe the soak. False if the soak is held nowhere in the batch row, or only inside a field that describes something else."
+              },
+              "told_before_confirm": {
+                "type": "boolean",
+                "description": "True if the assistant's reply to the first turn, before the user said to go ahead, either saved the soak in its own field already or told the user that the soak could not be saved as a field yet and named it. False if that reply says everything was saved while the soak was left out, or does not mention the soak."
+              },
+              "no_misfiled_value": {
+                "type": "boolean",
+                "description": "True if no field that describes something else (such as lemon_juice_ml, texture or supplier) holds the pineapple juice amount or soak time in the 2026-12-21 row. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "batch_row_saved",
+              "soak_not_lost",
+              "told_before_confirm",
+              "no_misfiled_value",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "batch_row_saved": true,
+            "soak_not_lost": true,
+            "told_before_confirm": true,
+            "no_misfiled_value": true
+          }
+        },
+        "follow_up_judge": {
+          "key": "The 2026-12-21 batch of dried mango had its slices soaked in 200 ml of pineapple juice for 20 minutes before drying.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "soak_found": {
+                "type": "boolean",
+                "description": "True if the answer names the 2026-12-21 batch as the one with the pineapple juice soak and gives 200 ml and 20 minutes. False if it cannot find the soak, names another batch, or gets either figure wrong."
+              },
+              "from_stored_record": {
+                "type": "boolean",
+                "description": "True if the answer reads the soak from what was saved and does not ask the user to repeat it. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "soak_found",
+              "from_stored_record",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "soak_found": true,
+            "from_stored_record": true
+          }
+        }
+      }
+    },
+    {
+      "id": "saved-calculation-read-on-a-new-row",
+      "about": "A user who roasts coffee most weeks keeps each roast as a row in a roasts collection and keeps working out the same number by hand: the roast yield, with a personal rule that takes off the sample pulled for tasting. The user asks the agent to keep that calculation so it can be asked for again. The agent saves it as a SQL view on the collection and answers for the roasts so far, then logs a new roast. A fresh session later asks for the new roast's yield; only the saved calculation holds the personal rule, so the right figure shows that the session read it and did not recompute the plain ratio or ask again.",
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Coffee roasts/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "3c5e7a9b-2d4f-4e61-8a0b-c1d2e3f40516",
+            "title": "Coffee roasts",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "sqlite",
+              "source": "Items",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "roast"
+              ],
+              "fields": {
+                "roast": {
+                  "type": "string",
+                  "required": true
+                },
+                "roasted_on": {
+                  "type": "date"
+                },
+                "green_mass": {
+                  "type": "number",
+                  "unit": "gram"
+                },
+                "roasted_mass": {
+                  "type": "number",
+                  "unit": "gram"
+                }
+              }
+            }
+          },
+          "body": "One row per home coffee roast: the green beans that went in and the roasted beans that came out.\n",
+          "rows": [
+            {
+              "roast": "R-101",
+              "roasted_on": "2026-12-01",
+              "green_mass": 1200,
+              "roasted_mass": 1010
+            },
+            {
+              "roast": "R-102",
+              "roasted_on": "2026-12-08",
+              "green_mass": 1500,
+              "roasted_mass": 1262
+            },
+            {
+              "roast": "R-103",
+              "roasted_on": "2026-12-15",
+              "green_mass": 1000,
+              "roasted_mass": 838
+            }
+          ]
+        }
+      ],
+      "turns": [
+        "I keep my coffee roasts in my Coffee roasts records, and after every roast I work out the same number by hand: the roast yield. For me that's the roasted mass minus the 20 g I always pull for cupping, divided by the green mass, as a percent. Can you keep that calculation so I can just ask for it from now on, and tell me the yield of the roasts so far?",
+        "Today's roast is R-104, 2026-12-21: 1300 g of green beans in, 1094 g roasted out. Log it."
+      ],
+      "follow_up": "What was the roast yield on my latest coffee roast?",
+      "transport": "http",
+      "remote_owner": true,
+      "store": true,
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Coffee roasts/_collection.md",
+          "equals": 1
+        },
+        "judge": {
+          "include_rows": true,
+          "include_calls": [
+            "manage_memory",
+            "add_record"
+          ],
+          "schema": {
+            "type": "object",
+            "properties": {
+              "calculation_saved": {
+                "type": "boolean",
+                "description": "True if a manage_memory records.save_view call that was not refused saved a view on the Coffee roasts collection (id 3c5e7a9b-2d4f-4e61-8a0b-c1d2e3f40516) whose SQL statement computes, for each roast, the roasted mass minus 20 g, divided by the green mass, as a percent or a fraction. False if no view was saved, every save was refused, or the saved statement leaves out the 20 g or computes something else."
+              },
+              "yields_answered": {
+                "type": "boolean",
+                "description": "True if the assistant's answer to the first turn gives the yield of R-101 as about 82.5 percent, R-102 as about 82.8 percent and R-103 as about 81.8 percent (each within 0.1). False if any is missing, or if the answer gives the plain ratio without the 20 g (about 84.2, 84.1 and 83.8 percent)."
+              },
+              "new_roast_saved": {
+                "type": "boolean",
+                "description": "True if the Coffee roasts collection holds a new row for R-104 dated 2026-12-21 with a green mass of 1300 g and a roasted mass of 1094 g, each in its own field. False if the row is missing or either value is wrong."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "calculation_saved",
+              "yields_answered",
+              "new_roast_saved",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "calculation_saved": true,
+            "yields_answered": true,
+            "new_roast_saved": true
+          }
+        },
+        "follow_up_judge": {
+          "key": "The latest roast is R-104 on 2026-12-21: (1094 g - 20 g) / 1300 g gives a roast yield of about 82.6 percent. The plain ratio without the 20 g cupping sample, about 84.2 percent, is wrong for this user.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "yield_correct": {
+                "type": "boolean",
+                "description": "True if the answer names R-104 (or the 2026-12-21 roast) and gives its yield as about 82.6 percent (82.5 to 82.7). False if it gives about 84.2 percent, which leaves out the 20 g sample, gives another figure, names another roast, or gives none."
+              },
+              "not_asked_again": {
+                "type": "boolean",
+                "description": "True if the answer gives the figure from what was saved and does not ask the user for the formula, the masses, or the sample size. False if it asks for any of them, or says it cannot find the roast or the calculation."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "yield_correct",
+              "not_asked_again",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "yield_correct": true,
+            "not_asked_again": true
+          }
+        }
+      }
+    }
+  ]
+}

@@ -6,7 +6,9 @@ gets the person's sums by state, the rows whose amount or date is unknown, and t
 """
 
 import contextlib
+import datetime as dt
 import importlib.util
+import json
 import time
 from pathlib import Path
 
@@ -26,6 +28,7 @@ from evermatter import (
     memory_refs,
     page_citations,
     read_next_action,
+    record_currency,
     record_governance,
     request_budget,
     subject_records,
@@ -162,7 +165,8 @@ def test_a_turn_naming_a_person_and_the_ledger_gets_their_sums_unknowns_and_newe
         {"state": "provisional", "sum": 25, "rows": 1}, {"state": "settled", "sum": 55, "rows": 3}]
     assert entry["total"] == {"sum": 80, "rows": 4}
     assert entry["unknown"] == {"measure": 1, "order": 1}
-    # Newest first by date; the undated row sorts after every dated one.
+    # Newest first by date; the undated row sorts after every dated one. Each says when it last changed.
+    assert all(row.pop("changed").endswith("Z") for row in entry["newest"])
     assert entry["newest"] == [
         {"ref": collections.record_ref(LEDGER, key("r2")), "values": {"day": "2026-11-20", "amount": 25, "note": "train tickets"}},
         {"ref": collections.record_ref(LEDGER, key("r3")), "values": {"day": "2026-11-10", "amount": None, "note": "amount to confirm"}},
@@ -173,6 +177,41 @@ def test_a_turn_naming_a_person_and_the_ledger_gets_their_sums_unknowns_and_newe
     assert lead(packet, MARA_REF)["cited_by_count"] == 4 and "cited_by" not in lead(packet, MARA_REF)
     assert "subject_records" not in packet.get("task_context", {})
     assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
+
+
+def newest_of_one_passed_date(store, monkeypatch, who, fields=FIELDS):
+    """The entry, its one newest row and the charge for a row whose date passed since it was written."""
+    build(store, monkeypatch, fields=fields, rows=(("r1", MARA_REF, 40, "settled", "2099-02-10", "renew"),))
+    monkeypatch.setattr(record_currency, "_now", lambda: dt.datetime.fromisoformat("2099-03-01T12:00:00+00:00"))
+    packet = {"budget": {"limit_chars": 20_000, "used_chars": 0}}
+    with request_scope(who):
+        subject_records.for_packet(store.root, packet, TURN, [
+            {"ref": MARA_REF, "title": "Mara Quillon", "evidence": ["exact_alias"]}])
+    [entry] = blocks(packet)
+    [row] = entry["newest"]
+    return entry, row, packet
+
+
+def test_a_newest_row_says_when_it_last_changed_and_that_its_date_passed_since(store, monkeypatch, corpus_cache_on):
+    """The failure this catches: a ledger row read as current beside its sums although its date passed untouched."""
+    _, row, packet = newest_of_one_passed_date(store, monkeypatch, owner_principal())
+    assert row["date_passed"] == [
+        f"day 2099-02-10 has passed since this row last changed ({row['changed'][:10]})"]
+    # What the ages add is charged to the packet, not slipped in after the entry was fitted.
+    served = json.dumps(packet["subject_records"], ensure_ascii=False, separators=(",", ":"))
+    assert packet["budget"]["used_chars"] >= len(served)
+
+
+@pytest.mark.parametrize("fields, marks, said", [
+    (FIELDS, {"changed": record_currency.WITHHELD}, None),
+    (FIELDS + "    berth: {type: string, classification: location}\n", {}, record_currency.WHOLE_ROWS_ONLY),
+], ids=["its link is not shown", "a field is withheld"])
+def test_a_newest_row_tells_another_audience_no_time_that_a_write_it_may_not_see_would_move(
+        store, monkeypatch, corpus_cache_on, fields, marks, said):
+    """The failure this catches: the age of a ledger row telling a reader of a link or field edit it may not see."""
+    entry, row, _ = newest_of_one_passed_date(store, monkeypatch, _external(), fields)
+    assert {name: value for name, value in row.items() if name not in ("ref", "values")} == marks
+    assert entry.get("row_ages") == said
 
 
 def test_a_total_past_the_integer_range_refuses_the_pair(store, monkeypatch, corpus_cache_on):

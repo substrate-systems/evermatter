@@ -15,7 +15,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Mapping
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -135,7 +135,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         write_intake_kept,
         writer_lease,
     )
-    from .governance.principal import current_principal, request_scope
+    from .governance.principal import effective_principal, request_scope
 
     if overrides is not None and not isinstance(overrides, Mapping):
         raise OpError(
@@ -152,7 +152,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             f"redeem-save takes a ref of the form {write_intake.REF_PREFIX}<id>",
             "Pass the kept save's ref from the reply that kept it.",
         )
-    principal = current_principal()
+    # Never `current_principal()`: an unbound call would read as None, which `access` admits as the owner.
+    principal = effective_principal()
     principal_scope = getattr(principal, "audience_id", None)
     key = idempotency_key(ref, overrides)
     # The row records the claim that its merged call takes, so a sweep can tell whose claim it is.
@@ -193,7 +194,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 # The resend index already holds the canonical key for these binders.
                 target = taken.target
             kept = write_intake_guard.Kept(
-                ref, taken.title, taken.attempts, target, taken.guard, original_leaf or {},
+                ref, taken.title, taken.attempts, target, taken.guard, original_leaf or {}, taken.superseded,
             )
             held = write_intake_guard.hold(vault_root, custody, leaf, kept)
             leaf = held.leaf
@@ -222,8 +223,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     try:
         # The merged call runs as the caller whose ownership and claim this redeem checked, and it
         # resolves this row's pinned files, and no others, past the scope check.
-        caller = request_scope(principal) if principal is not None else nullcontext()
-        with caller, write_intake_pins.redeeming(taken.scope, taken.pins):
+        with request_scope(principal), write_intake_pins.redeeming(taken.scope, taken.pins):
             result = writer_lease.invoke_command(
                 command,
                 *injected,
@@ -348,6 +348,7 @@ class _Taken:
         self.title = row["title"]
         self.read_first = bool(row["read_first"])
         self.target = (row["target_collection"], row["target_item"])
+        self.superseded = row["superseded_at"] is not None
         target = json.loads(row["resolved_target"]) if row["resolved_target"] else None
         self.resolved_target = (target[0], target[1]) if (
             isinstance(target, list) and len(target) == 2 and all(isinstance(part, str) for part in target)
@@ -438,7 +439,7 @@ def _take(
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
                     "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, "
-                    "target_item, resolved_target, "
+                    "target_item, resolved_target, superseded_at, "
                     f"scope, file_states, resolved_guard, {title} AS title, {write_intake_kept.unknown_columns(conn)}"
                     # A superseded unknown save keeps its unknown code in the `kept` state: no redeem runs it either.
                     f"({unresolved} OR error_code IS '{write_intake_kept.OUTCOME_UNKNOWN}') AS unresolved "
@@ -647,7 +648,6 @@ def _wrote_nothing() -> _Ending:
 def _unknown_reply(error: Exception, taken: _Taken) -> Exception:
     """The refusal of a redeem whose outcome is now unknown. It advises no retry: a second redeem is refused."""
     from .write_intake_settle import unknown_step
-
     from .writer_lease import _HeadUnreported
 
     if not isinstance(error, OpError):

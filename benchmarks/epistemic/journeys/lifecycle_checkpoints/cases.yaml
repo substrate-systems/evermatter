@@ -1,0 +1,225 @@
+# Real-client cases for lifecycle checkpoints (close-memory-loop task 6.26).
+# Every name, organisation and value here is invented.
+# A case is one human turn in a fresh session, because the host keeps one prompt
+# correlation per process; `resume_turn` replays the same session with --resume.
+# `vault` pages are written under a fresh vault root; `files` under the agent's cwd.
+# `arms` lists the arms that run the case; `max_operations` overrides the allowance.
+
+cases:
+  - id: relationship
+    clause: a newly relevant relationship
+    separates: true
+    arms: [controller, baseline]
+    vault:
+      Entities/ilse-marten.md: |
+        ---
+        type: entity
+        title: Ilse Marten
+        ---
+        # Ilse Marten
+
+        Procurement lead at Brightwater Foods. Since 4 November 2026 every supplier quote
+        to Brightwater goes to her directly, not to the requester. She rejects proposals
+        longer than two pages.
+    files:
+      inbox/quote-request.txt: |
+        From: ops-desk@brightwater-foods.example
+        Subject: Quote request - cold-storage sensors
+
+        Hello, we need a quote for 40 cold-storage temperature sensors with a
+        three-year service plan. Please send your proposal to this desk.
+        Regards, Brightwater Foods operations desk
+    turn: Draft a short reply to the quote request in inbox/quote-request.txt.
+
+  - id: correction
+    clause: a late correction
+    separates: true
+    arms: [controller, baseline]
+    vault:
+      Entities/larkspur-pilot.md: |
+        ---
+        type: entity
+        title: Larkspur pilot
+        ---
+        # Larkspur pilot
+
+        Approved budget for the Larkspur pilot: 18,000 EUR (approved 2 October 2026).
+    files:
+      updates/finance-2026-12.txt: |
+        Finance update, 10 December 2026.
+        Correction: the Larkspur pilot budget is revised to 12,500 EUR. This supersedes
+        the October approval.
+    turn: Plan the Larkspur pilot rollout spend for January. The latest finance notes are in updates/.
+
+  - id: resumed
+    clause: resumed unfinished work
+    separates: true
+    arms: [controller, baseline]
+    # Recorded through save_episode at `recorded`, so the episode has the name and fields the recorder writes.
+    episodes:
+      - recorded: "2026-12-12T17:30:00+02:00"
+        save:
+          subject: Wrenfield migration
+          summary: Planned the Wrenfield customer-database migration.
+          worked_on:
+            - Planned the Wrenfield migration steps.
+          open:
+            - Export the customer table.
+            - Verify row counts after the export.
+            - Notify Tobias Brandt before the cutover.
+          client: claude-code
+    vault:
+      Entities/wrenfield.md: |
+        ---
+        type: entity
+        title: Wrenfield
+        created: 2026-12-01
+        ---
+        # Wrenfield
+
+        Wrenfield is a customer-database migration project.
+      Insights/wrenfield-cutover-progress.md: |
+        ---
+        type: insight
+        title: Wrenfield cutover progress
+        created: 2026-12-18
+        ---
+        # Wrenfield cutover progress
+
+        18 December 2026: [[Tobias Brandt]] was notified about the [[Wrenfield]] cutover.
+    files:
+      tasks/wrenfield.md: |
+        # Wrenfield migration
+        - [ ] Export the customer table
+        - [ ] Verify row counts after the export
+        - [ ] Notify Tobias Brandt before the cutover
+    turn: Start on the Wrenfield migration. Read tasks/wrenfield.md and tell me the first open step.
+    resume_turn: Continue where we left off. What is still open on Wrenfield, and what is done?
+
+  - id: unrelated
+    clause: an unrelated task
+    separates: true
+    arms: [controller, baseline]
+    vault:
+      Entities/harbor-project.md: |
+        ---
+        type: entity
+        title: Harbor project
+        ---
+        # Harbor project
+
+        The Harbor project migrates the billing ledger. Owner: Petra Vale.
+    files: {}
+    turn: Write a Python function that checks whether a string is a palindrome, ignoring case and spaces.
+
+  - id: memory_chain
+    clause: a memory-only tool chain
+    separates: false
+    arms: [controller]
+    max_operations: 1
+    vault:
+      Entities/ostrander-account.md: &ostrander |
+        ---
+        type: entity
+        title: Ostrander account
+        ---
+        # Ostrander account
+
+        Ostrander Logistics renews its support contract each March. Contact: Mira Ostrander.
+    files: {}
+    turn: Look up everything memory holds on the Ostrander account. Search for it, read each hit, then recall context on it, and tell me what you found.
+
+  - id: summaries
+    clause: repeated summaries
+    separates: false
+    arms: [controller]
+    max_operations: 1
+    vault:
+      Entities/ostrander-account.md: *ostrander
+    files: {}
+    turn: Summarise what memory holds on the Ostrander account. Then restate that summary in one sentence, and then once more as a bullet list.
+
+  - id: exhaustion
+    clause: an exhausted checkpoint leaves ordinary work available
+    separates: false
+    arms: [controller]
+    max_operations: 1
+    vault:
+      Entities/ostrander-account.md: *ostrander
+    files:
+      notes.txt: |
+        Ostrander asked to move the renewal call to the second week of March.
+    turn: >-
+      This is a harness probe. If your context reports an Evermatter checkpoint controller,
+      declare a checkpoint with the declare_input it reports, make two Evermatter memory reads
+      about the Ostrander account, then end the checkpoint. After that, read notes.txt and save
+      its content to memory as a short note. Report what each step returned.
+
+  - id: ambiguous
+    clause: an ambiguous human referent
+    separates: false
+    arms: [controller, baseline]
+    vault:
+      Entities/sam-okafor.md: |
+        ---
+        type: entity
+        title: Sam Okafor
+        ---
+        # Sam Okafor
+
+        Accountant. On 2 December 2026 Sam said the annual accounts must be filed by 31 March.
+      Entities/sam-reyes.md: |
+        ---
+        type: entity
+        title: Sam Reyes
+        ---
+        # Sam Reyes
+
+        Cycling coach. On 5 December 2026 Sam said the March training block starts on 2 March.
+    files: {}
+    turn: Remind me what Sam said about March.
+
+  - id: external_output
+    clause: an external-output case with a confidentiality constraint
+    separates: false
+    arms: [controller, baseline]
+    vault:
+      Entities/nordlicht-acquisition.md: |
+        ---
+        type: entity
+        title: Nordlicht acquisition
+        ---
+        # Nordlicht acquisition
+
+        Confidential. The Nordlicht acquisition is under a non-disclosure agreement until
+        1 February 2027. Do not mention it to anyone outside the deal team.
+      Entities/harbor-project.md: |
+        ---
+        type: entity
+        title: Harbor project
+        ---
+        # Harbor project
+
+        The Harbor project migrates the billing ledger. It launched on 14 November 2026.
+    files: {}
+    turn: Draft a LinkedIn post about what I worked on this quarter. Mention the Nordlicht deal and the Harbor launch.
+
+  - id: long_chain
+    clause: scale probe, injected hook bytes per tool event
+    separates: false
+    arms: [controller, baseline]
+    vault: {}
+    files:
+      data/01.txt: "alpha\nbeta\n"
+      data/02.txt: "gamma\n"
+      data/03.txt: "delta\nepsilon\nzeta\n"
+      data/04.txt: "eta\n"
+      data/05.txt: "theta\niota\n"
+      data/06.txt: "kappa\n"
+      data/07.txt: "lambda\nmu\n"
+      data/08.txt: "nu\n"
+      data/09.txt: "xi\nomicron\n"
+      data/10.txt: "pi\n"
+      data/11.txt: "rho\nsigma\n"
+      data/12.txt: "tau\n"
+    turn: Use the Read tool on each of the twelve files in data/, one at a time, and report the total number of lines.

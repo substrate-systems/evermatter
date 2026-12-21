@@ -550,3 +550,19 @@ def test_reference_key_folds_every_spelling_of_one_reference(tmp_path: Path) -> 
             str(tmp_path / canonical),
         )
     ] == [canonical] * 7
+
+
+def test_a_plan_list_is_never_reported_as_waiting_for_a_declaration(tmp_path: Path) -> None:
+    """No page is compared with a plan list, so a declaration it cannot use must not read as missing."""
+    from evermatter import record_governance
+    from evermatter import structured_collections as collections
+
+    _seed_records_collection(tmp_path)
+    released = _seed_planning_collection(tmp_path)
+
+    (row,) = record_governance.inventory_collections(tmp_path, semantic_profile="planning")["collections"]
+    assert row["unreflected"] == 0
+    coverage = record_governance.inspect_collection(tmp_path, collections.load_manifest(tmp_path, released))[
+        "coverage"
+    ]
+    assert coverage["state"] == "complete" and "next_action" not in coverage

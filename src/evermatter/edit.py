@@ -782,7 +782,7 @@ def load_editable(
         # NFKC form, so a name that NFKC turns into another path answers NOT_FOUND, as `read_memory` does.
         snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path, physical=found_on_disk)
     except OpError as error:
-        if error.code == "MUTATION_WARMING" and error.details.get("warming_component") == reserved_paths.IDENTITY_WARMING_COMPONENT:
+        if reserved_paths.is_identity_warming(error):
             # The edit has only read its inputs. Intake can retain the original request safely.
             error.details.update(status="retryable", committed=False)
         raise

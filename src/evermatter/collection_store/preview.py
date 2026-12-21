@@ -334,13 +334,19 @@ OPENING = ("this collection lives in the collection store, which the running Eve
 #: What it hears once that open failed, with the code the store refused with. The service keeps retrying the open.
 _NOT_OPEN = ("this collection lives in the collection store, which the running Evermatter service could not open "
              "({code}) and keeps retrying; send the same call again later")
+#: What it hears when the refusal waits on a step that only the owner takes (`admission.OWNER_ONLY_REFUSALS`), which a
+#: retry never clears.
+_OWNER_MUST_ACT = ("this collection lives in the collection store, which the running Evermatter service could not "
+                   "open ({code}); only the owner of this vault can clear that, so do not send the call again")
 # Only the code varies, and only in an error code's shape, so the notice stays a fixed text that the egress filter
 # can recognise: a refusal's free-text reason could carry a path or differ between the reply's two filter passes.
-_NOT_OPEN_SHAPE = re.compile(re.escape(_NOT_OPEN).replace(re.escape("{code}"), "[A-Z][A-Z0-9_]*"))
+_NOT_OPEN_SHAPE = re.compile("|".join(
+    re.escape(template).replace(re.escape("{code}"), "[A-Z][A-Z0-9_]*") for template in (_NOT_OPEN, _OWNER_MUST_ACT)))
 
 
 def unserved_notice(vault_root) -> str:
     """The notice this process gives a store collection it cannot read, by whether and how a service here serves it."""
+    from .admission import OWNER_ONLY_REFUSALS
     from .runtime import opening_refusal
 
     refusal = opening_refusal(vault_root)
@@ -349,7 +355,7 @@ def unserved_notice(vault_root) -> str:
     tried, code = refusal
     if not tried:
         return OPENING
-    notice = _NOT_OPEN.format(code=code)
+    notice = (_OWNER_MUST_ACT if code in OWNER_ONLY_REFUSALS else _NOT_OPEN).format(code=code)
     # A refusal whose code has no error code's shape would fail the egress filter's check and drop the collection.
     return notice if is_unserved_notice(notice) else _NOT_OPEN.format(code=collections.STORE_UNAVAILABLE)
 
@@ -1029,6 +1035,12 @@ def dispatch(
     if action == "manifest_text":
         current, text = writer.manifest_text(args["collection"])
         return True, (current, text, writer.created_automatically(current.collection_id))
+    if action == "sql_view_draft":
+        from ..query_engine import sql_views
+
+        # The facade's `save_view` sends the revise this drafts; a draft writes nothing.
+        return True, sql_views.draft_save(writer, collection=args["collection"], name=args["name"], sql=args["sql"],
+                                          description=args["description"], production=binding[2])
     if action == "held_values":
         return True, writer.held_values(args["collection"], args["held"], args["name"])
     if action == "edited_values":
@@ -1049,14 +1061,22 @@ def dispatch(
     if action == "query" and "view" in args:
         # A version-1 saved view runs on the query engine, on any facade profile.
         from .. import structured_collections as _collections
-        from ..query_engine import route
+        from ..query_engine import route, sql_views
 
         with writer.read_snapshot():
             # A view resolves against its author's whole manifest and must also hold against the caller's.
             _manifest = writer._collection(args["collection"], facade_profile=profile, action=action)[1]
-            _plan = writer._operation.field_plan(_manifest)
-            view = _collections.resolve_saved_view(
-                _manifest, args["view"], readable=None if _plan.holds_every_field(_manifest) else _plan.manifest)
+            sql_view = sql_views.named(_manifest, args["view"])
+            if sql_view is None:
+                _plan = writer._operation.field_plan(_manifest)
+                view = _collections.resolve_saved_view(
+                    _manifest, args["view"], readable=None if _plan.holds_every_field(_manifest) else _plan.manifest)
+        if sql_view is not None:
+            # A SQL view is a relation of governed SQL, so it runs as the statement that selects all of it.
+            return True, sql_views.run_named(writer, _manifest.collection_id, sql_view, args, production=binding[2])
+        if "limit" in args:
+            # Only a SQL view takes `limit`; a JSON view pages at the limit its own query declares.
+            raise _collections.CollectionError("INVALID_RECORD_ARGUMENTS", _collections.JSON_VIEW_LIMIT)
         definition = view.definition
         raw_view_query = definition.get("query") if isinstance(definition, Mapping) else None
         if isinstance(raw_view_query, Mapping) and "version" in raw_view_query:

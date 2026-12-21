@@ -824,6 +824,45 @@ def test_an_observation_saved_to_a_file_name_lands_on_the_page_that_holds_it(vau
     assert "Review each step before it ships" in (vault / page).read_text(encoding="utf-8")
 
 
+_A_NOTE_ID = "6f1c3d52-8f0a-4b8e-9d57-2a0c6a1e4b11"
+
+
+@pytest.mark.parametrize("reference", [
+    "evermatter://queued-write/0123456789abcdef", "exomem://queued-write/0123456789abcdef",
+    "evermatter://acquisition/job-1", f"evermatter://memory/{_A_NOTE_ID}#rule-1",
+], ids=["queued-save", "queued-save-stored-scheme", "other-namespace", "unit"])
+def test_a_reference_that_names_no_note_is_refused_with_the_input_that_names_one(
+    vault: Path, reference: str,
+) -> None:
+    """Defect: a queued save's reference passed as a note was answered NOT_FOUND, "no note has that title or path",
+    which told the caller the note was missing instead of that it had passed another kind of reference."""
+    for lookup in (
+        lambda: page_names.resolve_page(vault, reference),
+        lambda: commands.op_observe_memory(vault, path=reference, **_NEW_RULE),
+    ):
+        with pytest.raises(ValueError) as refused:
+            lookup()
+        message = str(refused.value)
+        assert message.startswith("INVALID_REFERENCE:") and reference in message
+        assert "Remediation: Name the note by its reference evermatter://memory/" in message
+        assert "its title or its path" in message
+    if "queued-write" in reference:
+        assert "queued save's reference, not a note" in message
+        assert "wait until its receipt says it is applied" in message
+
+
+def test_a_memory_ref_a_title_and_a_path_still_name_the_note(vault: Path) -> None:
+    rel = f"{NOTES}/Insights/rollout-checklist.md"
+    (vault / rel).write_text(
+        f"---\nevermatter_id: {_A_NOTE_ID}\ntitle: Rollout checklist\ntype: insight\nstatus: active\n---\n\n"
+        "# Rollout checklist\n\n## Observations\n\n- [rule] Keep each step small\n",
+        encoding="utf-8",
+    )
+    for name in (f"evermatter://memory/{_A_NOTE_ID}", f"exomem://memory/{_A_NOTE_ID}", "Rollout checklist", rel):
+        assert page_names.resolve_page(vault, name).removesuffix(".md").endswith("rollout-checklist"), name
+        assert commands.op_observe_memory(vault, path=name, **_NEW_RULE)["path"] == rel, name
+
+
 def test_an_observation_saved_to_a_file_name_that_two_pages_hold_names_both(vault: Path) -> None:
     first = _titled_page(vault, "Insights", "Rollout checklist", "Rollout checklist information (16 Dec 2026)")
     second = _titled_page(vault, "Patterns", "Rollout checklist", "Rollout checklist pattern")

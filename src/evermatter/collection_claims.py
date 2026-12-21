@@ -7,12 +7,11 @@ split into words, stripped of closed-class function words and navigation glue
 (`vocabulary_fold.fold_term`). None of it changes authored storage; it decides
 only which spellings count as the same term.
 
-A collection may also declare `claims.match` frontmatter predicates. A page
-satisfying every predicate belongs to that collection by declaration, so it
-routes there as `strong` whatever its words share. A page that holds only some
-of them ranks that collection ahead of undeclared word routes, as `moderate`.
-A page whose `type` or `project` contradicts the declaration (another project,
-say) never routes there, not even by shared words.
+Two questions, two functions. `route_page` says where a saved page belongs,
+and only a collection's declaration (`claims.match`) can say that: shared words
+never do. `route_turn` finds a collection for a turn, which has words and no
+facets: a wrong lead there is context for one answer, and nothing is filed
+from it.
 """
 
 from __future__ import annotations
@@ -36,6 +35,11 @@ MATCH_KEYS = ("type", "category", "project", "tags")
 
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
 
+#: A layer type says where a page lives -- an Evidence sidecar is `type:
+#: source` -- not what it is about. It can hold a declaration that lists it, and
+#: it never counts as another value.
+LAYER_TYPES = frozenset({"source"})
+
 
 @dataclass(frozen=True, slots=True)
 class RoutingTarget:
@@ -45,6 +49,8 @@ class RoutingTarget:
     natural_key: tuple[str, ...]
     natural_key_types: tuple[str, ...] = ()
     natural_key_values: frozenset[str] = frozenset()
+    #: The part of `claims` that the manifest itself lists, without its rows' values.
+    declared: frozenset[str] = frozenset()
     #: Folded `claims.match` predicates: every key must hold, any value may match.
     match: Mapping[str, frozenset[str]] = field(default_factory=dict)
     #: `capture.method` as the author wrote it; unresolved here, because only a delivery needs the page.
@@ -138,39 +144,20 @@ def held_predicates(
     return evidence
 
 
-def matched_predicates(
+def silent_on_the_rest(
     target: RoutingTarget, facets: Mapping[str, frozenset[str]]
-) -> list[str] | None:
-    """`key:value` evidence when every declared predicate holds, else None."""
-    if not target.match:
-        return None
-    evidence = held_predicates(target, facets)
-    return evidence if len(evidence) == len(target.match) else None
+) -> bool:
+    """Whether the page carries no value for any declared key that it does not hold.
 
-
-#: The keys that say what a page IS. Only these can contradict a declaration;
-#: `tags` and `category` are open and multi-valued, so a page carrying other
-#: values than the declared ones has simply not said it belongs.
-IDENTITY_KEYS = ("type", "project")
-#: A layer type says where a page lives -- an Evidence sidecar is `type:
-#: source` -- not what it is about, so for contradiction it is silence.
-LAYER_TYPES = frozenset({"source"})
-
-
-def contradicts(target: RoutingTarget, facets: Mapping[str, frozenset[str]]) -> bool:
-    """Whether the page states an identity value the collection's `match` excludes.
-
-    Silence about a key is not a contradiction: a page with no `project` can
-    still route by coverage to a collection that declares one.
+    A page that states another project, category, type or tag has said that it is
+    something else; one that states nothing may have lost the field.
     """
-    for key in IDENTITY_KEYS:
-        allowed = target.match.get(key)
+    for key, allowed in target.match.items():
         stated = facets.get(key, frozenset())
-        if key == "type":
-            stated = stated - LAYER_TYPES
-        if allowed and stated and not stated & allowed:
-            return True
-    return False
+        other = stated - LAYER_TYPES if key == "type" else stated
+        if other and not stated & allowed:
+            return False
+    return True
 
 
 def _matches_type(value: str, kind: str) -> bool:
@@ -203,7 +190,8 @@ def _matches_type(value: str, kind: str) -> bool:
     return False
 
 
-def _strong(raw_terms: Sequence[str], target: RoutingTarget) -> bool:
+def _names_a_row(raw_terms: Sequence[str], target: RoutingTarget) -> bool:
+    """Whether a word is the key of one of the collection's rows, or has the form of one."""
     observed = {normalize_text(value) for value in target.natural_key_values}
     return any(
         normalize_text(value) in observed
@@ -213,11 +201,11 @@ def _strong(raw_terms: Sequence[str], target: RoutingTarget) -> bool:
 
 
 def _claim_document_frequency(
-    claim_sets: Sequence[frozenset[str]],
+    claim_sets: Iterable[frozenset[str]],
 ) -> Counter[str]:
     """Count how many of this call's targets declare each claim term.
 
-    The population is exactly the targets `route` was asked to choose among --
+    The population is exactly the targets `route_turn` was asked to choose among --
     the live set of active Records collections at call time. That is a real,
     per-call corpus statistic, not a fixed list: a term every collection
     declares says nothing about which one an observation belongs to, while a
@@ -239,48 +227,30 @@ def _distinctive_matched_terms(
     return frozenset(term for term in matched if frequency[term] <= ceiling)
 
 
-def _has_subject_signal(
-    raw_terms: Sequence[str],
-    target: RoutingTarget,
-    matched: frozenset[str],
-    frequency: Counter[str],
-    total_targets: int,
-) -> bool:
-    """Require a subject signal, not bare generic-term overlap, to route.
-
-    A signal is one of: a shared anchor (`_strong`'s natural-key match), the
-    observation naming the collection's own subject (its title), or matched
-    claim terms distinctive to this collection among the current routing
-    corpus. Terms most or all targets share carry none of these alone.
-    """
-    if _strong(raw_terms, target):
-        return True
-    if normalize_text(target.title) in normalize_terms(raw_terms):
-        return True
-    return bool(_distinctive_matched_terms(matched, frequency, total_targets))
-
-
 @dataclass(frozen=True, slots=True)
 class RoutingCorpus:
-    """Routing targets with each one's claims normalised and their frequency counted once.
+    """Routing targets with each one's claims normalised once.
 
-    `route` needs both for every observation it routes, and both depend only on
-    the targets. A caller that routes many observations against one set of
-    targets builds this once and passes it to `route` in place of the targets.
-    It iterates as its targets.
+    `route_page` needs the normalised claims for every page, and they depend
+    only on the targets. A caller that routes many pages against one set of
+    targets builds this once and passes it in place of the targets. It iterates
+    as its targets.
     """
 
     targets: tuple[RoutingTarget, ...]
     claims: tuple[frozenset[str], ...]
-    frequency: Counter[str]
+    declared: tuple[frozenset[str], ...]
 
     @classmethod
     def of(cls, targets: Iterable[RoutingTarget]) -> RoutingCorpus:
         if isinstance(targets, RoutingCorpus):
             return targets
         listed = tuple(targets)
-        claims = tuple(normalize_terms(target.claims) for target in listed)
-        return cls(listed, claims, _claim_document_frequency(claims))
+        return cls(
+            listed,
+            tuple(normalize_terms(target.claims) for target in listed),
+            tuple(normalize_terms(target.declared) for target in listed),
+        )
 
     def __iter__(self) -> Iterator[RoutingTarget]:
         return iter(self.targets)
@@ -289,104 +259,96 @@ class RoutingCorpus:
         return len(self.targets)
 
 
-def route(
+def route_page(
     terms: Iterable[str],
+    facets: Mapping[str, Iterable[object]] | None,
     targets: Iterable[RoutingTarget] | RoutingCorpus,
-    *,
-    facets: Mapping[str, Iterable[object]] | None = None,
 ) -> dict[str, object] | None:
-    """Return one strict claims winner with a subject signal, else stay silent.
+    """The one collection whose declaration a saved page satisfies, else None.
 
-    A collection whose `match` predicates all hold wins as `strong` before any
-    word coverage is counted. Several such collections rank by the number of
-    predicates held, then by coverage, and stay silent on a tie. Otherwise the
-    collections the page does not contradict compete by coverage; among them,
-    any that holds a declared predicate and is itself a valid word route (at the
-    coverage floor, with a subject signal) ranks ahead by predicates held, then
-    coverage. A partial declaration orders candidates and never makes a route
-    `strong`. With no such candidate, or no facets, the coverage route is unchanged.
+    A collection whose whole `match` holds wins as `strong`, with its
+    `matched_predicates`. Without one, a collection whose `match` the page holds
+    in part wins as `moderate`, when the page is silent about every other
+    declared key and shares `MIN_CLAIM_COVERAGE` words that the manifest itself
+    lists. Either way more predicates held rank first, then more shared claim
+    words, and a tie is silent. A collection that declares no `match` is never
+    named, so a page with no facets gets no route.
+    """
+    normalized = normalize_terms(str(value) for value in terms)
+    compounds = _compounds(normalized)
+    observed = normalize_match(facets)
+    whole: list[tuple[RoutingTarget, list[str], frozenset[str]]] = []
+    part: list[tuple[RoutingTarget, list[str], frozenset[str]]] = []
+    corpus = RoutingCorpus.of(targets)
+    for target, claims, declared in zip(
+        corpus.targets, corpus.claims, corpus.declared, strict=True
+    ):
+        held = held_predicates(target, observed)
+        if not held:
+            continue
+        matched = _matched_in(normalized, compounds, claims)
+        if len(held) == len(target.match):
+            whole.append((target, held, matched))
+        elif (
+            silent_on_the_rest(target, observed)
+            and len(_matched_in(normalized, compounds, declared)) >= MIN_CLAIM_COVERAGE
+        ):
+            part.append((target, held, matched))
+    ranked = sorted(
+        whole or part,
+        key=lambda row: (-len(row[1]), -len(row[2]), row[0].collection),
+    )
+    if not ranked:
+        return None
+    if len(ranked) > 1 and [len(value) for value in ranked[0][1:]] == [
+        len(value) for value in ranked[1][1:]
+    ]:
+        return None
+    target, held, matched = ranked[0]
+    return _advisory(target, matched, held if whole else None)
+
+
+def route_turn(
+    terms: Iterable[str], targets: Iterable[RoutingTarget]
+) -> dict[str, object] | None:
+    """The one collection whose claims a turn's words cover most, else None.
+
+    The winner needs `MIN_CLAIM_COVERAGE` words, no tie, and a subject signal:
+    a row's key or the collection's title in the turn, or a matched word that
+    few of these collections claim.
     """
     raw_terms = [str(value) for value in terms]
     normalized = normalize_terms(raw_terms)
     compounds = _compounds(normalized)
-    corpus = RoutingCorpus.of(targets)
-    target_claims = list(zip(corpus.targets, corpus.claims, strict=True))
-    observed = normalize_match(facets)
-    declared = sorted(
-        (
-            (
-                len(evidence),
-                len(_matched_in(normalized, compounds, claims)),
-                target.collection,
-                target,
-                evidence,
-            )
-            for target, claims in target_claims
-            if (evidence := matched_predicates(target, observed)) is not None
-        ),
-        key=lambda row: (-row[0], -row[1], row[2]),
-    )
-    if declared:
-        if len(declared) > 1 and declared[0][:2] == declared[1][:2]:
-            return None
-        _held, _coverage, _name, target, evidence = declared[0]
-        return {
-            "collection": target.collection,
-            "title": target.title,
-            "matched_terms": sorted(
-                matched_claims(normalized, normalize_terms(target.claims))
-            )[:MAX_MATCHED_TERMS],
-            "matched_predicates": evidence,
-            "natural_key": list(target.natural_key),
-            "strength": "strong",
-        }
-    # Distinctiveness is judged against every target, contradicted or not, so
-    # excluding a collection never makes a shared term look rarer than it is.
-    frequency = corpus.frequency
-    total_targets = len(target_claims)
-    open_targets = [
-        (target, claims, _matched_in(normalized, compounds, claims))
-        for target, claims in target_claims
-        if not contradicts(target, observed)
-    ]
-    # A partly held declaration outranks words only when its collection is itself
-    # a valid word route: coverage at the floor and a subject signal.
-    partial = sorted(
-        (
-            (len(held), len(matched), target.collection, target, matched)
-            for target, _claims, matched in open_targets
-            if (held := held_predicates(target, observed))
-            and len(matched) >= MIN_CLAIM_COVERAGE
-            and _has_subject_signal(raw_terms, target, matched, frequency, total_targets)
-        ),
-        key=lambda row: (-row[0], -row[1], row[2]),
-    )
-    if partial:
-        if len(partial) > 1 and partial[0][:2] == partial[1][:2]:
-            return None
-        return _coverage_route(raw_terms, partial[0][3], partial[0][4])
+    claimed = [(target, normalize_terms(target.claims)) for target in targets]
     ranked = sorted(
-        ((len(matched), target.collection, target, matched) for target, _claims, matched in open_targets),
-        key=lambda row: (-row[0], row[1]),
+        ((target, _matched_in(normalized, compounds, claims)) for target, claims in claimed),
+        key=lambda row: (-len(row[1]), row[0].collection),
     )
-    if not ranked or ranked[0][0] < MIN_CLAIM_COVERAGE:
+    if not ranked or len(ranked[0][1]) < MIN_CLAIM_COVERAGE:
         return None
-    if len(ranked) > 1 and ranked[0][0] == ranked[1][0]:
+    if len(ranked) > 1 and len(ranked[0][1]) == len(ranked[1][1]):
         return None
-    _, _, target, matched = ranked[0]
-    if not _has_subject_signal(raw_terms, target, matched, frequency, total_targets):
+    target, matched = ranked[0]
+    frequency = _claim_document_frequency(claims for _target, claims in claimed)
+    if not (
+        _names_a_row(raw_terms, target)
+        or normalize_text(target.title) in normalized
+        or _distinctive_matched_terms(matched, frequency, len(claimed))
+    ):
         return None
-    return _coverage_route(raw_terms, target, matched)
+    return _advisory(target, matched, None)
 
 
-def _coverage_route(
-    raw_terms: Sequence[str], target: RoutingTarget, matched: frozenset[str]
+def _advisory(
+    target: RoutingTarget, matched: frozenset[str], predicates: list[str] | None
 ) -> dict[str, object]:
-    """A route by shared words: `strong` only on a natural-key anchor, never on a partial match."""
+    """One route; only a whole declaration is `strong` and carries its predicates."""
     return {
         "collection": target.collection,
         "title": target.title,
         "matched_terms": sorted(matched)[:MAX_MATCHED_TERMS],
+        **({"matched_predicates": predicates} if predicates is not None else {}),
         "natural_key": list(target.natural_key),
-        "strength": "strong" if _strong(raw_terms, target) else "moderate",
+        "strength": "strong" if predicates is not None else "moderate",
     }

@@ -207,6 +207,30 @@ def test_the_capture_policy_comes_first(
     assert context.index("Capture is explicit-only.") < context.index("Depot Ledger")
 
 
+@pytest.mark.parametrize("pasted", ["", "log line\n" * 8000], ids=["short", "over-64KiB"])
+def test_a_checkpoint_binding_keeps_the_session_context_the_prompt_hook_serves(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, pasted: str
+) -> None:
+    """Installing the checkpoint binding replaces the prompt hook's entry; it must not drop the map or the policy,
+    also when the person pastes a long log into the prompt."""
+    _serve(monkeypatch, _packet(capture_policy={"say": "Capture is explicit-only."}))
+    event = {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": SUBJECT + "\n" + pasted,
+        "prompt_id": "prompt-one",
+        "session_id": SESSION,
+        "cwd": str(Path.home()),
+    }
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event)))
+    argv = ["--client", "claude", "--hook-home", str(tmp_path / "hook-home"), "--activation-mode", "mcp"]
+    assert hook.main([*argv, "--refresh-event", "UserPromptSubmit"]) == 0
+
+    context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+
+    assert "Capture is explicit-only." in context
+    assert "Depot Ledger" in context
+
+
 def _state_files(tmp_path: Path) -> list[str]:
     token = hook.activation_token_path(tmp_path / "hook-home", "claude", SESSION)
     return sorted(path.name for path in token.parent.glob(f"{token.stem}.*")) if token.parent.is_dir() else []
@@ -794,7 +818,7 @@ def test_a_long_skills_list_keeps_the_goals_in_view_within_the_client_cap(
     # A lower cap stands in for a vault whose real listing is longer than the hook's own skills bound; the agenda
     # stays shown while the skills give way, so the skills must not refill the room it takes.
     monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 3000)
-    monkeypatch.setattr(hook, "_format_agenda_block", lambda block, room, follow_up_room=0: "- agenda: " + "x" * 890)
+    monkeypatch.setattr(hook, "_format_agenda_block", lambda block, room, follow_up_chars=0: "- agenda: " + "x" * 890)
 
     started = _session_start(monkeypatch, capsys)
     prompt_context = _prompt(monkeypatch, capsys)

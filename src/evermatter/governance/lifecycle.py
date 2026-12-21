@@ -720,8 +720,14 @@ def _unresolved_identity(
     manifest_digest: str,
     prior_digest: str,
     target_digest: str,
+    records: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str] | None:
-    records = receipts.event_records(vault_root)
+    """The unfinished intent of this exact operation, as ``(event_id, nonce)``, or None.
+
+    ``records`` is the receipt history when the caller already read it.
+    """
+    if records is None:
+        records = receipts.event_records(vault_root)
     terminals = {
         str(item.get("causation_id"))
         for item in records
@@ -1597,26 +1603,30 @@ def begin_recovery(
     manifest_digest = _digest(_manifest_descriptor(manifest, residue_paths))
     prior = _digest(_placement_descriptor(manifest, "recovery_prior"))
     target = _digest(_placement_descriptor(manifest, "recovery_target"))
-    def unresolved_identity() -> tuple[str, str] | None:
+    def unresolved_identity(records: list[dict[str, Any]] | None = None) -> tuple[str, str] | None:
         return _unresolved_identity(
             vault_root,
             operation="governed_recovery",
             manifest_digest=manifest_digest,
             prior_digest=prior,
             target_digest=target,
+            records=records,
         )
 
     overlapping = [
         (path, marker) for path, marker in staged_recoveries(vault_root)
         if _paths_overlap(str(marker.get("trash_root") or ""), trash_rel)
     ]
-    # Read the receipt history here only when a staged recovery overlaps this item.
-    unresolved = unresolved_identity() if overlapping else None
+    # Read the receipt history here only when a staged recovery overlaps this item, and only once: the identity
+    # lookup, the marker checks and the pending-deletion settle below all read this copy.
+    records = _records(vault_root) if overlapping else None
+    unresolved = unresolved_identity(records) if overlapping else None
     # One staged recovery owns an item. Close every other interrupted recovery of this item, or of a folder that
     # holds it or that it holds, whose item never left the trash; keep only the one whose intent this request
     # reuses. A retry that stood on a closed one's guard would leave it staged, and its paths hidden, for good.
     # The decision is by intent, not by destination: a marker whose intent already ended is never reused.
-    records = _records(vault_root) if overlapping else []
+    # Closing is safe only because a store-mode recovery stages and commits on the store thread, which holds the
+    # vault mutation boundary: no other recovery stages between the scan above and these aborts.
     for path, marker in overlapping:
         if unresolved is not None and marker.get("event_id") == unresolved[0]:
             continue
@@ -1641,7 +1651,9 @@ def begin_recovery(
     if settle_pending and tombstone_marker is not None and tombstone_marker.get("state") == "pending":
         # Restoration destroys the trash placement that proves deletion. Settle it while we still can.
         assert tombstone_path is not None
-        records = _records(vault_root)
+        # The aborts above end only recovery intents, which the deletion's checks below never read.
+        if records is None:
+            records = _records(vault_root)
         deleted = _operation_from_marker(vault_root, tombstone_path, tombstone_marker)
         if (
             deleted is None
@@ -2028,6 +2040,8 @@ def finish_recovery(
 def abort_recovery(operation: LifecycleOperation) -> None:
     if not operation.governed:
         return
+    # Not `_abort_staged_recovery`: this intent is always ended through `abort_event`, which also repairs a durable
+    # terminal that lost its head, and which refuses a committed one; that helper skips an intent with a terminal.
     if classify_recovery(operation, require_indexes=False) == operation.prior_digest:
         receipts.abort_event(operation.vault_root, str(operation.event_id), outcome="not_restored")
         if operation.marker_path is not None:

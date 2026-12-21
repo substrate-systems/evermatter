@@ -2799,7 +2799,7 @@ def guard_present(vault: Path, marker: dict[str, Any]) -> bool:
 
     root = markers(vault)
     try:
-        (root / f"{marker['event_id']}.json").stat()
+        lifecycle._guard_path(root, marker["event_id"], "deletion").stat()
         return True
     except FileNotFoundError:
         pass

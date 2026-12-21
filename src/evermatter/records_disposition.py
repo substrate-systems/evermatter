@@ -2,9 +2,9 @@
 
 A `records_routing` advisory used to be passive: it named a collection and left
 the rest to an agent that, measured on a live vault, ignored it. For the case
-that matters most -- a new observation routed STRONG into a Records collection,
-by the collection's own declaration or as a failure-shaped note -- the advisory
-now carries a `disposition` chosen by the effective capture prominence:
+that matters most -- a new observation that satisfies a Records collection's
+whole declaration, proved by the route's `matched_predicates` -- the advisory
+carries a `disposition` chosen by the effective capture prominence:
 
 - `maximal`  -> `file`: a ready Records append call, fields filled
   from the note where the manifest's fields map and the note cited in
@@ -29,8 +29,8 @@ recur it into its own item, or ask twice.
 The runtime never appends. Appending is `proactive_capture` and belongs to the
 agent under the served capture disposition, through the same Records command
 path, writer lease and validation as any other append; the payload only saves
-the agent from composing it. Moderate routes, and strong routes that no declaration
-produced for a note that is not failure-shaped, keep the plain advisory.
+the agent from composing it. A route from a part of a declaration keeps the plain
+advisory.
 
 The call is stored in the grouped form and spelled for the surface that serves it
 (`capabilities.active_spell_call`): the payload key is the tool the host can call, and
@@ -57,11 +57,6 @@ from .collection_store.preview import canonical_read, selected_writer
 
 log = logging.getLogger(__name__)
 
-#: Folded type/category values that make an observation failure-shaped. C4/C6 old
-#: debt, kept only for strong routes no `claims.match` declaration produced.
-FAILURE_SHAPES = frozenset(  # PROVISIONAL
-    {"bug", "defect", "error", "failure", "incident", "outage", "regression"}
-)
 #: A symptom overlap is a recurrence when the observation and an item share at
 #: least this many folded terms and this Jaccard similarity.
 RECURRENCE_MIN_SHARED = 3  # PROVISIONAL
@@ -390,24 +385,18 @@ def disposition(
     level: str,
     created: bool = True,
 ) -> dict[str, Any] | None:
-    """Fields to add to a strong `records_routing`; None otherwise.
+    """Fields to add to a `records_routing` that a whole declaration produced; None otherwise.
 
-    A route that a full `claims.match` declaration produced (it carries
-    `matched_predicates`) is acted on whatever the note's type words; any other
-    strong route is acted on only for a failure-shaped note. A disposition the
+    `matched_predicates` is the proof that the page satisfies all of
+    `claims.match`; `strength` alone never permits an action. A disposition the
     compact terminal could not carry (an over-long question or payload) is
     dropped on its own, before anything is marked asked, so the plain advisory
     still reaches the agent.
     """
-    from . import collection_claims, due_state, memory_refs, semantic_writes
+    from . import due_state, memory_refs
 
-    if routing.get("strength") != "strong":
-        return None
     if not routing.get("matched_predicates"):
-        facets = collection_claims.normalize_match(semantic_writes._records_routing_facets(state))
-        shapes = facets.get("type", frozenset()) | facets.get("category", frozenset())
-        if not shapes & FAILURE_SHAPES:
-            return None
+        return None
     collection = str(routing.get("collection") or "")
     manifest = due_state._load_manifest(Path(vault_root), collection) if collection else None
     if manifest is None:

@@ -1676,7 +1676,7 @@ def task_candidates(
                 if targets is None:
                     # A collection the turn routes to is a lead; an unread manifest index is a failed lane, not no route.
                     missing.append({"role": "task_context", "reason": "lane_failed"})
-                route = collection_claims.route(working_set_index.terms_of(query), targets or ())
+                route = collection_claims.route_turn(working_set_index.terms_of(query), targets or ())
             if route is not None:
                 path = str(route["collection"])
                 add(path, origin)

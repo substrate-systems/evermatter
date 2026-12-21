@@ -1,5 +1,9 @@
 {
-  "description": "automate-cloud-releases D2: the chart and controller build inputs. A release that changes a matching path since the platform Deployment's release waits for a platform upgrade. Globs use fnmatch, where * also matches /.",
-  "include": ["infra/helm/platform/*", "infra/cellctl/*"],
-  "exclude": ["*.md", "infra/cellctl/tests/*"]
+  "description": "automate-cloud-releases D2: the chart and controller build inputs, which include the repository files that the controller image copies (infra/cellctl/Dockerfile). A release that changes a matching path since the platform Deployment's release waits for a platform upgrade. Globs use fnmatch, where * also matches /. A lock in runtime_locks (path to its project package) counts only when the packages that project installs without its dev groups change.",
+  "include": [
+    "infra/helm/platform/*", "infra/cellctl/*",
+    "infra/key-custodian/src/keycustodian/*", "infra/key-custodian/pyproject.toml", "src/evermatter/vocabulary/packs/core/link-providers.yaml", "LICENSE"
+  ],
+  "exclude": ["*.md", "infra/cellctl/tests/*"],
+  "runtime_locks": {"infra/cellctl/uv.lock": "exomem-cellctl"}
 }
