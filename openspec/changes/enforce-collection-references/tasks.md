@@ -6,16 +6,19 @@
 
 ## 2. Reference integrity
 
-- [ ] 2.1 Red: `unique` (normalised value, unresolved value, hidden row, warming index, revise over duplicates) and `on_retract` (authority, retract and natural-key update refused, unreadable referrers unnamed).
-- [ ] 2.2 Implement in `structured_collections.py`, `collection_store/writer.py` and `record_governance.py`.
+- [ ] 2.1 Red, at the tool boundary: `unique` (stored match, derived-ref match, readable-row match, a withheld parent tells nothing, refusal names the row, every covered write including `bulk_upsert`, import and revival, warm-up refused as retryable, revise over duplicates) and `on_retract` (write authority, retract refused, re-key refused only while a key-form referrer exists, warm-up refused, inverse-read hiding with "others" and its repair).
+- [ ] 2.2 Implement in `structured_collections.py`, `collection_store/writer.py` (including `retract_record`), `collection_store/bulk_inputs.py` and `collection_store/reference_index.py`.
 
 ## 3. A typed path as one SQL join
 
-- [ ] 3.1 Red, then implement: a typed filter, select or order through a declared reference runs as one SQL join under the caller's view (Kleene NULLs for an unresolved hop, `combined` from one aggregate, keyset continuation), analytics row pages on the join path, and a QUERY_TIMEOUT or analytics-select refusal that names the route that works; measure a synthetic vault of invented collections before and after.
+- [x] 3.1 A row page's filter, select or order through an indexed single-valued reference runs as one SQL join with the scan's answers (commits 7948819ffc, 145a6d83d6; tests/test_collection_row_reference_joins.py).
+- [ ] 3.2 Charge the page's followed values once, not again when the page resolves.
+- [ ] 3.3 Push the filter's base-only conjuncts into the join's WHERE, then let the timeout repair name a narrower base filter.
+- [ ] 3.4 Measure page time before and after on a synthetic vault of invented collections; keep the numbers as private evidence. The release waits on a gain.
 
 ## 4. Who refers to a row
 
-- [ ] 4.1 Red, then implement `referred_by` on a row read: readable referrers with counts, an unreadable referrer adds nothing, `counting` while the index warms, a bounded list.
+- [ ] 4.1 Red, then implement `referred_by` on a single-row read: inverse-read conditions, readable counts, `at_least` past the bound, `counting` while warming, a bounded list.
 
 ## 5. Carried from make-collections-relational's review
 
@@ -25,5 +28,5 @@
 
 ## 6. Delivery
 
-- [ ] 6.1 Run the scoped suites, the strict OpenSpec gate and the privacy gate; open the PR; independent review; merge.
+- [ ] 6.1 Add a user note. Run the scoped suites, the strict OpenSpec gate and the privacy gate; open the PR; independent review; merge.
 - [ ] 6.2 Release through the ordinary path, then archive this change.

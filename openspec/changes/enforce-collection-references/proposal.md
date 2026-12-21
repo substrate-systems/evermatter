@@ -6,22 +6,23 @@ A reference between Records collections is always soft. An owner cannot declare 
 
 A child whose natural key is its reference field holds at most one row for each stored value of that field. A canonical row ref and the parent's key string are two stored values that name one parent, so two child rows can still name one parent.
 
-A filter, select or ordering through a reference runs on the base-row path, row by row, within the row-visit budget. Governed SQL already joins a child to its parent, so a typed query could run the same path as one join.
+A filter, select or ordering through a reference runs on the base-row path, with a Python lookup per base row. Governed SQL already joins a child to its parent, so a typed row page can run the same path as one join and spend its time on the matching rows; it stays within the same row-visit budget.
 
 This change was split from `make-collections-relational`, so that silent-path references, measurement units and saved SQL views ship without waiting on it.
 
 ## Decision
 
 1. Reference integrity is opt-in per reference: `unique` for one-to-one, and `on_retract: "refuse"` to protect a row that others depend on. The default stays a warning.
-2. A typed path through a single-valued reference may run as one SQL join that gives the same answer as the base-row path.
+2. A typed row page with no aggregate, through a single-valued reference, may run as one SQL join that gives the same answer and visit charge as the base-row path.
 3. A row read names the collections that refer to the row, with a count, so a reader finds a row's children without knowing the schema.
 
 ## What Changes
 
-- **`unique` on a reference.** At most one current row holds a given normalised value. A row ref and a key string that name one parent conflict.
-- **`on_retract: "refuse"` on a reference.** A retract of a target row that current rows resolve to is refused, and so is an update of that row's natural-key value. Declaring it needs write authority on the target collection.
+- **`unique` on a reference.** At most one current row holds a given value. A key string and the row ref derived from it conflict; no target row the writer cannot read is consulted.
+- **`on_retract: "refuse"` on a reference.** A retract of a target row that current rows resolve to is refused, and so is a re-key while a referrer holds the old key. Declaring it needs write authority on the target collection. The refusal names only what the writer could read as an inverse.
 - **`referred_by` on a row read.** Each readable referring collection, its field and its count of readable referring rows; an unreadable referrer adds nothing.
-- **A path through a reference as one SQL join.** A typed filter, select or ordering through a single-valued reference may run as one join under the caller's own admission. This modifies the canonical rule that a path runs "not as SQL joins".
+- **A path through a reference as one SQL join.** A typed row page's filter, select or ordering through a single-valued reference may run as one join under the caller's own admission. Every aggregate stays on the row scan. This modifies the canonical rule that a path runs "not as SQL joins".
+- **Carried from `make-collections-relational`'s review.** Saved-view withholding decided on the resolved manifest path; one release point for every egress of manifest text; a stronger recall test.
 
 ## Capabilities
 
@@ -30,5 +31,5 @@ This change was split from `make-collections-relational`, so that silent-path re
 
 ## Impact
 
-- Code: `structured_collections.py`, `collection_store/writer.py`, `record_governance.py`, and the typed query path in `query_engine`.
-- Ordering: the build starts after `make-collections-relational` merges, on top of it.
+- Code: `structured_collections.py` (declarations), `collection_store/writer.py` (writes, revival and `retract_record`), `collection_store/bulk_inputs.py` (bulk and import), `collection_store/reference_index.py`, the row read in `records.py`, and the typed query path in `query_engine`. No tool schema changes: the options ride the existing manifest `references` of a create or revise.
+- Ordering: the join is built on this branch. Integrity, `referred_by` and the carried items build after `make-collections-relational` merges, on top of it.
