@@ -1031,6 +1031,9 @@ def dispatch(
         if sql_view is not None:
             # A SQL view is a relation of governed SQL, so it runs as the statement that selects all of it.
             return True, sql_views.run_named(writer, _manifest.collection_id, sql_view, args, production=binding[2])
+        if "limit" in args:
+            # Only a SQL view takes `limit`; a JSON view pages at the limit its own query declares.
+            raise _collections.CollectionError("INVALID_RECORD_ARGUMENTS", _collections.JSON_VIEW_LIMIT)
         definition = view.definition
         raw_view_query = definition.get("query") if isinstance(definition, Mapping) else None
         if isinstance(raw_view_query, Mapping) and "version" in raw_view_query:

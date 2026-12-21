@@ -4413,6 +4413,16 @@ def mint_flat_continuation(
     return _encode_continuation(payload)
 
 
+def resume_point(continuation: str, *, collection_id: str, fingerprint: str) -> tuple[int, str]:
+    """The offset and snapshot of a continuation that `mint_flat_continuation` issued for this query of this
+    collection; any other is refused."""
+    token = _decode_continuation(continuation)
+    if (token.get("collection_id") != collection_id or not isinstance(token.get("snapshot"), str)
+            or not _continuation_query_matches(token.get("query"), flat_cursor_query(fingerprint))):
+        raise collections.CollectionError("INVALID_RECORD_CONTINUATION", "continuation does not match query")
+    return token["offset"], token["snapshot"]
+
+
 def flat_resume(continuation: str | None) -> record_page.FragmentRequest | None:
     """The fragment progress a flat continuation carries, or None when it resumes at a row boundary."""
     if not continuation:

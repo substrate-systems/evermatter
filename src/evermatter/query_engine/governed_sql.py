@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import difflib
 import functools
+import hashlib
 import json
 import sqlite3
 from bisect import bisect_right
@@ -778,8 +779,12 @@ def _invalid(error: Exception, found: Catalogue) -> Refusal:
 # --- The call ---------------------------------------------------------------------------------------------------
 
 
-def run(writer, raw, *, production: bool) -> dict:
-    """Answer one SQL request: describe, or compose, preview, dry-run, explain or execute a statement."""
+def run(writer, raw, *, production: bool, paged: bool = False) -> dict:
+    """Answer one SQL request: describe, or compose, preview, dry-run, explain or execute a statement.
+
+    ``paged`` adds ``read_state``, the state of every collection the statement read, taken in the same snapshot as
+    the rows, so a continuation can tell that the rows under its pages moved.
+    """
     from ..record_governance import LINKS_WITHOUT_PAGE_MAX_BYTES, LinkText, links_without_page
 
     if (error := availability_error()) is not None:
@@ -812,7 +817,8 @@ def run(writer, raw, *, production: bool) -> dict:
                 if request.describe is not None:
                     return describe(session, names, request.describe, deadline)
                 found = discover(names, request.statement, worker)
-                head = {"mode": request.mode, "execution_profile": limits.profile, "bounds": limits.bounds()}
+                head = {"mode": request.mode, "execution_profile": limits.profile, "bounds": limits.bounds(),
+                        **({"read_state": _read_state(session, found, names)} if paged else {})}
                 if request.mode == "compose":
                     return {**head, "columns": "unknown" if found.shape is None else found.shape,
                             "sources": _sources(found)}
@@ -998,6 +1004,17 @@ def _statement(worker: sql_worker.Worker, sandbox, names: Catalogue, found: Disc
             raise _program_too_large(names.views)
         raise sql_worker.refusal_of(reply["refusal"], limits.profile)
     return reply["answer"]
+
+
+def _read_state(session, found: Discovery, names: Catalogue) -> str:
+    """A digest of the generation and audit head of every collection ``found`` reads and of every host of a saved
+    view it ran: a committed write to one of them, a revise of a view's statement included, changes it."""
+    ids = sorted({*found.needs, *(host for host, _name in names.read_views)})
+    marks = ",".join("?" * len(ids))
+    rows = session.connection.execute(
+        f"SELECT collection_id, generation, audit_head FROM collections WHERE collection_id IN ({marks}) "  # noqa: S608 - placeholders only
+        "ORDER BY collection_id", ids).fetchall()
+    return hashlib.sha256(json.dumps([list(row) for row in rows]).encode()).hexdigest()
 
 
 def _sources(found: Discovery, copied: dict | None = None) -> list[dict]:

@@ -3041,6 +3041,11 @@ def resolve_saved_view(
     )
 
 
+#: The refusal of `limit` beside a JSON view: only a SQL view run by name takes it.
+JSON_VIEW_LIMIT = ("view excludes shaping fields: limit; a JSON view pages with continuation at the limit its own "
+                   "query sets, and only a SQL view takes limit")
+
+
 def saved_view_not_found() -> CollectionError:
     """The reply for a saved view the caller cannot read, the same as for one that does not exist."""
     return CollectionError("SAVED_VIEW_NOT_FOUND", "saved view was not found")

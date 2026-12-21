@@ -128,6 +128,25 @@ def test_a_percentage_view_is_saved_and_selected_by_title_alias_and_name(bakery)
     assert (by_name["rows"], by_name["columns"]) == (expected, by_title["columns"])
 
 
+def test_a_view_run_by_name_pages_like_any_other_query(bakery):
+    """A view over a growing collection must read a page at a time, and a page over moved rows must not skip one."""
+    save(bakery, "yield", YIELD)
+    first = call(bakery, action="query", collection="Batches", view="yield", limit=1)
+    assert (first["rows"], first["has_more"]) == ([["b1", 2.0]], True)
+    second = call(bakery, action="query", collection="Batches", view="yield", limit=1,
+                  continuation=first["continuation"])
+    assert (second["rows"], second["has_more"], second.get("continuation")) == ([["b2", 2.5]], False, None)
+    row(bakery, BATCHES, "00000000-0000-4000-8000-0000000000e3", {"code": "a0", "flour": 100, "salt": 1})
+    error = refused(call, bakery, action="query", collection="Batches", view="yield", limit=1,
+                    continuation=first["continuation"])
+    assert error["code"] == "STALE_RECORD_SNAPSHOT"
+    # A JSON view pages at its own limit, so a limit beside one is refused by name rather than run as a bad query.
+    text = bakery.manifest_text(BATCHES)[1]
+    revise(bakery, BATCHES, text.replace('views: {"yield"', 'views: {"codes": {"query": {"columns": ["code"]}}, "yield"'))
+    error = refused(call, bakery, action="query", collection="Batches", view="codes", limit=1)
+    assert error["code"] == "INVALID_RECORD_ARGUMENTS" and "only a SQL view takes limit" in error["message"]
+
+
 def test_a_body_that_names_a_relation_by_title_is_refused_with_its_alias(bakery):
     """A title can be renamed under the view, so the save must send the agent to the alias instead."""
     error = refused(save, bakery, "yield", "SELECT code FROM Batches")

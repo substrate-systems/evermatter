@@ -358,22 +358,45 @@ def named(manifest, name: object) -> str | None:
 
 
 def run_named(writer, collection_id: str, name: str, args, *, production: bool) -> dict:
-    """`query_records` with `options.view` naming a SQL view: the reply of ``SELECT * FROM "<name>@ref:<id>"``.
+    """`query_records` with `options.view` naming a SQL view: the reply of ``SELECT * FROM "<name>@ref:<id>"``, a page
+    of at most ``limit`` rows, with a ``continuation`` when more follow.
 
     A view this caller cannot run gets the reply for a view that does not exist, as a JSON view's name does.
     """
+    from .. import record_formats
     from ..structured_collections import CollectionError, saved_view_not_found
     from . import governed_sql
 
-    extras = sorted(set(args) - {"collection", "view"})
+    extras = sorted(set(args) - {"collection", "view", "limit", "continuation"})
     if extras:
-        raise CollectionError("QUERY_ARGUMENT_CONFLICT", "a saved SQL view takes no other query argument: "
+        raise CollectionError("QUERY_ARGUMENT_CONFLICT", "a saved SQL view takes only limit and continuation beside it: "
                               f"remove {', '.join(extras)}, or select from the view in a SQL statement")
     statement = f"SELECT * FROM {sql_policy.quote(relation(name, collection_id))}"
+    limit, after = args.get("limit"), args.get("continuation")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise CollectionError("INVALID_RECORD_QUERY", "limit is a whole number of rows, at least 1")
+    limit = governed_sql.ROW_CAP if limit is None else limit
+    fingerprint = f"sql-view:{name}"
+    offset, snapshot = (0, None) if after is None else record_formats.resume_point(
+        after, collection_id=collection_id, fingerprint=fingerprint)
+    # One row past the page tells whether another page follows. A view without ORDER BY pages in the order its
+    # relations are copied, which is the same for the same rows.
+    paged = f"{statement} LIMIT {limit + 1} OFFSET {offset}"
     try:
-        return governed_sql.run(writer, {"version": 1, "sql": statement}, production=production)
+        reply = governed_sql.run(writer, {"version": 1, "sql": paged}, production=production, paged=True)
     except governed_sql.UnknownView as unknown:
         raise saved_view_not_found() from unknown
+    state = reply.pop("read_state")
+    if snapshot is not None and snapshot != state:
+        # An offset over rows that moved would skip or repeat a row, and the page would still look whole.
+        raise CollectionError("STALE_RECORD_SNAPSHOT", "a collection the view reads changed after the first page; "
+                              "run the view again from its first page")
+    rows = reply["rows"][:limit]
+    more = reply["has_more"] or len(reply["rows"]) > limit
+    reply = {**reply, "rows": rows, "returned": len(rows), "has_more": more}
+    if more:
+        reply["continuation"] = record_formats.mint_flat_continuation(collection_id, state, fingerprint, offset + len(rows))
+    return reply
 
 
 def inspection(root, operation, manifest) -> list[dict[str, Any]]:

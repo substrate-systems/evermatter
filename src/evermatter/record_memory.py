@@ -147,7 +147,7 @@ def record_memory(
         manifest_text: Complete proposed manifest text for validate or create.
         why: Concise audit reason for create, append, update, or discard.
         scaffold: Create an initial canonical source for create; defaults to true.
-        view: Saved query view for query; cannot be combined with inline shaping.
+        view: Saved query view for query; takes continuation, a SQL view also limit, and no inline shaping.
         filters: Query predicates.
         columns: Query columns.
         sort_by: Query sort column.
@@ -382,6 +382,9 @@ def record_memory(
             result = {**result, "conversions": list(conversions)}
         if selected:
             return _name_unapplied_rows(structured_collections.note_assigned_id(result, action, assigned_id))
+        if action == "query" and view is not None and limit is not None:
+            # A file collection holds no SQL view, the only kind that takes `limit`.
+            _invalid_arguments(structured_collections.JSON_VIEW_LIMIT)
         if action == "find_title":
             from .collection_store import title_lookup
 
@@ -1510,8 +1513,9 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
             repair,
             details=Finding("QUERY_ARGUMENT_CONFLICT", "query", "one query grammar", tuple(legacy), repair).as_dict(),
         )
-    if action == "query" and values["view"] is not None and supplied & _QUERY_SHAPING_FIELDS:
-        offending = sorted(supplied & _QUERY_SHAPING_FIELDS)
+    # A SQL view pages with `limit`, and the store, which knows the view's kind, refuses it for a JSON view.
+    if action == "query" and values["view"] is not None and supplied & (_QUERY_SHAPING_FIELDS - {"limit"}):
+        offending = sorted(supplied & (_QUERY_SHAPING_FIELDS - {"limit"}))
         _invalid_arguments("view excludes shaping fields: " + ", ".join(offending))
     if action == "query" and values["expand_children"] is True and values["expand_child"] is not None:
         _invalid_arguments("expand_children and expand_child are mutually exclusive")
