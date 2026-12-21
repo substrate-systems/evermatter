@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import urllib.parse
 from collections.abc import Mapping
 from typing import Any
@@ -22,6 +23,11 @@ DELIVERED, RETRY_LATER, FAILED = "delivered", "retry_later", "failed"
 MAX_TEXT_CHARS = 2000
 #: The longest import link reported as delivered; a usable link is far shorter.
 MAX_LINK_CHARS = 2048
+#: The most names a list-valued track key carries, such as a track's artists.
+MAX_NAMES = 50
+#: A link's host and optional port, as DNS spells them. `urlsplit` keeps a backslash, `%2f` or U+2028 inside the host,
+#: and a browser opens the part before it, so the shape is checked before the host is compared.
+_NETLOC = re.compile(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?")  # nosemgrep: ep-word-search -- a DNS host format
 
 
 def _refuse(code: str, message: str, remediation: str, **details: Any) -> OpError:
@@ -33,7 +39,7 @@ def _text(value: Any, name: str, *, required: bool) -> str | None:
         return None
     if type(value) is not str or not value.strip() or len(value) > MAX_TEXT_CHARS:
         raise _refuse("INVALID_ARGUMENT", f"{name} is text of up to {MAX_TEXT_CHARS} characters",
-                      f"Send {name} as plain text.")
+                      f"Send {name} as text of 1 to {MAX_TEXT_CHARS} characters.")
     return value.strip()
 
 
@@ -65,19 +71,26 @@ def _items(row: connected_sources.Provider, rows: Any) -> list[dict[str, Any]]:
             raise _refuse("INVALID_ARGUMENT", f"track {index} needs a title and only these keys: "
                           f"{', '.join(row.item_keys)}", "Give every track its title; drop any other key.",
                           index=index)
-        items.append({name: _value(value, name, index) for name, value in track.items() if value is not None})
+        # The title is the one key the destination schema requires, and the check above holds it to text.
+        items.append({name: _value(value, f"track {index} {name}", index, names=name != "title")
+                      for name, value in track.items() if value is not None})
     return items
 
 
-def _value(value: Any, name: str, index: int) -> str | list[str]:
-    # Every track key is text, except a list of names: what a destination can match, never a number or a mapping.
-    if type(value) is str and len(value) <= MAX_TEXT_CHARS:
-        return value
-    if type(value) is list and len(value) <= 50 and all(type(part) is str and len(part) <= MAX_TEXT_CHARS
-                                                        for part in value):
-        return value
-    raise _refuse("INVALID_ARGUMENT", f"track {index} {name} is text of up to {MAX_TEXT_CHARS} characters, or a list "
-                  "of up to 50 such names", f"Send {name} as plain text.", index=index)
+def _value(value: Any, field: str, index: int, *, names: bool) -> str | list[str]:
+    """A track value: text, or for a key that `names` allows, a list of names; never a number or a mapping."""
+    parts = value if names and type(value) is list else [value]
+    if any(type(part) is not str for part in parts):
+        shape = "text, or a list of names that are each text" if names else "text"
+        raise _refuse("INVALID_ARGUMENT", f"{field} is {shape}", f"Send {field} as {shape}.", index=index)
+    if len(parts) > MAX_NAMES:
+        raise _refuse("INVALID_ARGUMENT", f"{field} lists {len(parts)} names; the most is {MAX_NAMES}",
+                      f"Keep at most {MAX_NAMES} names in {field}.", index=index)
+    if any(len(part) > MAX_TEXT_CHARS for part in parts):
+        raise _refuse("INVALID_ARGUMENT", f"{field} holds text longer than {MAX_TEXT_CHARS} characters",
+                      f"Shorten {field} to at most {MAX_TEXT_CHARS} characters"
+                      f"{' per name' if parts is value else ''}.", index=index)
+    return value
 
 
 def _usable(link: Any, row: connected_sources.Provider) -> bool:
@@ -87,7 +100,8 @@ def _usable(link: Any, row: connected_sources.Provider) -> bool:
         return False
     parsed = urllib.parse.urlsplit(link)
     host = parsed.hostname or ""
-    return (parsed.scheme == "https" and parsed.username is None and parsed.password is None
+    # The netloc shape also refuses user information, which needs an `@`.
+    return (parsed.scheme == "https" and _NETLOC.fullmatch(parsed.netloc) is not None
             and (host == row.host or host.endswith("." + row.host)))
 
 

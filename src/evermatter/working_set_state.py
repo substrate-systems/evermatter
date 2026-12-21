@@ -484,7 +484,7 @@ def _claiming_manifest(anchor: Any, manifests: Sequence[Any]) -> Any | None:
         )
     if not targets:
         return None
-    decision = collection_claims.route(
+    decision = collection_claims.route_turn(
         terms_of(str(getattr(anchor, "title", ""))), targets
     )
     if not isinstance(decision, Mapping):

@@ -101,13 +101,13 @@ def test_withheld_collection_claims_do_not_change_visible_claim_routing(
     from evermatter.governance.principal import owner_principal, request_scope
 
     populations: list[tuple[str, ...]] = []
-    real_route = collection_claims.route
+    real_route = collection_claims.route_turn
 
     def route(terms, targets):
         populations.append(tuple(target.collection for target in targets))
         return real_route(terms, targets)
 
-    monkeypatch.setattr(collection_claims, "route", route)
+    monkeypatch.setattr(collection_claims, "route_turn", route)
 
     vault = tmp_path / "vault"
     vault.mkdir()

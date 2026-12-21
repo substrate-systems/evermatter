@@ -38,13 +38,14 @@ import os
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 # The sibling module is not on the path when a test or the rehearsal loads this file by its location.
@@ -345,9 +346,15 @@ def send_alert(settings: Settings, transport: Transport, alert: str, active: boo
         print(f"cloud-deploy: ALERT_DELIVERY_FAILED {alert}")
 
 
-def load_gate(path: Path = GATE_FILE) -> tuple[list[str], list[str]]:
+class Gate(NamedTuple):
+    include: list[str]
+    exclude: list[str]
+    runtime_locks: dict[str, str]  # lock path -> the name of the project package that owns it
+
+
+def load_gate(path: Path = GATE_FILE) -> Gate:
     gate = json.loads(path.read_text(encoding="utf-8"))
-    return list(gate["include"]), list(gate["exclude"])
+    return Gate(list(gate["include"]), list(gate["exclude"]), dict(gate["runtime_locks"]))
 
 
 def platform_inputs(paths: list[str], include: list[str], exclude: list[str]) -> list[str]:
@@ -366,6 +373,62 @@ def git_changed_paths(base: str, head: str) -> list[str]:
     if result.returncode != 0:
         raise Stop("PLATFORM_DIFF_FAILED", ok=False)
     return [name for name in result.stdout.split("\0") if name]
+
+
+def git_file_at(ref: str, path: str) -> str:
+    result = subprocess.run(["git", "-C", str(ROOT), "show", f"{ref}:{path}"],
+                            capture_output=True, encoding="utf-8", check=False)
+    if result.returncode != 0:
+        raise OSError("git show failed")
+    return result.stdout
+
+
+def runtime_closure(lock_text: str, project: str) -> set[tuple]:
+    """What a `uv sync --no-dev` of `project` installs, from its uv.lock: each package that its `dependencies`
+    reach, through `extra` into `optional-dependencies`, with its version, source, hashes and `resolution-markers`.
+    The project's own entry and its dev groups are left out. Equal closures mean the same files and the same
+    Python or platform forks. An edge's own marker is not compared: a registry package's markers follow from its
+    version and hashes, and the project's follow from its pyproject.toml, which is a gate input itself."""
+
+    by_name: dict[str, list[dict]] = {}
+    for package in tomllib.loads(lock_text)["package"]:
+        by_name.setdefault(package["name"], []).append(package)
+    pending = [(package, None) for package in by_name[project]]
+    visited: set[tuple[int, str | None]] = set()
+    closure: set[tuple] = set()
+    while pending:
+        package, extra = pending.pop()
+        if (id(package), extra) in visited:
+            continue
+        visited.add((id(package), extra))
+        if package["name"] != project:
+            closure.add((package["name"], package.get("version"), json.dumps(package.get("source"), sort_keys=True),
+                         package.get("sdist", {}).get("hash"),
+                         tuple(sorted(wheel.get("hash", "") for wheel in package.get("wheels", []))),
+                         tuple(sorted(package.get("resolution-markers", [])))))
+        dependencies = package.get("dependencies", []) if extra is None else package["optional-dependencies"][extra]
+        for dependency in dependencies:
+            # A dependency names a version or source only where the lock holds several entries of the one name.
+            for target in by_name[dependency["name"]]:
+                if all(target.get(key) == dependency[key] for key in ("version", "source") if key in dependency):
+                    pending.extend((target, wanted) for wanted in [None, *dependency.get("extra", [])])
+    return closure
+
+
+def runtime_lock_unchanged(tools: Tools, gate: Gate, path: str, base: str, head: str) -> bool:
+    """True when `path` is a lock in `gate.runtime_locks` whose runtime closure is the same at both refs. A lock that
+    git or the parser cannot read at either ref is not the same, so it stays a platform input."""
+
+    project = gate.runtime_locks.get(path)
+    if project is None:
+        return False
+    try:
+        # Not `uv export`: the deploy job has no uv, and the platform ref's path dependencies are not checked out.
+        return runtime_closure(tools.file_at(base, path), project) == runtime_closure(tools.file_at(head, path), project)
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        # The class alone, like the registry lookup: a parser's message can quote the file.
+        print(f"cloud-deploy: RUNTIME_LOCK_UNREADABLE {path} {type(error).__name__}")
+        return False
 
 
 def uncrossed_barriers(release: str, deployment: dict, barriers: dict) -> list[str]:
@@ -431,6 +494,7 @@ class Tools:
     image: Callable[[str], str | None] = registry_image
     attest: Callable[[str, str], bool] = verify_attestation
     changed_paths: Callable[[str, str], list[str]] = git_changed_paths
+    file_at: Callable[[str, str], str] = git_file_at
     sleep: Callable[[float], None] = time.sleep
     monotonic: Callable[[], float] = time.monotonic
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
@@ -498,11 +562,12 @@ def report_run_outcome(settings: Settings, tools: Tools, stop: Stop) -> None:
 
 
 def release_block(tools: Tools, deployment: dict, tag: str, *,
-                  gate: tuple[list[str], list[str]], barriers: dict) -> tuple[str, str] | None:
+                  gate: Gate, barriers: dict) -> tuple[str, str] | None:
     """The alert and detail that stop `tag`, the platform gate first and then the barriers, or None when it is clear."""
 
-    include, exclude = gate
-    changed = platform_inputs(tools.changed_paths(deployment["ref"], tag), include, exclude)
+    base = deployment["ref"]
+    changed = [path for path in platform_inputs(tools.changed_paths(base, tag), gate.include, gate.exclude)
+               if not runtime_lock_unchanged(tools, gate, path, base, tag)]
     if changed:
         return PLATFORM_NEEDED_ALERT, f"{len(changed)} platform input(s) changed"
     uncrossed = uncrossed_barriers(tag, deployment, barriers)
@@ -520,7 +585,7 @@ def report_release_block(settings: Settings, tools: Tools, block: tuple[str, str
 
 
 def covered_release(tools: Tools, github: GitHub, view: dict, deployment: dict, newest: str, *,
-                    gate: tuple[list[str], list[str]], barriers: dict) -> tuple[str, str] | None:
+                    gate: Gate, barriers: dict) -> tuple[str, str] | None:
     """The newest release between the fleet's and `newest` that no gate blocks and that has a published
     image, as (tag, image). None when the fleet's release is unknown, none qualifies, or the fleet already
     runs its image. A candidate sends no alert."""
@@ -546,7 +611,7 @@ def covered_release(tools: Tools, github: GitHub, view: dict, deployment: dict, 
     return None
 
 
-def deploy(settings: Settings, tools: Tools, *, gate: tuple[list[str], list[str]], barriers: dict) -> None:
+def deploy(settings: Settings, tools: Tools, *, gate: Gate, barriers: dict) -> None:
     if not settings.deploy_token or not settings.substrate_url:
         raise Stop(NOT_CONFIGURED, ok=True)
     if urlsplit(settings.substrate_url).scheme != "https":

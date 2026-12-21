@@ -676,6 +676,11 @@ class ReadSession:
         plan = self._field_plans.get(collection_id)
         return plan is not None and plan.manifest.semantic_profile == "records"
 
+    def owns(self, collection_id: str) -> bool:
+        """Whether the caller reads an admitted collection as its owner, so that its row ids name the stored version."""
+        plan = self._field_plans.get(collection_id)
+        return plan is not None and plan.owner
+
     @property
     def vault_root(self) -> Path:
         return self._root

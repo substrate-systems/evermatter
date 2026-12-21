@@ -37,6 +37,7 @@ from evermatter import (
     command_surface,
     commands,
     memory_refs,
+    page_ids,
     query_data,
     read_next_action,
     recall_summary,
@@ -50,7 +51,7 @@ from evermatter import (
 from evermatter import structured_collections as collections
 from evermatter.collection_store import connection, reader_gate
 from evermatter.collection_store.preview import preview_store
-from evermatter.governance import connector_boundary
+from evermatter.governance import connector_boundary, policy
 from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
@@ -1044,6 +1045,27 @@ def test_the_owner_through_a_limited_connector_reads_rows_whole_and_still_gets_n
     assert all("changed" in row and "id" not in row for row in entry["rows"])
 
 
+def test_the_owner_through_a_limited_connector_gets_typed_query_rows_without_an_edit_id(
+        store, monkeypatch, corpus_cache_on, tmp_path):
+    """The failure this catches: a typed query row that names an edit the owner's limiting connector refuses."""
+    rows = tuple((label, "Mara", *rest) for label, _, *rest in ledgers.ROWS)
+    build = world(store, monkeypatch, indexes=BY_DAY, fields=UNLINKED, subject="", rows=rows)
+    write_scope(build.root)  # a scope over notes that no row reaches
+    query = {"version": 1, "select": ["label"], "order_by": "last_change"}
+
+    def typed(who=None):
+        with store_call(build, who):
+            return commands.op_record_memory(build.root, "query", collection=LEDGER_PATH, query=query)["rows"]
+
+    def named(row):
+        return any(slot in row for slot in page_ids.ROW_ID_SLOTS)
+
+    owned, limited = typed(), typed(limited_owner(tmp_path, monkeypatch))
+    assert len(owned) == len(limited) == 5
+    assert all(row.get("changed") and named(row) for row in owned)
+    assert all(row.get("changed") and not named(row) for row in limited)
+
+
 def test_a_derived_collections_entry_says_its_ages_are_unknown_and_its_rows_carry_no_edit_id(derived, monkeypatch):
     """The failure this catches: an imported collection's rows served with no `changed` and no word on why, read as if
     their ages had been checked, or with an id that no edit accepts."""
@@ -1305,6 +1327,25 @@ def test_a_query_page_says_when_each_row_last_changed_and_notes_a_date_that_pass
     assert "date_passed" not in rows["r2"]
 
 
+@pytest.mark.parametrize("read", [{"query": {"version": 1, "page": {"limit": 10}}}, {"aggregate": "latest:day"}],
+                         ids=["version-1 row", "latest row"])
+def test_the_row_a_reader_just_read_can_be_corrected_by_the_id_it_carries(store, monkeypatch, corpus_cache_on, read):
+    """The failure this catches: a row shown without its id, or with one the edit refuses, so a wrong row stays."""
+    build = world(store, monkeypatch, indexes=BY_DAY)
+
+    def newest():
+        with store_call(build):
+            reply = commands.op_record_memory(build.root, "query", collection=LEDGER_PATH, **read)
+        [row] = [row for row in record_currency.returned_rows(reply) if row["label"] == "r2"]
+        return row
+
+    with store_call(build):
+        commands.op_record_memory(build.root, "update", collection=LEDGER_PATH, item_id=newest()["id"],
+                                  changes={"amount": 26}, why="correct the amount")
+    ledgers._ready(build, LEDGER)
+    assert newest()["amount"] == 26
+
+
 @QUERY_SHAPES
 def test_a_declared_field_named_changed_keeps_its_value_and_the_age_takes_the_next_name(
         store, monkeypatch, corpus_cache_on, version):
@@ -1357,6 +1398,26 @@ def test_a_row_whose_link_another_audience_cannot_follow_shows_its_age_as_withhe
     assert rows["r1"]["changed"] == rows["r3"]["changed"] == record_currency.WITHHELD
     assert set(rows["r1"]) == set(rows["r3"]) and "person" not in rows["r1"] and "date_passed" not in rows["r1"]
     assert rows["r2"]["person"] == ledgers.IVEL_REF and rows["r2"]["changed"].endswith("Z") and rows["r2"]["date_passed"]
+
+
+def test_a_typed_row_names_no_version_to_a_connector_that_may_not_see_its_link(
+        store, monkeypatch, corpus_cache_on, tmp_path):
+    """The failure this catches: a row id, which moves with each write, telling a connector of the link edit that the
+    row's withheld age hides. The owner reads every field through it, so only the link is held back."""
+    build = world(store, monkeypatch, indexes=BY_DAY, rows=())
+    ledgers.add(build, "r1", ledgers.MARA_REF, 40, "settled", "2026-11-01", "lunch")
+    ledgers.add(build, "r2", ledgers.IVEL_REF, 15, "settled", "2026-11-02", "coffee")
+    ledgers._ready(build, LEDGER)
+    owners = {row["label"]: row for row in query_page(build, 1)["rows"]}
+    write_scope(build.root, paths="Entities/People/Mara*")
+    boundary = tmp_path / "host-boundary.json"
+    boundary.write_text(json.dumps({"version": 1, "clients": [],
+                                    "default_denied_scope_ids": list(policy.load(build.root).scopes)}))
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(boundary))
+    rows = {row["label"]: row for row in query_page(build, 1, principal=owner_principal(surface="rest"))["rows"]}
+    assert rows["r1"]["changed"] == record_currency.WITHHELD and not {"id", "person"} & set(rows["r1"])
+    # A limiting connector gets no edit id on any row (`records_rows.edits_whole`); its readable row is otherwise whole.
+    assert owners["r2"]["id"] and rows["r2"] == {k: v for k, v in owners["r2"].items() if k != "id"}
 
 
 def test_a_file_collection_query_says_its_rows_ages_are_unknown(vault):

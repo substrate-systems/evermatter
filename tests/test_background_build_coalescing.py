@@ -258,6 +258,28 @@ def test_two_jobs_streaming_together_each_keep_their_window(tmp_path: Path, buil
         assert not gaps or min(gaps) >= 0.9 * WINDOW, (label, gaps)
 
 
+def test_a_key_move_builds_the_owner_map_once_after_the_index(
+    tmp_path: Path, builds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner map's key includes the index generation: queued first, it would be built before the index and again after."""
+    builds(0.05, tmp_path)
+    generation = {"index": 0}
+    monkeypatch.setattr(
+        working_set_runtime, "_warm_index", lambda root, stamp, stop: generation.update(index=generation["index"] + 1)
+    )
+    held, release = threading.Event(), threading.Event()
+    working_set_runtime._schedule_build(tmp_path, job=lambda: (held.set(), release.wait(10)), label="held")
+    assert held.wait(10)  # the slot is busy, so both builds below are ready together when it frees
+
+    owner_map_saw: list[int] = []
+    working_set_runtime._schedule_build(tmp_path, job=lambda: owner_map_saw.append(generation["index"]), label="owner map")
+    working_set_runtime._schedule_build(tmp_path, freshness_stamp="key-move")
+    release.set()
+    working_set_runtime.join_builds(tmp_path)
+
+    assert owner_map_saw == [1], owner_map_saw  # one build, and it read the generation the index built
+
+
 def test_a_coalesced_catalogue_fold_records_the_newest_key_a_save_brought(vault: Path, builds) -> None:
     """The fold reads the vault after its gap, so it must record the last save's key, not the first one's.
 

@@ -5,8 +5,9 @@ is cited by, the number those rows sum, the field whose values split the sums, t
 rows, and up to four more fields each newest row carries. When a turn's resolved anchor is cited through that
 field, and the turn holds one of the collection's declared claims, the activation packet carries one entry for
 the pair under `subject_records`: a sentence that says it, the sums by state and in total, how many rows have no
-measure or no date, and the newest rows. The entry hangs off the turn slice's anchors, so it survives a request
-whose task context ran out of time, and it is charged before the anchors' own citations.
+measure or no date, and the newest rows, each with its age as a query row carries it (`row_ages.mark_rows`). The
+entry hangs off the turn slice's anchors, so it survives a request whose task context ran out of time, and it is
+charged before the anchors' own citations.
 
 Whether a ledger applies depends on the vault and the turn alone: an anchor the turn names, and a collection the
 caller may read that declares `subject` and holds a claim of the turn. Once one does, the block says what it could
@@ -22,7 +23,8 @@ not read is left out of every sum and count, so the entry never says it exists. 
 caller may not read makes the entry `unavailable`, and a link index still building makes it `warming`; neither
 carries a number, so an unknown total never reads as zero. A pair past the cap, or one the packet has no room
 for, stays as an `omitted` stub, and the block counts every pair it left out. Each served pair costs one bounded
-probe and two statements over its cited rows: one grouped aggregate and one bounded read of the newest rows.
+probe, two statements over its cited rows (one grouped aggregate and one bounded read of the newest rows) and one
+primary-key read of when those newest rows last changed.
 Nothing here knows a field name or a state value: the declaration names them.
 """
 
@@ -55,6 +57,7 @@ from .collection_store import (
     native_numbers,
     native_operands,
     reference_index,
+    row_ages,
     typed_storage,
 )
 from .collection_store.native_projections import NativeProjectionPlan
@@ -216,7 +219,8 @@ def _forms(entry: dict[str, Any]) -> list[dict[str, Any]]:
         return [entry]
     forms = [entry]
     if "newest" in entry:
-        forms.append({key: value for key, value in entry.items() if key != "newest"})
+        # `row_ages` speaks of the newest rows alone, so it leaves with them.
+        forms.append({key: value for key, value in entry.items() if key not in ("newest", "row_ages")})
     return [*forms, _stub(entry, _NO_ROOM)]
 
 
@@ -461,7 +465,7 @@ class _Reader:
                     return None  # every row that cites the anchor is withheld: the anchor reads as one nothing cites
                 known = [group["sum"] for group in groups if group["sum"] is not None]
                 total = _exact(sum(known), max(group["places"] for group in groups)) if known else None
-                newest = self._newest(lookup, subject, cells, citing) if subject.recent else []
+                newest, said = self._newest(lookup, subject, cells, citing) if subject.recent else ([], {})
         # SQLite's own errors (an integer sum past int64, an interrupted statement) carry no query error code.
         except (QueryError, ValueError, OverflowError, sqlite3.Error) as error:
             log.debug("subject records: %s unreadable for this request: %s", lookup.collection_id, error)
@@ -482,6 +486,7 @@ class _Reader:
                                if subject.order is not None else {})}
         if subject.recent:
             entry["newest"] = newest
+            entry.update(said)
         entry["summary"] = _summary(entry, subject)
         return entry
 
@@ -524,25 +529,34 @@ class _Reader:
                 group["sum"] = _exact(total if group["sum"] is None else group["sum"] + total, group["places"])
         return list(merged.values())
 
-    def _newest(self, lookup, subject, cells: _Cells, citing: tuple[str, str, dict[str, Any]]) -> list[dict[str, Any]]:
-        """The ``recent`` newest rows: their refs and the declared fields this caller may read, from one bounded statement."""
+    def _newest(self, lookup, subject, cells: _Cells,
+                citing: tuple[str, str, dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        """The ``recent`` newest rows, from one bounded statement, and what the entry says once about their ages.
+
+        Each row holds its ref, the declared fields this caller may read, and its age as a query row carries it.
+        """
         rows_from, keep, parameters = citing
         names = tuple(dict.fromkeys(name for name in (subject.order, subject.measure, *subject.show)
                                     if name is not None and lookup.plan.admits_path(name)))
         columns, source, decode, _ = reductions.scan_parts(self.session, lookup.collection_id, lookup.layout, names)
-        sql = (f"SELECT i.item_key,{','.join(columns)} FROM {rows_from} CROSS JOIN {source} "  # noqa: S608
+        sql = (f"SELECT i.row_id,i.item_key,{','.join(columns)} FROM {rows_from} CROSS JOIN {source} "  # noqa: S608
                f"{cells.order_join} WHERE i.row_id=r.row_id AND {keep} ORDER BY {cells.newest_first} LIMIT :recent")
         with closing(self.session.connection.execute(
                 sql, parameters | cells.parameters | {"recent": subject.recent})) as cursor:
             found = cursor.fetchall()
         self.session.charge_visits(len(found))
         rows = []
-        for item_key, *cells_of_row in found:
+        for _, item_key, *cells_of_row in found:
             values = decode(tuple(cells_of_row))
             # Only a Records collection declares `subject`, so each row is a record ref.
             rows.append({"ref": structured_collections.record_ref(lookup.collection_id, item_key),
                          "values": {name: values.get(name) for name in names}})
-        return rows
+        # The row does not show its link to the anchor, so a caller from whom egress can hold a link back reads the
+        # age as withheld.
+        said, _ = row_ages.mark_rows(self.session, [row_ages.Shown(
+            self.session.full_fields(lookup.collection_id), [row_id for row_id, *_ in found], rows,
+            [row["values"] for row in rows])])
+        return rows, said
 
 
 def _decimal_places(value: str) -> str:

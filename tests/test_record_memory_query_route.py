@@ -46,7 +46,15 @@ from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
 import evermatter
-from evermatter import commands, context_refs, memory_refs, records, server, vault
+from evermatter import (
+    commands,
+    context_refs,
+    memory_refs,
+    page_ids,
+    records,
+    server,
+    vault,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import authority
 from evermatter.collection_store.preview import preview_store
@@ -311,9 +319,11 @@ def test_sealed_collection_under_a_routing_marker_refuses_like_an_absent_one(sto
 
 
 def _stored(rows):
-    """Rows without `changed`: each row's own commit time, which no fixture fixes and two collections never share."""
+    """Rows without `changed` and their row id: each names the row's own last write, which no fixture fixes and two
+    collections never share."""
     assert all(row.get("changed") for row in rows), "every store row says when it last changed"
-    return [{name: value for name, value in row.items() if name != "changed"} for row in rows]
+    return [{name: value for name, value in row.items()
+             if name != "changed" and not (name in page_ids.ROW_ID_SLOTS and page_ids.is_page_id(value))} for row in rows]
 
 
 def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_or_sort(store):
@@ -338,12 +348,18 @@ def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_o
             return tool(store, "record_memory", who, action="query", collection=SUMMARY_CID, **arguments)
         typed, legacy = read(query=rows)["rows"], read()["rows"]
         assert {row["id"]: row.get("related") for row in typed} == {row["id"]: row.get("related") for row in legacy}
+        # The stored `id` keeps its name, and the owner's typed row carries the flat row's id under `row_id`.
+        assert [row.get("row_id") for row in typed] == [row["row_id"] if who is OWNER else None for row in legacy]
         return typed, read(query=by_link)["groups"]
 
     released_rows, released_groups = answers(OWNER)
     assert _stored(released_rows) == [{"id": "linked", "related": link}, {"id": "unlinked"},
                                       {"id": "bare", "related": bare}]
     assert released_groups == [{"rows": 1}, {"related": bare, "rows": 1}, {"related": link, "rows": 1}]
+    # A row that leaves out the declared `id` must not show its row id as that field's value.
+    unnamed = tool(store, "record_memory", action="query", collection=SUMMARY_CID,
+                   query={"version": 1, "select": ["count"]})["rows"]
+    assert all({"id", "row_id"} & set(row) == {"row_id"} for row in unnamed)
     # Withheld, the linked row reads exactly like its unlinked twin and joins the absent-link group.
     withheld = ([{"id": "linked"}, {"id": "unlinked"}, {"id": "bare", "related": bare}],
                 [{"rows": 2}, {"related": bare, "rows": 1}])
@@ -384,6 +400,8 @@ def test_a_link_inside_an_object_or_an_array_element_reads_absent_like_a_top_lev
         def read(**arguments):
             return tool(store, "record_memory", who, action="query", collection=SUMMARY_CID, **arguments)
         typed, legacy = read(query=rows)["rows"], read()["rows"]
+        for row in typed:
+            row.pop("row_id", None)
         # Both reads agree on the row's age too, and on whether the caller may see it.
         assert [{name: row[name] for name in ("id", "meta", "steps", "changed") if name in row} for row in legacy] == typed
         return typed

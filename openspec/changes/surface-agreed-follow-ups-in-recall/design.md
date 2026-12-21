@@ -289,7 +289,7 @@ In short room the part cuts in this order: the names in its lists, its third and
 equals the count minus the rows served. `move` rides past the cap with them, in a short form when the first row goes:
 "Never raise these in a crisis turn or an autonomous or agent-only session." The whole rule beside no row pushed a
 reply at the smallest budget past its own limit, and a count that the agent cannot name needs only the turns where it
-must stay silent. A real- model replay found the cost of the earlier rule, `move` only while a row shows. At a
+must stay silent. A real-model replay found the cost of the earlier rule, `move` only while a row shows. At a
 3,000-character recall the part shrank to `more` and `put_off`, the summary still named the follow-ups, and crisis
 answers told the person their week could wait. With the row and `move`, the case passed.
 
@@ -490,5 +490,6 @@ above states the plans. A review names scale and C4 (vocabulary fixed in code): 
 
 - `planning.py` names the literal commitment value `committed` in `_committed` and the lifecycle validation. The
   scaffold already says a vault commitment value may carry `agreed`. This change does not touch those checks.
-- Every recall visits every open plan row three times.
+- Every recall visits every open plan row in the count, the dated and ended row statements and the status walk,
+  and this change adds one more pass for the part's rows (see Scale).
 - `undated()` names only plans with no date roles, so recall names no undated item of a plan that declares dates.
