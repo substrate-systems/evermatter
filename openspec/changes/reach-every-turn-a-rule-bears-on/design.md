@@ -46,7 +46,7 @@ With a focus, the search ranks the focus too and fuses the two lists, as discove
 
 ### 4. Where the vectors are, and what happens without them
 
-The service keeps a matrix of the stored vectors of the units that the search reads, and no others. A warm-up and the background index work build it and follow each write. A request never loads it, never copies it and never loads a model. It can be one write behind, so a unit saved a moment ago may be missing; `limits` says so while a write is pending.
+The service keeps a matrix of the stored vectors of the units that the search reads, and no others. A warm-up and the background index work build it and follow each write. A request never loads it, never copies it and never loads a model. It can be one write behind, so a unit saved a moment ago may be missing; `limits` says so while a write is pending. A registry change that alters which units the search reads makes it rank by words until the matrix is rebuilt.
 
 When the matrix, the encoder or the turn's vector is not ready, the search ranks by words in the lexical index. A hosted cell always does. Words miss a question phrased in other words, so `limits` says which of the two ran.
 
@@ -64,10 +64,10 @@ A write that adds or replaces a unit carrying `standing` or `position` returns `
 
 - `every_turn`: the stance serves the line, for this caller at the time of the save. The reply says that a later line can push it out.
 - `over_bound`: the line is on the global profile or a stance page, and only the stance bound left it out. The reply says so.
-- `unknown`: the stance could not be compiled at the save, is turned off, or does not yet hold the written page because the catalogue lists it as pending, as for a global profile that the ready call has just created. The reply carries no call.
+- `unknown`: the check could not run or finish, as when the stance is turned off or could not be compiled in the save's time; the written page is a stance page or the global profile that the catalogue still lists as pending, as for a global profile that the ready call has just created; or a concurrent edit replaced the text that this caller saved. The reply carries no call.
 - `when_relevant`: every other case, a domain profile and a stance line that admission drops included. Only when the line is not on a page that the stance reads does the reply carry the ready call that saves the line on the global profile, saying that the call is for a rule that the person meant for every turn. A line already on such a page gets no call, so an agent never saves it there twice.
 
-The call is absent when the writer may not edit that page. Without a global profile, the call creates one. With several, it names the first that the stance reads. The server never judges the rule's words.
+The call is absent when the writer may not edit that page, and while the catalogue may still owe a pending global profile, so that the call never creates a second one. Without a global profile, the call creates one. With several, it names the first that the stance reads. The server never judges the rule's words.
 
 There is no `reach` attribute on a unit. The page already decides it, and a second place to state it could disagree.
 

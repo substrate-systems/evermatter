@@ -89,19 +89,26 @@ Expiry, replacement and the unit verdict SHALL decide each result before the blo
 - **THEN** the block does not serve the replaced unit as current
 
 ### Requirement: The Search Is Bounded
-The search SHALL run under its own share of the request's budget. A request SHALL NOT load or copy the unit matrix and SHALL NOT load a model. Reading and admission SHALL cover only the pages of the bounded results. On the recall latency instrument, at the hook door and the connector door, the share of cut recalls and each turn's median task-lead count SHALL pass the same interval rule as the gate below.
+The search SHALL run under its own share of the request's budget. A request SHALL NOT load or copy the unit matrix and SHALL NOT load a model. Reading and admission SHALL cover only the pages of the bounded results.
 
 #### Scenario: A matrix that is not ready
 - **WHEN** a recall arrives before the matrix is built
 - **THEN** the search ranks by words and the request does not wait for the matrix
 
-#### Scenario: Recalls under write load
-- **WHEN** the latency instrument runs with and without the search, on the same turns, host and write load
-- **THEN** the gate below decides, with its sample and tolerance fixed before the run
-
 #### Scenario: A larger vault
 - **WHEN** the vault holds ten times as many units
 - **THEN** the search reads and admits no more pages than before
+
+### Requirement: Recall Keeps Its Cut Share And Task Leads Under Load
+On the recall latency instrument, at the hook door and the connector door, the gate SHALL fail when a one-sided 95 percent interval puts the share of cut recalls with the search more than two percentage points above the share without it. It SHALL also fail when such an interval puts the fraction of turns whose median task-lead count falls, minus the fraction whose count rises, above two percentage points.
+
+#### Scenario: Recalls under write load
+- **WHEN** the latency instrument runs with and without the search, on the same turns, host and write load
+- **THEN** these gates and the next requirement's decide, with their sample and tolerance fixed before the run
+
+#### Scenario: The search takes leads from discovery
+- **WHEN** more turns lose task leads than gain them with the search, beyond the bound
+- **THEN** the gate fails, even when no recall is cut
 
 ### Requirement: The Found Block Is Gated Under Load
 On the recall latency instrument, at the hook door and the connector door, with at least 400 recalls in each arm, paired by turn: the gate SHALL fail when a one-sided 95 percent interval puts `found`'s cut share more than two percentage points above the cut share without the search. The stage SHALL finish within its budget share on at least 90 percent of recalls; a skipped or cut stage counts as not finishing.

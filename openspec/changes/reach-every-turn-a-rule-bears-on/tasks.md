@@ -14,7 +14,7 @@
 ## 3. Every-turn rules
 
 - [x] 3.1 Make the stance name what it leaves out, in each reply form, and keep `unchanged` for a `partial` stance.
-- [x] 3.2 Return `reach` and the ready call from each write that adds or replaces a rule or a position, with `over_bound` only for the global profile and stance pages, `unknown` when the stance cannot be compiled, and the call only for a line on a page that the stance does not read.
+- [x] 3.2 Return `reach` and the ready call from each write that adds or replaces a rule or a position, with `over_bound` only for the global profile and stance pages, `unknown` when the check cannot run or finish, when the written stance page is pending or when a concurrent edit replaced the saved text, and the call only for a line on a page that the stance does not read.
 
 ## 4. Repairs
 
@@ -28,7 +28,7 @@
 - [x] 5.1 Add the regression evaluation for a unit on an unrelated page, through the MCP handler, with its controls and the further cases of the proof plan.
 - [ ] 5.2 Run the held-out ranking set against its pass mark, and record the run. Below the pass mark, ship the block switched off.
 - [x] 5.3 Run the real-model check on two models, and record the run.
-- [ ] 5.4 Measure recall before and after at the hook door and the connector door: cut recalls, `found`'s own cut share, stage time, lead count and resident memory; apply the gate with its sample and tolerance fixed before the run; report the instrument's own cut share beside the 90 percent bar and the regression the run could detect.
+- [ ] 5.4 Measure recall before and after at the hook door and the connector door: cut recalls, `found`'s own cut share, stage time, lead count and resident memory; apply the gate with its sample and tolerance fixed before the run; report the share of recalls whose `found.search` is `words` for each arm and door; report the baseline cut share and the smallest regression the run could detect beside the gate's results.
 
 ## 6. Delivery
 
