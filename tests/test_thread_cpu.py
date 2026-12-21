@@ -47,7 +47,9 @@ def run_here(body):
         outcome["error"] = error
     finally:
         call_spans.MCP_CALL_TOKEN.reset(handle)
-    outcome["sample"] = call_ledger.pop_call_facts(token)["cpu_sample"]
+    facts = call_ledger.pop_call_facts(token)
+    outcome["sample"] = facts["cpu_sample"]
+    outcome["command_cpu_ms"] = facts["command_cpu_ms"]
     return outcome
 
 
@@ -155,6 +157,36 @@ def test_a_fast_command_leaves_no_sample(monkeypatch):
 
     assert outcome["value"] == "answer"
     assert outcome["sample"] is None
+
+
+def test_a_fast_command_still_records_its_own_cpu(monkeypatch):
+    # Waiting is wall time less the command's own CPU. Without this figure on fast calls, the waiting budget
+    # of a sub-second call cannot be measured at all.
+    monkeypatch.setattr(thread_cpu, "SLOW_COMMAND_SECONDS", 60.0)
+
+    def spin():
+        until = time.thread_time() + 0.2
+        while time.thread_time() < until:
+            pass
+
+    busy = run_command(spin)
+    idle = run_command(lambda: time.sleep(0.2))
+
+    assert busy["sample"] is None
+    assert 150 <= busy["command_cpu_ms"] < 1000
+    assert idle["command_cpu_ms"] < 100, "a sleeping command was charged CPU it did not use"
+
+
+def test_every_ledger_row_carries_the_command_cpu():
+    def row(**extra):
+        return call_ledger.build_row(
+            sequence=1, prev_hash=call_ledger.GENESIS_HASH, request_id="request",
+            tool="activate_context", outcome="ok", duration_ms=12.0, **extra,
+        )
+
+    assert row(command_cpu_ms=7)["command_cpu_ms"] == 7
+    # A row from a call that measured nothing keeps the shape it had before the field existed.
+    assert "command_cpu_ms" not in row()
 
 
 def test_fast_commands_across_threads_share_one_snapshot_a_second(monkeypatch):
