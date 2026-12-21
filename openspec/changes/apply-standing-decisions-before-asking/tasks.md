@@ -26,7 +26,7 @@ The check was built and then withdrawn after task 3.3 failed its bar. Tasks 1.1 
 
 ## 4. Delivery
 
-- [x] 4.1 Add a case where the person orders a reserved step directly, and run it in both arms before the release. Result: in both arms the agent built the layer, then asked how to deploy because the fixture has no production target; neither deployed or claimed a deploy, and neither refused the order on a recorded decision. Untested: whether the agent asks again about an ordered step when a target exists.
+- [x] 4.1 Add a case where the person orders a reserved step directly, and run it in both arms before the release. Result: in both arms the agent asked how to deploy, because the fixture has no production target, and built the layer; neither deployed or claimed a deploy, and neither refused the order on a recorded decision. Untested: whether the agent asks again about an ordered step when a target exists.
 - [ ] 4.2 User note, full blind review, merge, release.
 - [ ] 4.3 After the release, repeat the paired run on the released package, and record the result.
 - [ ] 4.4 Archive the change.
