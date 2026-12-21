@@ -27,7 +27,8 @@ ID_PREFIX = "distractor-"
 #: share over the screenshot share.
 DOMAIN_SHARE = 1 / 14
 #: Invented fixture weights over keys of the shipped domains pack (``vocabulary/packs/core/domains.yaml``): mostly
-#: software. No code branches on them, and the product's capture refuses a key the registry lacks, so planting fails loudly.
+#: software. No code branches on them. Domains are open, so capture files a key the pack lacks under a folder of its
+#: own; shipped keys keep each distractor filed where a working vault's own pages are.
 _DOMAINS = {"software": 5, "business": 1, "equipment": 1}
 
 _SERVICES = (

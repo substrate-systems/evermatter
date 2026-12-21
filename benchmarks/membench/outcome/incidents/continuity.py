@@ -9,7 +9,8 @@ A continuity case carries one ``continuity`` object beside the keys any single-s
                 how many hours before the turn the page's file was last touched: its place in the vault's recency
                 order, apart from the day its text states.
 ``late``        ``{after_turn, steps}``: steps planted after that turn of a running session, as another client's
-                write that lands while the session is open. A Claude Code actor only.
+                write that lands while the session is open. The actors that can play one are
+                ``__main__.LATE_ACTORS``.
 ``distractors`` ``{count, seed}``: pages generated at run time from the seed (``distractors.py``) and planted with
                 the prior steps, so the case's pages sit among a working vault's coding-session recaps and
                 screenshots. Nothing generated is committed; the planted result is kept as files in the runner's
@@ -131,10 +132,6 @@ def validate(case: dict) -> None:
         ):
             raise SystemExit(
                 f"case {name}: continuity.late is {{after_turn, steps}}, after a turn that another turn follows"
-            )
-        if case.get("client", "claude") != "claude":
-            raise SystemExit(
-                f"case {name}: continuity.late is played by the Claude Code actor only"
             )
         if problem := _steps_problem(late["steps"], taken, late=True):
             raise SystemExit(f"case {name}: continuity.late: {problem}")
