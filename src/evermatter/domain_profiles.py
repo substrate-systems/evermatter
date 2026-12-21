@@ -15,7 +15,7 @@ import os
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -218,10 +218,33 @@ class Reading:
     #: The subject domains with a profile page that `budgets.profile_subject_domains_max` cut and nothing else touched.
     #: The block lists each in `omitted`, so a cut is never silent.
     cut_subjects: tuple[str, ...] = ()
+    #: The domains the turn selected, each with the reading of its strongest page.
+    selected: Mapping[str, domain_profile_selection.PageReading] = field(default_factory=dict)
+    #: The selected domains that `budgets.profile_domains_max` cut, strongest first. The block lists each in `omitted`.
+    cut_selected: tuple[str, ...] = ()
 
     def domains(self) -> list[str]:
         """The touched domains, each followed by its ancestors, nearest first, once each."""
         return _with_ancestors(self.taxonomy, self.touched)
+
+    def basis_of(self, domain: str, *, scored: bool) -> dict[str, Any] | None:
+        """Why `domain` is in the block, by the first route that reaches it: the turn's selection, the subject, an ancestor.
+
+        None is a domain that no route of this reading reaches. `scored` is False for a caller from whom egress may
+        withhold a line: a page's score follows all of its words, withheld ones included, so it would let that caller
+        test a withheld word against the turn. Such a caller gets the route and the floor only.
+        """
+        chosen = self.selected.get(domain)
+        if chosen is not None:
+            if not scored:
+                return {"route": chosen.route, "floor": chosen.floor}
+            return {"route": chosen.route, "score": round(chosen.score, 3), "floor": chosen.floor}
+        if domain in self.subjects or domain in self.cut_subjects:
+            return {"route": "subject"}
+        for touched in self.touched:
+            if domain in self.taxonomy.domain_ancestors(touched):
+                return {"route": "ancestor", "of": touched}
+        return None
 
 
 def read(
@@ -230,9 +253,9 @@ def read(
 ) -> Reading:
     """The domains the turn touches: those whose profile page clears a floor in `domain_profile_selection`, and the subject's.
 
-    The selection reads the turn vector the activation pass already holds and one keyword query, both restricted to
-    the caller's profile pages. The keyword query reads the catalogue at the `lexical` checkpoint the request holds;
-    with none it does not run. A domain that has no profile page is never touched.
+    The selection reads the turn vector the activation pass already holds, restricted to the caller's profile pages,
+    and one keyword query for the pages that vector did not score. The keyword query reads the catalogue at the
+    `lexical` checkpoint the request holds; with none it does not run. A domain that has no profile page is never touched.
 
     `subject_domains` are the topics of the projects the request works on, in the order of the projects. Those that
     resolve to a domain with a profile page the caller sees are touched in addition, within
@@ -267,15 +290,21 @@ def read(
     resolved = vocabulary_resolution.resolve_topics(taxonomy, subject_domains).resolved if subject_cap else ()
     candidates = [domain for domain in resolved if domain in profiled]
     subjects, cut = candidates[:subject_cap], candidates[subject_cap:]
-    picked = list(dict.fromkeys(domain_of[path] for path in selection.pages))
+    # Pages come strongest first, so a domain with several pages keeps the reading of its strongest one.
+    chosen: dict[str, domain_profile_selection.PageReading] = {}
+    for path in selection.pages:
+        chosen.setdefault(domain_of[path], selection.readings[path])
+    picked = list(chosen)
     # A subject domain that the turn also selects keeps its place among the turn's domains and takes no slot of theirs.
-    named = [domain for domain in picked if domain not in subjects][: max(0, int(conventions.budget("profile_domains_max") or 0))]
+    unplaced = [domain for domain in picked if domain not in subjects]
+    cap = max(0, int(conventions.budget("profile_domains_max") or 0))
+    named, cut_selected = unplaced[:cap], unplaced[cap:]
     direct = [domain for domain in picked if domain in named or domain in subjects]
     # The turn's domains come first, so that `profiles_max_chars` fits what the turn asked about before the subject's.
     touched = (*direct, *(domain for domain in subjects if domain not in direct))
     return Reading(
         taxonomy, tuple(pages), touched, selection.evidence, tuple(subjects),
-        tuple(domain for domain in cut if domain not in touched),
+        tuple(domain for domain in cut if domain not in touched), chosen, tuple(cut_selected),
     )
 
 
@@ -296,8 +325,12 @@ def compile_block(
     A hidden page or unit changes no count, generation or expiry. Each profile fits whole lines within the vault's
     `budgets.domain_profile_max_chars`, and together they fit `budgets.profiles_max_chars`. The block has its own
     bound outside the request's `max_chars`. A profile the caller holds at its current generation is
-    `unchanged`: it spends none of the total. A profile that does not fit is listed in `omitted` by domain, label
-    and page ref, so the agent can read it on demand; the vault holds no limit on how many profiles or levels exist.
+    `unchanged`: it spends none of the total. A profile that does not fit, or that a domain cap cut, is listed in
+    `omitted` by domain, label, page ref and basis, so the agent can read it on demand; the vault holds no limit on
+    how many profiles or levels exist.
+
+    Each served or omitted entry carries `basis`, the route that put its domain there. It stays out of the entry's
+    generation, so a changed score alone never resends a profile the caller holds.
     """
     today = today or date.today()
     known = known_generations or {}
@@ -318,12 +351,17 @@ def compile_block(
         return block
     inherited_order = [domain for domain in reading.domains() if domain in by_domain]
     order = inherited_order
-    if len(reading.touched) > 1 and egress.unrestricted_source_access(root, purpose=caller.purpose):
+    sees_all = egress.unrestricted_source_access(root, purpose=caller.purpose)
+    if len(reading.touched) > 1 and sees_all:
         direct = (domain for domain in reading.touched if domain in by_domain)
         order = list(dict.fromkeys((*direct, *inherited_order)))
-    # A subject domain that the cap cut is admitted like any other, so that a profile the caller cannot read leaves no
-    # trace, and then listed in `omitted` without being served. An ancestor of a touched domain is already served.
-    cut = [domain for domain in reading.cut_subjects if domain in by_domain and domain not in inherited_order]
+    # A selected or subject domain that a cap cut is admitted like any other, so that a profile the caller cannot read
+    # leaves no trace, and then listed in `omitted` without being served. An ancestor of a touched domain is already
+    # served. A domain that both caps cut is listed once.
+    cut = [
+        domain for domain in dict.fromkeys((*reading.cut_selected, *reading.cut_subjects))
+        if domain in by_domain and domain not in inherited_order
+    ]
     domain_by_path = {page.path: domain for domain in (*order, *cut) for page in by_domain[domain]}
     note_basis = note_types.Basis(root)
     scopes: dict[str, tuple[str | None, tuple[str, ...], str | None]] = {}
@@ -380,8 +418,11 @@ def compile_block(
         entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
         if entry is None:
             continue
+        # After the entry's generation: a changed score alone never resends a profile the caller already holds.
+        basis = reading.basis_of(domain, scored=sees_all)
+        entry["basis"] = basis
         # A page the caller sees and whose units were admitted: the agent may read it on demand.
-        unfit = {"domain": domain, "label": entry["label"], "ref": by_domain[domain][0].ref}
+        unfit = {"domain": domain, "label": entry["label"], "ref": by_domain[domain][0].ref, "basis": basis}
         if not entry["lines"]:
             # Lines were admitted and none fit the profile's own bound: it does not fit.
             block["omitted"].append(unfit)
@@ -407,7 +448,10 @@ def compile_block(
     for domain in cut:
         entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
         if entry is not None:
-            block["omitted"].append({"domain": domain, "label": entry["label"], "ref": by_domain[domain][0].ref})
+            block["omitted"].append({
+                "domain": domain, "label": entry["label"], "ref": by_domain[domain][0].ref,
+                "basis": reading.basis_of(domain, scored=sees_all),
+            })
             pinned.extend(units)
     _define(block, total - used, meanings)
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
@@ -420,7 +464,8 @@ def compile_block(
     if any(entry["lines"] for entry in block["profiles"]):
         # Before the pin, which keys the block by its digest. An empty or wholly unchanged block says nothing new.
         block["about"] = _about(root, caller)
-    _attribute(block, subjects, frozenset((*reading.subjects, *cut)))
+    # A cut subject domain served as an ancestor, or with no profile here, is not this block's subject entry.
+    _attribute(block, subjects, frozenset((*reading.subjects, *(domain for domain in reading.cut_subjects if domain in cut))))
     _pin(root, caller, block, pinned, requires_full_source=order != inherited_order and block["state"] == "ready")
     return block
 

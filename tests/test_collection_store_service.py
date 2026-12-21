@@ -4447,6 +4447,59 @@ def test_a_write_by_a_title_c_may_hold_gets_the_refusal_its_path_gets_while_the_
         restarted.stop()
 
 
+def test_an_inventory_right_after_a_start_waits_for_the_store_and_lists_its_collection(service, monkeypatch):
+    """Defect: right after a start the service serves the vault while its store is still opening, so the inventory
+    answered in process, found no store collection and dropped its notice. The owner read an empty list and could
+    create a duplicate. An inventory now waits for the open, and one whose wait runs out says to ask again."""
+    root = service.root
+    service.stop()
+    opened = threading.Event()
+    open_store = runtime.StoreServer._open
+    monkeypatch.setattr(runtime.StoreServer, "_open", lambda server: (opened.wait(10), open_store(server))[1])
+    restarted = Service(root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: runtime.served(root))
+        with monkeypatch.context() as patched:
+            patched.setattr(runtime.StoreServer, "await_open", lambda _server, **_: False)  # the read's deadline passed
+            opening = call(root, "record_memory", action="inspect")
+            with request_scope(OWNER):
+                opening_again = egress.postfilter("record_memory", opening, root)  # the MCP layer's second pass
+        threading.Timer(0.5, opened.set).start()
+        inventory = call(root, "record_memory", action="inspect")
+        with request_scope(OWNER):
+            again = egress.postfilter("record_memory", inventory, root)
+    finally:
+        opened.set()
+        restarted.stop()
+    notice = next(row for row in opening["unreadable_manifests"] if row["path"] == manifest_path())
+    assert notice["error_code"] == "COLLECTION_STORE_UNAVAILABLE"
+    assert "send the same call again" in notice["message"]
+    assert opening_again == opening
+    assert CID in {row["collection_id"] for row in inventory["collections"]}
+    assert again == inventory
+
+
+def test_an_inventory_while_the_store_cannot_open_names_its_collection_as_unavailable(service, monkeypatch):
+    """Defect: a served store that could not open answered the inventory in process and dropped the store
+    collection's notice, so the collection vanished instead of reading as unavailable and saying why."""
+    root = service.root
+    service.stop()
+    monkeypatch.setattr(writer_lease.LeaseCoordinatorClient, "collection_store_fence", _coordinator_unreachable)
+    restarted = Service(root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: runtime._server(root.resolve()).refusal[0] == "WRITER_COORDINATOR_UNAVAILABLE")
+        inventory = call(root, "record_memory", action="inspect")
+        with request_scope(OWNER):
+            again = egress.postfilter("record_memory", inventory, root)
+    finally:
+        restarted.stop()
+    assert KEY in {row["collection_id"] for row in inventory["collections"]}  # file collections still answer
+    notice = next(row for row in inventory["unreadable_manifests"] if row["path"] == manifest_path())
+    assert notice["error_code"] == "COLLECTION_STORE_UNAVAILABLE"
+    assert "WRITER_COORDINATOR_UNAVAILABLE" in notice["message"]
+    assert again == inventory
+
+
 def test_served_field_release_and_summary_use_canonical_authority_without_preview_binding(service):
     """Public reads or governance that fall through to physical C bytes outside an explicit preview binding."""
     import yaml
@@ -5681,9 +5734,11 @@ def test_a_store_row_edit_the_row_itself_refuses_still_queues_behind_an_open_sav
         write_intake.stop(root)
 
 
-def test_a_plan_item_edit_with_a_value_its_declaration_refuses_is_refused_behind_an_open_save(service, monkeypatch):
-    """Defect: the same hiding for Planning, where a horizon the declaration does not allow queued behind any open save
-    and failed at its replay."""
+@pytest.mark.parametrize("changes", [{"horizon": "day"}, {"priority": "urgent-ish"}], ids=["horizon", "priority"])
+def test_a_plan_item_edit_with_a_value_its_declaration_refuses_is_refused_behind_an_open_save(
+        service, monkeypatch, changes):
+    """Defect: the same hiding for Planning, where a horizon or a priority the declaration does not allow queued behind
+    any open save and failed at its replay."""
     from evermatter import write_intake
 
     root = service.root
@@ -5691,8 +5746,7 @@ def test_a_plan_item_edit_with_a_value_its_declaration_refuses_is_refused_behind
     call(root, "plan_memory", action="add", collection=RELEASE_PLAN, why="plan the release",
          item={"title": "Ship it", "kind": "outcome", "status": "active", "commitment": "committed", "horizon": "week"})
     (row,) = call(root, "plan_memory", action="query", collection=RELEASE_PLAN)["rows"]
-    update = dict(action="update", collection=RELEASE_PLAN, item_id=row["id"], changes={"horizon": "day"},
-                  why="shorten the horizon")
+    update = dict(action="update", collection=RELEASE_PLAN, item_id=row["id"], changes=changes, why="change the item")
     with pytest.raises(OpError) as direct:
         call(root, "plan_memory", **update)
     assert direct.value.code == "INVALID_PLAN"
@@ -5838,7 +5892,7 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
     from fastmcp import Client
     from test_write_intake import _mcp_server
 
-    from evermatter import write_intake
+    from evermatter import write_intake, write_intake_kept
 
     schema_path = Path("Knowledge Base/_Schema")
     shutil.copytree(FIXTURE_VAULT / schema_path, service.root / schema_path, dirs_exist_ok=True)
@@ -5852,16 +5906,32 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
                     "collection": INCIDENT_LOG, "why": "record an incident",
                     "item": {"title": "An incident", "status": "resolved"},
                 }, raise_on_error=False)
+                manifest = await client.call_tool("manage_memory", {
+                    "operation": "records.create",
+                    "arguments": {
+                        "manifest_path": DAILY_PATH, "why": "create a daily ledger",
+                        "manifest_text": DAILY_TEXT.replace("  fields:\n", "  fields:\n    confidence: {type: number}\n", 1),
+                    },
+                }, raise_on_error=False)
+                mixed = await client.call_tool("add_record", {
+                    "collection": INCIDENT_LOG, "why": "record an incident",
+                    "item": {"title": "Another incident", "status": "resolved",
+                             "actual": "Observed result", "expected": "Expected result"},
+                }, raise_on_error=False)
                 plan = await client.call_tool("add_plan_item", {
                     "collection": RELEASE_PLAN, "why": "plan the release",
                     "item": {"title": "A new release", "kind": "outcome", "status": "resolved",
                              "commitment": "committed", "horizon": "week"},
                 }, raise_on_error=False)
                 assert _queue_listing(service.root) == []
-                for reply, code in ((record, "SCHEMA_ENUM"), (plan, "INVALID_PLAN")):
+                for reply, code in (
+                    (record, "SCHEMA_ENUM"), (mixed, "SCHEMA_UNKNOWN_FIELD"),
+                    (plan, "INVALID_PLAN"), (manifest, "EXCLUDED_FIELD"),
+                ):
                     error = reply.structured_content["error"]
                     assert error["code"] == code
-                    assert f"Your input is kept as {write_intake.REF_PREFIX}" in error["message"]
+                    assert write_intake_kept.INPUT_KEPT in error["message"]
+                    assert error["kept"]["ref"].startswith(write_intake.REF_PREFIX)
 
                 control = await client.call_tool("add_record", {
                     "collection": INCIDENT_LOG, "why": "record an incident",
@@ -5962,6 +6032,40 @@ def test_an_add_with_two_bad_values_and_no_parent_is_refused_at_once_while_the_s
         assert "status must be one of" in message and "priority must be one of" in message
         assert "once committed, kind work-item takes an active parent" in message
         assert _queue_listing(root) == []
+    finally:
+        write_intake.stop(root)
+
+
+def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_at_once_while_the_store_is_busy(
+        service, monkeypatch):
+    """Defect (2026-12-18): a committed, active item of a kind that takes a parent, sent with no parent while another
+    save was open, came back "Queued, not saved yet" and failed at its replay with INVALID_PLAN_RELATION. The kind's
+    parent rule and the add's own values decide that, so it is refused at once; the same add that names a parent
+    still queues, because a save already open may create that parent."""
+    from evermatter import write_intake
+
+    root = service.root
+    _create_release_plan_with_effort(root)
+    add = dict(action="add", collection=RELEASE_PLAN, why="plan it",
+               item={"title": "Ship it", "kind": "work-item", "status": "active", "commitment": "committed",
+                     "horizon": "week"})
+    with pytest.raises(OpError) as direct:
+        call(root, "plan_memory", **add)
+    assert direct.value.code == "INVALID_PLAN_RELATION"
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            first = _busy_call(root, "plan_memory", "principal:session-a", action="add", collection=RELEASE_PLAN,
+                               why="plan another", item={"title": "Platform", "kind": "area"})
+            assert first["state"] == "queued"
+            with pytest.raises(OpError) as refused:
+                _busy_call(root, "plan_memory", "principal:session-b", **add)
+            assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+            assert "takes an active parent of kind" in refused.value.message
+            assert [item["ref"] for item in _queue_listing(root)] == [first["queued_write"]["ref"]]
+
+            named = _busy_call(root, "plan_memory", "principal:session-b",
+                               **{**add, "item": {**add["item"], "parent": "platform"}})
+            assert named["state"] == "queued"
     finally:
         write_intake.stop(root)
 
@@ -6677,6 +6781,46 @@ def test_queue_time_consumes_the_fixed_read_completion_budget(service, monkeypat
 
 
 
+def test_a_request_behind_a_starved_tick_at_a_held_boundary_waits_one_slice_not_the_whole_hold(service, monkeypatch):
+    """Defect: a starved tick that met a boundary another writer held kept the store thread until the boundary
+    timeout, so every save queued behind it waited seconds for work that could not run. The tick runs after the hold."""
+    server = runtime._SERVERS[service.root]
+    waiting, release, ran = threading.Event(), threading.Event(), threading.Event()
+    holding = threading.Event()
+
+    def hold():
+        with service.manager.consistency_guard(service.root, operation="test other holder"):
+            holding.set()
+            release.wait(20)
+
+    def tick(self):
+        if self is not server or not holding.is_set() or ran.is_set():
+            return runtime.IMPORT_IDLE_SECONDS
+        waiting.set()
+        with service.manager.mutation_guard(service.root, operation="test tick"):
+            ran.set()
+        return runtime.IMPORT_IDLE_SECONDS
+
+    monkeypatch.setattr(runtime.StoreServer, "_registry_tick", tick)
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert holding.wait(5)
+        with server._condition:
+            server._ticks["registry"] = time.monotonic() - 600  # starved: it runs at the next turn
+            server._condition.notify_all()
+        assert waiting.wait(10), "the tick never reached the boundary"
+        started = time.monotonic()
+        assert server.call(lambda: "served") == "served"
+        assert time.monotonic() - started < 3, "the request waited out the hold"
+        assert not ran.is_set()
+        release.set()
+        _until(ran.is_set)
+    finally:
+        release.set()
+        holder.join(10)
+
+
 @pytest.mark.parametrize("name", ["import", "derived"])
 def test_a_starved_background_tick_takes_its_turn_under_a_steady_request_stream(service, monkeypatch, name):
     """Defect: a tick runs only when the queue is empty, and a stream that never empties it left the import
@@ -7264,9 +7408,19 @@ def test_a_link_filter_after_a_page_write_answers_once_the_warm_its_refusal_star
     walks_inside_a_query = _walks_inside_queries(monkeypatch)
     by_link = {"action": "query", "collection": linked,
                "filters": [{"column": "related", "op": "contains", "value": reference}]}
-    call(service.root, "record_memory", action="query", collection=linked)
-    assert find.await_recall_resolver_warm()
-    before = call(service.root, "record_memory", **by_link)
+    before = None
+
+    def initial_query_answers():
+        nonlocal before
+        # A reconcile can advance the checkpoint after a completed warm.
+        try:
+            before = call(service.root, "record_memory", **by_link)
+        except OpError as refused:
+            assert refused.code == "LINK_INDEX_WARMING"
+            assert find.await_recall_resolver_warm()
+        return before is not None
+
+    _until(initial_query_answers, seconds=30)
 
     call(service.root, "remember", title="Later note", slug="later-note", suggestions=False,
          content="# Later note\n\n- [operating constraint] Notes arrive monthly.\n",

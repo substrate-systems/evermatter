@@ -264,3 +264,17 @@ def test_an_appended_profile_file_follows_the_step_its_refusal_names(pages: Path
     commands.op_append_to_file(pages, **line, semantic_transition_token=preview["transition_token"])
 
     assert b"Short sessions." in _bytes(pages, PROFILE)
+
+
+def test_an_edit_spelled_back_for_the_agent_keeps_the_review_it_carried() -> None:
+    """Defect: a refusal's retry spelled an edit_memory call as an edit_note call without its review, so the retry
+    that named the missing reason sent the edit without its proof."""
+    from evermatter import public_tools
+
+    spelled = public_tools.TOOLS["edit_note"].spell("edit_memory", {
+        "path": PROFILE, "why": "change a rule",
+        "operation": {"kind": "replace_string", "old_string": "Tactical", "new_string": "Slow",
+                      "transition_token": "token-from-the-preview"},
+    })
+
+    assert spelled is not None and spelled["review"] == "token-from-the-preview"

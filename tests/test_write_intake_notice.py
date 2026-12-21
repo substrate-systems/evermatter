@@ -424,14 +424,14 @@ def signed_logins(monkeypatch):
                         lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
 
 
-def _keep_as(vault: Path, who, title: str | None, *, unknown: bool = False) -> str:
-    """A refused `remember` that `who` sent, kept as the intake keeps it; returns its reference."""
+def _keep_as(vault: Path, who, title: str | None, *, unknown: bool = False, command: str = "remember") -> str:
+    """A refused save of `command` (a `remember` unless told) that `who` sent, kept as the intake keeps it; returns its reference."""
     principal = write_intake.principal_record(who)
     code, message = (kept.OUTCOME_UNKNOWN, "the save may have landed") if unknown else (
         "SCHEMA_ENUM", "status: 'done' is not one of the declared values")
     arguments = {"content": "# Field notes"} if title is None else {"title": title, "content": f"# {title}"}
     row = kept.keep(vault, kept.Attempt(
-        command="remember", arguments=arguments, form="leaf",
+        command=command, arguments=arguments, form="leaf",
         principal=principal, surface=None, scope=write_intake_access.recorded_scope(principal),
         error_code=code, error={"code": code, "message": message, "remediation": "Use a declared status."},
         state=write_intake.FAILED if unknown else kept.KEPT, title=title,
@@ -639,6 +639,23 @@ def test_a_save_with_neither_title_nor_note_is_named_plainly_and_its_tool_is_the
     assert block is not None and block["saves"][0]["command"] == "create_note"
 
 
+def test_a_titleless_failed_entity_save_is_labelled_with_the_tool_that_creates_entities(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect (2026-12-18): a failed entity creation with no title was labelled with the first tool that its command
+    lists, a review decision tool, so the person was pointed away from the tool that carries the save."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, None, unknown=True, command="connect_memory")
+    listed = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True,
+        product_commands=("decide_review_item", "manage_memory"), tool_shape="public")
+
+    with capabilities.active_surface(listed):
+        block = write_intake._pending_unsettled(vault, write_intake._unsettled_scopes(sender))  # noqa: SLF001
+
+    assert block is not None and "manage_memory" in block["saves"][0]["command"].split("/")
+
+
 # --------------------------------------------------------------------------- how a named failure clears
 
 
@@ -810,6 +827,7 @@ def test_a_corrected_update_that_lands_leaves_the_failed_update_named_for_the_pe
     assert failed["error"]["code"] == "STALE_ITEM"
     assert notice is not None and _counts(notice) == "1 save failed; see review."
     assert write_intake_settle.DISMISSAL_OFFER in notice
+    assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
 
 
 def test_an_unrelated_edit_to_the_same_note_does_not_clear_a_failed_edit(
@@ -857,6 +875,7 @@ def test_an_unrelated_observation_on_the_same_note_does_not_clear_a_failed_obser
     assert _counts(notice) == "1 save failed; see review."
     named = next(line for line in notice.splitlines() if line.startswith("Earlier, "))
     assert write_intake_settle.DISMISSAL_OFFER in named
+    assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
 
 
 _OTHER_PAGE = "Knowledge Base/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
@@ -986,6 +1005,7 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     said = {line.split('"')[1]: line for line in notice if line.startswith(("Earlier, ", "Not confirmed"))}
     assert "Correct it and send it again" in said["Refused note"]
     assert write_intake_settle.DISMISSAL_OFFER in said["Refused note"]
+    assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
     # An unmarked unknown row reads as read-first: the agent sends nothing until the person has heard what it holds.
     assert "you sent this save in this conversation" in said["Unconfirmed note"]
     assert "Correct it" not in said["Unconfirmed note"]
@@ -1599,4 +1619,7 @@ def test_another_sign_ins_old_save_leaves_a_list_with_nothing_old_as_it_was(
     _end_every_grace(vault)
     _fail_long_ago(vault, old, 30)
 
-    assert _reply_with_list(vault, first) == before
+    after = _reply_with_list(vault, first)
+    # The other sign-in's kept save past its grace is counted as another login's, and nothing else changes.
+    assert after["unsettled_writes"].pop("diagnostics")["other_logins_failed"] == 1
+    assert after == before

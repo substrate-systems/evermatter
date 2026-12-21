@@ -149,7 +149,8 @@ def test_an_app_is_told_once_about_an_upgrade_with_notes_and_a_new_app_is_told_n
         "Tell the user once in this conversation: Evermatter Cloud was updated. Newest change. "
         "2 more changes: see What's new on Home."
     )
-    assert list(seen["upgrade"])[-1] == "update_notice"
+    # The notice follows the command's own fields; the transport adds the owner's reporting choice after it.
+    assert [key for key in seen["upgrade"] if key != "reporting_detail"][-1] == "update_notice"
     # The release of the image without notes arrives with the next one that has them.
     assert seen["second upgrade"]["update_notice"]["say"].endswith("Fourth change. 1 more change: see What's new on Home.")
 

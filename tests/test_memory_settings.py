@@ -78,7 +78,7 @@ def test_a_bare_call_shows_the_settings_and_the_state(principal, vault):
     names = [item["name"] for item in show["settings"]]
     assert names == [
         "involvement", "notices", "saving_without_asking",
-        "link_suggestions", "structure_suggestions", "time_zone",
+        "link_suggestions", "structure_suggestions", "time_zone", "reporting_detail",
     ]
     involvement = _setting(show, "involvement")
     assert involvement["value"] in memory_settings.INVOLVEMENT_MEANING
@@ -542,6 +542,32 @@ def test_a_time_zone_belongs_to_the_identity_that_set_it(vault):
         assert time_zone_setting.current(vault).name == "America/New_York"
 
 
+def test_reporting_detail_is_validated_scoped_to_the_identity_and_reset(principal, vault):
+    with request_scope(principal):
+        assert _setting(_invoke(vault), "reporting_detail")["value"] == "plain"
+        with pytest.raises(OpError, match="plain or technical"):
+            _invoke(vault, change={"reporting_detail": ["technical"]})
+        changed = _invoke(vault, change={"reporting_detail": "technical"})
+        assert _setting(changed, "reporting_detail")["value"] == "technical"
+    with request_scope(RequestPrincipal("principal:other", surface="mcp")):
+        assert _setting(_invoke(vault), "reporting_detail")["value"] == "plain"
+    with request_scope(principal):
+        reset = _invoke(vault, reset=["reporting_detail"])
+    assert _setting(reset, "reporting_detail")["value"] == "plain"
+    assert reset["replaced"]["reporting_detail"] == "technical"
+
+
+def test_unreadable_reporting_detail_keeps_the_plain_fallback_visible(principal, vault):
+    from evermatter import reporting_detail
+
+    with request_scope(principal):
+        _invoke(vault, change={"reporting_detail": "technical"})
+        reporting_detail._path(vault).write_text("unreadable", encoding="utf-8")
+        shown = _setting(_invoke(vault), "reporting_detail")
+    assert shown["value"] == "plain"
+    assert shown["state"] == "unreadable"
+
+
 # --- A domain's saving value ---------------------------------------------------------------
 
 
@@ -904,6 +930,23 @@ def test_the_show_says_the_whole_domain_registry_could_not_be_read(owner, vault)
 
     domains = _setting(shown, "saving_without_asking")["domains"]
     assert domains.startswith("could not be read") and capture_scopes.REPAIR in domains
+
+
+def test_a_domain_change_is_refused_while_the_domain_registry_cannot_be_read(owner, vault):
+    """Defect: the change was checked against no values and its save replaced the unreadable section with one row."""
+    from test_capture_scopes import UNREADABLE_ROWS, write_overlay
+
+    from evermatter import capture_scopes, source_taxonomy
+
+    write_overlay(vault, UNREADABLE_ROWS["domains-not-a-mapping"])
+    before = source_taxonomy.registry_path(vault).read_text(encoding="utf-8")
+
+    with request_scope(owner):
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"saving_without_asking": {"value": "off", "domain": "health"}})
+
+    assert error.value.code == "DOMAIN_SETTING_REFUSED" and capture_scopes.REPAIR in error.value.message
+    assert source_taxonomy.registry_path(vault).read_text(encoding="utf-8") == before
 
 
 def test_the_settings_tool_writes_a_domain_value_the_registry_reads_back(owner, vault):

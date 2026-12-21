@@ -493,6 +493,75 @@ def test_a_kept_save_whose_redeem_was_refused_with_overrides_says_wherever_it_is
     assert [save.get("overrides_not_kept") for save in without] == [None, None]
 
 
+def test_a_redeem_refused_with_overrides_records_only_the_declared_fields(
+    vault: Path, monkeypatch,
+) -> None:
+    """Keep the known fields without any arbitrary override key, value, or validator's rendering of either."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+    link = "https://files.example.test/upload/abc123?sig=s3cr3t"
+    _mcp_call(mcp, "manage_memory", _redeem(ref, {"options": {"shade": link}, "why": "record the corrected entry"}))
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        saved = write_intake.read(vault, ref=ref)["queued_write"]
+
+    stored = saved["error"]
+    assert "options, why" in stored["message"]
+    assert stored["overrides_fields"] == ["options", "why"]
+    assert all(value not in str(stored) for value in ("shade", "s3cr3t", "corrected entry"))
+    assert saved["overrides_not_kept"]
+
+
+def test_a_refused_redeem_does_not_store_a_validator_escaped_override(vault, monkeypatch):
+    """Observation validation renders invalid tags with repr, which can retain an escaped override."""
+    from test_observe_memory import PAGE, _page_source, _write_page
+
+    _write_page(vault, source=_page_source("# Observe\n\n## Observations\n\n- [rule] Opens. ^opening\n"))
+    mcp = _mcp(monkeypatch)
+    sent = {"note": PAGE, "category": "rule", "text": "Opens at ten.", "tags": ["invalid original"]}
+    original = _mcp_call(mcp, "add_observation", sent)["error"]
+    assert original["code"] == "INVALID_SEMANTIC_TAG"
+    ref = original["kept"]["ref"]
+    tag = "private\tvalue"
+    reply = _mcp_call(mcp, "manage_memory", _redeem(ref, {"tags": [tag]}))["error"]
+    assert reply["code"] == "INVALID_SEMANTIC_TAG"
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        saved = write_intake.read(vault, ref=ref)["queued_write"]
+
+    stored = saved["error"]
+    assert stored["code"] == "INVALID_SEMANTIC_TAG"
+    assert saved["overrides_not_kept"] and stored["overrides_fields"] == ["tags"]
+    assert "tags" in stored["message"] and "private" not in str(stored)
+
+
+def test_a_kept_create_entity_can_be_redeemed_with_its_missing_arguments(vault, monkeypatch):
+    """A kept grouped command can contain default nulls for other operations."""
+    mcp = _mcp(monkeypatch)
+    name = "Fixture Paper Guild"
+    reply = _mcp_call(mcp, "manage_memory", {
+        "operation": "connections.create_entity", "arguments": {"name": name},
+    })
+    refused = reply["result"]["error"]
+    assert refused["code"] == "MISSING_ARGUMENT"
+    ref = refused["kept"]["ref"]
+
+    correction = {
+        "entity_type": "organization",
+        "summary": "A paper guild that holds regular training sessions.",
+    }
+    refused = _mcp_call(mcp, "manage_memory", _redeem(ref, {**correction, "limit": 8}))["error"]
+    assert refused["code"] == "INVALID_OPERATION_ARGUMENTS" and "limit" in refused["message"]
+    applied = _mcp_call(mcp, "manage_memory", _redeem(ref, correction))
+
+    assert applied.get("redeemed") == {"ref": ref, "state": "applied"}, applied
+    found = _mcp_call(mcp, "inspect_memory", {
+        "operation": "connections.resolve_entity", "arguments": {"name": name},
+    })["result"]
+    assert len(found["candidates"]) == 1
+    [(state, _attempts, input_kept)] = _rows(vault)
+    assert (state, input_kept) == ("applied", 0)
+
+
 def test_an_applied_save_keeps_nothing_of_the_overrides_that_a_refused_redeem_sent(vault: Path, monkeypatch) -> None:
     """Defect: the row kept a refused redeem's overrides after a later redeem applied the save, although an applied
     save drops its input."""

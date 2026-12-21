@@ -33,7 +33,7 @@ from typing import Any, Never
 
 import yaml
 
-from . import kbdir, memory_refs, vault
+from . import kbdir, memory_refs, sensitivity_classes, vault
 from . import structured_collections as collections
 from .collection_store import import_time
 
@@ -301,6 +301,14 @@ def minimal_manifest(
     for name, value in item.items():
         field_type = _field_type(value)
         if field_type is None and name not in natural_key:
+            if name == sensitivity_classes.FIELD:
+                # The one list field a row may carry by contract: one row cannot declare its governed type.
+                raise collections.CollectionError(
+                    "INVALID_ITEM",
+                    f"{name!r} is the governed list of sensitivity classes, which new_collection cannot declare "
+                    "from one row: leave it out of this row, or create the collection with records.create and "
+                    f"declare {name!r} as an array of strings",
+                )
             raise collections.CollectionError(
                 "INVALID_ITEM",
                 f"field {name!r} holds null, a list or an object, which new_collection cannot type from one row: "

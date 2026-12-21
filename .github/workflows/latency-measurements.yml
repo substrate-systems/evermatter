@@ -77,6 +77,24 @@ jobs:
           name: test-durations-latency-shard-${{ matrix.shard }}
           path: *duration-snapshot-path
 
+  lineage-latency:
+    name: crop parent read under the save budget
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
+      - name: Save and verify a crop in store mode
+        env:
+          EVERMATTER_MEASURE_LINEAGE: "1"
+          EXOMEM_DISABLE_EMBEDDINGS: "1"
+        run: >-
+          uv run --frozen --extra image-codecs python -m pytest -q -m frame_codecs
+          tests/test_vault_store_media.py::test_a_crop_keeps_its_citation_and_private_receipt_before_projection
+          --durations=3
+
   recall-latency-series:
     name: recall latency paired series
     runs-on: ubuntu-24.04

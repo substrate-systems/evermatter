@@ -19,6 +19,7 @@ Modes:
                 busy vault and the drainer's replay of it is the one that is refused, as a store refuses a
                 value after the front door accepted it. The call that dispatched the save never takes it: its
                 own gate entry (the preflight runs before it waits for the boundary) is not the replay.
+  cleanup       with `busy` and `"then": "cleanup"`, the queued save commits, then reports a cleanup failure.
 
   A fault may carry `skip: n`: the first n writes after arming pass untouched, and the next one takes the fault.
   A save with `upload` issues its ticket as one write and saves on arrival as the next, so `skip: 1` aims the
@@ -86,6 +87,8 @@ def _claim(mode: str) -> dict | None:
     if spec.get("persistent") and not spec.get("skip"):
         # An outage, not a one-off: the spec stays armed, so a retry after a read-back meets it too.
         return {**spec, "fired": unit / f"save-fault.fired.{claimant}"}
+    # Journey steps can reuse the same replay thread. Each one-shot claim needs its own evidence file.
+    claimant = f"{time.time_ns()}.{claimant}"
     try:
         # The rename is the claim: of two saves that read the spec, only one moves it.
         os.rename(unit / ARMED, unit / f"save-fault.claimed.{claimant}")
@@ -100,7 +103,10 @@ def _claim(mode: str) -> dict | None:
 
 def _fired(spec: dict) -> None:
     """Record that the fault took effect; a claim whose fault could not act leaves no record, so the unit says so."""
-    spec["fired"].write_text(json.dumps({**{k: v for k, v in spec.items() if k != "fired"}, "fired_at": time.time()}))
+    path = spec["fired"]
+    temporary = path.with_name(f".{path.name}")
+    temporary.write_text(json.dumps({**{k: v for k, v in spec.items() if k != "fired"}, "fired_at": time.time()}))
+    temporary.replace(path)
 
 
 def _pending_error():
@@ -220,12 +226,11 @@ def _patch_lease(module) -> None:
             def hold() -> None:
                 vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
                 with holder.mutation_guard(vault, request_id="incident-long-writer", operation="semantic edit"):
-                    if spec.get("then") == "refused":
-                        # The dispatching call enters the gate before it waits for the boundary and would take the
-                        # refusal there; skipping its thread leaves it to the first gate entry of another thread,
-                        # which is the drainer's replay of the queued save.
+                    if spec.get("then") in ("refused", "cleanup"):
+                        # The dispatcher runs preflight before it waits for the boundary. Reserve the next
+                        # fault for replay so the receipt shows the queued save's actual outcome.
                         (vault.parent / ARMED).write_text(json.dumps(
-                            {"mode": "refused", "skip_thread": dispatching, "refusal": spec.get("refusal")}))
+                            {"mode": spec["then"], "skip_thread": dispatching, "refusal": spec.get("refusal")}))
                     _fired(spec)
                     holding.set()
                     time.sleep(float(spec["seconds"]))
@@ -237,10 +242,32 @@ def _patch_lease(module) -> None:
     module.invoke_command = invoke_command
 
 
+def _patch_cleanup(module) -> None:
+    """Make a replay's real file commit retain a cleanup outcome, through the normal receipt path."""
+    real = module._cleanup_batch_workspaces
+
+    def cleanup(workspaces, **kwargs):
+        from evermatter.write_intake import _REPLAY
+
+        retained = real(workspaces, **kwargs)
+        replay = _REPLAY.get()
+        if not retained and not kwargs and replay is not None and replay.commit_reached:
+            if (spec := _claim("cleanup")) is not None:
+                _fired(spec)
+                return True
+        return retained
+
+    module._cleanup_batch_workspaces = cleanup
+
+
 class _Finder(importlib.abc.MetaPathFinder):
     """Patch each target module as soon as it has executed, before any other module imports from it."""
 
-    patches = {"evermatter.vocabulary_gate": _patch_gate, "evermatter.writer_lease": _patch_lease}
+    patches = {
+        "evermatter.vocabulary_gate": _patch_gate,
+        "evermatter.writer_lease": _patch_lease,
+        "evermatter.vault": _patch_cleanup,
+    }
 
     def find_spec(self, name, path, target=None):
         patch = self.patches.get(name)

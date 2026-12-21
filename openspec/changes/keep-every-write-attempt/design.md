@@ -137,7 +137,7 @@ In the serving process, a covered save answers with its own outcome within the a
 | Outcome | Reply |
 |---|---|
 | Applied | The save's own success reply, rendered from the call's own result, with no reference to poll |
-| Refused | "Not saved: <reason>. Your input is kept as <ref>." with the redeem call. The row is marked told |
+| Refused | "Not saved: <reason>. Your input is kept: Evermatter holds a copy so the save can be recovered, and does not retry it on its own." with the reference and the redeem call in `kept`. The row is marked told |
 | Busy | The refusal envelope of the MCP surface (`return-minimal-agent-replies`) with `error.code` `COLLECTION_STORE_BUSY` and `error.message` "Not saved: Evermatter is busy. Your input is kept." The row is marked told |
 
 One exception exists: a save whose store request the store took and that outlives the ceiling C (below).
@@ -403,7 +403,7 @@ Each pinned hold is bound to the row's scope and counts against the byte caps of
 - a stored file, with its stored reference;
 - an unstored file, with its pinned handle.
 
-A held upload is spent when it is claimed (`held_uploads.py:467`), so a resend of a stored file's handle answers `HELD_UPLOAD_UNAVAILABLE` (`held_uploads.py:136-138`). A redeem therefore sends only the unstored files. The reply leads with "Partly saved: N of M files are saved. The other files are kept as <ref>." It does not lead with "Not saved:".
+A held upload is spent when it is claimed (`held_uploads.py:467`), so a resend of a stored file's handle answers `HELD_UPLOAD_UNAVAILABLE` (`held_uploads.py:136-138`). A redeem therefore sends only the unstored files. The reply leads with "Partly saved: N of M files are saved. The other files are kept: Evermatter holds a copy so the save can be recovered, and does not retry it on its own." The reference is in `kept`. It does not lead with "Not saved:".
 
 ### 14. Caps, retention and failing open
 
@@ -481,8 +481,8 @@ Each reply leads with a sentence that the agent can repeat to the person as it s
 
 | Case | Lead |
 |---|---|
-| Kept | "Not saved: <reason>. Your input is kept as <ref>." The reply carries `kept: {ref, redeem}`, where `redeem` is the complete call, except that an edit kept by a key alone leaves its `record` or `plan_item` override as a slot to fill (decision 11) |
-| Partly saved | "Partly saved: N of M files are saved. The other files are kept as <ref>." |
+| Kept | "Not saved: <reason>. Your input is kept: Evermatter holds a copy so the save can be recovered, and does not retry it on its own." The reply carries `kept: {ref, redeem}`, where `redeem` is the complete call, except that an edit kept by a key alone leaves its `record` or `plan_item` override as a slot to fill (decision 11) |
+| Partly saved | "Partly saved: N of M files are saved. The other files are kept: Evermatter holds a copy so the save can be recovered, and does not retry it on its own." The reply carries `kept` as for Kept |
 | Not kept at a cap | "Not saved: <reason>. Your input was not kept, because <the cap>. Send the save again with the correction." On a personal install it adds "Kept saves are full: the owner can review them, or run `evermatter intake list` on the vault's host." |
 | Keeping failed | "Not saved: <reason>. Evermatter could not keep your input this time. Send the save again with the correction." The reply carries `kept: unavailable` |
 | Busy | `error.message` "Not saved: Evermatter is busy. Your input is kept." The refusal seam appends "Try again in about N seconds." and sets `error.retry` to the same tool with `after_s` and no arguments. The kept reference is in diagnostics (decision 4) |

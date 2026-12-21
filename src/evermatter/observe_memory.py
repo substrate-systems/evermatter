@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as _field
 from pathlib import Path
 from typing import Any, Literal, assert_never, get_args
+from urllib.parse import unquote
 
 from . import (
     access,
@@ -43,7 +44,7 @@ from . import (
     vault,
     working_set_currency,
 )
-from .cli_ops import OpError, find_or_create_note_steps
+from .cli_ops import OpError, find_or_create_note_steps, target_unavailable
 from .governance import egress
 from .kbdir import managed_form
 from .mutation_timings import MutationTimings, write_timings_enabled
@@ -1063,6 +1064,9 @@ def observe_memory(
         anchor_target = source_unit or position_unit
         access_tier = access.access_tier(vault_root, editable.rel_path)
         if access_tier != access.TIER_READ_WRITE:
+            if egress.caller_restricted(vault_root):
+                # Other writers keep the access tier private from this caller too.
+                raise target_unavailable()
             if (
                 stored_page is not None
                 and anchor_target is not None
@@ -1399,16 +1403,40 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
     ]
 
 
+def _unit_id_of_own_reference(document: Any, unit: str) -> str:
+    """Resolve a full unit reference of this note to its current unit id.
+
+    A read returns `unit_ref` using the note reference and unit anchor. Resolve its
+    fragment the same way as the anchor alone. Refuse references to another note.
+    Return other input unchanged for id or anchor lookup.
+    """
+    if not memory_refs.names_reference(unit):
+        return unit
+    parent, separator, fragment = unit.rpartition("#")
+    named = memory_refs.parse_memory_ref(parent) if separator else None
+    if named is None or not document.parent_ref:
+        return unit
+    if named != memory_refs.parse_memory_ref(document.parent_ref):
+        raise ObserveMemoryError(
+            "UNIT_NOT_FOUND",
+            f"unit {unit} belongs to another note ({parent}); "
+            "name a unit of the note you are saving to",
+        )
+    found = document.resolve_fragment(unquote(fragment)).unit
+    return unit_id(found) if found is not None and found.unit_ref else unit
+
+
 def _bind_unit_id(
     vault_root: Path, document: Any, unit: str, *, definitions_unavailable: bool = False,
+    by_anchor: bool = False,
 ) -> tuple[str, str]:
     """The unit_ref and fingerprint of the one unit `unit` names, or a refusal that says why.
 
     A principal that sees a released view is never given unit ids (`page_units`), so a unit reads
     as unknown to it, and a stale-id refusal cannot name the current id of a withheld unit.
     """
-    head, _, version = str(unit).partition(".")
     visible = not egress.caller_restricted(vault_root)
+    head, _, version = str(unit).partition(".")
     found = [
         u for u in document.units
         if visible and u.unit_ref and page_ids.part_head(u.unit_ref) == head
@@ -1422,7 +1450,9 @@ def _bind_unit_id(
             )
         raise ObserveMemoryError(
             "UNIT_NOT_FOUND",
-            f"unit id {unit} names no unit of this note; read the note's units for the current ids",
+            f"unit id {unit} names no unit of this note; "
+            "send the `id` that read_page lists for the unit"
+            + (", its anchor, or its `unit_ref`" if by_anchor else ""),
         )
     if len(found) > 1:
         raise ObserveMemoryError(
@@ -1451,6 +1481,8 @@ def _bind_claim_id(
     """
     text = str(unit).strip()
     if not egress.caller_restricted(vault_root):
+        # A stable reference identifies the current claim. Edits still require the caller's version.
+        text = _unit_id_of_own_reference(document, text)
         resolution = document.resolve_fragment(text)
         if resolution.status == "ambiguous":
             raise ObserveMemoryError(
@@ -1459,7 +1491,7 @@ def _bind_claim_id(
         if resolution.unit is not None and resolution.unit.unit_ref:
             text = unit_id(resolution.unit)
     return _bind_unit_id(
-        vault_root, document, text, definitions_unavailable=definitions_unavailable
+        vault_root, document, text, definitions_unavailable=definitions_unavailable, by_anchor=True
     )
 
 

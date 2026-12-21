@@ -113,7 +113,8 @@ def test_cloud_outcome_unknown_asks_for_one_check_and_refuses_owner_decisions(ce
     def tells_the_agent_to_check(step: str) -> None:
         assert "Read " in step and " once." in step
         assert "If it holds this save, settle it as landed" in step
-        assert "If it does not, send the same call again, unchanged." in step
+        assert "tell the person it is not confirmed yet, not that it failed" in step
+        assert "send the same call again, unchanged." in step
 
     async def scenario(client):
         async def call(tool, arguments):
@@ -149,11 +150,11 @@ def test_cloud_outcome_unknown_asks_for_one_check_and_refuses_owner_decisions(ce
             assert "Cloud Home" not in str(prepared) and "evermatter intake" not in str(prepared)
         assert "Cloud Home" not in str(recall) and "evermatter intake" not in str(recall)
 
-        with pytest.raises(OpError, match="cannot settle or dismiss"):
+        with pytest.raises(OpError, match="cannot take the person's confirmation"):
             write_intake_settle.confirm(vault, "unused-link")
-        with pytest.raises(OpError, match="cannot settle or dismiss"):
+        with pytest.raises(OpError, match="cannot take the person's confirmation"):
             write_intake_settle.settle(vault, ref, "not_landed")
-        with pytest.raises(OpError, match="cannot settle or dismiss"):
+        with pytest.raises(OpError, match="cannot take the person's confirmation"):
             write_intake.dismiss(vault, ref, effect_checked=True)
         with sqlite3.connect(write_intake.store_path(vault)) as conn:
             assert conn.execute("SELECT state, arguments IS NOT NULL, prepared_decision FROM intake").fetchall() == [

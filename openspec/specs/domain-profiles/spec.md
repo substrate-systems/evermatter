@@ -55,7 +55,7 @@ A page marked `stance: true` SHALL keep supplying stance.
 ### Requirement: Maps responses serve the profiles that a turn touches
 
 Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_profiles` with `state`, `profiles`, `omitted` and `selection`.
-Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`, `omitted` and `expired`. Each line SHALL be an admitted `{ref, text}` with `review_due` when applicable.
+Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`, `omitted`, `expired` and `basis`. Each line SHALL be an admitted `{ref, text}` with `review_due` when applicable.
 
 #### Scenario: Selection uses admitted profile pages
 - **WHEN** a maps request reaches profile selection
@@ -63,8 +63,8 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **AND** A semantic reading SHALL score each profile page's stored chunks against the turn's vector and take the page's best chunk score. The vector is the one the activation pass already encoded: the turn slice's, or the task-context dense lane's when the slice encodes nothing, as on a small catalogue. The response SHALL NOT encode the turn again.
 - **AND** The semantic reading SHALL cost in proportion to the number of profile pages, not the size of the vault.
 - **AND** A lexical reading SHALL run one bounded keyword query over the same pages. It SHALL read the catalogue at the lexical checkpoint the activation request already holds, and SHALL NOT take a new freshness snapshot or walk the vault. A catalogue that is not ready at that checkpoint leaves the reading unrun.
-- **AND** A page SHALL be selected when its semantic score reaches `budgets.profile_semantic_floor` or its keyword score reaches `budgets.profile_lexical_floor`.
-- **AND** Selected pages SHALL rank by the sum of their scores, and the response SHALL keep at most `budgets.profile_domains_max` selected domains. Subject domains have their own cap, and ancestors follow after both caps, so they count against neither.
+- **AND** A page that the semantic reading scored SHALL be selected only when its semantic score reaches `budgets.profile_semantic_floor`; its keyword score SHALL neither select nor rank it. A page that the semantic reading did not score SHALL be selected when its keyword score reaches `budgets.profile_lexical_floor`. The keyword query SHALL run only when at least one candidate page has no semantic score.
+- **AND** Pages selected by their semantic score SHALL rank before pages selected by their keyword score, and within each group by the selecting score divided by its floor, and the response SHALL keep at most `budgets.profile_domains_max` selected domains. A selected domain that this cap cuts SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, after the same admission as a served one, unless it is already served as an ancestor of a kept domain. Subject domains have their own cap, and ancestors follow after both caps, so they count against neither.
 - **AND** The three limits are vault-owned activation conventions with shipped defaults of 0.50, 8.5 and 2. The floors accept a number in 0..1 and 0..100, and the cap accepts a whole number in 1..8.
 - **AND** `selection` SHALL be `semantic` when the vector reading ran, `lexical` when it could not run and only the keyword reading did, and `none` when neither reading could run.
 - **AND** For a caller who sees only part of the vault, each reading SHALL score only the profile pages that caller can see, and the keyword reading SHALL take its statistics over those pages, so that no hidden page moves a score.
@@ -85,7 +85,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **AND** For other callers, the fitter SHALL consider each directly touched domain immediately followed by its ancestors, nearest first, the turn's selected domains before the working subject's.
 - **AND** The block SHALL keep the fitter's order and include each domain once.
 - **AND** When unrestricted source access changes the fitting order of a nonempty block, the packet guard and command release SHALL recheck access. If access has narrowed, the fitted reply, its continuation and its compiled generation SHALL be withheld. The dispatcher SHALL recheck collection ownership and full-source access before recording served context or one-time notices.
-- **AND** A profile that does not fit SHALL be listed in `omitted` with its `domain`, `label` and `ref`, so the agent can read it on demand.
+- **AND** A profile that does not fit SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, so the agent can read it on demand.
 - **AND** Lines SHALL follow page path and unit order.
 - **AND** When several profile pages exist for one domain, their lines SHALL be joined in page path order.
 
@@ -163,6 +163,35 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **WHEN** the block is `ready` with `selection` `none` for a non-empty turn, whether the profile is served or `unchanged`
 - **THEN** `limits` states that the turn's own topics were not checked and only the project's goals were looked up
 - **AND** an empty turn adds no such limit
+
+#### Scenario: Each profile says why it was chosen
+
+- **WHEN** a response serves or omits a profile
+- **THEN** its `basis` names the route: `semantic` or `lexical` with the score and the floor it reached for a turn-selected domain, `subject` for a working subject's domain, or `ancestor` with the touched domain it was added for
+- **AND** a caller from whom egress may withhold any line receives, for a turn-selected domain, the route and the floor but no score, because a page's score follows all of its words, withheld ones included
+- **AND** a domain reached by several routes names one, in this order: turn-selected, then subject, then ancestor
+- **AND** the compact reply keeps `basis`
+- **AND** `basis` does not enter the profile's `generation`, so a changed score alone does not resend an unchanged profile
+
+#### Scenario: An incidental shared word does not select a profile when the vector reading ran
+
+- **WHEN** the turn vector is available, a turn about a sore back shares one ordinary word with a travel profile, and the travel page's semantic score is below `profile_semantic_floor` while its keyword score reaches `profile_lexical_floor`
+- **THEN** the travel profile is not served and not listed in `omitted`
+
+#### Scenario: A profile the turn is about is not pushed out by a keyword score
+
+- **WHEN** the turn vector is available, a health page's semantic score reaches the floor, and two other pages reach only the keyword floor
+- **THEN** the health profile is served with `basis.route` `semantic`
+
+#### Scenario: A cut turn-selected profile is listed
+
+- **WHEN** three domains reach the semantic floor, none of them is an ancestor of another, and `profile_domains_max` is 2
+- **THEN** the two highest-scoring profiles are served and the third is listed in `omitted` with its `basis`
+
+#### Scenario: A page not yet embedded keeps the keyword rule
+
+- **WHEN** the turn vector is available, a profile page was edited after the last embedding pass so the semantic reading has no score for it, and its keyword score reaches `profile_lexical_floor`
+- **THEN** the profile is served with `basis.route` `lexical`
 
 ### Requirement: Profiles are session context
 

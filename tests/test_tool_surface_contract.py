@@ -622,6 +622,8 @@ def test_missing_unit_failure_envelope_matches_mcp_rest_and_cli_json(
     cli_payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
 
     assert cli_code == 1
+    # The reporting choice follows the verified caller, and this MCP call carries none; the envelope still matches.
+    assert rest_payload.pop("reporting_detail") == cli_payload.pop("reporting_detail")
     assert without_kept_row(mcp_payload) == without_kept_row(rest_payload) == without_kept_row(cli_payload)
     assert mcp_payload["success"] is False
     assert mcp_payload["validation_state"] == "rejected"
@@ -711,6 +713,8 @@ def test_observe_final_unit_removal_envelope_matches_all_facades_without_mutatio
     cli_payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
 
     assert cli_code == 1
+    # The reporting choice follows the verified caller, and this MCP call carries none; the envelope still matches.
+    assert rest_payload.pop("reporting_detail") == cli_payload.pop("reporting_detail")
     assert without_kept_row(mcp_payload) == without_kept_row(rest_payload) == without_kept_row(cli_payload)
     assert mcp_payload["success"] is False
     assert mcp_payload["validation_state"] == "rejected"
