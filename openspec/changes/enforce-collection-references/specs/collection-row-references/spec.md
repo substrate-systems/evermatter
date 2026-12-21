@@ -22,7 +22,7 @@ A create or revise MAY declare `unique: true` on a single-valued, single-field r
 
 ### Requirement: Uniqueness is declared only where it can be checked
 
-A many-valued, member or composite reference, or a collection without a published native projection, SHALL refuse `unique`, naming why. A revise that adds `unique` over current rows that repeat a value SHALL be refused with the count of repeated values. Until the new index is built, covered writes SHALL be refused as retryable, naming the build.
+A many-valued, member or composite reference, or a collection without a published native projection, SHALL refuse `unique`, naming why. A revise that adds `unique` over current rows that repeat a value SHALL be refused with the count of repeated values. The automatic create path SHALL declare neither `unique` nor `on_retract`. Until the new index is built, covered writes SHALL be refused as retryable, naming the build.
 
 #### Scenario: Adding uniqueness over duplicates
 - **WHEN** an owner revises a reference to add `unique: true` and two current rows hold one value

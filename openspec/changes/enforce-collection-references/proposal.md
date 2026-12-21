@@ -4,7 +4,7 @@
 
 A reference between Records collections is always soft. An owner cannot declare one-to-one, and cannot protect a row that other rows depend on. A retract of a parent row leaves its children naming nothing, and the only signal is a warning.
 
-One-to-one is declared today only by making the reference field the child's natural key, and a natural key cannot change after create. `unique` gives one-to-one on a reference field that is not the natural key, added by a revise. It compares one stored form at a time: a row ref and the parent's key string remain two values, so an agent that writes both forms can still give one parent two children. The agent guidance writes the key form. This supersedes the sentence in `make-collections-relational`'s design that `unique` closes the two-form gap.
+One-to-one is declared today only by making the reference field the child's natural key, and a natural key cannot change after create. `unique` gives one-to-one on a reference field that is not the natural key, added by a revise. It compares one stored form at a time: a row ref and the parent's key string remain two values, so an agent that writes both forms can still give one parent two children. The agent guidance writes the key form. This supersedes `make-collections-relational`'s design sentence that `unique` closes the two-form gap, and its proposal's parity row that one-to-one is partial "until `unique`".
 
 A filter, select or ordering through a reference runs on the base-row path, with a Python lookup per base row. Governed SQL already joins a child to its parent, so a typed row page can run the same path in SQL instead of a Python lookup per row; it stays within the same row-visit budget.
 

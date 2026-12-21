@@ -7,6 +7,7 @@
 ## 2. Reference integrity
 
 - [ ] 2.1 Red, at the tool boundary: `unique` (canonical-form match across URI schemes and NFC, empty values exempt, a withheld or missing parent tells nothing, refusal names the row, every covered write including `bulk_upsert`, import and revival, many-valued, member, composite and projection-less refusals, revise over duplicates, writes refused while the index builds) and `on_retract` (write authority, retract refused, re-key refused only while a key-form referrer exists, retract and re-key refused as retryable during warm-up naming no protector, inverse-read hiding with "others" and its repair).
+- [ ] 2.1a From the critic's SOUND verdict, build notes for 2.1: a failed index build refuses writes as not retryable, naming a revise (as `QUERY_PROJECTION_FAILED` does), not "retry"; the partial-index condition tests the MISSING/NULL operand tags and empty text, not `IS NOT NULL`; the unique index must not carry the `item_key` suffix that `declaration()` appends; a duplicate inside one `bulk_upsert` or import is refused naming the row, not as `sqlite3.IntegrityError`; measure the revise's repeat count and the build pause on a typical collection beside the red tests.
 - [ ] 2.2 Implement in `structured_collections.py`, `collection_store/writer.py` (including `retract_record`), `collection_store/bulk_inputs.py`, `collection_store/reference_index.py` and the native projection index.
 
 ## 3. A typed path as one SQL join
