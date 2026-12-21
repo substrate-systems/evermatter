@@ -160,6 +160,20 @@ def test_a_body_that_names_a_relation_by_title_is_refused_with_its_alias(bakery)
     assert stored_views(bakery) == {}
 
 
+def test_an_invalid_view_name_is_refused_with_a_name_built_from_it(bakery):
+    """An agent that named the view in words resent words; a name it can send ends the retry."""
+    error = refused(save, bakery, "roast yield", YIELD)
+    assert error["code"] == "INVALID_RECORD_ARGUMENTS" and error["example"] == "roast_yield"
+    assert "'roast_yield'" in error["message"] and stored_views(bakery) == {}
+
+
+def test_a_statement_naming_an_unknown_table_is_refused_with_the_hosts_alias(bakery):
+    """An agent that guessed the table name needs the one name that reads the collection it saves on."""
+    error = refused(save, bakery, "yield", "SELECT code FROM batch")
+    assert error["code"] == "QUERY_SQL_INVALID" and error["allowed"][0] == f"ref:{BATCHES}"
+    assert f'Batches as "ref:{BATCHES}"' in error["repair"]
+
+
 def test_a_view_reads_another_view_and_a_cycle_is_refused_by_name(bakery):
     """Nesting must compose, and a view that reads itself through another must end in a named refusal."""
     save(bakery, "yield", YIELD)

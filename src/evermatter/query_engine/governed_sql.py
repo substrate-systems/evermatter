@@ -624,7 +624,9 @@ def _compiled(found: Catalogue, statement: str, worker: sql_worker.Worker, chain
             _add_view(found, unresolved, worker, chain, nested=nested)
             continue
         if not found.add(remote, unresolved if unresolved != message else None):
-            fail(_invalid(sqlite3.OperationalError(message), found))
+            # Only a save's own statement has a chain outside a body: its first link is the view and its host.
+            host = chain[0][0][0] if chain and unresolved != message else None
+            fail(_invalid(sqlite3.OperationalError(message), found, saved_on=host))
     if not reply["selects"]:
         fail(sql_copy.unsupported("a statement other than SELECT"))
     # EXPLAIN compiles a statement into an eight-column program. Text that continues EXPLAIN itself
@@ -743,12 +745,13 @@ def _reads_readable(found: Catalogue, key: str, columns) -> bool:
     return all(column in released for column in columns) or found.reads_whole(built.cid)
 
 
-def _invalid(error: Exception, found: Catalogue) -> Refusal:
+def _invalid(error: Exception, found: Catalogue, *, saved_on: str | None = None) -> Refusal:
     """QUERY_SQL_INVALID with SQLite's message and the closest relation or column names.
 
     SQLite ends a name error with the name (``no such column: calroies``), or quotes a double-quoted one and asks
     whether it was meant as a string (``no such column: "calroies" - should this be ...``); the name only ranks
-    the candidates, so a message of another form just finds none.
+    the candidates, so a message of another form just finds none. ``saved_on`` is the collection a save puts the
+    view on: a saved statement names it only by its alias, so that alias leads and the repair names its title.
     """
     message = str(error)
     detail = message.rpartition(": ")[2]
@@ -758,7 +761,15 @@ def _invalid(error: Exception, found: Catalogue) -> Refusal:
     pool = sorted({*found.tables, *found.near(wanted), *(column.name for relation, _ in found.tables.values()
                                                          for column in (*relation.columns, *relation.text_columns))})
     candidates = difflib.get_close_matches(wanted, pool, n=5, cutoff=0.6) if wanted else []
-    return sql_copy.refusal_at_sql("QUERY_SQL_INVALID", message, _SQL_REPAIR, candidates)
+    if saved_on is None:
+        return sql_copy.refusal_at_sql("QUERY_SQL_INVALID", message, _SQL_REPAIR, candidates)
+    alias = f"ref:{saved_on}"
+    host = found.resolve(alias)
+    named = f"{host[0].title} as " if host is not None else ""
+    return sql_copy.refusal_at_sql(
+        "QUERY_SQL_INVALID", message,
+        f'Name the collection this view is saved on, {named}"{alias}": a saved view names every collection by its '
+        f"ref: alias, never by its title. {_SQL_REPAIR}", dict.fromkeys([alias, *candidates]))
 
 
 # --- The call ---------------------------------------------------------------------------------------------------

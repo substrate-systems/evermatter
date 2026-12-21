@@ -646,8 +646,12 @@ def _save_view(vault_root: Path, values: Mapping[str, Any]) -> dict[str, Any]:
         raise unavailable
     name, description = values["name"], values["description"]
     if not sql_views.valid_name(name):
-        _invalid_arguments(f"name is an identifier of at most {sql_views.NAME_CHARACTERS} characters: letters, "
-                           "digits and underscores, not starting with a digit")
+        example = sql_views.name_like(name)
+        raise OpError("INVALID_RECORD_ARGUMENTS",
+                      f"arguments do not match the selected record action: name is an identifier of at most "
+                      f"{sql_views.NAME_CHARACTERS} characters: letters, digits and underscores, not starting with a "
+                      f"digit, such as {example!r}",
+                      f"Save the view as {example!r}.", details={"field": "name", "example": example})
     if not isinstance(values["sql"], str) or not isinstance(description, str):
         _invalid_arguments("sql is one SELECT statement and description is text")
     if values.get("automatic"):

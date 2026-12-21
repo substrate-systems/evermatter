@@ -48,6 +48,16 @@ def valid_name(name: object) -> bool:
     return type(name) is str and name.isidentifier() and len(name) <= NAME_CHARACTERS
 
 
+def name_like(written: object) -> str:
+    """A valid view name made from ``written``, for a refusal's example: each run of characters a name cannot hold
+    becomes one underscore, so ``roast yield`` gives ``roast_yield``."""
+    words = "".join(character if f"_{character}".isidentifier() else " " for character in str(written)).split()
+    made = "_".join(words)[:NAME_CHARACTERS].rstrip("_")
+    if made[:1].isdigit():
+        made = f"v_{made}"[:NAME_CHARACTERS]
+    return made if valid_name(made) else "view_name"
+
+
 def relation(name: str, collection_id: str) -> str:
     """The relation name that reads the view ``name`` of the collection ``collection_id`` in any statement."""
     return f"{name}{HOST_MARK}ref:{collection_id}"
