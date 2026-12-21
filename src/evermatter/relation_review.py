@@ -166,6 +166,11 @@ _V2_RECORD_KEYS = _V1_RECORD_KEYS | frozenset(
 )
 
 
+#: What a refusal of a stale `draft_hash` tells the caller to do, whichever surface raises it.
+STALE_DRAFT_NEXT_STEP = "preview it again and send what that preview returns"
+STALE_DRAFT_REASON = f"the page or its draft changed since the preview; {STALE_DRAFT_NEXT_STEP}"
+
+
 @dataclass
 class RelationReviewError(ValueError):
     code: str
@@ -4503,7 +4508,7 @@ def _commit_plan(
 ) -> tuple[semantic_contract.SemanticContractResult, RelationReviewRecord | None]:
     validation = attempt.validation
     if requested_review and supplied_hash != validation.draft_hash:
-        raise RelationReviewError("DRAFT_HASH_MISMATCH", "draft hash requires fresh validation")
+        raise RelationReviewError("DRAFT_HASH_MISMATCH", STALE_DRAFT_REASON)
     if validation.has_non_review_blockers:
         raise RelationReviewError(
             "SEMANTIC_CONTRACT_BLOCKED",

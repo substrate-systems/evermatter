@@ -212,6 +212,8 @@ METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
 #: Item keys a block keeps beyond ITEM_KEEP: a rule's page, whether it shares the turn's words, and the rule it replaced.
 _BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
     "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
+    # The route that put a profile in the block, with its floor and, for a caller who sees every line, its score.
+    "domain_profiles": ITEM_KEEP | frozenset({"basis"}),
 }
 #: The blocks whose every state the compact reply keeps, so a client tells "none" from "could not check".
 _EVERY_STATE = frozenset({"standing_rules"})

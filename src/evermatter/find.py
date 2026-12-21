@@ -3718,8 +3718,9 @@ def _finish_unit_candidates(
     @call_spans.measure_ms(call_spans.HYDRATION_MS)
     def parent_read(candidate):
         path = candidate.parent_path
+        # Raising marks the catalog incomplete, which also covers a check that could not read its store.
         if (not recall_policy.is_recall_candidate(vault_root, vault_root / path)
-                or not egress.quick_page_visible(vault_root, path)):
+                or egress.page_visibility(vault_root, path) is not egress.PageVisibility.VISIBLE):
             raise ValueError("SEMANTIC_PARENT_UNAVAILABLE")
         read = reads.parents.get(path)
         if read is None or not read.current_for(candidate.parent_generation):
@@ -3960,9 +3961,13 @@ def _hydrate_indexed_unit_records(
                 parents[path] = None
                 continue
             # A shared body read grants no continuing disclosure or definition authority.
-            if not recall_policy.is_recall_candidate(
-                vault_root, vault_root / path
-            ) or not egress.quick_page_visible(vault_root, path):
+            if not recall_policy.is_recall_candidate(vault_root, vault_root / path):
+                parents[path] = None
+                continue
+            visibility = egress.page_visibility(vault_root, path)
+            if visibility is not egress.PageVisibility.VISIBLE:
+                if visibility is egress.PageVisibility.UNAVAILABLE and catalog_view is not None:
+                    catalog_view.incomplete = True
                 parents[path] = None
                 continue
             if read.state.definitions is None or not read.state.definitions.current(vault_root):
@@ -5535,8 +5540,12 @@ def _validate_store_relation_filter(
     from .governance import egress
 
     anchor = epistemic_graph._page_rel(anchor) if anchor else None
-    if anchor and not egress.quick_page_visible(root, anchor):
-        return
+    if anchor:
+        visibility = egress.page_visibility(root, anchor)
+        if visibility is egress.PageVisibility.UNAVAILABLE:
+            raise RetrievalIndexWarming(site="relation_graph", status="temporarily_unavailable")
+        if visibility is not egress.PageVisibility.VISIBLE:
+            return
     interpretations = semantic_index.Interpretations(root)
     page = _resolve_page(root, anchor) if anchor else None
     if page is not None:
@@ -5607,11 +5616,14 @@ def _resolve_relation_filter(
 
     if relation_of:
         relation_of = epistemic_graph._page_rel(relation_of)
-        visible = (
-            anchor_visible(relation_of)
-            if anchor_visible is not None
-            else egress.quick_page_visible(vault_root, relation_of)
-        )
+        if anchor_visible is not None:
+            visible = anchor_visible(relation_of)
+        else:
+            visibility = egress.page_visibility(vault_root, relation_of)
+            # An anchor whose check could not run has unknown relations, not none.
+            if visibility is egress.PageVisibility.UNAVAILABLE:
+                raise RetrievalIndexWarming(site="relation_graph", status="temporarily_unavailable")
+            visible = visibility is egress.PageVisibility.VISIBLE
         if not visible:
             return frozenset(), {}, ()
     graph_index = epistemic_graph.EpistemicGraphIndex(vault_root)

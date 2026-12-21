@@ -863,9 +863,14 @@ def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skip
         code, message = server.refusal if server is not None else (
             "COLLECTION_STORE_UNAVAILABLE", "the collection store is opening")
         raise CollectionStoreError(code, message)
-    return {"step": step, **_offline_owner(root, "adopt-local", lambda session, manager, fence_client: _apply_step(
-        session, manager, fence_client, step, why=why, preview_id=preview_id,
-        acknowledge_skipped=acknowledge_skipped))}
+
+    def apply(session, manager, fence_client):
+        # Verifying and publishing a replica can outlast the grant. The offline owner stops renewal after handoff.
+        manager.start_renewer()
+        return _apply_step(session, manager, fence_client, step, why=why, preview_id=preview_id,
+                           acknowledge_skipped=acknowledge_skipped)
+
+    return {"step": step, **_offline_owner(root, "adopt-local", apply)}
 
 
 def create_route(vault_root, manifest_path, manifest_text, *, why, request_id):

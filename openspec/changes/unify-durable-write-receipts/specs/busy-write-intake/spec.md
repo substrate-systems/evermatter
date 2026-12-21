@@ -267,7 +267,7 @@ When the caller has failed saves, the `unsettled_writes` block SHALL name how to
 
 ### Requirement: Other owner logins see only a count of failed saves
 
-The `unsettled_writes` block of every verified login of the owner account SHALL give, in its `diagnostics`, the number of failed saves that the owner's other logins sent and that are not dismissed, and name the local `evermatter intake list` as the next step. It SHALL carry no title, argument, reference or time of those saves, and the reply's `user_summary` SHALL NOT mention them. The save notice that `name-every-failed-save` defines tells a later sign-in of the same client which saves failed.
+The `unsettled_writes.diagnostics` of every verified owner login SHALL give the number of undismissed failed saves that the owner's other logins sent, and name the local `evermatter intake list` as the next step. A kept save of another login SHALL count as failed once its grace ends. The block SHALL carry no title, argument, reference or time of those saves, and `user_summary` SHALL NOT mention them. The notice of `name-every-failed-save` names them to a later sign-in of the same client.
 
 #### Scenario: Another login of the owner sees only a count
 
@@ -276,6 +276,12 @@ The `unsettled_writes` block of every verified login of the owner account SHALL 
 - **THEN** the second client's `unsettled_writes.diagnostics` counts one failed save of another login and names `evermatter intake list`
 - **AND** its `user_summary` says nothing of that save
 - **AND** the reply carries no title, argument, reference or time of that save
+
+#### Scenario: Another login's kept save past its grace counts
+
+- **WHEN** the grace of a save that the intake kept for one owner client ends and the save is still open
+- **AND** a second owner client recalls or saves
+- **THEN** the second client's `unsettled_writes.diagnostics` counts that save with the failed saves of other logins
 
 ### Requirement: The other-login count relies on owner-only admission
 

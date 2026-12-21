@@ -102,7 +102,7 @@ def test_https_route_never_sends_the_whole_file_for_a_region_claim(vault, monkey
     served = client.get("/download", params={"grant": whole})
     assert served.status_code == 200 and served.content == original
     refused = client.get("/download", params={"grant": region})
-    assert refused.status_code in (404, 422)
+    assert refused.status_code == 422
     assert original not in refused.content
     assert "content-disposition" not in refused.headers
 

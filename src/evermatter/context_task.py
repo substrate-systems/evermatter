@@ -172,7 +172,10 @@ def _admission_leg(root: Path, source_ref: str, caller: Any) -> str | None:
         return "confinement"
     if not caller.sees(source_ref):
         return "caller"
-    if not egress.quick_page_visible(root, source_ref, purpose=caller.purpose):
+    visibility = egress.page_visibility(root, source_ref, purpose=caller.purpose)
+    if visibility is egress.PageVisibility.UNAVAILABLE:
+        return "visibility_unavailable"
+    if visibility is not egress.PageVisibility.VISIBLE:
         return "visible"
     return None
 

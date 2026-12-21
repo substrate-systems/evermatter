@@ -192,6 +192,20 @@ def test_a_read_answers_the_same_on_both_routes(service, monkeypatch, shape):
     assert inside == ([shape.inside] if shape.inside else []), "the read names the ordinary path it took beside the store"
 
 
+def test_a_query_that_shows_a_link_runs_its_body_and_its_receipt_once(service):
+    """Routing sees from the declaration that the query shows a link value, which only the ordinary release path
+    projects, so the read starts there. A first try on the Records snapshot left at the body and paid it twice."""
+    root = service.root
+    a_collection_with_a_link(root)
+    reply, spans = with_spans(lambda: call(root, "record_memory", action="query", collection=LINKED,
+                                           columns=["title", "related"],
+                                           filters=[{"column": "title", "op": "eq", "value": "Lead"}]))
+    assert [row["title"] for row in reply["rows"]] == ["Lead"]
+    counts = {span["name"].split("@", 1)[0]: span.get("count", 1) for span in spans}
+    assert counts["store.read_inside.projected_links"] == 1
+    assert (counts["command.body"], counts["command.disclosure_receipt"]) == (1, 1)
+
+
 def a_guest_under_a_release_rule(root, monkeypatch):
     from test_collection_field_admission import GUEST
 
