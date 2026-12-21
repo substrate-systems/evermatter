@@ -290,14 +290,17 @@ gets no collection. Narrative and synthesis stay in Notes.
 5. Backfill the items the conversation already established, each with its date and who said what.
 6. Report the collection and the rows in your reply.
 
-A minimal collection is a Records collection with a declared natural key, a short list of fields, and no saved
-views, references or rollups. You author no schema for it:
+A minimal collection is a Records collection with a declared natural key, a short list of fields, references only
+to collections that already exist, and no saved views or rollups. You author no schema for it:
 
 - `silent`: call `add_record` with the collection's title in `collection`, the first row in `item` and
   `new_collection={"natural_key": [<the item fields that identify a row>]}`. The server makes one field per key of
   `item`, typed from its value (a string, number, boolean or ISO date), creates the collection and adds the row.
   Report both in the same reply. Give every field a plain value: a null, list or object cannot be typed from one
-  row.
+  row. Write a measurement as `{"value": 3.92, "unit": "kg"}`: its field becomes a number in that unit, and
+  `{"value": null, "unit": "g"}` declares a measurement that is still to come. When a row belongs to a row of an
+  existing collection (a batch of a recipe run), add `"references": {<field>: <that collection's title>}` to
+  `new_collection`, and give the parent row's key as the field's value.
 - `advisory`: propose the named collection in the user's own terms. After one inline confirmation, create it with
   `manage_memory(operation="records.create", arguments={...})` (no `automatic`), then call `add_record`.
 - `off`: initiate nothing. A creation the user asks for is served as before.
@@ -316,11 +319,15 @@ created.
 A collection is never complete at its first row. When a later fact has no field (an outside claim that arrives on a
 later turn, a date, a measurement), add the field in the same call: `add_record` or `edit_record` with
 `options={"new_fields": [<the fields of item or changes that the collection does not declare>]}`. Under `silent`,
-the server adds each field, typed from its value, and writes the row, and the reply names the fields it added.
+the server adds each field, typed from its value, and writes the row, and the reply names the fields it added. A
+measurement `{value, unit}` types a number field in that unit, and `options.references` maps an added field to an
+existing collection it links to. A later value in another unit of the same quantity is converted to the field's
+unit, and the reply's `conversions` says so; a unit of another quantity is refused.
 Never put the fact into another field, such as a status: that mixes who said what. Under `advisory`, or when an
-automatic collection would pass 12 fields that no saved import fills, the call is refused with the proposal and the confirmed `revise` that
+automatic collection would pass 24 fields that no saved import fills, the call is refused with the proposal and the confirmed `revise` that
 adds the fields. Propose them, make that call after the user confirms, then write the row or resume its held
-candidate. A write that names an undeclared field without `new_fields` is refused with the same next step.
+candidate. At the field bound, also save the rest of the row now and tell the user each field that was not added
+and its value, so a correction never disappears. A write that names an undeclared field without `new_fields` is refused with the same next step.
 
 Keep who said what in separate fields: the user's own feedback, your proposals, and findings from outside sources.
 When the user has not resolved whether two names are the same item, keep two rows and record the ambiguity. Never

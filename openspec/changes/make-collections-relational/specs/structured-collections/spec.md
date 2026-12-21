@@ -1,0 +1,117 @@
+## MODIFIED Requirements
+
+### Requirement: Minimal typed item schemas
+Collection schemas SHALL support required and optional open-vocabulary fields with bounded primitive types, enums, arrays, objects, date or datetime values, a declared measurement unit, and link fields. A schema SHALL NOT declare a schema-excluded frontmatter field name. Only identity and schema-version mechanics SHALL apply to every schema; every other concern SHALL be present only when the schema makes it meaningful. A field's `units` list SHALL be descriptive metadata that no write checks.
+
+#### Scenario: Domain fields validate before publication
+- **WHEN** an item violates a required field, type, enum, identifier, or declared `unit`
+- **THEN** append or update refuses before any canonical file or history entry is published
+
+#### Scenario: Uncertainty is never a numeric confidence field
+- **WHEN** a schema declares a field for uncertainty
+- **THEN** it cannot be named as a numeric confidence field, because the schema-excluded set forbids that name
+
+#### Scenario: Optional schema inference is advisory
+- **WHEN** Exomem infers a candidate schema from existing human-authored items
+- **THEN** it returns a bounded proposal with provenance and does not make that proposal binding or rewrite historical items without explicit adoption
+
+#### Scenario: A schema-excluded field name cannot be declared
+- **WHEN** a manifest declares a schema-excluded name among its item schema fields or as its Markdown-log note field
+- **THEN** collection create and revise refuse before any bytes are published, and the projected manifest authoring contract discloses the excluded names so a client authoring from the contract alone never has to guess one
+
+#### Scenario: A schema declaring one before this contract stays parseable
+- **WHEN** a manifest written before this contract declares a schema-excluded name
+- **THEN** parsing, loading, discovery, resolution, and query continue to behave exactly as before, because the refusal lives at the write entry points and never in the parser
+
+## ADDED Requirements
+
+### Requirement: Measurement units are vocabulary
+
+The shipped vocabulary SHALL include a `measurement-units` registry whose entries are keyed by name and carry a case-sensitive `symbol`, a `quantity`, and a `factor` and `offset` to the quantity's reference unit as rational strings. A vault SHALL add units through the vocabulary overlay. The registry SHALL refuse two entries with one symbol, and SHALL keep `symbol`, `quantity`, `factor` and `offset` fixed once an entry exists. Code SHALL NOT name a unit or a quantity.
+
+#### Scenario: A vault adds a unit
+- **WHEN** an owner adds `stone` with symbol `st`, quantity `mass` and factor `635029318/100000000` to the overlay
+- **THEN** a field with unit `kilogram` stores 12.7 for `{value: 2, unit: "st"}`
+
+#### Scenario: A symbol cannot be taken twice
+- **WHEN** an overlay entry declares a symbol that another entry already has
+- **THEN** the save is refused naming the other entry
+
+### Requirement: A quantity has one reference unit
+
+The reference unit of a quantity SHALL be its unit with factor 1 and offset 0, and every factor and offset SHALL convert to it.
+
+#### Scenario: Kilogram is the reference of mass
+- **WHEN** the shipped pack is loaded
+- **THEN** `kilogram` has factor 1 and offset 0, and `gram` has factor 1/1000
+
+### Requirement: A number field converts to its declared unit
+
+A top-level `number` or `integer` field MAY declare `unit`, a key of the `measurement-units` registry. A row write through `add_record`, `edit_record` or `change_records` append or update SHALL take a bare number in that unit, or `{value, unit}` naming a unit of the same quantity, and store the converted value; its receipt SHALL name each conversion. An import or bulk upsert SHALL take bare numbers in the declared unit.
+
+#### Scenario: Kilograms into a gram field
+- **WHEN** a row writes `{value: 1.713, unit: "kg"}` to a field with unit `gram`
+- **THEN** the row stores 1713 and the receipt says it stored 1713 g from 1.713 kg
+
+#### Scenario: A conversion that does not terminate is rounded once
+- **WHEN** a row writes `{value: 350, unit: "°F"}` to a field with unit `degree-celsius`
+- **THEN** the row stores 176.667
+
+#### Scenario: Another quantity is refused
+- **WHEN** a row writes `{value: 27, unit: "ml"}` to a field with unit `gram`
+- **THEN** the write is refused, naming `gram` as the field's unit and mass as its quantity
+
+### Requirement: A declared unit may be written as its exact symbol
+A field's `unit` MAY name a unit by its exact registry symbol instead of its key. Create, validate and revise SHALL store the key that the symbol names. A folded name or an alias SHALL be refused with the key it names, because only symbols are unique and fixed in the registry.
+
+#### Scenario: A unit declared by its exact symbol is stored as its key
+- **WHEN** a manifest declares a number field with `unit: g`
+- **THEN** create stores `unit: gram`, and a later `{value: 1.2, unit: "kg"}` stores 1200
+
+#### Scenario: A unit's name is refused with its key
+- **WHEN** a manifest declares a number field with `unit: grams`
+- **THEN** validate refuses `UNKNOWN_MEASUREMENT_UNIT` and names `gram`
+
+### Requirement: A conversion is rounded once, by one rule
+
+A conversion SHALL be exact rational arithmetic, rounded half-even to two digits below the order of the source's last-digit step converted into the declared unit. The source digits SHALL come from `value` as a decimal string when sent, or else from the number's shortest representation. A bare number in the declared unit SHALL be stored unchanged. An `integer` field SHALL check for a fraction after rounding.
+
+#### Scenario: Pounds into a gram field
+- **WHEN** a row writes `{value: 0.5, unit: "lb"}` to a field with unit `gram`
+- **THEN** the row stores 226.8
+
+#### Scenario: An offset keeps the source's precision
+- **WHEN** a row writes `{value: 0, unit: "°C"}` to a field with unit `kelvin`
+- **THEN** the row stores 273.15
+
+#### Scenario: A decimal string keeps its trailing zeros
+- **WHEN** a row writes `{value: "1.50", unit: "kg"}` to a field with unit `gram`
+- **THEN** the row stores 1500 and the receipt names 1.50 kg as the source
+
+### Requirement: A unit that does not fit is refused with the fix
+
+A write SHALL be refused when its unit measures another quantity, is unknown, is ambiguous, or gives a fraction for an `integer` field. The refusal SHALL name the field's declared unit and its quantity, and for an unknown unit SHALL say how to add one to the vocabulary overlay.
+
+#### Scenario: An unknown unit
+- **WHEN** a row writes `{value: 3, unit: "smidgen"}` to a field with unit `gram`
+- **THEN** the write is refused, naming `gram` and how to add a unit
+
+### Requirement: Units stay with the values that a reply returns
+
+A query reply SHALL carry a `units` map from each returned field, SQL column or aggregate that keeps a declared `unit` to that unit's symbol. Sum, average, minimum, maximum and latest keep the field's unit; a count does not. Describe and SQL describe SHALL show each field's `unit`, and describe SHALL omit `units` when both exist. A computed SQL column SHALL carry no unit.
+
+#### Scenario: A row read carries its units
+- **WHEN** an agent queries a collection whose `salted_gross` field has unit `gram`
+- **THEN** the reply's `units` map gives `salted_gross` the symbol `g`
+
+#### Scenario: A total keeps its unit and a count does not
+- **WHEN** an agent groups rows and asks for the sum of `salted_gross` and the count of rows
+- **THEN** the `units` map gives the sum the symbol `g` and gives the count no unit
+
+### Requirement: A declared unit changes only where no value depends on it
+
+A revise SHALL add `unit` to a field only when the field stores no value, or when its `units` list holds exactly the symbol of that unit. A revise SHALL NOT change a declared `unit` on a field that stores a value. Each refusal SHALL say to add a new field instead.
+
+#### Scenario: A populated field without a matching units list
+- **WHEN** a revise adds unit `gram` to a field that stores values and declares no `units`
+- **THEN** the revise is refused, and the refusal says to add a new field with that unit

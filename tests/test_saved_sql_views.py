@@ -1,0 +1,374 @@
+"""Saved SQL views: a formula saved once on a collection and read as a relation by any statement.
+
+Every call goes through the dispatcher that MCP, REST and the CLI share, with the store preview bound, so a save
+and a read travel the agent's route: argument validation, the store dispatch, the ordinary revise, governed SQL
+discovery under the caller's admission, the copy and the sandbox. Expected rows are computed in Python from the
+rows the fixture wrote.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+import yaml
+from test_collection_row_references import (
+    NORTH,
+    SITES,
+    collection_text,
+    create,
+    revise,
+    row,
+    sites_text,
+)
+from test_collection_store_governance import _record_writer
+from test_collection_store_writer import store as store  # noqa: F401
+from test_governance_egress import write_rule, write_scope
+
+from evermatter import commands, vault
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import sql_policy
+from evermatter.writer_lease import invoke_command
+
+pytestmark = pytest.mark.skipif(not sql_policy.STRICT_NAMES, reason="the SQL mode needs Python 3.12 or later")
+OWNER = owner_principal(surface="mcp")
+BATCHES = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+ODD = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+B1, B2 = "00000000-0000-4000-8000-0000000000e1", "00000000-0000-4000-8000-0000000000e2"
+BATCH_ROWS = {B1: {"code": "b1", "flour": 500, "salt": 10, "site": "North-Field"},
+              B2: {"code": "b2", "flour": 1000, "salt": 25, "site": "North-Field"}}
+FIELDS = ("    code: {type: string, required: true}\n    flour: {type: number}\n    salt: {type: number}\n"
+          "    site: {type: string}\n")
+YIELD = f'SELECT code, 100.0 * salt / flour AS salt_pct FROM "ref:{BATCHES}" ORDER BY code'
+FED = (f'SELECT b.code, s.name FROM "ref:{BATCHES}" AS b JOIN "ref:{SITES}" AS s ON s.code = b.site '
+       "ORDER BY b.code")
+PAGE = "Knowledge Base/Records/Batches/_collection.md"
+
+
+@pytest.fixture(autouse=True)
+def sql_config(tmp_path, monkeypatch):
+    config = tmp_path / "sql-config.json"
+    config.write_text(json.dumps({"collections": {"sql_queries": True}}))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
+    return config
+
+
+def batches_text(extra=""):
+    return collection_text(BATCHES, "Batches", "code", FIELDS, extra=extra)
+
+
+@pytest.fixture
+def bakery(store):
+    """Batches with two numeric fields, and the Sites they were baked at."""
+    create(store, SITES, sites_text(), "Sites")
+    create(store, BATCHES, batches_text(), "Batches")
+    row(store, SITES, NORTH, {"code": "North-Field", "name": "North field"})
+    for key, item in BATCH_ROWS.items():
+        row(store, BATCHES, key, item)
+    return store
+
+
+def call(store, who=OWNER, **arguments):
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with request_scope(who), preview_store(store.root, store.handle):
+        return invoke_command(command, store.root, **arguments)
+
+
+def save(store, name, statement, who=OWNER):
+    return call(store, who, action="save_view", collection=BATCHES, name=name, sql=statement,
+                description=f"the {name} formula")
+
+
+def select(store, statement, who=OWNER):
+    return call(store, who, action="query", query={"version": 1, "sql": statement})
+
+
+def on_page(store, who, name, **options):
+    """The page command ``name`` on the Batches manifest page, as ``who``."""
+    command = next(command for command in commands.COMMANDS if command.name == name)
+    with request_scope(who), preview_store(store.root, store.handle):
+        return invoke_command(command, store.root, path=PAGE, **options)
+
+
+def refused(function, *arguments, **keywords):
+    with pytest.raises(OpError) as error:
+        function(*arguments, **keywords)
+    return error.value.as_public_dict()
+
+
+def stored_views(store):
+    with store.read_collection(BATCHES) as manifest:
+        return {name: {"sql": view["sql"], "reads": {cid: list(columns) for cid, columns in view["reads"].items()}}
+                for name, view in manifest.sql_views.items()}
+
+
+def test_a_percentage_view_is_saved_and_selected_by_title_alias_and_name(bakery):
+    """The saved formula must read back as rows, by `<view>@<title>`, by `<view>@ref:` and by options.view."""
+    saved = save(bakery, "yield", YIELD)
+    assert saved["view"]["name"] == "yield" and saved["view"]["relation"] == f"yield@ref:{BATCHES}"
+    assert stored_views(bakery) == {"yield": {"sql": YIELD, "reads": {BATCHES: ["code", "flour", "salt"]}}}
+    expected = [[item["code"], 100.0 * item["salt"] / item["flour"]] for item in BATCH_ROWS.values()]
+    by_title = select(bakery, 'SELECT * FROM "yield@Batches"')
+    assert by_title["rows"] == expected
+    assert select(bakery, f'SELECT * FROM "yield@ref:{BATCHES}"')["rows"] == expected
+    by_name = call(bakery, action="query", collection="Batches", view="yield")
+    assert (by_name["rows"], by_name["columns"]) == (expected, by_title["columns"])
+
+
+def test_a_body_that_names_a_relation_by_title_is_refused_with_its_alias(bakery):
+    """A title can be renamed under the view, so the save must send the agent to the alias instead."""
+    error = refused(save, bakery, "yield", "SELECT code FROM Batches")
+    assert error["code"] == "INVALID_SAVED_VIEW"
+    assert error["titles"] == {"Batches": f"ref:{BATCHES}"}
+    assert stored_views(bakery) == {}
+
+
+def test_a_view_reads_another_view_and_a_cycle_is_refused_by_name(bakery):
+    """Nesting must compose, and a view that reads itself through another must end in a named refusal."""
+    save(bakery, "yield", YIELD)
+    save(bakery, "salty", f'SELECT code FROM "yield@ref:{BATCHES}" WHERE salt_pct > 2.2')
+    assert select(bakery, 'SELECT * FROM "salty@Batches"')["rows"] == [["b2"]]
+    text = bakery.manifest_text(BATCHES)[1]
+    looped = text.replace('"sql": "SELECT code, 100.0', f'"sql": "SELECT * FROM \\"salty@ref:{BATCHES}\\" -- ', 1)
+    revise(bakery, BATCHES, looped)
+    error = refused(select, bakery, 'SELECT * FROM "salty@Batches"')
+    assert error["code"] == "QUERY_UNSUPPORTED"
+    assert f"salty@Batches -> yield@ref:{BATCHES} -> salty@ref:{BATCHES}" in error["repair"]
+
+
+def test_a_revise_is_refused_for_a_view_another_view_of_its_collection_reads(bakery):
+    """Removing a view that a view beside it reads would break that view silently; the refusal names the reader."""
+    save(bakery, "yield", YIELD)
+    save(bakery, "salty", f'SELECT code FROM "yield@ref:{BATCHES}" WHERE salt_pct > 2.2')
+    assert stored_views(bakery)["salty"]["reads"] == {BATCHES: ["code", "flour", "salt"], f"yield@ref:{BATCHES}": []}
+    text = bakery.manifest_text(BATCHES)[1]
+    start = text.index('"yield": {')
+    without = text[:start] + text[text.index('"salty"'):]
+    with pytest.raises(Exception) as error:
+        revise(bakery, BATCHES, without)
+    assert error.value.code == "SAVED_VIEW_IN_USE" and error.value.details["views"] == ["salty"]
+    assert error.value.details["field"] == "views.yield"
+
+
+def test_a_view_that_reads_a_removed_view_of_another_collection_is_stale_only_to_a_whole_reader(
+        bakery, tmp_path, monkeypatch):
+    """The nested view's host is read too: a caller it is withheld from sees neither the statement nor staleness."""
+    heavy = f'SELECT code FROM "ref:{BATCHES}" WHERE salt > 15'
+    call(bakery, action="save_view", collection=SITES, name="heavy", sql=heavy, description="the salty batches")
+    saved = save(bakery, "again", f'SELECT * FROM "heavy@ref:{SITES}"')
+    assert saved["view"]["reads"] == {BATCHES: ["code", "salt"], SITES: [], f"heavy@ref:{SITES}": []}
+    write_scope(bakery.root, paths="Records/Sites/**")
+    write_rule(bakery.root, ceiling=0)
+    author = _record_writer(bakery, tmp_path, monkeypatch)
+    listed = {view["name"]: view for view in call(bakery, author, action="inspect", collection=BATCHES)["sql_views"]}
+    assert "sql" not in listed["again"] and "reads" not in listed["again"]
+    revise(bakery, SITES, sites_text())
+    stale = refused(select, bakery, 'SELECT * FROM "again@Batches"')
+    assert stale["code"] == "SAVED_VIEW_STALE" and f"heavy@ref:{SITES}" in stale["repair"]
+    withheld = refused(select, bakery, f'SELECT * FROM "again@ref:{BATCHES}"', author)
+    missing = refused(select, bakery, f'SELECT * FROM "gone@ref:{BATCHES}"', author)
+    assert withheld == json.loads(json.dumps(missing).replace("gone@", "again@"))
+
+
+def test_a_view_over_a_withheld_collection_reads_like_a_view_that_does_not_exist(bakery, tmp_path, monkeypatch):
+    """Neither the reply nor its candidates may tell the caller that the view reads Sites, or that it exists."""
+    save(bakery, "yield", YIELD)
+    save(bakery, "fed", FED)
+    write_scope(bakery.root, paths="Records/Sites/**")
+    write_rule(bakery.root, ceiling=0)
+    author = _record_writer(bakery, tmp_path, monkeypatch)
+    # The twin means something only if this caller runs the views that read nothing withheld from it.
+    assert select(bakery, 'SELECT count(*) FROM "yield@Batches"', author)["rows"] == [[2]]
+    withheld = refused(select, bakery, f'SELECT * FROM "fed@ref:{BATCHES}"', author)
+    missing = refused(select, bakery, f'SELECT * FROM "gone@ref:{BATCHES}"', author)
+    assert withheld == json.loads(json.dumps(missing).replace("gone@", "fed@"))
+    by_name = [refused(call, bakery, author, action="query", collection="Batches", view=name) for name in ("fed", "gone")]
+    assert by_name[0] == by_name[1] and by_name[0]["code"] == "SAVED_VIEW_NOT_FOUND"
+    assert not {SITES, "Sites", "name"} & set(json.dumps([withheld, by_name]).replace('"', " ").split())
+    assert select(bakery, 'SELECT * FROM "fed@Batches"')["rows"] == [["b1", "North field"], ["b2", "North field"]]
+
+
+def test_inspect_shows_a_statement_only_to_a_caller_from_whom_nothing_it_reads_is_withheld(
+        bakery, tmp_path, monkeypatch):
+    """A statement can name what a withheld collection holds, so a partial reader sees only its name and description."""
+    save(bakery, "yield", YIELD)
+    save(bakery, "fed", FED)
+    write_scope(bakery.root, paths="Records/Sites/**")
+    write_rule(bakery.root, ceiling=0)
+    author = _record_writer(bakery, tmp_path, monkeypatch)
+    listed = {who: {view["name"]: view for view in call(bakery, who, action="inspect", collection=BATCHES)["sql_views"]}
+              for who in (OWNER, author)}
+    assert listed[OWNER]["fed"]["sql"] == FED and listed[OWNER]["fed"]["reads"][SITES] == ["code", "name"]
+    assert listed[author]["yield"]["sql"] == YIELD
+    assert listed[author]["fed"] == {"name": "fed", "relation": f"fed@ref:{BATCHES}", "description": "the fed formula"}
+
+
+def test_the_manifest_page_shows_a_statement_only_as_inspect_does(bakery, tmp_path, monkeypatch):
+    """Reading `_collection.md` must not hand a partial reader the statement that inspect withholds from it."""
+    save(bakery, "yield", YIELD)
+    save(bakery, "fed", FED)
+    bakery.reconcile_views()
+    write_scope(bakery.root, paths="Records/Sites/**")
+    write_rule(bakery.root, ceiling=0)
+    author = _record_writer(bakery, tmp_path, monkeypatch)
+
+    assert on_page(bakery, OWNER, "get")["frontmatter"]["views"]["fed"]["sql"] == FED
+    for options in ({}, {"frontmatter_only": True}, {"include_raw": True}):
+        shown = on_page(bakery, author, "get", **options)
+        assert shown["frontmatter"]["views"]["fed"] == {"description": "the fed formula"}
+        assert shown["frontmatter"]["views"]["yield"]["sql"] == YIELD
+        assert SITES not in json.dumps(shown) and "content" not in shown
+    # A field edit returns the field's old value, so it must read the views back as `get` does.
+    patched = on_page(bakery, author, "edit", why="probe", field="views", value=shown["frontmatter"]["views"],
+                      validate_only=True)
+    assert patched["old_value"]["fed"] == {"description": "the fed formula"} and SITES not in json.dumps(patched)
+
+
+def test_a_partial_reader_cannot_overwrite_a_view_it_cannot_run(bakery, tmp_path, monkeypatch):
+    """Replacing a view means the saver could compile it; one who cannot would erase what it never saw."""
+    save(bakery, "fed", FED)
+    write_scope(bakery.root, paths="Records/Sites/**")
+    write_rule(bakery.root, ceiling=0)
+    author = _record_writer(bakery, tmp_path, monkeypatch)
+    error = refused(save, bakery, "fed", YIELD, author)
+    assert error["code"] == "SAVED_VIEW_NAME_TAKEN" and SITES not in json.dumps(error)
+    assert stored_views(bakery)["fed"]["sql"] == FED
+
+
+def released_revise(store, who, change):
+    """The revise ``who`` sends after reading the manifest page, with ``change`` applied to the frontmatter it read."""
+    page = on_page(store, who, "get")
+    front = json.loads(json.dumps(page["frontmatter"]))
+    change(front)
+    text = "---\n" + yaml.safe_dump(front, sort_keys=False, allow_unicode=True) + "---\n" + (page.get("body") or "")
+    guards = call(store, who, action="inspect", collection=BATCHES)["lifecycle_guards"]
+    return call(store, who, action="revise", collection=BATCHES, manifest_text=text, why="revise", **guards)
+
+
+def partial_writer(bakery, tmp_path, monkeypatch):
+    """A writer of Batches from whom Sites, which `fed` reads, is withheld."""
+    save(bakery, "yield", YIELD)
+    save(bakery, "fed", FED)
+    bakery.reconcile_views()
+    write_scope(bakery.root, paths="Records/Sites/**")
+    write_rule(bakery.root, ceiling=0)
+    return _record_writer(bakery, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("change", [
+    lambda front: front["views"].update(fed={"sql": YIELD, "description": "the fed formula",
+                                             "reads": {BATCHES: ["code", "flour", "salt"]}}),
+    lambda front: front["views"].pop("fed"),
+    lambda front: front["views"].update(old_fed=front["views"].pop("fed")),
+], ids=["altered", "removed", "renamed"])
+def test_a_partial_writer_cannot_revise_a_view_whose_statement_it_cannot_see(bakery, tmp_path, monkeypatch, change):
+    """A whole-manifest revise is a second way to replace a view; it must refuse as save_view does, naming nothing
+    the writer cannot read, or a writer erases a statement it never saw."""
+    author = partial_writer(bakery, tmp_path, monkeypatch)
+    before = stored_views(bakery)
+
+    error = refused(released_revise, bakery, author, change)
+
+    assert error["code"] == "SAVED_VIEW_NOT_FOUND" and error["field"] == "views.fed"
+    assert SITES not in json.dumps(error) and "JOIN" not in json.dumps(error)
+    assert stored_views(bakery) == before
+
+
+def test_a_revise_sent_from_a_partial_writers_page_read_keeps_the_view_it_cannot_see(bakery, tmp_path, monkeypatch):
+    """The page read lacks the view's statement and read set, so the revise must carry the stored view forward
+    rather than drop it, refuse the parse, or store the description alone."""
+    author = partial_writer(bakery, tmp_path, monkeypatch)
+    stored = vault.parse_frontmatter(bakery.manifest_text(BATCHES)[1])[0]["views"]["fed"]
+    written = json.dumps(stored, ensure_ascii=False)
+    assert written in bakery.manifest_text(BATCHES)[1]
+
+    released_revise(bakery, author, lambda front: front["item_schema"]["fields"].update(colour={"type": "string"}))
+
+    manifest, text = bakery.manifest_text(BATCHES)
+    assert "colour" in manifest.schema.fields
+    assert written in text
+
+
+def test_a_partial_writer_learns_only_that_a_view_it_cannot_read_needs_a_removed_field(bakery, tmp_path, monkeypatch):
+    """`fed` alone reads `site`. Removing it must be refused, but a reply naming `fed` or `site` tells the writer
+    which withheld statement reads which field."""
+    author = partial_writer(bakery, tmp_path, monkeypatch)
+    before = stored_views(bakery)
+
+    error = refused(released_revise, bakery, author, lambda front: front["item_schema"]["fields"].pop("site"))
+
+    assert error["code"] == "SAVED_VIEW_IN_USE" and "cannot read" in error["message"]
+    shown = json.dumps({key: value for key, value in error.items() if key not in ("request_id", "receipt_id")})
+    assert [word for word in ("fed", "site", SITES) if word in shown.lower()] == []
+    assert stored_views(bakery) == before
+
+
+def test_a_replaced_view_runs_its_new_body_in_the_next_call(bakery):
+    """No resolution may outlive a call, so a revise of the view shows in the very next statement."""
+    save(bakery, "yield", YIELD)
+    assert select(bakery, 'SELECT * FROM "yield@Batches"')["rows"][0] == ["b1", 2.0]
+    replaced = save(bakery, "yield", YIELD.replace("salt / flour", "flour / salt"))
+    assert replaced["view"]["replaced"] is True
+    assert select(bakery, 'SELECT * FROM "yield@Batches"')["rows"][0] == ["b1", 5000.0]
+
+
+@pytest.mark.parametrize("change", ["remove", "retype"])
+def test_a_revise_is_refused_for_a_column_its_view_reads(bakery, change):
+    """A revise must not break a view of the same collection silently; the refusal names the view."""
+    save(bakery, "yield", YIELD)
+    text = bakery.manifest_text(BATCHES)[1]
+    salt = "    salt: {type: number}\n"
+    with pytest.raises(Exception) as error:
+        revise(bakery, BATCHES, text.replace(salt, "" if change == "remove" else "    salt: {type: string}\n"))
+    assert error.value.code == "SAVED_VIEW_IN_USE" and "yield" in error.value.reason
+    assert error.value.details["views"] == ["yield"]
+
+
+def test_a_deleted_collection_makes_a_view_stale_only_to_the_whole_vault_reader(bakery, tmp_path, monkeypatch):
+    """The owner must learn the view broke and why; a caller Sites was withheld from must learn nothing."""
+    save(bakery, "fed", FED)
+    write_scope(bakery.root, paths="Records/Sites/**")
+    write_rule(bakery.root, ceiling=0)
+    author = _record_writer(bakery, tmp_path, monkeypatch)
+    bakery.connection.execute("PRAGMA foreign_keys=OFF")
+    bakery.connection.execute("DELETE FROM collections WHERE collection_id=?", (SITES,))
+    bakery.connection.commit()
+    stale = refused(select, bakery, 'SELECT * FROM "fed@Batches"')
+    assert stale["code"] == "SAVED_VIEW_STALE" and f"ref:{SITES}" in stale["repair"]
+    withheld = refused(select, bakery, f'SELECT * FROM "fed@ref:{BATCHES}"', author)
+    missing = refused(select, bakery, f'SELECT * FROM "gone@ref:{BATCHES}"', author)
+    assert withheld == json.loads(json.dumps(missing).replace("gone@", "fed@"))
+
+
+def test_saved_sql_views_follow_the_sql_setting_and_json_views_do_not(bakery, sql_config):
+    """With SQL off, a save and a run get governed SQL's own reply; a JSON view still runs."""
+    save(bakery, "yield", YIELD)
+    text = bakery.manifest_text(BATCHES)[1]
+    revise(bakery, BATCHES, text.replace('views: {"yield"', 'views: {"codes": {"query": {"columns": ["code"]}}, "yield"'))
+    sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
+    for error in (refused(save, bakery, "other", YIELD),
+                  refused(call, bakery, action="query", collection="Batches", view="yield")):
+        assert error["code"] == "QUERY_UNAVAILABLE" and "collections.sql_queries" in json.dumps(error)
+    codes = call(bakery, action="query", collection="Batches", view="codes")
+    assert sorted(item["code"] for item in codes["rows"]) == ["b1", "b2"]
+
+
+def test_the_thirty_third_view_is_refused(bakery):
+    """A collection holds at most 32 saved views, so the save that would add one more is refused."""
+    views = {f"v{index}": {"sql": "SELECT 1 AS one", "description": "", "reads": {}} for index in range(32)}
+    revise(bakery, BATCHES, batches_text(extra=f"views: {json.dumps(views)}\n"))
+    error = refused(save, bakery, "v32", "SELECT 1 AS one")
+    assert error["code"] == "INVALID_SAVED_VIEW" and len(stored_views(bakery)) == 32
+    assert save(bakery, "v31", "SELECT 2 AS two")["view"]["replaced"] is True
+
+
+def test_a_title_with_an_at_sign_names_no_relation_but_its_alias_does(store):
+    """A name with @ is only ever a view, so the collection stays reachable by its alias alone."""
+    create(store, ODD, collection_text(ODD, "Odd@Title", "code", "    code: {type: string, required: true}\n"),
+           "Odd")
+    row(store, ODD, B1, {"code": "x"})
+    error = refused(select, store, 'SELECT count(*) FROM "Odd@Title"')
+    assert error["code"] == "QUERY_SQL_INVALID" and error["allowed"] == []
+    assert select(store, f'SELECT count(*) FROM "ref:{ODD}"')["rows"] == [[1]]

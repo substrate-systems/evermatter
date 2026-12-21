@@ -25,6 +25,7 @@ from . import (
     context_refs,
     find_corpus,
     freshness,
+    measurement_units,
     memory_refs,
     mutation_terminal,
     query_compat,
@@ -1006,6 +1007,8 @@ egress.register_projector(
         "agent_history",
         "unresolved_links",
         "links_without_page",
+        "units",
+        "unresolved_units",
         "projection",
     ),
 )
@@ -2188,6 +2191,9 @@ def query_collection_and_links(
                 if links.link_text is not None and (shown := links.link_text.shown_in(
                         (candidate.rows, candidate.aggregate))):
                     candidate = replace(candidate, links_without_page=shown)
+                if measured := measurement_units.shown(root, _measured_names(candidate, readable)):
+                    candidate = replace(candidate, units=measured.get("units", {}),
+                                        unresolved_units=measured.get("unresolved_units", {}))
                 return candidate
 
             if (page := kwargs.get("page")) is not None:
@@ -2382,6 +2388,27 @@ def _returned_link_fields(
         return links
     roots = {str(column).split(".", 1)[0] for column in columns}
     return tuple(name for name in links if name in roots)
+
+
+def _measured_names(
+    result: record_formats.RecordQueryResult, manifest: collections.CollectionManifest
+) -> dict[str, str]:
+    """The names `result` returns that hold a measured field's values, each with the unit key that field declares.
+
+    Rows name their columns. A min, max, sum or average names its own output and keeps the column's unit; a
+    `latest` answer names the fields of its row. A count, a distinct list and a group list name none.
+    """
+    declared = {name: spec.unit for name, spec in manifest.schema.fields.items() if getattr(spec, "unit", None)}
+    if not declared:
+        return {}
+    if result.aggregate is None:
+        return {name: declared[name] for name in result.columns if name in declared}
+    function, _, column = str(result.query.get("aggregate") or "").partition(":")
+    function, column = function.strip(), column.strip()
+    if function in {"min", "max", "sum", "avg"}:
+        return {function: declared[column]} if column in declared else {}
+    row = result.aggregate.get("row") if function == "latest" and isinstance(result.aggregate, Mapping) else None
+    return {name: declared[name] for name in row if name in declared} if isinstance(row, Mapping) else {}
 
 
 def _with_readable_columns(
@@ -3685,6 +3712,7 @@ def project_query_result(
         or not set(result.unresolved_links) <= set(_link_fields(manifest, result.query))
         or not isinstance(result.links_without_page, tuple)
         or not all(type(text) is str for text in result.links_without_page)
+        or not all(_is_name_map(names) for names in (result.units, result.unresolved_units))
         or (
             isinstance(result.continuation, str)
             and not record_formats.validate_continuation(
@@ -3742,6 +3770,8 @@ def project_query_result(
         view=dict(result.view) if isinstance(result.view, Mapping) else None,
         unresolved_links=result.unresolved_links,
         links_without_page=result.links_without_page,
+        units=dict(result.units),
+        unresolved_units=dict(result.unresolved_units),
         page=result.page,
     )
     rendered = None
@@ -3775,6 +3805,8 @@ def project_query_result(
             **({"unresolved_links": list(typed.unresolved_links)} if typed.unresolved_links else {}),
             **({"links_without_page": links_without_page(typed.links_without_page)}
                if typed.links_without_page else {}),
+            **({"units": dict(typed.units)} if typed.units else {}),
+            **({"unresolved_units": dict(typed.unresolved_units)} if typed.unresolved_units else {}),
             **({"rendered": rendered} if rendered is not None else {}),
             **({} if typed.page is None else {"projection": _page_projection(typed.page)}),
         }
@@ -3788,6 +3820,11 @@ def project_query_result(
     elif invocation is not None:
         invocation.pop(_PENDING_FRAGMENT, None)
     return released
+
+
+def _is_name_map(value: Any) -> bool:
+    """Whether `value` maps returned names to text, as the unit notes of a reply do."""
+    return isinstance(value, Mapping) and all(type(key) is str and type(text) is str for key, text in value.items())
 
 
 def _cursor_query(

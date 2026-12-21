@@ -6994,8 +6994,11 @@ def annotate_page(
     only when the terminal secret parser accepts the exact snapshot.
 
     A media sidecar's recorded position is withheld here, after the release decision has validated
-    the page, from every caller who may not download the original it describes.
+    the page, from every caller who may not download the original it describes. So is a saved SQL
+    view's statement, from every caller who could not run it.
     """
+    from ..query_engine import sql_views
+
     released = _annotate_page(
         vault_root,
         page,
@@ -7007,7 +7010,10 @@ def annotate_page(
     )
     if released is None:
         return None
-    return withhold_position(vault_root, released, principal=principal, purpose=purpose)
+    released = withhold_position(vault_root, released, principal=principal, purpose=purpose)
+    return sql_views.released_page(
+        vault_root, released, principal if principal is not None else effective_principal()
+    )
 
 
 def page_withheld_entirely(
@@ -8642,6 +8648,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         # A refresh writes through its own keyed calls; a delivery writes to the provider, not the vault.
         "refresh_source": "mutation",
         "deliver_list": "mutation",
+        # A saved SQL view is written through the ordinary revise.
+        "save_view": "mutation",
     },
     ("episode_memory", "action"): {
         "record": "mutation",

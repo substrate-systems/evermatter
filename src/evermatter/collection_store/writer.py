@@ -76,6 +76,7 @@ from . import (
     tokens,
     typed_storage,
     types,
+    unit_declarations,
     version_sources,
     views,
 )
@@ -990,6 +991,11 @@ class CollectionWriter:
             "audit": self._inspection_audit(row, complete=complete),
             "saved_views": saved_views, "lifecycle_guards": guards,
         }
+        if manifest.sql_views:
+            from ..query_engine import sql_views
+
+            # Beside `saved_views`, whose entries are JSON query definitions; absent while there is none.
+            payload["sql_views"] = sql_views.inspection(self.root, self._operation, manifest)
         if manifest.view_mode == summary.SUMMARY:
             # Items mode stays wire-identical to file collections; summary names its own bounds.
             payload["contract"]["view_mode"] = manifest.view_mode
@@ -2693,6 +2699,7 @@ class CollectionWriter:
             raise collections.CollectionError(diagnostic.code, diagnostic.reason)
         reference_declarations.require_declarations(self._operation, manifest)
         link_declarations.require_relations(self.root, manifest)
+        unit_declarations.require_units(self.root, manifest)
         return manifest, manifest_text, declared, supplied
 
     def validate_create(self, manifest_path, manifest_text, *, scaffold=True):
@@ -3908,7 +3915,12 @@ class CollectionWriter:
         self._insert_txn(txn, receipt, managed=managed)
 
     def _prepare_revision(self, current, declared, manifest_text):
-        """Validate the canonical proposal for both preflight and a guarded revision."""
+        """Validate the canonical proposal for both preflight and a guarded revision, and return the text it validated,
+        which a revision stores."""
+        from ..query_engine import sql_views
+
+        withheld = sql_views.withheld_views(self.root, self._operation, current)
+        manifest_text = sql_views.kept_text(withheld, current, manifest_text)
         proposed = collections.parse_manifest_bytes(
             self.root, current.path, manifest_text.encode()
         )
@@ -3956,9 +3968,13 @@ class CollectionWriter:
         if proposed.view_diagnostics:
             diagnostic = proposed.view_diagnostics[0]
             raise collections.CollectionError(diagnostic.code, diagnostic.reason)
+        sql_views.require_reads_kept(current, proposed, withheld)
         record_formats.validate_storage_contract(proposed)
         reference_declarations.require_declarations(self._operation, proposed, current)
         link_declarations.require_relations(self.root, proposed, current)
+        unit_declarations.require_units(self.root, proposed, current, populated=lambda name: any(
+            values.get(name) is not None
+            for _, values in typed_storage.collection_values(self.connection, current.collection_id)))
         if declared.kind == "intended":
             planning.require_planning_profile(proposed)
         newly_required = records._newly_required(current, proposed)
@@ -3973,7 +3989,7 @@ class CollectionWriter:
             manifest_text, vault_root=self.root, carried=self._stored_floor(current.collection_id))
         row_metadata = {key: governance.row_metadata(proposed.schema, values, metadata)
                         for key, values in plans.items()}
-        return proposed, mode_change, plans, metadata, row_metadata
+        return proposed, mode_change, plans, metadata, row_metadata, manifest_text
 
     def manifest_text(self, collection):
         """The collection's current manifest and the text the store holds for it: what an additive revision edits."""
@@ -3994,7 +4010,7 @@ class CollectionWriter:
         """Return current guards for a valid proposal without writer admission or side effects."""
         with self.read_snapshot(mutation=True):
             row, current, declared = self._collection(collection)
-            proposed, _mode, _plans, _metadata, _rows = self._prepare_revision(current, declared, manifest_text)
+            proposed, _mode, _plans, _metadata, _rows, _text = self._prepare_revision(current, declared, manifest_text)
             return records._with_warnings(
                 {"valid": True,
                  "lifecycle_guards": {"expected_manifest_hash": current.manifest_version.hash,
@@ -4030,7 +4046,7 @@ class CollectionWriter:
             row, current, declared = self._collection(collection)
             records._expect_hash(expected_manifest_hash, current.manifest_version.hash, "manifest")
             records._expect_hash(expected_container_hash, self._container(row), "container")
-            proposed, mode_change, plans, metadata, row_metadata = self._prepare_revision(
+            proposed, mode_change, plans, metadata, row_metadata, manifest_text = self._prepare_revision(
                 current, declared, manifest_text)
             # Unchanged row inputs and governance retain their immutable original manifest's render proof.
             # Capture before replacing governance; held views lack that original-manifest chain.

@@ -94,7 +94,8 @@ A case may declare ``files`` (built into the work directory at unit time, see ``
 before the session through the arm's own records command: ``manifest_path`` relative to the knowledge base, the
 ``manifest`` as a frontmatter mapping or whole text, optional ``body`` and ``rows``, and an optional
 ``method_page`` ``{title, note_type, content, revisions}`` written first so the manifest's ``capture.method``
-link resolves, each revision replacing its body, so the last one is the page's current version),
+link resolves, each revision replacing its body, so the last one is the page's current version, and an optional
+``automatic: true`` that creates the collection as an agent's silent capture does),
 ``seed_plans`` (the names of Planning collections that the file's ``plans`` library holds once, created after the
 store is enrolled through the arm's own ``plan_memory`` command, so a case needs ``"store": true``: a plan is
 ``{title, fields?, dated?, follow_up?, items?}``, ``fields`` being the item fields beyond ``title``, ``dated`` and
@@ -1558,6 +1559,17 @@ def row_history(
     return settle(dict(enumerate(verdicts)))
 
 
+def _state(collection: dict) -> dict:
+    """What a judge reads of one listed collection: its key, its fields as declared and its rows."""
+    return {
+        "natural_key": collection["natural_key"],
+        "fields": collection["fields"],
+        **({"schema": collection["schema"]} if "schema" in collection else {}),
+        **({"views": collection["views"]} if collection.get("views") else {}),
+        "rows": collection["rows"],
+    }
+
+
 def gained_collections(facts: dict, before: list[str]) -> list[dict]:
     """The collections of the vault that the seed did not leave: the session's own."""
     return [collection for collection in facts["collections"] if collection["path"] not in before]
@@ -2367,6 +2379,9 @@ def judge_context(
         parts.append(
             f"Records the assistant committed in this session, by collection, as stored:\n{shown}"
         )
+        if rows and any(isinstance(held, dict) and held.get("seeded_and_changed_in_session") for held in rows.values()):
+            parts.append("A collection marked seeded_and_changed_in_session existed before the session; it is shown "
+                         "whole as it is now, fields and rows the session added included.")
     if spec.get("include_sources"):
         shown = json.dumps(saved, indent=1) if saved else "none"
         parts.append(f"Sources the assistant saved in this session, as stored:\n{shown}")
@@ -2560,6 +2575,11 @@ def seed_unit(
         if "error" in before:
             raise RuntimeError(f"the seeded collections could not be listed: {before['error']}")
         record["collections_before"] = [collection["path"] for collection in before["collections"]]
+        if case.get("pass", {}).get("judge", {}).get("include_rows"):
+            # What the seed left in each collection, so the judge also sees a seeded collection the session changed.
+            record["seeded_states"] = {
+                collection["path"]: _state(collection) for collection in before["collections"]
+            }
     if "collection_row" in case.get("pass", {}):
         listed = arm_side("records", str(vault), *collection_paths(case["pass"]))
         # A collection that cannot be listed before the session has no rows to tell the session's from.
@@ -4345,10 +4365,20 @@ def play_unit(
                         c["kb_path"] or c["path"]: {
                             "natural_key": c["natural_key"],
                             "fields": c["fields"],
+                            **({"schema": c["schema"]} if "schema" in c else {}),
+                            **({"views": c["views"]} if c.get("views") else {}),
                             "rows": c["rows"],
                         }
                         for c in gained_collections(vault_collections, before)
                         if isinstance(c["rows"], list)
+                    },
+                    # A seeded collection the session wrote into is shown as it is now, marked as one it changed.
+                    **{
+                        c["kb_path"] or c["path"]: {**_state(c), "seeded_and_changed_in_session": True}
+                        for c in vault_collections["collections"]
+                        if c["path"] in record.get("seeded_states", {})
+                        and _state(c) != record["seeded_states"][c["path"]]
+                        and isinstance(c["rows"], list)
                     },
                 }
     if "sources_before" in record:

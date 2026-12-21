@@ -994,6 +994,12 @@ def dispatch(
     if action == "manifest_text":
         current, text = writer.manifest_text(args["collection"])
         return True, (current, text, writer.created_automatically(current.collection_id))
+    if action == "sql_view_draft":
+        from ..query_engine import sql_views
+
+        # The facade's `save_view` sends the revise this drafts; a draft writes nothing.
+        return True, sql_views.draft_save(writer, collection=args["collection"], name=args["name"], sql=args["sql"],
+                                          description=args["description"], production=binding[2])
     if action == "edited_values":
         # The stored values of the item an update names at its guards, for a facade that judges the update's
         # whole item before it changes the manifest (`plan_memory`'s window fields); None when the guards moved.
@@ -1012,14 +1018,19 @@ def dispatch(
     if action == "query" and "view" in args:
         # A version-1 saved view runs on the query engine, on any facade profile.
         from .. import structured_collections as _collections
-        from ..query_engine import route
+        from ..query_engine import route, sql_views
 
         with writer.read_snapshot():
             # A view resolves against its author's whole manifest and must also hold against the caller's.
             _manifest = writer._collection(args["collection"], facade_profile=profile, action=action)[1]
-            _plan = writer._operation.field_plan(_manifest)
-            view = _collections.resolve_saved_view(
-                _manifest, args["view"], readable=None if _plan.holds_every_field(_manifest) else _plan.manifest)
+            sql_view = sql_views.named(_manifest, args["view"])
+            if sql_view is None:
+                _plan = writer._operation.field_plan(_manifest)
+                view = _collections.resolve_saved_view(
+                    _manifest, args["view"], readable=None if _plan.holds_every_field(_manifest) else _plan.manifest)
+        if sql_view is not None:
+            # A SQL view is a relation of governed SQL, so it runs as the statement that selects all of it.
+            return True, sql_views.run_named(writer, _manifest.collection_id, sql_view, args, production=binding[2])
         definition = view.definition
         raw_view_query = definition.get("query") if isinstance(definition, Mapping) else None
         if isinstance(raw_view_query, Mapping) and "version" in raw_view_query:

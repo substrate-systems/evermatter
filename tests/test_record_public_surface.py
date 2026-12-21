@@ -30,6 +30,7 @@ RECORD_ACTIONS = (
     "retract",
     "revise",
     "rebaseline",
+    "save_view",
     "discard",
     "import",
     "history",

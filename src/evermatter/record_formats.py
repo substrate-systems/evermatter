@@ -2085,6 +2085,10 @@ class RecordQueryResult:
     # The saved link values that the reply shows as text because they name no page the reader can open,
     # sorted; only a reader that nothing could be withheld from gets such a value back.
     links_without_page: tuple[str, ...] = ()
+    # What the reply's returned names (a column, or an aggregate's output) measure, from the declaring fields:
+    # `units` maps a name to its unit's symbol, `unresolved_units` to a declared unit key the vocabulary lost.
+    units: Mapping[str, str] = field(default_factory=dict)
+    unresolved_units: Mapping[str, str] = field(default_factory=dict)
     # Set only on a flat structured MCP page: its query fingerprint, projection and fragment progress.
     page: record_page.PageInfo | None = None
 

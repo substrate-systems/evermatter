@@ -81,6 +81,8 @@ _RECORD_RECEIPT_FIELDS = (
     "recurrence",
     # Each supplied value that the write stored in its field's type (`records.with_coerced`).
     "coerced",
+    # Each measured value that the write stored in its field's declared unit (`measurement_units.convert_values`).
+    "conversions",
 )
 _RECORD_RECEIPT_MARKER = "exomem.records-mutation"
 _RECORD_RECEIPT_VERSION = 1
@@ -2835,7 +2837,7 @@ def _is_adoption_leaf(leaf: Any) -> bool:
 #: installs, upgrades or switches parts whose pages the reply lists itself, so its own sentence leads.
 #: `saving_without_asking` is a domain's saving value, which `memory_settings` writes to the domain registry.
 #: `create_skill` (`skill_notes.OPERATION`) says that the page is a skill and how to add its reference files.
-_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding", "manage_packs", "create_skill", "saving_without_asking"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
+_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding", "manage_packs", "create_skill", "saving_without_asking", "save_view"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
 
 
 def _stated_outcome(leaf: Any) -> str | None:

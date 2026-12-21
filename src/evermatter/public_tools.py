@@ -1249,9 +1249,12 @@ _EFFECTIVE_AT = "When the values took effect: a date or a dated time, not after 
 
 
 class NewCollection(Wire):
-    """The collection `add_record` creates from the row: the leaf takes exactly `natural_key`."""
+    """The collection `add_record` creates from the row: its natural key, and the fields that link to a parent."""
 
     natural_key: list[str] = Field(min_length=1, description="The fields that tell two rows apart, such as item and date.")
+    references: dict[str, str] | None = Field(
+        default=None,
+        description="Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}.")
 
 
 class AddRecord(Wire):
@@ -1260,7 +1263,8 @@ class AddRecord(Wire):
     why: str
     new_collection: NewCollection | None = Field(
         default=None,
-        description="Make a collection from this row; natural_key lists the fields that tell rows apart.",
+        description="Make a collection from this row. If the row belongs to a row of an existing collection (a "
+                    "batch of a recipe), set references so they link.",
     )
     body: str | None = None
     hold: bool | None = None
@@ -1270,7 +1274,9 @@ class AddRecord(Wire):
         default=None,
         description="Classes this row adds to its collection's; the item schema needs a `sensitivity` array field.",
     )
-    options: dict[str, Any] | None = Field(default=None, description="Rare settings: delivery, item_key, new_fields.")
+    options: dict[str, Any] | None = Field(
+        default=None, description="Rare settings: delivery, item_key, new_fields, references (as in new_collection, "
+                                  "for new_fields).")
     detail: Detail | None = _DETAIL
 
 
@@ -1307,7 +1313,8 @@ class EditRecord(Wire):
     )
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare settings: new_fields; corrects, the transition id in the reply of a write to correct.")
+        default=None, description="Rare settings: new_fields, references (field: collection title or ref, for "
+                                  "new_fields); corrects, the transition id in the reply of a write to correct.")
     detail: Detail | None = _DETAIL
 
 
@@ -1513,7 +1520,7 @@ CONFIRM_PAGE_SAVE = "Confirm a save with read_page, not the file, a search or a 
 
 
 #: One rule for both row writes: a number kept in prose or an untyped object cannot be compared, summed or charted.
-MEASURED_NUMBER_RULE = "Keep each measured number in its own number field named with its unit; if the collection lacks it, list the name in new_fields. Never in prose or an open object."
+MEASURED_NUMBER_RULE = "Keep each measured number in its own number field, as {value, unit} where the field declares a unit or is new; if the collection lacks the field, list it in new_fields. Never in prose or an open object."
 
 
 def _tool(name, title, description, model, effect, translate, routes, *, writes_pages=False, new_content=False,

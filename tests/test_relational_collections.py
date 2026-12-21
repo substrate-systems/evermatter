@@ -1,0 +1,312 @@
+"""An agent links a new collection to its parent and stores measured numbers with their units, in the calls it makes.
+
+A child collection used to be created without its link to the parent, because the silent create refused references,
+and a measured number landed in prose or in a bare field whose unit nobody could check. These tests drive the Records
+facade on a served store, the way `add_record` and `edit_record` reach it.
+"""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+from test_automatic_collection import WHY
+from test_automatic_collection import (
+    silent_capture as silent_capture,  # noqa: F401 - autouse: capture is silent
+)
+from test_collection_store_s1_gate import A_PATH
+from test_collection_store_service import _retitle
+from test_collection_store_service import call as served_call
+from test_collection_store_service import service as service  # noqa: F401 - the fixture, by name
+from test_collection_store_sqlite_only import PATH as SQLITE_PATH
+from test_collection_store_sqlite_only import READINGS
+from test_collection_store_sqlite_only import SQLITE as SQLITE_MANIFEST
+from test_collection_store_writer import CID
+
+from evermatter import automatic_collection, measurement_units
+from evermatter.cli_ops import OpError
+
+CHILD = "Drying runs"
+
+
+def refusal(root, **arguments) -> dict:
+    with pytest.raises(OpError) as refused:
+        served_call(root, "record_memory", **arguments)
+    return refused.value.as_public_dict()
+
+
+def inspected(root, collection) -> dict:
+    return served_call(root, "record_memory", action="inspect", collection=collection)
+
+
+def rows(root, collection) -> list[dict]:
+    return served_call(root, "record_memory", action="query", collection=collection).get("rows", [])
+
+
+def create_child(root, item, references=None, collection=CHILD):
+    declared = {"natural_key": ["run"], **({"references": references} if references is not None else {})}
+    return served_call(root, "record_memory", action="append", collection=collection, item=item, why=WHY,
+                       new_collection=declared)
+
+
+@pytest.fixture
+def served(service):
+    # The vault's file collection shares the store collection's title until it is retitled, and a title must name one.
+    _retitle(service.root, A_PATH, "Notebook")
+    return service.root
+
+
+def test_a_child_collection_links_to_its_parent_and_types_measured_fields_in_its_first_call(served):
+    receipt = create_child(served, {"run": "r1", "batch": "Canonical", "dried": {"value": "1.50", "unit": "kg"},
+                                    "final": {"value": None, "unit": "g"}}, references={"batch": "Work"})
+
+    links = inspected(served, receipt["collection_id"])["references"]
+    assert receipt["outcome"] == "committed"
+    assert [(link["reference"], link["collection"], link["resolved_rows"]) for link in links] == [("batch", CID, 1)]
+    assert [(row["dried"], row.get("final")) for row in rows(served, receipt["collection_id"])] == [(1.5, None)]
+
+
+def test_a_later_value_in_another_unit_is_stored_in_the_field_unit_and_the_receipt_says_so(served):
+    cid = create_child(served, {"run": "r1", "final": {"value": None, "unit": "g"}})["collection_id"]
+
+    receipt = served_call(served, "record_memory", action="append", collection=cid, why=WHY,
+                          item={"run": "r2", "final": {"value": 0.9, "unit": "kg"}})
+
+    assert receipt["conversions"] == ["final: stored 900 g from 0.9 kg"]
+    assert {row["run"]: row.get("final") for row in rows(served, cid)} == {"r1": None, "r2": 900}
+
+
+def test_a_value_of_another_quantity_is_refused_and_nothing_is_written(served):
+    cid = create_child(served, {"run": "r1", "salt": {"value": 27, "unit": "g"}})["collection_id"]
+
+    error = refusal(served, action="append", collection=cid, why=WHY,
+                    item={"run": "r2", "salt": {"value": 27, "unit": "ml"}})
+
+    assert error["code"] == "UNIT_QUANTITY_MISMATCH"
+    assert [row["run"] for row in rows(served, cid)] == ["r1"]
+
+
+@pytest.mark.parametrize("target", ["No such collection", "ref:5b0c1d4e-0000-4000-8000-00000000abcd"])
+def test_a_reference_to_a_collection_the_caller_cannot_read_creates_nothing_and_names_nothing(served, target):
+    error = refusal(served, action="append", collection=CHILD, why=WHY, item={"run": "r1", "batch": "Canonical"},
+                    new_collection={"natural_key": ["run"], "references": {"batch": target}})
+
+    assert error["code"] == "INVALID_REFERENCE_TARGET"
+    assert target.removeprefix("ref:") not in str(error)
+    assert refusal(served, action="query", collection=CHILD)["code"] == "INVALID_COLLECTION_PATH"
+
+
+def test_a_reference_field_does_not_count_toward_the_field_bound(served):
+    content = {"run": "r1", **{f"note_{index}": "x" for index in range(automatic_collection.MAX_FIELDS - 1)}}
+
+    receipt = create_child(served, {**content, "batch": "Canonical"}, references={"batch": "Work"})
+
+    declared = inspected(served, receipt["collection_id"])["field_release_basis"]["fields"]
+    assert receipt["outcome"] == "committed" and len(declared) == automatic_collection.MAX_FIELDS + 1
+
+
+def test_new_fields_adds_a_field_that_links_to_an_existing_collection(served):
+    created = create_child(served, {"run": "r1"})
+
+    receipt = served_call(served, "record_memory", action="append", collection=created["collection_id"], why=WHY,
+                          item={"run": "r2", "batch": "Canonical"}, new_fields=["batch"],
+                          references={"batch": "Work"})
+
+    assert receipt["outcome"] == "committed"
+    links = inspected(served, created["collection_id"])["references"]
+    assert [(link["reference"], link["collection"]) for link in links] == [("batch", CID)]
+
+
+def test_an_unknown_unit_refuses_the_create_with_the_fix(served):
+    error = refusal(served, action="append", collection=CHILD, why=WHY, new_collection={"natural_key": ["run"]},
+                    item={"run": "r1", "length": {"value": 3, "unit": "furlongs"}})
+
+    assert error["code"] == "UNIT_UNKNOWN" and "vocabulary" in error["message"]
+
+
+@pytest.mark.parametrize(("value", "source", "target", "stored"), [
+    (1.713, "kg", "g", 1713),
+    (0.5, "lb", "g", 226.8),
+    (350, "°F", "°C", 176.667),
+    ("1.50", "kg", "g", 1500),
+    (0, "°C", "K", 273.15),
+])
+def test_a_conversion_is_rounded_once_below_the_source_last_digit(value, source, target, stored):
+    converted = measurement_units.convert(
+        value, measurement_units.resolve(None, source), measurement_units.resolve(None, target))
+
+    assert converted.stored == stored
+
+
+@pytest.mark.parametrize("value", ["1" * 61, "1E-400", "1E+308", float("nan"), True])
+def test_a_value_out_of_range_is_refused_not_crashed(value):
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.convert(value, measurement_units.resolve(None, "kg"), measurement_units.resolve(None, "mg"))
+
+    assert refused.value.code == "UNIT_VALUE_INVALID"
+
+
+def test_a_symbol_matches_only_with_its_own_case():
+    # Mg is a megagram, mg a milligram: folding a symbol's case would store a value a billion times off.
+    assert measurement_units.resolve(None, "mg").key == "milligram"
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, "Mg")
+
+    assert refused.value.code == "UNIT_UNKNOWN"
+
+
+def weighed(root) -> str:
+    """Drying runs whose `salted_gross` the first value declares in grams, with three rows and a `kind` to group by."""
+    cid = create_child(root, {"run": "r1", "kind": "a", "salted_gross": {"value": 1500, "unit": "g"}})["collection_id"]
+    for run, kind, grams in (("r2", "b", 200), ("r3", "a", 100)):
+        # A create finishes setting up its collection in the background, and a write in that window is told to
+        # retry; a loaded machine stretches the window, so the helper retries as that reply says.
+        for _ in range(200):
+            try:
+                served_call(root, "record_memory", action="append", collection=cid, why=WHY,
+                            item={"run": run, "kind": kind, "salted_gross": grams})
+                break
+            except OpError as busy:
+                if busy.as_public_dict().get("code") != "COLLECTION_STORE_BUSY":
+                    raise
+                time.sleep(0.1)
+    return cid
+
+
+def asked(root, collection, **arguments) -> dict:
+    return served_call(root, "record_memory", action="query", collection=collection, **arguments)
+
+
+def statement(root, text, **query) -> dict:
+    return served_call(root, "record_memory", action="query", query={"version": 1, "sql": text, **query})
+
+
+def test_a_row_query_names_the_unit_of_each_measured_field_it_returns(served):
+    # Defect: 1500 came back as a bare number, so a reader could not tell grams from kilograms.
+    cid = weighed(served)
+
+    assert asked(served, cid)["units"] == {"salted_gross": "g"}
+    assert "units" not in asked(served, cid, columns=["run"])
+
+
+def test_a_flat_total_keeps_the_unit_and_a_count_has_none(served):
+    # Defect: a sum of grams read as a bare number, or a count of rows read as grams.
+    cid = weighed(served)
+
+    assert asked(served, cid, aggregate="sum:salted_gross")["units"] == {"sum": "g"}
+    assert asked(served, cid, aggregate="latest:salted_gross")["units"] == {"salted_gross": "g"}
+    assert "units" not in asked(served, cid, aggregate="count")
+
+
+def test_a_typed_query_names_the_unit_of_its_rows_and_its_totals_and_not_its_counts(served):
+    # Defect: the typed grammar's rows and groups never said what unit their numbers were in.
+    cid = weighed(served)
+    groups = {"version": 1, "group_by": [{"field": "kind"}], "aggregates": {
+        "total": {"op": "sum", "field": "salted_gross"}, "runs": {"op": "count"},
+        "heaviest": {"op": "max", "field": "salted_gross"}}}
+
+    assert asked(served, cid, query={"version": 1, "select": ["run", "salted_gross"]})["units"] == {"salted_gross": "g"}
+    assert asked(served, cid, query=groups)["units"] == {"total": "g", "heaviest": "g"}
+    assert "units" not in asked(served, cid, query={"version": 1, "select": ["run"]})
+
+
+def test_a_path_through_a_reference_names_the_unit_of_the_field_it_reads_in_the_other_collection(served):
+    # Defect: a measured field read through a reference lost its unit, which only the target collection declares.
+    weighed(served)
+    notes = create_child(served, {"run": "n1", "weighing": "r1"}, references={"weighing": CHILD},
+                         collection="Run notes")["collection_id"]
+
+    reply = asked(served, notes, query={"version": 1, "select": ["run", "weighing.salted_gross"]})
+
+    assert reply["rows"][0]["weighing.salted_gross"] == 1500
+    assert reply["units"] == {"weighing.salted_gross": "g"}
+
+
+def test_a_sql_result_names_the_unit_of_a_bare_column_and_none_of_a_computed_one(served):
+    # Defect: a column that SQL computes from grams (doubled, summed) kept the unit as if it were still grams.
+    cid = weighed(served)
+    relation = f'"ref:{cid}"'
+
+    bare = statement(served, f"SELECT run, salted_gross, salted_gross AS mass, salted_gross * 2 AS twice, "
+                             f"sum(salted_gross) OVER () AS total FROM {relation}")
+    through_a_subquery = statement(served, f"WITH weights AS (SELECT salted_gross AS g FROM {relation}) "
+                                           "SELECT g FROM weights")
+
+    assert bare["units"] == {"salted_gross": "g", "mass": "g"}
+    assert through_a_subquery["units"] == {"g": "g"}
+    assert "units" not in statement(served, f"SELECT run, max(salted_gross) AS top FROM {relation}")
+
+
+def test_a_union_of_one_quantity_in_two_units_names_no_unit_for_it(served):
+    # Defect: SQLite gives a UNION column its leftmost branch's type, so kilograms were labelled grams.
+    grams = weighed(served)
+    kilos = create_child(served, {"run": "k1", "net": {"value": 2, "unit": "kg"}, "slice": {"value": 3, "unit": "mm"}},
+                         collection="Kilogram runs")["collection_id"]
+
+    mixed = statement(served, f'SELECT salted_gross AS mass FROM "ref:{grams}" '
+                              f'UNION ALL SELECT net FROM "ref:{kilos}"')
+    beside = statement(served, f'WITH k AS (SELECT net, slice FROM "ref:{kilos}") SELECT net, slice FROM k')
+
+    assert "mass" not in mixed.get("units", {})
+    assert beside["units"] == {"net": "kg", "slice": "mm"}
+
+
+def test_a_sql_describe_shows_the_unit_of_each_measured_column(served):
+    # Defect: an agent writing SQL against a measured column could not see its unit before running.
+    cid = weighed(served)
+
+    described = served_call(served, "record_memory", action="query",
+                            query={"version": 1, "describe": {"relation": f"ref:{cid}"}})
+
+    assert {column["name"]: column.get("unit") for column in described["relation"]["columns"]} == {
+        "item_key": None, "run": None, "kind": None, "salted_gross": "g"}
+
+
+def test_describe_shows_a_fields_unit_and_not_the_legacy_units_list_beside_it(served):
+    # Defect: an agent read two overlapping unit keys on one field and could not tell which one the writes follow.
+    text = (SQLITE_MANIFEST.replace("    count: {type: integer}\n", "    count: {type: number, unit: gram, units: [g]}\n"
+                                    "    reach: {type: number, units: [m]}\n"))
+
+    fields = served_call(served, "record_memory", action="validate", manifest_path=SQLITE_PATH,
+                         manifest_text=text)["normalized_contract"]["fields"]
+
+    assert (fields["count"]["unit"], "units" in fields["count"]) == ("gram", False)
+    assert (fields["reach"]["units"], "unit" in fields["reach"]) == (["m"], False)
+
+
+def test_a_field_declared_with_a_units_symbol_takes_converted_values(served):
+    # Defect: `unit: mm` was refused as not a key, and the agent then dropped units from every field it declared.
+    text = SQLITE_MANIFEST.replace("    count: {type: integer}\n", "    count: {type: number, unit: g}\n")
+    served_call(served, "record_memory", action="create", manifest_path=SQLITE_PATH, manifest_text=text, why=WHY)
+
+    receipt = served_call(served, "record_memory", action="append", collection=READINGS, why=WHY,
+                          item={"title": "one", "count": {"value": 1.2, "unit": "kg"}})
+
+    assert receipt["conversions"] == ["count: stored 1200 g from 1.2 kg"]
+
+
+def test_a_unit_written_by_a_name_that_is_not_its_symbol_is_refused_with_the_key(served):
+    text = SQLITE_MANIFEST.replace("    count: {type: integer}\n", "    count: {type: number, unit: grams}\n")
+
+    error = refusal(served, action="validate", manifest_path=SQLITE_PATH, manifest_text=text)
+
+    assert error["code"] == "UNKNOWN_MEASUREMENT_UNIT" and "'gram'" in error["message"]
+
+
+def test_a_unit_the_vocabulary_no_longer_holds_is_reported_as_unresolved_never_as_a_symbol(served, monkeypatch):
+    # Defect: a declared unit key shown where a symbol belongs, so the reader takes an unknown unit for a known one.
+    cid = weighed(served)
+    shipped = measurement_units.units
+    # The vocabulary comes from the shipped pack and the vault store, so dropping gram stands for a removed overlay unit.
+    monkeypatch.setattr(measurement_units, "units",
+                        lambda root: {key: unit for key, unit in shipped(root).items() if key != "gram"})
+
+    flat = asked(served, cid)
+    typed = asked(served, cid, query={"version": 1, "select": ["run", "salted_gross"]})
+    described = served_call(served, "record_memory", action="query",
+                            query={"version": 1, "describe": {"relation": f"ref:{cid}"}})
+
+    assert [(reply.get("units"), reply["unresolved_units"]) for reply in (flat, typed)] == [
+        (None, {"salted_gross": "gram"})] * 2
+    assert [column.get("unresolved_unit") for column in described["relation"]["columns"]
+            if column["name"] == "salted_gross"] == ["gram"]
