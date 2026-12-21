@@ -1616,6 +1616,8 @@ def begin_recovery(
     # holds it or that it holds, whose item never left the trash; keep only the one whose intent this request
     # reuses. A retry that stood on a closed one's guard would leave it staged, and its paths hidden, for good.
     # The decision is by intent, not by destination: a marker whose intent already ended is never reused.
+    # Closing is safe only because a store-mode recovery stages and commits on the store thread, which holds the
+    # vault mutation boundary: no other recovery stages between the scan above and these aborts.
     records = _records(vault_root) if overlapping else []
     for path, marker in overlapping:
         if unresolved is not None and marker.get("event_id") == unresolved[0]:
