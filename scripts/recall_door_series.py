@@ -524,6 +524,7 @@ class Arm:
 
     def tool(self, name: str, arguments: dict) -> dict:
         """One unmeasured call; a refusal stops the run with a closed code, its detail in the log."""
+        self.resume()  # a stopped worker would never answer; the next timed call stops it again
         _, result = self.client.call(name, arguments)
         outcome, data = tool_outcome(result)
         if outcome != "ok":
@@ -779,14 +780,15 @@ class HookDoor:
 # --- Server-side evidence: the ledger row of each timed call --------------------------------
 
 
-def ledger_offset(arm: Arm) -> int:
-    path = arm.logs / "ledger.jsonl"
+def ledger_offset(arm: Arm, ledger: dict | None) -> int:
+    path = arm.logs / (ledger or {}).get("log", "ledger.jsonl")
     return path.stat().st_size if path.exists() else 0
 
 
 def ledger_rows(arm: Arm, offset: int, ledger: dict) -> list[dict]:
-    """The rows of the door's command written after `offset`, in order; a null rendering matches any."""
-    path = arm.logs / "ledger.jsonl"
+    """The door's rows in its log after `offset`, in order: every field but `log` must match; null matches any."""
+    path = arm.logs / ledger.get("log", "ledger.jsonl")
+    match = {key: value for key, value in ledger.items() if key != "log"}
     if not path.exists():
         return []
     with path.open("rb") as handle:
@@ -798,8 +800,7 @@ def ledger_rows(arm: Arm, offset: int, ledger: dict) -> list[dict]:
             row = json.loads(line)
         except ValueError:
             continue
-        if row.get("tool") == ledger["tool"] and (ledger.get("rendering") is None
-                                                  or row.get("rendering") == ledger["rendering"]):
+        if all(value is None or row.get(key) == value for key, value in match.items()):
             rows.append(row)
     return rows
 
@@ -835,21 +836,27 @@ def time_door(arms: dict[str, Arm], door: str, cases: list[dict], instrument: di
                  for name, arm in arms.items()}
 
     def one(name: str, case: dict) -> tuple[float, str, dict]:
-        if entry["surface"] == "hook":
-            return hooks[name].call(case)
-        elapsed, result = arms[name].client.call(entry["tool"], case)
+        # Only the arm being timed runs; the other is stopped so it cannot take the runner's CPU.
+        for other, arm in arms.items():
+            (arm.resume if other == name else arm.pause)()
+        try:
+            if entry["surface"] == "hook":
+                return hooks[name].call(case)
+            elapsed, result = arms[name].client.call(entry["tool"], case)
+        except (TimeoutError, OSError) as error:
+            raise MeasurementRefused(f"door-call-{type(error).__name__}", phase="measure") from error
         outcome, data = tool_outcome(result)
         return elapsed, outcome, sample_fields(data)
 
     for name in arms:
         for case in cases[:warmup]:
             one(name, case)
-    offsets = {name: ledger_offset(arm) for name, arm in arms.items()}
+    offsets = {name: ledger_offset(arm, entry.get("ledger")) for name, arm in arms.items()}
     samples: list[dict] = []
     written = {name: False for name in arms}
     last_write, ordinal = time.perf_counter(), 0
     order = list(arms)
-    for index, case in enumerate(cases):
+    for index, case in enumerate(cases[warmup:]):
         if time.perf_counter() - last_write >= profile["writer"]["interval_seconds"]:
             note = synth_vault.door_writer_note(profile, writer_words, ordinal)
             for name, arm in arms.items():
@@ -857,8 +864,6 @@ def time_door(arms: dict[str, Arm], door: str, cases: list[dict], instrument: di
                 written[name] = True
             last_write, ordinal = time.perf_counter(), ordinal + 1
         for name in (order if index % 2 == 0 else order[::-1]):
-            for other, arm in arms.items():
-                (arm.resume if other == name else arm.pause)()
             elapsed, outcome, fields = one(name, case)
             samples.append({"arm": name, "index": index, "elapsed_ms": round(elapsed, 3), "outcome": outcome,
                             "after_write": written[name], **fields})

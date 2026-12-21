@@ -536,6 +536,7 @@ def test_latency_measurements_run_nightly_and_do_not_gate_the_release() -> None:
         "retrieval-latency", "recall-latency-series", "recall-latency-paired",
         "recall-latency-aggregate", "governance-projection-wire",
         "governance-projection-wire-vector-cpu", "lineage-latency",
+        "recall-doors", "recall-door", "recall-door-issue",
     }
     assert not moved & set(workflow["jobs"]), "a moved job is still defined in ci.yml"
     assert not moved & set(workflow["jobs"]["gate"]["needs"]), "the Full gate waits for latency jobs"

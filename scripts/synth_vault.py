@@ -429,7 +429,6 @@ def gen_collection_fixture(profile: dict) -> dict:
             "id": identity, "title": title, "manifest_path": f"Knowledge Base/Records/{title}/_collection.md",
             **_manifest_source("records", identity, title, fields, key, "Entries"),
             "items": [_record_item(records_spec["fields"], rng, f"{index:02d}-{row:04d}") for row in range(size)],
-            "source_title": f"{title} rows", "source_kind": kinds["source_kind"],
         })
     governed = planning_spec["governed_fields"]
     if set(governed) - set(registry.fields()):

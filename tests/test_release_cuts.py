@@ -955,6 +955,8 @@ def test_unaccepted_retry_authenticates_the_retained_producer_before_any_merge(m
     monkeypatch.setattr(cuts, "trusted_main", lambda: "e" * 40)
     monkeypatch.setattr(cuts, "origin_at", lambda *args: None)
     monkeypatch.setattr(cuts, "git", lambda *args, **kwargs: source)
+    # The stubbed git above answers every ls-tree; this case is about the Full producer, not the ratchet.
+    monkeypatch.setattr(cuts, "ratchet_runnable", lambda source: False)
     monkeypatch.setattr(
         cuts, "read_json", lambda ref, path: {".": "1.0.0" if ref == source else "1.1.0"}
     )

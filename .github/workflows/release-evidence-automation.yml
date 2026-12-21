@@ -49,7 +49,8 @@ jobs:
       - name: State the override
         env:
           REASON: ${{ inputs.recall_override_reason }}
-        run: printf 'Recall override approved for this cut: %s\n' "$REASON"
+        run: |
+          printf 'Recall override approved for this cut: %s\n' "$REASON"
 
   cut:
     needs: [approve-recall-override]
