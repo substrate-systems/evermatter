@@ -170,7 +170,7 @@ While the synchronous answer is on, a covered save in the serving process SHALL 
 
 - **WHEN** the intake wait is longer than W and a covered save meets a busy store
 - **THEN** the absorb ends no later than W
-- **AND** the save is answered within W of entry, applied, refused or busy
+- **AND** the save is answered within W of entry plus the kept-write bound, plus the store's creation on the vault's first refused save, applied, refused or busy
 
 #### Scenario: Stdio and the CLI absorb up to W while the switch is on
 
@@ -314,7 +314,7 @@ Each client login SHALL hold at most 2 parked-writer slots, configurable, and th
 #### Scenario: An absorb frees its worker at W
 
 - **WHEN** a parked covered save reaches W with its store request not taken
-- **THEN** the call answers and releases its tool worker, held for at most W
+- **THEN** the call answers and releases its tool worker, held for at most W plus the kept-write bound, plus the store's creation on the vault's first refused save
 
 ### Requirement: An interactive covered save never queues
 
@@ -1070,7 +1070,7 @@ The kept write SHALL have its own wait bound within the write budget. A write th
 
 - **WHEN** a vault has no intake store and a covered save is refused
 - **THEN** the call first creates the store, waiting up to the store timeout of 5 s
-- **AND** the kept write then has its own bound, and a later refused save of that vault waits for no store creation
+- **AND** the kept write then has its own bound, and once creation succeeds, a later refused save of that vault waits for no store creation
 
 ### Requirement: Kept content lasts until the owner dismisses it
 
