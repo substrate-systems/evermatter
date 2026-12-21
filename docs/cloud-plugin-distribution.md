@@ -101,11 +101,40 @@ codex plugin marketplace add substrate-systems/evermatter --ref v<version> --spa
 codex plugin add evermatter@evermatter
 ```
 
-Codex asks for trust in `/hooks` after every install and update. Before that install, the person
+Codex asks for trust in `/hooks` after every install and update, because all five hooks return as
+untrusted. To update, the person runs `codex plugin marketplace remove evermatter`, repeats the
+`marketplace add` command with the new tag in `--ref` and runs `codex plugin add evermatter@evermatter`
+again, then trusts the hooks. Before the first install, the person
 removes an existing Evermatter MCP entry, directory plugin or `install-hook --client codex`
 registration, so Codex holds one connection and runs each hook once. `install-hook --client codex`
-also skips its own hooks while this plugin is enabled in Codex's `config.toml`. Antigravity
-has no Evermatter hooks yet; its setup is an instruction file, described in the README.
+also skips its own hooks while this plugin is enabled in Codex's `config.toml`.
+
+The Antigravity edition, `generated/antigravity`, is named `evermatter` and installs from the
+`evermatter-antigravity.zip` release asset with `agy plugin install <folder>`, or by copying the
+unpacked folder into `~/.gemini/config/plugins/` in the App. It holds `plugin.json`,
+`mcp_config.json` with the Cloud server and every published tool marked `eager`, the skills,
+`rules/AGENTS.md` and `hooks.json`. The rule is the level-neutral activation text that
+`MCP_ACTIVATION_RULE` holds in the retrieve hook script; the build copies it, so the text
+lives once. `hooks.json` registers a tool-result hook for `mcp_evermatter_.*` and a Stop hook.
+Both run from `scripts/` with `--client antigravity`, keep state in `~/.gemini/evermatter-hooks`,
+and key it on `rootConversationId`, so a subagent's tool results count toward the root
+conversation. The Stop hook acts only where `conversationId` equals `rootConversationId`, and only
+when `terminationReason` is `NO_TOOL_CALL`, `fullyIdle` is true and no continuation is active.
+Antigravity CLI 1.5.22 and App 2.38 are the first releases that send the root key. Older clients
+get the rule as `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in its front
+matter, without the plugin.
+
+The Grok Build edition, `generated/grok`, uses the Claude plugin layout:
+`.claude-plugin/plugin.json`, `.mcp.json`, the skills and `hooks/hooks.json`. Its hooks run with
+`--client grok`, keep state in `GROK_PLUGIN_DATA`, and match tools as `evermatter__.*`. The Stop
+hook acts only when `reason` is `end_turn` and `stopHookActive` is false. Grok Build lets no hook
+add context before a turn, so recall rests on the skills and the server's instructions, and the
+hooks check saves. `.grok-plugin/marketplace.json` at the repository root lists the edition, and a
+person installs it pinned to a release with
+`grok plugin install substrate-systems/evermatter@v<version>#plugins/cloud/generated/grok --trust`.
+`check` compares the marketplace file with the build. Grok Build documents the install and trust
+flow, not the marketplace file's format or the Stop payload; the real-client proof for this
+edition settles both.
 
 The hooked and connector editions name themselves in `plugins/cloud/definition.json`
 under `edition_identities`. The hooked edition shows as "Evermatter" and the
@@ -134,8 +163,8 @@ Python distribution. Regenerate when the release version, canonical skill,
 definition or `plugins/cloud/evals/cases.json` changes. Release Please regenerates
 the Cloud packages on its release branch. GitHub release assets carry
 the names that `release_assets` in `plugins/cloud/definition.json` sets:
-`evermatter-claude.zip`, `evermatter-claude-hooks.zip`, `evermatter-openai.zip`, the Gemini CLI
-platform archives and `evermatter-release.json`. `release_asset_aliases` also uploads an archive under
+`evermatter-claude.zip`, `evermatter-claude-hooks.zip`, `evermatter-openai.zip`,
+`evermatter-antigravity.zip`, the Gemini CLI platform archives and `evermatter-release.json`. `release_asset_aliases` also uploads an archive under
 another name: a former name while a published download link still uses it (remove that alias once
 the link moves), and the other platform names of the Gemini CLI archive. Verify their digests against the tagged source before
 uploading them to a directory.
@@ -282,6 +311,7 @@ Keep the finding and the execution evidence available to the directory reviewer.
 Directory-only manifest fields are supported metadata, not a reason to remove policy links or the icon.
 Older Claude validators can report those fields as warnings; record the validator version and its actual result.
 `claude plugin validate --profile directory` on Claude Code 2.1.316 reports no unrecognized-field warning for `documentationUrl`, `privacyPolicyUrl`, `supportUrl`, `termsOfServiceUrl` and `icon`, so they stay.
+The directory's automated review of the `claude` edition reported an unknown `plugin.json` field and an icon in two places. The three editions that carry a Claude manifest now hold the icon only at `.claude-plugin/icon.png`, with no `assets/` folder, and the directory edition's manifest holds no `displayName`, only the name, a one-line description, the author, the links and the version. The readme holds the long description and `.mcp.json` the server address. The reviewer's text names no field, so check the next review's warning against this manifest.
 
 ### Updating an existing listing
 
@@ -297,6 +327,13 @@ After operator approval, use the existing OpenAI plugin:
 2. Inspect **Metadata & Skills** and **MCPs**; the copy, icons, policy links and existing OAuth connection match the proposal.
 3. Review the draft's checks; any remaining findings have their actual evidence attached for manual review.
 4. Select the approved submission or publication action; the portal records the selected version and its actual state.
+
+Every edition's readme carries two generated sections that a directory reviewer reads. "What the
+tools do" has one line per Cloud tool that is not read-only, built from the tool's own hints in
+`src/evermatter/cloud_plugin_tools.py`, and "Recordings and voices" is the paragraph that
+`definition.json` holds under `recordings`. Paste both from the `claude` edition's readme into the
+Claude connector listing and the OpenAI portal's description, and never write them by hand. The
+build refuses a `tool_notes` entry that names a tool the server no longer lists.
 
 After operator approval, use the existing Claude listing:
 
