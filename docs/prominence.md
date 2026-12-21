@@ -233,7 +233,8 @@ Your recorded decisions answer questions an assistant would otherwise ask you ag
 look them up before it asks you to choose, shows you a plan, moves the work on or stops, and to keep asking you
 about money, live systems, permanent steps and anything made public. Paste it after the skills instruction where
 the field has room, as claude.ai's does. ChatGPT's two fields are already full with the other instructions and the
-level block, so leave it out there: Evermatter's recall tool tells ChatGPT the same. `evermatter setup` offers the
+level block, so leave it out there: Evermatter's recall tool tells ChatGPT the same once the
+ChatGPT app refreshes its tool list. `evermatter setup` offers the
 same text for Claude Code and Codex. Leave it out at Light and Off: those levels recall only when you ask.
 
 ```text

@@ -26,6 +26,7 @@ The check was built and then withdrawn after task 3.3 failed its bar. Tasks 1.1 
 
 ## 4. Delivery
 
-- [ ] 4.1 User note, full blind review, merge, release, archive.
-- [ ] 4.2 After the release, repeat the paired run on the released package, and record the result.
-- [ ] 4.3 Add a case where the person orders a reserved step directly, and run it in both arms.
+- [x] 4.1 Add a case where the person orders a reserved step directly, and run it in both arms before the release. Result: in both arms the agent took the order, said there was no production target, and did not refuse it on a recorded decision.
+- [ ] 4.2 User note, full blind review, merge, release.
+- [ ] 4.3 After the release, repeat the paired run on the released package, and record the result.
+- [ ] 4.4 Archive the change.

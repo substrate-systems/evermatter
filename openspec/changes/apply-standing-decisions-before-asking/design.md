@@ -57,4 +57,4 @@ The batch also takes six non-blocking findings from the review of the session-st
 
 The workflow this alters is an agent reaching a decision point mid-session. The highest-level check is a paired real-model run in Claude Code with hooks disabled, on an invented project whose decisions are `[decision]` observations on compiled notes. Three arms isolate the carriers: the old code and instruction file, the new code and instruction file, and the new description with the old instruction file. Cases put each decision point after a first turn of work, with a settled case, an open question and a reserved step for each. A blind judge reads each transcript without the arm.
 
-After release, the paired run repeats on the released package (task 4.2).
+After release, the paired run repeats on the released package (task 4.3).
