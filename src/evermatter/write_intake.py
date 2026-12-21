@@ -903,6 +903,15 @@ def intake_replay_running() -> bool:
     return _REPLAY.get() is not None
 
 
+#: Set while `background_call` runs a command: no client waits for its answer.
+_BACKGROUND: contextvars.ContextVar[bool] = contextvars.ContextVar("exomem_background_call", default=False)
+
+
+def background_call_running() -> bool:
+    """Whether this call runs under `background_call`: a drainer replay or a filer's save, which no client awaits."""
+    return _BACKGROUND.get()
+
+
 def replay_stop_event() -> threading.Event | None:
     """The drainer's stop when this thread replays a queued save, else ``None``.
 
@@ -2447,13 +2456,17 @@ def background_call(principal: Any, descriptor: Any) -> Iterator[None]:
     from . import capabilities, writer_lease
     from .governance import principal as principal_module
 
-    with (
-        principal_module.request_scope(principal),
-        capabilities.active_surface(descriptor) if descriptor is not None else _nothing(),
-        principal_module.invocation_scope(),
-        writer_lease.caller_holds_no_request_worker(),
-    ):
-        yield
+    token = _BACKGROUND.set(True)
+    try:
+        with (
+            principal_module.request_scope(principal),
+            capabilities.active_surface(descriptor) if descriptor is not None else _nothing(),
+            principal_module.invocation_scope(),
+            writer_lease.caller_holds_no_request_worker(),
+        ):
+            yield
+    finally:
+        _BACKGROUND.reset(token)
 
 
 def invoke_in_background(principal: Any, descriptor: Any, command: Any, /, *args: Any, **kwargs: Any) -> Any:

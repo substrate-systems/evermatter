@@ -2256,8 +2256,9 @@ class _Call:
         self.take_before = take_before
         self.client = None
         self.client_write = False  # a client's write, which reads of its connection wait for
-        #: The write intake's replay of a queued save: its client already holds the queued receipt.
-        self.intake_replay = False
+        #: Something other than this request names where its outcome is read: a receipt, an import id or an
+        #: acquisition ref. A read owes visibility only to a save with no such name, whose caller waits or left blind.
+        self.outcome_named = False
         self.connection = None  # the login that a client write came over, whose reads wait for it
         self.collection = None  # the collection selector that a client write names, if any
         self.thread = threading.get_ident()  # the caller, which keeps any boundary it holds while it waits here
@@ -2269,11 +2270,6 @@ class _Call:
         self.receipt = None
         #: The kept row that this request releases after a different-target redeem's caller leaves.
         self.redeem_owner = None
-
-    @property
-    def receipted(self):
-        """Whether the client already holds an intake receipt for this save, so no read owes it visibility."""
-        return self.intake_replay or self.receipt is not None
 
 
 class StoreServer:
@@ -2396,8 +2392,8 @@ class StoreServer:
         itself, just before the caller gets it: a timeout in the queue, or accepted work
         still running. A refusal the work or ``extend`` raises reaches the caller from there.
         ``client_write`` marks a write that a client sent, and ``collection`` is the selector it
-        names: that caller's store reads wait for it (``_await_own_writes``), unless its client
-        already holds an intake receipt for it (``_Call.receipted``).
+        names: that caller's store reads wait for it (``_await_own_writes``) unless something else
+        names where its outcome is read (``_Call.outcome_named``).
 
         One ``store.call@<site>`` span covers admission, queue and serve, so a slow site
         survives the ledger's span cap. ``pages`` is how many pages the work decides
@@ -2628,8 +2624,8 @@ class StoreServer:
             request.client = reader_gate.request_client()
         if client_write:
             request.client_write = True
-            # Read at enqueue, on the replaying thread: the drainer's replay marks its own context.
-            request.intake_replay = write_intake.intake_replay_running()
+            # Read at enqueue, on the invoking thread: a drainer replay and a filer both run under `background_call`.
+            request.outcome_named = write_intake.background_call_running()
             request.connection, request.collection = _request_connection(), collection
         if record_request:
             from .. import runtime_resources
@@ -2755,6 +2751,7 @@ class StoreServer:
                     request.redeem_owner = write_intake_redeem.detach(self.root)
                     if receipt is not None:
                         request.receipt = receipt
+                        request.outcome_named = True
                     elif request.attempt is not None:
                         request.attempt.abandoned = True
             if completed and receipt is not None:
@@ -3836,14 +3833,14 @@ class StoreServer:
         It walks the queue under its lock and visits each queued or running request once. The number
         of request workers bounds them, so it reads no store and costs no query. An acquisition
         request is not one: it runs beside the store thread for as long as its download, so waiting
-        for it would hold every read of its caller as the queue did. A save whose client already holds an
-        intake receipt is not one either, whether the intake replays it from its queue or its caller left
-        with an open receipt: the receipt names where to read the outcome, so no read owes it visibility.
-        A background filer's save, such as an import's, has no such receipt and keeps holding the read.
+        for it would hold every read of its caller as the queue did. A save whose outcome something else
+        names is not one either (``_Call.outcome_named``): a background save, such as the intake's replay or a
+        filer's, or a save whose caller left with an open receipt. A caller that left on
+        ``MUTATION_ACKNOWLEDGEMENT_PENDING`` with no receipt holds no such name, so its save still holds the read.
         """
         with self._condition:
             return [request for request in (self._running, *self._requests)
-                    if request is not None and request.client_write and not request.receipted
+                    if request is not None and request.client_write and not request.outcome_named
                     and not request.done.is_set()
                     and _same_writer(request, via, client)
                     and _may_share_collection(request.collection, collection)]
@@ -3865,7 +3862,7 @@ class StoreServer:
                     # A connection is the login (`_request_connection`): the save may be another chat's,
                     # so the text names the login and never says this chat sent it.
                     raise connection.readers_busy(
-                        "a save from this login, which may be another chat's or a background import, "
+                        "a save from this login, which may be another chat's, "
                         "is still running on this store, so this read waited for it; "
                         "send the same read again shortly to see it")
                 pending[0].done.wait(min(left, _OWN_WRITE_LOOK_SECONDS))

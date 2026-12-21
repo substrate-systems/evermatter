@@ -647,12 +647,12 @@ def test_a_read_over_another_connection_answers_beside_a_save_that_waits_behind_
     pytest.param(_LocalClient, id="local-client-token"),
     pytest.param(_OAuthApp, id="oauth-login-with-a-refresh-token"),
 ])
-def test_a_read_waits_for_a_save_of_its_login_that_a_background_filer_runs(
+def test_a_read_does_not_wait_for_a_save_that_a_background_filer_runs(
         service, tmp_path, monkeypatch, login):
-    """Defect: a save that a background filer such as the import filer runs for its stored login
-    counted as that login's origin session, while the login's own reads counted as its login
-    family, so a read answered without the save. The save keeps the connection that its request
-    recorded (design D9). A replay of a queued save is not such a save (next test)."""
+    """Defect: a read waited, and ended `QUERY_BUSY`, for a save that a background filer such as the
+    import filer runs for its stored login, although no caller waits for that save: the client holds
+    the import's id, and the import view reports its progress. A read owes visibility only to a save
+    whose caller still waits for its answer (design D9)."""
     from evermatter import request_budget, write_intake
 
     login = login(tmp_path, monkeypatch)
@@ -663,29 +663,27 @@ def test_a_read_waits_for_a_save_of_its_login_that_a_background_filer_runs(
                    if command.name == "record_memory")
     root, server = service.root, runtime._server(service.root)
 
-    def replay():
-        # As the intake's drainer and the import filer replay a stored save.
+    def file_in_background():
+        # As the import filer files a stored save: no intake replay, and a call that names no collection.
         with write_intake.replay_scope(stored) as principal:
             return write_intake.invoke_in_background(
                 principal, None, command, root, action="append", collection=CID,
-                item={"title": "Replayed"}, why="a save that the intake replays")
+                item={"title": "Filed"}, why="a save that a background filer runs")
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         with store_thread_held(server):
-            # The replay's thread holds no credential, as the intake's drainer holds none.
-            saving = pool.submit(replay)
-            _until(lambda: len(server._requests) == 1)
+            filing = pool.submit(file_in_background)
+            _until(lambda: sum(not request.read_only for request in list(server._requests)) == 1)
             token = request_budget.set_current(request_budget.RequestBudget(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
             try:
-                with pytest.raises(OpError) as refused:
-                    _call_over(login, credential, root, "record_memory", **QUERY)
+                served = _call_over(login, credential, root, "record_memory", **QUERY)
             finally:
                 request_budget.reset_current(token)
-            assert not saving.done()
-        assert saving.result(timeout=10)["outcome"] == "committed"
+            assert not filing.done()
+        assert filing.result(timeout=10)["outcome"] == "committed"
 
-    assert refused.value.code == "QUERY_BUSY", refused.value
+    assert "Filed" not in [row["title"] for row in served["rows"]]
 
 
 def _replay_of_a_queued_save(login, credential, root, title):
