@@ -45,8 +45,8 @@ def test_advice_stops_after_its_first_step_at_the_deadline_and_is_marked_unavail
         request_budget.reset_current(token)
 
     assert calls == ["a:first", "b:first"]
-    assert run.inside_failed is True
-    assert run.inside_blocks == {}
+    assert (run.inside_failed, run.inside_skipped) == (False, True)
+    assert not any(run.inside_blocks.values())
 
 
 def test_advice_inside_its_budget_runs_every_entry(tmp_path: Path) -> None:

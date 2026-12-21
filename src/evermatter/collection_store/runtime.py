@@ -1365,6 +1365,20 @@ def route(command, vault_root, arguments, *, write=False):
     return route_with_proof(command, vault_root, arguments, write=write).server
 
 
+def records_snapshot_exit(proof, vault_root, arguments):
+    """Why a flat Records query's body would leave the detached snapshot, from the routing proof; None when unknown.
+
+    The read applies it after the snapshot's own checks (``StoreServer.read_beside``'s ``records_exit``). A manifest
+    that changed after ``proof`` is still caught by the body, which raises the same exit.
+    """
+    from ..collection_profiles import RECORDS_PROFILE
+    from ..record_formats import records_snapshot_exit as exit_for
+
+    entry = None if proof is None else proof.selected(vault_root, arguments.get("collection"))
+    link_fields = None if entry is None else proof.records_link_fields(entry["collection_id"])
+    return None if link_fields is None else exit_for(RECORDS_PROFILE.name, link_fields, arguments)
+
+
 def route_with_proof(command, vault_root, arguments, *, write=False):
     """The store thread a request must run on, or None when file collections answer it, with the proof.
 
@@ -1445,6 +1459,12 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
             # Only the store imports, so while it opens an import waits for it as a collection's call does, and then
             # refuses with the reason it is not open: in process it would hear that no store serves this vault.
             return Routed(server, proof)
+        if server is not None and server.runtime is None:
+            # Right after a start the store is still opening. In process the inventory would find no store collection,
+            # so it waits out the first open within the read's deadline, as a title lookup does. A store that still is
+            # not open falls back to process, which lists its collections as unavailable and says whether it is
+            # still opening or why it could not open (`preview.unserved_notice`).
+            server.await_open()
         return Routed(server, proof) if server is not None and server.runtime is not None else Routed(None)
     elif selector is None or (
         proof.selected(root, selector) is None and not _creating(root, selector) and not from_row
@@ -1911,6 +1931,27 @@ def served(root):
     """Whether a running service in this process serves ``root``."""
     with _SERVERS_LOCK:
         return _serving_manager(Path(root).resolve()) is not None
+
+
+def store_open(root):
+    """Whether a running service in this process serves ``root`` and has its store open."""
+    resolved = Path(root).resolve()
+    with _SERVERS_LOCK:
+        server = _SERVERS.get(resolved)
+        return _serving_manager(resolved) is not None and server is not None and server.runtime is not None
+
+
+def opening_refusal(root):
+    """Why a running service in this process that serves ``root`` has no open store, else None.
+
+    ``(tried, code)``: whether its first attempt to open the store has ended, and the code of its last refusal.
+    """
+    resolved = Path(root).resolve()
+    with _SERVERS_LOCK:
+        server = _SERVERS.get(resolved)
+        if _serving_manager(resolved) is None or server is None or server.runtime is not None:
+            return None
+        return server._open_tried, server.refusal[0]
 
 
 def create_retry(root, intent):
@@ -2722,7 +2763,7 @@ class StoreServer:
         return request.result
 
     def read_beside(self, work, *, initial, collection=None, progress=True, queue=True, records_query=False,
-                    sql_profile=None,
+                    sql_profile=None, records_exit=None,
                     row_list=False, borrow=True, title_preflight=None, slot=True, trust_fresh_grant=False):
         """Run a read-only ``work`` on the caller's thread, over a pooled reader of the store's last commit.
 
@@ -2748,6 +2789,10 @@ class StoreServer:
         handle, so only a move of the lease holds it, and it reads on a reader of its own. Such a
         read that may queue first waits, to its acceptance deadline, for the saves of its connection
         on this store (``_await_own_writes``), so its snapshot holds them.
+
+        ``records_exit`` is the reason routing found that this Records query's body would leave the detached snapshot
+        (`records_snapshot_exit`). A try that the snapshot route would serve then reads by the ordinary release path at
+        once, so the body and its receipt run once; a try that the snapshot cannot serve leaves as it would anyway.
 
         For title preflight, pass the selector and profile. A resolved path routes the request internally.
         An ambiguity names its candidates in the reply and checks their release before emitting a receipt.
@@ -2830,7 +2875,7 @@ class StoreServer:
                                            queue=queue, records_query=records_query, records_read=records_query,
                                            exits=exits, borrow=borrow, trust_fresh_grant=trust_fresh_grant,
                                            refreshed=refreshed, title_preflight=title_preflight,
-                                           accept_until=acceptance, lock_waits=lock_waits)
+                                           accept_until=acceptance, lock_waits=lock_waits, records_exit=records_exit)
                 attempt = sent = 0
                 withdrawn = False
                 refreshing = False
@@ -2907,7 +2952,7 @@ class StoreServer:
                             borrow=borrowed, trust_fresh_grant=trust_fresh_grant,
                             refreshing=refreshing, refreshed=refreshed, title_preflight=title_preflight,
                             accept_until=acceptance, lock_waits=lock_waits, unit_ran=unit_ran,
-                            reached=reached)
+                            reached=reached, records_exit=records_exit)
                     except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted) as spent:
                         from ..governance import store as governance_store
 
@@ -3053,12 +3098,14 @@ class StoreServer:
                                         until=wait_until)
         if slot is None:
             raise connection.readers_busy("the store's readers are in use; send the same read again shortly")
-        with slot, reader_gate.holding(slot):
+        # The slot's lends reuse their readers (`read_readers`). Those close before the slot is given back: a
+        # closed gate waits only for slots, then replaces the store file, which an open reader would refuse.
+        with slot, reader_gate.holding(slot), connection.read_readers():
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, records_read, exits,
                      accept_until, lock_waits, borrow=True, trust_fresh_grant=False, refreshing=False, refreshed,
-                     title_preflight=None, unit_ran=False, reached=None):
+                     title_preflight=None, unit_ran=False, reached=None, records_exit=None):
         """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
 
         ``refreshed`` is shared by every try of one read, and holds a mark once a stale release gave the read its
@@ -3340,6 +3387,10 @@ class StoreServer:
                     return ordinary(scope, off_route.reason, bounded_records=not restricted)
                 if restricted or off_route is not None:
                     return read_inside(scope, "restricted_release" if restricted else off_route.reason)
+                if records_exit is not None:
+                    # Only here, once the snapshot proved it could serve this collection: one it cannot serve leaves
+                    # above, some for the store thread, which the ordinary path on this thread must not replace.
+                    return read_inside(scope, records_exit)
             else:
                 reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers if borrow else None))
             # Read before the snapshot begins; a selection this proof cannot name reads the derived file.
