@@ -678,7 +678,8 @@ changes, because the apply stops at the first difference from it.
    reads that file on your machine and prints nothing from it. Without the file, the card says the undo is unchecked,
    and `plan` then judges it from the rendered release.
    When the newest record already names the tag, the card says that the platform already runs it, and that an approval of
-   `platform-upgrade <tag>` then covers only the undo in "Undo an upgrade". It prints no upgrade card.
+   `platform-upgrade <tag>` covers a rerun of `run <tag>`, which applies the same release again, or the manual undo in
+   "Undo an upgrade". It prints no upgrade card.
 2. Ask for the approval of `platform-upgrade <tag>`, and show the card.
 3. Set `EVERMATTER_UPGRADE_END_COMMAND` to the command that ends the approval. `plan`, `apply` and `run` refuse to start
    without it, before any read, and also when the value has unbalanced quotes or its first word is not an installed program.
@@ -826,7 +827,7 @@ survive it.
 2. Decide whether to undo. A canary timeout or a pause can come from the cell release, so the platform may not be the
    cause. If you cannot make the cells safe for the old platform, do not undo. Fix forward with a new release.
 3. Run `card <tag>` for the upgrade's tag. It says that the platform already runs that tag, and that the approval covers
-   only this undo. Get a new approval of `platform-upgrade <tag>`. In the shell that runs the next steps,
+   this undo or a rerun of `run <tag>`. Use it for the undo only. Get a new approval of `platform-upgrade <tag>`. In the shell that runs the next steps,
    set `EVERMATTER_UPGRADE_SCOPE` and `BWS_PROD_SCOPE` to `platform-upgrade <tag>`, as `plan` sets them for its children.
 4. Read the live release. Its `version` must be above the plan's `live_revision`, and its description must name the
    plan's tag. When Helm's own `--atomic` rollback has run, stop: the platform already runs the previous release.
@@ -884,10 +885,12 @@ newest platform Deployment record names that tag, and the next `plan` needs no `
 In order, `run` does these steps:
 
 1. It writes the plan, then stops when the platform runs another tag than the newest platform Deployment records, which is the tag that the card showed.
-   Pass `--from <tag>` when you mean the tag that Helm reports. It then stops when the plan's `rollback_mode` contradicts the
-   undo line of the card that the person approved, and names both: the card's reading of the cell image floor differs from
-   the render. It changes nothing then. A card that said "unchecked", a first install and the tag that the platform already
-   runs are exempt, because the card claimed nothing about the undo.
+   Pass `--from <tag>` when you mean the tag that Helm reports.
+   It also stops, with or without `--from`, when the plan's `rollback_mode` contradicts the undo line that the card gives
+   for the recorded tag. It names both modes and the record: the card reads the newest record, so `--from` does not change
+   its line, and its reading of the cell image floor differs from the render. It changes nothing then. A card that said
+   "unchecked", a first install and the tag that the platform already runs are exempt, because the card claimed nothing
+   about the undo.
 2. It applies that plan: every check of "Apply the plan" runs again, and the upgrade follows. A verify, record or dispatch
    step that fails after Helm applied the release ends `run` with exit 1. It prints the error, the tag that the platform now
    runs, that no canary started, and the plan's undo text.
@@ -903,7 +906,7 @@ In order, `run` does these steps:
    undo text. It undoes nothing. Read "Undo an upgrade" before you run its rollback. A paused
    rollout stays paused until a person clears it: follow "Read and clear a paused rollout".
 6. Any other result says nothing about the canary: a cancelled or replaced run, a registry, Substrate or attestation
-   failure, an unreadable log, or a success that checked no canary, such as `CELL_IMAGE_CURRENT`, where the cells already run
+   failure, an unreadable log, or a success that checked no canary, such as `CELL_IMAGE_CURRENT`, where the fleet already targets
    the image. `run` exits 1 and says that the canary outcome is unknown (for `CELL_IMAGE_CURRENT`, that no canary ran), with
    the tag that the platform runs and the undo text. Read the run, then decide whether the canary failed.
 7. It runs the end command once, whichever step ends it, and prints whether the approval is ended.

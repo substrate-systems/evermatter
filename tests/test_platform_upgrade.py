@@ -2026,11 +2026,12 @@ def test_the_card_says_when_the_undo_is_not_supported_and_when_nothing_is_record
     assert "the platform does not downgrade" in capsys.readouterr().err
 
 
-def test_a_card_for_the_tag_the_platform_already_runs_says_that_the_approval_covers_only_the_undo(
+def test_a_card_for_the_tag_the_platform_already_runs_says_that_the_approval_covers_a_rerun_or_the_undo(
     tmp_path: Path, capsys
 ) -> None:
     """Defect: an upgrade card for a release that the platform already runs, which asks a person to approve a change
-    that does not exist, when the approval can serve only the undo."""
+    that does not exist, or says that the approval serves only the undo when `run <tag>` under it applies the
+    release again."""
     runner = card_for(tmp_path, [OPERATOR_STEP], deployments=[{"id": 9001, "ref": TAG, "created_at": RECORDED_AT}])
     (tmp_path / "upgrade").mkdir()
     env = {**card_env(tmp_path), "EVERMATTER_UPGRADE_DIR": str(tmp_path / "upgrade")}
@@ -2039,8 +2040,9 @@ def test_a_card_for_the_tag_the_platform_already_runs_says_that_the_approval_cov
 
     lines = capsys.readouterr().out.splitlines()
     assert live_state(tmp_path)["live_tag"] == TAG  # the card still heals the state file
-    assert lines[0] == (f"The platform already runs {TAG} (recorded {RECORDED_AT}). An approval of {SCOPE} now covers "
-                        "only the undo in \"Undo an upgrade\".")
+    assert lines[0].startswith(f"The platform already runs {TAG} (recorded {RECORDED_AT}).")
+    assert SCOPE in lines[0] and f"`run {TAG}`" in lines[0] and "applies the same release again" in lines[0]
+    assert "Undo an upgrade" in lines[0]
     assert not any(line.startswith(("Platform upgrade to", "Approval scope", "From:", "Chart:")) for line in lines)
     assert runner.mutating() == []
 
@@ -2324,6 +2326,21 @@ def test_a_run_stops_before_any_change_when_the_platform_runs_a_tag_that_the_car
 
 
 FLOOR_VALUES = {"operatorDeploy": {"enabled": True, "minimumRelease": "0.223.0"}}
+
+
+def test_a_run_that_names_the_live_tag_with_from_still_stops_when_the_card_and_the_render_disagree(
+    tmp_path: Path, no_waiting, qualified_upgrade, capsys
+) -> None:
+    """Defect: a check that `--from` switches off. The card reads the newest record, so a person who names another
+    live tag approved the same undo line, and a render that selects a floor makes that line false."""
+    record = [{"id": 9001, "ref": "v0.150.0", "created_at": RECORDED_AT}]
+    result, runner = run_release(tmp_path, ["--from", LIVE_TAG], new_manifest=QUALIFIED_MANIFEST, deployments=record)
+
+    err = capsys.readouterr().err
+    assert result == 1
+    assert "plan-undo:" in err and "v0.150.0" in err and f"`{pu.ROLLBACK_ATOMIC}`" in err and f"`{pu.ROLLBACK_FLOOR}`" in err
+    assert runner.mutating() == []
+    assert runner.calls[-1] == ["end-approval", "--note", "a b", *SCOPE.split()]
 
 
 @pytest.mark.parametrize(("render", "chart"), [

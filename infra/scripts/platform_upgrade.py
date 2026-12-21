@@ -22,7 +22,7 @@ verbs, so `plan` runs under the same scope as `apply`. The plan file still binds
   the upgrade dispatched and read its outcome. The outcome is the stop code on the last `cloud-deploy: <CODE>` line
   of the run's log, as `cloud_deploy.py` prints it. The canary passed on a success with `CANARY_ON_TARGET`, and
   failed on a failure with `CANARY_WAIT_TIMEOUT` or `ROLLOUT_PAUSED`. A success with `CELL_IMAGE_CURRENT` checked
-  no canary, because the cells already run the image, so its outcome is unknown. A canary that failed, or whose
+  no canary, because the fleet already targets the image, so its outcome is unknown. A canary that failed, or whose
   outcome is unknown (the wait reached its ceiling, `POLL_RETRIES` rereads of GitHub failed, or no canary ran),
   exits 1 and prints the tag that the platform runs and the plan's undo text. `run` never undoes, because
   `cloud-deploy` has already moved the fleet's cell image to the new release and Substrate refuses an older one.
@@ -114,7 +114,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import zip_longest
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 import yaml
 
@@ -232,7 +232,12 @@ class Completed:
     stderr: str = ""
 
 
-Runner = Callable[[list[str], Path | None, str | None], Completed]
+class Runner(Protocol):
+    """Runs one command and returns what it printed. A runner may take a time limit, which `run` passes only when
+    a caller asks for one: the runners of the other commands that import this module take three arguments."""
+
+    def __call__(self, argv: list[str], cwd: Path | None, stdin: str | None,
+                 timeout: float | None = None) -> Completed: ...
 
 
 # The children that `subprocess_runner` has started and not yet finished: a signal stops these.
@@ -1817,9 +1822,11 @@ def tag_chart_values(runner: Runner, tag: str) -> dict:
 def due_platform_barriers(runner: Runner, tag: str, record: PlatformRecord) -> list[dict]:
     """The platform barriers that an upgrade from the recorded release to `tag` has to cross, from the tag's own
     barrier file in git. `card` and `run` read them the same way."""
+    target = parse_release(tag)
+    if target is None:
+        raise Stop("settings", f"{tag}: not a release tag")
     barriers = json.loads(git_show(runner, tag, "infra/contracts/upgrade-barriers-v1.json"))["barriers"]
-    live_version = parse_release(record.ref)
-    return [entry for entry in open_barrier_entries(barriers, record.ref, live_version, parse_release(tag),
+    return [entry for entry in open_barrier_entries(barriers, record.ref, parse_release(record.ref), target,
                                                     record.payload)
             if entry.get("scope") == "platform"]
 
@@ -1848,15 +1855,17 @@ def card_command(argv: list[str], env: dict[str, str], runner: Runner) -> int:
         # Nothing is left to upgrade, so the approval can only serve the undo. Say so before it is given.
         recorded = parse_stamp(record.created_at)
         print(f"The platform already runs {args.tag} (recorded {stamp(recorded) if recorded else 'with no creation time'}). "
-              f"An approval of {scope_for(args.tag)} now covers only the undo in \"Undo an upgrade\".")
+              f"An approval of {scope_for(args.tag)} covers a rerun of `run {args.tag}`, which applies the same release "
+              "again, or the manual undo in \"Undo an upgrade\".")
         print(seed_live_state(env, record))
         return 0
     print(f"Platform upgrade to {args.tag}")
     print(f"Approval scope: {scope_for(args.tag)}. The run ends it when it finishes, fails or is stopped.")
-    if live_tag is None:
+    if record is None:
         print("From: no platform Deployment is recorded, so this reads as a first install. "
               "`plan` reads the cluster.")
         return 0
+    live_tag = record.ref
     resolve_tag(runner, live_tag)
     print(f"From: {live_tag}, as the newest successful platform Deployment records it (not read from the cluster).")
     changed = run(runner, "card", ["git", "diff", "--name-only", live_tag, args.tag, "--", CHART_PATH],
@@ -1944,9 +1953,11 @@ def check_card_undo(runner: Runner, env: dict[str, str], plan: dict, record: Pla
         agrees = undo_refusal(planned) is not None if one_way else True
     if not agrees:
         raise Stop("plan-undo", f"the card judged the rollback mode as `{carded}` (undo {undo_state(carded)}), and the "
-                                f"plan renders `{planned}` (undo {undo_state(planned)}). The card's reading of the "
-                                "chart's cell image floor differs from the render. Nothing was changed. Fix the "
-                                "card's rule, read a new `card`, and get a new approval.")
+                                f"plan renders `{planned}` (undo {undo_state(planned)}). The card reads the newest "
+                                f"platform Deployment record ({record.ref}), also when `--from` names another live "
+                                "tag, and its reading of the chart's cell image floor differs from the render. "
+                                "Nothing was changed. Fix the card's rule or the record, read a new `card`, and "
+                                "get a new approval.")
 
 
 def undo_line(one_way: list[str], floor: str | None, unchecked: str | None) -> str:
@@ -2068,8 +2079,8 @@ def follow_canary(plan: dict, settings: Settings, runner: Runner, baseline: int)
         return 0
     if code == CELL_IMAGE_CURRENT and finished.get("conclusion") == "success":
         # `cloud-deploy` ends here before it reads a canary, so the run succeeded and no canary ran.
-        return canary_not_passed(plan, "The canary outcome is unknown: no canary ran, because the cells already run "
-                                       "this image. Read the run, then decide whether the platform needs a check "
+        return canary_not_passed(plan, "The canary outcome is unknown: no canary ran, because the fleet already "
+                                       "targets this image. Read the run, then decide whether the platform needs a check "
                                        "of its own.")
     if verdict == "unknown":
         return canary_not_passed(plan, "The canary outcome is unknown: the run says nothing about the "
@@ -2101,9 +2112,9 @@ def run_command(argv: list[str], env: dict[str, str], runner: Runner) -> int:
                                     f"Deployment records {recorded or 'nothing'}, which the approval card shows. "
                                     "Nothing was changed. Check the record, or pass --from <tag> to name the "
                                     "release that the platform runs.")
-        if record is not None and recorded == plan["live_tag"] and recorded != plan["tag"]:
-            # The card says nothing on the undo for a first install or for the tag that already runs, and it shows
-            # the record's tag, which `--from` can override.
+        if record is not None and recorded != plan["tag"]:
+            # The card says nothing on the undo for a first install or for the tag that already runs. It reads the
+            # newest record, also when `--from` names another live tag, so the check reads it too.
             check_card_undo(runner, env, plan, record)
         baseline = max((entry["databaseId"] for entry in deploy_runs(runner, settings.repository)), default=0)
         if apply_plan(plan, digest, path, settings, env, runner) != 0:

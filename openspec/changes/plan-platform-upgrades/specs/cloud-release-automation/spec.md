@@ -67,7 +67,7 @@ The platform upgrade command SHALL offer `apply <plan.json>`. Before any change,
 
 ### Requirement: The command that holds the scope ends it however it ends
 
-`plan`, `apply` and `run` SHALL run `EVERMATTER_UPGRADE_END_COMMAND` with the scope words appended after a success or a failure, wait at most 4 seconds for it on every exit, and print that the approval is ended only after it returned 0. After a SIGTERM or SIGHUP they SHALL run it first, then stop the children and exit with the signal's status. `run` SHALL run it once, at its end.
+`plan`, `apply` and `run` SHALL run `EVERMATTER_UPGRADE_END_COMMAND` with the scope words appended after a success or a failure, wait at most 4 seconds for it on every exit, and print that the approval is ended only after it returned 0. After a SIGTERM or SIGHUP they SHALL run it first, then stop the children and exit with the signal's status. `run` SHALL run it once, at its end. A stop before the scope is set SHALL run no end command.
 
 #### Scenario: The apply fails
 
@@ -111,7 +111,7 @@ The platform upgrade command SHALL offer `apply <plan.json>`. Before any change,
 #### Scenario: The platform already runs the tag
 
 - **WHEN** the newest successful record names the tag that the card is for
-- **THEN** the card says that the platform already runs it and that an approval now covers only the undo, and prints no upgrade card
+- **THEN** the card says that the platform already runs it and that an approval covers a rerun of `run <tag>`, which applies the same release again, or the manual undo, and prints no upgrade card
 
 ### Requirement: One attended command runs the upgrade and the canary
 
@@ -122,15 +122,15 @@ The platform upgrade command SHALL offer `apply <plan.json>`. Before any change,
 - **WHEN** the run ends in success with `CANARY_ON_TARGET`
 - **THEN** `run` exits 0 and ends the approval once
 
-#### Scenario: The cells already run the image
+#### Scenario: The fleet already targets the image
 
 - **WHEN** the run ends in success with `CELL_IMAGE_CURRENT`
-- **THEN** `run` never says that the canary passed, says that no canary ran because the cells already run the image, exits 1 and prints the plan's undo text
+- **THEN** `run` never says that the canary passed, says that no canary ran because the fleet already targets the image, exits 1 and prints the plan's undo text
 
 #### Scenario: The card and the render disagree on the undo
 
-- **WHEN** the plan's `rollback_mode` differs from the undo judgement that the card gave
-- **THEN** `run` stops before any change, names both modes, and ends the approval
+- **WHEN** the plan's `rollback_mode` differs from the undo judgement that the card gave for the newest record, also when `--from` names the live tag
+- **THEN** `run` stops before any change, names both modes and the record, and ends the approval
 
 #### Scenario: A step fails after the upgrade
 
