@@ -2,7 +2,7 @@
 
 ### Requirement: The upload block ships as skill text in every edition
 
-Every edition of the plugin SHALL carry the upload block as skill text in a Markdown file. The listed Claude edition SHALL carry no script file for it. Each edition SHALL carry the same filled block that the packaging step builds.
+Every edition of the plugin SHALL carry the upload block as skill text in a fenced code block of a Markdown file, which the skill tells the agent to copy to a private file. The listed Claude edition SHALL carry no script file for it. Each edition SHALL carry the same filled block that the packaging step builds.
 
 #### Scenario: The listed edition carries the block as text
 

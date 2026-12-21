@@ -1,58 +1,70 @@
 ## Why
 
-Two directory reviews refused Evermatter for one reason: a server reply hands the agent text to run.
+Two directory reviews refused Evermatter for one verified reason: a server reply hands the agent text to run.
 
 - The Claude plugin directory refused the plugin with "Loads code or instructions from outside the plugin: instructions fetched at run time and then executed or followed".
 - The Claude connector review refused the connector with "runs script text returned by a server, incl. upload/download commands".
 - The OpenAI package carries the same text, so it faces the same refusal.
 
-The text comes from three places today.
+The text comes from these places today.
 
 - An upload reply returns `send.shell`, a line that fetches a sender script from the server, checks its digest and runs it with `sh -c`.
-- `upload_files` returns `shell` and `cli` lines, and a `recipe` link to documentation on a mutable branch.
-- A Cloud download reply returns `next_step`, the image-view error names a command, and the gateway's import reply returns an unpinned `uvx` argument list.
+- `upload_files` returns `shell` and `cli` lines and a `recipe` link to documentation on a mutable branch.
+- A Cloud download reply returns `next_step`, and the image-view error names a command.
+- The gateway's import view returns `cli_argv`, `argv_folder` and `argv_zip`, which are unpinned argument lists.
+- Refusal texts, tool descriptions and the `read_instructions` goals name commands to run.
 
-The resubmission needs a release that ships by 2026-12-24.
+This change fixes that upload and download cause only. The causes are not all settled.
+
+- The connector review gave more reasons than the one above.
+- The plugin's probable blocker is the wording of `read_instructions` and `read_page`, which tell the agent to follow rules it reads from the server. The listing owner's batch handles that wording.
+- The pinned `uvx` command of D5 is an open question for the Claude rule. The OpenAI lint is no evidence for it.
+
+The release that carries this change must ship by 2026-12-24.
 
 ## What changes
 
-- Every upload, download and import reply returns values and never a command or script text. An upload reply carries `send = {url, ticket, path, part_bytes}`, plus `page` where the lane has a send page. No reply carries `shell`, `cli`, `argv`, `run` or `recipe`.
-- The skill package holds one fixed client of about 1 KB. It is written in POSIX `sh` and `curl` and speaks tus 1.0.0. It hashes the file, creates a session or reopens the record kept under the ticket's hash, sends parts from the server's offset, reads the state and prints the reply's `outcome`. It serves every file size on one path.
-- Packaging fills the block's protocol constants from `src/evermatter/upload_sessions.py`, so each constant lives once.
-- The served sender script, its routes on the cell and the gateway, its digest pin and the `sender` entry of `infra/contracts/cloud-upload-sessions-v1.json` are retired. The one-request inline Cloud line is retired with them.
-- A cell with upload sessions off refuses `upload` when it issues the reply. The `outcome` says that the cell cannot take a file upload yet.
-- Cloud downloads and imports name a pinned `uvx evermatter@<exomem-release>` command in skill text. No server reply returns it.
-- A session opens for every ticket the upload tools issue, whatever the file's size. A login that is not the owner's opens one for a file within one request's cap.
-- The gateway answers its own upload refusals with a JSON body that leads with `outcome`, so the block prints one sentence from every reply.
+- Every upload, download and import reply returns values and never a command or script text. An upload reply carries `send = {url, ticket}`, plus `page` where the lane has a send page. No reply carries `shell`, `cli`, `argv`, `run` or `recipe`.
+- No server text names a command to run: not a reply, a `reason` or `outcome` value, an error message, a tool description or a `read_instructions` goal.
+- The skill package holds one upload block in a fenced code block of a reference `.md`. It is written in POSIX `sh` and `curl`, and it has two branches. A file within one request's limit goes in one request. A larger file goes in tus 1.0.0 parts that resume. The agent copies the block from the plugin's own text into a private file once, then runs it with arguments.
+- The skill text writes each full command. Each server value enters a command as one single-quoted word that the block checks first. The agent's text or the person names the file.
+- The block prints the server's final JSON as it is. The agent reads `outcome` from it. A distinct exit code says that the host could not be reached.
+- A cell with sessions off takes a file within one request's limit and refuses a larger file with an `outcome`.
+- Cloud downloads and imports name a pinned `uvx evermatter@<exomem-release>` command in skill text, with `--out`, a folder the text names, and no file name that holds a slash. No server reply returns it.
+- The gateway answers its own upload refusals with a JSON body that leads with `outcome`, and its import and status views return values only.
 - The Claude editions of the plugin run the same mutable-install lint that the OpenAI edition runs.
 
-Deferred to the next batch: a browser page that sends in parts, for clients with no shell. It spans another repository and would miss the date. Until it ships, a client with no shell keeps `files` and `page` as today.
+The served sender script and its routes stay in this release, so a line issued before a cell moves keeps working. A follow-up change removes them after the fleet runs this release.
+
+Deferred to the next batch: a browser page that sends in parts, for clients with no shell. It spans another repository and would miss the date. A connector-only agent with no skill gets no command and no route for a file on its disk on Cloud until that page ships. Such a client keeps `files` and `page` as today.
 
 ## Capabilities
 
 ### Modified capabilities
 
-- `client-artifact-preservation`: replies return values, and one packaged block sends every upload in parts. The served sender, the inline Cloud line and the sender's own exits are retired. A cell with sessions off refuses at issue.
+- `client-artifact-preservation`: replies and server text return values and no command; one block with two branches sends every upload; the inline Cloud line and the sender's own exits are retired; the sender route stays for one release.
 - `attachment-source-ingestion`: a save-bound call returns `send` values and no line.
-- `local-client-ingress`: the part-refusal report belongs to the block.
+- `local-client-ingress`: the refused-part report belongs to the block.
 - `cloud-transfer-tools`: the status and import views return values and a Home URL, never an argument list.
 - `cloud-plugin-distribution`: the upload block ships as skill text, and every Claude edition passes the mutable-install lint.
 
 ## Depends on
 
-This change modifies requirements that earlier active changes add. Archive these first, in this order: `send-large-uploads-in-parts`, `keep-a-sandbox-file-in-one-step`, `add-cloud-upload-sessions`, `add-cloud-transfer-tools` and `productize-cloud-plugin-distribution`. Until they archive, `openspec validate` reports an info line for each modified requirement that they add. Their open proof tasks that name the served line pass to this change's proof (task 8.2).
+This change modifies requirements that eight earlier active changes add or modify. Archive them first, in this order: `send-large-uploads-in-parts`, `keep-a-sandbox-file-in-one-step`, `add-cloud-upload-sessions`, `add-cloud-media-store`, `replace-agent-tool-surface`, `rename-agent-surfaces-to-evermatter`, `add-cloud-transfer-tools` and `productize-cloud-plugin-distribution`.
+
+This change archives after `productize-cloud-plugin-distribution`, so its task 8.3 stays open past this delivery. Until they archive, `openspec validate` reports an info line for each modified requirement that they add. Their open proof tasks that name the served line pass to this change's proof (task 8.2).
 
 ## Impact
 
-- `src/evermatter/upload_handoff.py`, `server_transfer.py`, `upload_sessions.py`, `commands.py`, `public_tools.py` and `public_surface.py`: replies, session admission and tool text.
-- `src/evermatter/upload_sender.sh`: deleted.
+- `src/evermatter/upload_handoff.py`, `server_transfer.py`, `commands.py`, `operation_entries.py`, `public_tools.py` and `public_surface.py`: replies, refusal texts, tool text and goals.
 - `src/evermatter/package_skills.py` and `cloud_plugins.py`: fill the block and run the lint on every edition.
 - `src/evermatter/_scaffold/_Schema/references/`: the block, `tools.md` and `importing.md`.
-- `infra/contracts/cloud-upload-sessions-v1.json`, the gateway and the Cloud runbook: the sender is removed.
+- The gateway: refusal bodies, and the import and status views.
 - Tests: `test_upload_send_line`, `test_one_step_upload`, `test_one_step_upload_cloud`, `test_large_upload_in_parts`, `test_cloud_upload_sessions`, `test_agent_upload_handoff`, `test_import_upload`, `test_cloud_original_download` and the tool schema fixtures.
 
 ## Non-goals
 
 - A browser page that sends in parts.
-- A change to the GiB cap, the 24-hour session life, the 900-second ticket life or the part size. They stay configuration and constants.
+- Removing the sender script and its routes. The follow-up does it.
+- A change to the GiB cap, the 24-hour session life, the 900-second ticket life, the one-request limit or authority for restricted logins. Parts stay owner-only, as today.
 - A change to `evermatter attach`, the one-request `/upload` route or the send page.

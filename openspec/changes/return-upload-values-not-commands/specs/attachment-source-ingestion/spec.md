@@ -2,12 +2,12 @@
 
 ### Requirement: A save-bound call issues one ticket bound to the save
 
-An `upload` reply SHALL issue one single-use ticket with no declared size, bound to the call's validated save arguments and the issuing session. The one-request send route SHALL accept it, and so SHALL the resumable session route; it SHALL spend once across both. It SHALL count against the per-login live-ticket limit. Its reply SHALL carry `send` with the ticket and the path as values and SHALL carry no line, command or script text.
+An `upload` reply SHALL issue one single-use ticket with no declared size, bound to the call's validated save arguments and the issuing session. The one-request send route SHALL accept it, and so SHALL the resumable session route; it SHALL spend once across both. It SHALL count against the per-login live-ticket limit. Its reply SHALL carry `send` with the `url` and the ticket as values and SHALL carry no line, command or script text.
 
 #### Scenario: One call and one run
 
-- **WHEN** an agent calls `save_source` with `upload` and runs the packaged block once with the reply's `send` values
-- **THEN** the block prints the save's outcome
+- **WHEN** an agent calls `save_source` with `upload` and runs the packaged block once with the reply's `send` values and the file's name
+- **THEN** the block prints the save's body, which carries the outcome
 - **AND** the agent makes no second call
 
 #### Scenario: The ticket spends once across both routes
@@ -18,7 +18,7 @@ An `upload` reply SHALL issue one single-use ticket with no declared size, bound
 #### Scenario: The reply holds values only
 
 - **WHEN** an agent calls `save_source` with `upload`
-- **THEN** the reply's `send` holds `url`, `ticket`, `path` and `part_bytes`, and no field holds a command
+- **THEN** the reply's `send` holds `url` and `ticket`, and no field holds a command
 
 ### Requirement: An upload call's reply leads with one plain sentence
 
@@ -37,7 +37,7 @@ When an arrival save finds the file's exact bytes kept by an earlier save, the s
 #### Scenario: A second save of the same file
 
 - **WHEN** a second `save_source` sends bytes that an earlier Source keeps
-- **THEN** the block prints the `outcome` of the answer, which names the earlier page, and exits 0
+- **THEN** the block prints the answer's body, whose `outcome` names the earlier page, and exits 0
 - **AND** no page carries the second save's title
 
 #### Scenario: Its reply is withheld
