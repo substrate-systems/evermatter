@@ -124,7 +124,7 @@ The private folder is deleted when the job has its page, and otherwise with the 
 
 #### Check access within a bounded write
 
-The Evidence writer resolves access under the commit guard so a retry uses the current Source restrictions. The original URL lookup reads and sorts every match to report an exact total. Running that lookup inside the shared guard would make unrelated writes wait for every Source of the same address.
+The Evidence writer resolves access under the commit guard so a retry uses the current Source restrictions. The original URL lookup reads and sorts every match to report an exact total. Running that lookup inside the shared guard would make unrelated writes wait for every Source of the same address. So the writer limits the candidates before it reads any page: it reads at most 50 Source pages while it holds the guard (`link_comments._MAX_SOURCES`). More candidates, or a pending index repair, count as an incomplete check, which keeps the discussion owner-only.
 
 Use the existing URL index for a bounded lookup inside the guard. Read at most one more candidate than the guard can check, without sorting. If that extra candidate exists, treat the check as incomplete before opening any candidate page. Treat a catalogue that needs repair as incomplete and let its usual repair path run outside this check. When the set fits, read each candidate's current restrictions and check that all known Sources are included. Keep the discussion owner-only when the service cannot establish the complete set.
 
