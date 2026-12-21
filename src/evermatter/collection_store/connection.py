@@ -1258,7 +1258,9 @@ def _open_read_only(
         conn.execute("PRAGMA query_only=ON")
         conn.execute("PRAGMA foreign_keys=ON")
         try:
-            with checked_sql(conn, checkpoint, on_steps=None if checkpoint is None else checkpoint.store_sql_progress):
+            # Not charged to the step allowance: the open's cost grows with the number of collections, and the
+            # cap is for the proof's own queries. The time budget still interrupts it.
+            with checked_sql(conn, checkpoint):
                 found = schema.schema_version(conn, ceiling=schema.SCHEMA_VERSION)
         except schema.SchemaMetadataError as error:
             raise CollectionStoreError("COLLECTION_STORE_SCHEMA_INVALID", str(error)) from error
