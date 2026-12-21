@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Recall Searches Current Units By Their Own Text
-For a caller with full source access, a recall with a turn or a focus SHALL search the current semantic units of compiled pages and Entity pages once, and rank each by its own text. The title, path, subject and links of the page that holds a unit SHALL NOT change the unit's rank. Raw Sources, episodes, navigation pages and machine text SHALL be left out.
+While the search is switched on, for a caller with full source access, a recall with a turn or a focus SHALL search the current semantic units of compiled pages and Entity pages once, and rank each by its own text. The title, path, subject and links of the page that holds a unit SHALL NOT change the unit's rank. Raw Sources, episodes, navigation pages and machine text SHALL be left out.
 
 #### Scenario: A unit on a page about something else
 - **WHEN** a unit that answers the turn sits on a compiled page about another subject, and no link leads from the turn's anchor to that page
