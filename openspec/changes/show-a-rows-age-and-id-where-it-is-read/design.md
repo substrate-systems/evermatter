@@ -6,7 +6,7 @@
 
 ### 1. One function marks the replies this change adds
 
-`row_ages.mark_rows` takes the rows of one or more collections and reads all their ages in one statement over the primary key. The typed page, the title lookup and the `subject_records` entry call it. Every reply applies the same two disclosure rules through `row_ages.held_links` and `record_currency.mark`:
+`row_ages.mark_rows` takes the rows of one or more collections and reads all their ages in one statement over the primary key. The typed page, the title lookup and the `subject_records` entry call it. These three replies and the flat query apply the same two disclosure rules through `row_ages.held_links` and `record_currency.mark`:
 
 - A caller whose field plan withholds a field gets no age, and the reply says so once.
 - A caller from whom egress can hold back a link reads `changed: "withheld"` on a row that does not show the link.
