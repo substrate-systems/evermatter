@@ -700,7 +700,14 @@ def _stale(found: Catalogue, name: str, relation: Relation, definition) -> Refus
     Only a caller from whom nothing that survives in the host or the read set is withheld learns that the view is
     stale, and only one from whom nothing in the vault is withheld learns it after a delete or reads a deleted name:
     no one else can tell what was withheld from what was deleted.
+
+    The read set is checked against what the caller reads before anything is checked against the store: a read set
+    names fields of the whole stored manifest, so a check of their existence first would tell a caller whether a
+    withheld field exists.
     """
+    if not found.unrestricted() and not all(_reads_readable(found, key, columns)
+                                            for key, columns in definition["reads"].items()):
+        return _unknown_view(name)
     deleted: dict[str, None] = {}
     lost: dict[str, list[str]] = {}
     lost_views: dict[str, list[str]] = {}
@@ -738,6 +745,16 @@ def _stale(found: Catalogue, name: str, relation: Relation, definition) -> Refus
     return _refuse("SAVED_VIEW_STALE", "sql", "a saved view whose collections still hold every column it reads",
                    f"The saved view {name} does not run: {why}. Save it again with records.save_view, or remove it "
                    "in a revise of its collection.")
+
+
+def _reads_readable(found: Catalogue, key: str, columns) -> bool:
+    """Whether the caller reads the collection a read-set entry names, and each column it names there: released to the
+    caller, or one the caller cannot be withheld because it reads that collection with every field it declares."""
+    built = found.build(sql_views.read_key(key)[0])
+    if not isinstance(built, _Built):
+        return False
+    released = {column.name for column in built.columns}
+    return all(column in released for column in columns) or found.reads_whole(built.cid)
 
 
 def _invalid(error: Exception, found: Catalogue) -> Refusal:

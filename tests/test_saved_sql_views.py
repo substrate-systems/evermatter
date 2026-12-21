@@ -25,7 +25,7 @@ from test_collection_store_governance import _record_writer
 from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import write_rule, write_scope
 
-from evermatter import commands, vault
+from evermatter import automatic_collection, commands, vault
 from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
@@ -102,6 +102,15 @@ def stored_views(store):
     with store.read_collection(BATCHES) as manifest:
         return {name: {"sql": view["sql"], "reads": {cid: list(columns) for cid, columns in view["reads"].items()}}
                 for name, view in manifest.sql_views.items()}
+
+
+def plant(store, **views):
+    """Store ``views`` on Batches as records.save_view would, read sets included, without compiling them: the only
+    way a test gets a statement or read set that no save computed, such as a cycle or a read of a withheld field."""
+    text = store.manifest_text(BATCHES)[1]
+    for name, view in views.items():
+        text = automatic_collection.with_entry(text, "views", name, view, "the saved view")
+    revise(store, BATCHES, text)
 
 
 def test_a_percentage_view_is_saved_and_selected_by_title_alias_and_name(bakery):
@@ -372,3 +381,18 @@ def test_a_title_with_an_at_sign_names_no_relation_but_its_alias_does(store):
     error = refused(select, store, 'SELECT count(*) FROM "Odd@Title"')
     assert error["code"] == "QUERY_SQL_INVALID" and error["allowed"] == []
     assert select(store, f'SELECT count(*) FROM "ref:{ODD}"')["rows"] == [[1]]
+
+
+def test_a_read_set_naming_a_withheld_field_reads_alike_whether_the_field_exists(bakery, tmp_path, monkeypatch):
+    """Staleness is checked against the whole stored manifest, so a read set naming a field of a withheld collection
+    would tell a caller whether that field exists. Both views must read as one that does not exist, before any check."""
+    body = f'SELECT code FROM "ref:{BATCHES}"'
+    plant(bakery, held={"sql": body, "description": "", "reads": {BATCHES: ["code"], SITES: ["name"]}},
+          absent={"sql": body, "description": "", "reads": {BATCHES: ["code"], SITES: ["nickname"]}})
+    write_scope(bakery.root, paths="Records/Sites/**")
+    write_rule(bakery.root, ceiling=0)
+    author = _record_writer(bakery, tmp_path, monkeypatch)
+    missing = refused(select, bakery, f'SELECT * FROM "gone@ref:{BATCHES}"', author)
+    for name in ("held", "absent"):
+        reply = refused(select, bakery, f'SELECT * FROM "{name}@ref:{BATCHES}"', author)
+        assert reply == json.loads(json.dumps(missing).replace("gone@", f"{name}@"))
