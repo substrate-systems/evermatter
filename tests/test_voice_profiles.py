@@ -50,15 +50,17 @@ def test_save_list_remove_round_trip(tmp_path):
 
 
 def test_multi_sample_running_average(tmp_path):
+    # The fold into one centroid, which runs while the policy holds no join values.
     path = tmp_path / ".voice_profiles.json"
-    vp.save_profile(path, "ALICE", np.array([0.0, 0.0, 0.0]))
-    rec = vp.save_profile(path, "ALICE", np.array([3.0, 6.0, 9.0]))
+    unjoined = _policy(print_join=None, print_margin=None)
+    vp.save_profile(path, "ALICE", np.array([0.0, 0.0, 0.0]), policy=unjoined)
+    rec = vp.save_profile(path, "ALICE", np.array([3.0, 6.0, 9.0]), policy=unjoined)
     # running average of [0,0,0] and [3,6,9] over 2 samples, stored at unit length
     assert rec["samples"] == 2
     np.testing.assert_allclose(rec["centroid"], np.array([1.0, 2.0, 3.0]) / np.sqrt(14.0))
     # is_self sticks once set, even if a later sample omits it
-    vp.save_profile(path, "ALICE", np.array([0.0, 0.0, 0.0]), is_self=True)
-    rec2 = vp.save_profile(path, "ALICE", np.array([0.0, 0.0, 0.0]))
+    vp.save_profile(path, "ALICE", np.array([0.0, 0.0, 0.0]), is_self=True, policy=unjoined)
+    rec2 = vp.save_profile(path, "ALICE", np.array([0.0, 0.0, 0.0]), policy=unjoined)
     assert rec2["is_self"] is True
     assert rec2["samples"] == 4
 
@@ -80,7 +82,8 @@ def test_one_raw_sample_barely_moves_a_centroid_of_many(tmp_path):
     path = tmp_path / ".voice_profiles.json"
     path.write_text('{"ALICE": {"centroid": [1.0, 0.0, 0.0], "threshold": 0.4, "samples": 300}}', encoding="utf-8")
 
-    rec = vp.save_profile(path, "ALICE", np.array([0.0, 150.0, 0.0]))
+    # Without join values the sample folds into the one centroid, so the fold's weight is what moves it.
+    rec = vp.save_profile(path, "ALICE", np.array([0.0, 150.0, 0.0]), policy=_policy(print_join=None, print_margin=None))
 
     centroid = np.asarray(rec["centroid"])
     assert rec["samples"] == 301

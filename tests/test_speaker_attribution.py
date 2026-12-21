@@ -125,8 +125,9 @@ def test_the_speaker_policy_refuses_half_a_calibrated_pair_and_a_choice_without_
 
     record = dict(media_models.model_spec("speech")["speaker_policy"])
     speaker_policy.check("speech", record)
+    half = {key: value for key, value in record.items() if key != "print_margin"}
     with pytest.raises(ValueError, match="without"):
-        speaker_policy.check("speech", {**record, "print_join": 0.7})
+        speaker_policy.check("speech", {**half, "print_join": 0.7})
     with pytest.raises(ValueError, match="reason"):
         speaker_policy.check("speech", {**record, "reasons": {}})
 
