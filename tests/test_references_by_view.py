@@ -29,7 +29,7 @@ from test_derived_identifier_egress import (
 )
 from test_derived_identifier_egress import granted_writer as granted_writer
 
-from evermatter import commands, extraction_parts, page_names
+from evermatter import commands, extraction_parts, find, page_names
 from evermatter.cli_ops import OpError
 from evermatter.governance import egress
 from evermatter.governance.principal import owner_principal, request_scope
@@ -555,6 +555,48 @@ def test_no_filter_confirms_a_letter_of_a_hidden_name(tmp_path: Path, audience: 
     marked = _call(vaults["A"], _principal(audience), "query_data", path=_SHEET, sort_by="note", filters=[
         {"column": "note", "op": "contains", "value": "[una"}])
     assert [row["id"] for row in marked["rows"]] == ["r1", "r2"]
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_no_filter_of_a_served_index_confirms_a_letter_of_a_hidden_name(
+    tmp_path: Path, audience: str, warm_managed_cell: Any,
+) -> None:
+    """The served catalogue compares its columns with the stored text, so it may only propose pages, also under a `$not`."""
+    page = _page("Probe", "A probe text.", type="insight", status='"see [[quiet-otter]] once"', domain='"[[quiet-otter]]"')
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, audience)
+    for vault in vaults.values():
+        warm_managed_cell(vault)
+    held = {}
+    for letters in ("quiet-o", "quiet-x"):
+        for label, condition in {
+            "contains": {"page.status": {"$contains": letters}},
+            "not-contains": {"$not": {"page.status": {"$contains": letters}}},
+            "not-equal": {"page.domain": {"$ne": f"[[{letters}tter]]"}},
+            "not-in": {"$not": {"page.domain": {"$in": [f"[[{letters}tter]]"]}}},
+        }.items():
+            told = _same(_ask(vaults, audience, "find", query="", filters=condition), label)
+            assert "__error__" not in told, (label, told)
+            held.setdefault(label, []).append(PROBE in _text(told))
+    assert held == {"contains": [False] * 2, "not-contains": [True] * 2, "not-equal": [False] * 2, "not-in": [False] * 2}  # Every hidden link reads as one marker.
+    marker = _same(_ask(vaults, audience, "find", query="", filters={"page.status": {"$contains": "[una"}}))
+    assert PROBE in _text(marker)
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_no_near_title_confirms_a_letter_of_a_hidden_name(tmp_path: Path, audience: str) -> None:
+    """A write to an unknown page is refused with the titles that contain or resemble what the caller sent."""
+    pages = {PROBE: _page("Probe on [[quiet-otter]]", "A probe text."),
+             "Knowledge Base/Notes/plain.md": _page("Probe of a quiet-owl", "A plain text.")}
+    vault = _twins(tmp_path, {**_filler(), **pages}, WITHHELD, audience)["A"]
+
+    def near(principal: Any, raw: str) -> list[str]:
+        with request_scope(principal):
+            return [title for title, _path in page_names.near_titles(vault, find.shared_resolver(vault), raw, budget_s=30)[0]]
+
+    assert near(_principal(audience), "quiet-ot") == []
+    assert near(_principal(audience), "Probe on [[quiet-ottex]]") == near(_principal(audience), "Probe on [[quiet-xxxex]]")
+    assert near(_principal(audience), "quiet-ow") == ["Probe of a quiet-owl"]
+    assert near(owner_principal(surface="mcp"), "quiet-ot") == ["Probe on [[quiet-otter]]"]
 
 
 @pytest.mark.usefixtures("granted_writer")

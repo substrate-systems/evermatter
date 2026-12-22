@@ -1072,6 +1072,11 @@ INDEX_UNIT_LIST_AXES: Final = frozenset({"unit.tags"})
 #: The unit axis compared as a real date.
 INDEX_UNIT_DATE_AXES: Final = frozenset({"unit.check_by"})
 
+#: The axes whose columns hold text that can name a page.
+_INDEX_TEXT_AXES: Final = (
+    INDEX_PAGE_SCALAR_AXES | INDEX_PAGE_LIST_AXES | INDEX_UNIT_SCALAR_AXES | INDEX_UNIT_LIST_AXES
+)
+
 #: Unit axes `unit_view` always names, so `$exists` on them is a constant. The
 #: view sets `context` even when it is None — absence is not the same as a null
 #: value, and only `verdict` and `check_by` are omitted when absent.
@@ -1098,11 +1103,12 @@ class AxisTest:
     but not as a comparable string", and ``range`` bounds the day column (open
     on both ends it means "carries a real date"). ``lower_op`` / ``upper_op``
     carry the strictness, because a day-scoped bound compares whole days and
-    `$gt` on a day is genuinely `>`, not `>=`.
+    `$gt` on a day is genuinely `>`, not `>=`. ``may_name`` tests that a text
+    has a character that every page reference needs (`_or_may_name`).
     """
 
     axis: str
-    op: Literal["eq", "ne", "in", "all", "contains", "exists", "range", "nullish"]
+    op: Literal["eq", "ne", "in", "all", "contains", "exists", "range", "nullish", "may_name"]
     values: tuple[str | float, ...] = ()
     present: bool = True
     lower: str | float | None = None
@@ -1265,6 +1271,8 @@ def plan_index_eligibility(plan: FilterPlan) -> EligibilityPlan:
     expr, exact, _reasons = _eligibility_expr(projected.root, issues, hidden)
     if issues.fields:
         return EligibilityPlan("unsupported", tuple(sorted(set(issues.fields))))
+    if plan.by_view is not None:
+        expr, exact = _or_may_name(projected.root, expr), False
     return EligibilityPlan(
         "resolvable",
         (),
@@ -1273,6 +1281,29 @@ def plan_index_eligibility(plan: FilterPlan) -> EligibilityPlan:
         has_unit_axis=plan.has_unit_predicate,
         inexpressible=tuple(dict.fromkeys(issues.shapes)),
     )
+
+
+def _or_may_name(root: FilterNode | None, expr: EligibilityExpr) -> EligibilityExpr:
+    """`expr`, or a text in a field of the plan that can name a page.
+
+    The columns hold the stored text, and a restricted caller's comparison reads the marked one. The two differ only
+    in a text that names a page, so such a row is always proposed and the evaluator decides it.
+    """
+    if isinstance(expr, EligibilityConst):
+        return expr
+    axes: dict[str, None] = {}
+
+    def visit(node: FilterNode) -> None:
+        if isinstance(node, Predicate):
+            if node.field.name in _INDEX_TEXT_AXES:
+                axes[node.field.name] = None
+        else:
+            for child in (node.child,) if isinstance(node, Not) else node.children:
+                visit(child)
+
+    if root is not None:
+        visit(root)
+    return _fold_any([expr, *(AxisTest(axis, "may_name") for axis in axes)])
 
 
 #: Why one predicate could not be described exactly. Carried out of the walk so

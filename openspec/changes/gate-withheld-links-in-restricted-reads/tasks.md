@@ -32,6 +32,12 @@
       Verify: `tests/test_record_queries_by_view.py` and `test_no_filter_confirms_a_letter_of_a_hidden_name` pass.
 - [x] 1.16 Match the text, the heading, the row and the list item that a restricted writer names on the marked text.
       Verify: `test_no_edit_target_confirms_a_letter_of_a_hidden_name` passes.
+- [x] 1.17 Let the search index only propose pages for a restricted caller's filter, a negated one included.
+      Verify: `test_no_filter_of_a_served_index_confirms_a_letter_of_a_hidden_name` passes.
+- [x] 1.18 Offer no title that holds a hidden reference when a page or a collection is not found.
+      Verify: `test_no_near_title_confirms_a_letter_of_a_hidden_name` and `test_a_refused_statement_suggests_no_title_that_holds_a_hidden_name` pass.
+- [x] 1.19 Mark an `item_key` whose text names a page that the caller may not open.
+      Verify: `test_an_item_key_spells_no_hidden_name` and `test_a_key_cut_to_its_limit_still_shows_its_hidden_name` pass.
 
 ## 2. Verify the released package
 

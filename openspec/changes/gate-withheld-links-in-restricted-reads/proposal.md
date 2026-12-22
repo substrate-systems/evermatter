@@ -56,7 +56,12 @@ The dispatcher's marker cannot serve three of these exits, so each has its own r
 
 ### A restricted caller computes on the marked text only
 
-A restricted caller never gets a function of the stored text, only a function of the decided text, which carries the markers. Every reader that lets the caller choose a window, a cut, a pattern or a comparison works on the marked text. Otherwise the caller moves the window or changes one letter of the pattern, and builds the hidden name from the answers. This is the complete list of such parameters:
+A reader that lets a restricted caller choose a window, a cut, a pattern or a comparison works on the marked text. Otherwise the caller moves the window or changes one letter of the pattern, and builds the hidden name from the answers.
+
+- **Guaranteed:** no answer to a restricted caller contains the name or path of a page that it may not open, whole or in part, in plain or encoded form, at any exit. A name counts where the text shows a reference to a page. "What a cut text shows" and "What the marker still tells" name the pieces of prose that the gate cannot tell from ordinary words.
+- **Not guaranteed by this change:** that a caller cannot infer a name from many questions, by which rows match, how results are ordered or whether a guess hits. This change closes the ways of this kind that are known and cheap. "What stays open" lists the others. A separate change in January takes that class as a whole.
+
+These are the parameters that were checked:
 
 | Parameter | Commands | What it works on for a restricted caller |
 | --- | --- | --- |
@@ -64,7 +69,7 @@ A restricted caller never gets a function of the stored text, only a function of
 | The passage that a search picks | `find`, `search`, `ask_memory` | The marked text of the page, or of the whole part that holds the passage |
 | `max_chars`, `max_body_chars`, `max_chars_per_source` | `fetch`, `get`, `review_item_context`, `connect_memory`, `adoption_studio` | The marked text, which is then cut |
 | `max_chars` | `activate_context` | Whole entries. A text that an entry cuts takes the rule for a cut text. |
-| `filters` | `find`, `ask_memory` | The marked value of each property |
+| `filters`, a negated one included | `find`, `ask_memory` | The marked value of each property. The index holds the stored text, so it only proposes pages, and each value that can name a page is compared again. |
 | `filters`, `sort_by`, `aggregate`, `date_column`, `timeline`, and the filter, sort, group and total of a typed `query` | `record_memory`, `plan_memory` | The marked value of each field, before a row is chosen, ordered or counted |
 | `filters`, `columns`, `sort_by`, `aggregate`, `date_column` | `query_data`, `query_dataset` | The marked rows and column names |
 | `sql` | `record_memory` | The marked copy |
@@ -73,8 +78,9 @@ A restricted caller never gets a function of the stored text, only a function of
 | `span` | `observe_memory` | The marked text of each list item |
 | `limit`, `cursor`, `continuation`, `after`, `depth` and each other `max_` count | Every listing | Whole entries that the caller may see |
 | `item_key`, `unit`, `record_path`, `tag`, `key`, `value` | `record_memory`, `observe_memory`, `query_data`, `provenance_report` | A whole stored name or value. A caller that sends it exactly learns that it is there. |
+| A title or path that no page answers | Each command that takes a page, and `sql` for the name of a collection | The visible titles nearest to it. A title that holds a hidden reference is never offered. |
 | `region`, `tile`, `start_sec`, `end_sec`, `at_sec` | `read_media`, `get_video_frames`, `/download` | Pixels or sound: the file's level |
-| `query`, `turn`, `conversation` | `find`, `search`, `ask_memory`, `graph_context`, `evolution`, `activate_context` | The stored words. This is the exception below. |
+| `query`, `turn`, `conversation` | `find`, `search`, `ask_memory`, `graph_context`, `evolution`, `activate_context` | The stored words. "What stays open" tells what follows. |
 
 No command takes a regular expression.
 
@@ -112,6 +118,7 @@ The marker tells a restricted reader that a link answers no page it can open. It
 - A restricted writer can delete a reference that it cannot open. Refusing that only for a withheld page would confirm a guess, and refusing it for both would stop a writer from removing its own unanswered link. The check therefore refuses the accident, the marker written over a link, and allows the deliberate deletion.
 - A bare file name in the prose of a page, such as `plan.md`, keeps its text even when a withheld page has that name. Marking it only when a page answers would confirm a guess, and marking every file name would damage ordinary prose.
 - A path without a suffix whose file name holds spaces is marked to the next punctuation mark or the end of the line, because nothing shows where the name ends. The words after it on that line can go with it.
+- The `item_key` of an imported row spells its natural key in other letters. When that text names a page that the caller may not open, the row shows the marker as its `item_key`, in SQL too. Such a caller can no longer copy the key from the row to read the row's history or to join on it. It can still find the row by its other fields. A record that was not imported has a key that spells nothing, and keeps it.
 
 A restricted answer keeps `content_hash`, the hash of the stored file, which an edit needs. A caller can rebuild the file with a guessed name and compare hashes. A match tells it the text of the link, and still not whether the page exists.
 
@@ -122,16 +129,18 @@ The gate needs the census of the vault's files for an answer that holds a refere
 ### What stays open
 
 - A full-text search matches the stored words on the index that every caller shares. It matches parts of a word too. So a caller that guesses a name can confirm that a page mentions it, and a caller that knows nothing can find the name one letter at a time from which queries return the page. The answer is the same whether a withheld page has the name or none does, so it never tells that the page exists. The corpus statistics that rank a search also count withheld pages, which can move the order of results in a very small vault.
-- The `item_key` of an ordered record is a spelling of its natural key. When the natural key itself holds a hidden reference, the `item_key` in an answer encodes that text.
+- A typed query compares the stored `item_key` in a filter and in the order of its rows. The key of an imported row spells its natural key, so a caller can test it piece by piece.
+- A caller that sends a whole guess learns that it is right: a complete `item_key`, a `unit`, a `tag` or a value that is looked up by its exact text, and a text whose hash is `content_hash`.
+- Positions and lengths count stored characters, so they show how long a marked passage is.
 - The words inside a picture, a PDF or an office file that the policy releases reach a restricted caller with its bytes. Their extracted text takes the gate.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `release-gate`: a restricted caller's answers, errors and SQL copies mark every reference that no visible page answers, a download of a text that holds one is refused, every window, filter and comparison of such a caller works on the marked text, every exit of stored text names where it is decided, and a restricted writer cannot write the marker over one.
+- `release-gate`: a restricted caller's answers, errors and SQL copies mark every reference that no visible page answers, a download of a text that holds one is refused, the windows, filters and comparisons of such a caller that were checked work on the marked text, every exit of stored text names where it is decided, and a restricted writer cannot write the marker over one.
 - `governed-sql-queries`: a restricted caller's copy is made for each statement.
 
 ## Impact
 
-`governance/egress.py` (the dispatcher's terminal gate and the reference gate), `governance/shipped_references.py` (the product's own references), `governance/connector_boundary.py` (the write check), `query_engine/sql_copy.py` and `governed_sql.py` (the SQL copy), `query_engine/route.py`, `query_engine/reference_rows.py`, `record_governance.py`, `query_data.py`, `structured_filters.py`, `collection_store/timeline_query.py` and `title_lookup.py` (filters, sorts and groups), `extraction_parts.py` (windows of long sources), `artifact_recovery.py` and `server_transfer.py` (the download refusal), `set_take.py` and `observe_memory.py` (the place of an edit), `page_names.py` (titles after the dispatcher), `overview.py`, `vault.py`, `vault_store/targets.py` and `commands.py` (one answer for a guessed path), `working_set_learning.py`, `edit.py` and `semantic_writes.py` (the preview), and the collection writes that ask it (`records.py`, `collection_store/`, `query_engine/sql_views.py`). Each restricted answer now takes one reference-gate pass over its strings and over the stored text of the pages it prints. The write check reads the stored text once per restricted write and takes a gate pass only when the write adds a line with the marker; a bulk upsert decides all its replaced rows in one gate. A restricted download of a text file, each restricted SQL statement, each restricted record filter and each window of a long source take a gate pass too. No cost has been measured; task 2.2 measures it. The owner's reads and writes do not pay either.
+`governance/egress.py` (the dispatcher's terminal gate and the reference gate), `governance/shipped_references.py` (the product's own references), `governance/connector_boundary.py` (the write check), `query_engine/sql_copy.py` and `governed_sql.py` (the SQL copy), `query_engine/route.py`, `query_engine/reference_rows.py`, `record_governance.py`, `query_data.py`, `structured_filters.py`, `lexstore.py`, `item_keys.py`, `collection_store/timeline_query.py` and `title_lookup.py` (filters, sorts and groups), `extraction_parts.py` (windows of long sources), `artifact_recovery.py` and `server_transfer.py` (the download refusal), `set_take.py` and `observe_memory.py` (the place of an edit), `page_names.py` (titles after the dispatcher and near titles), `overview.py`, `vault.py`, `vault_store/targets.py` and `commands.py` (one answer for a guessed path), `working_set_learning.py`, `edit.py` and `semantic_writes.py` (the preview), and the collection writes that ask it (`records.py`, `collection_store/`, `query_engine/sql_views.py`). Each restricted answer now takes one reference-gate pass over its strings and over the stored text of the pages it prints. The write check reads the stored text once per restricted write and takes a gate pass only when the write adds a line with the marker; a bulk upsert decides all its replaced rows in one gate. A restricted download of a text file, each restricted SQL statement, each restricted record filter and each window of a long source take a gate pass too. No cost has been measured; task 2.2 measures it. The owner's reads and writes do not pay either.

@@ -153,7 +153,7 @@ Each HTTP route, MCP resource, prompt and extension method SHALL stand in the li
 
 ### Requirement: A restricted caller computes on the marked text only
 
-A window, a cut, a pattern, a comparison, a sort or a group that a restricted caller chooses SHALL work on the text in which `[unavailable]` already stands for each reference that no page the caller may see answers. Positions and lengths SHALL count stored characters. Full-text search SHALL be the one exception: it matches the stored words, parts of words included. This requirement's first scenario lists every such parameter.
+A window, a cut, a pattern, a comparison, a sort or a group that a restricted caller chooses SHALL work on the text in which `[unavailable]` stands for each reference that no page the caller may see answers. Positions SHALL count stored characters. Full-text search, and a comparison or an order by `item_key`, SHALL use the stored text. The first scenario lists the parameters that were checked. A name that many questions lead to is outside this requirement.
 
 #### Scenario: The list of parameters
 
@@ -166,7 +166,7 @@ A window, a cut, a pattern, a comparison, a sort or a group that a restricted ca
 | The passage that a search picks | `find`, `search`, `ask_memory` | The marked text of the page, or of the whole part that holds the passage |
 | `max_chars`, `max_body_chars`, `max_chars_per_source` | `fetch`, `get`, `review_item_context`, `connect_memory`, `adoption_studio` | The marked text, which is then cut |
 | `max_chars` | `activate_context` | Whole entries. A text that an entry cuts takes the rule for a cut text. |
-| `filters` | `find`, `ask_memory` | The marked value of each property |
+| `filters`, a negated one included | `find`, `ask_memory` | The marked value of each property. An index over stored text only proposes pages. |
 | `filters`, `sort_by`, `aggregate`, `date_column`, `timeline`, and the filter, sort, group and total of a typed `query` | `record_memory`, `plan_memory` | The marked value of each field, before a row is chosen, ordered or counted |
 | `filters`, `columns`, `sort_by`, `aggregate`, `date_column` | `query_data`, `query_dataset` | The marked rows and column names |
 | `sql` | `record_memory` | The marked copy |
@@ -175,8 +175,9 @@ A window, a cut, a pattern, a comparison, a sort or a group that a restricted ca
 | `span` | `observe_memory` | The marked text of each list item |
 | `limit`, `cursor`, `continuation`, `after`, `depth` and each other `max_` count | Every listing | Whole entries that the caller may see |
 | `item_key`, `unit`, `record_path`, `tag`, `key`, `value` | `record_memory`, `observe_memory`, `query_data`, `provenance_report` | A whole stored name or value. A caller that sends it exactly learns that it is there. |
+| A title or path that no page answers | Each command that takes a page, and `sql` for the name of a collection | The visible titles nearest to it. A title that holds a hidden reference is never offered. |
 | `region`, `tile`, `start_sec`, `end_sec`, `at_sec` | `read_media`, `get_video_frames`, `/download` | Pixels or sound: the file's level |
-| `query`, `turn`, `conversation` | `find`, `search`, `ask_memory`, `graph_context`, `evolution`, `activate_context` | The stored words. This is the exception below. |
+| `query`, `turn`, `conversation` | `find`, `search`, `ask_memory`, `graph_context`, `evolution`, `activate_context` | The stored words |
 
 No command takes a regular expression.
 
@@ -189,6 +190,12 @@ No command takes a regular expression.
 
 - **WHEN** a restricted caller filters pages, records or a data file by a part of a hidden name, once with the right next letter and once with a wrong one
 - **THEN** both answers are the same
+- **AND** the same holds for a negated filter that a search index answers
+
+#### Scenario: A title that is nearly right
+
+- **WHEN** a restricted caller names a page or a collection that does not exist, with a part of a hidden name that a visible title holds
+- **THEN** the refusal offers no title that holds a hidden reference
 
 #### Scenario: A sort and a group over hidden names
 
@@ -239,6 +246,16 @@ The copy that a restricted caller's SQL statement reads SHALL hold `[unavailable
 
 - **WHEN** a restricted caller's statement takes a part of a text cell that links a withheld page, with `substr`, `replace`, `hex`, `instr` or `LIKE`
 - **THEN** the result holds no part of the name and equals the result in a vault where no page has it
+
+### Requirement: An encoded name is a name
+
+An answer to a restricted caller SHALL contain no name or path of a page that it may not open in the spelling of an `item_key`. An `item_key` whose text holds such a reference SHALL read as `[unavailable]`, in a SQL copy too.
+
+#### Scenario: The key of an imported row
+
+- **WHEN** a restricted caller reads a row whose natural key holds a reference that no page it may see answers
+- **THEN** the row's `item_key` is `[unavailable]`, and the answer equals the one where no page has that name
+- **AND** the `item_key` of a row without such a reference is unchanged, and the owner reads every key
 
 ### Requirement: A cut text shows no part of a hidden reference
 

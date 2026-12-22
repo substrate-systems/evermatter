@@ -40,6 +40,7 @@ import base64
 import datetime as dt
 import hashlib
 import math
+import re
 import struct
 import unicodedata
 from bisect import bisect_left
@@ -211,3 +212,22 @@ def unspell(text: str) -> bytes:
     if spell(key) != text:
         raise ValueError("an ordered item key has one canonical spelling")
     return key
+
+
+#: A run that can be the spelling of a complete ordered key, whose first byte is a presence byte.
+SPELLED = re.compile(r"(?<![0-9A-Za-z])0[4-9ab][0-9a-v]{6,510}(?![0-9A-Za-z])")
+
+
+def spelled_text(token: str) -> str:
+    """The texts that an ordered key's spelling says, one a line, or "" when `token` spells no key.
+
+    The bytes do not name the type of a component, so another component reads as characters of no meaning. A key
+    that was cut to its limit ends its text with an ellipsis, as any cut text does.
+    """
+    try:
+        key = unspell(token)
+    except ValueError:
+        return ""
+    if len(key) == MAX_KEY_BYTES:
+        key = key[:_KEPT_BYTES] + "\u2026".encode()
+    return re.sub(r"[\x00-\x08]+", "\n", key.replace(b"\x00\xff", b"").decode("utf-8", "replace"))

@@ -657,10 +657,13 @@ def near_titles(
 
     A title that contains the value comes before a title that only resembles it. The pages are the ones
     `resolve_page` could have named: a withheld page is dropped as the list is walked, so it never takes a slot
-    from a page the caller may see. The resemblance scan stops after `budget_s`; the second value says whether it
+    from a page the caller may see. A title that names a page which a restricted caller may not open is dropped the
+    same way: the ranking reads stored titles, so naming one would confirm the letters in `raw`. The resemblance scan
+    stops after `budget_s`; the second value says whether it
     reached every title, so a caller never reports a partial scan as the whole vault.
     """
     visible = egress.visible_page_filter(root)
+    by_view = egress.stored_values_by_view(root)
     near: list[tuple[str, str]] = []
     with egress.decide_without_receipt(root):
         # The value is ranked against titles that the vault holds, so a spelling the vault lacks never decides anything.
@@ -673,6 +676,7 @@ def near_titles(
                     candidate.display_title
                     and prefer_editable(candidate.path)
                     and not reserved_paths.classify_logical(candidate.path).blocked
+                    and (by_view is None or by_view([candidate.display_title]) == [candidate.display_title])
                 ):
                     near.append((candidate.display_title, candidate.path))
             if len(near) >= MAX_NEAR_TITLES:

@@ -7,17 +7,24 @@ withholds it.
 
 from __future__ import annotations
 
+import contextlib
+import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 import test_records_title_lookup as titles
 from test_collection_rollups import manifest
+from test_collection_store_derived import DERIVED, finish
+from test_collection_store_derived import derived as derived  # noqa: F401
+from test_collection_store_importer import manifest_text
 from test_collection_store_writer import CID, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import _external, write_rule, write_scope
 
-from evermatter import commands
+from evermatter import commands, item_keys
+from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.writer_lease import invoke_command
@@ -29,7 +36,7 @@ TEXTS = {"r1": "See [[Withheld/quiet-otter]] today", "r2": "Notes/Withheld/quiet
 def _rows(store, who, **query) -> dict[str, Any]:
     command = next(command for command in commands.COMMANDS if command.name == "record_memory")
     with request_scope(who), preview_store(store.root, store.handle):
-        return invoke_command(command, store.root, action="query", collection=CID, **query)
+        return invoke_command(command, store.root, action="query", **{"collection": CID, **query})
 
 
 def _typed(store, who, where=None, **query) -> dict[str, Any]:
@@ -168,3 +175,85 @@ def _total(reply) -> int:
     if reply.get("aggregate") is not None:
         return reply["aggregate"]["count"]
     return reply["total_matched"]
+
+
+@pytest.fixture
+def sql_on(monkeypatch, tmp_path):
+    config = tmp_path / "sql-config.json"
+    config.write_text(json.dumps({"collections": {"sql_queries": True}}))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
+
+
+@pytest.fixture
+def keyed(derived, sql_on):  # noqa: F811
+    """A collection of imported rows, whose item keys spell the natural key, here a text that can name a page."""
+    fields = "  natural_key: [note]\n  fields:\n    note: {type: string, required: true}\n    place: {type: integer}\n"
+    text = manifest_text(DERIVED, "Notes seen", fields).replace("lifecycle: active\n", "lifecycle: active\nview_mode: summary\nderived: true\n")
+    document = {"days": [{"day": "2026-11-01", "values": list(TEXTS.values())}]}
+    writer, job = derived("keyed", {"samples/notes.json": document}, text=text, mapping={
+        "rows": "days[].values[]", "fields": {"note": {"from": "$value", "source_type": "string"}, "place": "$index"},
+        "coverage": {source: {"classification": None} for source in ("$value", "$index")}})
+    assert finish(writer, job)["state"] == "complete"
+    _page(writer.root, "lonely.md")
+    write_scope(writer.root, paths="Notes/Withheld/**")
+    write_rule(writer.root, ceiling=0)
+    return writer
+
+
+def _spelled(value: Any) -> list[str]:
+    """What the item keys in an answer say when a caller decodes them."""
+    found = []
+    for token in re.findall(r"[0-9a-v]{8,512}", str(value)):
+        with contextlib.suppress(ValueError):
+            found.append(item_keys.unspell(token).decode("utf-8", "replace"))
+    return found
+
+
+def test_an_item_key_spells_no_hidden_name(keyed):
+    """An ordered item key is its natural key in another alphabet, so a caller can read it back."""
+    guest = _external()
+    asks = {
+        "typed": {"query": {"version": 1, "select": ["place", "item_key"]}},
+        "sql": {"query": {"version": 1, "sql": f'SELECT item_key, substr(item_key, 9) AS rest FROM "ref:{DERIVED}"'}},
+    }
+
+    def told(who):
+        return {label: _shown(_rows(keyed, who, collection=None if label == "sql" else DERIVED, **ask))
+                for label, ask in asks.items()}
+
+    absent = told(guest)
+    _page(keyed.root, "Withheld/quiet-otter.md")
+    assert told(guest) == absent
+    for label, reply in absent.items():
+        assert "quiet" not in str(_spelled(reply)), label
+        assert "quiet" in str(_spelled(told(OWNER)[label])), label
+    keys = {row["place"]: row["item_key"] for row in absent["typed"]["rows"]}
+    assert (keys[0], keys[1]) == ("[unavailable]",) * 2
+    assert _spelled(keys[2]) == ["\x01A plain text\x00"]
+
+
+def test_a_key_cut_to_its_limit_still_shows_its_hidden_name():
+    long = "See [[Withheld/" + "quiet-otter-" * 40
+    key = item_keys.spell(item_keys.ordered_key([("integer", 7), ("string", long)], lambda: long))
+    assert item_keys.SPELLED.fullmatch(key)
+    assert re.search(r"^See \[\[Withheld/quiet-otter-.*\u2026$", item_keys.spelled_text(key), re.MULTILINE)
+    assert item_keys.spelled_text(key[:-1] + "!") == ""
+
+
+def test_a_refused_statement_suggests_no_title_that_holds_a_hidden_name(store, sql_on):  # noqa: F811
+    text = manifest(fields={"id": "{type: string, required: true}"}, title='"[[Withheld/quiet-otter-by-the-lake]]"', summary=False)
+    with request_scope(OWNER):
+        store.create_collection(manifest_path(), text, why="create", scaffold=False)
+    _page(store.root, "lonely.md")
+    _page(store.root, "Withheld/quiet-otter-by-the-lake.md")
+    write_scope(store.root, paths="Notes/Withheld/**")
+    write_rule(store.root, ceiling=0)
+
+    def refused(who, letters):
+        with pytest.raises(OpError) as error:
+            _rows(store, who, collection=None, query={"version": 1, "sql": f'SELECT * FROM "{letters}"'})
+        return str(error.value.as_public_dict())
+
+    guess, other = "quiet-otter-by-the-lak", "xxxxx-xxxxx-xx-xxx-xxx"
+    assert refused(_external(), guess).replace(guess, "") == refused(_external(), other).replace(other, "")
+    assert "quiet-otter-by-the-lake" in refused(OWNER, guess)

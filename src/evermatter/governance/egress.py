@@ -61,6 +61,7 @@ from .. import (
     context_refs,
     find_corpus,
     held_fs,
+    item_keys,
     media_types,
     memory_refs,
     obsidian_links,
@@ -10904,6 +10905,8 @@ class _ArtifactReferenceGate:
             blocked.append(match.span())
         blocked += [(start, end) for start, end in labelled
                     if not self._answered(self._unwrap(text[start:end])[0], True)]
+        blocked += [match.span() for match in item_keys.SPELLED.finditer(text)
+                    if (spelled := item_keys.spelled_text(match.group())) and self._unanswered_spans(spelled)]
         blocked += self._cut_links(text, sorted(whole))
         destinations, kept = self._unanswered_destinations(text)
         blocked += destinations

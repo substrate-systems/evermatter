@@ -1,4 +1,4 @@
 ---
 title: Hidden notes stay unnamed for limited agents
 ---
-In a vault with access rules, a limited agent no longer sees the names in links to notes it cannot open, and it cannot download a file that holds such a link.
+A limited agent no longer sees names in links to notes it cannot open, or downloads files with such links. A person with restricted access can still find a hidden name by trying many searches.

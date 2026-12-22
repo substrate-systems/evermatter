@@ -1278,6 +1278,13 @@ def _axis_test_sql(
             branches.append(sql)
             params.extend(bound)
         return "(" + " OR ".join(branches) + ")", params
+    if test.op == "may_name":
+        # Every reference has a character outside this set, or the `__` that starts a protected name.
+        named = "({0} GLOB '*[^A-Za-z0-9 _-]*' OR instr({0}, '__') > 0)"
+        branches = [] if scalar_col is None else [f"({scalar_col} IS NOT NULL AND {named.format(scalar_col)})"]
+        if members_col is not None:
+            branches.append(f"EXISTS(SELECT 1 FROM json_each({members_col}) je WHERE {named.format('je.value')})")
+        return "(" + " OR ".join(branches) + ")", []
     # range
     assert scalar_col is not None
     parts = [f"{scalar_col} IS NOT NULL"]
