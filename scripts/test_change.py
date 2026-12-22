@@ -264,7 +264,7 @@ def likely_modules(base: str, changed: list[str]) -> list[str]:
 
 
 def ci_choice(base: str, changed: list[str], guards: Iterable[str]) -> dict[str, float]:
-    """The likely core tests that no other job of the pull request runs."""
+    """The likely core tests outside the changed, guard, harness and serial timing modules."""
     elsewhere = {*changed, *guards, *(ROOT / "tests/harness_modules.txt").read_text(encoding="utf-8").splitlines()}
     # The serial jobs own these modules; core-tests names them in its environment.
     elsewhere |= {value for name, value in os.environ.items() if re.fullmatch(r"EXOMEM_SERIAL_\w+_MODULE", name)}

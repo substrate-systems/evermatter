@@ -12,7 +12,7 @@ For a pull request that changes a file under `src/`, CI SHALL run one more core 
 - **WHEN** a pull request changes only tests, documents, scripts or workflows
 - **THEN** no likely-tests job runs
 
-### Requirement: The likely-tests job leaves out what the other test jobs run
+### Requirement: The likely-tests job leaves out the modules that other test jobs own
 
 The likely-tests job SHALL run no module that the pull request changes, no guard module, no harness module and no module that a serial timing job owns. It SHALL keep real disk syncs. A module that also runs in a job with another purpose, such as the Windows job, MAY run in both.
 
