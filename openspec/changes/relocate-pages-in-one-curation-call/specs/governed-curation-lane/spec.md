@@ -775,13 +775,14 @@ over bytes that it did not read.
   runs
 - **THEN** the step rewrites that page too, and its link resolves
 
-### Requirement: A derived step never names, counts or refuses for a page its caller cannot see
+### Requirement: A derived step never names, counts or writes a page its caller cannot see
 
 A step of a derived plan SHALL treat a page that the caller's view withholds as
 no linking page of the step. It SHALL NOT read that page again, rewrite it,
 count it, or name it in a reply, a pending reason, a receipt or the report of
-links left to an old path, and that page SHALL NOT make the step
-`refused-kept`. Its old link resolves through the moved page's lineage.
+links left to an old path. Its old link resolves through the moved page's
+lineage. A hidden page MAY cause a step to be `refused-kept` with nothing
+written; it is never named, counted or written.
 
 #### Scenario: A pause for a repair beside a withheld linker
 
@@ -835,9 +836,9 @@ the new name.
 
 When a step's guard retries end with no page its caller can see changed, the
 step SHALL be pending with `RELOCATE_VAULT_CHANGED`, a reason that names no
-page, counted toward the 15 minutes. While that cause still holds 15 minutes
-after the step first stopped for it, the step SHALL be `refused-kept` with the
-same reason.
+page, counted toward the 15 minutes. When an attempt 15 minutes or more after
+the step first stopped for it stops for that cause again, the step SHALL be
+`refused-kept` with the same reason.
 
 #### Scenario: A hidden page keeps changing under a step
 
@@ -851,9 +852,10 @@ same reason.
 A step of a derived plan SHALL be pending, with the run `executing` and
 `retry_after` in the reply, when the request budget ran out before it
 committed, when the vault or the run is busy, or when another retryable cause
-held it. A busy vault SHALL never count against the step. Another retryable
-cause that still holds 15 minutes after the step first stopped for it SHALL
-make the step `refused-kept`.
+held it. A busy vault SHALL never count against the step. After 15 minutes from
+the step's first stop for a cause, the step SHALL be tried again, and SHALL be
+`refused-kept` only when that attempt stops for the same cause. Another cause
+SHALL start its own clock.
 
 #### Scenario: A burst of busy stops
 
@@ -861,6 +863,18 @@ make the step `refused-kept`.
   retries a guard
 - **THEN** each stop leaves the run `executing`, and the step commits on a
   later `resume` without being refused
+
+#### Scenario: A cause that cleared before a late resume
+
+- **WHEN** a move's leaf fails once on a disk fault that then clears, and the
+  run resumes more than 15 minutes later
+- **THEN** the step is tried again and the page moves, and no step is refused
+
+#### Scenario: Another cause after the limit
+
+- **WHEN** a step held by one cause for more than 15 minutes stops for another
+  cause
+- **THEN** the step stays pending, and the new cause's clock starts then
 
 ### Requirement: A page elsewhere that the vault cannot read pauses a derived run
 
@@ -939,12 +953,13 @@ that the requirements above name.
 
 ### Requirement: A derived move records its intent before it commits
 
-Before its commit, a move step of a derived plan SHALL write an intent record,
-in both vault modes, with each page it writes: path, before hash, after hash,
-and each rewritten link or mention as its text before and after with the text
-around it. `resume` SHALL decide from that record. When the old path holds the
-record's before hash, the move never committed: the record SHALL be voided and
-the step SHALL run again from fresh reads.
+Before its commit, a derived move step SHALL write an intent record, in both
+vault modes, with each page it writes: path, before and after hash, and each
+rewritten link or mention before and after with its surrounding text. `resume`,
+a raised step and `status` SHALL decide from it by one rule. When the old path
+holds the before hash, or the new path is empty and the old path holds a page,
+the move never committed: the record SHALL be voided and the step SHALL run
+again from fresh reads.
 
 #### Scenario: A kill inside a store-mode move
 
@@ -960,6 +975,18 @@ the step SHALL run again from fresh reads.
   created a page at its new path before the run was resumed
 - **THEN** the move is `refused-kept` and no link is written
 
+#### Scenario: A save to the moved page before its rename
+
+- **WHEN** another session saves the moved page after its step wrote the
+  intent record and before the rename or the store commit
+- **THEN** the step runs again, the page moves with the save kept, and the run
+  completes
+
+#### Scenario: Status after a kill inside a move
+
+- **WHEN** a move step is killed after its intent record or after its rename,
+  and the owner reads the run's status
+- **THEN** the status offers `resume` and does not report the run blocked
 
 ### Requirement: A derived move's record marks a page its texts do not rebuild
 
@@ -1011,9 +1038,10 @@ append-only page's unmove is `refused-kept`.
 A move landed only when the old path lacks the record's before hash and the new
 path holds one of the record's hashes or the moved page's identity, and in a
 store-mode vault the store records the move. A page at the old path then SHALL
-be left alone. In a file-mode vault `resume` SHALL finish the link rewrites from
-current bytes. Any other state SHALL raise `CURATION_OUTCOME_UNCERTAIN` and
-write no link.
+be left alone. In a file-mode vault `resume` SHALL finish the link rewrites
+from current bytes, and SHALL record the step committed only with the moved
+page's lineage entry. Any other state SHALL raise `CURATION_OUTCOME_UNCERTAIN`
+and write no link.
 
 #### Scenario: A kill after the rename
 
@@ -1029,13 +1057,27 @@ write no link.
 - **THEN** the new page keeps its bytes, the links follow the moved page, and
   the run completes
 
+#### Scenario: A save at the new path before the resume
+
+- **WHEN** a file-mode move step was killed after its rename, and an editor
+  saved the moved page at its new path before the run was resumed
+- **THEN** the page keeps the save and gains its lineage entry and its field
+  change, and every link to it resolves
+
+#### Scenario: A link batch that raised after its witness
+
+- **WHEN** a file-mode link batch wrote the step's witness and then raised
+  with a linking page rolled back
+- **THEN** the step finishes that page's link before it is recorded committed
+
 ### Requirement: A finish rewrites by position only a page that holds its before hash
 
 A file-mode finish SHALL apply a page's recorded texts by position only while
-the page holds the record's before hash, and SHALL then check the after hash. A
-changed page SHALL take the live-link rewrite and each recorded text that
-occurs once; an append-only page SHALL take the live-link rewrite and its span
-check only.
+the page holds the record's before hash, and SHALL then check the after hash.
+Any other page SHALL be decided by the move leaf's own classification and
+admission, with the step's write-scope and visibility checks: a changed page
+takes the live-link rewrite and each recorded text that occurs once, and an
+append-only page takes the live-link rewrite and its span check only.
 
 #### Scenario: A finish on a page changed since the crash
 
@@ -1043,6 +1085,19 @@ check only.
   gains a fenced copy of its link line before the run is resumed
 - **THEN** the finish rewrites the live link, and every byte outside it,
   the fenced copy included, stays as it was
+
+#### Scenario: A finish on a generated index changed since the crash
+
+- **WHEN** a file-mode move step is killed after its rename, and a capture adds
+  a line to the generated index of the Sources before the run is resumed
+- **THEN** the finish rewrites the index's link as the move does
+
+#### Scenario: A page the caller may not write starts linking before the finish
+
+- **WHEN** after a client's move is killed past its rename, a page the client
+  may not write and a page its connector withholds start linking the old path
+- **THEN** the finish writes neither page, no reply or receipt names the
+  withheld one, and both links resolve through the moved page's lineage
 
 ### Requirement: A correction of a derived plan is bound to the field it patches
 
@@ -1063,17 +1118,25 @@ field that changed SHALL make the step `refused-kept`.
 ### Requirement: The undo of a derived correction restores only its own value
 
 The undo of a derived correction SHALL restore the field only while it holds
-the value that the correction wrote, by putting back the source text in the
-correction's pointer-write record, read when the undo runs. When that record
-holds no field text, or its text no longer gives the old value, the undo SHALL
-write that value instead. Otherwise that undo step SHALL be `refused-kept`, its
-receipt SHALL name the page, and the undo SHALL go on.
+the value that the correction wrote, as the sealed operation gives it, by
+putting back the source text in the correction's pointer-write record, read
+when the undo runs. When that record holds no field text, or its text no longer
+gives the old value, the undo SHALL write that value instead. Otherwise that
+undo step SHALL be `refused-kept`, its receipt SHALL name the page, and the
+undo SHALL go on.
 
 #### Scenario: A field written in a style of its own
 
 - **WHEN** a relocation corrects a Source's project field that is quoted or
   written as a block list, and the owner then undoes the relocation
 - **THEN** the Source's bytes are those it had before the relocation
+
+#### Scenario: A save between a correction and its receipt
+
+- **WHEN** a correction commits, the process ends before its receipt, and
+  another session saves the page before the run resumes
+- **THEN** the run completes, and its undo can be proposed and restores the
+  field with the save kept
 
 #### Scenario: A field changed after the relocation
 
@@ -1100,6 +1163,21 @@ included.
 - **THEN** every page moves back with the edit and the saves kept, the new page
   links the old path, and the Source keeps its new key with its links and
   project restored
+
+### Requirement: A run has one undo plan
+
+A run SHALL have one undo plan. `propose-compensation` made again SHALL return
+that plan to a caller with its key, and SHALL refuse any other caller with
+`CURATION_RUN_OTHER_VIEW`, naming the proposer only to a caller that sees the
+whole vault.
+
+#### Scenario: A second undo proposal
+
+- **WHEN** the owner proposes the undo of a run again, or proposes it after a
+  client proposed it
+- **THEN** the owner's second proposal returns the same plan, the proposal
+  after the client's is refused with `CURATION_RUN_OTHER_VIEW` naming the
+  client's connector, and `status` reports the undo as proposed
 
 ### Requirement: An undo proposal answers before its caller stops waiting
 
@@ -1150,9 +1228,10 @@ append-only page only by its undo span digest.
 
 ### Requirement: An unmove that cannot run is refused and the undo goes on
 
-An `unmove` whose old path is taken, or past an append-only page that started
-linking the new path after the move, SHALL be `refused-kept`: the page SHALL
-stay at its new path, its links SHALL resolve there, and the undo SHALL go on.
+An `unmove` whose old path is taken, past an append-only page that started
+linking the new path after the move, or whose move's intent record cannot be
+read, SHALL be `refused-kept`: the page SHALL stay at its new path, its links
+SHALL resolve there, and the undo SHALL go on.
 
 #### Scenario: An append-only page started linking the new path
 
@@ -1160,3 +1239,10 @@ stay at its new path, its links SHALL resolve there, and the undo SHALL go on.
   new path, and the owner undoes the relocation
 - **THEN** that page's unmove is `refused-kept` and names the Source, the Source
   keeps its bytes, and the other pages are moved back
+
+#### Scenario: A move's intent record cannot be read
+
+- **WHEN** the intent record of one of a run's moves cannot be read, and the
+  owner undoes the run
+- **THEN** the undo is proposed, that move's unmove is `refused-kept` with
+  `RELOCATE_RECORD_UNREADABLE`, and the other pages are moved back
