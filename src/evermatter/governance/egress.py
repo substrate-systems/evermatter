@@ -9974,6 +9974,8 @@ UNAVAILABLE_REFERENCE = "[unavailable]"
 
 #: A run of path characters, percent signs included, because a link destination can be encoded.
 _PATH_TEXT = re.compile(r"[\w./%-]+")
+#: What separates two folders in text, as written or encoded.
+_FOLDER_END = re.compile(r"/|%2F", re.IGNORECASE)
 #: A word that can be a file name, with no folder before it.
 _BARE_FILE_NAME = re.compile(r"(?<![\w./%-])[\w%-][\w.%-]*\.[A-Za-z0-9]{1,8}(?![\w/%-])")
 #: The file types that Python itself knows, beside the product's own. The host's tables are left out, so that every
@@ -10005,7 +10007,7 @@ _ELLIPSIS = ("\u2026", "...")
 _OPENED_LINK = re.compile(r"\[\[([^\[\]|#\n]*)")
 _BRACKET_OR_CUT = re.compile(r"[\[\]\n\u2026]|\.\.\.")
 #: A character that every reference outside an ordered item key holds, whatever form it is written in.
-_REFERENCE_MARK = re.compile(r"[\[\]/\\=]")
+_REFERENCE_MARK = re.compile(r"[\[\]/\\=]|%2F", re.IGNORECASE)
 #: The start of a memory id, which a cut memory reference ends in.
 _CUT_MEMORY_ID = re.compile(r"[0-9a-f][0-9a-f-]{3,35}", re.IGNORECASE)
 #: What stands before a path without changing the page it names.
@@ -10858,7 +10860,7 @@ class _ArtifactReferenceGate:
         A bare file name is ordinary prose and is kept: marking one only where a page answers it would confirm the name.
         """
         text = text.replace("\\", "/")  # Either slash separates folders. The length stays, so the spans hold.
-        runs = {run.start(): run.end() for run in _PATH_TEXT.finditer(text) if "/" in run.group()}
+        runs = {run.start(): run.end() for run in _PATH_TEXT.finditer(text) if _FOLDER_END.search(run.group())}
         rooted = set()
         for root in self._root_spellings(text):
             run = _PATH_TEXT.match(text, root.end())
@@ -10893,7 +10895,7 @@ class _ArtifactReferenceGate:
         if not root:
             return iter(())
         words = r"(?:[ ]|%20|/[ ])".join(re.escape(word) for word in root.split(" "))
-        return re.finditer(rf"{words}/+", text, re.IGNORECASE)
+        return re.finditer(rf"{words}(?:/|%2F)+", text, re.IGNORECASE)
 
     def _answered_end(self, text: str, start: int, end: int) -> int | None:
         """Where the longest visible artifact or folder named at `start` ends, at or after `end`, or None for none."""

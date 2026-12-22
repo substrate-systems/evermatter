@@ -5,11 +5,13 @@ Every test compares twins: the page that a text names is withheld in A, absent i
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from _vault_backend import coordinator_url as coordinator_url
@@ -48,7 +50,8 @@ FORMS = (
     "../../Knowledge Base/Notes/Withheld/{n}.md", "~/Knowledge Base/Notes/Withheld/{n}.md",
     "/srv/vault/Knowledge Base/Notes/Withheld/{n}.md", "./Notes/Withheld/{n}.md", "/Notes/Withheld/{n}",
     r"Knowledge Base\Notes\Withheld\{n}.md", r"Notes\Withheld\{n}.md",
-    "Knowledge%20Base/Notes/Withheld/{n}.md", "file:///srv/Knowledge%20Base/Notes/Withheld/{n}.md",
+    "Knowledge%20Base/Notes/Withheld/{n}.md", "Knowledge%20Base%2FNotes%2FWithheld%2F{n}.md",
+    "Knowledge Base%2FNotes%2FWithheld%2F{n}.md", "Notes%2fWithheld%2f{n}.md", "file:///srv/Knowledge%20Base/Notes/Withheld/{n}.md",
     "Knowledge Base/Notes/Withheld/{s}.md", "Knowledge Base/Notes/Withheld/{s}", "`Notes/Withheld/{s}`",
     "[c](Notes/Withheld/{n}.md)", "[c](Withheld/{n}.md)", "[c](Withheld/{n})", "[c]({n}.md)", "[c](./Withheld/{n}.md)",
     "[c](../Notes/Withheld/{n}.md)", "[c](<Withheld/{s}.md>)", "[c](<Withheld/{s}>)", "[c](Withheld/{s}.md)",
@@ -454,6 +457,39 @@ def test_a_reference_that_a_cut_ends_shows_no_part_of_its_name(tmp_path: Path) -
     kept = ["[label](https://example.org) is next.", "[ ] open the door", "[1, [2]] is a list", "[Loading...] wait"]
     with request_scope(_principal("external")):
         assert egress.postfilter("read_memory", {"text": kept}, vaults["A"])["text"] == kept
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The gate is one code path for both.
+def test_a_text_that_the_gate_does_not_walk_holds_no_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stored text without a reference mark skips the gate. Each spelling must read the same with and without that."""
+    vault = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "Body.", type="insight")}, WITHHELD, "external")["A"]
+    forms = [*_forms(), NAME, SPACED, "Hidden Draft", _ID, f"{NAME}.md"]
+    spelled = [spelling for form in forms for spelling in (
+        form, quote(form, safe=""), quote(form, safe="").lower(), quote(form), form.replace("/", "%2F"),
+        form.replace("/", "%2f"), form.replace("/", "%252F"), html.escape(form), form.replace("[", "&#91;"))]
+    texts = [text for spelling in spelled for cut in (spelling, spelling[:-3], spelling[3:])
+             for text in (cut, f"It cites {cut} here.", f"It cites {cut}\u2026")]
+
+    def read() -> list[str]:
+        with request_scope(_principal("external")):
+            by_view = egress.stored_values_by_view(vault)
+            assert by_view is not None
+            return [by_view([text])[0] for text in texts]
+
+    short = read()
+    monkeypatch.setattr(egress._ArtifactReferenceGate, "_may_name", lambda self, text: True)
+
+    assert {text: (one, whole) for text, one, whole in zip(texts, short, read(), strict=True) if one != whole} == {}
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The gate is one code path for both.
+def test_an_encoded_path_of_a_visible_page_stays(tmp_path: Path) -> None:
+    vault = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "Body.", type="insight")}, WITHHELD, "external")["A"]
+    kept = [f"It cites {spelling} here." for spelling in (
+        quote(PROBE, safe=""), quote(PROBE), PROBE.replace("/", "%2F"), "either%2For", "a 50%2Foff-peak rate")]
+
+    with request_scope(_principal("external")):
+        assert [egress.text_by_view(vault, text) for text in kept] == kept
 
 
 _TALK = "Knowledge Base/Sources/Talks/talk.md"
