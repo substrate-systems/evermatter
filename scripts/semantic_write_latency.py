@@ -42,6 +42,7 @@ from evermatter import (  # noqa: E402
     semantic_contract,
     semantic_writes,
     vault,
+    working_set_runtime,
     writer_lease,
 )
 from evermatter.vault import walk_vault_md  # noqa: E402
@@ -666,6 +667,8 @@ def _measure(
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=vault_root.parent / "lease-state")
     )
+    # As a serving process does, so that no build outlives this phase.
+    working_set_runtime.bind_shutdown(vault_root, threading.Event())
     # The pending overlay is deliberately scoped to managed recall: an offline
     # caller keeps its exact source-walk fallback. This gate is about what a
     # served request sees, so it stands up the same admission a served process
@@ -713,6 +716,10 @@ def _measure(
                 paired.append(public_ms + max(keyword_ms, hybrid_ms))
         finally:
             readiness.unmanage_runtime()
+            # A build that a write started would run on beside the rows below, and past the
+            # scratch root's removal it writes into the caller's own state root.
+            working_set_runtime.stop_builds(vault_root)
+            working_set_runtime.join_builds(vault_root)
             # Converge the custody this phase created before anything else is
             # measured. The cold rows below read through the persistent
             # catalogues, and leaving a burst of exact receipts outstanding
