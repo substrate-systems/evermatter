@@ -1262,8 +1262,9 @@ def _partition_needs(
     missing: list[str],
     reasons: list[str],
 ) -> None:
-    # The closed partition kinds fix which identity a type's filing needs. A project partition
-    # files by the one `project`, so a `projects` list does not stand in for it.
+    # The closed partition kinds fix which identity a type's filing needs. A project partition files by the one
+    # `project`. A `projects` list with exactly one key has already become it (`_the_one_project`); a longer list
+    # names no single project.
     if definition.partition == "project" and not project and "project" not in missing:
         missing.append("project")
         reasons.append(f"project is required for {note_type}")
