@@ -743,10 +743,14 @@ def _unresolved_identity(
         )
 
     values = {manifest_digest, *also}
-    records = receipts.records_naming(vault_root, values)
-    earlier = {str(item.get("event_id")) for item in records if same_operation(item)} - values
-    if earlier:  # What ended an earlier attempt does not name the digest.
-        records = receipts.records_naming(vault_root, values | earlier)
+    while True:
+        records = receipts.records_naming(vault_root, values)
+        # What ended an earlier attempt does not name the digest, so read again for each attempt found, also
+        # for one that began since the last read.
+        earlier = {str(item.get("event_id")) for item in records if same_operation(item)} - values
+        if not earlier:
+            break
+        values |= earlier
     terminals = {
         str(item.get("causation_id"))
         for item in records

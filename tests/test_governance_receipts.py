@@ -3160,6 +3160,36 @@ def test_a_retry_after_an_aborted_delete_starts_a_new_operation(vault: Path) -> 
     assert second.operation_nonce != first.operation_nonce
 
 
+def test_an_attempt_that_ends_while_the_history_is_read_is_not_reused(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter.governance import lifecycle
+
+    rel = "Knowledge Base/Notes/Insights/retry-beside-another.md"
+    (vault / rel).write_text("# Retry beside another\n", encoding="utf-8")
+    _write_restricting_policy(vault, "Notes/Insights/retry-beside-another.md")
+    trash_rel = "Knowledge Base/_trash/2026-07-27/retry-beside-another.md"
+    first = lifecycle.begin_deletion(vault, source_rel=rel, trash_rel=trash_rel)
+    receipts.abort_event(vault, first.event_id)
+
+    read = receipts.records_naming
+    others: list[str] = []
+
+    def read_beside_another(*args, **kwargs):
+        found = read(*args, **kwargs)
+        if not others:
+            others.append("")
+            other = lifecycle.begin_deletion(vault, source_rel=rel, trash_rel=trash_rel)
+            receipts.abort_event(vault, other.event_id)
+            others[0] = other.event_id
+        return found
+
+    monkeypatch.setattr(receipts, "records_naming", read_beside_another)
+    retried = lifecycle.begin_deletion(vault, source_rel=rel, trash_rel=trash_rel)
+
+    assert others[0] and retried.event_id not in {first.event_id, others[0]}
+
+
 @pytest.mark.parametrize(
     ("crash_point", "expected_terminal"),
     [
