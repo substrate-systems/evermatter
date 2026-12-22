@@ -52,6 +52,14 @@ A `PostToolUse` hook SHALL store the coding level as the `hook_cadence` record, 
 - **WHEN** Grok Build passes the result as its MCP output type with the text of a successful reply
 - **THEN** the hook reads the level from that text, and an error variant, a cut payload or another output type stores nothing
 
+#### Scenario: A client cuts a long reply
+- **WHEN** Antigravity or Grok Build cuts a `read_instructions` reply before the level and names the file with the whole reply in the conversation's own folder
+- **THEN** the hook reads the level from that file
+
+#### Scenario: A cut reply names a file elsewhere
+- **WHEN** the named file is missing, or lies outside the conversation's own folder, also through a link
+- **THEN** the hook does not read it, and the stored record stays unchanged when the cut text shows no level
+
 ### Requirement: Only the install's own connection teaches the level
 
 The hooks SHALL store a level only in MCP activation mode and only from the install's own Evermatter connection: the plugin's own server where a Claude, Antigravity or Grok edition carries one, else the connection named exactly Evermatter or Exomem. A save on any Evermatter connection whose results reach the hook SHALL count as a save.
