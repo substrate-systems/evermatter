@@ -21,10 +21,11 @@ from pathlib import Path
 from . import upload_block
 
 #: A package launcher or installer. The directory holds a version for a reviewer even when the package is pinned.
+# nosemgrep: ep-word-search, ep-lexical-intent -- closed set of package launchers for a submission lint, not a vocabulary.
 _INSTALL = re.compile(
     r"\b(?:uvx|npx|bunx|pipx)\s+\S|\b(?:pip3?|uv|npm|pnpm|yarn|brew|cargo|gem)\s+(?:tool\s+)?(?:install|add|run)\b"
     r"|\bgit\s+clone\b|/plugin\s+(?:marketplace|install)\b"
-)  # nosemgrep: ep-word-search, ep-lexical-intent -- closed set of package launchers for a submission lint, not a vocabulary.
+)
 
 _SET_UP = """## The script
 
