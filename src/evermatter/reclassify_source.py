@@ -408,7 +408,7 @@ def _corrected_topics(front: Mapping[str, Any], domain: str | None) -> list[str]
     if domain == recorded or (recorded is None and "domain" in front):
         return None
     if recorded is None:
-        return None if domain in topics else [*topics, domain]
+        return None if domain is None or domain in topics else [*topics, domain]
     if recorded not in topics:
         return None
     moved = [domain if topic == recorded else topic for topic in topics]
