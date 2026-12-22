@@ -673,7 +673,7 @@ step checks the pages it writes when it runs.
 ### Requirement: A derived run is keyed by the view that proposed it
 
 A derived plan SHALL seal a run key: a digest of the proposer's audience,
-purpose, ceiling key, registry assignment and session grants. It SHALL leave
+whether anything is withheld from it, purpose, ceiling key, registry assignment and session grants. It SHALL leave
 out the authorization session id and the configuration revision. A view that
 cannot be read SHALL refuse with `CURATION_VIEW_UNAVAILABLE`.
 
