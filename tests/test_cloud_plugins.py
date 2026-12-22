@@ -295,7 +295,7 @@ def test_antigravity_edition_carries_the_server_the_rule_and_the_two_hooks(
         ).read_bytes()
         assert "--client antigravity --activation-mode mcp --account-level" in handler["command"]
         assert handler["command"].endswith(
-            " --level-tools mcp_evermatter_ --level-tools mcp_evermatter_evermatter_"
+            " --account-level --level-tools mcp_evermatter_evermatter_"
         ) == (script == "evermatter_tool_result.py")
     assert {path.name for path in (package / "scripts").iterdir()} >= {
         "evermatter_continuation_checkpoint.py",  # both hooks load it as a sibling

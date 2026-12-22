@@ -471,13 +471,13 @@ def _write_antigravity_hooks(root: Path, target: Path, definition: dict) -> None
     _copy_hook_scripts(root, target / "scripts", _NO_TEXT_HOOK_STEMS)
 
     server_tools = f"mcp_{definition['server_key']}_"
-    # The docs name a plugin's server after the plugin, and a server of the person's own after itself alone. The
-    # hook accepts both for this plugin until a real session records which one the client sends.
-    own_tools = (server_tools, f"mcp_{definition['name']}_{definition['server_key']}_")
+    # The client names a plugin's tools after the plugin and its server (seen on CLI 1.6.2), and the tools of a
+    # server that the person added after that server alone. Saves through both count; only the plugin's teach.
+    own_tools = f"mcp_{definition['name']}_{definition['server_key']}_"
 
     def handler(stem: str) -> dict:
         script = f"evermatter_{stem.replace('-', '_')}.py"
-        tail = "".join(f" --level-tools {prefix}" for prefix in own_tools) if stem == "tool-result" else ""
+        tail = f" --level-tools {own_tools}" if stem == "tool-result" else ""
         return {
             "type": "command",
             "command": f"python3 ./scripts/{script} --client antigravity {_NO_TEXT_HOOK_ARGUMENTS}{tail}",

@@ -130,6 +130,33 @@ def _grok_payloads(response: object) -> tuple[list[dict], bool]:
     return ([payload], False) if payload else ([], True)
 
 
+def _kept_reply(data: dict, client: str | None, response: object) -> dict | None:
+    """The whole reply that the client kept in a file when it cut the text it hands the hooks, else None.
+
+    Antigravity cuts the middle out of a result over 10 KB and Grok Build the end off one over 20,000 bytes, and
+    a `read_instructions` reply, which carries the level, is longer than both. Each names the file with the whole
+    text, which lies in the client's own folder for this conversation. Only a file in that folder is read.
+    """
+    if client == "antigravity":
+        folder, text = data.get("artifactDirectoryPath"), response
+    elif client == "grok":
+        transcript = data.get("transcriptPath")
+        folder = os.path.dirname(transcript) if isinstance(transcript, str) else None
+        output = response.get("output") if isinstance(response, dict) else None
+        text = output.get("OkayOutput") if isinstance(output, dict) else None
+    else:
+        return None
+    if not isinstance(folder, str) or not os.path.isabs(folder) or not isinstance(text, str):
+        return None
+    named = re.search(re.escape(folder) + r"/[\w./-]+\.(?:txt|json)\b", text)
+    if named is None:
+        return None
+    path = Path(named[0]).resolve()
+    if not path.is_relative_to(Path(folder).resolve()) or path.stat().st_size > _MAX_INPUT_BYTES:
+        return None
+    return _leading_object(path.read_text(encoding="utf-8")) or None
+
+
 def _unwrapped(payload: dict) -> dict:
     """The tool's own result: the REST-style envelope `{"success": true, "data": {...}}` is opened."""
     data = payload.get("data")
@@ -250,9 +277,14 @@ def _event(data: dict, client: str | None) -> tuple[str, object, object, bool, s
             str(data.get("rootConversationId") or ""),
         )
     response = data.get("tool_response", data.get("toolResponse", data.get("toolResult")))
+    tool_name = str(data.get("tool_name") or data.get("toolName") or "")
+    tool_input = data.get("tool_input", data.get("toolInput"))
+    if client == "grok" and isinstance(tool_input, dict) and tool_input.get("tool_name") == tool_name:
+        # Grok calls an MCP tool through a tool of its own, whose input names the MCP tool and holds its arguments.
+        tool_input = tool_input.get("tool_input")
     return (
-        str(data.get("tool_name") or data.get("toolName") or ""),
-        data.get("tool_input", data.get("toolInput")),
+        tool_name,
+        tool_input,
         response,
         False,
         str(data.get("session_id") or data.get("sessionId") or ""),
@@ -329,6 +361,12 @@ def _run(args: argparse.Namespace) -> int:
         return 0
     payloads, errored = _grok_payloads(response) if args.client == "grok" else _payloads(response)
     errored = errored or client_error
+    try:
+        kept = _kept_reply(data, args.client, response)
+    except (OSError, ValueError):
+        kept = None  # the cut text still says what it can
+    if kept is not None:
+        payloads = [kept]
     core = capture._state_core()
     hook_home = capture._hook_home()
 

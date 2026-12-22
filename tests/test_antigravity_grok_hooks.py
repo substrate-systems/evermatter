@@ -32,7 +32,7 @@ SUBSTANTIVE = "We compared the two lamps and settled the finish. " + "x" * 400
 AGY_TOOL = "mcp_evermatter_evermatter_{}"
 GROK_TOOL = "evermatter__{}"
 OWN_TOOLS = {
-    "antigravity": ("--level-tools", "mcp_evermatter_", "--level-tools", "mcp_evermatter_evermatter_"),
+    "antigravity": ("--level-tools", "mcp_evermatter_evermatter_"),
     "grok": ("--level-tools", "evermatter__"),
 }
 SAVED = json.dumps({"success": True, "data": {"saved_to_vault": True}})
@@ -328,7 +328,8 @@ def _grok_tool(name: str, result: str | dict = SAVED, *, args=None, cut: bool = 
         "workspaceRoot": "/work",
         "toolName": GROK_TOOL.format(name),
         "toolUseId": "call-1",
-        "toolInput": args or {},
+        # Recorded from Grok Build 1.0.116: it calls an MCP tool through a tool of its own.
+        "toolInput": {"tool_name": GROK_TOOL.format(name), "tool_input": args or {}},
         "toolResult": output,
         "tool_response": output,
         "toolInputTruncated": False,
@@ -458,7 +459,7 @@ def test_a_short_grok_reply_is_not_a_counted_turn(grok: Grok) -> None:
     assert not any(_is_episode_ask(reply) for reply in replies if reply)
 
 
-@pytest.mark.parametrize("server", ["mcp_evermatter_work_", "mcp_evermatter_evermatter_work_"])
+@pytest.mark.parametrize("server", ["mcp_evermatter_", "mcp_evermatter_work_", "mcp_evermatter_evermatter_work_"])
 def test_another_antigravity_server_never_changes_the_level(agy: Agy, server: str) -> None:
     """The edition's matcher also starts the hook for a server whose name begins with the plugin's."""
     agy.monkeypatch.delenv("EVERMATTER_PROMINENCE")
@@ -504,6 +505,111 @@ def test_a_grok_result_teaches_the_saved_coding_level(
     grok.tool("read_instructions", result)
 
     assert (hook._prominence(), retrieve_hook._prominence()) == ("light", "light")
+
+
+def _changed_to(level: str) -> str:
+    return json.dumps({"settings": [{"name": "involvement", "value": level, "applies": "coding"}]})
+
+
+@pytest.mark.parametrize("wrapped", [True, False], ids=["as Grok sends it", "arguments alone"])
+def test_a_level_that_the_person_sets_in_grok_is_learned_at_once(
+    grok: Grok, monkeypatch: pytest.MonkeyPatch, wrapped: bool
+) -> None:
+    monkeypatch.delenv("EVERMATTER_PROMINENCE")
+    arguments = {"change": {"involvement": "light"}, "why": "The person asked."}
+    event = _grok_tool("memory_settings", _changed_to("light"), args=arguments)
+    if not wrapped:
+        event["toolInput"] = arguments
+
+    _run(tool_result_hook, "grok", event, monkeypatch, grok.capsys)
+
+    assert hook._prominence() == "light"
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "marks"),
+    [
+        ("create_note", {"title": "n"}, ["write"]),
+        ("create_note", {"title": "n", "preview": True}, []),
+        ("manage_memory", {"operation": "connections.create_entity", "arguments": {"name": "n"}}, ["write"]),
+        ("manage_memory", {"operation": "connections.resolve_entity", "arguments": {"name": "n"}}, []),
+    ],
+    ids=["save", "preview", "save behind an operation", "read behind an operation"],
+)
+def test_grok_marks_a_save_by_the_arguments_inside_its_wrapper(
+    grok: Grok, tmp_path: Path, name: str, arguments: dict, marks: list[str]
+) -> None:
+    grok.tool(name, args=arguments)
+
+    assert core.take_nudge_marks(tmp_path / "state", "grok", GROK_SESSION) == marks
+
+
+#: What each client puts in place of a long reply, recorded from Antigravity CLI 1.6.2 and Grok Build 1.0.116.
+def _cut_agy(path: Path, whole: str) -> str:
+    return (
+        "The tool's output was truncated due to being too long. You can find the full output in a file at "
+        f"file://{path}.\n\nHere is a preview with the middle of the output truncated:\n{whole[:40]}...{whole[-20:]}"
+    )
+
+
+def _cut_grok(path: Path, whole: str) -> str:
+    return (
+        f"{whole[:40]}\n\n[MCP output truncated: showing first 19.5 KB of 25.6 KB. Full output written to: {path}. "
+        "The full output is valid JSON with a very long line, so grep/read_file are ineffective on it.]"
+    )
+
+
+def _long_reply(client: str, folder: Path, kept: Path) -> dict:
+    """A `read_instructions` event whose reply the client cut and kept at `kept`; `folder` is the conversation's."""
+    whole = json.dumps({"contract_version": "2026-10-08.1", **_engagement("light"), "workflow": "x" * 50})
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text(whole, encoding="utf-8")
+    if client == "grok":
+        event = _grok_tool("read_instructions", _cut_grok(kept, whole))
+        return {**event, "transcriptPath": str(folder / "updates.jsonl")}
+    return {**_agy_tool("read_instructions", _cut_agy(kept, whole)), "artifactDirectoryPath": str(folder)}
+
+
+KEPT = {"antigravity": ".system_generated/steps/3/output.txt", "grok": "mcp/call-426179e0-10.json"}
+
+
+@pytest.mark.parametrize("client", sorted(KEPT))
+def test_a_reply_that_the_client_cut_teaches_the_level_from_the_file_it_kept(
+    maximal: dict[str, float], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, client: str
+) -> None:
+    monkeypatch.delenv("EVERMATTER_PROMINENCE")
+    folder = tmp_path / "sessions" / "%2Fwork" / "conversation-1"
+
+    _run(tool_result_hook, client, _long_reply(client, folder, folder / KEPT[client]), monkeypatch, capsys)
+
+    assert hook._prominence() == "light"
+
+
+@pytest.mark.parametrize("where", ["another folder", "through dots", "through a link", "missing"])
+@pytest.mark.parametrize("client", sorted(KEPT))
+def test_a_cut_reply_reads_no_file_outside_the_conversation_and_survives_a_missing_one(
+    maximal: dict[str, float], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    client: str, where: str,
+) -> None:
+    monkeypatch.delenv("EVERMATTER_PROMINENCE")
+    folder, outside = tmp_path / "conversation-1", tmp_path / "conversation-2"
+    folder.mkdir()
+    kept = {
+        "another folder": outside / "reply.json",
+        "through dots": folder / ".." / "conversation-2" / "reply.json",
+        "through a link": folder / "link" / "reply.json",
+        "missing": folder / "reply.json",
+    }[where]
+    outside.mkdir()
+    if where == "through a link":
+        (folder / "link").symlink_to(outside, target_is_directory=True)
+    event = _long_reply(client, folder, kept)
+    if where == "missing":
+        kept.unlink()
+
+    _run(tool_result_hook, client, event, monkeypatch, capsys)
+
+    assert core.stored_hook_cadence(tmp_path / "state") is None
 
 
 @pytest.mark.parametrize(
