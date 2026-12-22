@@ -1876,6 +1876,10 @@ the reply after that count, and every MCP reply adds its `store` block after it,
 excludes all three. A map item omits `topics` when it has none, and omits
 `lifecycle_class` and `state` when they are unset.
 
+The default MCP reply is then cut to `max_chars` as a whole, notices and escapes included. `omitted`
+names each block that the reply holds in part or not at all. `response_detail="full"`, REST and the
+CLI return the whole packet.
+
 A client that holds the current map can send its `continuity` token back. When the map that the
 call would serve has the generation in that token, the `map` block has `unchanged: true` and no
 items. A token from the `anchors` mode, an older token and a malformed token get the whole map.

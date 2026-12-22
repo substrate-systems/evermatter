@@ -1186,7 +1186,13 @@ def bind_vault(
         # existing `mcp_retry_scope()` identity derivation (design D5). Bound
         # for the whole invocation so every read leaf under it decides against
         # the same principal; stdio resolves to `owner`.
-        with context, principal_module.request_scope(principal), principal_module.invocation_scope():
+        from . import vocabulary_delta
+
+        # Only a compact recall leaves out what does not fit, so only it holds back the record of a delivery.
+        fits = command is not None and command.name == "activate_context" and (
+            str(kwargs.get("response_detail") or "compact") == "compact")
+        with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
+              vocabulary_delta.held(fits) as owed):
             if command is None:
                 return leaf(*injected, **kwargs)
             if view_refusal is not None:
@@ -1300,6 +1306,7 @@ def bind_vault(
                 # One whole reread handles ordinary movement without holding old authority or retrying writes.
                 for refreshed in (False, True):
                     try:
+                        owed.clear()
                         call_spans.mark("command.leaf_start")
                         result = invoke_command(
                             command,
@@ -1371,6 +1378,7 @@ def bind_vault(
                     result = page_names.name_released_reply(
                         injected[0], result, keep_paths=kwargs.get("detail") == "full"
                     )
+                released = result
                 if tool_name == "activate_context" and isinstance(result, dict):
                     # The recall projection lives at the MCP seam only: REST and the
                     # CLI receive the full packet with `user_summary` and `limits`.
@@ -1379,13 +1387,18 @@ def bind_vault(
                     result = recall_summary.project(
                         result, str(kwargs.get("response_detail") or "compact")
                     )
+                projected = result
                 if takes_store():
                     # After the leaf's fields and before the notices: which vault served this call.
                     result = with_store_block(result, injected[0])
                 # Last, after the egress filter: the notice is the gateway's own text, never vault content.
                 result = with_service_notice(result)
                 result = with_disk_warning(result, tool_name, principal, injected[0])
-                result = with_update_notice(result, injected[0])
+                if fits and isinstance(released, dict) and "user_summary" in released:
+                    result = fitted_recall(
+                        released, result, [key for key in result if key not in projected], kwargs, injected[0], owed)
+                else:
+                    result = with_update_notice(result, injected[0])
                 call_spans.record_span_since("command.postfilter", "command.leaf_done")
                 _log_tool_success(
                     tool=tool_name,
@@ -2024,6 +2037,70 @@ def with_update_notice(result: typing.Any, vault_root: Path) -> typing.Any:
     if notice is None:
         return result
     return {key: item for key, item in result.items() if key != "update_notice"} | {"update_notice": notice}
+
+
+def _transport_room(vault_root: Path) -> int:
+    """Characters that the transport adds to this reply after the tool returned: each is measured by its own code."""
+    from . import recall_fit, reporting_detail, write_intake, write_intake_notice
+    from .governance import principal as principal_module
+
+    room = reporting_detail.room(vault_root) + write_intake.unsettled_room()
+    # The conditions of `server.SaveNoticeMiddleware`, which reads the notice again.
+    if not mcp_selects_read_view() and not write_intake.preparing_reference():
+        notice = write_intake_notice.save_notice(vault_root, principal_module.effective_principal())
+        room += recall_fit.added_chars(lambda reply: write_intake_notice.with_save_notice(reply, notice))
+    return room
+
+
+def fitted_recall(
+    released: dict[str, typing.Any], reply: dict[str, typing.Any], appended: Iterable[str],
+    arguments: Mapping[str, typing.Any], vault_root: Path,
+    owed: Iterable[Callable[[dict[str, typing.Any]], None]] = (),
+) -> dict[str, typing.Any]:
+    """The compact recall `reply` within the caller's `max_chars`, with only what it holds recorded as delivered.
+
+    The connector's last step for a recall: `released` is the packet as the terminal filter released it, whichever
+    engine compiled it, and `appended` names the fields that this seam put beside its projection. `owed` holds the
+    vocabulary notice's own record of its delivery (`vocabulary_delta.held`).
+    """
+    from . import cli_ops, episode_nudge, recall_fit, release_notes, served_context, working_set
+
+    added = {key: reply[key] for key in appended}
+    pending = None
+    try:
+        app_id = gateway_app_id()
+        pending = release_notes.pending_update_notice(vault_root, app_id) if app_id is not None else None
+    except Exception:  # noqa: BLE001 - the notice is a courtesy; it must not fail the call
+        _log.debug("update notice skipped", exc_info=True)
+    if pending is not None:
+        added["update_notice"] = pending[0]
+    size = working_set.clamp_budget(arguments.get("max_chars"))
+    fitted = recall_fit.fit(
+        released, added, size - _transport_room(vault_root), turn=str(arguments.get("turn") or ""),
+        own_chars=recall_fit.own_skills_chars(vault_root), grows=size < working_set.MAX_BUDGET_CHARS,
+    )
+    row = released.get("served_context_id")
+    if "episode_due" in released and (fitted is None or "episode_due" in fitted.cut):
+        episode_nudge.undelivered(vault_root)
+    if fitted is None:
+        served_context.restate(vault_root, row, None)
+        wider = ({"max_chars": working_set.DEFAULT_BUDGET_CHARS} if size < working_set.DEFAULT_BUDGET_CHARS
+                 else {"response_detail": "full"})
+        raise cli_ops.OpError(
+            cli_ops.RECALL_NEEDS_ROOM, "This recall needs more room than max_chars allows.",
+            details={"retry_with": wider},
+        )
+    reply = fitted.reply
+    for deliver in owed:
+        # It takes the block out of the packet when it could not record the delivery.
+        deliver(fitted.packet)
+    if "vocabulary_delta" not in fitted.packet:
+        reply.pop("vocabulary_delta", None)
+    if fitted.cut:
+        served_context.restate(vault_root, row, fitted.packet)
+    if pending is not None and "update_notice" in reply and not pending[1]():
+        del reply["update_notice"]
+    return reply
 
 
 def peek_request_id() -> str | None:
