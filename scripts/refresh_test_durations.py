@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import io
 import json
-import math
 import os
 import re
 import subprocess
@@ -29,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACT = "test-times"
 #: The largest file that counts as test times, far above what the suite needs.
 MAX_BYTES = 32 * 1024**2
+#: No test takes a day. The limit also keeps every sum of times finite.
+MAX_SECONDS = 24 * 3600
 #: How long a fetched copy serves without a new request. The Full tier runs every night.
 COPY_SECONDS = 24 * 3600
 #: No request may hold up a job or a local run for longer than this.
@@ -40,17 +41,17 @@ class NoTimes(ValueError):
 
 
 def valid_times(raw: bytes) -> dict[str, float]:
-    """The times in a file, or `NoTimes` unless each test id has a finite, non-negative number."""
+    """The times in a file, or `NoTimes` unless each test id has a number from 0 to `MAX_SECONDS`."""
     if len(raw) > MAX_BYTES:
         raise NoTimes("the file is too large")
     try:
         times = json.loads(raw)
         valid = isinstance(times, dict) and all(
             # `true` is an int in Python.
-            "::" in test and type(seconds) in (int, float) and math.isfinite(seconds) and seconds >= 0
+            "::" in test and type(seconds) in (int, float) and 0 <= seconds <= MAX_SECONDS
             for test, seconds in times.items()
         )
-    except (ValueError, OverflowError, RecursionError):
+    except (ValueError, RecursionError):
         valid = False
     if not valid:
         raise NoTimes("the file does not hold test times")
@@ -117,12 +118,15 @@ def recorded_times(copy: Path) -> dict[str, float]:
 
 
 def merged(last: dict[str, float], measured: dict[str, float], root: Path = ROOT) -> dict[str, float]:
-    """The measured times, plus the last ones of the tests that still exist and did not run."""
+    """The measured times, plus the last ones of the test functions that still exist and did not run."""
+    # A function that ran keeps only its measured cases, because an old case may be gone.
+    ran = {test.split("[")[0] for test in measured}
     # A class can inherit a test from another module, so the name may stand in any of them.
     names = {name for path in (root / "tests").rglob("*.py")
              for name in re.findall(r"def (test\w*)", path.read_text(encoding="utf-8", errors="replace"))}
     kept = {test: seconds for test, seconds in last.items()
-            if (root / test.split("::")[0]).is_file() and test.split("[")[0].split("::")[-1] in names}
+            if (function := test.split("[")[0]) not in ran
+            and (root / test.split("::")[0]).is_file() and function.split("::")[-1] in names}
     return kept | measured
 
 

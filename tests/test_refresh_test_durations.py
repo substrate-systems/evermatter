@@ -64,9 +64,10 @@ def test_only_the_newest_times_of_a_run_on_this_repositorys_main_count():
 @pytest.mark.parametrize("content", [
     b"", b"not json", b"[]", b"3", b"\xff\xfe\x00", b'{"t.py::a": "1"}', b'{"t.py::a": true}', b'{"t.py::a": null}',
     b'{"t.py::a": -1}', b'{"t.py::a": NaN}', b'{"t.py::a": 1e999}', b'{"t.py::a": 1' + b"0" * 400 + b"}",
+    b'{"t.py::a": 1e308}',  # Finite, but two of them add up to infinity.
     b'{"no test id": 1}', b"[" * 200_000, b" " * (times.MAX_BYTES + 1),
 ], ids=["empty", "text", "list", "number", "bytes", "string", "bool", "null", "negative", "nan", "infinite",
-        "huge", "no-id", "deep", "large"])
+        "huge", "absurd", "no-id", "deep", "large"])
 def test_a_file_that_holds_no_test_times_counts_as_absent(tmp_path, monkeypatch, capsys, content):
     _publish(monkeypatch, content, _artifact(1, 1))
     copy = tmp_path / "cache" / "test-times.json"
@@ -138,6 +139,18 @@ def test_the_published_times_keep_a_test_that_did_not_run_and_drop_one_that_is_g
     assert times.merged(last, {f"{here}::test_ran": 9.0, f"{here}::test_new": 6.0}, tmp_path) == {
         f"{here}::test_ran": 9.0, f"{here}::test_waits[a::b]": 2.0, f"{here}::TestGroup::test_inherited": 3.0,
         f"{here}::test_new": 6.0}
+
+
+def test_a_function_that_ran_keeps_only_the_cases_that_ran(tmp_path):
+    """Catches the time of a removed case that stays as long as its function does."""
+    (tmp_path / "tests").mkdir()
+    for name in ("here", "other"):
+        (tmp_path / f"tests/test_{name}.py").write_text("def test_case(size): ...\ndef test_case_too(size): ...\n")
+    here = "tests/test_here.py::test_case"
+    unmeasured = {"tests/test_here.py::test_case_too[1]": 3.0, "tests/test_other.py::test_case[1]": 4.0}
+
+    assert times.merged({f"{here}[1]": 1.0, f"{here}[removed]": 2.0, **unmeasured}, {f"{here}[1]": 9.0}, tmp_path) == {
+        f"{here}[1]": 9.0, **unmeasured}
 
 
 def _measured(folder: Path, *measured: dict[str, float]) -> Path:

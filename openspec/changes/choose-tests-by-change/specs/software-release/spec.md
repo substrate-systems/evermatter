@@ -112,7 +112,7 @@ A Full run on `main` SHALL merge the times of the test jobs that passed into the
 - **THEN** no reader takes it
 
 #### Scenario: The published file is damaged
-- **WHEN** the file is too large, or is not a list of test ids with finite, non-negative numbers
+- **WHEN** the file is too large, or is not a list of test ids with times from zero to one day
 - **THEN** a reader goes on as if no times were published
 - **AND** the next Full run on `main` starts a new list
 
@@ -122,8 +122,13 @@ A Full run on `main` SHALL merge the times of the test jobs that passed into the
 
 #### Scenario: A shard of the Full run did not pass
 - **WHEN** a test fails in one shard of a Full run on `main`, or the shard does not finish
-- **THEN** the tests of that shard keep their last known times
+- **THEN** a test function that no other job measured keeps its last known times
+- **AND** a function that another job measured keeps only the cases measured there
 - **AND** a test whose function no longer exists loses its time
+
+#### Scenario: A parameter case is removed
+- **WHEN** a Full run on `main` measures at least one case of a test function
+- **THEN** the cases of that function that no job measured lose their times
 
 ### Requirement: A likely test may rerun once on a pull request
 

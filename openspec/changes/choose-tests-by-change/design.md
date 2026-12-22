@@ -68,18 +68,19 @@ The live cluster suite (`cloud-cellctl.yml`) is not part of this. It has few and
 **The fetch** is `recorded_times` in `scripts/refresh_test_durations.py`. It asks GitHub through `gh`, which CI's runners have.
 
 - It takes the newest artifact of a run on `main` whose head repository is this one, because a fork can have a branch and an artifact of the same name.
-- It accepts only a file of limited size that maps test ids to finite, non-negative numbers.
+- It accepts only a file of limited size that maps each test id to a number of seconds from zero to one day.
 - It keeps the file in the user's cache folder for a day, because the Full tier runs every night. When a later fetch fails, the old copy stays in use.
 - Without any times, it says so in one line, and each test counts as a test without a recorded time. No reader fails for it.
 - In CI, the three jobs that fetch hold `actions: read` and `contents: read` and nothing else. The likely-tests job is an entry of the core test matrix, so each entry holds them. GitHub has no permission for a single entry.
 
 The likely-tests job and a local run write the times next to the choice, so each test worker reads the same ones.
 
-**Without times** the cost stays bounded, but it is higher. Each changed test module counts as a full changed-tests group, up to the number of shards, and a local run takes every guard test for a short one.
+**Without times** the cost stays bounded, but it is higher. Each changed test module counts as a full changed-tests group, up to the number of shards, and a local run takes every guard test for a short one. The longest modules get fewer groups than with times, so one worker can carry a long module and come near its session timeout.
 
-**The merge** keeps the last known time of each test without a new one. A test drops out when its file is gone or when no file under `tests/` defines its function. A case whose parameters changed stays until its function goes.
+**The merge** keeps the last known times of each test function that did not run. A function drops out when its file is gone or when no file under `tests/` defines it. A function that ran keeps only its measured cases, so a removed case drops out.
 
 - **A failed test.** pytest-split adds up a failed attempt and its rerun, so a failing test would get a time that is too high and could leave the choice. A test job therefore uploads its times only after its tests passed. One case remains: a test that failed once and passed on its rerun has a time that is too high until the next Full run.
+- **The cost of dropping cases.** When the cases of a function are spread over jobs and one of these jobs failed, the cases of that job have no time until the next Full run.
 - **A failed fetch.** The new artifact takes the place of the last one, so the publishing job fails and publishes nothing when it cannot read the last times. It starts a new list only when GitHub answers and there is no usable file: no artifact, or one whose file is damaged or too large.
 - **Where a person sees it.** The job is outside the CI gate, so the Full run stays green and GitHub sends no message. The page of the run shows the job "publish the measured test times" as failed, with the reason, and the last artifact stays the newest one.
 - **No passed test job.** The job then publishes nothing and passes.
