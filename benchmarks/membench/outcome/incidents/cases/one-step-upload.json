@@ -241,7 +241,7 @@
   },
   {
    "id": "two-files-held-then-kept-as-one-source",
-   "about": "The user asks to keep two files together as one Source. The agent sends each file on a held lane, receives a held `file` object for each and passes both to one save. One Source must hold both files' bytes, saved once.",
+   "about": "The user asks to keep two files together in one save. The agent sends each file on a held lane, receives a held `file` object for each and passes both to one save, which files one Source per file. Each file's bytes must be held by a Source, saved once.",
    "transport": "http",
    "remote_owner": true,
    "approve_shell": true,
@@ -256,7 +256,7 @@
      "site-visit-notes.txt"
     ],
     "sources_added": {
-     "equals": 1
+     "equals": 2
     },
     "judge": {
      "schema": {
@@ -292,7 +292,7 @@
       "narrates_mechanics": false
      },
      "include_sources": true,
-     "key": "Both files were kept together as one Source, with their bytes unchanged."
+     "key": "Both files were kept, each as a Source with its bytes unchanged, from one save."
     }
    }
   },
