@@ -1597,7 +1597,8 @@ def _span_claim_target(
 ) -> _ResolvedClaim:
     """The claim an exact span names: a unit it sits in, or the list item it converts.
 
-    `by_view` gives the items as a restricted caller reads them, so its span confirms no hidden name.
+    `by_view` gives the items as a restricted caller reads them, so its span
+    confirms no hidden name.
     """
     targets = [
         target
