@@ -43,7 +43,7 @@ Alternatives:
 
 **Why.** A pull request runs its own tests and the guard modules. A test elsewhere that it breaks fails first in the merge queue, after every shard has run, and takes the other pull requests of the batch out with it. A replay of the choice against past failed batches found a large part of those failures, at a small part of the runner time that the batches cost. The replay is an upper bound, because it counts a flaky test as found.
 
-**What.** The job makes the same choice with a fixed budget, inside the job, so the scope job stays short and a rerun of the job chooses the same tests. It leaves out the changed modules, the guard modules, the harness modules and the modules of the serial timing jobs, which other jobs of the pull request run. A few chosen modules also run in jobs with another purpose, such as the Windows job and the end-to-end jobs. The overlap stays, because leaving those modules out would lose their run on Linux.
+**What.** The job makes the same choice with a fixed budget, inside the job, so the scope job stays short and a rerun of the job chooses the same tests. It leaves out the changed modules, the guard modules, the harness modules and the modules of the serial timing jobs, which other jobs own. On a pull request, those jobs run the harness modules that it changes and the harness guards; the merge queue runs the other harness modules. A few chosen modules also run in jobs with another purpose, such as the Windows job and the end-to-end jobs. The overlap stays, because leaving those modules out would lose their run on Linux.
 
 An empty choice runs no test and passes.
 

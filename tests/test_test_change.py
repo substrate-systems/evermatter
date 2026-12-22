@@ -120,6 +120,19 @@ def test_short_memory_lowers_the_workers_and_not_the_choice(monkeypatch, capsys)
     assert listed[0] == listed[1]
 
 
+def test_a_rename_counts_as_both_paths(tmp_path):
+    def run(*args: str) -> None:
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "diff.renames=true")
+        subprocess.run(["git", "-C", str(tmp_path), *identity, *args], check=True, capture_output=True)
+
+    run("init", "-q")
+    (tmp_path / "old.py").write_text("value = 1\n" * 20)
+    run("add", ".")
+    run("commit", "-qm", "base")
+    run("mv", "old.py", "new.py")
+    assert test_change.changed_files("HEAD", tmp_path) == ["new.py", "old.py"]
+
+
 def test_every_way_to_edit_a_test_names_that_test(tmp_path):
     def run(*args: str) -> None:
         identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")

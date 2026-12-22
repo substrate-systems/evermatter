@@ -83,7 +83,8 @@ def _words(text: str) -> set[str]:
 
 
 def changed_files(base: str, root: Path = ROOT) -> list[str]:
-    tracked = git("diff", "--name-only", base, root=root).splitlines()
+    # A rename counts as both paths: the tests that name the old one are the likeliest to break.
+    tracked = git("diff", "--no-renames", "--name-only", base, root=root).splitlines()
     return sorted({*tracked, *git("ls-files", "--others", "--exclude-standard", root=root).splitlines()})
 
 
@@ -254,7 +255,7 @@ def likely_modules(base: str, changed: list[str]) -> list[str]:
     }
     log = git("log", "--first-parent", "--no-merges", "--format=%x01", "--name-only", base, "--", "src", "tests")
     history = [block.replace("src/exomem/", "src/evermatter/").split("\n") for block in log.split("\x01")[1:]]
-    diff = git("diff", "-U0", base, "--", "src")
+    diff = git("diff", "--no-renames", "-U0", base, "--", "src")
     lines = [line[1:] for line in diff.splitlines() if line[:1] in "+-" and line[:3] not in ("+++", "---")]
     # A hunk header names the function that the lines stand in.
     lines += re.findall(r"^@@ .*? @@(.*)", diff, re.MULTILINE)
