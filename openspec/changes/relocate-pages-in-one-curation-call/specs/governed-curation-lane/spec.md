@@ -3,12 +3,11 @@
 ### Requirement: Exact plan approval gates bounded execution
 
 The first forward execution request SHALL require the exact `plan_id`, current
-`expected_plan_fingerprint`, and a bounded single-line approval rationale. The
-system SHALL revalidate the plan fingerprint and every live binding under the
-vault mutation boundary before recording approval. Approval SHALL bind only
-those immutable bytes. Each `apply` or `resume` request SHALL run the approved
-plan's uncommitted steps in order, and `resume` SHALL run only the approved
-forward or compensation plan.
+`expected_plan_fingerprint`, and a bounded one-line rationale. Under the vault
+mutation boundary, the system SHALL revalidate the plan fingerprint and every
+live binding, or a current relocation plan's seal, before recording approval. Approval SHALL bind only those bytes. Each `apply` or `resume` SHALL
+run the approved plan's uncommitted steps in order, and `resume` only the
+approved forward or compensation plan.
 
 #### Scenario: Confirmed plan begins execution
 
@@ -160,7 +159,8 @@ The memory refs among `pages` SHALL resolve over one identity census.
 
 #### Scenario: The whole relocation is undone with one approval
 
-- **WHEN** the owner approves the compensation of a completed relocation
+- **WHEN** the owner approves the compensation of a completed relocation that
+  nothing changed since
 - **THEN** every moved page, edited Source and rewritten referrer returns to its
   bytes before the relocation
 
@@ -370,15 +370,22 @@ and the relocation SHALL go on without it.
 
 A derived relocation plan SHALL hold:
 
-- a `move` with a `fields` patch for each page whose path changes;
+- a `move` with a `fields` patch for each page whose path changes, which
+  rewrites the links to that page itself;
 - a pointer `edit` for each page whose path stays and whose fields change;
-- an `edit` of the project fields of each Source that a relocated page cites;
-- the `repoint-links` steps, last.
+- an `edit` of the project fields of each Source that a relocated page cites.
+
+It SHALL hold no `repoint-links` step.
 
 #### Scenario: A page whose path stays is corrected in place
 
 - **WHEN** a relocation changes the project of a page whose type has no project folder
 - **THEN** the plan edits that page's project fields and does not move it
+
+#### Scenario: A relocation derives no link rewrite step
+
+- **WHEN** a relocation moves 40 pages that other pages link to
+- **THEN** the plan holds a `move` step for each page and no `repoint-links` step
 
 ### Requirement: A relocated page lands where the writer would put it
 
@@ -408,24 +415,23 @@ steps.
   `repoint-links` steps
 - **THEN** proposal refuses the plan with `CURATION_STEP_INVALID`
 
-### Requirement: A relocation with many referring pages rewrites them in bounded steps
+### Requirement: A move with more linking pages than one step rewrites is left out
 
-A relocation SHALL derive one `repoint-links` step when its referring pages fit
-one step's bound. Otherwise it SHALL derive steps of at most that bound, which
-together name every referring page once. The bound SHALL keep one step's hold
-of the vault mutation boundary well inside the request budget. Each step SHALL
-seal only the moves that its pages use, and its compensation SHALL return only
-the pages that step rewrote.
+A relocation SHALL NOT seal a move whose linking pages exceed one move step's
+bound, because one step holds the vault mutation boundary while it rewrites
+them all. It SHALL record such a page through the review item's refusal record,
+with the reason "too many linking pages for one step", and its reply SHALL list
+the page under `too_many_linking_pages`, apart from the refused pages. The
+other pages SHALL still seal.
 
-#### Scenario: A relocation with many referring pages
+#### Scenario: One page has more linking pages than the bound
 
-- **WHEN** a relocation moves pages that more referring pages link to than one
-  step's bound
-- **THEN** the plan ends with several `repoint-links` steps, each naming at most
-  that bound of referring pages, and each referring page is named once
-- **AND** each step seals only the moves whose pages its referring pages link to
-- **AND** the compensation holds one link restore for each of those steps, and
-  restores every referring page to its bytes before the relocation
+- **WHEN** a relocation renames several pages, and one of them has more linking
+  pages than one move step rewrites
+- **THEN** the reply lists that page under `too_many_linking_pages` and not
+  under `refused`
+- **AND** the plan moves the other pages, each with the pages that link to it
+- **AND** the page that was left out keeps its path and its bytes after `apply`
 
 ### Requirement: A relocation keeps every key that another page still needs
 
@@ -489,7 +495,8 @@ with `CURATION_PLAN_TOO_LARGE`, and nothing SHALL be written.
 
 A `move`, pointer `edit`, `repoint-links`, `delete` or `recover` step SHALL seal
 no full-text preimage, because its compensation reads the sealed line delta,
-the pointer-write record or the trash identity instead.
+the pointer-write record, the trash identity or, for a move of a derived plan,
+the step's intent record instead.
 
 #### Scenario: A relocation's steps seal no page text
 
@@ -527,3 +534,275 @@ list every receipt. `status` SHALL still read the whole run.
 
 - **WHEN** the owner applies a derived relocation plan
 - **THEN** the reply holds the phase and `progress`, and no receipt list
+
+### Requirement: A relocation run's reply leads with its counts
+
+The reply of a relocation run SHALL lead with the pages moved out of the pages
+planned and the count refused, as in "38 of 40 pages moved, 2 refused", so that
+a partial run never reads as complete. It SHALL list each refused step with its
+page and reason under `refused_steps`, and give `retry_after` while the run is
+open. When the run ends, it SHALL list under `residual_links` each page that a
+final inbound read finds still linking an old path.
+
+#### Scenario: A run with a refused move says so first
+
+- **WHEN** a relocation of two pages completes with one move refused
+- **THEN** the reply leads with "1 of 2 pages moved, 1 refused"
+- **AND** `refused_steps` names the refused page and its reason
+
+### Requirement: A derived move changes a page and the links to it in one step
+
+A `move` step of a plan that a relocation derived SHALL call the move leaf with
+`update_wikilinks`, so that the rename, the moved page's own transform and the
+rewrite of each linking page land together. After every committed step, forward
+or undo, and after a stop or a crash at any point of a step, every live link to
+a page that the run moved SHALL resolve. A page that links to several moved
+pages SHALL be rewritten once by each move.
+
+#### Scenario: A run stopped after any step leaves no broken link
+
+- **WHEN** a project relocation is stopped after each of its steps, moves,
+  in-place corrections and Source edits alike, and resumed each time
+- **THEN** after each stop every link to a moved page resolves
+- **AND** the run completes
+
+#### Scenario: A Source links two moved pages
+
+- **WHEN** one Source links two pages of one relocation
+- **THEN** each move rewrites its own link in the Source, and neither move
+  refuses the other
+
+### Requirement: A derived plan seals no page hash
+
+For each move, a plan that a relocation derives SHALL seal the old path, the
+new path, the title that names it, the registry identities that decided it, the
+linking pages with their link counts, and, for each append-only linking page, a
+span digest: the page path and the sorted link rewrites it receives from that
+move. It SHALL seal the proposer's connector ceiling. It SHALL NOT seal a hash
+of the moved page or of a linking page.
+
+#### Scenario: A save to a linking page between two steps
+
+- **WHEN** another session saves a page that a later move rewrites, while the
+  run is between two steps
+- **THEN** the next step runs, the later move rewrites that page from its saved
+  bytes, and the save is kept
+
+### Requirement: A derived plan is checked against its seal, not its pages
+
+For a plan that a relocation derived in its current shape, `apply`, `resume`
+and `apply-compensation` SHALL check the plan fingerprint, the registry
+identities and the sealed connector ceiling in place of every live binding,
+because each step checks the pages it writes when it runs. They SHALL refuse a
+caller whose connector ceiling differs from the sealed one with
+`CURATION_CEILING_CHANGED`.
+
+#### Scenario: A caller under another ceiling applies the plan
+
+- **WHEN** a caller whose connector ceiling differs from the proposer's applies
+  a derived relocation plan
+- **THEN** `apply` refuses with `CURATION_CEILING_CHANGED` and nothing is written
+
+### Requirement: A relocation plan of an earlier shape is refused at apply
+
+A plan that a relocation derives SHALL carry its shape version in `derived_by`.
+`apply` SHALL refuse a derived plan without the current shape version with
+`CURATION_PLAN_SHAPE_RETIRED` and the instruction to propose again. A run of an
+earlier shape that was already applied SHALL resume and be undone under the
+rules it was sealed with. A hand-written plan SHALL keep its sealed bindings
+and its run-wide check.
+
+#### Scenario: A plan derived before this shape is applied
+
+- **WHEN** the owner applies a relocation plan derived without the current
+  shape version
+- **THEN** `apply` refuses with `CURATION_PLAN_SHAPE_RETIRED` and nothing is
+  written
+
+### Requirement: A step of a derived plan checks the pages it writes
+
+A step of a derived plan SHALL read each page it writes once, with a guard, and
+SHALL commit against those reads. A page whose guard fails before the commit
+SHALL be read again, with any page that started linking, at most three times. A
+step SHALL NOT check a page that only a later step writes, and SHALL NOT write
+over bytes that it did not read.
+
+#### Scenario: A save lands between a step's read and its commit
+
+- **WHEN** another session saves a linking page after a move step read it and
+  before the step commits
+- **THEN** the step reads that page again and commits with the save kept
+- **AND** every link to the moved page resolves
+
+#### Scenario: A page starts linking during a step
+
+- **WHEN** a page that links to the moved page is created while its move step
+  runs
+- **THEN** the step rewrites that page too, and its link resolves
+
+### Requirement: A derived move checks its page, its destination and its linking pages
+
+A move step of a derived plan SHALL check, when it runs, that the page is at its
+old path, that its title still gives the sealed name, that the destination is
+free under the title-occupancy rule, that each append-only linking page's
+rewrite matches its span digest and changes nothing outside those spans, and
+that the applier may write each linking page and give it the new name.
+
+#### Scenario: The destination was taken after the approval
+
+- **WHEN** another session creates a page at one move's new path after the
+  plan was approved
+- **THEN** that move is `refused-kept` with `RELOCATE_DEST_EXISTS`, its page and
+  its links keep their bytes, and the run completes with the other moves
+
+### Requirement: A held derived step stays pending
+
+A step of a derived plan SHALL be pending, with the run `executing` and
+`retry_after` in the reply, when the request budget ran out before it
+committed, when the vault or the run is busy, or when another retryable cause
+held it. A busy vault SHALL never count against the step. Another retryable
+cause that still holds 15 minutes after the step first stopped for it SHALL
+make the step `refused-kept`.
+
+#### Scenario: A burst of busy stops
+
+- **WHEN** the vault is busy at a step's commit more times than the step
+  retries a guard
+- **THEN** each stop leaves the run `executing`, and the step commits on a
+  later `resume` without being refused
+
+### Requirement: A derived step that fails its own check is refused and the run goes on
+
+A step of a derived plan SHALL be `refused-kept`, with nothing written and a
+reason, when its own check fails, when its guard fails three times, when a
+linking page cannot be decoded or fails its path guard, when a linking page is
+outside the applier's scope or may not take the new name, or when an
+append-only page does not match its span digest or started linking after the
+seal. The run SHALL go on with the next step. Any other refusal SHALL stop the
+request.
+
+#### Scenario: A refused move is listed and skipped
+
+- **WHEN** one move of a relocation is `refused-kept`
+- **THEN** `status` lists it with its reason, the run completes with the other
+  steps, and the undo and the summary skip it
+
+### Requirement: A derived move records its intent before it commits
+
+Before its commit, a move step of a derived plan SHALL write an intent record,
+in both vault modes, with each page it writes: path, before hash, after hash,
+and each rewritten link or mention as its text before and after with the text
+around it. `resume` SHALL decide from that record. When the old path holds the
+record's before hash, the move never committed: the record SHALL be voided and
+the step SHALL run again from fresh reads.
+
+#### Scenario: A kill inside a store-mode move
+
+- **WHEN** a store-mode move step is killed between its intent record and its
+  commit, inside its store transaction, or right after that transaction
+  committed, and the run is resumed
+- **THEN** the run completes with the page moved once and every link to it
+  resolving
+
+#### Scenario: A crash before the commit and a page at the new path
+
+- **WHEN** a move step was killed before its commit, and another session
+  created a page at its new path before the run was resumed
+- **THEN** the move is `refused-kept` and no link is written
+
+### Requirement: A resumed derived move finishes what landed
+
+A move landed only when the old path lacks the record's before hash and the new
+path holds one of the record's hashes or the moved page's identity, and in a
+store-mode vault the store records the move. A page at the old path then SHALL
+be left alone. In a file-mode vault `resume` SHALL finish the link rewrites from
+current bytes, finding each by its text. Any other state SHALL raise
+`CURATION_OUTCOME_UNCERTAIN` and write no link.
+
+#### Scenario: A kill after the rename
+
+- **WHEN** a file-mode move step is killed after its rename and before its link
+  batch, and the run is resumed
+- **THEN** every link to the moved page resolves and the moved page records its
+  old path once
+
+#### Scenario: A viewer created a page at the old path before the resume
+
+- **WHEN** a file-mode move step was killed after its rename, and a page was
+  created at the old path before the run was resumed
+- **THEN** the new page keeps its bytes, the links follow the moved page, and
+  the run completes
+
+### Requirement: A correction of a derived plan is bound to the field it patches
+
+A pointer `edit` and a Source project edit of a derived plan SHALL seal the
+field they patch and its sealed value, not the page hash. Each SHALL read the
+page when it runs, apply its patch only while the field holds the sealed value,
+and record the field's value before and after in its receipt. A field that
+changed SHALL make the step `refused-kept`.
+
+#### Scenario: A move rewrote the Source before its project edit
+
+- **WHEN** a move rewrites a link in a Source, and a later step of the same
+  plan edits that Source's project field
+- **THEN** the edit applies, because it is bound to its field and not to the
+  Source's bytes
+
+### Requirement: The undo of a derived correction restores only its own value
+
+The undo of a correction of a derived plan SHALL restore the field's value
+before the correction only while the field holds the value that the correction
+wrote. Otherwise that undo step SHALL be `refused-kept`, its receipt SHALL name
+the page, and the undo SHALL go on.
+
+#### Scenario: A field changed after the relocation
+
+- **WHEN** another session changes a Source's project field after the
+  relocation edited it, and the owner then undoes the relocation
+- **THEN** that Source's undo step is `refused-kept` and the field keeps the
+  other session's value
+- **AND** the other pages are moved back
+
+### Requirement: The undo of a derived move is a move back
+
+`propose-compensation` of a derived run SHALL read the steps' intent records,
+and SHALL seal its own proposer's connector ceiling and the inverse span digest
+of each append-only page that a move rewrote. Each `unmove` SHALL call the move
+leaf with `update_wikilinks` from the new path to the old path, so that every
+live link to the new path follows the page back, links added after the move
+included.
+
+#### Scenario: The undo beside later saves
+
+- **WHEN** after a relocation the moved page is edited, a new page links its new
+  path, a line is inserted above a rewritten link, a cited Source gains a key,
+  and another session saves a linking page while the undo runs
+- **THEN** every page moves back with the edit and the saves kept, the new page
+  links the old path, and the Source keeps its new key with its links and
+  project restored
+
+### Requirement: An unmove restores what its move changed where it still stands
+
+An `unmove` SHALL remove the move's lineage entry, revert the `fields` patch
+where each field still holds the patched value, and put each recorded link back
+to its form before the move where its form after the move is still found by its
+text. It SHALL rewrite an append-only page only by its undo span digest.
+
+#### Scenario: A relocation undone with nothing changed since
+
+- **WHEN** the owner undoes a relocation that nothing changed since
+- **THEN** every moved page, linking page and Source returns to its bytes
+  before the relocation
+
+### Requirement: An unmove that cannot run is refused and the undo goes on
+
+An `unmove` whose old path is taken, or past an append-only page that started
+linking the new path after the move, SHALL be `refused-kept`: the page SHALL
+stay at its new path, its links SHALL resolve there, and the undo SHALL go on.
+
+#### Scenario: An append-only page started linking the new path
+
+- **WHEN** a Source written after the relocation links one moved page by its
+  new path, and the owner undoes the relocation
+- **THEN** that page's unmove is `refused-kept` and names the Source, the Source
+  keeps its bytes, and the other pages are moved back

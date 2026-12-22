@@ -136,6 +136,8 @@ Before the split and the recheck fix, with the cache off, a 300-page vault with 
 
 With the corpus cache off, each move's preflight builds the corpus again, so the proposal grows with pages times moves. The service runs with the cache on. The test suite turns it off by default.
 
+A move step rewrites at most 25 linking pages (`REFERRERS_PER_MOVE_STEP`, D9). A generated vault measured one move step's hold of the vault boundary at that size.
+
 ## Risks
 
 - A long run now spans several requests without new approvals. The approval still binds the exact plan bytes. Each step checks the pages it writes as they are when it runs (D9), not every binding of the plan.
