@@ -73,6 +73,16 @@
         {"part": "Kelvo hose adapter", "stock": 1}
       ]
     },
+    "straps": {
+      "title": "Strap box",
+      "key": ["maker", "code"],
+      "optional_key": true,
+      "fields": {"maker": "string", "code": "string", "label": "string"},
+      "rows": [
+        {"maker": "Acme", "code": "S1", "label": "Plain strap"},
+        {"maker": "Acme", "label": "Nullvexa strap"}
+      ]
+    },
     "spares": {
       "title": "Spare list",
       "key": ["maker", "code"],

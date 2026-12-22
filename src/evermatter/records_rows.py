@@ -116,8 +116,10 @@ class Matched:
     rows: int
     words: tuple[str, ...]
     where: tuple[dict[str, Any], ...]
-    #: Whether `where` returns every one of the rows, on one page.
+    #: Whether `where` returns every one of the rows.
     whole: bool
+    #: Whether `where` can return so many other rows that these do not all stand on the first page.
+    wide: bool = False
     #: The date field that the call orders by, or None for the query's own order.
     order: str | None = None
 
@@ -296,7 +298,7 @@ def read_matching(session, collection_id: str, found: Sequence[record_words.Matc
     ready = index_migrations.ready_plan(session.connection, collection_id)
     order = None if ready is None else _order_field(manifest, ready, readable=plan.whole_fields)
     unread = len(found) - len(best)
-    matched = Matched(len(row_ids) + unread, tuple(said), *_filter_of(manifest, key_parts, records, more=unread > 0), order)
+    matched = Matched(len(row_ids) + unread, tuple(said), order=order, **_filter_of(key_parts, records, more=unread > 0))
     fields = manifest.schema.fields
     return Read(READY, manifest.title, rows=_aged(session, lookup, held, row_ids[:len(held)], whole=ages is None),
                 fields_left=fields_left, engine=True, ages=ages, dates=record_currency.date_fields(fields), matched=matched,
@@ -316,14 +318,15 @@ def _words_by_field(record: dict[str, Any], named: dict[str, bool],
     return out
 
 
-def _filter_of(manifest, key_parts: tuple[str, ...], records: Sequence[dict[str, Any]], *,
-               more: bool) -> tuple[tuple[dict[str, Any], ...], bool]:
-    """Filters that return these rows by their key, and whether one page of them holds every row that was found.
+def _filter_of(key_parts: tuple[str, ...], records: Sequence[dict[str, Any]], *, more: bool) -> dict[str, Any]:
+    """`Matched`'s filters that return these rows by their key, and what they return.
 
     The query engine searches text only in fields with a declared index, and a key names a row in every collection.
-    Each part of the key has its own filter, so a key of several parts can return more rows than were found, never
-    fewer. ``more`` says that rows were left unread.
+    Each part of the key that all these rows hold has its own filter, so a key of several parts can return more rows
+    than were found, never fewer: a filter on a part that a row lacks would lose that row. ``more`` says that rows were
+    left unread.
     """
+    key_parts = tuple(part for part in key_parts if all(record.get(part) is not None for record in records))
     values: dict[str, dict[Any, None]] = {part: {} for part in key_parts}
     room, named = NAMES_CHARS, 0
     for record in records:
@@ -335,10 +338,10 @@ def _filter_of(manifest, key_parts: tuple[str, ...], records: Sequence[dict[str,
             values[part][record[part]] = None
         named += 1
     if not key_parts or not named:
-        return (), False
+        return {"where": (), "whole": False}
     returned = math.prod(len(chosen) for chosen in values.values())
-    return tuple({"column": part, "op": "in", "value": list(chosen)} for part, chosen in values.items()), (
-        not more and named == len(records) and returned <= query_data.DEFAULT_LIMIT)
+    return {"where": tuple({"column": part, "op": "in", "value": list(chosen)} for part, chosen in values.items()),
+            "whole": not more and named == len(records), "wide": returned > query_data.DEFAULT_LIMIT}
 
 
 def with_matches(base: Read | None, matching: Read | None, *, rows: int) -> Read | None:

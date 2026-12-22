@@ -908,12 +908,16 @@ def _matched_lead(item: _Item, matched: records_rows.Matched, count: int, by: st
     read, first = item.read, min(count, matched.rows)
     assert read is not None
     checked = "They were not checked for relevance."
+    if read.reason:
+        # Its sums stand in `subject_records`, and this entry adds only the rows.
+        checked += f" {read.reason}"
     if item.reach.route == WORDS or not (read.select and read.order):
         hold = f"{_plural(matched.rows)} of {item.title} {'holds' if matched.rows == 1 else 'hold'} words of this message ({words}), {when}."
         shown = f" Showing {first}." if first < matched.rows else ""
         if item.reach.route != WORDS:
             return f"{hold}{shown} {checked} Read the whole collection with: {call}."
-        rest = ("Read them whole with" if matched.whole else "Read some of them, not all, whole with" if matched.where
+        rest = ("Read them, and perhaps others beside them, with" if matched.whole and matched.wide else
+                "Read them whole with" if matched.whole else "Read some of them, not all, whole with" if matched.where
                 else "Read the collection with")
         return f"{hold}{shown} {checked} {rest}: {call}."
     total = f"of {read.total} rows" if read.total is not None else (

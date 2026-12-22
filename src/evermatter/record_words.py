@@ -222,8 +222,15 @@ def select(words: Sequence[Word], rows: Iterable[Row], *, uncommon: Collection[s
             present = value.stems.union(*value.runs) & places.keys()
             for stem in present:
                 of_stem[stem].add(number)
-            for pair in combinations(sorted(present & few), 2):
-                of_pair.setdefault(pair, set()).add(number)
+            uncommon_at: dict[int, list[str]] = {}
+            for stem in present & few:
+                for at in places[stem]:
+                    uncommon_at.setdefault(at, []).append(stem)
+            # Two stems of one unspaced run make no pair, and such a run can hold hundreds of them.
+            for stems, later in combinations(uncommon_at.values(), 2):
+                for one in stems:
+                    for two in later:
+                        of_pair.setdefault((min(one, two), max(one, two)), set()).add(number)
             by_word = {at: stems for at in sorted({at for stem in present for at in places[stem]})
                        if (stems := shared(value, words[at]))}
             if by_word:

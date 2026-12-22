@@ -112,6 +112,15 @@ def every_part_of_a_key_is_in_the_call(world, _patch):
     assert [row["label"] for row in query(world, entry)] == ["Quandrel strap"], entry["summary"]
 
 
+@check()
+def a_row_that_lacks_a_part_of_its_key_is_served_with_a_call_that_returns_it(world, _patch):
+    packet, _cuts = recalled(world, "where is the nullvexa?")
+    entry = entry_of(packet, "straps")
+    assert "Nullvexa strap" in [row.get("label") for row in query(world, entry)], entry["summary"]
+    beside, _cuts = recalled(world, "tool loans: where is the nullvexa?", reached("loans"))
+    assert entry_of(beside, "loans")["rows"] and entry_of(beside, "straps")["rows"]
+
+
 @check("where is the quandrel?", "is there a tamsin at the back?")
 def a_row_says_how_many_of_its_fields_are_left_out(world, _patch, turn):
     # The second turn finds the row by a field that the row would not show otherwise. It takes another field's place.
@@ -127,7 +136,9 @@ def a_row_is_shown_beside_sums_that_stand_above(world, monkeypatch):
     packet, cuts = recalled(world, CABLE)
     assert entry_of(packet, "gear")["rows"] and "could not read them" not in packet["user_summary"]
     named, cuts = recalled(world, "workshop gear: " + CABLE, reached("gear"))
-    assert entry_of(named, "gear")["matched"]["rows"] == 3 and not cuts, "the sums above answer for the collection"
+    entry = entry_of(named, "gear")
+    assert entry["matched"]["rows"] == 3 and not cuts, "the sums above answer for the collection"
+    assert "Its sums are served in subject_records above." in entry["summary"]
 
 
 @check()
@@ -285,6 +296,16 @@ def test_the_call_names_as_many_rows_as_fit_and_says_when_some_are_left_out(worl
         few = records_rows.read_matching(session, identity("gear"), found[:7], words, rows=5).matched
     assert some.rows == 60 and not some.whole and len("".join(some.where[0]["value"])) <= records_rows.NAMES_CHARS
     assert few.rows == 7 and few.whole and len(few.where[0]["value"]) == 7
+
+
+def test_a_call_that_can_return_more_than_a_page_says_so():
+    def filters(count, **left_out):
+        records = [{"maker": f"M{n}", "code": n, **left_out} for n in range(count)]
+        return records_rows._filter_of(("maker", "code"), records, more=False)
+
+    assert filters(10)["whole"] and not filters(10)["wide"] and filters(11)["wide"]
+    assert [each["column"] for each in filters(3, code=None)["where"]] == ["maker"]
+    assert filters(3, maker=None, code=None) == {"where": (), "whole": False}
 
 
 def test_a_text_field_that_refers_to_another_row_is_not_indexed():

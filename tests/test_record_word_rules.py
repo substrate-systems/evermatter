@@ -20,7 +20,7 @@ def world() -> tuple[list[rules.Row], dict[tuple[str, int], str]]:
             values = [rules.value_of(text, names_row=field in spec["key"]) for field, text in item.items()
                       if spec["fields"][field] == "string"]
             rows.append(rules.Row(name, number, 1, tuple(value for value in values if value)))
-            keys[name, number] = " · ".join(str(item[field]) for field in spec["key"])
+            keys[name, number] = " · ".join(str(item[field]) for field in spec["key"] if field in item)
     return rows, keys
 
 

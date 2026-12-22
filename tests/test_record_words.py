@@ -38,7 +38,7 @@ def manifest(name: str, spec: dict) -> str:
     fields = ""
     for field, kind in spec["fields"].items():
         shape = f"enum, enum: [{', '.join(kind[5:].split(','))}]" if kind.startswith("enum:") else kind
-        fields += f"    {field}: {{type: {shape}{', required: true' if field in spec['key'] else ''}}}\n"
+        fields += f"    {field}: {{type: {shape}{', required: true' if field in spec['key'] and not spec.get('optional_key') else ''}}}\n"
     order = f"indexes:\n  newest:\n    keys: [{{field: {spec['order']}}}]\n" if "order" in spec else ""
     return (f"---\ntype: collection\nexomem_id: {identity(name)}\ntitle: {spec['title']}\nsemantic_profile: records\n"
             "collection_version: 1\nschema_version: 1\nlifecycle: active\nview_mode: summary\n"
