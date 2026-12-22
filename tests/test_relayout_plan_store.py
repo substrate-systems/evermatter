@@ -51,6 +51,7 @@ from evermatter import __main__ as cli
 from evermatter import (
     commands,
     extraction_parts,
+    find,
     layout,
     memory_refs,
     records,
@@ -64,7 +65,16 @@ from evermatter.collection_store import admission, authority, capability, connec
 from evermatter.collection_store.connection import store_path
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.relayout import journal, plan, preflight, store_change, verify
-from evermatter.vault_store import derivation, mode, ownership, projector, read, write
+from evermatter.vault_store import (
+    derivation,
+    mode,
+    ownership,
+    projector,
+    read,
+    relationship_files,
+    relationships,
+    write,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -1173,3 +1183,132 @@ def test_relayout_cli_reverts_a_pending_forward_move(stored, tmp_path, monkeypat
     assert result["backup"] == str(reverse_backup)
     assert journal.load(stored) is None
     assert (stored / ALPHA).is_file()
+
+
+CLIP = f"{KB}/Evidence/Video/clip.mp4.md"
+CLIP_FRAME = f"{KB}/Evidence/Video/clip.mp4.frames/scene-001.jpg.md"
+
+
+def _relate_observations(root: Path, variant: str) -> None:
+    """A store-mode vault with a stored relationship, so its projected pages carry the managed relationships block.
+
+    "classed" puts a sensitivity class under a class scope on one end. "frame" adds a classed video page with a
+    relationship of its own, and a frame that inherits from it and has one too.
+    """
+    alpha = (root / ALPHA).read_text()
+    if variant == "classed":
+        alpha = alpha.replace("type: note\n", "type: note\nsensitivity: [health]\n")
+    (root / ALPHA).write_text(alpha + "\n- [rule] Check the tide. ^tide\n")
+    (root / BETA).write_text((root / BETA).read_text() + "\n- [rule] Light the lamp. ^lamp\n")
+    identities = [
+        relationships.UnitIdentity("tide-id", ALPHA, "tide"), relationships.UnitIdentity("lamp-id", BETA, "lamp"),
+    ]
+    added = [relationships.Relationship("link-id", "tide-id", "supports", "lamp-id")]
+    if variant == "frame":
+        (root / CLIP_FRAME).parent.mkdir(parents=True)
+        (root / CLIP.removesuffix(".md")).write_bytes(b"not a real video")
+        (root / CLIP).write_text(
+            "---\ntitle: Clip\ntype: source\nsensitivity: [health]\n---\n\nA clip.\n\n- [rule] Watch it. ^watch\n"
+        )
+        (root / CLIP_FRAME).write_text(
+            f"---\ntitle: Frame\ntype: source\nparent_media: {CLIP.removesuffix('.md')}\n---\n\nA frame.\n\n"
+            "- [rule] Seen. ^seen\n"
+        )
+        identities += [
+            relationships.UnitIdentity("watch-id", CLIP, "watch"),
+            relationships.UnitIdentity("seen-id", CLIP_FRAME, "seen"),
+        ]
+        added += [
+            relationships.Relationship("watch-link", "watch-id", "supports", "lamp-id"),
+            relationships.Relationship("seen-link", "seen-id", "supports", "lamp-id"),
+        ]
+    if variant != "plain":
+        restrict_external(root, 'sensitivity: ["health"]')
+    build_indexes(root)
+    assert migrate_apply(root) == 0
+
+    def relate(_session, _token, owner):
+        settle_generated_collection(root, owner)
+        write.commit(owner, write.StoreChange(
+            write.Origin.GOVERNED, "Connect the observations.",
+            relationship_change=relationships.Change(actor="owner", identities=tuple(identities), added=tuple(added)),
+        ))
+        assert not projector.drain(root, owner)
+        assert not derivation.drain(root, owner).failed
+        return {"status": "ready"}
+
+    with library_scope():
+        assert admission.store_mode_route(root, "relayout", relate)["status"] == "ready"
+
+
+def _relayout_flags(root: Path, tmp_path: Path, capsys) -> list[str]:
+    """Apply a relayout of `root`, approving the plan's repoints of append-only pages, and return the CLI flags."""
+    backup = tmp_path / "before relationships.sqlite3"
+    with read.snapshot(root) as snapshot, closing(sqlite3.connect(backup)) as saved:
+        snapshot.connection.backup(saved)
+    capsys.readouterr()
+    digest = planned(capsys, root).get("preview_digest")
+    flags = ["store-mode", "relayout", "--vault", str(root), "--backup", str(backup)]
+    approval = ["--preview-digest", digest] if digest else []
+    assert cli.main([*flags, "--apply", "--why", "Move the generated vault", *approval]) == 0, capsys.readouterr().err
+    capsys.readouterr()
+    return flags
+
+
+def _supporting(root: Path) -> list[str]:
+    with library_scope():
+        return sorted(hit.path for hit in find.find(root, query="", relations=["supports"], limit=15))
+
+
+def _stored_edges(root: Path) -> list[tuple[str, str, str]]:
+    with closing(connection.open_reader(store_path(root), governed=False)) as store:
+        return sorted(store.execute(
+            "SELECT edge_key, source_path, json_extract(metadata, '$.bound_target_path') FROM graph_edges "
+            "WHERE edge_key LIKE 'stored:%'"
+        ).fetchall())
+
+
+@pytest.mark.timeout(140)
+@pytest.mark.parametrize("variant", ["plain", "classed", "frame"])
+def test_a_relayout_keeps_stored_relationships_answering_and_verifies(vault, tmp_path, monkeypatch, capsys, variant):  # noqa: F811
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    _relate_observations(vault, variant)
+    # A search answers for a frame through its video, so the frame is not listed itself.
+    answered = _supporting(vault)
+    assert answered == sorted([ALPHA, BETA, *([CLIP] if variant == "frame" else [])])
+
+    flags = _relayout_flags(vault, tmp_path, capsys)
+
+    assert relationship_files.strip_block((vault / "Alpha.md").read_bytes()) != (vault / "Alpha.md").read_bytes()
+    assert _supporting(vault) == sorted(path.removeprefix(f"{KB}/").removeprefix("Notes/") for path in answered)
+    edges = _stored_edges(vault)
+    links = ["stored:link-id", *(["stored:seen-link", "stored:watch-link"] if variant == "frame" else [])]
+    assert [(key, target) for key, _source, target in edges] == [(key, "Beta.md") for key in links]
+    # Under the paths that the move gave them; it also renames the frame after its title.
+    assert edges[0][1] == "Alpha.md" and all((vault / source).is_file() for _key, source, _target in edges)
+    assert cli.main([*flags, "--verify"]) == 0, capsys.readouterr().err
+    assert json.loads(capsys.readouterr().out)["status"] == "verified"
+
+
+@pytest.mark.timeout(140)
+@pytest.mark.parametrize(("refusal", "damage"), [
+    ('"table":"scope_set_queue"', "INSERT INTO scope_set_queue(path) VALUES ('Alpha.md')"),
+    ('"table":"page_scope_set"',
+     "UPDATE page_scope_set SET state = 'unresolved', scope_set_id = NULL WHERE path = 'Alpha.md'"),
+    ('"table":"graph_edges"', "UPDATE graph_edges SET metadata = json_set(metadata, '$.bound_target_path', 'Gone.md') "
+                              "WHERE edge_key = 'stored:link-id'"),
+    # The comparison of the graph's identities with the backup meets this one first.
+    ("RELAYOUT_GRAPH_CHANGED", "DELETE FROM graph_edges WHERE edge_key = 'stored:link-id'"),
+], ids=["a queue entry", "a scope row", "a stored edge's target", "a lost stored edge"])
+def test_the_relayout_verify_of_block_pages_still_refuses_a_wrong_row(
+    vault, tmp_path, monkeypatch, capsys, refusal, damage,  # noqa: F811
+):
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    _relate_observations(vault, "plain")
+    flags = _relayout_flags(vault, tmp_path, capsys)
+    with connection.open_writer(store_path(vault), lease_check=lambda: True) as handle, handle.transaction() as tx:
+        assert tx.execute(damage).rowcount == 1
+
+    assert cli.main([*flags, "--verify"]) == 1
+    error = capsys.readouterr().err
+    assert refusal in error, error

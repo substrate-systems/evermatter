@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from .. import epistemic_graph, held_fs, layout, memory_refs, relayout_record
 from ..cli_ops import OpError
 from ..collection_store import chain, connection
-from ..vault_store import projector, read
+from ..vault_store import projector, read, relationship_files
 from ..vault_store import verify as store_verify
 from . import collection_move, disclosure, journal, part_move, preflight, repoint, reverse_links
 from .inventory import BATCH_BYTES, BATCH_PAGES
@@ -226,6 +226,22 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
 DERIVATION_PREFIX = ".evermatter-relayout-verify-"
 
 
+def _pages_under_a_block(root: Path) -> dict[str, bytes]:
+    """The stored bytes of each page whose projected file is that page with the managed relationships block after it.
+
+    A file that differs from its page in anything but that block is not listed, so its rows are compared as the file
+    derives them.
+    """
+    with read.snapshot(root) as view:
+        shown = [path for (path,) in view.connection.execute(
+            "SELECT path FROM store_manifest WHERE canonical_sha256 <> sha256 ORDER BY path"
+        )]
+        return {
+            path: body for path, body in view.iter_bodies(shown)
+            if relationship_files.strip_block((root / path).read_bytes()) == body
+        }
+
+
 def compare_derivation(
     root: Path, pending: journal.Pending, work: Path, *, expected_revision: int | None = None,
     expected_collection_head: tuple[int, str | None] | None = None,
@@ -248,6 +264,10 @@ def compare_derivation(
             with read.request_snapshot(root):
                 _, policy, _ = disclosure.read_policy(root)
                 store_verify.derive_expected(root, expected)
+            if blocks := _pages_under_a_block(root):
+                store_verify.rederive_expected(
+                    root, expected, connection.store_path(root), list(blocks), stored_bytes=blocks,
+                )
             conn, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
             with closing(conn):
                 conn.execute("ATTACH DATABASE ? AS expected", (f"{expected.as_uri()}?mode=ro",))

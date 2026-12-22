@@ -260,20 +260,17 @@ def _derive_without_projected_blocks(
 ) -> None:
     """Replace affected projections on both sides using the same pinned canonical pages."""
     (filename,) = staged.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()
-    with closing(sqlite3.connect(expected, isolation_level=None, uri=True)) as comparison:
-        comparison.execute("ATTACH DATABASE ? AS canonical", (Path(filename).as_uri() + "?mode=ro",))
-        comparison.execute("CREATE TEMP VIEW store_pages AS SELECT * FROM canonical.store_pages")
-        for target in (staged, comparison):
-            target.execute("BEGIN IMMEDIATE" if target is staged else "BEGIN")
-            try:
-                # Lineage waits for the install, which derives it over every stored page and queues each
-                # page that holds a class. Here only the staged side has its tables, so its queue entries
-                # would be ones that the proof's side cannot derive.
-                derive.rederive_pages(target, root, paths, include_relationships=False, include_lineage=False)
-                target.execute("COMMIT")
-            except BaseException:
-                target.execute("ROLLBACK")
-                raise
+    staged.execute("BEGIN IMMEDIATE")
+    try:
+        # Lineage waits for the install, which derives it over every stored page and queues each page that holds a
+        # class. Here only the staged side has its tables, so its queue entries would be ones that the proof's side
+        # cannot derive.
+        derive.rederive_pages(staged, root, paths, include_relationships=False, include_lineage=False)
+        staged.execute("COMMIT")
+    except BaseException:
+        staged.execute("ROLLBACK")
+        raise
+    verify.rederive_expected(root, expected, Path(filename), paths)
 
 
 def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revision: int) -> None:

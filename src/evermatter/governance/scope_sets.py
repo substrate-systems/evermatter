@@ -323,13 +323,14 @@ def prune(conn: sqlite3.Connection) -> None:
     )
 
 
-def derive_files(root: Path, conn: sqlite3.Connection) -> None:
+def derive_files(root: Path, conn: sqlite3.Connection, *, stored_bytes: Mapping[str, bytes] | None = None) -> None:
     """Migration and verification derive the rows of the owned files after `page_admission.derive_files`.
 
     A plain page takes the facts that table holds; any other page is read and parsed, because a part
     or a frame reads its parent and a named exception is decided from the bytes. Every row is derived
     against the facts as they stand, so nothing is queued. Without a basis, or under a blocked policy,
-    no row can be written and the pass derives them all later.
+    no row can be written and the pass derives them all later. ``stored_bytes`` gives the bytes
+    of the pages whose file is not the stored page, and is read in their place.
     """
     basis = current_basis(root)
     if basis is None or basis.blocked:
@@ -342,7 +343,7 @@ def derive_files(root: Path, conn: sqlite3.Connection) -> None:
         if simple and version == page_admission.FACTS_VERSION:
             refresh_from_facts(conn, root, path, sha256, subject, basis)
             continue
-        raw = (root / path).read_bytes()
+        raw = stored_bytes[path] if stored_bytes and path in stored_bytes else (root / path).read_bytes()
         refresh_row(conn, root, path, raw, parsed_page(root, path, raw), basis)
 
 

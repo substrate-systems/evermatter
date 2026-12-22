@@ -30,6 +30,17 @@ def rekey(conn: Connection, paths: Mapping[str, str], destination: Managed) -> N
         _update_path(conn, "store_derivation_queue", "path")
 
 
+def stored_relationship_sources(conn: Connection) -> list[str]:
+    """The pages whose graph rows project a stored relationship.
+
+    Such a row names its target's path and both pages' references inside it, which only its source's derivation
+    writes, so a relayout derives these pages again.
+    """
+    return [path for (path,) in conn.execute(
+        "SELECT DISTINCT source_path FROM graph_edges WHERE edge_key >= 'stored:' AND edge_key < 'stored;'"
+    )]
+
+
 def record_projection_mtimes(conn: Connection, revision: int) -> None:
     """Settle the catalogue timestamps for pages projected at the relayout revision."""
     # A byte-identical rename can retain a catalogue row derived before the source file finished projecting.
@@ -283,7 +294,8 @@ def _rekey_edges(conn: Connection, generations: Mapping[str, str], paths: Mappin
                     if target in paths:
                         internal["target_path"] = paths[target]
                 evidence = json.dumps(document, ensure_ascii=False, sort_keys=True)
-            key = epistemic_graph._edge_key(src, dst, relation, origin, path, anchor)
+            # A stored relationship's edge is keyed by the relationship, not by its ends.
+            key = old_key if old_key.startswith("stored:") else epistemic_graph._edge_key(src, dst, relation, origin, path, anchor)
             yield old_key, key, path, src, dst, page, metadata, evidence
 
     conn.executemany("INSERT INTO relayout_edges VALUES (?, ?, ?, ?, ?, ?, ?, ?)", updates())
