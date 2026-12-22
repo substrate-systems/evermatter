@@ -1446,3 +1446,118 @@ def test_a_step_refused_elsewhere_whose_leaf_committed_is_recorded_by_the_next_r
     assert "Reworded." in (vault / rel).read_text(encoding="utf-8")
     receipts = curation.CurationStore(vault)._receipt_records(proposed["run_id"])
     assert [receipt["outcome"] for receipt in receipts] == ["failed", "recovered-committed"]
+
+
+def _move_a_shared_file_during_commit(monkeypatch: pytest.MonkeyPatch, vault: Path, *, times: int):
+    """Make the first `times` commits lose a race on a shared file that is not the page.
+
+    Each commit depends on one more page that the write read but does not change, and that
+    page changes before the batch rechecks its guards. Returns the identity
+    (request id, command, receipt) of every commit attempt.
+    """
+    from dataclasses import replace
+
+    shared = vault / "Knowledge Base" / "shared-input.md"
+    shared.write_text("first\n", encoding="utf-8")
+    identities: list[tuple[str, str, str] | None] = []
+    real_commit = semantic_writes._commit_existing_locked
+
+    def racing_commit(root, *args, preflight, **kwargs):
+        identities.append(writer_lease._ACTIVE_MUTATION_TRACE.get())
+        _, guard = vault_module.read_guarded_text(root, shared)
+        if len(identities) <= times:
+            shared.write_text(f"moved {len(identities)}\n", encoding="utf-8")
+        depends = replace(preflight, read_dependency_guards=(*preflight.read_dependency_guards, guard))
+        return real_commit(root, *args, preflight=depends, **kwargs)
+
+    monkeypatch.setattr(semantic_writes, "_commit_existing_locked", racing_commit)
+    return identities
+
+
+def test_a_write_that_lost_a_race_on_a_shared_file_commits_once_under_its_own_request(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared file moves during the commit and the page holds: the server runs the write again.
+
+    The caller sees one success. Both attempts carry the same request id and receipt, so the
+    write commits once, and a resend with the same key replays instead of writing again.
+    """
+    manager = _standalone_manager(vault.parent / "state")
+    rel = "Knowledge Base/Notes/Insights/shared-race.md"
+    page = _write_existing_page(vault, rel, page_id="00000000-0000-4000-8000-0000000000e2")
+    identities = _move_a_shared_file_during_commit(monkeypatch, vault, times=1)
+    kwargs = {
+        "path": rel,
+        "why": "shared race marker",
+        "new_body": "After.",
+        "expected_hash": content_hash(page.read_text(encoding="utf-8")),
+    }
+
+    def run():
+        return manager.invoke(_edit_memory_command(), (vault,), kwargs, idempotency_key="shared-race-key")
+
+    outcome = run()
+
+    assert outcome.get("committed", True) is not False
+    assert len(identities) == 2
+    assert identities[0] is not None and identities[0] == identities[1]
+    assert "After." in page.read_text(encoding="utf-8")
+    log = (vault / "Knowledge Base" / "log.md").read_text(encoding="utf-8")
+    assert log.count("shared race marker") == 1
+    assert run() == {**outcome, "replayed": True}
+    assert len(identities) == 2
+
+
+def test_a_shared_file_that_keeps_moving_is_refused_as_busy_after_two_reruns(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another writer that wins every race ends the write after three attempts, with nothing written."""
+    manager = _standalone_manager(vault.parent / "state")
+    rel = "Knowledge Base/Notes/Insights/shared-race-lost.md"
+    page = _write_existing_page(vault, rel, page_id="00000000-0000-4000-8000-0000000000e3")
+    before = page.read_text(encoding="utf-8")
+    identities = _move_a_shared_file_during_commit(monkeypatch, vault, times=10)
+
+    with pytest.raises(OpError) as refused:
+        manager.invoke(
+            _edit_memory_command(),
+            (vault,),
+            {"path": rel, "why": "lost race", "new_body": "After.", "expected_hash": content_hash(before)},
+            idempotency_key="shared-race-lost-key",
+        )
+
+    assert refused.value.code == "MUTATION_BUSY"
+    assert refused.value.details["cause"] == "auxiliary_changed"
+    assert len(identities) == 3
+    assert page.read_text(encoding="utf-8") == before
+
+
+def test_a_page_that_changed_with_a_shared_file_keeps_its_staleness_refusal(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the page itself moved too, a re-run would apply the edit to text the caller never saw."""
+    manager = _standalone_manager(vault.parent / "state")
+    rel = "Knowledge Base/Notes/Insights/shared-race-page.md"
+    page = _write_existing_page(vault, rel, page_id="00000000-0000-4000-8000-0000000000e4")
+    kwargs = {
+        "path": rel,
+        "why": "page race",
+        "new_body": "Mine.",
+        "expected_hash": content_hash(page.read_text(encoding="utf-8")),
+    }
+    identities = _move_a_shared_file_during_commit(monkeypatch, vault, times=1)
+    racing_commit = semantic_writes._commit_existing_locked
+
+    def page_moves_too(*args, **kwargs):
+        page.write_text(page.read_text(encoding="utf-8").replace("Before.", "Theirs."), encoding="utf-8")
+        return racing_commit(*args, **kwargs)
+
+    monkeypatch.setattr(semantic_writes, "_commit_existing_locked", page_moves_too)
+
+    with pytest.raises(Exception) as refused:  # noqa: B017 - the tool layer chooses the error type
+        manager.invoke(_edit_memory_command(), (vault,), kwargs, idempotency_key="shared-race-page-key")
+
+    assert "STALE_SEMANTIC_WRITE" in str(getattr(refused.value, "code", "")) + str(refused.value)
+    assert len(identities) == 1
+    assert "Theirs." in page.read_text(encoding="utf-8")
+    assert "Mine." not in page.read_text(encoding="utf-8")

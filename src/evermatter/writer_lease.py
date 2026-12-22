@@ -684,19 +684,30 @@ def _moved_planned_write(error: BaseException) -> bool:
     Tool layers wrap the raw signal (`AuxiliaryGuardMoved`,
     `RawEnumerationMoved`) in their own error types (`NoteError`,
     `SemanticWriteError`) before it reaches the lease; the chain still carries
-    it, and only these two markers ever name the absorbable pre-commit race —
-    never a guard on the write's own basis."""
+    it, and only these markers ever name the absorbable pre-commit race —
+    never a guard on the page the write changes."""
     from .relation_review import AuxiliaryGuardMoved
+    from .semantic_writes import SharedFileMoved
     from .source_capture import RawEnumerationMoved
 
+    return _in_cause_chain(error, (AuxiliaryGuardMoved, RawEnumerationMoved, SharedFileMoved))
+
+
+def _in_cause_chain(error: BaseException, kinds: tuple[type[BaseException], ...]) -> bool:
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, (AuxiliaryGuardMoved, RawEnumerationMoved)):
+        if isinstance(current, kinds):
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+#: How many times one request runs a write again after a shared file moved during its commit.
+#: The race is a single collision, so a third one means another writer keeps winning; the
+#: write is then refused as busy and its save is kept.
+_SHARED_FILE_RERUNS = 2
 
 
 def _with_post_terminal_fanout_acknowledgement(
@@ -9545,6 +9556,7 @@ class LeaseManager:
         # The last refusal this write absorbed: a wait that runs out in line
         # still names the holder that kept it waiting.
         last_busy: OpError | None = None
+        shared_file_reruns = 0
 
         def holderless_busy() -> OpError:
             return _mutation_busy(None, wait_ms=wait.waited_ms())
@@ -9609,6 +9621,12 @@ class LeaseManager:
                 except OpError as error:
                     if not absorbable(error):
                         raise
+                    from .semantic_writes import SharedFileMoved
+
+                    if _in_cause_chain(error, (SharedFileMoved,)):
+                        shared_file_reruns += 1
+                        if shared_file_reruns > _SHARED_FILE_RERUNS:
+                            raise refuse(error, "auxiliary_changed", error.remediation) from None
                     holder = error.details.get("holder")
                     if isinstance(holder, Mapping) and holder.get("overdue") is True:
                         raise refuse(

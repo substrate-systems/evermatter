@@ -1669,6 +1669,33 @@ def _origin_commit_guards(
         raise SemanticWriteError(error.code, error.reason) from error
 
 
+class SharedFileMoved(SemanticWriteError):
+    """`STALE_SEMANTIC_WRITE` that proves only a shared file moved: the batch wrote nothing and the page held.
+
+    The writer runs such a write again under the same request (`writer_lease._moved_planned_write`).
+    """
+
+
+def _refuse_shared_file_moved(
+    root: Path,
+    own: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...],
+    shared: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...],
+    error: vault.PathGuardError,
+) -> None:
+    """Raise `SharedFileMoved` for a refused batch when its own page held and a shared guard moved.
+
+    Both checks need positive evidence: a refusal with no moved guard (a full disk, a read-only
+    folder) is no race, and a page that changed must keep its refusal, since a re-run would
+    apply the caller's change to text the caller never saw.
+    """
+    if vault.any_guard_changed(root, own) or not vault.any_guard_changed(root, shared):
+        return
+    raise SharedFileMoved(
+        "STALE_SEMANTIC_WRITE",
+        "a concurrent write updated a shared auxiliary during commit; retry the operation",
+    ) from error
+
+
 def _recheck_origin_guards(root: Path, guards: tuple[vault.PathGuard, ...]) -> None:
     try:
         vault.recheck_path_guards(root, guards)
@@ -3176,17 +3203,18 @@ def _commit_existing_locked(
     except vault.PathGuardError as error:
         _recheck_origin_guards(root, origin_guards)
         if error.code != "PATH_VARIANT_EXISTS":
+            shared = (
+                *required_guards,
+                *preflight.read_dependency_guards,
+                *source_guards,
+                *relationship_guards,
+            )
             vault.refuse_busy_if_planned_write_moved(
                 root,
-                (
-                    preflight.primary_guard,
-                    *required_guards,
-                    *origin_guards,
-                    *preflight.read_dependency_guards,
-                    *source_guards,
-                ),
+                (preflight.primary_guard, *shared, *origin_guards),
                 (write for write in writes if write is not primary_write),
             )
+            _refuse_shared_file_moved(root, (preflight.primary_guard,), shared, error)
         raise
     try:
         catalog_publication.publish_markdown_batch(catalog_target)
@@ -7081,6 +7109,12 @@ def _commit_structural(
                 "STALE_VOCABULARY_BINDING",
                 "domain vocabulary changed during commit; validate a fresh draft",
             ) from error
+        _refuse_shared_file_moved(
+            root,
+            tuple(write.guard for write in primary_writes if write.guard is not None),
+            closure_guards,
+            error,
+        )
         raise SemanticWriteError(
             "STALE_SEMANTIC_WRITE",
             "a concurrent write updated a shared auxiliary during commit; retry the operation",
