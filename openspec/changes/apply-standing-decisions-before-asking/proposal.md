@@ -2,7 +2,7 @@
 
 A person states a decision once, such as "MapLibre is the only map renderer; Leaflet is removed". Later, an agent building a map layer asks the person to choose between MapLibre and Leaflet. Memory held the answer, but it did not reach the agent when it built the question. The person then has to restate a decision that memory already keeps.
 
-A `PreToolUse` check on `AskUserQuestion` was built and then withdrawn: it failed the pre-registered bar of task 3.3, with 10 wrong fires in 10 open-question runs, because it fired on term overlap. What remains is the instruction to recall before asking, and the session-start follow-ups.
+A `PreToolUse` check on `AskUserQuestion` was built and then withdrawn: it failed the pre-registered bar of task 3.3, because it fired on term overlap and so on questions that no decision settled. What remains is the instruction to recall before asking, and the session-start follow-ups.
 
 Four things have to hold for the decision to reach the agent at that moment:
 
