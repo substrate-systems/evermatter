@@ -25,6 +25,7 @@ from evermatter import (
     episode_capture,
     epistemic_graph,
     find,
+    find_corpus,
     find_types,
     freshness,
     lexstore,
@@ -191,6 +192,18 @@ def test_a_title_that_both_pages_have_names_the_one_that_speaks(vault, source_sc
     new = _replace(vault, source_schema, old)
     assert page_names.resolve_page(vault, "Odile and dinner") == new
     assert commands.op_read_memory(vault, "Odile and dinner")["path"] == new
+
+
+def test_a_replaced_page_that_did_not_change_is_read_once(vault, source_schema, monkeypatch):
+    """Catches a request that reads every replaced page again, so that each thing forgotten makes all of them slower."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    _replace(vault, source_schema, old)
+    assert source_corrections.silence(vault).covers(old.path)
+    source_corrections._HELD_IDS.clear()
+    read, get = [], find_corpus.CACHE.get
+    monkeypatch.setattr(find_corpus.CACHE, "get", lambda path, root: read.append(path) or get(path, root))
+    assert [source_corrections.silence(vault).covers(old.path) for _ in range(3)] == [True] * 3
+    assert read == [vault / old.path]
 
 
 def test_upkeep_offers_no_work_on_a_replaced_source_and_still_serves_the_owner(vault, source_schema):

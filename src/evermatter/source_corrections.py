@@ -319,6 +319,8 @@ NOTHING_REPLACED = Silence()
 _SETTLED_AFTER_NS = 2_000_000_000
 _REPLACED: dict[Path, tuple[tuple[int, int, int], frozenset[str]]] = {}
 _SILENCE: dict[Path, Silence] = {}
+#: The id that a file held when `_identity_at` last read it, with the file's signature then.
+_HELD_IDS: dict[Path, tuple[tuple[int, int, int], str | None]] = {}
 _REQUEST: ContextVar[dict[Path, Silence] | None] = ContextVar("evermatter_replaced_sources", default=None)
 
 
@@ -403,19 +405,38 @@ def _owners(root: Path, identities: frozenset[str]) -> dict[str, tuple[str, ...]
     owners = memory_refs.owners_by_id_without_walk(root, identities)
     if owners is not None:
         return owners
-    from . import find_corpus, readiness
+    from . import readiness
 
     last = _SILENCE.get(root, NOTHING_REPLACED).pages
     placed: dict[str, tuple[str, ...]] = {}
     for path in {*last, *memory_refs.recorded_owner_paths(root, identities)}:
-        page = find_corpus.CACHE.get(root / path, root)
-        identity = memory_refs.read_identity(page.frontmatter).id if page is not None else None
-        if identity in identities:
+        if (identity := _identity_at(root, path)) in identities and identity is not None:
             placed[identity] = *placed.get(identity, ()), path
     unplaced = identities - placed.keys()
     if unplaced and not readiness.runtime_managed():
         placed.update(memory_refs.paths_for_ids_read_only(root, unplaced, serve_stale=True))
     return placed
+
+
+def _identity_at(root: Path, path: str) -> str | None:
+    """The id of the page at `path`. A file that did not change since the last call is not read again."""
+    from . import find_corpus, freshness
+    from .vault_store import mode
+
+    target, signature = root / path, None
+    if not mode.store_mode_for_reads(root):
+        try:
+            signature = freshness.stat_signature(target)
+        except OSError:
+            return None
+        held = _HELD_IDS.get(target)
+        if held is not None and held[0] == signature:
+            return held[1]
+    page = find_corpus.CACHE.get(target, root)
+    identity = memory_refs.read_identity(page.frontmatter).id if page is not None else None
+    if signature is not None:
+        _HELD_IDS[target] = signature, identity
+    return identity
 
 
 def _folders_of(pages: Iterable[str]) -> frozenset[str]:
