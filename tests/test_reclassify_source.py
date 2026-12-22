@@ -1295,18 +1295,26 @@ def test_a_domain_is_corrected_without_touching_the_kind(
 ])
 def test_a_corrected_domain_moves_in_the_topics_too_and_a_revert_moves_it_back(
     vault: Path, source_schema: schema_module.SourceSchema,
-    captured_in: str | None, topics: list[str] | None, corrected: list[str], reverted: list[str],
+    captured_in: str | None, topics: list[str] | None, corrected: list[str],
+    reverted: list[str],
 ) -> None:
-    """The settings that read a page's domains from `topics` kept the domain that the person had corrected."""
-    captured = _capture(vault, source_schema, title="Kelp survey", source_type="research-report", domain=captured_in)
+    """The settings that read a page's domains from `topics` kept the domain that was corrected."""
+    captured = _capture(
+        vault, source_schema, title="Kelp survey", source_type="research-report",
+        domain=captured_in,
+    )
     page = vault / captured.path
     if topics is not None:
-        lines = [line for line in page.read_text(encoding="utf-8").splitlines(keepends=True) if not line.startswith("topics:")]
+        text = page.read_text(encoding="utf-8").splitlines(keepends=True)
+        lines = [line for line in text if not line.startswith("topics:")]
         if topics:
             lines.insert(1, f"topics: [{', '.join(topics)}]\n")
         page.write_text("".join(lines), encoding="utf-8")
 
-    result = rc.reclassify(vault, path=captured.path, domain="marine-biology", reason="the survey, not the trip", today=TODAY)
+    result = rc.reclassify(
+        vault, path=captured.path, domain="marine-biology", reason="the survey, not the trip",
+        today=TODAY,
+    )
     assert (_front(vault, result.new_path).get("topics") or []) == corrected
 
     undone = rc.revert(vault, path=result.new_path, reason="the trip after all", today=TODAY)

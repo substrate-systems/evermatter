@@ -393,15 +393,18 @@ def _classification_events(
 
 
 def _corrected_topics(front: Mapping[str, Any], domain: str | None) -> list[str] | None:
-    """The page's topics once its domain is `domain`; None when they stay as they are, empty when none is left.
+    """The page's topics once its domain is `domain`, or None when they stay as they are.
 
-    Capture writes a Source's domain in `domain` and in `topics`, and the capture and recall settings read `topics`.
-    So a correction moves the domain in both. A page whose topics never held its domain, as one captured before
-    `topics` was written, keeps them, and every other topic on the page stays.
+    Capture writes a Source's domain in `domain` and in `topics`, and the capture and recall
+    settings read `topics`, so a correction moves the domain in both. A page whose topics never
+    held its domain, as one captured before `topics` was written, keeps them, and every other
+    topic on the page stays. An empty list means that no topic is left.
     """
     recorded = _recorded(front, "domain")
     stated = front.get("topics")
-    topics = [stated] if isinstance(stated, str) and stated else list(stated) if isinstance(stated, list) else []
+    if isinstance(stated, str) and stated:
+        stated = [stated]
+    topics = list(stated) if isinstance(stated, list) else []
     if domain == recorded or (recorded is None and "domain" in front):
         return None
     if recorded is None:
@@ -423,7 +426,7 @@ def _rewrite_classification(
     pointer: Mapping[str, str | None] | None = None,
     lineage: Callable[[str], str] | None = None,
 ) -> str:
-    """Return `text` with only the classification and record fields changed, and the domain's entry in `topics`.
+    """Return `text` with only the classification and record fields and the domain's topic changed.
 
     Each field is patched where the YAML parser places it, so every other byte
     of the page is kept, and the body is proven unchanged before anything is
