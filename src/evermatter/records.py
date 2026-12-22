@@ -2091,39 +2091,61 @@ def _validate_append_body(manifest, body) -> None:
 
 
 def file_save_value_refusal(root, manifest, action, arguments, *, declared=None):
-    """Check a plain file-backed Records write as far as its row-value validation.
+    """Check a file-backed Records write as far as its row-value validation.
 
-    `declared` is the manifest that the write will meet, parsed in memory, when the save declares fields first: the
-    values are judged under it, and the stored row is read under the manifest in the file.
+    A held candidate that the write resumes, and the fields that an update deletes, are merged as the write merges
+    them (`append_record`, `update_record`). `declared` is the manifest that the write will meet, parsed in memory,
+    when the save declares fields first: the values are judged under it, and the stored row and held candidate are
+    read under the manifest in the file.
     """
     _validate_why(arguments.get("why"))
     hold = _validate_hold(True if arguments.get("hold") is None else arguments["hold"])
+    held_id = _validate_held_reference(arguments.get("held"))
     stored, _, _ = _load_guarded_manifest(root, manifest)
     manifest = stored if declared is None else declared
     body = arguments.get("body")
     if action == "append":
         if manifest.storage.strategy == "dataset":
             return None
+        item = arguments["item"]
         # The append reaches the key and value checks before it considers the body.
-        values, _ = coerce_supplied(manifest, arguments["item"])
+        values, _ = coerce_supplied(manifest, {} if item is None and held_id is not None else item)
         _refuse_excluded_authored_names(values)
         values = _registered_classes(root, manifest, values)
         if key := arguments.get("item_key"):
             _validate_item_key(key, manifest=manifest, candidate=values)
-        deferred = _validate_append_values(manifest, values, hold=hold)
+        if held_id is None:
+            deferred = _validate_append_values(manifest, values, hold=hold)
+            _validate_append_body(manifest, body)
+            return deferred
         _validate_append_body(manifest, body)
-        return deferred
+        resumed = _load_held_candidate(root, stored, held_id)
+        values = _apply_held_overrides(_held_mapping(resumed.candidate, "item"), values)
+        _refuse_excluded_authored_names(values)
+        _validate_append_body(manifest, _resumed_body(resumed, body))
+        try:
+            _validate_values(manifest, values)
+        except collections.CollectionError as error:
+            return error
+        return None
+    deleted = tuple(arguments.get("delete_fields") or ())
+    require_declared_deletions(manifest, deleted)
     if body is not None:
         _validate_body(body)
-    changes = arguments["changes"]
+    changes = {} if arguments["changes"] is None else arguments["changes"]
     key = _validate_update_item_key(root, stored, arguments.get("item_key"), changes)
     _refuse_excluded_authored_names(changes)
+    if held_id is not None:
+        resumed = _load_held_candidate(root, stored, held_id)
+        changes, deleted = resumed_update_fields(
+            _held_mapping(resumed.candidate, "changes"), _held_delete_fields(resumed), changes, deleted)
+        _refuse_excluded_authored_names(changes)
     if (arguments.get("refresh_presentation") is True
             and manifest.record_presentation is None and manifest.item_presentation is None):
         return None
     record_governance.require_mutation_visibility(root, stored)
     changes, _ = coerce_supplied(manifest, changes)
-    target = _file_update_target(root, stored, key, changes, (),
+    target = _file_update_target(root, stored, key, changes, deleted,
                                  arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
     try:
         _validate_values(manifest, target.values, written=target.changes)

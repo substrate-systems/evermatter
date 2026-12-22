@@ -1196,11 +1196,11 @@ def _refuse_row_save(
 ) -> None:
     """Refuse, before `added` is declared, whatever the row's own save refuses once it is, writing nothing.
 
-    The row is checked as its save checks it, under the manifest with `added` declared: an edit by a stale id that does
-    not apply (`row_binding.named_version`), a value, or any other refusal of the row's preparation. A store collection
-    is read at the store's last commit; a file collection is checked as far as its row values, for a call that resumes
-    no held candidate and deletes no field. `current` is the manifest, its text and the store-created flag
-    (`_current_manifest`).
+    The row is checked as its save checks it, under the manifest with `added` declared, with the values that its call
+    carries (`_as_row_call`) and a held candidate that it resumes: an edit by a stale id that does not apply
+    (`row_binding.named_version`), a value, or any other refusal of the row's preparation. A store collection is read
+    at the store's last commit; a file collection is checked as far as its row values. `current` is the manifest, its
+    text and the store-created flag (`_current_manifest`).
     """
     from .collection_store import preview, record_inputs
 
@@ -1213,13 +1213,11 @@ def _refuse_row_save(
     if store_created is not None:
         with record_inputs.declaring(declared):
             refused = preview.row_save_refusal(vault_root, "records", action, dict(values), released_manifest=manifest)
-    elif values.get("held") is None and not values.get("delete_fields"):
+    else:
         try:
             refused = records.file_save_value_refusal(vault_root, manifest, action, values, declared=declared)
         except CollectionError as error:
             refused = error
-    else:
-        return
     if refused is not None:
         raise refused
 

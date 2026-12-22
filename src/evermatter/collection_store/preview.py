@@ -1339,14 +1339,22 @@ def _prepare_row_save(vault_root, binding, profile, action, values, *, released_
 
 
 def row_save_refusal(vault_root, profile, action, values, *, released_manifest) -> collections.CollectionError | None:
-    """Read the first refusal of a row save after resolving its manifest in the same snapshot."""
+    """Read the first refusal of a row save after resolving its manifest in the same snapshot.
+
+    A request that runs beside the store thread, such as one that resumes a held candidate, reads it in a unit of that
+    thread, as its `dispatch` does.
+    """
     from inspect import signature
 
-    from . import record_inputs
+    from . import record_inputs, source_dependencies
 
     binding = _BOUND.get()
     if binding is None or not _bound_to(binding, vault_root):
-        return None
+        server = source_dependencies.request_server()
+        if server is None or server.root != Path(vault_root).resolve():
+            return None
+        return source_dependencies.store_unit(server, lambda: row_save_refusal(
+            vault_root, profile, action, values, released_manifest=released_manifest), wake_maintenance=False)
     save = _prepare_row_save(vault_root, binding, profile, action, values, released_manifest=released_manifest)
     if save is None or isinstance(save, _Replayed):
         return None

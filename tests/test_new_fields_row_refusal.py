@@ -335,3 +335,60 @@ def test_a_busy_measured_value_that_cannot_be_converted_fails_at_replay_with_no_
     assert outcome["arguments"]["new_fields"] == ["colour"]
     assert _rows(root) == before
     assert _manifest_hash(root) == declared
+
+
+# Each case: the refused save that holds a candidate, and the resume of it that adds `colour` (the held id is filled in).
+HELD = {
+    "add": (
+        {"action": "append", "item_key": LATER, "item": {"title": "Later", "count": "x"}},
+        {"action": "append", "item_key": LATER, "item": {"colour": "red"}},
+        {"action": "append", "item_key": LATER, "item": {"count": 3, "colour": "red"}},
+    ),
+    "edit": (
+        {"action": "update", "changes": {"title": 7.5}},
+        {"action": "update", "changes": {"colour": "red"}},
+        {"action": "update", "changes": {"title": "Fixed", "colour": "red"}},
+    ),
+}
+
+
+def _held_calls(root, case: str) -> tuple[OpError, dict, dict]:
+    """The refusal that holds the candidate, a resume of it that still carries its refused value, and one that fixes it."""
+    first, refused, fixed = HELD[case]
+    common = {"collection": CID, "why": "resume it"}
+    if first["action"] == "update":
+        common["item_id"] = _row(root)["id"]
+    with pytest.raises(OpError) as holding:
+        call(root, "record_memory", **common, **first)
+    resume = {**common, "held": holding.value.details["held"]["held_id"], "new_fields": ["colour"]}
+    return holding.value, {**resume, **refused}, {**resume, **fixed}
+
+
+@pytest.mark.parametrize("case", list(HELD))
+def test_a_resumed_held_candidate_its_save_refuses_declares_no_field(service, case):
+    """Defect: a resume runs beside the store thread, where the check before the fields read nothing, so a resume
+    that its save refused declared its fields first."""
+    root = service.root
+    holding, resume, _fixed = _held_calls(root, case)
+    before, declared = _rows(root), _manifest_hash(root)
+
+    with pytest.raises(OpError) as refused:
+        call(root, "record_memory", **resume)
+
+    assert (refused.value.code, refused.value.message) == (holding.code, holding.message)
+    assert refused.value.details.get("committed") is not True
+    assert _rows(root) == before
+    assert _manifest_hash(root) == declared
+
+
+@pytest.mark.parametrize("case", list(HELD))
+def test_a_resumed_held_candidate_that_its_save_accepts_adds_its_field(service, case):
+    root = service.root
+    _holding, _resume, fixed = _held_calls(root, case)
+
+    receipt = call(root, "record_memory", **fixed)
+
+    assert receipt["added_fields"] == {"colour": "string"}
+    title = "Later" if fixed["action"] == "append" else "Fixed"
+    (row,) = [row for row in _rows(root) if row["title"] == title]
+    assert row["colour"] == "red"
