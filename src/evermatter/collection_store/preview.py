@@ -863,8 +863,18 @@ def bind_row(
     It enters as a query of the collection would, so an absent or withheld collection or row
     refuses alike. None where the generic scan of the leaf's own query must answer: no served
     store, a collection the store does not own, or one the binder cannot read by key. `stale_ok`
-    binds an id whose version has moved on, for a reader that guards no write.
+    binds an id whose version has moved on, for a reader that guards no write. A request that runs
+    beside the store thread binds in a unit of that thread, as its `dispatch` does.
     """
+    from . import source_dependencies
+
+    binding = _BOUND.get()
+    server = source_dependencies.request_server()
+    if (binding is None or not _bound_to(binding, vault_root)) and (
+            server is not None and server.root == Path(vault_root).resolve()):
+        return source_dependencies.store_unit(
+            server, lambda: bind_row(vault_root, collection, item_id, stale_ok=stale_ok, profile=profile),
+            wake_maintenance=False)
     writer = _row_reader(vault_root, collection)
     if writer is None:
         return None
