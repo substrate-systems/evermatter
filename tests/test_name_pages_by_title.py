@@ -928,3 +928,29 @@ def test_a_queued_save_counts_for_every_file_name_its_title_can_get(
         assert page_names.may_answer_to((title,), name), name
     assert page_names.may_answer_to((title, "chosen-name"), "chosen-name")
     assert not page_names.may_answer_to(("Retry budget",), "Zebra migration ledger")
+
+
+def test_a_note_named_by_its_bare_id_or_its_id_head_is_read_and_observed(build) -> None:
+    """Defect: a note's id passed bare, without its `evermatter://memory/` scheme, or the stable head of its short id
+    passed alone, was taken as a file name, so read_page and add_observation answered NOT_FOUND for a note that
+    exists. A title spelled like an id that no note holds still names its page."""
+    unowned = "0b7e2a9c-3d41-4f6a-8c25-9e1d7f3a6b40"
+
+    async def run() -> None:
+        async with Client(build()) as client:
+            created = await _tool(client, "create_note", _new_note("Retry policy"))
+            ref = (await _tool(client, "read_page", {"page": created["id"]}))["ref"]
+            bare = ref.rsplit("/", 1)[1]
+            for name in (bare, bare.upper(), created["id"].split(".", 1)[0]):
+                read = await _tool(client, "read_page", {"page": name})
+                assert read.get("error") is None and "Keep retries bounded" in read["body"], name
+                saved = await _tool(client, "add_observation", {
+                    "note": name, "category": "rule", "text": f"Review each step before it ships via {name[:7]}",
+                })
+                assert saved.get("error") is None, saved
+
+            titled = await _tool(client, "create_note", _new_note(unowned))
+            read = await _tool(client, "read_page", {"page": unowned})
+            assert read.get("error") is None and read["id"] == titled["id"]
+
+    asyncio.run(run())
