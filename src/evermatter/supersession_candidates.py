@@ -47,6 +47,7 @@ from . import (
     working_set,
 )
 from .governance import egress
+from .vault_store import read as store_read
 
 log = logging.getLogger(__name__)
 
@@ -385,28 +386,32 @@ def _read(root: Path, save: Save) -> Reading | None:
 
     Only for a caller from whom nothing is withheld (`read`).
     """
-    seconds = MAX_SECONDS
-    started = time.monotonic()
+    seconds, started = MAX_SECONDS, time.monotonic()
     if (answer_by := save_answer.wait_deadline()) is not None:
         seconds = min(seconds, ANSWER_SHARE * max(0.0, answer_by - started))
-    # Finding the pages may take half the time, so the other half is left to read the rules of those it found.
-    stop_at = started + seconds / 2
     # `bound_to`, not `capped`: a call with no budget of its own must still end on time.
     with request_budget.bound_to(seconds), request_budget.optional_read(STAGE) as run:
         if run:
-            caller = context_views.CallerView.current(root)
-            pages = _subject_pages(root, caller, save, lambda: time.monotonic() >= stop_at)
-            if pages is None:
-                return Reading(root, caller, None, False)
-            leads, whole = pages
-            if not leads:
-                # A subject with no page to read has no rule to list. A subject the bounds cut short is unread.
-                return None if whole else Reading(root, caller, None, False)
-            block = standing_rules.in_force(
-                root, caller, leads, query=save.text, snapshot=find.FreshnessSnapshot(root),
-                shortlist=standing_rules.Shortlist(pages=MAX_OPENED_PAGES, rules=MAX_CANDIDATES),
-            )
-            return Reading(root, caller, block, whole)
+            # One store view for the whole reading: each page read opens its own connection otherwise, and those cost more
+            # than the pages. It first waits a moment for the rows of the writes before it, such as a rule saved just now. A
+            # preview joins its request's view. A save's ends here, before the save runs and commits.
+            with store_read.request_snapshot(root, catch_up=True, holder=STAGE):
+                # Finding the pages may take half of what is left, so the other half reads the rules of those it found.
+                stop_at = (time.monotonic() + started + seconds) / 2
+                caller = context_views.CallerView.current(root)
+                pages = _subject_pages(root, caller, save, lambda: time.monotonic() >= stop_at)
+                if pages is None:
+                    return Reading(root, caller, None, False)
+                leads, whole = pages
+                if not leads:
+                    # A subject with no page to read has no rule to list. A subject the bounds cut short is unread.
+                    return None if whole else Reading(root, caller, None, False)
+                block = standing_rules.in_force(
+                    root, caller, leads, query=save.text, snapshot=find.FreshnessSnapshot(root),
+                    shortlist=standing_rules.Shortlist(pages=MAX_OPENED_PAGES, rules=MAX_CANDIDATES),
+                )
+                # A page whose rows still lag its write may hold a rule that the block could not see.
+                return Reading(root, caller, block, whole and not store_read.rows_lag(root, leads.keys()))
     # The budget ended the read: the subject is unread, not empty.
     return Reading(root, None, None, False)
 

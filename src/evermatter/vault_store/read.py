@@ -844,6 +844,16 @@ def request_held_back(vault_root: Path) -> bool:
     return scope is not None and scope.held_back and scope.root == _as_path(vault_root)
 
 
+def rows_lag(vault_root: Path, paths: Collection[str]) -> bool:
+    """Whether the derived rows of any of these pages may lag a write that this request's view holds; False in file mode."""
+    from . import derivation
+
+    if not mode.store_mode_for_reads(vault_root):
+        return False
+    with snapshot(vault_root) as view:
+        return derivation.lagging_pages(view.connection, view.revision, paths)
+
+
 def request_held_back_file(vault_root: Path, file_name: str) -> bool:
     """Whether this request stopped waiting for derivation while a page named ``file_name`` was among the writes it
     left behind (``request_held_back``), so that page's rows may not show it yet."""

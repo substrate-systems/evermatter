@@ -371,6 +371,8 @@ def test_a_rule_saved_a_moment_ago_is_listed_before_the_catalogue_folds_it(vault
     first = "Water the garden on weekdays only."
     _call(vault, "create_note", _decision_note("Garden first", first, domain="garden"))
     assert context_catalogue.ContextCatalogue(vault).entries_by_id([f"{KB}/Notes/Insights/Garden first.md"]) == ()
+    at_once = _call(vault, "create_note", {**_decision_note("Garden", "Water it any day.", domain="garden"), "preview": True})
+    assert at_once.get("possible_supersedes") or supersession_candidates.UNCHECKED_WARNING in at_once["warnings"]
     lexstore.ensure_fresh(vault)
 
     second = _decision_note("Garden second", "Water the garden any day.", domain="garden")
