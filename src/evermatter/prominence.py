@@ -1016,7 +1016,7 @@ def hook_cadence(surface: str | None) -> dict | None:
 
     The hooks in a plugin for a remote account make no fetch and take no level from that config file. They
     keep the level that this server's reply to the agent carried, for a day. The server cannot tell which of
-    the two kinds a client runs, so the block states both. The account line names tools, and it is a string
+    the two kinds a client runs, so the block states both. The remote line names tools, and it is a string
     of its own because `_filter_bootstrap_payload` drops each string that names a tool the surface lacks.
 
     Gated on the CODING context rather than a two-name allowlist. The hookless
@@ -1035,22 +1035,18 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     if context != CODING_CONTEXT:
         return None
     return {
-        # The bootstrap core sits within bytes of its ceiling, so this stays one terse block.
-        "reads": (
-            "local install: environment, then the saved level (hooks in MCP activation mode), "
-            "then this machine's config"
+        # The bootstrap core sits within bytes of its ceiling, so this stays one terse block: one line for each
+        # kind of install, what its hooks read in order of precedence and then what changes it.
+        #
+        # The parenthesis after the CLI is deliberate. Without it an agent reads the CLI as THE way to set the
+        # level and starts telling users to run it for everything, which would undo the identity-scoped
+        # preference the agent-accessible control exists to offer.
+        "local_install": (
+            "environment, saved level (MCP activation mode only), then client config, set by evermatter "
+            "prominence <level> (hook cadence only; saved preference still decides what is served)"
         ),
-        # Scoped deliberately. Without the parenthesis an agent reads the CLI as
-        # THE way to set the level and starts telling users to run it for
-        # everything, which would undo the identity-scoped preference the
-        # agent-accessible control exists to offer.
-        "change_with": (
-            "local install: evermatter prominence <level> on the hook machine "
-            "(hook cadence only, below a saved level; a saved preference still decides what is served)"
-        ),
-        "account_plugin": (
-            "plugin for a remote account: environment, then the level in your last read_instructions "
-            "reply, for a day; change it with memory_settings"
+        "remote_account": (
+            "environment, then last read_instructions level, for a day; memory_settings changes it"
         ),
     }
 
