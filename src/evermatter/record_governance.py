@@ -2959,9 +2959,10 @@ def _presentation_inspection(
 @canonical_read
 def visible_collection_titles(
     vault_root: Path, *, semantic_profile: str, title: str | None = None
-) -> tuple[tuple[tuple[str, str], ...], int]:
+) -> tuple[tuple[tuple[str, str], ...], int, frozenset[str]]:
     """The `(title, manifest_path)` of each collection of this profile whose manifest the caller may see,
-    and how many more such collections live in a store this thread does not serve, so their titles are unknown.
+    how many more such collections live in a store this thread does not serve, so their titles are unknown,
+    and which of the listed paths name a collection whose create or import has not finished.
 
     A title lives only in its manifest (a file's front matter, a store collection's manifest text), so
     the lookup reads the manifests that discovery already reads, one sweep and no census. It asks
@@ -2971,22 +2972,31 @@ def visible_collection_titles(
 
     A caller that looks for one ``title`` may pass it: where the store's title index can say which store
     collections carry it, the others are left out unread. The listed titles then include every visible
-    collection that carries ``title``, and the unserved count is unchanged.
+    collection that carries ``title``, one whose create or import has not finished too, which the inventory
+    leaves out. Only such a lookup lists those.
     """
     root = Path(vault_root)
+    writer = None if title is None else bound_writer(root)
+    proof, unfinished = None, ()
     with authorization_pass(root):
+        if writer is not None:
+            # Only a bound store holds a create or an import; discovery takes the same proof instead of a second.
+            proof = ownership.current(root, conn=writer.connection, private=not production_bound(root))
+            unfinished = writer.discover_unfinished_titled(title, proof, semantic_profile=semantic_profile)
         # A duplicated identity is the refusal of the collection that carries it, not of every title.
         manifests, unreadable = collections.discover_collections_with_errors(
-            root, authorize_path=lambda path: _authorize(root, path),
+            root, authorize_path=lambda path: _authorize(root, path), ownership_proof=proof,
             reject_duplicates=False, semantic_profile=semantic_profile, title=title,
         )
-    titles = tuple((manifest.title, manifest.path) for manifest in manifests
+    titles = tuple((manifest.title, manifest.path) for manifest in (*unfinished, *manifests)
                    if manifest.semantic_profile == semantic_profile)
+    being_made = frozenset(manifest.path for manifest in unfinished)
     # Discovery lists an unserved store collection with one of the notices it names this state by, and only
     # where the caller may learn of it (`store_notice`); a file it could not parse is no store collection.
     unserved = sum(1 for row in unreadable
-                   if is_unserved_notice(row.message) and row.semantic_profile in (None, semantic_profile))
-    return titles, unserved
+                   if is_unserved_notice(row.message) and row.semantic_profile in (None, semantic_profile)
+                   and row.path not in being_made)
+    return titles, unserved, being_made
 
 
 def visible_file_collections(vault_root: Path, proof, *, semantic_profile: str) -> tuple[tuple[str, str, str], ...]:
@@ -3024,9 +3034,16 @@ def require_current_title_candidates(
             for path in paths:
                 request_budget.checkpoint()
                 if not _authorize(root, path, receipt=True):
-                    break
-                writer = selected_writer(root, path)
-                if writer is None:
+                    # Path authorization refuses an unfinished collection's files, and `selected_writer` answers it
+                    # with its refusal, so such a candidate is decided here as discovery decided it.
+                    proof = None if bound is None else bound.collection_proof()
+                    entry = None if proof is None else proof.selected(root, path)
+                    if entry is None or entry["collection_id"] in proof.admitted:
+                        break
+                    writer, manifest = bound, bound.released_unfinished(entry)
+                    if manifest is None:
+                        break
+                elif (writer := selected_writer(root, path)) is None:
                     manifest = collections.load_manifest(root, path)
                 else:
                     cid = ownership.current(root).selected(root, path)["collection_id"]
