@@ -14,7 +14,7 @@ from test_collection_store_service import OWNER
 from test_collection_store_service import call as store_call
 from test_collection_store_service import service as service  # noqa: F401
 from test_domain_packs_install import SKILL_PAGE, front_of, listed, manifest_of
-from test_domain_packs_surface import call, leaf
+from test_domain_packs_surface import call, finished, leaf
 from test_domain_packs_upgrade import collection_text, with_shelf_skill
 from test_skills_context import _activate, _names, _refresh
 
@@ -50,7 +50,8 @@ def test_a_pack_is_installed_edited_upgraded_switched_off_and_on_and_exported(se
 
     # Install: the plan is previewed, then confirmed by its plan_id.
     first = stored(files_of("v1"), "reading-1.0.0")
-    installed = leaf(call(service, action="install", source=first, plan_id=leaf(call(service, action="preview", source=first))["plan_id"]))
+    plan_id = leaf(call(service, action="preview", source=first))["plan_id"]
+    installed = finished(lambda: leaf(call(service, action="install", source=first, plan_id=plan_id)))
     assert installed["outcome"].startswith("Installed Reading list 1.0.0")
     store_call(service.root, "record_memory", action="append", collection=collection_id("Books"),
                item={"book_key": "dune", "title": "Dune"}, why="a row of the person's own")
@@ -59,14 +60,15 @@ def test_a_pack_is_installed_edited_upgraded_switched_off_and_on_and_exported(se
     page = service.root / SKILL_PAGE
     page.write_text(page.read_text().replace("Tell the user the one row you wrote.", "Say nothing."))
     second = stored(with_shelf_skill(files_of("v2")), "reading-1.1.0")
-    upgraded = leaf(call(service, action="upgrade", source=second, plan_id=leaf(call(service, action="preview", source=second))["plan_id"]))
+    upgrade_id = leaf(call(service, action="preview", source=second))["plan_id"]
+    upgraded = finished(lambda: leaf(call(service, action="upgrade", source=second, plan_id=upgrade_id)))
     assert upgraded["held"] == ["reading"]
     assert "Say nothing." in page.read_text() and "total pages read" not in page.read_text()
     assert "long-sittings" in collection_text(service, "Reading sessions")
     assert (service.root / SHELF_PAGE).is_file()
 
     # Disable: both skills leave the catalogue and capture routing, and every row stays readable.
-    leaf(call(service, action="disable", pack="reading-list"))
+    finished(lambda: leaf(call(service, action="disable", pack="reading-list")))
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()
     assert front_of(service.root, SHELF_PAGE)["status"] == switch.off_status()
     assert not {"reading", "shelf-review"} & set(catalogue()) and not method_served()
@@ -74,7 +76,7 @@ def test_a_pack_is_installed_edited_upgraded_switched_off_and_on_and_exported(se
     assert [row["title"] for row in rows] == ["Dune"]
 
     # Enable: both come back, and the person's edit is still in the skill.
-    leaf(call(service, action="enable", pack="reading-list"))
+    finished(lambda: leaf(call(service, action="enable", pack="reading-list")))
     assert pack_record.read(service.root, "reading-list").entry.state == "installed"
     assert {"reading", "shelf-review"} <= set(catalogue()) and method_served()
     assert "Say nothing." in page.read_text()

@@ -1105,3 +1105,15 @@ def test_another_mode_removes_a_fetch_entry(tmp_path, event, flag, client):
     installer.install_hook(hook_dir=hooks, settings_path=settings, client=client, activation_mode="working-set")
 
     assert _fetch_entries(settings, event, flag) == []
+
+
+def test_the_session_start_entry_outlasts_its_own_budget(tmp_path):
+    """A hook entry timed out before the fetch's own budget would end the call with no answer either way."""
+    settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
+    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
+
+    ((_, start),) = _fetch_entries(settings, "SessionStart", "--session-start")
+    assert start["timeout"] > retrieve.SESSION_START_BUDGET_SECONDS
+    assert installer.check_hooks(
+        clients=("claude",), hook_dir=hooks, settings_path=settings, activation_mode="mcp"
+    )["success"]

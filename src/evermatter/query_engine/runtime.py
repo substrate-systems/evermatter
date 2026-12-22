@@ -563,7 +563,6 @@ class ReadSession:
         if collection_id in self._admitted:
             result = self._admitted[collection_id]
             return result
-        operation = self._authorization
         paid = None  # the rows that this admission's own summary release charged, which it then reuses
         if self.limits.profile == "records":
             # A count left by an earlier release, such as one on a superseded snapshot, pays for nothing here.
@@ -571,7 +570,7 @@ class ReadSession:
         try:
             with self._manifest(
                 collection_id, visit_rows=self._visit_summary_rows and not self.queued_records,
-            ) as (manifest, _, subjects, uniform):
+            ) as (manifest, _, uniform):
                 fields = tuple(manifest.schema.fields)
                 grammar = record_formats.log_grammar_tokens(manifest)
                 if grammar is not None and grammar.note_field is not None and grammar.note_field not in fields:
@@ -595,17 +594,7 @@ class ReadSession:
                     predicate = "1"
                 else:
                     self.connection.execute("CREATE TEMP TABLE IF NOT EXISTS query_admitted(row_id INTEGER PRIMARY KEY)")
-                    count, admitted = 0, []
-                    for subject in subjects:
-                        self.check()
-                        if operation.decision(subject).level >= 6:
-                            count += 1
-                            if count > self._visits_remaining():
-                                raise QueryError("QUERY_COST_LIMIT")
-                            admitted.append(subject.row_id)
-                            if len(admitted) == _ADMISSION_BATCH:
-                                self._insert_admitted(admitted)
-                    self._insert_admitted(admitted)
+                    count = self.write_released(collection_id, "query_admitted", self._visits_remaining())
                     predicate = "EXISTS (SELECT 1 FROM temp.query_admitted AS admitted WHERE admitted.row_id=i.row_id)"
                 if count is not None and paid is None:
                     self.charge_visits(count)
@@ -620,13 +609,16 @@ class ReadSession:
         except (ValueError, TypeError, StopIteration, collections.CollectionError) as error:
             raise QueryError("COLLECTION_NOT_FOUND") from error
 
-    def _insert_admitted(self, row_ids: list) -> None:
-        """Write a batch of admitted row ids in one statement and empty the batch."""
-        if row_ids:
-            self.connection.execute("INSERT INTO temp.query_admitted SELECT value FROM json_each(?)",
-                                    (json.dumps(row_ids),))
-            row_ids.clear()
+    def write_released(self, collection_id: str, table: str, most: int) -> int:
+        """Write the id of every row that this session releases into a TEMP table; more than ``most`` rows refuse."""
+        released = self._authorization.released_versions(collection_id, visit=self.check)
+        if len(released) > most:
+            raise QueryError("QUERY_COST_LIMIT")
+        for offset in range(0, len(released), _ADMISSION_BATCH):
+            batch = json.dumps([row_id for row_id, _version in released[offset:offset + _ADMISSION_BATCH]])
+            self.connection.execute(f"INSERT INTO temp.{table} SELECT value FROM json_each(?)", (batch,))
             self.check_temp()
+        return len(released)
 
     def admit_lookup(self, collection_id: str, *, visit_rows: bool = True) -> LookupAdmission:
         """Admit a collection for lookups by key, under the decision `admit` makes and without counting its rows.
@@ -640,7 +632,7 @@ class ReadSession:
         self.check()
         found = self._lookups.get(collection_id)
         if found is None:
-            with self._manifest(collection_id, visit_rows=visit_rows) as (manifest, basis, _, uniform):
+            with self._manifest(collection_id, visit_rows=visit_rows) as (manifest, basis, uniform):
                 plan = self._field_plans[collection_id]
             source = self.row_source(collection_id)
             layout = source.layout or self.typed_layout(collection_id)
@@ -734,7 +726,7 @@ class ReadSession:
                 # for a summary collection by its one representative decision.
                 uniform = operation.uniform_release() or _summary_released(
                     operation, collection_id, check=self.check, visit_rows=visit_rows)
-                yield manifest, subject.basis, subjects, uniform
+                yield manifest, subject.basis, uniform
         except (ValueError, TypeError, StopIteration, collections.CollectionError) as error:
             raise QueryError("COLLECTION_NOT_FOUND") from error
 

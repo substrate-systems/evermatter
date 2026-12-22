@@ -626,6 +626,33 @@ def test_one_item_cannot_establish_recurrence_with_duplicate_tag_aliases(
     assert "licence" not in target.claims
 
 
+@pytest.mark.parametrize("providers, claimed", [(12, True), (13, False)])
+def test_a_text_field_with_more_values_than_a_vocabulary_claims_none_of_them(
+    tmp_path: Path, providers: int, claimed: bool
+) -> None:
+    """Counting stops early for free text. Stopped a value too soon, free text would read as a short vocabulary
+    and its words would route pages here, and a vocabulary of just the allowed size would lose a claim."""
+    manifest = collections.load_manifest(tmp_path, _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS))
+    names = [f"provider{chr(ord('a') + index // 2) * 3}" for index in range(2 * providers)]
+    payload = {
+        "claims": {
+            manifest.path: {
+                "manifest_hash": manifest.manifest_version.hash,
+                "complete": True,
+                "items": [
+                    {"path": f"Knowledge Base/Records/Accounts/Entries/{index}.md", "values": {"provider": name}}
+                    for index, name in enumerate(names)
+                ],
+            }
+        }
+    }
+
+    target = due_state.routing_targets(tmp_path, payload=payload)[0]
+
+    assert (set(names) <= target.claims) is claimed
+    assert target.claims.isdisjoint(names) is not claimed
+
+
 def test_compiled_page_routing_uses_title_page_tags_and_unit_tags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

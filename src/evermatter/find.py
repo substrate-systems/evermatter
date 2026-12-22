@@ -7662,33 +7662,41 @@ def _beyond_literal(
     return list(ordered.values())[:limit], ranked
 
 
+def successor_link_paths(
+    vault_root: Path, link: str, *, resolver: Any | None, visible: Callable[[str], bool] | None,
+) -> tuple[str, ...]:
+    """The vault paths that one `superseded_by` link may name, best first.
+
+    With a resident `resolver`, the vault's own link rule reads the link, so every spelling that a writer or
+    `audit_fix` puts there names its page: a path from the vault's root or the managed folder, or the shortest
+    unique name. Without one, the link is read as the path it writes, from the vault's root or the managed folder.
+    """
+    from . import context_pack, vault
+
+    if resolver is not None:
+        # A successor is a page, so a collection path that a link once named is not one: no retired lookup.
+        canonical, unresolved = vault.normalize_wikilink(
+            link, vault_root, resolver=resolver, visible=visible, retired=lambda _path: None,
+        )
+        return () if unresolved is not None else (f"{canonical.partition('#')[0]}.md",)
+    target = context_pack._wikilink_target(link)
+    path = target if target.endswith(".md") else f"{target}.md"
+    return tuple(dict.fromkeys((path, managed_form(path)))) if target and stays_in_vault(target) else ()
+
+
 def _current_successor(
     reader: _KeywordReader, links: Sequence[str], *, status_basis: lifecycle_statuses.Basis,
     visible: Callable[[str], bool], resolver: Any | None,
 ) -> ParsedPage | None:
     """The current page at the end of a superseded page's links, or None.
 
-    It follows the first link of each page, as `evolution` does. With a resident `resolver`, the vault's own
-    link rule reads the link, so every spelling that a writer or `audit_fix` puts there names its page: a path
-    from the vault's root or the managed folder, or the shortest unique name. Without one, the link is read as
-    the path it writes, from the vault's root or the managed folder. A page that `visible` refuses reads as a
-    link to nothing, so the chain never crosses it or shows that it exists.
+    It follows the first link of each page, as `evolution` does, read by `successor_link_paths`. A page that
+    `visible` refuses reads as a link to nothing, so the chain never crosses it or shows that it exists.
     """
-    from . import context_pack, vault
-
     page: ParsedPage | None = None
     seen: set[str] = set()
     while links:
-        if resolver is not None:
-            # A successor is a page, so a collection path that a link once named is not one: no retired lookup.
-            canonical, unresolved = vault.normalize_wikilink(
-                links[0], reader.vault_root, resolver=resolver, visible=visible, retired=lambda _path: None,
-            )
-            written = () if unresolved is not None else (f"{canonical.partition('#')[0]}.md",)
-        else:
-            target = context_pack._wikilink_target(links[0])
-            path = target if target.endswith(".md") else f"{target}.md"
-            written = tuple(dict.fromkeys((path, managed_form(path)))) if target and stays_in_vault(target) else ()
+        written = successor_link_paths(reader.vault_root, links[0], resolver=resolver, visible=visible)
         page = next(
             (found for path in written if visible(path) and (found := reader.linked_page(path)) is not None), None,
         )

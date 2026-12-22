@@ -690,6 +690,26 @@ def test_rotation_bounds_the_live_file_without_breaking_the_chain(
     assert live[0]["prev_hash"] == archived[-1]["row_hash"]
 
 
+def test_rotation_leaves_room_so_the_next_calls_do_not_rotate_again(
+    ledger_dir: Path, monkeypatch
+) -> None:
+    """Rows can grow until the kept count alone is over the size limit. Rotation then ran
+    on every call, and each run rewrote the whole live file."""
+    _drive("browse_memory", {}, _ok)
+    row_bytes = (ledger_dir / "ledger.jsonl").stat().st_size
+    limit = row_bytes * 10
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_ROTATE_BYTES", str(limit))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_KEEP_ROWS", "12")
+
+    for _ in range(40):
+        _drive("browse_memory", {}, _ok)
+
+    archives = list((ledger_dir / "ledger-archive").glob("ledger-*.jsonl"))
+    assert 1 <= len(archives) <= 10
+    # The size is checked before the append, so one call can pass the limit by its own row.
+    assert (ledger_dir / "ledger.jsonl").stat().st_size <= limit + 2 * row_bytes
+
+
 # ---------------------------------------------------------------- containment
 
 
