@@ -671,11 +671,29 @@ make the step `refused-kept`.
 - **THEN** each stop leaves the run `executing`, and the step commits on a
   later `resume` without being refused
 
+### Requirement: A page elsewhere that the vault cannot read pauses a derived run
+
+When the vault-wide read before a write refuses because of a page that the step
+does not write, or names no page, the step SHALL be pending with that page to
+repair, and the run SHALL stay `executing` with `resume`. The reply SHALL lead
+with the page and what is wrong with it, naming the page only to a caller that
+can see it, and SHALL say that `resume` goes on after the repair. A pause SHALL
+never count toward the 15 minutes.
+
+#### Scenario: A page elsewhere is not text
+
+- **WHEN** a page that no step touches is saved as bytes that are not UTF-8
+  text during a relocation run
+- **THEN** the run stays `executing`, its reply leads with that page, and no
+  step is refused however long the pause lasts
+- **AND** after the page is repaired, `resume` moves the pages and every link
+  to them resolves
+
 ### Requirement: A derived step that fails its own check is refused and the run goes on
 
 A step of a derived plan SHALL be `refused-kept`, with nothing written and a
-reason, when its own check fails, when its guard fails three times, when a
-linking page cannot be decoded or fails its path guard, when a linking page is
+reason, when its own check fails, when its guard fails three times, when its
+page or a linking page cannot be decoded or fails its path guard, when a linking page is
 outside the applier's scope or may not take the new name, or when an
 append-only page does not match its span digest or started linking after the
 seal. The run SHALL go on with the next step. Any other refusal SHALL stop the
@@ -686,6 +704,13 @@ request.
 - **WHEN** one move of a relocation is `refused-kept`
 - **THEN** `status` lists it with its reason, the run completes with the other
   steps, and the undo and the summary skip it
+
+#### Scenario: A linking page is not text
+
+- **WHEN** a page that links the first moved page is saved as bytes that are
+  not UTF-8 text after the seal
+- **THEN** that move is `refused-kept` and its reason names the linking page
+- **AND** the next move pauses until the page is repaired, then moves
 
 ### Requirement: A derived move records its intent before it commits
 
@@ -738,8 +763,9 @@ current bytes, finding each by its text. Any other state SHALL raise
 A pointer `edit` and a Source project edit of a derived plan SHALL seal the
 field they patch and its sealed value, not the page hash. Each SHALL read the
 page when it runs, apply its patch only while the field holds the sealed value,
-and record the field's value before and after in its receipt. A field that
-changed SHALL make the step `refused-kept`.
+and record the field's value before and after in its receipt, with the field's
+source text before the patch. A field that changed SHALL make the step
+`refused-kept`.
 
 #### Scenario: A move rewrote the Source before its project edit
 
@@ -752,8 +778,15 @@ changed SHALL make the step `refused-kept`.
 
 The undo of a correction of a derived plan SHALL restore the field's value
 before the correction only while the field holds the value that the correction
-wrote. Otherwise that undo step SHALL be `refused-kept`, its receipt SHALL name
+wrote, by putting back the field's source text that its receipt records.
+Otherwise that undo step SHALL be `refused-kept`, its receipt SHALL name
 the page, and the undo SHALL go on.
+
+#### Scenario: A field written in a style of its own
+
+- **WHEN** a relocation corrects a Source's project field that is quoted or
+  written as a block list, and the owner then undoes the relocation
+- **THEN** the Source's bytes are those it had before the relocation
 
 #### Scenario: A field changed after the relocation
 
