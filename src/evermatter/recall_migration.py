@@ -54,6 +54,11 @@ says its serving sidecar covers it (`coverage_unchecked`). A server records
 the job as starting when it commits to its workers (`will_start`), before it
 admits a request, so until the plan its recall is marked warming and a fresh
 vault's empty sidecar does not answer as complete.
+
+In store mode the store's own vector drain embeds a new, imported or restored
+vault into the serving sidecar, so this job plans no initial build. Recall is
+marked warming until the drain has compared every page once. The job still
+migrates a sidecar that another model wrote.
 """
 
 from __future__ import annotations
@@ -219,14 +224,27 @@ def _coverage_incomplete(vault_root: Path, active: Any, pages: Iterable[tuple[Pa
     return False
 
 
+def _store_drain_builds(vault_root: Path) -> bool:
+    """Whether the store's vector drain, and not this job, embeds pages in the recall encoder's own space.
+
+    Both would otherwise embed a restored vault at the same time, each into its own sidecar.
+    """
+    from .vault_store import vectors
+
+    return vectors.in_store_mode(vault_root)
+
+
 def _initial_build_due(
     vault_root: Path, active: Any, pages: Iterable[tuple[Path, Any]] | None = None
 ) -> bool:
     """Whether a serving sidecar in the recall encoder's own space still waits for
     the initial build: no pointer is published and it does not cover the vault.
 
+    Never in store mode, where the store's own drain fills the serving sidecar.
     Walks the vault only while no pointer is published. Loads no model.
     """
+    if _store_drain_builds(vault_root):
+        return False
     if index_paths.active_sidecar_name(vault_root) is not None:
         return False
     return _coverage_incomplete(vault_root, active, _eligible_pages(vault_root) if pages is None else pages)
@@ -244,6 +262,8 @@ def plan(vault_root: Path) -> MigrationPlan | None:
         return None
     active = embeddings.get_embedding_index(vault_root)
     serving = active.identity
+    if serving is None and _store_drain_builds(vault_root):
+        return None
     if serving is None and next(iter(_eligible_pages(vault_root)), None) is None:
         return None  # No encoder is needed until eligible content exists.
     target = _target_identity()
@@ -286,13 +306,21 @@ def building_sidecar(vault_root: Path) -> Path | None:
 
 
 def coverage_unchecked(vault_root: Path) -> bool:
-    """Whether this process's job has not yet planned, and no active pointer
-    says an earlier build covered the vault.
+    """Whether nothing yet says that the serving sidecar covers the vault.
 
-    Until then nothing says the serving sidecar covers the vault: on a fresh
-    or imported vault it holds nothing, and the build has not begun. Read from
-    the job's status and, only while the job is starting, one `stat`.
+    In store mode that holds until the store's drain has compared every page once.
+    Otherwise it holds while this process's job has not yet planned and no active
+    pointer says an earlier build covered the vault: on a fresh or imported vault
+    the sidecar holds nothing, and the build has not begun. Read in constant time
+    from the drain's cursor, or from the job's status and one `stat`.
     """
+    from .vault_store import vectors
+
+    try:
+        if vectors.in_store_mode(vault_root):
+            return vectors.first_pass_due(vault_root)
+    except Exception:  # noqa: BLE001 - an unknown mode proves no coverage; the lane withholds and logs it
+        return True
     with _LOCK:
         state = (_STATUS.get(_key(vault_root)) or {}).get("state")
     return state == "starting" and index_paths.active_sidecar_name(vault_root) is None
@@ -680,7 +708,8 @@ def run(vault_root: Path, stop: threading.Event) -> str:
     plan_ = plan(vault_root)
     if plan_ is None:
         active = embeddings.get_embedding_index(vault_root)
-        if active.identity is not None and _retirable(vault_root):
+        # In store mode the serving sidecar's own cursor names every write it lacks, and the drain embeds those.
+        if active.identity is not None and _retirable(vault_root) and not _store_drain_builds(vault_root):
             # A write can land in the old sidecar after the cutover's last
             # catch-up pass; if the process died between the pointer swap and
             # the pass after it, only the old sidecar holds it. One pass over

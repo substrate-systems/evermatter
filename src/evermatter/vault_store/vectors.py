@@ -156,6 +156,24 @@ def _withheld(vault_root: Path, index: EmbeddingIndex) -> Withheld:
     )
 
 
+def first_pass_due(vault_root: Path) -> bool:
+    """Whether the drain still has to compare every page of this store-mode vault with the sidecar.
+
+    True from a restore, an import or a change of mode until one whole pass ends, because the cursor
+    moves only then. It reads the cursor and the audit trail, never the pages. An unreadable store
+    proves no coverage, so it counts as due.
+    """
+    from .. import embeddings
+
+    try:
+        with embeddings.get_embedding_index(vault_root).store_record() as record:
+            cursor = record.cursor()
+        with read.snapshot(vault_root) as view:
+            return _followed_seq(view, cursor) is None
+    except Exception:  # noqa: BLE001 - `withheld` logs the same failure for the same query
+        return True
+
+
 def _proves(stamp: StoreStamp | None, basis: str | None) -> bool:
     """Whether the stamp shows that the page's rows were computed from the bytes and terms of this basis."""
     return stamp is not None and not stamp.owed and basis is not None and stamp.sha256 == basis

@@ -41,6 +41,7 @@ from evermatter import (
     memory_refs,
     picture_terms,
     readiness,
+    recall_migration,
     recall_space,
     runtime_resources,
     semantic_drain,
@@ -209,6 +210,39 @@ def test_the_first_pass_stamps_every_embeddable_page_once_and_then_goes_quiet(st
     assert index_of(stored).store_cursor() is not None
     assert first.embedded == len(stamps) and encoded_by_first_pass > 0
     assert (second.embedded, second.purged, len(encoder.texts)) == (0, 0, encoded_by_first_pass)
+
+
+@pytest.mark.parametrize("drained_first", [False, True], ids=["empty-sidecar", "stamped-sidecar"])
+def test_a_restored_store_mode_vault_embeds_each_page_once_in_one_sidecar(
+    stored, encoder, monkeypatch, drained_first
+):
+    # Defect: the recall job planned an initial build of its own beside the drain, so a restored vault was embedded
+    # twice at the same time. It did so too when the drain had finished, because no pointer named the sidecar.
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    if drained_first:
+        catch_up(stored)
+    assert recall_migration.run(stored, threading.Event()) == "current"
+    catch_up(stored)
+    assert encoder.texts and len(encoder.texts) == len(set(encoder.texts))
+    sidecars = [path.name for path in index_of(stored).path.parent.glob("*embeddings*.sqlite")]
+    assert sidecars == [index_of(stored).path.name]
+    assert index_paths.active_sidecar_name(stored) is None
+
+
+def test_recall_is_marked_partly_covered_until_the_drain_has_seen_every_page(stored, encoder):
+    def degraded() -> list[str]:
+        out: list[str] = []
+        find.find(stored, query="harbour pilot", mode="vector", graph=False, rerank=False, degraded_out=out)
+        return out
+
+    assert recall_migration.coverage_unchecked(stored)
+    vectors.drain(stored, pages=1)
+    assert recall_migration.coverage_unchecked(stored) and "embeddings" in degraded()
+    catch_up(stored)
+    assert not recall_migration.coverage_unchecked(stored) and "embeddings" not in degraded()
 
 
 def test_before_the_drain_runs_the_vector_lane_leaves_out_the_edited_page_and_lexical_find_keeps_it(
