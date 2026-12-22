@@ -197,7 +197,7 @@ A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only for an unpublished cre
 
 #### Scenario: A refusal names the next step
 
-- **WHEN** a snapshot read is refused with one of these codes other than `QUERY_TIMEOUT`
+- **WHEN** a snapshot read is refused with one of these codes other than `QUERY_TIMEOUT` and `QUERY_COST_LIMIT`
 - **THEN** the refusal names the next step
 
 #### Scenario: An interim exit queues a read
