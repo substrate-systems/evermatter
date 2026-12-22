@@ -39,6 +39,7 @@ from evermatter import (
     command_surface,
     commands,
     find,
+    page_ids,
     page_names,
     writer_lease,
 )
@@ -954,3 +955,42 @@ def test_a_note_named_by_its_bare_id_or_its_id_head_is_read_and_observed(build) 
             assert read.get("error") is None and read["id"] == titled["id"]
 
     asyncio.run(run())
+
+
+_SHARED_HEAD = ("0192f0a4-6b7c-4d8e-9f10-a1b2c3d4e5f6", "0192f0a4-6b7c-4d8e-9f10-ffffffffffff")
+
+
+def test_an_id_head_that_two_visible_pages_share_is_ambiguous_and_a_withheld_page_does_not_count(tmp_path) -> None:
+    """Defect: the head of two pages' ids answered NOT_FOUND, as if no page held it."""
+    head = page_ids.id_head(_SHARED_HEAD[0], "")
+    one, two = (
+        _page(title, "Visible.", type="insight", exomem_id=identity)
+        for title, identity in zip(("One plan", "Two plan"), _SHARED_HEAD, strict=True)
+    )
+    both = _materialize(tmp_path / "both" / "vault", {f"{NOTES}/one.md": one, f"{NOTES}/two.md": two}, "external")
+    withheld = _materialize(
+        tmp_path / "withheld" / "vault", {f"{NOTES}/one.md": one, f"{WITHHELD_DIR}/two.md": two}, "external")
+
+    with request_scope(_principal("external")):
+        with pytest.raises(page_names.AmbiguousTitle) as refused:
+            page_names.resolve_page(both, head)
+        assert page_names.resolve_page(withheld, head) == f"{NOTES}/one.md"
+
+    assert refused.value.code == "AMBIGUOUS_REFERENCE"
+    assert refused.value.details["retry_with"] == {"path": page_names.ID_PLACEHOLDER}
+    assert {found["title"] for found in refused.value.details["candidates"]} == {"One plan", "Two plan"}
+
+
+def test_a_title_spelled_like_another_pages_id_names_the_titled_page(tmp_path) -> None:
+    """The resolver tries a title before a bare id or the head of one, so no page loses its title to an id."""
+    held = _SHARED_HEAD[0]
+    head = page_ids.id_head(held, "")
+    root = _materialize(tmp_path / "vault", {
+        f"{NOTES}/held.md": _page("Held plan", "Held.", type="insight", exomem_id=held),
+        f"{NOTES}/bare.md": _page(held, "Titled by an id.", type="insight"),
+        f"{NOTES}/head.md": _page(head, "Titled by a head.", type="insight"),
+    }, "external")
+
+    with request_scope(_principal("external")):
+        assert page_names.resolve_page(root, held) == f"{NOTES}/bare.md"
+        assert page_names.resolve_page(root, head) == f"{NOTES}/head.md"

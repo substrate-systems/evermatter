@@ -519,11 +519,10 @@ def resolve_page(
     """The path of the page `value` names, as a title or a short id when it is neither a ref nor a path.
 
     Order: a memory ref; an existing file path, answered as the caller's path under the root where it matched,
-    never as the `.md` companion that matched; a bare memory id that a page holds; a short id; in a read, a path
-    or a bare stem that a moved page left, as a link to it resolves; a title; the head of a short id alone, when
-    one page's stored id has it. A write keeps its value literal, so it never lands on the page that left it. A
-    value that names nothing is returned as the path it always was, so today's NOT_FOUND and create-missing
-    paths still apply.
+    never as the `.md` companion that matched; a short id; in a read, a path or a bare stem that a moved page left,
+    as a link to it resolves; a title; a page's stored id without its scheme, or the head of a short id without its
+    version. A write keeps its value literal, so it never lands on the page that left it. A value that names nothing
+    is returned as the path it always was, so today's NOT_FOUND and create-missing paths still apply.
     `prefer` narrows several title matches to the pages it accepts (an edit prefers a page it can
     edit) before the call refuses. `field` is the command argument that held `value`, which the
     refusal's retry replaces with the id of the page the caller picks.
@@ -542,18 +541,6 @@ def resolve_page(
         return resolve_reference(root, value, serve_stale=serve_stale)
     if (named := _named_file(root, raw, visible)) is not None:
         return resolve_reference(root, named, serve_stale=serve_stale)
-    if (memory_id := memory_refs.normalize_id(raw)) is not None:
-        # A bare id is the note's memory ref without its scheme. One that no page this caller may see holds may
-        # still be a title, so only a page that holds it answers here.
-        try:
-            owner = egress.resolve_visible_identifier(
-                root, memory_refs.memory_ref(memory_id), serve_stale=serve_stale
-            )
-        except memory_refs.ReferenceError as exc:
-            if exc.code != "REFERENCE_NOT_FOUND":
-                raise ValueError(f"{exc.code}: {exc.reason}") from exc
-        else:
-            return resolve_reference(root, owner, serve_stale=serve_stale)
     if page_ids.is_page_id(raw):
         paths = _paths_for_head(
             root, raw.split(".", 1)[0], serve_stale=serve_stale, resolver_for=resolver_for
@@ -572,7 +559,7 @@ def resolve_page(
         # No page holds that id: the value may still be a title of the same shape.
     resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
     if resolver is None:
-        return _page_of_head(root, raw, serve_stale=serve_stale) or resolve_reference(root, raw)
+        return _page_of_stored_id(root, raw, field, serve_stale=serve_stale) or resolve_reference(root, raw)
     moved: list[str] = []
     # The resolver's own lineage steps. A short id has already won; a live stem or title wins
     # over a prior stem inside `prior_stem_pages`.
@@ -615,21 +602,33 @@ def resolve_page(
         paths = _current(root, paths) or paths
     if len(paths) > 1:
         raise _ambiguous(root, paths, field, named=named)
-    if not paths and (by_head := _page_of_head(root, raw, serve_stale=serve_stale)) is not None:
-        return by_head
+    if not paths and (held := _page_of_stored_id(root, raw, field, serve_stale=serve_stale)) is not None:
+        return held
     return resolve_reference(root, paths[0] if paths else raw)
 
 
-def _page_of_head(root: Path, raw: str, *, serve_stale: bool) -> str | None:
-    """The one page this caller may see whose stored id has the head `raw` (a short id without its version), else None.
+def _page_of_stored_id(root: Path, raw: str, field: str, *, serve_stale: bool) -> str | None:
+    """The page this caller may see whose stored id `raw` is, without its scheme, or whose stored id has the head
+    `raw`, a short id without its version; None when no such page holds it.
 
-    Only a stored id counts: its head survives edits and moves, while a page without one takes a hash of its
-    path. It runs after the title step, so a title spelled like a head keeps naming its page.
+    Only a stored id counts for a head: it survives edits and moves, while a page without one takes a hash of its
+    path. It runs after the title step, so a title spelled like an id keeps naming its page. Several visible pages
+    refuse as ambiguous.
     """
-    if not page_ids.is_part_head(raw):
+    if page_ids.is_part_head(raw):
+        paths = sorted(_owners_for_head(root, raw, serve_stale=serve_stale).values())
+        if len(paths) > 1:
+            raise _ambiguous(root, paths, field, named=f"have an id that starts with {raw}")
+        return resolve_reference(root, paths[0], serve_stale=serve_stale) if paths else None
+    if (memory_id := memory_refs.normalize_id(raw)) is None:
         return None
-    owners = _owners_for_head(root, raw, serve_stale=serve_stale)
-    return resolve_reference(root, next(iter(owners.values())), serve_stale=serve_stale) if len(owners) == 1 else None
+    try:
+        owner = egress.resolve_visible_identifier(root, memory_refs.memory_ref(memory_id), serve_stale=serve_stale)
+    except memory_refs.ReferenceError as exc:
+        if exc.code != "REFERENCE_NOT_FOUND":
+            raise ValueError(f"{exc.code}: {exc.reason}") from exc
+        return None
+    return resolve_reference(root, owner, serve_stale=serve_stale)
 
 
 #: Titles that a value contains, or resembles, are looked for by one scan of the held titles. A resemblance costs a
