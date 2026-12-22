@@ -14,7 +14,7 @@ The repository SHALL provide one command that compares the working tree with the
 
 ### Requirement: The budget never drops an edited test or a short guard test
 
-The command SHALL run at least one case of each test under `tests/` whose function the change adds or edits, and every short test of the declared guard modules, whatever the budget says. It SHALL decide which tests are edited from the changed lines and the syntax tree of the test file.
+A local run without named tests SHALL include at least one case of each test under `tests/`, except in a module that needs an extra, whose function the change adds or edits, and every short test of the declared guard modules, whatever the budget says. It SHALL decide which tests are edited from the changed lines and the syntax tree of the test file.
 
 #### Scenario: An edited test costs more than the budget
 - **WHEN** a change edits one test whose committed time is over the module's share of the budget

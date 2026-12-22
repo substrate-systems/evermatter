@@ -81,7 +81,8 @@ Bring such a branch up to date with a merge, not a rebase: a rebase leaves no me
 Once main requires the `merge queue` status, every pull request into main lands
 through the queue. The queue runs every core and harness shard on main plus the
 queued pull requests before any of them lands, because a pull request's own CI
-runs only its changed tests and the guard modules.
+runs only its changed tests, the guard modules and the tests that the change is
+most likely to break.
 
 1. Wait until the review note approves the pull request's current patch.
 2. Run `gh pr merge <number> --squash --auto --match-head-commit <head SHA>`, with the head that the review approved.

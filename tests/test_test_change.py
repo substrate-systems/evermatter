@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -209,3 +210,37 @@ def test_a_named_test_that_needs_the_tui_extra_is_refused_with_its_command(capsy
     with pytest.raises(SystemExit):
         test_change.main([named])
     assert test_change.TUI_COMMAND in capsys.readouterr().err
+
+
+def test_the_ci_job_leaves_out_what_other_jobs_run(monkeypatch):
+    order = ["tests/test_own.py", "tests/test_guard.py", "tests/test_timed.py", "tests/test_free.py"]
+    harness = next(line for line in (test_change.ROOT / "tests/harness_modules.txt").read_text().splitlines() if line.startswith("tests/"))
+    monkeypatch.setattr(test_change, "likely_modules", lambda base, changed: [*order, harness])
+    monkeypatch.setattr(test_change, "recorded_seconds", dict)
+    monkeypatch.setenv("EXOMEM_SERIAL_EXAMPLE_MODULE", "tests/test_timed.py")
+
+    assert list(test_change.ci_choice("base", ["tests/test_own.py"], ["tests/test_guard.py"])) == ["tests/test_free.py"]
+
+
+def test_an_empty_ci_choice_never_opens_the_whole_tier(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(test_change, "likely_modules", lambda base, changed: [])
+    assert test_change.main(["--base", "HEAD", "--ci", str(tmp_path / "choice.json")]) == 0
+    environment = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    named = environment["EXOMEM_CHANGED_TESTS"].split()
+    assert named and not [name for name in named if (test_change.ROOT / name).exists()]
+
+
+def test_the_test_step_reads_the_choice_that_the_ci_job_writes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(test_change, "likely_modules", lambda base, changed: ["tests/test_near.py"])
+    choice = tmp_path / "choice.json"
+    assert test_change.main(["--base", "HEAD", "--ci", str(choice)]) == 0
+    environment = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    items = [SimpleNamespace(nodeid=f"{module}::test_a") for module in ("tests/test_near.py", "tests/test_far.py")]
+    config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None))
+
+    test_change.pytest_collection_modifyitems(config, items)
+
+    assert environment["EXOMEM_CHANGED_TESTS"] == "tests/test_near.py"
+    assert [item.nodeid for item in items] == ["tests/test_near.py::test_a"]

@@ -899,7 +899,11 @@ def test_a_pull_request_that_changes_no_test_still_runs_the_guard_modules(tmp_pa
     matrix = json.loads(decision["core_matrix"])
     assert {entry["python-version"] for entry in matrix} == {"3.11", "3.13"}
     # A missing guard measurement must not launch another whole group.
-    assert len(matrix) == 2
+    assert len([entry for entry in matrix if entry["shard"]]) == 2
+    # A source change also gets one job for the unchanged tests that it is likely to break.
+    assert [entry for entry in matrix if not entry["shard"]] == [
+        {"python-version": "3.11", "shard": 0, "splits": 1, "selection": "likely tests"}
+    ]
     assert json.loads(decision["harness_matrix"]) == []
 
 
@@ -1026,6 +1030,20 @@ def test_changed_tests_selection_keeps_the_tier_and_ignore_rules() -> None:
     )
 
     assert {item.split("::", 1)[0] for item in items} == {core_module}
+
+
+def test_the_likely_tests_job_loads_its_choice_and_no_other_job_does() -> None:
+    """Catches the likely-tests job running the pull request's own modules again, or a whole tier."""
+    job = _workflow()["jobs"]["core-tests"]
+    steps = {step.get("name", ""): step for step in job["steps"]}
+
+    assert steps["Select the pull request's own test modules"]["if"] == "matrix.selection && matrix.shard != 0"
+    choose = steps["Choose the other tests that the change is likely to break"]
+    assert choose["if"] == "matrix.shard == 0"
+    assert "scripts/test_change.py --base HEAD^1 --ci" in choose["run"] and '>> "$GITHUB_ENV"' in choose["run"]
+    run = _run_step(job)["run"]
+    # pytest takes the last --group, and entry 0 has no group of its own.
+    assert run.index("--group=${{ matrix.shard }}") < run.index("matrix.shard == 0 && '--group=1 -p test_change'")
 
 
 @pytest.mark.parametrize(
