@@ -10,7 +10,7 @@ are the standing-rules block that recall reads for its turn (`standing_rules`), 
 catalogue's indexes name, for the caller's own view. The block is pinned when it is read and guarded and filtered when
 the reply is built, as a recall's block is at terminal egress, so a page the caller may not read, or a line holding a
 credential, is never named, and each unit decided is receipted. A save's list is read before the save runs or queues, so
-a queued save's receipt carries it; a replay of a committed save drops the save's own rules from it. A preview, which
+a queued save's receipt carries it; a retry of a save that may have landed gets a warning and no list. A preview, which
 writes nothing, is read by the dispatcher inside its own read-only scope (`read_preview`). A reading that did not cover
 the whole subject, its pages that the catalogue has not folded yet included, says so on the reply, never as an empty list.
 
@@ -44,7 +44,6 @@ from . import (
     standing_rules,
     topic_carriers,
     vocabulary_resolution,
-    working_set,
 )
 from .governance import egress
 from .vault_store import read as store_read

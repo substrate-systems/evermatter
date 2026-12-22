@@ -11662,7 +11662,8 @@ def op_preserve_artifacts(
         except preserve_module.PreserveError as e:
             raise ValueError(_leaf_error_message(e)) from e
         # A near miss is named here: the agent rarely sees the reply that the file's arrival gets.
-        warnings = [*warnings, *domain_warnings]
+        # A new key registers only when the file arrives, so this reply does not say that it is registered.
+        warnings = [*warnings, *(line for line in domain_warnings if not line.startswith("NEW_DOMAIN:"))]
         checked_sensitivity = _checked_sensitivity(vault_root, sensitivity)
         if type(raw_protection) is not bool:
             raise ValueError("INVALID_PRESERVE: raw_protection must be true or false")
