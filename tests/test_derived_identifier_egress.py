@@ -14,9 +14,11 @@ restricted caller:
 The restricted answers must not name a withheld page, and where the withheld
 page cannot change what the caller may see, the answers must be identical.
 The cases run for a verified principal, the audience a remote login gets. One
-test per kind of door runs for the `external` audience too: a rule matches the
-audience by equality alone (`decisions._rule_matches`), and those tests catch a
-change that starts to read the name's form.
+test per kind of door runs for the `external` audience too, and so does each
+test found to be the only guard of its own release filter. A rule matches the
+audience by equality alone (`decisions._rule_matches`); those tests catch a
+change that reads the name's form in the rules or in the restricted-caller
+check, not one in every filter.
 """
 
 from __future__ import annotations
@@ -1139,7 +1141,7 @@ def _suggestion_fixture() -> tuple[dict[str, str], dict[str, str]]:
     return base, withheld
 
 
-@pytest.mark.parametrize("audience", ONE_AUDIENCE)
+@pytest.mark.parametrize("audience", AUDIENCES)
 def test_restricted_link_suggestions_read_as_if_the_withheld_page_were_absent(
     tmp_path: Path, audience: str
 ) -> None:
@@ -1260,7 +1262,7 @@ def _entity_view(answer: Any) -> Any:
     return {key: answer.get(key) for key in ("status", "candidates", "omitted_candidate_count", "path", "code")}
 
 
-@pytest.mark.parametrize("audience", ONE_AUDIENCE)
+@pytest.mark.parametrize("audience", AUDIENCES)
 def test_restricted_entity_identity_reads_as_if_the_withheld_entity_were_absent(
     tmp_path: Path, audience: str
 ) -> None:
