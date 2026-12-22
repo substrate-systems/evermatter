@@ -406,8 +406,9 @@ _ARG_FIELDS = {
     "create-note": _CREATE_NOTE_FIELDS,
     "create-entity": _CREATE_ENTITY_FIELDS,
     "accept-relation": _ACCEPT_RELATION_FIELDS,
-    # A derived relocation's correction binds the field it patches, not the page (`field_bound`).
-    "edit": _EDIT_FIELDS | {"field_bound", "unset"},
+    # A derived relocation's correction binds the field it patches, not the page (`field_bound`);
+    # its undo may carry the field's recorded source text (`field_text`).
+    "edit": _EDIT_FIELDS | {"field_bound", "unset", "field_text"},
     OBSERVE_UNIT_STEP_KIND: _OBSERVE_UNIT_FIELDS,
     # The private undo protocol adds one optional binding, with no new required field.
     REMOVE_RELATION_STEP_KIND: _REMOVE_RELATION_FIELDS | {"_promotion"},
@@ -966,6 +967,16 @@ def _validate_args(kind: str, raw: Any, ordinal: int) -> dict[str, Any]:
                 "INVALID_CURATION_PLAN",
                 f"steps[{ordinal}].args.unset removes the field of a field-bound frontmatter patch: "
                 "set it to true with the operation's value null and a field_bound",
+            )
+        if "field_text" in args and (
+            not isinstance(args["field_text"], str)
+            or "field_bound" not in args
+            or args.get("unset") is True
+        ):
+            raise _error(
+                "INVALID_CURATION_PLAN",
+                f"steps[{ordinal}].args.field_text is the source text that a field-bound patch "
+                "puts back: a string, with a field_bound and without unset",
             )
         if "field_bound" in args:
             bound = args["field_bound"]
@@ -1529,7 +1540,7 @@ def plan_registry_identities(vault_root: Path, plan: Mapping[str, Any]) -> dict[
 #: writes is refused with them, so the schemas that agents author from leave them out.
 # nosemgrep: ep-word-set -- step argument names, fixed by their schemas.
 _DERIVED_ARG_FIELDS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
-    {"move": frozenset({"update_wikilinks"}), "edit": frozenset({"field_bound", "unset"})}
+    {"move": frozenset({"update_wikilinks"}), "edit": frozenset({"field_bound", "unset", "field_text"})}
 )
 
 
@@ -2305,17 +2316,18 @@ def _prepare_links_move(
 
     seen: list[Any] = []
     complete = [True]
+    allowed: list[Callable[[str], bool]] = [lambda _path: True]
     reads = relocation_step.Reads(Path(vault_root))
+    visible = _referrer_visibility(vault_root)
 
-    def capture(_inbound, _named_in, plans, _visible, _writable, mentions_complete):
+    def capture(_inbound, _named_in, plans, _visible, writable, mentions_complete):
         seen[:] = list(plans)
+        allowed[0] = writable
         complete[0] = bool(mentions_complete)
         return lambda: None
 
     call = _move_call(vault_root, args)
-    proof = move_module.ReferrerProof(
-        visible=_referrer_visibility(vault_root), verify=capture, read_text=reads.read
-    )
+    proof = move_module.ReferrerProof(visible=visible, verify=capture, read_text=reads.read)
     validation = move_module.move_file(
         vault_root, validate_only=True, **call, _referrer_proof=proof
     )
@@ -2341,6 +2353,23 @@ def _prepare_links_move(
     ]
     if len(linking) > relocation_step.REFERRERS_PER_MOVE_STEP:
         raise _error("RELOCATE_TOO_MANY_LINKERS", relocation_step.TOO_MANY_LINKERS)
+    # Each linking page that the move rewrites in place carries its lifecycle record, as the moved
+    # page does. One that cannot refuses the move here, so a review item's batch leaves the moved
+    # page out until that linking page changes (`relocate`). A page the caller cannot see is not
+    # judged: its refusal would tell the caller that it exists.
+    _require_lifecycle_settled(
+        vault_root,
+        {
+            item.path: reads.text(item.path) or ""
+            for item in seen
+            if (item.changes or item.mentions)
+            and not item.append_only
+            and item.path != path
+            and visible(item.path)
+            and allowed[0](item.path)
+            and (chain is None or item.path not in chain.pages)
+        },
+    )
     spans = {
         item.path: relocation_step.span_digest(
             item.path, relocation_step.span_pairs(reads.text(item.path) or "", path, destination)
@@ -2560,8 +2589,12 @@ def _prepare_step(
                     except FrontmatterSpliceError as error:
                         raise _error(error.code, error.reason) from error
                 else:
-                    after_text = frontmatter.apply_pointer_patch(
-                        vault_root, path, source, {operation["field"]: operation.get("value")}
+                    after_text = frontmatter.with_field_text(
+                        frontmatter.apply_pointer_patch(
+                            vault_root, path, source, {operation["field"]: operation.get("value")}
+                        ),
+                        str(operation["field"]),
+                        args.get("field_text"),
                     )
             except frontmatter.SetFrontmatterError as error:
                 raise _error(error.code, error.reason) from error
@@ -4667,6 +4700,7 @@ def _dispatch_step(
                 expected_hash=binding["before_hash"],
                 operation=run["operation"],
                 remove=args.get("unset") is True,
+                entry=args.get("field_text"),
             )
         except frontmatter.SetFrontmatterError as error:
             raise _error(error.code, error.reason) from error
@@ -6283,9 +6317,13 @@ def _checked_effect(
     if not _links_move(binding):
         effect = _effect_projection(str(step["kind"]), leaf_result, binding)
         bound = binding["prepared"]["field_bound"]
+        before = {"present": bound["present"], "value": bound["value"]}
+        if isinstance(runtime.get("before_text"), str):
+            # The field's own source text, which the undo puts back (`with_field_text`).
+            before["text"] = runtime["before_text"]
         effect["field"] = {
             "name": bound["field"],
-            "before": {"present": bound["present"], "value": bound["value"]},
+            "before": before,
             "after": runtime.get("after"),
             "after_hash": runtime.get("after_hash"),
         }
@@ -6341,6 +6379,33 @@ def _field_after(
     return {"after": relocation_step.field_states(written, [name])[name], "after_hash": landed}
 
 
+def _recorded_field_text(
+    vault_root: Path, operation_identity: str, binding: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The patched field's source text before an edit, from its pointer-write record.
+
+    A step that stopped after its commit and before its receipt no longer has its own read of the
+    page, so its receipt takes the text from the record that the pointer write filed under the
+    step's operation; none when there is no such record.
+    """
+    from . import pointer_write
+
+    path = str(binding["path"])
+    name = str(binding["prepared"]["field_bound"]["field"])
+    try:
+        record_id = pointer_write.operation_records(vault_root, operation_identity).get(path)
+        record = pointer_write.load_record(vault_root, record_id) if record_id else None
+    except pointer_write.PointerWriteError:
+        return {}
+    for span in (record or {}).get("spans") or ():
+        if span.get("kind") == pointer_write.FIELD_SPAN and span.get("key") == name:
+            text = str(span.get("before") or "")
+            if not text:
+                return {}
+            return {"before_text": text[:-2] if text.endswith("\r\n") else text.removesuffix("\n")}
+    return {}
+
+
 def _checked_receipt(
     store: CurationStore,
     run_identity: str,
@@ -6352,8 +6417,14 @@ def _checked_receipt(
     code: str,
     reason: str,
     pages: Sequence[str] = (),
+    repair: str | None = None,
 ) -> dict[str, Any]:
-    """Record a step that wrote nothing: `refused-kept`, which the run passes, or `pending`."""
+    """Record a step that wrote nothing: `refused-kept`, which the run passes, or `pending`.
+
+    A `pending` receipt with `repair` is a pause: a page elsewhere in the vault stops every write
+    until someone repairs it, so the pause never counts toward `PENDING_LIMIT_SECONDS`. `repair`
+    names that page, or is empty when the caller cannot see it.
+    """
     from . import relocation_step
 
     receipt: dict[str, Any] = {
@@ -6368,6 +6439,8 @@ def _checked_receipt(
     }
     if outcome == relocation_step.PENDING:
         receipt["stopped_at"] = dt.datetime.now(dt.UTC).isoformat().replace("+00:00", "Z")
+        if repair is not None:
+            receipt["repair"] = repair
     elif pages:
         receipt["pages"] = sorted(set(pages))
     store.create_receipt(run_identity, ordinal, step["step_id"], receipt)
@@ -6375,13 +6448,18 @@ def _checked_receipt(
 
 
 def _pending_since(state: Mapping[str, Any], step_id: str) -> tuple[float, Mapping[str, Any]] | None:
-    """Seconds since a retryable cause first held this step, with its latest `pending` receipt."""
+    """Seconds since a retryable cause first held this step, with its latest `pending` receipt.
+
+    A pause for a repair elsewhere in the vault (`repair`) never counts.
+    """
     from . import relocation_step
 
     held = [
         receipt
         for receipt in state.get("receipts") or ()
-        if receipt.get("step_id") == step_id and receipt.get("outcome") == relocation_step.PENDING
+        if receipt.get("step_id") == step_id
+        and receipt.get("outcome") == relocation_step.PENDING
+        and "repair" not in receipt
     ]
     if not held:
         return None
@@ -6392,8 +6470,82 @@ def _pending_since(state: Mapping[str, Any], step_id: str) -> tuple[float, Mappi
     return (dt.datetime.now(dt.UTC) - first).total_seconds(), latest
 
 
+def _census_stop(
+    root: Path, binding: Mapping[str, Any], planned: Any, error: Any
+) -> tuple[str, str, str, Sequence[str], str | None]:
+    """How a step stops when the leaf's vault-wide census refuses (`finish`'s arguments).
+
+    The leaf reads every page of the vault before it writes, and refuses every write while one
+    of them cannot be read safely. A page that this step writes refuses the step, as the step's own
+    read of it would. Any other page, or a refusal that names none, pauses the step: it is
+    `pending` with `repair` until someone repairs that page, and never counts toward the limit.
+    Its reason says what to repair; it names the page, and the census's own words, only to a
+    caller that can see that page.
+    """
+    from . import move_file as move_module
+    from . import relocation_step
+
+    named = error.page
+    visible = _referrer_visibility(root)
+    own = str(binding["path"])
+    touched = {own}
+    if _links_move(binding):
+        # A linking page that the caller cannot see is not one its move writes (`MoverView`).
+        old, new = _links_move_ends(binding)
+        own = old
+        # The sealed linking pages too: the inbound read skips a page that it cannot read.
+        sealed = {str(row["path"]) for row in binding["prepared"].get("linking") or ()}
+        linking = sealed | (relocation_step.inbound_paths(root, old) or set())
+        touched |= {old, new, *planned.pages, *planned.linking, *filter(visible, linking)}
+    if isinstance(error.__cause__, UnicodeDecodeError):
+        cause = "it is not UTF-8 text"
+    elif error.code == "IDENTITY_CENSUS_UNSAFE_ENTRY":
+        cause = "it is a filesystem link, not a plain file or folder"
+    else:
+        cause = f"the vault cannot read it safely ({error.reason})"
+    code = str(error.code)
+    hidden = (
+        relocation_step.PENDING,
+        code,
+        "Repair a page that this connection cannot see, which the vault cannot read safely; "
+        "a connection that can see the whole vault names it",
+        (),
+        "",
+    )
+    if named is None:
+        # A refusal that names no page may still name one in its reason, so only a caller that
+        # sees the whole vault reads it.
+        if move_module.mover_view(root).limited:
+            return hidden
+        return relocation_step.PENDING, code, f"Repair the vault: {error.reason}", (), ""
+    if named in touched:
+        if named == own:
+            return (
+                relocation_step.REFUSED_KEPT,
+                "RELOCATE_PAGE_UNREADABLE",
+                f"{named} cannot be read safely: {cause}; repair it, then relocate it again",
+                (),
+                None,
+            )
+        return (
+            relocation_step.REFUSED_KEPT,
+            "RELOCATE_LINKER_UNREADABLE",
+            f"the linking page {named} cannot be read safely: {cause}; repair or move that page, "
+            "then relocate this page again",
+            (),
+            None,
+        )
+    if not visible(named):
+        return hidden
+    return relocation_step.PENDING, code, f"Repair {named}: {cause}", (), named
+
+
 def _field_bound_binding(
-    vault_root: Path, step: Mapping[str, Any], binding: Mapping[str, Any], reads: Any
+    vault_root: Path,
+    step: Mapping[str, Any],
+    binding: Mapping[str, Any],
+    reads: Any,
+    runtime: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The step-time binding of an edit bound to the field it patches, from the page as read now.
 
@@ -6424,6 +6576,9 @@ def _field_bound_binding(
             f"the field {bound['field']} of {path} changed since the plan was approved, so it is "
             "left as it is; correct it by hand if it still needs the change",
         )
+    from .record_formats import frontmatter_entry_text
+
+    runtime["before_text"] = frontmatter_entry_text(text, str(bound["field"]))
     args = json.loads(canonical_json(step["args"]))
     args.pop("field_bound", None)
     args["operation"] = {**args["operation"], "expected_hash": text_content_hash(text)}
@@ -6541,7 +6696,7 @@ def _execute_checked_step(
     A retryable cause records it `pending`, and the run stays `executing`; a busy vault keeps its
     usual answer and never counts. Any other refusal stops the run as before (D5).
     """
-    from . import curation_witness, relocation_step
+    from . import activation_manifest, curation_witness, relocation_step
     from . import move_file as move_module
     from .cli_ops import OpError
 
@@ -6602,11 +6757,13 @@ def _execute_checked_step(
                 leaf_committed=True if pending is not None and pending.consumed else None,
             )
 
-    def finish(outcome: str, code: str, reason: str, pages: Sequence[str] = ()) -> dict[str, Any]:
+    def finish(
+        outcome: str, code: str, reason: str, pages: Sequence[str] = (), repair: str | None = None
+    ) -> dict[str, Any]:
         settle()
         receipt = _checked_receipt(
             store, run_identity, ordinal=ordinal, step=step, operation_identity=operation_identity,
-            outcome=outcome, code=code, reason=reason, pages=pages,
+            outcome=outcome, code=code, reason=reason, pages=pages, repair=repair,
         )
         final = store.reconstruct(run_identity)
         store.write_state(run_identity, final)
@@ -6670,7 +6827,9 @@ def _execute_checked_step(
                 runtime_step: Mapping[str, Any] = step
                 execution_binding: Mapping[str, Any] = binding
             else:
-                runtime_step, execution_binding = _field_bound_binding(vault_root, step, binding, reads)
+                runtime_step, execution_binding = _field_bound_binding(
+                    vault_root, step, binding, reads, runtime
+                )
                 finalize = functools.partial(
                     _finalize_field_edit, vault_root, runtime_step, execution_binding, runtime
                 )
@@ -6769,6 +6928,8 @@ def _execute_checked_step(
                     else f"{new} exists now, so the page stays at {old}; relocate it again to "
                     "choose another name",
                 )
+            if isinstance(error, activation_manifest.ActivationManifestError):
+                return finish(*_census_stop(root, binding, planned, error))
             busy = code in _BUSY_CODES
             if not busy and _retryable_failure(error):
                 return finish(
@@ -6919,7 +7080,10 @@ def _execute_step(
                 with suppress(CurationError):
                     known["intent"] = store.rename_intent(run_identity, operation_identity)
             else:
-                known = _field_after(root, binding, None, committed_witness)
+                known = {
+                    **_field_after(root, binding, None, committed_witness),
+                    **_recorded_field_text(root, operation_identity, binding),
+                }
             recovered_effect = _checked_effect(step, binding, known, {})
         recovered = _recover_committed_witness(
             store,
@@ -7535,6 +7699,8 @@ def _relocation_outcome(
     inbound links of every page it moved once more and lists any link that still names an old
     path: a file-mode vault learns of an outside editor's save only through its watcher.
     """
+    from . import relocation_step
+
     run = store.reconstruct(run_identity)
     committed = set(run.get("committed_steps") or ())
     refused_rows = [dict(row) for row in run.get("refused_steps") or ()]
@@ -7552,7 +7718,20 @@ def _relocation_outcome(
         lead += f"; {refused_edits} field correction{'s' if refused_edits != 1 else ''} refused"
     answer = dict(result)
     phase = answer.get("phase")
-    if phase in _OPEN_RUN_PHASES:
+    stopped = answer.get("step")
+    if (
+        phase in _OPEN_RUN_PHASES
+        and isinstance(stopped, Mapping)
+        and stopped.get("outcome") == relocation_step.PENDING
+        and "repair" in stopped
+    ):
+        # A pause: the run waits for a repair elsewhere in the vault (`_census_stop`).
+        lead = (
+            f"{stopped['reason']}. The run waits until then, and resume goes on after the "
+            f"repair; {lead} so far"
+        )
+        answer.setdefault("retry_after", 0)
+    elif phase in _OPEN_RUN_PHASES:
         lead += " so far; resume to go on"
         answer.setdefault("retry_after", 0)
     elif phase == "completed" or phase == "compensated":
@@ -8566,7 +8745,7 @@ class CurationStore:
                 # A step that checks its own pages at step time: refused with nothing written, or
                 # held by a retryable cause (`relocation_step`). Only such a step records these.
                 fields = {*_COMMON_RECEIPT_FIELDS, "error_code", "reason"} | (
-                    {"stopped_at"} if outcome == relocation_step.PENDING else {"pages"}
+                    {"stopped_at", "repair"} if outcome == relocation_step.PENDING else {"pages"}
                 )
                 if (
                     approval is None
@@ -8575,6 +8754,7 @@ class CurationStore:
                     or not {*_COMMON_RECEIPT_FIELDS, "error_code", "reason"} <= set(receipt)
                     or not isinstance(receipt.get("error_code"), str)
                     or not isinstance(receipt.get("reason"), str)
+                    or not isinstance(receipt.get("repair", ""), str)
                     or (outcome == relocation_step.REFUSED_KEPT and step_identity in committed)
                 ):
                     return self._blocked_reconstruction(
@@ -8878,7 +9058,7 @@ def _compensation_args(
                 "field by hand",
             )
         before, after = dict(changed["before"]), dict(changed["after"])
-        if before == after:
+        if {"present": before.get("present"), "value": before.get("value")} == after:
             return None
         return inverse, {
             "path": str(binding["path"]),
@@ -8890,8 +9070,10 @@ def _compensation_args(
                 "expected_hash": str(changed["after_hash"]),
             },
             "field_bound": after,
-            # A field the page lacked before the edit is removed again.
+            # A field the page lacked before the edit is removed again; one it held gets its own
+            # source text back.
             **({} if before["present"] else {"unset": True}),
+            **({"field_text": before["text"]} if isinstance(before.get("text"), str) else {}),
         }
     if kind == "move":
         # The inverse renames the page back and lands its sealed pre-step bytes, so its lineage

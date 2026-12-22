@@ -4076,22 +4076,26 @@ def _identity_guarded_delta_source(root: Path, rel_path: str) -> str | None:
             raise activation_manifest.ActivationManifestError(
                 code,
                 f"could not safely inspect stable identity at {rel_path}",
+                page=rel_path,
             ) from error
         return None
     except OSError as error:
         raise activation_manifest.ActivationManifestError(
             "IDENTITY_CENSUS_ENTRY_UNREADABLE",
             "could not inspect a stable-identity census entry",
+            page=rel_path,
         ) from error
     if stat.S_ISLNK(leaf_info.st_mode) or vault._is_reparse(leaf_info):
         raise activation_manifest.ActivationManifestError(
             "IDENTITY_CENSUS_UNSAFE_ENTRY",
             "stable-identity census contains a filesystem alias",
+            page=rel_path,
         )
     if not stat.S_ISREG(leaf_info.st_mode):
         raise activation_manifest.ActivationManifestError(
             "IDENTITY_CENSUS_NONREGULAR_MARKDOWN",
             "stable-identity census contains nonregular Markdown",
+            page=rel_path,
         )
     try:
         guard = vault.PathGuard.capture(root, rel_path, leaf_policy="stable")
@@ -4104,6 +4108,7 @@ def _identity_guarded_delta_source(root: Path, rel_path: str) -> str | None:
         raise activation_manifest.ActivationManifestError(
             code,
             f"could not safely inspect stable identity at {rel_path}",
+            page=rel_path,
         ) from error
     try:
         source = _read_corpus_source(root, source_path)
@@ -4121,6 +4126,7 @@ def _identity_guarded_delta_source(root: Path, rel_path: str) -> str | None:
         raise activation_manifest.ActivationManifestError(
             code,
             f"could not safely inspect stable identity at {rel_path}",
+            page=rel_path,
         ) from error
     return source
 
@@ -6478,6 +6484,7 @@ def _read_loose_page(root: Path, rel_path: str, disk_path: Path) -> str | None:
             raise activation_manifest.ActivationManifestError(
                 activation_manifest.MANIFEST_PAGE_UNREADABLE,
                 f"could not read governed semantic page {disk_path}: {error}",
+                page=rel_path,
             ) from error
         return None
 
@@ -6506,6 +6513,7 @@ def _unreadable_identity_page(
     return activation_manifest.ActivationManifestError(
         code,
         f"could not safely inspect stable identity at {rel}",
+        page=rel,
     )
 
 
@@ -6531,6 +6539,7 @@ def _strict_page_identity(rel: str, source: str) -> str | None:
         raise activation_manifest.ActivationManifestError(
             error.code,
             f"could not safely inspect stable identity at {rel}: {error.reason}",
+            page=rel,
         ) from error
     return read_identity(frontmatter).id
 
@@ -6558,10 +6567,11 @@ def _build_identity_census(
     def unreadable(rel: str, path: Path) -> activation_manifest.ActivationManifestError:
         return _unreadable_identity_page(root, rel, path)
 
-    def unsafe_entry() -> activation_manifest.ActivationManifestError:
+    def unsafe_entry(rel: str) -> activation_manifest.ActivationManifestError:
         return activation_manifest.ActivationManifestError(
             "IDENTITY_CENSUS_UNSAFE_ENTRY",
             "stable-identity census contains a filesystem alias",
+            page=rel,
         )
 
     def name(folder: find_corpus.WalkFolder, entry_name: str, directory: bool) -> bool:
@@ -6584,7 +6594,7 @@ def _build_identity_census(
         # Alias refusal applies to EVERY entry that the name rule admits, exactly as
         # before: an aliased subtree can hide or duplicate pages whatever its name.
         if stat.S_ISLNK(info.st_mode) or vault._is_reparse(info):
-            raise unsafe_entry()
+            raise unsafe_entry(entry.rel)
         if stat.S_ISDIR(info.st_mode):
             return "dir"
         if not _markdown_name(entry.name):
@@ -6593,6 +6603,7 @@ def _build_identity_census(
             raise activation_manifest.ActivationManifestError(
                 "IDENTITY_CENSUS_NONREGULAR_MARKDOWN",
                 "stable-identity census contains nonregular Markdown",
+                page=entry.rel,
             )
         # A file with another hard link is read, as it always was.
         return "md"
@@ -6603,7 +6614,7 @@ def _build_identity_census(
             "could not enumerate the stable-identity census",
         ) from error
 
-    def unstatted(_entry: find_corpus.WalkEntry, error: OSError) -> None:
+    def unstatted(entry: find_corpus.WalkEntry, error: OSError) -> None:
         if isinstance(error, FileNotFoundError):
             # Deleted between the listing and the stat. The census is a
             # snapshot, not a lock — a page that no longer exists is simply
@@ -6613,6 +6624,7 @@ def _build_identity_census(
         raise activation_manifest.ActivationManifestError(
             "IDENTITY_CENSUS_ENTRY_UNREADABLE",
             "could not inspect a stable-identity census entry",
+            page=entry.rel,
         ) from error
 
     def walk(directory: Path) -> None:

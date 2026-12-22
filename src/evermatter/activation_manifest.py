@@ -64,6 +64,9 @@ CENSUS_PAGE_UNREADABLE = "IDENTITY_CENSUS_PAGE_UNREADABLE"
 class ActivationManifestError(ValueError):
     code: str
     reason: str
+    #: The vault-relative path of the page or folder that the refusal is about, when it is about
+    #: one: the census names it so that a caller can say what to repair.
+    page: str | None = None
 
     def as_dict(self) -> dict[str, str]:
         return {"code": self.code, "reason": self.reason}

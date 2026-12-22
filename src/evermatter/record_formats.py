@@ -1810,6 +1810,49 @@ def splice_markdown_frontmatter(
     return text[:start] + patched + text[end:]
 
 
+def _frontmatter_block(text: str) -> tuple[int, int]:
+    """The offsets of the frontmatter block that `vault.parse_frontmatter` reads, last line ended."""
+    match = vault._FM_PATTERN.match(text)
+    if match is None:
+        raise FrontmatterSpliceError("NO_FRONTMATTER", "the page has no frontmatter block")
+    return match.start(1), match.end(1) + len(vault.frontmatter_line_break(text, match))
+
+
+def frontmatter_entry_text(text: str, name: str) -> str | None:
+    """A top-level field's own source text, from its key to its value's end, without a final line
+    break; None when the page has no such field or no frontmatter that the splice can read."""
+    try:
+        start, end = _frontmatter_block(text)
+        span = frontmatter_entry_spans(text[start:end]).get(name)
+    except FrontmatterSpliceError:
+        return None
+    if span is None:
+        return None
+    entry = text[start + span[0] : start + span[1]]
+    return entry[:-2] if entry.endswith("\r\n") else entry.removesuffix("\n")
+
+
+def restore_frontmatter_entry(text: str, name: str, entry: str) -> str:
+    """`text` with the top-level field `name` written as `entry`, its recorded source text.
+
+    `entry` is what `frontmatter_entry_text` gave. It replaces the field's span, with the line
+    break that the span held, and every other byte is kept. A field that the page lacks, or a
+    result whose field set changed, is refused.
+    """
+    start, end = _frontmatter_block(text)
+    yaml_text = text[start:end]
+    spans = frontmatter_entry_spans(yaml_text)
+    span = spans.get(name)
+    if span is None:
+        raise FrontmatterSpliceError("FIELD_ABSENT", f"the page has no `{name}` field to write")
+    patched = yaml_text[: span[0]] + entry + _span_terminator(yaml_text, span) + yaml_text[span[1] :]
+    if list(frontmatter_entry_spans(patched)) != list(spans):
+        raise FrontmatterSpliceError(
+            "INVALID_FRONTMATTER", f"the recorded text of `{name}` does not keep the page's fields"
+        )
+    return text[:start] + patched + text[end:]
+
+
 def _block_sequence(text: str, key: str) -> tuple[int, int, str, Any, Any] | None:
     """The frontmatter block's offsets and text, its parsed fields and the node at `key`, when
     `key` holds a non-empty block sequence; None otherwise."""

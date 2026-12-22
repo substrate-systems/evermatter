@@ -9,6 +9,7 @@ is a move back. Pages are invented; each test names the failure it catches.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -24,6 +25,7 @@ from test_curation_relocate import (
     _all_moves,
     _link,
     _maintain,
+    _observed_note,
     _write,
     propose_relocation,
 )
@@ -816,3 +818,213 @@ def test_a_caller_under_another_connector_ceiling_can_neither_apply_nor_resume_t
     with request_scope(owner):
         assert _resume_to_the_end(vault, proposed)["phase"] == "completed"
     assert _broken(vault, pages) == set()
+
+
+@pytest.mark.parametrize("damage", ["not-text", "link"])
+def test_a_page_elsewhere_that_the_census_cannot_read_pauses_the_run_until_it_is_repaired(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    """A page that no step touches becomes bytes that are not UTF-8 text, or a filesystem link,
+    in the middle of a run.
+
+    The move leaf reads every page of the vault before it writes, so it refuses every move while
+    that page stays as it is. It catches a run that refuses its moves for a page they never touch,
+    one that counts the pause toward the limit that refuses a held step, and a resume after the
+    repair that still answers the step as refused instead of moving the page.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages)
+    elsewhere = f"{INSIGHTS}/Tide chart.md"
+    _write(
+        vault,
+        elsewhere,
+        f"---\nexomem_id: {uuid.uuid4()}\ntype: insight\nstatus: active\ncreated: 2026-04-03\n"
+        "sources: []\n---\n\n# Tide chart\n\nHigh water at noon.\n",
+    )
+    repaired = (vault / elsewhere).read_bytes()
+    if damage == "not-text":
+        (vault / elsewhere).write_bytes(repaired.replace(b"High water", b"High \xff\xfe water"))
+        cause = "it is not UTF-8 text."
+    else:
+        (vault / "tide-chart-elsewhere.md").write_bytes(repaired)
+        (vault / elsewhere).unlink()
+        (vault / elsewhere).symlink_to(vault / "tide-chart-elsewhere.md")
+        cause = "it is a filesystem link, not a plain file or folder."
+
+    paused = _apply(vault, proposed)
+
+    assert paused["phase"] == "executing" and paused["next_action"] == "resume", paused
+    assert "refused_steps" not in paused
+    summary = str(paused["user_summary"])
+    assert summary.startswith(f"Repair {elsewhere}: {cause}"), summary
+    assert "resume goes on after the repair; 0 of 2 pages moved so far" in summary
+    assert (vault / pages[0]).exists() and (vault / pages[1]).exists()
+
+    # A pause waits for the repair: it never turns into a refusal, however long it lasts.
+    since = curation._pending_since
+    monkeypatch.setattr(
+        curation,
+        "_pending_since",
+        lambda state, step_id: None
+        if (found := since(state, step_id)) is None
+        else (found[0] + relocation_step.PENDING_LIMIT_SECONDS, found[1]),
+    )
+    still = _maintain(vault, "resume", run_id=proposed["run_id"], plan_id=proposed["plan_id"])
+    assert still["phase"] == "executing" and "refused_steps" not in still, still
+    assert str(still["user_summary"]).startswith(f"Repair {elsewhere}: {cause}")
+
+    (vault / elsewhere).unlink()
+    (vault / elsewhere).write_bytes(repaired)
+    result = _resume_to_the_end(vault, proposed)
+
+    assert result["phase"] == "completed", result
+    assert result["user_summary"].startswith("2 of 2 pages moved.")
+    assert "refused_steps" not in result
+    assert not (vault / pages[0]).exists() and not (vault / pages[1]).exists()
+    assert _broken(vault, pages) == set()
+
+
+def test_an_unreadable_page_that_links_a_moved_page_refuses_that_move_and_the_next_waits(
+    vault: Path,
+) -> None:
+    """A page that links the first moved page is saved as bytes that are not UTF-8 text.
+
+    The first move would write that page, so the move is refused and nothing of it is written.
+    The next move never touches that page, yet the vault refuses every write while it stays as it
+    is, so the run waits for its repair. It catches a move that commits beside a linking page it
+    could not rewrite, and a run that refuses the second move for a page it never touches.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    linking = _overview(vault, pages[:1], name="Buoy digest")
+    proposed = propose_relocation(vault, pages=pages)
+    repaired = (vault / linking).read_bytes()
+    (vault / linking).write_bytes(repaired.replace(b"# Buoy digest", b"# Buoy \xff digest"))
+
+    paused = _apply(vault, proposed)
+
+    assert paused["phase"] == "executing", paused
+    [row] = paused["refused_steps"]["shown"]
+    assert (row["path"], row["code"]) == (pages[0], "RELOCATE_LINKER_UNREADABLE")
+    assert linking in row["reason"] and "not UTF-8 text" in row["reason"]
+    assert str(paused["user_summary"]).startswith(f"Repair {linking}: it is not UTF-8 text.")
+    assert (vault / pages[0]).exists() and (vault / pages[1]).exists()
+
+    (vault / linking).write_bytes(repaired)
+    result = _resume_to_the_end(vault, proposed)
+
+    assert result["phase"] == "completed", result
+    assert result["user_summary"].startswith("1 of 2 pages moved, 1 refused.")
+    assert (vault / pages[0]).exists() and not (vault / pages[1]).exists()
+    assert _broken(vault, pages) == set()
+
+
+@pytest.mark.parametrize(
+    ("written", "stop"),
+    [
+        ('project: "harbor"\n', None),
+        ("project:\n  - harbor\n", None),
+        ("project:\n  - harbor\n", "after-leaf-witness"),
+    ],
+    ids=["quoted", "block-list", "block-list-stopped-before-its-receipt"],
+)
+def test_the_undo_of_a_field_correction_puts_back_the_fields_own_text(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, written: str, stop: str | None
+) -> None:
+    """A Source whose project field is written in a style of its own: quoted, or a block list.
+    In one case the process stops after the correction commits and before its receipt.
+
+    It catches an undo that writes the field's old value back in the writer's own style, which
+    changes the page's bytes although no one changed the field, and a receipt that a resume
+    writes without the field's text.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    shared: str = built["shared"]  # type: ignore[assignment]
+    source = vault / shared
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("project: harbor\n", written, 1), encoding="utf-8"
+    )
+    before = source.read_bytes()
+    proposed = propose_relocation(vault, pages=pages, to_project="lantern")
+    if stop is None:
+        applied = _resume_to_the_end(vault, proposed, _apply(vault, proposed))
+    else:
+        # The two moves, then the Source's correction: the third step's witness.
+        barriers = _Barriers(monkeypatch)
+        barriers.cut(stop, occurrence=3)
+        with pytest.raises(_ProcessCut):
+            _approve(vault, proposed)
+        barriers.clear()
+        applied = _resume_to_the_end(vault, proposed)
+    assert applied["phase"] == "completed", applied
+    assert written not in source.read_text(encoding="utf-8")
+    receipts = curation.CurationStore(vault).reconstruct(str(proposed["run_id"]))["receipts"]
+    [kept] = [
+        receipt["effect"]["field"]["before"]
+        for receipt in receipts
+        if receipt.get("outcome") in curation.COMMITTED_OUTCOMES
+        and receipt["effect"].get("path") == shared
+    ]
+    assert kept["text"] == written.removesuffix("\n")
+
+    undone = _undo_to_the_end(vault, proposed["run_id"])
+
+    assert undone["phase"] == "compensated", undone
+    assert source.read_bytes() == before
+
+
+def test_a_pause_for_a_page_the_caller_cannot_see_never_names_it(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client whose connector withholds one insight relocates a note, and the withheld page
+    becomes bytes that are not UTF-8 text before it applies.
+
+    It catches a pause whose reply, diagnostics included, names a page the caller cannot see.
+    """
+    inbox = f"{RESEARCH}/Harbor/Inbox"
+    page = _write(vault, f"{inbox}/harbor-plan.md", _observed_note("Harbor Plan", "The plan."))
+    hidden = f"{INSIGHTS}/Tide chart.md"
+    _write(
+        vault,
+        hidden,
+        f"---\nexomem_id: {uuid.uuid4()}\ntype: insight\nstatus: active\ncreated: 2026-04-03\n"
+        "sources: []\n---\n\n# Tide chart\n\nHigh water at noon.\n",
+    )
+    withheld_scope = "01ARZ3NDEKTSV4RRFFQ69G5GW8"
+    _write(
+        vault,
+        "Knowledge Base/_Governance/scopes/withheld.yaml",
+        f"governance_version: 1\nid: {withheld_scope}\nname: Withheld\n"
+        'paths: ["Notes/Insights/Tide chart.md"]\n',
+    )
+    client = grant_writer(
+        vault,
+        tmp_path,
+        monkeypatch,
+        writable_paths=["Notes/Research/Harbor/**"],
+        capture_paths=[inbox],
+        protected=[withheld_scope],
+    )("owner")
+    with request_scope(client):
+        proposed = propose_relocation(vault, pages=[page])
+    assert proposed["sealed"] is True, proposed
+    repaired = (vault / hidden).read_bytes()
+    (vault / hidden).write_bytes(repaired.replace(b"High water", b"High \xff water"))
+
+    with request_scope(client):
+        paused = _approve(vault, proposed)
+
+    assert paused["phase"] == "executing", paused
+    assert str(paused["user_summary"]).startswith("Repair a page that this connection cannot see")
+    assert "Tide chart" not in json.dumps(paused, default=str)
+    assert (vault / page).exists()
+
+    (vault / hidden).write_bytes(repaired)
+    with request_scope(client):
+        result = curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"])
+        while result["phase"] == "executing":
+            result = curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"])
+    assert result["phase"] == "completed", result
+    assert not (vault / page).exists()

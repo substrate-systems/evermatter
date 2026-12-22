@@ -428,6 +428,7 @@ def set_pointer_field(
     operation: str | None = None,
     writer: str | None = None,
     remove: bool = False,
+    entry: str | None = None,
 ) -> SetFrontmatterResult | SetFrontmatterValidation:
     """Correct a pointer field of a page through the governed pointer write.
 
@@ -440,7 +441,8 @@ def set_pointer_field(
     route, so a change that touches only where it belongs is reversible for every page type; a
     page in a curated tree refuses, as `set_frontmatter_field` refuses it without `allow_curated`.
     With `remove`, the write removes the field instead of setting `value`: the undo of a correction
-    that gave a page a field it lacked.
+    that gave a page a field it lacked. With `entry`, the field's recorded source text, the write
+    puts that text back while it gives `value` (`with_field_text`): the undo of a correction.
     """
     from .record_formats import FrontmatterSpliceError, splice_markdown_frontmatter
 
@@ -500,6 +502,8 @@ def set_pointer_field(
         after = splice_markdown_frontmatter(
             text, changes, delete_fields=(field,) if remove else ()
         )
+        if not remove:
+            after = with_field_text(after, field, entry)
         write = pointer_write.plan(
             vault_root, rel_path, text, after,
             pointer_write.Declared(fields=set(changes) | ({field} if remove else set())),
@@ -724,6 +728,25 @@ def apply_pointer_patch(
         return splice_markdown_frontmatter(text, _with_coupled_fields(vault_root, front, values))
     except FrontmatterSpliceError as error:
         raise SetFrontmatterError(error.code, error.reason) from error
+
+
+def with_field_text(after: str, field: str, entry: str | None) -> str:
+    """`after` with `field` written as `entry`, its recorded source text, when that text gives the
+    same frontmatter as `after`; else `after` as it is.
+
+    A correction's undo puts the field's value back. Written by the splice, a quoted value or a
+    block list would come back in the writer's own style, so the undo puts the field's own text
+    back instead, as long as it still means that value.
+    """
+    from .record_formats import FrontmatterSpliceError, restore_frontmatter_entry
+
+    if entry is None:
+        return after
+    try:
+        restored = restore_frontmatter_entry(after, field, entry)
+    except FrontmatterSpliceError:
+        return after
+    return restored if parse_frontmatter(restored)[0] == parse_frontmatter(after)[0] else after
 
 
 def pointer_patch_writes(
