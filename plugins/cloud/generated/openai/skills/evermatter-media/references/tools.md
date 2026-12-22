@@ -96,9 +96,9 @@ import keep the `upload_files` sequence below.
 2. Send the file with the upload block, which [upload-block](upload-block.md) holds with its run command. The
    reply carries `send.url` and `send.ticket` and no command. Copy the block once to a private file,
    then run the run command with those two values in single quotes and the file's absolute path.
-   Add the lane and the file name only for a call that takes a lane: `upload_files`, or `transfer_artifact` with
-   `upload`. Repeat the `outcome` of the answer that the block prints, and name no step. If the block exits 3, say
-   that Evermatter could not be reached. If it exits 4, the server refused every route the upload has: say that
+   Add the lane and the file name only for a call that takes a lane, such as `upload_files`. Repeat the
+   `outcome` of the answer that the block prints, and name no step. If the block exits 3, say that Evermatter
+   could not be reached. If it exits 4, the server refused every route the upload has: say that
    this server cannot take a file this large yet. A refusal on exit 1 names its own remedy: follow that. If the outcome is unknown or an earlier
    attempt may have saved the file, read `inspect_memory(operation="uploads.status",
    arguments={"status": "<diagnostics.status>"})` before you answer. Do not measure or hash the file

@@ -40,7 +40,7 @@ Check every value that you copy from the reply before you run anything. Do not r
   block's own process arguments never hold it.
 - The word after `URL` is the file's absolute path. Quote it too. A path that holds a single quote needs the
   shell's own quoting for it: write `'` as `'\''`.
-- A call to `upload_files`, or to `transfer_artifact` with `upload`, needs two more words after the path: the lane
+- A call that takes a lane, such as `upload_files`, needs two more words after the path: the lane
   you asked for in that call (`source`, `evidence` or `import`), then the file's name as the person gives it, quoted
   the same way. The block keeps the file under that name. A save with `upload` takes only the path.
 
