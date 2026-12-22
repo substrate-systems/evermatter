@@ -274,6 +274,34 @@ def token_units(text: str, *, query: bool = False) -> list[TokenUnit]:
     return _scan_units(text, query)
 
 
+class WrittenWord(NamedTuple):
+    """One spaced word, or one whole unspaced run, before stemming.
+
+    `forms` holds the word, then its accent-folded form on the index side when it has one.
+    """
+
+    forms: tuple[str, ...]
+    run: bool
+
+
+def written_words(text: str, *, query: bool = False) -> list[WrittenWord]:
+    """The words of `text` as written: split, case-folded and accent-folded as `token_units` does, never stemmed."""
+    if text.isascii():
+        return [WrittenWord((word,), False) for word in _TOKEN_RE.findall(text.lower())]
+    parts = _scanner()[1]
+    words: list[WrittenWord] = []
+    for stretch in _STRETCH_RE.findall(text):
+        for token in [stretch.lower()] if stretch.isascii() else _normalized_tokens(stretch):
+            if token.isascii():
+                words.append(WrittenWord((token,), False))
+                continue
+            for part in parts.finditer(token):
+                word, run = part.group(), part.lastgroup == "run"
+                folded = None if run or query else _latin_fold(word)
+                words.append(WrittenWord((word,) if folded is None else (word, folded), run))
+    return words
+
+
 def tokenize(text: str, *, query: bool = False) -> list[str]:
     """The stems of `text`, in order: index side by default, query side on request.
 

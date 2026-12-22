@@ -414,6 +414,14 @@ def neutral(text: str) -> str:
     return text.translate(_NEUTRAL)
 
 
+def current_texts(body: str, frontmatter: Mapping[str, object]) -> list[str]:
+    """The current client and person texts of a page, in block order; empty when it holds none that read."""
+    block = read(body, frontmatter) if COUNT_FIELD in frontmatter else None
+    if block is None or block.damaged is not None:
+        return []
+    return [unit.text for _batch, unit in block.current(frontmatter.get("binary_sha256"))]
+
+
 def searched_body(body: str, frontmatter: Mapping[str, object]) -> str:
     """`body` as search reads it: the block replaced by the current client and person texts, one per line.
 
