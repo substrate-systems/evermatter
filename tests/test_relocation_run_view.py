@@ -184,11 +184,12 @@ def test_a_client_run_is_open_to_a_caller_that_sees_the_whole_vault_who_undoes_i
 ) -> None:
     """A client whose connector withholds an insight relocates a note and the run completes. The
     owner then reads the run, tries to resume it, and proposes and applies its undo; the client
-    tries to apply the owner's undo.
+    tries to apply the owner's undo and reads the run.
 
     It catches an owner refused a run it may read, a run resumed under a view other than the one
     it was approved under, a refusal that does not say where the run can go on, and an undo
-    applied under a view other than the one that proposed it.
+    applied under a view other than the one that proposed it, and a client told to propose
+    again a run whose undo the owner holds.
     """
     writer, paths = _harbor(vault, tmp_path, monkeypatch)
     client = writer("owner")
@@ -223,6 +224,11 @@ def test_a_client_run_is_open_to_a_caller_that_sees_the_whole_vault_who_undoes_i
         )
     assert other.code == "CURATION_RUN_OTHER_VIEW", other
     assert "writer" not in other.reason
+    with request_scope(client):
+        watched = _refused(lambda: curation.status(vault, run_id=run_id))
+    assert watched.code == "CURATION_RUN_OTHER_VIEW", watched
+    assert "is being undone under another view" in watched.reason, watched.reason
+    assert "propose the relocation again" not in watched.reason
 
     with request_scope(owner):
         undone = _apply_undo(vault, run_id, undo)
@@ -258,6 +264,35 @@ def test_two_clients_under_one_connector_but_different_audiences_cannot_act_on_e
     assert curation.CurationStore(vault).reconstruct(run_id)["receipts"] == []
     with request_scope(first):
         assert _to_the_end(vault, proposed, _approve(vault, proposed))["phase"] == "completed"
+
+
+def test_an_owner_caller_without_raw_authority_cannot_act_on_a_run_proposed_with_it(
+    vault: Path,
+) -> None:
+    """The owner proposes a relocation through a surface with RAW authority; an owner caller on a
+    surface without it then applies, and reads, the run.
+
+    It catches a run key that leaves out whether anything is withheld from the caller, which lets
+    an owner caller whose view hides pages read a run judged under the whole view.
+    """
+    page = _write(vault, f"{INBOX}/harbor-plan.md", _observed_note("Harbor Plan", "The plan."))
+    paths = {"page": page}
+    full, narrower = owner_principal(surface="mcp"), owner_principal(surface="review-confirmation")
+    with request_scope(full):
+        assert egress.caller_restricted(vault) is False
+        proposed = propose_relocation(vault, pages=[paths["page"]])
+    run_id = str(proposed["run_id"])
+
+    with request_scope(narrower):
+        assert egress.caller_restricted(vault) is True
+        refusals = [
+            _refused(lambda: _approve(vault, proposed)),
+            _refused(lambda: curation.status(vault, run_id=run_id)),
+        ]
+
+    assert [refusal.code for refusal in refusals] == ["CURATION_RUN_OTHER_VIEW"] * 2
+    assert (vault / paths["page"]).exists()
+    assert curation.CurationStore(vault).reconstruct(run_id)["receipts"] == []
 
 
 def _session_grants(monkeypatch: pytest.MonkeyPatch, grants: dict[str, str | None]) -> None:

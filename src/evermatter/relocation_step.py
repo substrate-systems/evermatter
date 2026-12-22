@@ -101,9 +101,10 @@ def retired_shape(plan: Mapping[str, Any]) -> bool:
 def run_key(root: Path) -> str | None:
     """The view a relocation run is sealed under, as one digest; None when it cannot be read.
 
-    The audience, the purpose, the connector ceiling (the denied scopes and the read view), the
-    registry assignment, and the session's grants (`egress.session_view`, empty when none) decide
-    which pages a caller sees and writes. The authorization session and the configuration
+    The audience, whether anything is withheld from the caller (`egress.caller_restricted`, which
+    an owner without RAW authority is), the purpose, the connector ceiling (the denied scopes and
+    the read view), the registry assignment, and the session's grants (`egress.session_view`,
+    empty when none) decide which pages a caller sees and writes. The authorization session and the configuration
     revision are left out, so a run outlives a login and a configuration edit that leaves those
     alone. Only a caller under the same key applies or resumes the run, and a caller whose key
     cannot be read is refused: an unread input is never hashed into a shared key.
@@ -123,6 +124,7 @@ def run_key(root: Path) -> str | None:
     purpose, grants = view
     identity = {
         "audience": who.audience_id,
+        "restricted": egress.caller_restricted(root),
         "purpose": purpose,
         "ceiling": list(bound.key()),
         "assignment": assignment,

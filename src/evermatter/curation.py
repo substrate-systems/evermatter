@@ -8057,7 +8057,9 @@ _VIEW_UNAVAILABLE: Final[str] = (
 )
 
 
-def _require_run_key(root: Path, plan: Mapping[str, Any], *, viewing: bool = False) -> None:
+def _require_run_key(
+    root: Path, plan: Mapping[str, Any], *, viewing: bool = False, undo: bool = False
+) -> None:
     """Refuse a caller other than the one whose view a relocation run was sealed under (R1).
 
     `apply`, `resume` and `apply-compensation` act only under the plan's own key. `status`,
@@ -8079,6 +8081,12 @@ def _require_run_key(root: Path, plan: Mapping[str, Any], *, viewing: bool = Fal
         raise _error("CURATION_VIEW_UNAVAILABLE", _VIEW_UNAVAILABLE)
     if key == sealed:
         return
+    if restricted and undo:
+        raise _error(
+            "CURATION_RUN_OTHER_VIEW",
+            "this run is being undone under another view than this connection's, so this "
+            "connection can neither see nor change the undo; the undo decides what the run leaves",
+        )
     if restricted:
         raise _error(
             "CURATION_RUN_OTHER_VIEW",
@@ -8188,7 +8196,7 @@ def status(vault_root: Path, *, run_id: str) -> dict[str, Any]:
         compensation = True
     plan = store.load_plan(run_id)
     if compensation:
-        _require_run_key(root, plan, viewing=True)
+        _require_run_key(root, plan, viewing=True, undo=True)
     identity, _fingerprint = store.identities(run_id)
     reconstructed = store.reconstruct(run_id)
     projection: Mapping[str, Any] = {}

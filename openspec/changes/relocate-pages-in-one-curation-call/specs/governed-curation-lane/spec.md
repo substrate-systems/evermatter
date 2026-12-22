@@ -973,8 +973,8 @@ its full bytes.
 - **WHEN** a move rewrites a page whose recorded texts do not rebuild its bytes
   before the move, as a page that links the moved page above a link to its new
   name
-- **THEN** the intent record marks that page not exact and holds none of its
-  bytes
+- **THEN** the intent record marks that page not exact and holds no full copy
+  of it
 - **AND** the undo of the relocation, with nothing changed since, leaves that
   page's links resolving and names it as not restored
 
