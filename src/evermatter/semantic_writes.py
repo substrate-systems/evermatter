@@ -3335,7 +3335,10 @@ def _records_routing_from_terms(
         targets = store_runtime.read_served(
             vault_root,
             lambda: due_state.routing_targets(
-                vault_root, projected=True, require_visible_claims=require_visible_claims
+                vault_root,
+                projected=True,
+                require_visible_claims=require_visible_claims,
+                page_facets=facets or {},
             ),
             queue=True,
         )
@@ -3378,12 +3381,15 @@ def _records_routing(
 
 
 def _routing_outcome(route: Callable[[], dict[str, Any] | None]) -> tuple[dict[str, Any] | None, bool]:
-    """A save's route and whether a fault left it unknown. A fault costs only the routing advice.
+    """A save's route and whether a fault or the allowance left it unknown. That costs only the routing advice.
 
     On the S1 arm the reply marks an unknown route `records_routing_unverified` (`write_advice`).
     """
     try:
         return route(), False
+    except write_advice.AdviceSkipped:
+        log.info("records routing advice stopped before its last collection: out of time")
+        return None, True
     except Exception as error:  # noqa: BLE001 -- a routing fault costs the routing advice, not the page's other blocks
         log.warning("records routing advice failed (%s)", type(error).__name__)
         return None, True
@@ -3783,30 +3789,36 @@ class _PageAdvice:
         from . import capture_sweep
 
         root, state, corpus = self.vault_root, self.state, self.corpus
-        suggestion = _structure_suggestion(root, state, created=self.created, previous=self.previous)
-        write_advice.stop_at_deadline()
-        routing, unverified = _routing_outcome(
-            lambda: _records_routing(root, state, require_visible_claims=True)
-        )
-        write_advice.stop_at_deadline()
-        with call_spans.span("post_commit.capture_sweep"):
-            sweep = capture_sweep.advisory(root, self._ledger, page_state=state, corpus=corpus)
-        write_advice.stop_at_deadline()
-        candidate = _entity_candidate_block(root, state, corpus, previous_state=self.previous)
-        write_advice.stop_at_deadline()
-        return {
-            **({write_advice.ROUTING_UNVERIFIED_KEY: True} if unverified else {}),
-            "structure_suggestion": suggestion,
-            "records_routing": _records_routing_for_delivery(
-                root, routing, state=state, created=self.created
-            ),
-            "capture_sweep": sweep,
-            "entity_candidate": candidate,
-            "undeclared_referents": _undeclared_referents_block(
-                root, state, corpus, previous_state=self.referent_previous, candidate=candidate
-            ),
-            "capture_scope": _capture_scope_block(root, state),
+        blocks: dict[str, Any] = {
+            "structure_suggestion": _structure_suggestion(root, state, created=self.created, previous=self.previous)
         }
+        routing, unverified = None, True
+        try:
+            write_advice.stop_at_deadline()
+            routing, unverified = _routing_outcome(
+                lambda: _records_routing(root, state, require_visible_claims=True)
+            )
+            write_advice.stop_at_deadline()
+            with call_spans.span("post_commit.capture_sweep"):
+                blocks["capture_sweep"] = capture_sweep.advisory(
+                    root, self._ledger, page_state=state, corpus=corpus
+                )
+            write_advice.stop_at_deadline()
+            candidate = blocks["entity_candidate"] = _entity_candidate_block(
+                root, state, corpus, previous_state=self.previous
+            )
+            write_advice.stop_at_deadline()
+            blocks["undeclared_referents"] = _undeclared_referents_block(
+                root, state, corpus, previous_state=self.referent_previous, candidate=candidate
+            )
+            blocks["capture_scope"] = _capture_scope_block(root, state)
+        except write_advice.AdviceSkipped:
+            blocks[write_advice.SKIPPED_KEY] = True
+        if unverified:
+            blocks[write_advice.ROUTING_UNVERIFIED_KEY] = True
+        # Last, whatever the time: it can record a question as asked, which a fault in a later step would lose.
+        blocks["records_routing"] = _records_routing_for_delivery(root, routing, state=state, created=self.created)
+        return blocks
 
     def due(self) -> dict[str, Any]:
         return {}

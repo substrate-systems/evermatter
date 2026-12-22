@@ -110,6 +110,7 @@ def record_memory(
     body: str | None = None,
     delivery: records.ArtifactDelivery | None = None,
     changes: dict[str, Any] | None = None,
+    delete_fields: list[str] | None = None,
     expected_item_version: str | None = None,
     refresh_presentation: bool | None = None,
     held: str | None = None,
@@ -176,6 +177,8 @@ def record_memory(
         delivery: Optional receipt-gated artifact-delivery validation envelope
             for append. The caller still authors every mapped item field.
         changes: Targeted changes for update.
+        delete_fields: update only: declared field names to remove from the item, each optional. A
+            required field cannot be removed, and a name the schema does not declare refuses.
         expected_item_version: Exact current item version for update.
         refresh_presentation: Guardedly rebuild the managed Markdown presentation during update.
         held: Reference to a held candidate. On append or update it resumes that
@@ -309,6 +312,7 @@ def record_memory(
         "body": body,
         "delivery": delivery,
         "changes": changes,
+        "delete_fields": delete_fields,
         "expected_item_version": expected_item_version,
         "refresh_presentation": refresh_presentation,
         "held": held,
@@ -610,18 +614,21 @@ def record_memory(
             )
         assert collection is not None
         assert item_key is not None
-        assert changes is not None or refresh_presentation is True or held is not None
+        assert changes is not None or delete_fields is not None or refresh_presentation is True or held is not None
         assert expected_container_hash is not None
         assert expected_item_version is not None
         assert why is not None
         manifest = record_governance.require_records_profile(
             record_governance.resolve_collection_for_mutation(vault_root, collection), action
         )
+        deleted = () if delete_fields is None else tuple(delete_fields)
+        records.require_declared_deletions(manifest, deleted)
         return records.update_record(
             vault_root,
             manifest,
             item_key=item_key,
             changes={} if changes is None else changes,
+            delete_fields=deleted,
             expected_container_hash=expected_container_hash,
             expected_item_version=expected_item_version,
             why=why,
@@ -1054,7 +1061,9 @@ def _resumed_carried(
     own = carried if isinstance(carried, Mapping) else {}
     if values.get("held") is None or all(name in own for name in names):
         return carried
-    return records._apply_held_overrides(held_values(), own)
+    if action == "append":
+        return records._apply_held_overrides(held_values(), own)
+    return records.resumed_update_fields(held_values(), (), own, values.get("delete_fields") or ())[0]
 
 
 def _validate_new_fields(
@@ -1549,11 +1558,14 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     if (
         action == "update"
         and values["changes"] is None
+        and values["delete_fields"] is None
         and values["refresh_presentation"] is not True
         and values["held"] is None
         and values["corrects"] is None
     ):
-        _invalid_arguments("update requires changes, held, corrects, or refresh_presentation=true")
+        _invalid_arguments("update requires changes, delete_fields, held, corrects, or refresh_presentation=true")
+    if action == "update" and values["delete_fields"] is not None:
+        _validate_delete_fields(values["delete_fields"], values["changes"])
     if action in {"append", "update"} and values["hold"] is False and values["held"] is not None:
         # A resume that refuses again rewrites its held file in place, so
         # declining the hold would leave the previous attempt's diagnostics
@@ -1595,6 +1607,14 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     if action == "query" and values["item_key"] is not None and supplied - {"collection", "item_key"}:
         _invalid_arguments("a query with item_key reads that one row and its body, so it takes only collection; "
                            "remove " + ", ".join(sorted(supplied - {"collection", "item_key"})))
+
+
+def _validate_delete_fields(names: Any, changes: Any) -> None:
+    """Refuse a deletion list that is not field names, or that also sets the field it deletes."""
+    if not isinstance(names, list) or not names or not all(isinstance(name, str) and name for name in names):
+        _invalid_arguments("delete_fields must be a non-empty list of field names")
+    if isinstance(changes, Mapping) and (both := sorted(set(names) & set(changes))):
+        _invalid_arguments("delete_fields and changes both name " + ", ".join(both) + "; send one or the other")
 
 
 def _validate_timeline(values: Mapping[str, Any]) -> None:
@@ -1646,8 +1666,12 @@ def value_refusal(
     if action == "create":
         return _manifest_create_exclusion(vault_root, arguments, budget)
     values = arguments.get("item") if action == "append" else arguments.get("changes") if action == "update" else None
+    deleted = arguments.get("delete_fields") if action == "update" else None
+    # A malformed list is the facade's refusal (`_validate_delete_fields`), which runs before the intake.
+    named = [*deleted] if isinstance(deleted, list | tuple) and all(type(name) is str for name in deleted) else []
     collection = arguments.get("collection")
-    if not isinstance(values, Mapping) or not values or type(collection) is not str:
+    has_values = isinstance(values, Mapping) and bool(values)
+    if not (has_values or named) or type(collection) is not str:
         return None
     # nosemgrep: ep-word-set -- closed facade fields of modes that prepare another writer call.
     if any(arguments.get(name) is not None for name in ("held", "new_fields", "new_collection")):
@@ -1680,8 +1704,17 @@ def value_refusal(
 
     def decide(selector, manifest):
         nonlocal by_declaration
-        expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest, action), values)
         served = preview.selected_writer(root, manifest) is not None
+        # The declaration alone decides a deleted name, as the commit's own check does (`require_declared_deletions`).
+        if named and (served or not timeline.given(arguments)):
+            try:
+                records.require_declared_deletions(record_governance.require_records_profile(manifest, action), named)
+            except CollectionError as error:
+                by_declaration = True
+                return error
+        if not has_values:
+            return None
+        expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest, action), values)
         call = dict(arguments)
         del call["action"]
         call.pop("item_id", None)

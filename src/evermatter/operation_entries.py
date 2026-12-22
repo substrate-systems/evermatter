@@ -99,6 +99,8 @@ class Custody:
     #: On an append, every argument that pins the version of the page, unit or collection it adds to. A pinned append
     #: refuses as stale when another save changes that container first, so the intake orders it as an update.
     pins: tuple[tuple[str, ...], ...] = ()
+    #: The argument that lists the fields the save removes, for the target check of a row: each must be gone.
+    deletes: str | None = None
 
     def __post_init__(self) -> None:
         if not self.target:
@@ -186,9 +188,10 @@ def custody_problems(label: str, custody: Custody | None) -> list[str]:
 
 
 def _custody(effect: EffectKind, *target: str, guard: tuple[GuardPath, ...] = (), profile: str | None = None,
-             values: str | None = None, binding: TargetBinding | None = None, pins: tuple[str, ...] = ()) -> Custody:
+             values: str | None = None, binding: TargetBinding | None = None, pins: tuple[str, ...] = (),
+             deletes: str | None = None) -> Custody:
     return Custody(effect, tuple(_path(field) for field in target), guard, profile, values, binding,
-                   tuple(_path(field) for field in pins))
+                   tuple(_path(field) for field in pins), deletes)
 
 
 def _guard(path: str, reading: GuardReading, *, replaces: tuple[str, ...] = (), required: bool = False,
@@ -757,7 +760,7 @@ RECORDS = CommandOperations(
         _entry(
             "update", CHANGE_RECORDS,
             (
-                "collection", "item_id", "item_key", "changes", "expected_container_hash",
+                "collection", "item_id", "item_key", "changes", "delete_fields", "expected_container_hash",
                 "expected_item_version", "why", "refresh_presentation", "held", "hold", "new_fields", "references",
                 "effective_at", "corrects",
             ),
@@ -765,7 +768,7 @@ RECORDS = CommandOperations(
             ("collection", "why"),
             effect="write", destructive=True, outcome_verb="updated",
             custody=_custody("update", "collection", "item_id", "item_key", guard=_ITEM_GUARD,
-                             profile="records", values="changes"),
+                             profile="records", values="changes", deletes="delete_fields"),
         ),
         # A retraction takes the row out of current state and keeps its history; the page it names stays.
         _entry(
