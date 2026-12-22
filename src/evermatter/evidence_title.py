@@ -19,14 +19,17 @@ _SENTENCE_END = ".!?"
 #: A mark ends a sentence only after this many words. A shorter fragment is an abbreviation or a heading ("Dr.",
 #: "e.g."), and any list of abbreviations would miss one: the shape of the fragment decides, in every language.
 _MIN_SENTENCE_WORDS = 3
+#: A `.` after a capitalised word this short ("Dr.", "St.", "Prof.") may be an abbreviation, so it ends no sentence.
+#: A title that runs one sentence too long still says what the file shows; one cut at "Dr" does not.
+_MAX_ABBREVIATION_CHARS = 4
 
 
 def first_sentence(text: str | None) -> str | None:
     """The first sentence of `text` as one line within `MAX_TITLE_CHARS`, cut at a word boundary, or None.
 
     A sentence ends at `.`, `!` or `?` that is followed by white space or the end, or at a blank line, once at least
-    `_MIN_SENTENCE_WORDS` words precede the mark. A decimal point, a dotted abbreviation and a one-word heading do not
-    end it. A closing `.` is dropped.
+    `_MIN_SENTENCE_WORDS` words precede the mark. A decimal point, a dotted abbreviation, a one-word heading, a `.` after
+    a short capitalised word and a `.` before a lower-case word do not end it. A closing `.` is dropped.
     """
     if text is None or not text.strip():
         return None
@@ -36,7 +39,10 @@ def first_sentence(text: str | None) -> str | None:
     for index, char in enumerate(flat):
         # nosemgrep: ep-lexical-intent -- punctuation marks that end a sentence, a closed set that never decides meaning.
         if char in _SENTENCE_END and (index + 1 == len(flat) or flat[index + 1] == " "):
-            if index + 1 < len(flat) and len(flat[:index].split()) < _MIN_SENTENCE_WORDS:
+            words = flat[:index].split()
+            if index + 1 < len(flat) and (
+                len(words) < _MIN_SENTENCE_WORDS or char == "." and _may_abbreviate(words[-1], flat[index + 2:])
+            ):
                 continue
             end = index + 1 if char != "." else index
             break
@@ -47,6 +53,12 @@ def first_sentence(text: str | None) -> str | None:
         # A single word longer than the bound has no boundary to cut at, so it is cut at the bound.
         sentence = (cut[:space] if space > 0 else cut[:MAX_TITLE_CHARS]).strip()
     return sentence or None
+
+
+def _may_abbreviate(word: str, rest: str) -> bool:
+    """Whether a `.` after `word` may mark an abbreviation, by the shape of the words around it and no list of them."""
+    bare = word.lstrip("([\"'")
+    return rest[:1].islower() or (bare[:1].isupper() and len(bare) <= _MAX_ABBREVIATION_CHARS)
 
 
 def capture_title(title: str | None, description: str | None) -> str | None:

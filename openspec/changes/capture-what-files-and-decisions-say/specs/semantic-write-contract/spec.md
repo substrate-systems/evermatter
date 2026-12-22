@@ -58,11 +58,6 @@ A `create_note` or `add_observation` save whose category has the `standing` trai
 - **WHEN** four earlier decisions on the shared subject are in force and one is already superseded
 - **THEN** `possible_supersedes` holds at most three, none of them the superseded one
 
-#### Scenario: A page the caller may not read is never listed
-
-- **WHEN** an earlier decision in force sits on a page that the caller's connector may not read
-- **THEN** `possible_supersedes` does not list it
-
 #### Scenario: A queued save still gets its list
 
 - **WHEN** a standing save is answered with a busy-intake receipt
@@ -83,3 +78,27 @@ A `create_note` or `add_observation` save whose category has the `standing` trai
 
 - **WHEN** the agent receives `possible_supersedes` and the new decision does not replace the old
 - **THEN** the agent supersedes nothing and both stay in force
+
+### Requirement: The earlier-choice list neither delays a save nor reveals a withheld page
+
+The reading for `possible_supersedes` SHALL end within its own time limit, whether or not the call carries a deadline. A page that changed since the subject index was last brought up to date is part of the subject. A caller from whom a page could be withheld SHALL get the not-checked warning and no list, whatever the subject holds. A replay of a committed save SHALL NOT list that save's own rule.
+
+#### Scenario: A slow reading ends with the warning
+
+- **WHEN** the reading of a subject takes longer than its time limit
+- **THEN** the save goes on, and its reply says that the earlier choices were not checked or only partly checked
+
+#### Scenario: A restricted caller cannot tell a withheld subject from an empty one
+
+- **WHEN** a caller from whom a page could be withheld saves or previews a decision on a domain that holds a visible decision, on one that holds only withheld pages, and on one that holds no page
+- **THEN** each reply carries the same not-checked warning and no `possible_supersedes`
+
+#### Scenario: A decision saved a moment ago is listed
+
+- **WHEN** an agent saves a second decision on a domain before the subject index holds the first
+- **THEN** the reply lists the first, or carries the partly-checked or not-checked warning
+
+#### Scenario: A replayed save does not list itself
+
+- **WHEN** a client retries a committed save of a decision with the same key
+- **THEN** the replayed reply does not name that save's own rule in `possible_supersedes`

@@ -21,6 +21,7 @@ from evermatter import (
     commands,
     evidence_title,
     held_uploads,
+    lexstore,
     server_auth,
     server_transfer,
     upload_handoff,
@@ -282,6 +283,22 @@ def test_a_labelled_key_in_a_caption_is_removed(upload_env):
     assert any("password or key" in warning for warning in result["warnings"])
 
 
+def test_a_repeated_text_save_names_the_title_and_domain_it_did_not_apply(upload_env):
+    # Failure caught: the reply said "already saved" and named only the caption, so a new title looked applied.
+    vault, who, _app = upload_env
+    save = {"scope": "northwind-hp7", "category": "receipts", "filename": "order.txt", "content": "Order 2611.", "description": "The order."}
+    with principal.request_scope(who):
+        commands.op_preserve_evidence(vault, **save, title="Blender order")
+        lexstore.ensure_fresh(vault)
+        same = commands.op_preserve_evidence(vault, **save, title="Blender order")
+        other = commands.op_preserve_evidence(vault, **save, title="Kettle order", domain="kitchen")
+
+    assert same["fields_not_applied"] == []
+    assert [(row["field"], row["provided"], row["kept"]) for row in other["fields_not_applied"]] == [
+        ("title", "Kettle order", "Blender order"), ("domain", "kitchen", None),
+    ]
+
+
 def _evidence_page(vault, row: dict) -> str:
     """The text of the Evidence page that a stored file's `cite` names."""
     return (vault / (row["cite"].removeprefix("[[").split("|")[0] + ".md")).read_text(encoding="utf-8")
@@ -315,6 +332,9 @@ def test_a_one_file_evidence_page_is_titled_by_its_title_then_its_caption_then_i
     ("Dr. Lee's x-ray of the left knee. Taken in March.", "Dr. Lee's x-ray of the left knee"),
     ("e.g. a receipt for a blender. Kept for the warranty.", "e.g. a receipt for a blender"),
     ("Receipt for the blender, paid 4.50 in cash! Kept.", "Receipt for the blender, paid 4.50 in cash!"),
+    ("Lunch with Dr. Lee at the harbour. Taken in May.", "Lunch with Dr. Lee at the harbour"),
+    ("Letter from St. Mary's hospital", "Letter from St. Mary's hospital"),
+    ("The blender cost approx. forty euros. Kept.", "The blender cost approx. forty euros"),
 ])
 def test_a_caption_title_does_not_end_at_an_abbreviation(caption, title):
     # Failure caught: a caption that opened with an abbreviation was titled "Dr" or "e.g", so the page was found by neither.

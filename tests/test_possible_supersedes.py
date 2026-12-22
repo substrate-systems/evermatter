@@ -12,6 +12,7 @@ import pytest
 from granted_writer import grant_writer
 from test_context_catalogue import KB, _built, _page, _write
 from test_governance_egress import _external, _receipt_records
+from test_latency_gate import _seed_freshness_live
 from test_working_set_withheld_twins import _withhold
 from test_write_intake import _command, _Hold, _send
 from test_write_intake import (
@@ -52,7 +53,10 @@ def _taxonomy(vault: Path) -> None:
 
 
 def _ready(vault: Path) -> None:
+    """The vault as a running service holds it: file events live, and every index and the catalogue folded."""
+    _seed_freshness_live(vault)
     _built(vault).close()
+    context_catalogue._fold_all(vault, "", "test")
     lexstore.ensure_fresh(vault)
 
 
@@ -218,27 +222,35 @@ def test_a_preview_the_store_retries_still_lists_the_candidates(vault: Path, mon
     assert [item["line"] for item in preview["possible_supersedes"]] == [EARLIER]
 
 
-def test_a_restricted_caller_s_receipt_names_the_candidates_it_was_shown(
+def test_a_restricted_caller_gets_one_answer_whatever_the_subject_holds(
     vault: Path, tmp_path: Path, monkeypatch: Any,
 ) -> None:
-    """The list was decided outside the call's disclosure boundary, so a connector's receipt never named the rules it got."""
+    """A preview warned in a domain that held only withheld pages and was silent in an empty one, so the warning told
+    a connector that withheld pages exist. A visible rule, a withheld one and none now read the same."""
     page = _kiln_vault(vault)
+    _write(vault, f"{KB}/_Schema/source-taxonomy.yaml", "schema_version: 1\ndomains:\n" + "".join(
+        f"  {name}: {{label: {name}, path_label: {name}}}\n" for name in ("kilns", "garden", "cellar")
+    ))
+    hidden = _page(vault, "garden-rule", "topics: [garden]\n", "- [decision] Water the beds at dawn ^dawn\n")
+    _ready(vault)
+    _withhold(vault, hidden, ceiling=egress.LEVEL_NONE)
     writer = grant_writer(
         vault, tmp_path, monkeypatch, writable_paths=["Notes/Inbox/**"], capture_paths=[f"{KB}/Notes/Inbox"],
         assign_public_vocabulary=True,
     )("external")
-    note = _decision_note("Kiln weekend firing", "Fire on any day with a sitter present.", domain="kilns")
+    monkeypatch.setattr(supersession_candidates, "_read", lambda *_args: pytest.fail("the subject was read"))
 
-    preview = _call(vault, "create_note", {**note, "preview": True}, caller=writer)
-    previewed = _released(vault)
-    saved = _call(vault, "create_note", note, caller=writer)
+    replies = []
+    for preview in (True, False):
+        for domain in ("kilns", "garden", "cellar"):
+            note = _decision_note(f"A choice for {domain}", "Do it on any day with a sitter present.", domain=domain)
+            replies.append(_call(vault, "create_note", {**note, **({"preview": True} if preview else {})}, caller=writer))
 
-    for reply in (preview, saved):
-        assert [item["line"] for item in reply["possible_supersedes"]] == [EARLIER]
+    for reply in replies:
+        assert supersession_candidates.KEY not in reply
+        assert reply["warnings"].count(supersession_candidates.UNCHECKED_WARNING) == 1
     # A receipt names a released page by the hash of its bytes, never by its path.
-    shown = hashlib.sha256((vault / page).read_bytes()).hexdigest()
-    assert shown in previewed
-    assert _released(vault).count(shown) > previewed.count(shown), "the save's own reply receipts it again"
+    assert hashlib.sha256((vault / page).read_bytes()).hexdigest() not in _released(vault)
 
 
 def _released(vault: Path) -> list[str]:
@@ -269,7 +281,7 @@ def test_a_page_the_caller_may_not_read_is_never_listed_and_the_owner_still_sees
     guest = _listed_for(vault, _external(), save)
     owner = _listed_for(vault, principal.owner_principal(surface="mcp"), save)
 
-    assert guest is None
+    assert guest == {"warnings": [supersession_candidates.UNCHECKED_WARNING]}
     assert [item["line"] for item in owner["possible_supersedes"]] == [EARLIER]
 
 
@@ -353,15 +365,49 @@ def test_a_busy_subject_opens_only_its_best_pages_and_still_lists_the_old_rule_t
     assert len(parsed) <= supersession_candidates.MAX_OPENED_PAGES
 
 
-def test_a_restricted_caller_is_never_served_from_a_cut_made_on_rules_it_may_not_see(vault: Path, monkeypatch: Any) -> None:
-    save = _busy_subject(vault, pages=14)
-    _withhold(vault, f"{KB}/Notes/Insights/kiln-oldest-rule.md", ceiling=egress.LEVEL_NONE)
-    parsed = _count_parses(monkeypatch)
+def test_a_rule_saved_a_moment_ago_is_listed_before_the_catalogue_folds_it(vault: Path) -> None:
+    """Two decisions saved in a row in a new domain: the second said nothing of the first until a later fold."""
+    _kiln_vault(vault)
+    first = "Water the garden on weekdays only."
+    _call(vault, "create_note", _decision_note("Garden first", first, domain="garden"))
+    assert context_catalogue.ContextCatalogue(vault).entries_by_id([f"{KB}/Notes/Insights/Garden first.md"]) == ()
+    lexstore.ensure_fresh(vault)
 
-    reply = _listed_for(vault, _external(), save)
+    second = _decision_note("Garden second", "Water the garden any day.", domain="garden")
+    replies = [_call(vault, "create_note", {**second, "preview": True}), _call(vault, "create_note", second)]
 
-    assert EARLIER not in json.dumps(reply)
-    assert len(set(parsed)) == 14
+    for reply in replies:
+        assert [item["line"] for item in reply["possible_supersedes"]] == [first]
+
+
+def test_changes_that_cannot_be_named_make_the_subject_partly_checked_and_never_silent(vault: Path, monkeypatch: Any) -> None:
+    _kiln_vault(vault)
+    monkeypatch.setattr(context_catalogue, "_CHECKPOINTS", {})
+
+    empty = _call(vault, "create_note", {**_decision_note("Garden", "Water the garden any day.", domain="garden"), "preview": True})
+    held = _call(vault, "create_note", {**_decision_note("Kiln", "Fire the kiln any day.", domain="kilns"), "preview": True})
+
+    assert supersession_candidates.UNCHECKED_WARNING in empty["warnings"]
+    assert [item["line"] for item in held["possible_supersedes"]] == [EARLIER]
+    assert supersession_candidates.PARTIAL_WARNING in held["warnings"]
+
+
+def test_a_replayed_save_lists_the_earlier_rule_and_never_its_own(vault: Path) -> None:
+    """The retry of a committed save read its subject after the commit, and told the agent to supersede its own rule."""
+    _kiln_vault(vault)
+    surface = public_surface.public_surface()
+    command, leaf = surface.resolve(
+        "create_note", _decision_note("Kiln weekend firing", "Fire the kiln on any day.", domain="kilns"),
+        commands.PRODUCT_COMMANDS, strict=False, passthrough=frozenset(),
+    )
+    leaf["idempotency_key"] = "kiln-rule-1"
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        invoke_command(command, vault, **leaf)
+        lexstore.ensure_fresh(vault)
+        replay = invoke_command(command, vault, **leaf)
+
+    assert replay["replayed"] is True
+    assert [item["line"] for item in replay["possible_supersedes"]] == [EARLIER]
 
 
 def test_the_time_limit_holds_for_a_save_that_carries_no_deadline(vault: Path, monkeypatch: Any) -> None:

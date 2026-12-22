@@ -204,8 +204,7 @@ def _compile(
         return _block("unavailable", "failed", about=about), [], []
     hits = list(result.value or ())
     page_dates = {hit.parent_path: hit.parent_updated for hit in hits}
-    # A caller with less than full access gets every page read: a cut made on units it may not see could show in the reply.
-    cut = shortlist is not None and full_access and len(page_dates) > shortlist.pages
+    cut = shortlist is not None and len(page_dates) > shortlist.pages
     if shortlist is not None and cut:
         page_dates = _best_pages(hits, query, shortlist.pages)
     types = note_types.Basis(root)
@@ -291,7 +290,8 @@ def in_force(
     The block a recall serves for its turn, read for pages a save chose instead. It is pinned as `compile_block` pins its
     block, and the caller serves it only through `guard_block`, as terminal egress does a recall's. It raises what
     `_compile` raises; the recall's own entry (`compile_block`) is the one that turns a fault into a state. A `shortlist`
-    opens only the pages whose rules rank first, for a caller that shows a few rules and cannot wait for every page.
+    opens only the pages whose rules rank first, for a caller that shows a few rules and cannot wait for every page. Only
+    a reader from whom nothing is withheld may pass one: the cut ranks rules before each is decided.
     """
     slice_block: dict[str, Any] = (
         {"state": "ready", "items": [{"path": path, "ref": ref} for path, ref in leads.items()]}

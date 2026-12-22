@@ -11082,7 +11082,7 @@ def _busy_write_intake(
                 command, injected, kwargs, _leaf_arguments(kwargs),
             ) as extra:
                 result = _admitted(command, injected, kwargs, admission)
-                additions = extra()
+                additions = extra(result)
         else:
             with scope as budget, supersession_candidates.serving(
                 command, injected, kwargs, _leaf_arguments(kwargs),
@@ -11094,7 +11094,7 @@ def _busy_write_intake(
                     if answer is None:
                         raise
                     raise answer from error
-                additions = extra()
+                additions = extra(result)
         if admission is None or admission.claim_only:
             # An admitted save settles in `_admitted`, before its reply's `unsettled_writes` block is read.
             result = _settle_committed(command, injected, kwargs, admission, result, proof)

@@ -6131,7 +6131,7 @@ def op_preserve(
 
     held = evidence_reuse.reuse(
         vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
-        filename=filename, description=description, sensitivity=sensitivity,
+        filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
     )
     duplicate = held.duplicate
     if duplicate is not None:

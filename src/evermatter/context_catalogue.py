@@ -2403,6 +2403,82 @@ def skill_rows_unconfirmed(vault_root: Path) -> bool:
     return marked
 
 
+def unfolded(vault_root: Path, catalogue: ContextCatalogue) -> frozenset[str] | None:
+    """Every page whose stored row may be behind the vault, or None when they cannot be named. It folds nothing.
+
+    For a reader that must say when its rows do not cover the vault and cannot wait for a fold. The names are the
+    pending pages and what moved since this process's last fold. When they cannot be named, a managed runtime gets the
+    whole fold that makes the next answer possible.
+    """
+    root = Path(vault_root)
+    moved = _moved_since_fold(root)
+    if moved is None:
+        if _managed():
+            _schedule(root, "", "unfolded_not_named")
+        return None
+    return moved | catalogue.pending().keys()
+
+
+def _moved_since_fold(root: Path) -> frozenset[str] | None:
+    """The pages that the store's change log, or the file events, name after the last fold; None when neither can."""
+    key = root.absolute()
+    if find_corpus.store_serves(root):
+        from .collection_store import connection
+        from .vault_store import read
+
+        since = _STORE_POINTS.get(key)
+        if since is None:
+            return None
+        try:
+            with read.snapshot(root) as view:
+                named = view.pages_changed_since(since[0]) if _store_basis(root, view) == since[1] else None
+        except (connection.CollectionStoreError, sqlite3.Error):
+            log.debug("context catalogue could not read the store's change log", exc_info=True)
+            return None
+        return None if named is None else named[1]
+    checkpoint = _CHECKPOINTS.get(key)
+    if checkpoint is None or not _kb_delta_bridges(root):
+        return None
+    delta = freshness.delta_since(root, "kb", checkpoint)
+    if not delta.complete:
+        return None
+    return frozenset(
+        Path(path).relative_to(root).as_posix() if Path(path).is_absolute() else Path(path).as_posix()
+        for path in (*delta.changed, *delta.deleted)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Declared:
+    """What one page declares about its subject, read from the page itself as the fold reads it."""
+
+    path: str
+    ref: str | None
+    topics: tuple[str, ...]
+    projects: frozenset[str]
+    tags: tuple[str, ...]
+
+    def reached_by(self, kind: str, match: str) -> bool:
+        """Whether a carrier reaches the page, by the rules of `ContextCatalogue.reached_ids`."""
+        if kind == topic_carriers.KIND_PROJECT:
+            return match in self.projects
+        if kind == topic_carriers.KIND_TAG:
+            return match in self.tags
+        return folder_reaches(topic_carriers.fold_folder(match), self.path)
+
+
+def declared(vault_root: Path, path: str) -> Declared | None:
+    """The subject declarations of a page that is not folded yet; None when no page is there now."""
+    page = _read_page(Path(vault_root) / path, Path(vault_root))
+    if page is None:
+        return None
+    frontmatter = page.frontmatter if isinstance(page.frontmatter, dict) else {}
+    return Declared(
+        path, working_set_index._page_ref(frontmatter),  # noqa: SLF001 - activation's page-ref rule
+        _sorted_values(frontmatter.get("topics")), page_projects(frontmatter), page_tags(frontmatter),
+    )
+
+
 def reset_behind_for_tests() -> None:
     with _BEHIND_LOCK:
         _BEHIND.clear()
