@@ -1,0 +1,114 @@
+"""The words of a turn find rows inside Records collections.
+
+The cases are data (`fixtures/record_words/cases.json`): invented collections, rows, a turn and the rows that recall
+must serve for it. This file only builds that world in a store and compares the `records` block with the expectation.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import uuid
+from pathlib import Path
+
+import pytest
+from test_collection_link_values import _ready
+from test_collection_row_references import path
+from test_collection_store_writer import store as store  # noqa: F401
+from test_context_catalogue import _built
+from test_records_bulk_upsert import EVIDENCE, _evidence
+from test_records_digest import lead, packet_of
+from test_working_set_index import _seed_structure
+
+from evermatter import lexstore, memory_refs, records_digest
+from evermatter.collection_store import connection
+from evermatter.governance.principal import owner_principal, request_scope
+
+DATA = json.loads((Path(__file__).parent / "fixtures/record_words/cases.json").read_text(encoding="utf-8"))
+COLLECTIONS, CASES = DATA["collections"], DATA["cases"]
+SPACE = uuid.UUID("7d0d5c1e-0000-4000-8000-000000000001")
+
+
+def identity(*parts) -> str:
+    return str(uuid.uuid5(SPACE, "/".join(map(str, parts))))
+
+
+def manifest(name: str, spec: dict) -> str:
+    fields = ""
+    for field, kind in spec["fields"].items():
+        shape = f"enum, enum: [{', '.join(kind[5:].split(','))}]" if kind.startswith("enum:") else kind
+        fields += f"    {field}: {{type: {shape}{', required: true' if field in spec['key'] else ''}}}\n"
+    order = f"indexes:\n  newest:\n    keys: [{{field: {spec['order']}}}]\n" if "order" in spec else ""
+    return (f"---\ntype: collection\nexomem_id: {identity(name)}\ntitle: {spec['title']}\nsemantic_profile: records\n"
+            "collection_version: 1\nschema_version: 1\nlifecycle: active\nview_mode: summary\n"
+            "storage:\n  strategy: sqlite\n  source: Items\n  format_version: 1\n"
+            f"item_schema:\n  natural_key: [{', '.join(spec['key'])}]\n  fields:\n{fields}{order}---\n")
+
+
+def rows_of(spec: dict) -> list[dict]:
+    """The named rows first and the filler after them, so that the newest rows never hold the answer by chance."""
+    filler = dict(spec.get("filler", {}))
+    count = filler.pop("count", 0)
+    return [*spec["rows"], *({field: value.format(n=n) if isinstance(value, str) else value
+                              for field, value in filler.items()} for n in range(1, count + 1))]
+
+
+@pytest.fixture
+def world(store, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    _seed_structure(store.root)
+    _evidence(store.root)
+    _built(store.root).close()
+    lexstore.ensure_fresh(store.root)
+    for name, spec in COLLECTIONS.items():
+        store.create_collection(path(spec["title"]), manifest(name, spec), why="declare", scaffold=False)
+        guards = store.inspect_collection(identity(name))["lifecycle_guards"]
+        with request_scope(owner_principal()):
+            store.bulk_upsert_records(identity(name), rows=[{"item": row} for row in rows_of(spec)], why="import",
+                                      source=EVIDENCE, expected_container_hash=guards["expected_container_hash"])
+        _ready(store, identity(name))
+    return store.root
+
+
+def served(root: Path, case: dict) -> dict[str, dict]:
+    """The block's entries by collection name, for the reach that the case states."""
+    leads = [lead(evidence=(route,), manifest=path(COLLECTIONS[name]["title"]), title=COLLECTIONS[name]["title"],
+                  ref=memory_refs.memory_ref(identity(name))) for name, route in case.get("reached", {}).items()]
+    packet = packet_of(*leads)
+    # Before the lookup exists, `for_packet` takes no turn; the cases then show what today's reach gives.
+    turn = {"turn": case["turn"]} if "turn" in inspect.signature(records_digest.for_packet).parameters else {}
+    with request_scope(owner_principal()):
+        records_digest.for_packet(root, packet, **turn)
+    names = {spec["title"]: name for name, spec in COLLECTIONS.items()}
+    return {names[entry["collection"]["title"]]: entry for entry in packet.get("records", {}).get("entries", [])}
+
+
+def fault(case: dict, entries: dict[str, dict]) -> str | None:
+    """What the block got wrong for this case, or None."""
+    for name in case.get("absent", ()):
+        if name in entries:
+            return f"{name} was reached, by {entries[name]['reached_by']}"
+    for name, want in case["expect"].items():
+        if name not in entries:
+            return f"{name} was not reached"
+        keys = [row["key"] for row in entries[name].get("rows", [])]
+        first, every = want.get("first", []), want.get("all", [])
+        if keys[:len(first)] != first:
+            return f"{name} began with {keys[:3]}, not {first} (state {entries[name]['state']})"
+        if missing := [key for key in every if key not in keys]:
+            return f"{name} left out {missing}"
+        if want.get("only_matching") and len(keys) != len(first or every):
+            return f"{name} added rows that hold none of the words: {keys}"
+        if want.get("then_newest"):
+            rest = keys[len(first):]
+            if not rest or rest != sorted(rest, reverse=True):
+                return f"{name} did not go on with the newest rows: {rest}"
+    return None
+
+
+def test_every_case_serves_the_expected_rows(world):
+    """One world for all cases: they only read, and building it is the slow part."""
+    faults = {case["id"]: found for case in CASES if (found := fault(case, served(world, case)))}
+    assert not faults, f"{len(faults)} of {len(CASES)} cases:\n" + "\n".join(
+        f"- {case}: {found}" for case, found in faults.items())
