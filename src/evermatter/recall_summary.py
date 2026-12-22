@@ -26,7 +26,7 @@ from .vocabulary_delta import STAGE as VOCABULARY_NOTICE_STAGE
 _SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
 _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
 _SUMMARY_ROWS = "Memory found rows in <titles> that hold words of this message. They were not checked for relevance."
-_SUMMARY_ROWS_UNREAD = "Memory found rows in <titles> that hold words of this message, but could not read them this time."
+_SUMMARY_ROWS_UNREAD = "Memory found rows in <titles> that hold words of this message, but this reply does not show them. Run the call in their entry."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
 _SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
@@ -280,7 +280,7 @@ def found_leads(packet: Mapping[str, Any]) -> bool:
 def _found_rows(packet: Mapping[str, Any], *, served: bool = True) -> list[str]:
     """Titles of the collections beside the leads whose served rows hold words of the message.
 
-    Without ``served``, of those where the words found rows that this reply does not hold: it could not read them.
+    Without ``served``, of those where the words found rows that this reply does not hold: there was no time to read them, or no room.
     """
     from . import records_digest
 
@@ -290,6 +290,14 @@ def _found_rows(packet: Mapping[str, Any], *, served: bool = True) -> list[str]:
              and bool(entry.get("rows")) is served and isinstance(entry.get("collection"), Mapping)
              and entry["collection"].get("ref") not in leads]
     return [name for name in names if name]
+
+
+def _rows_unread(packet: Mapping[str, Any]) -> bool:
+    """Whether the words found rows that were not read. An entry that only lacks the room for its rows counts them."""
+    from . import records_digest
+
+    return any(entry.get("reached_by") == records_digest.WORDS and not entry.get("rows") and not entry.get("matched")
+               for entry in _items(packet.get("records"), "entries"))
 
 
 def _missing_entries(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -454,7 +462,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     fired["planning_reached"] = bool(planning_sentence)
     # `record_word_recall` says how far the lookup of the message's words inside rows came.
     looked_up = generation.get("record_words") if isinstance(generation, Mapping) else None
-    fired["words_unchecked"] = looked_up == record_word_recall.INCOMPLETE or bool(_found_rows(packet, served=False)) or (
+    fired["words_unchecked"] = looked_up == record_word_recall.INCOMPLETE or _rows_unread(packet) or (
         looked_up == record_word_recall.UNCOVERED and not (found_leads(packet) or _found_rows(packet)))
     fired["incomplete_records"] = (
         any(fired[cause] for cause in ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale"))

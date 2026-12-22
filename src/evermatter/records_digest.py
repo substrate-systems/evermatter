@@ -916,7 +916,7 @@ def _matched_lead(item: _Item, matched: records_rows.Matched, count: int, by: st
         shown = f" Showing {first}." if first < matched.rows else ""
         if item.reach.route != WORDS:
             return f"{hold}{shown} {checked} Read the whole collection with: {call}."
-        rest = ("Read them, and perhaps others beside them, with" if matched.whole and matched.wide else
+        rest = ("Read them, perhaps among others, page by page with" if matched.whole and matched.wide else
                 "Read them whole with" if matched.whole else "Read some of them, not all, whole with" if matched.where
                 else "Read the collection with")
         return f"{hold}{shown} {checked} {rest}: {call}."

@@ -117,8 +117,13 @@ def a_row_that_lacks_a_part_of_its_key_is_served_with_a_call_that_returns_it(wor
     packet, _cuts = recalled(world, "where is the nullvexa?")
     entry = entry_of(packet, "straps")
     assert "Nullvexa strap" in [row.get("label") for row in query(world, entry)], entry["summary"]
+    assert "Read them, perhaps among others, page by page with" in entry["summary"]
     beside, _cuts = recalled(world, "tool loans: where is the nullvexa?", reached("loans"))
-    assert entry_of(beside, "loans")["rows"] and entry_of(beside, "straps")["rows"]
+    entry = entry_of(beside, "straps")
+    assert entry_of(beside, "loans")["rows"] and entry["matched"]["rows"] == 1, entry
+    # A row that only lacks room was read, so nothing may say that it was not checked.
+    assert not any("were not checked" in limit for limit in beside.get("limits", ()))
+    assert entry.get("rows") or "this reply does not show them" in beside["user_summary"], beside["user_summary"]
 
 
 @check("where is the quandrel?", "is there a tamsin at the back?")
@@ -134,7 +139,7 @@ def a_row_says_how_many_of_its_fields_are_left_out(world, _patch, turn):
 def a_row_is_shown_beside_sums_that_stand_above(world, monkeypatch):
     monkeypatch.setattr(records_digest, "_served_ids", lambda packet: frozenset({identity("gear")}))
     packet, cuts = recalled(world, CABLE)
-    assert entry_of(packet, "gear")["rows"] and "could not read them" not in packet["user_summary"]
+    assert entry_of(packet, "gear")["rows"] and "this reply does not show them" not in packet["user_summary"]
     named, cuts = recalled(world, "workshop gear: " + CABLE, reached("gear"))
     entry = entry_of(named, "gear")
     assert entry["matched"]["rows"] == 3 and not cuts, "the sums above answer for the collection"
@@ -145,7 +150,7 @@ def a_row_is_shown_beside_sums_that_stand_above(world, monkeypatch):
 def rows_that_may_not_be_shown_are_never_called_missing(world, monkeypatch):
     monkeypatch.setattr(records_rows, "_key_parts", lambda session, lookup: None)
     packet, _cuts = recalled(world, CABLE)
-    assert packet["user_summary"].startswith("Memory found rows in Workshop gear") and "could not read them" in packet["user_summary"]
+    assert packet["user_summary"].startswith("Memory found rows in Workshop gear") and "this reply does not show them" in packet["user_summary"]
 
 
 @check()
@@ -201,7 +206,7 @@ def rows_that_were_found_but_not_read_in_time_are_never_called_missing(world, mo
     packet, _cuts = recalled(world, CABLE)
     entry = entry_of(packet, "gear")
     assert entry["state"] == "unavailable" and "ran out of time" in entry["summary"] and "rows" not in entry
-    assert packet["user_summary"].startswith("Memory found rows in Workshop gear") and "could not read them" in packet["user_summary"]
+    assert packet["user_summary"].startswith("Memory found rows in Workshop gear") and "this reply does not show them" in packet["user_summary"]
     assert recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
 
 
@@ -304,7 +309,9 @@ def test_a_call_that_can_return_more_than_a_page_says_so():
         return records_rows._filter_of(("maker", "code"), records, more=False)
 
     assert filters(10)["whole"] and not filters(10)["wide"] and filters(11)["wide"]
-    assert [each["column"] for each in filters(3, code=None)["where"]] == ["maker"]
+    # One maker can stand in any number of rows, so nothing bounds what the call returns.
+    lacking = filters(3, code=None)
+    assert [each["column"] for each in lacking["where"]] == ["maker"] and lacking["whole"] and lacking["wide"]
     assert filters(3, maker=None, code=None) == {"where": (), "whole": False}
 
 

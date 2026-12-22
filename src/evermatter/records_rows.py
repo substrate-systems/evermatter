@@ -324,8 +324,9 @@ def _filter_of(key_parts: tuple[str, ...], records: Sequence[dict[str, Any]], *,
     The query engine searches text only in fields with a declared index, and a key names a row in every collection.
     Each part of the key that all these rows hold has its own filter, so a key of several parts can return more rows
     than were found, never fewer: a filter on a part that a row lacks would lose that row. ``more`` says that rows were
-    left unread.
+    left unread. The values bound the number of rows only while every part has its filter.
     """
+    whole_key = len(key_parts)
     key_parts = tuple(part for part in key_parts if all(record.get(part) is not None for record in records))
     values: dict[str, dict[Any, None]] = {part: {} for part in key_parts}
     room, named = NAMES_CHARS, 0
@@ -341,7 +342,7 @@ def _filter_of(key_parts: tuple[str, ...], records: Sequence[dict[str, Any]], *,
         return {"where": (), "whole": False}
     returned = math.prod(len(chosen) for chosen in values.values())
     return {"where": tuple({"column": part, "op": "in", "value": list(chosen)} for part, chosen in values.items()),
-            "whole": not more and named == len(records), "wide": returned > query_data.DEFAULT_LIMIT}
+            "whole": not more and named == len(records), "wide": len(key_parts) < whole_key or returned > query_data.DEFAULT_LIMIT}
 
 
 def with_matches(base: Read | None, matching: Read | None, *, rows: int) -> Read | None:
