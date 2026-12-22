@@ -7,27 +7,37 @@ anchor/cache used to detect a lost or divergent tail before another append.
 from __future__ import annotations
 
 import atexit
+import bisect
 import errno
 import hashlib
 import hmac
 import inspect
 import json
+import logging
 import os
 import re
 import sqlite3
 import stat
+import sys
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .. import held_fs, memory_refs, mutation_lock, request_budget, reserved_paths
+from .. import (
+    foreground_priority,
+    held_fs,
+    memory_refs,
+    mutation_lock,
+    request_budget,
+    reserved_paths,
+)
 from ..cli_ops import OpError
 from ..mutation_lock import (
     VaultMutationCoordinator,
@@ -44,6 +54,8 @@ from ..mutation_lock import (
 from ..writer_lease import LeaseConfig
 from . import store
 from .policy import governance_root, is_conflict_copy
+
+log = logging.getLogger(__name__)
 
 SCHEMA = "receipt/v1"
 GENESIS_HASH = "0" * 64
@@ -665,7 +677,7 @@ def _open_month_fd(instance_dir: Path, name: str, *, write: bool = False, create
 
 def _read_evidence_file(
     instance_dir: Path, name: str, *, checkpoint: Callable[[], None] | None = None,
-    max_bytes: int | None = None,
+    max_bytes: int | None = None, hasher: Any | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     records: list[dict[str, Any]] = []
     issues: list[dict[str, str]] = []
@@ -684,6 +696,8 @@ def _read_evidence_file(
                     raw_line = source.readline(MAX_RECORD_BYTES + 1)
                     if not raw_line:
                         break
+                    if hasher is not None:
+                        hasher.update(raw_line)
                     saw_data = True
                     line_no += 1
                     line_offset = offset
@@ -697,6 +711,8 @@ def _read_evidence_file(
                         chunk = source.readline(8192)
                         if not chunk:
                             break
+                        if hasher is not None:
+                            hasher.update(chunk)
                         offset += len(chunk)
                         if max_bytes is not None and offset > max_bytes:
                             raise ReceiptError("receipt part grew while reading")
@@ -805,17 +821,223 @@ def _verify_records(
     return valid_records, issues
 
 
+# A reader looks these up by id alone, so a kept file holds their ids and not the records.
+_UNKEPT_EVENT_TYPES = frozenset({"disclosure", "credential_block"})
+_KEPT_FILES_MAX_BYTES = 64 * 1024 * 1024
+
+
+class _LeftOutIds:
+    """The event and causation ids of the records that a kept file leaves out, packed."""
+
+    def __init__(self, ids: set[str]):
+        packed = sorted(bytes.fromhex(value) for value in ids if _HEX32.fullmatch(value))
+        self._packed = b"".join(packed)
+        self._other = frozenset(value for value in ids if not _HEX32.fullmatch(value))
+        self.size = sys.getsizeof(self._packed) + sum(map(sys.getsizeof, self._other))
+
+    def __contains__(self, value: str) -> bool:
+        if not _HEX32.fullmatch(value):
+            return value in self._other
+        needle = bytes.fromhex(value)
+        count = len(self._packed) // len(needle)
+
+        def item(index: int) -> bytes:
+            return self._packed[index * len(needle):(index + 1) * len(needle)]
+
+        at = bisect.bisect_left(range(count), needle, key=item)
+        return at < count and item(at) == needle
+
+
 @dataclass(frozen=True)
-class _LifecycleReceiptSegment:
+class _ReceiptSegment:
+    """What one verified evidence file leaves behind for the next reader of the same bytes."""
+
+    digest: bytes
     last_seq: int
     last_hash: str
     last_month: str | None
-    intents: tuple[dict[str, Any], ...]
+    records: tuple[dict[str, Any], ...] = ()
+    left_out: _LeftOutIds | None = None
+    size: int = 0
+    # The file attributes under which the bytes last verified. Only the marker reader trusts them.
+    signature: tuple[int, ...] | None = None
 
 
-_LIFECYCLE_SEGMENTS: OrderedDict[tuple, _LifecycleReceiptSegment] = OrderedDict()
-_LIFECYCLE_SEGMENTS_LOCK = threading.Lock()
-_LIFECYCLE_SEGMENTS_CAPACITY = 256
+def _slot(instance_dir: Path, name: str, anchor: _ReceiptSegment) -> tuple:
+    return instance_dir.name, name, anchor.last_seq, anchor.last_hash, anchor.last_month
+
+
+_GENESIS_SEGMENT = _ReceiptSegment(b"", 0, GENESIS_HASH, None)
+
+
+class _KeptFiles:
+    """The evidence files that this process verified, bounded by memory.
+
+    A slot is an instance, a file name and the chain end before the file; the segment in it names
+    the digest of the bytes that verified. A walk never evicts a file of a history that is being
+    walked. A history larger than the bound keeps what fits and reads the rest in full, instead of
+    evicting each file just before the next walk wants it.
+    """
+
+    def __init__(self, max_bytes: int):
+        self.max_bytes = max_bytes
+        self.reset()
+
+    def reset(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple, tuple[str, _ReceiptSegment]] = OrderedDict()
+        self._walking: Counter[str] = Counter()
+        self.size = 0
+
+    @contextmanager
+    def walking(self, history: str) -> Iterator[None]:
+        with self._lock:
+            self._walking[history] += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._walking[history] -= 1
+                if not self._walking[history]:
+                    del self._walking[history]
+
+    def get(self, slot: tuple) -> _ReceiptSegment | None:
+        with self._lock:
+            entry = self._entries.get(slot)
+            if entry is None:
+                return None
+            self._entries.move_to_end(slot)
+            return entry[1]
+
+    def keep(self, slot: tuple, history: str, segment: _ReceiptSegment) -> None:
+        with self._lock:
+            replaced = self._entries.pop(slot, None)
+            if replaced is not None:
+                self.size -= replaced[1].size
+            excess = self.size + segment.size - self.max_bytes
+            evicted = []
+            for other, (owner, kept) in self._entries.items():
+                if excess <= 0:
+                    break
+                if owner != history and owner not in self._walking:
+                    evicted.append(other)
+                    excess -= kept.size
+            if excess > 0:
+                return
+            for other in evicted:
+                self.size -= self._entries.pop(other)[1].size
+            self._entries[slot] = history, segment
+            self.size += segment.size
+
+    def stamp(self, slot: tuple, digest: bytes, signature: tuple[int, ...]) -> None:
+        """Note the attributes of the file whose bytes, with ``digest``, were just verified."""
+        with self._lock:
+            entry = self._entries.get(slot)
+            if entry is not None and entry[1].digest == digest:
+                self._entries[slot] = entry[0], replace(entry[1], signature=signature)
+
+
+_KEPT_FILES = _KeptFiles(_KEPT_FILES_MAX_BYTES)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_KEPT_FILES.reset)
+
+
+def _detached(value: Any) -> Any:
+    """A copy of one JSON value, so that a caller's change never reaches a kept record."""
+    if isinstance(value, dict):
+        return {key: _detached(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_detached(item) for item in value]
+    return value
+
+
+def _footprint(value: Any) -> int:
+    size = sys.getsizeof(value)
+    if isinstance(value, dict):
+        return size + sum(_footprint(key) + _footprint(item) for key, item in value.items())
+    if isinstance(value, list):
+        return size + sum(map(_footprint, value))
+    return size
+
+
+def _evidence_digest(
+    instance_dir: Path, name: str, *, checkpoint: Callable[[], None] | None, max_bytes: int | None,
+) -> bytes | None:
+    """SHA-256 of the file's bytes, or None when they cannot be read within ``max_bytes``."""
+    hasher = hashlib.sha256()
+    size = 0
+    try:
+        with _open_month_fd(instance_dir, name) as fd:
+            while chunk := os.read(fd, _RECEIPT_PART_BYTES):
+                size += len(chunk)
+                if max_bytes is not None and size > max_bytes:
+                    return None
+                hasher.update(chunk)
+                if checkpoint is not None:
+                    checkpoint()
+    except (ReceiptError, OSError):
+        return None
+    return hasher.digest()
+
+
+def _verified_segment(
+    instance_dir: Path, name: str, anchor: _ReceiptSegment, *, wanted: set[str] | frozenset[str],
+    checkpoint: Callable[[], None] | None = None, max_bytes: int | None = None,
+    unchanged: tuple[int, ...] | None = None,
+) -> tuple[_ReceiptSegment, list[dict[str, Any]]] | None:
+    """Verify one evidence file that follows ``anchor``; None when it does not verify.
+
+    Every call reads and hashes the file's bytes. Bytes that this process already verified after the
+    same anchor are not parsed or verified again. A caller that passes ``unchanged``, the file's
+    attributes now, also skips the read when those are the ones under which the bytes verified. The
+    returned records are every record except disclosures and credential blocks, and of those the
+    ones that carry a ``wanted`` id. They are the kept ones: copy a record before it leaves the
+    reader.
+    """
+    if checkpoint is not None:
+        checkpoint()
+    slot = _slot(instance_dir, name, anchor)
+    kept = _KEPT_FILES.get(slot)
+    if kept is not None and not any(value in kept.left_out for value in wanted):
+        if (unchanged is not None and unchanged == kept.signature) or _evidence_digest(
+            instance_dir, name, checkpoint=checkpoint, max_bytes=max_bytes,
+        ) == kept.digest:
+            return kept, list(kept.records)
+    hasher = hashlib.sha256()
+    records, faults = _read_evidence_file(
+        instance_dir, name, checkpoint=checkpoint, max_bytes=max_bytes, hasher=hasher,
+    )
+    valid, faults = _verify_records(
+        records, faults, expected_hash=anchor.last_hash, expected_seq=anchor.last_seq + 1,
+        previous_month=anchor.last_month, checkpoint=checkpoint,
+    )
+    if faults or any(row["instance_id"] != instance_dir.name for row in valid):
+        return None
+    held: list[dict[str, Any]] = []
+    left_out: set[str] = set()
+    visible: list[dict[str, Any]] = []
+    for row in valid:
+        ids = {row["event_id"], row.get("causation_id")} - {None}
+        if row["event_type"] in _UNKEPT_EVENT_TYPES:
+            left_out |= ids
+            if ids & wanted:
+                visible.append(row)
+        else:
+            held.append({key: value for key, value in row.items() if key != "_path"})
+            visible.append(row)
+    ids_left_out = _LeftOutIds(left_out)
+    tail = valid[-1] if valid else None
+    segment = _ReceiptSegment(
+        hasher.digest(),
+        int(tail["seq"]) if tail is not None else anchor.last_seq,
+        str(tail["hash"]) if tail is not None else anchor.last_hash,
+        name[:7] if tail is not None else anchor.last_month,
+        tuple(held),
+        ids_left_out,
+        sum(map(_footprint, held)) + ids_left_out.size + _footprint(list(slot)),
+    )
+    _KEPT_FILES.keep(slot, str(instance_dir.parent), segment)
+    return segment, visible
 
 
 def _receipt_file_signature(path: Path) -> tuple[int, int, int, int, int, int]:
@@ -825,18 +1047,36 @@ def _receipt_file_signature(path: Path) -> tuple[int, int, int, int, int, int]:
     return entry.st_dev, entry.st_ino, entry.st_mode, entry.st_size, entry.st_mtime_ns, entry.st_ctime_ns
 
 
-def _lifecycle_instance_intents(
-    vault_root: Path, instance_dir: Path, *, checkpoint: Callable[[], None] | None,
-) -> list[dict[str, Any]]:
-    def scan(*, store_cache: bool, caller_holds_lock: bool) -> list[dict[str, Any]]:
+@dataclass(frozen=True)
+class _Walk:
+    records: list[dict[str, Any]]
+    last_seq: int
+    last_hash: str
+
+
+def _walk_instance(
+    vault_root: Path, instance_dir: Path, *, select: Callable[[Mapping[str, Any]], bool],
+    wanted: set[str] | frozenset[str] = frozenset(), checkpoint: Callable[[], None] | None = None,
+    reuse_by_attributes: bool = False, retry_under_lock: bool = True,
+) -> _Walk:
+    """Verify one instance's chain and return copies of the records that ``select`` takes.
+
+    ``select`` sees what ``_verified_segment`` returns: every record except disclosures and
+    credential blocks, and of those the ones that carry a ``wanted`` id. With
+    ``reuse_by_attributes`` a closed file that kept its attributes is not read, except on Windows.
+    Without ``retry_under_lock`` a first failure stands, so no closed file is parsed under the writer
+    lock.
+    """
+
+    def scan(*, caller_holds_lock: bool) -> _Walk:
         names, issues = _monthly_evidence_names(instance_dir, checkpoint=checkpoint)
         if issues:
             raise ReceiptError("receipt chain requires reconciliation")
-        anchor = _LifecycleReceiptSegment(0, GENESIS_HASH, None, ())
+        anchor = _GENESIS_SEGMENT
         signatures: list[tuple[Path, tuple]] = []
-        intents: list[dict[str, Any]] = []
+        found: list[dict[str, Any]] = []
 
-        def verify_segment(name: str, *, closed: bool, max_bytes: int | None = None) -> None:
+        def take(name: str, *, closed: bool = False, max_bytes: int | None = None) -> None:
             nonlocal anchor
             if checkpoint is not None:
                 checkpoint()
@@ -845,38 +1085,23 @@ def _lifecycle_instance_intents(
             if max_bytes is not None and signature[3] > max_bytes:
                 raise ReceiptError("receipt part grew before verification")
             signatures.append((path, signature))
-            key = path, signature, anchor.last_seq, anchor.last_hash, anchor.last_month
-            # POSIX ctime changes on edits that restore mtime. The Windows stat ctime is creation time.
-            reusable = os.name != "nt" and closed
-            with _LIFECYCLE_SEGMENTS_LOCK:
-                cached = _LIFECYCLE_SEGMENTS.get(key) if reusable else None
-                if cached is not None:
-                    _LIFECYCLE_SEGMENTS.move_to_end(key)
-            if cached is None:
-                records, faults = _read_evidence_file(instance_dir, name, checkpoint=checkpoint, max_bytes=max_bytes)
-                valid, faults = _verify_records(
-                    records, faults, expected_hash=anchor.last_hash, expected_seq=anchor.last_seq + 1,
-                    previous_month=anchor.last_month, checkpoint=checkpoint,
-                )
-                if faults or _receipt_file_signature(path) != signature:
-                    raise ReceiptError("receipt chain requires reconciliation")
-                tail = valid[-1] if valid else None
-                cached = _LifecycleReceiptSegment(
-                    int(tail["seq"]) if tail is not None else anchor.last_seq,
-                    str(tail["hash"]) if tail is not None else anchor.last_hash,
-                    name[:7] if tail is not None else anchor.last_month,
-                    tuple(record for record in valid if record["event_type"] == "critical" and record["phase"] == "intent"),
-                )
-                if reusable and store_cache:
-                    with _LIFECYCLE_SEGMENTS_LOCK:
-                        _LIFECYCLE_SEGMENTS[key] = cached
-                        if len(_LIFECYCLE_SEGMENTS) > _LIFECYCLE_SEGMENTS_CAPACITY:
-                            _LIFECYCLE_SEGMENTS.popitem(last=False)
-            intents.extend(cached.intents)
-            anchor = cached
+            # Windows reports the creation time as ctime, so there an edit can keep every attribute.
+            by_attributes = closed and os.name != "nt"
+            slot = _slot(instance_dir, name, anchor)
+            verified = _verified_segment(
+                instance_dir, name, anchor, wanted=wanted, checkpoint=checkpoint, max_bytes=max_bytes,
+                unchanged=signature if by_attributes and reuse_by_attributes else None,
+            )
+            if verified is None or _receipt_file_signature(path) != signature:
+                raise ReceiptError("receipt chain requires reconciliation")
+            anchor, records = verified
+            # Only after the attributes held across the read. A retry under the lock notes none.
+            if by_attributes and not caller_holds_lock:
+                _KEPT_FILES.stamp(slot, anchor.digest, signature)
+            found.extend({**_detached(row), "_path": str(path)} for row in records if select(row))
 
         for name in names[:-1]:
-            verify_segment(name, closed=True)
+            take(name, closed=True)
         bounded_tail = bool(names) and _receipt_file_signature(instance_dir / names[-1])[3] <= _RECEIPT_PART_BYTES
         # Never hold the writer lock while replaying an oversized legacy file or a closed archive.
         # On the retry pass the caller already holds the lock, so the tail stays byte-bounded:
@@ -884,7 +1109,7 @@ def _lifecycle_instance_intents(
         tail_bound = _RECEIPT_PART_BYTES if bounded_tail or caller_holds_lock else None
         with _receipt_lock(vault_root) if bounded_tail and not caller_holds_lock else nullcontext():
             if names:
-                verify_segment(names[-1], closed=False, max_bytes=tail_bound)
+                take(names[-1], max_bytes=tail_bound)
             for path, signature in signatures:
                 if checkpoint is not None:
                     checkpoint()
@@ -893,22 +1118,31 @@ def _lifecycle_instance_intents(
             latest, faults = _monthly_evidence_names(instance_dir, checkpoint=checkpoint)
             if faults or latest != names:
                 raise ReceiptError("receipt evidence changed while reading")
-        return intents
+        return _Walk(found, anchor.last_seq, anchor.last_hash)
 
-    try:
-        return scan(store_cache=True, caller_holds_lock=False)
-    except ReceiptError:
+    def attempt(*, caller_holds_lock: bool) -> _Walk:
         try:
-            names, _issues = _monthly_evidence_names(instance_dir, checkpoint=checkpoint)
-            retry = bool(names) and _receipt_file_signature(instance_dir / names[-1])[3] <= _RECEIPT_PART_BYTES
-        except (ReceiptError, OSError):
-            retry = False
-        if not retry:
-            raise
-    # A transient race with an in-flight append fails the optimistic pass outside the lock.
-    # Retry once with every step under the writer lock; a second failure is genuine evidence.
-    with _receipt_lock(vault_root):
-        return scan(store_cache=False, caller_holds_lock=True)
+            return scan(caller_holds_lock=caller_holds_lock)
+        except OSError as exc:
+            raise ReceiptError("receipt chain requires reconciliation") from exc
+
+    with _KEPT_FILES.walking(str(instance_dir.parent)):
+        try:
+            return attempt(caller_holds_lock=False)
+        except ReceiptError:
+            if not retry_under_lock:
+                raise
+            try:
+                names, _issues = _monthly_evidence_names(instance_dir, checkpoint=checkpoint)
+                retry = bool(names) and _receipt_file_signature(instance_dir / names[-1])[3] <= _RECEIPT_PART_BYTES
+            except (ReceiptError, OSError):
+                retry = False
+            if not retry:
+                raise
+        # A transient race with an in-flight append fails the optimistic pass outside the lock.
+        # Retry once with every step under the writer lock; a second failure is genuine evidence.
+        with _receipt_lock(vault_root):
+            return attempt(caller_holds_lock=True)
 
 
 def _validate_event(event_type: str, phase: str, payload: Mapping[str, Any]) -> None:
@@ -1621,46 +1855,44 @@ class RecoveryEvidence:
         # Visit the active tail last so a disclosure can proceed while older parts are read.
         peers = [_instance_dir(self.root, path.name) for path in root.iterdir()
                  if path.is_dir() and path != self.directory]
-        for directory in [*peers, self.directory]:
-            self.directories[directory] = _directory_stamp(directory)
-            names, issues = _monthly_evidence_names(directory)
-            if issues:
-                raise ReceiptError("receipt evidence requires reconciliation")
-            seq, digest, month = 0, GENESIS_HASH, None
-            for name in names:
-                path = directory / name
-                signature = self._stamp(path)
-                rows, errors = _read_evidence_file(directory, name)
-                rows, errors = _verify_records(
-                    rows, errors, expected_seq=seq + 1, expected_hash=digest, previous_month=month,
-                )
-                if not errors and directory == self.directory:
-                    _fsync_path(path)
-                if self._stamp(path) != signature:
-                    raise RecoveryChanged("receipt evidence changed while reading")
-                if errors or any(row["instance_id"] != directory.name for row in rows):
-                    raise ReceiptError("receipt chain requires reconciliation")
-                self.parts[path] = signature
-                for row in rows:
-                    self._remember(row)
-                if rows:
-                    seq, digest, month = rows[-1]["seq"], rows[-1]["hash"], name[:7]
-                    if directory == self.directory:
+        with _KEPT_FILES.walking(str(root)):
+            for directory in [*peers, self.directory]:
+                self.directories[directory] = _directory_stamp(directory)
+                names, issues = _monthly_evidence_names(directory)
+                if issues:
+                    raise ReceiptError("receipt evidence requires reconciliation")
+                anchor = _GENESIS_SEGMENT
+                for name in names:
+                    path = directory / name
+                    signature = self._stamp(path)
+                    verified = _verified_segment(directory, name, anchor, wanted=self.wanted)
+                    if verified is not None and directory == self.directory:
+                        _fsync_path(path)
+                    if self._stamp(path) != signature:
+                        raise RecoveryChanged("receipt evidence changed while reading")
+                    if verified is None:
+                        raise ReceiptError("receipt chain requires reconciliation")
+                    segment, rows = verified
+                    self.parts[path] = signature
+                    for row in rows:
+                        self._remember(row, path)
+                    if segment.last_seq != anchor.last_seq and directory == self.directory:
                         self.tip = path
-                        self.tail = seq, digest
-                del rows
-                if directory != self.directory or name != names[-1]:
-                    yield True
+                        self.tail = segment.last_seq, segment.last_hash
+                    anchor = segment
+                    del rows
+                    if directory != self.directory or name != names[-1]:
+                        yield True
 
         # Only the drain enumerates the namespace. The writer compares existing paths by name.
         if _conflicted_evidence(self.directory):
             raise ReceiptError("conflicted receipt evidence must be resolved")
         self.ready = True
 
-    def _remember(self, row: dict[str, Any]) -> None:
+    def _remember(self, row: Mapping[str, Any], path: Path) -> None:
         for key in {row["event_id"], row.get("causation_id")}:
             if key in self.wanted:
-                self.records.setdefault(key, []).append(row)
+                self.records.setdefault(key, []).append({**_detached(row), "_path": str(path)})
 
     @contextmanager
     def hold(self, deadline: float) -> Iterator[None]:
@@ -1720,15 +1952,21 @@ class RecoveryEvidence:
                     and _directory_stamp(self.directory) == stamp):
                 self.directories[self.directory] = stamp
         self.parts[path] = self._stamp(path)
-        self._remember({**row, "_path": str(path)})
+        self._remember(row, path)
 
 
 def _matching_existing_event(
-    instance_dir: Path, event_id: str, event_type: str, phase: str, payload: Mapping[str, Any],
-    recovery: RecoveryEvidence | None = None,
+    vault_root: Path, instance_dir: Path, event_id: str, event_type: str, phase: str,
+    payload: Mapping[str, Any], recovery: RecoveryEvidence | None = None,
 ) -> dict[str, Any] | None:
     if recovery is not None:
         records = recovery.check(instance_dir, event_id)
+    elif event_type in ("critical", "deletion", "recovery"):
+        # A state transition and its evidence are looked up by id alone, which a walk of the kept
+        # files answers exactly. Every other type parses the whole chain.
+        records = _walk_instance(
+            vault_root, instance_dir, wanted={event_id}, select=lambda row: row["event_id"] == event_id,
+        ).records
     else:
         records, issues = _chain_state(instance_dir)
         if issues:
@@ -1928,7 +2166,9 @@ def append_event(
                 return tail
             raise ReceiptError("receipt anchor is stale; reconcile before append")
         if event_id is not None and critical:
-            existing = _matching_existing_event(instance_dir, eid, event_type, phase, payload, _recovery)
+            existing = _matching_existing_event(
+                vault_root, instance_dir, eid, event_type, phase, payload, _recovery,
+            )
             if existing is not None:
                 return existing
         path = _month_path(vault_root, instance_id, timestamp)
@@ -2170,9 +2410,11 @@ def terminal_event(
             instance_id = _instance_id(conn)
             directory = _instance_dir(vault_root, instance_id)
             if _recovery is None:
-                records, issues = _chain_state(directory)
-                if issues:
-                    raise ReceiptError("receipt chain requires reconciliation")
+                walk = _walk_instance(
+                    vault_root, directory, wanted={event_id},
+                    select=lambda row: event_id in (row["event_id"], row.get("causation_id")),
+                )
+                records, chain_end = walk.records, (walk.last_seq, walk.last_hash)
             else:
                 records = _recovery.check(directory, event_id)
             existing = [record for record in records if record.get("event_id") == event_id]
@@ -2208,7 +2450,7 @@ def terminal_event(
                         or terminal.get("durable") is not True
                         or terminal_payload != expected_payload
                         or terminal.get("seq") != intents[0].get("seq", 0) + 1
-                        or terminal is not records[-1]
+                        or (terminal["seq"], terminal["hash"]) != chain_end
                     ):
                         raise ReceiptError("critical terminal is not the exact durable adjacent endpoint")
                     # Re-enter append_event so its narrow tail-only critical
@@ -2660,10 +2902,10 @@ def unregister_state_resolver(operation: str) -> None:
     _STATE_RESOLVERS.pop(operation, None)
 
 
-def event_records(
-    vault_root: Path, *, checkpoint: Callable[[], None] | None = None, lifecycle_only: bool = False,
+def _by_instance(
+    vault_root: Path, read: Callable[[Path], list[dict[str, Any]]],
+    checkpoint: Callable[[], None] | None,
 ) -> list[dict[str, Any]]:
-    """Return verified records or just the critical intents that bind lifecycle markers."""
     root = _events_root(Path(vault_root))
     if not root.exists():
         return []
@@ -2678,14 +2920,7 @@ def event_records(
     for candidate in sorted(candidates):
         if checkpoint is not None:
             checkpoint()
-        instance_dir = _instance_dir(vault_root, candidate.name)
-        if lifecycle_only:
-            instance_records = _lifecycle_instance_intents(vault_root, instance_dir, checkpoint=checkpoint)
-        else:
-            instance_records, issues = _chain_state(instance_dir, checkpoint=checkpoint)
-            if issues:
-                raise ReceiptError("receipt chain requires reconciliation")
-        for record in instance_records:
+        for record in read(_instance_dir(vault_root, candidate.name)):
             if checkpoint is not None:
                 checkpoint()
             records.append({
@@ -2694,6 +2929,69 @@ def event_records(
                 if key not in {"_path", "_offset"}
             })
     return sorted(records, key=lambda item: (str(item.get("instance_id")), int(item.get("seq", 0))))
+
+
+def event_records(
+    vault_root: Path, *, checkpoint: Callable[[], None] | None = None, lifecycle_only: bool = False,
+) -> list[dict[str, Any]]:
+    """Return verified records or just the critical intents that bind lifecycle markers."""
+
+    def read(instance_dir: Path) -> list[dict[str, Any]]:
+        if lifecycle_only:
+            # The marker reader runs on ordinary reads while a delete or recovery is pending, so it
+            # must not read every closed file each time.
+            return _walk_instance(
+                vault_root, instance_dir, checkpoint=checkpoint, reuse_by_attributes=True,
+                select=lambda row: row["event_type"] == "critical" and row["phase"] == "intent",
+            ).records
+        records, issues = _chain_state(instance_dir, checkpoint=checkpoint)
+        if issues:
+            raise ReceiptError("receipt chain requires reconciliation")
+        return records
+
+    return _by_instance(vault_root, read, checkpoint)
+
+
+def transition_records(vault_root: Path) -> list[dict[str, Any]]:
+    """Every verified record except disclosures and credential blocks.
+
+    These are the records that say what happened to an item. Unlike ``event_records`` this parses
+    no file again whose bytes this process already verified.
+    """
+    return _by_instance(
+        vault_root, lambda instance_dir: _walk_instance(vault_root, instance_dir, select=lambda _row: True).records,
+        None,
+    )
+
+
+def warm_kept_files(vault_root: Path, stop: threading.Event) -> None:
+    """Verify each history once, so that the first lookup that needs it does not have to.
+
+    One background pass of a serving process, with the walker that the lookups use. It gives way to
+    requests, except while it holds the writer lock for the last part, and it ends when ``stop`` is
+    set. A failure is logged and changes nothing: a later lookup reads and refuses on its own.
+    """
+    budget = foreground_priority.PassBudget()
+
+    def checkpoint() -> None:
+        foreground_priority.check_cancelled()
+        # A wait for a request under the writer lock would hold up that request's own append.
+        if not getattr(_RECEIPT_LOCK_DEPTH, "depths", None):
+            foreground_priority.give_way(budget)
+
+    def read(instance_dir: Path) -> list[dict[str, Any]]:
+        # A retry would parse under the writer lock. This pass leaves a busy history to its reader.
+        return _walk_instance(
+            vault_root, instance_dir, select=lambda _row: False, checkpoint=checkpoint, retry_under_lock=False,
+        ).records
+
+    try:
+        with foreground_priority.cancellable(stop):
+            _by_instance(vault_root, read, checkpoint)
+    except foreground_priority.BulkCancelled:
+        pass
+    except Exception:  # noqa: BLE001 - a background pass never takes the service down
+        log.warning("receipt history warm-up stopped; a later lookup verifies it", exc_info=True)
 
 
 def reconcile(
