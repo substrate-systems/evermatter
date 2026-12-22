@@ -13963,6 +13963,7 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
             "INVALID_REVIEW_ACTION: item_id replaces ref, expected_fingerprint and source_path"
         )
     from . import write_intake
+    from .cli_ops import OpError
 
     if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
         return arguments  # a kept save is on no review queue; the leaf takes its decision itself
@@ -13977,8 +13978,6 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
             vault_root, corpus_aware_module.parse_write_advisory_ref(item_id)
         )
         if fingerprint is None:
-            from .cli_ops import OpError
-
             raise OpError("ITEM_NOT_FOUND", f"write advisory {item_id} has not surfaced in this vault.")
         bound = {"ref": item_id, "expected_fingerprint": fingerprint}
     else:
@@ -13987,16 +13986,20 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
         def read(**kw: Any) -> Any:
             return op_review_memory(vault_root, **kw)
 
-        if not egress_module.caller_restricted(vault_root):
-            bound = review_ids_module.bind_decision(
-                read,
-                item=item_id,
-                stored=due_state_module.stored_by_head(vault_root, item_id.partition(".")[0]),
-            )
-        else:
-            # A restricted audience is served fingerprints recomposed over what it may see, and the
-            # stored entries are the owner's. Its ids bind only from the queues it can read.
-            bound = review_ids_module.bind(read, item=item_id)
+        # A restricted audience is served fingerprints recomposed over what it may see, and the
+        # stored entries are the owner's. Its ids bind only from the queues it can read.
+        stored = (
+            [] if egress_module.caller_restricted(vault_root)
+            else due_state_module.stored_by_head(vault_root, review_ids_module.head_of(item_id))
+        )
+        try:
+            bound = review_ids_module.bind_decision(read, item=item_id, stored=stored)
+        except OpError as refusal:
+            budget = request_budget_module.current()
+            if refusal.code == "ITEM_NOT_FOUND" and budget is not None and budget.yielded():
+                # The search did not see every queue, so it cannot say that the item is on none.
+                raise attention_module.queues_warming(vault_root) from None
+            raise
     return {**arguments, "item_id": None, **bound}
 
 
