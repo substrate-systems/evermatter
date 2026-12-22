@@ -386,11 +386,8 @@ def record_memory(
                 return _with_new_fields(vault_root, action, values, new_fields, new_collection, references)
         if automatic_collection.creates_from_row(action, collection, new_collection):
             return _append_creating(vault_root, values, new_collection)
-        conversions: tuple[str, ...] = ()
-        carried_key = "item" if action == "append" else "changes" if action == "update" else None
-        if carried_key is not None and measurement_units.any_measured(values.get(carried_key)):
-            manifest, _text, _created = _current_manifest(vault_root, collection, action)
-            values[carried_key], conversions = _converted(vault_root, manifest, values[carried_key])
+        values, conversions = _as_row_call(
+            vault_root, action, values, lambda: _current_manifest(vault_root, collection, action)[0])
         with (
             record_inputs.guards_rebound() if item_id is not None else nullcontext(),
             named_row,
@@ -857,6 +854,24 @@ def _converted(
                               {"candidates": list(error.candidates)} if error.candidates else {}) from None
 
 
+def _as_row_call(
+    vault_root: Path, action: object, values: Mapping[str, Any],
+    manifest_of: Callable[[], structured_collections.CollectionManifest],
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """`values` as a row's call hands them to the writer, with the line of each conversion.
+
+    The `item` (append) or `changes` (update) has each measured value converted under the manifest that `manifest_of`
+    reads, only when it carries one (`_converted`). The facade's row call and every check of that row before it runs
+    take their values from here, so they judge the same values. A value that cannot be converted raises that call's
+    refusal.
+    """
+    carried_key = "item" if action == "append" else "changes" if action == "update" else None
+    if carried_key is None or not measurement_units.any_measured(values.get(carried_key)):
+        return dict(values), ()
+    carried, conversions = _converted(vault_root, manifest_of(), values[carried_key])
+    return {**values, carried_key: carried}, conversions
+
+
 def _reference_targets(vault_root: Path, named: Any, carried: Mapping[str, Any], where: str) -> dict[str, str]:
     """The collection id of each reference target that `named` gives a field, by title, ref or id.
 
@@ -1193,6 +1208,8 @@ def _refuse_row_save(
     declared = _declared_with(vault_root, manifest, text, added)
     if declared is None:
         return
+    # The row's call converts its measured values under the manifest that the fields make, before the store reads them.
+    values, _conversions = _as_row_call(vault_root, action, values, lambda: declared)
     if store_created is not None:
         with record_inputs.declaring(declared):
             refused = preview.row_save_refusal(vault_root, "records", action, dict(values), released_manifest=manifest)
@@ -1725,6 +1742,8 @@ def value_refusal(
     `budget`. Whatever is not certain answers None, including a disabled route or a row whose guards
     the writer would refuse first.
 
+    Every check reads the values that the row's call carries, each measured value converted as that call converts it
+    (`_as_row_call`); a value that cannot be converted is left to the replay, which refuses it as the direct call does.
     A declared value's refusal is checked on every cell. Where the snapshot checks run
     (`write_intake_kept.person_parts_on`), a collection that the store serves also gets the writer's
     own first refusal for an undeclared or missing required field, and an edit by `item_id` gets the
@@ -1798,20 +1817,24 @@ def value_refusal(
                 return error
         if not (has_values or declares and served) and (item_id is None or not served):
             return None
-        expected = records.supplied_value_refusal(manifest, values) if has_values else None
-        declared: Any = None
-        checked: Mapping[str, Any] | None = values if has_values else None
-        if declares and served:
-            declared, checked = _declared_by_call(root, action, arguments, manifest)
-            if declared is not None:
-                expected = records.supplied_value_refusal(declared, checked)
-            elif item_id is None:
-                return None
+        declared = _declared_by_call(root, action, arguments, manifest) if declares and served else None
+        if declares and served and declared is None and item_id is None:
+            return None
+        judged = manifest if declared is None else declared
+        try:
+            given, _conversions = _as_row_call(root, action, arguments, lambda: judged)
+        except CollectionError:
+            return None  # The row's call refuses a value that it cannot convert, before anything this check reads.
+        # The values that the row's call carries, converted as it converts them (`_as_row_call`).
+        checked: Mapping[str, Any] | None = None
+        if has_values or declared is not None:
+            checked = given["item" if action == "append" else "changes"]
+        expected = None if checked is None else records.supplied_value_refusal(judged, checked)
         # `new_fields` and its references are the facade's own; the writer's call has no such arguments.
-        call = {name: value for name, value in arguments.items()
+        call = {name: value for name, value in given.items()
                 if name not in ("action", "item_id", "new_fields", "references")}
         named_row: AbstractContextManager[None] = nullcontext()
-        file_call = arguments
+        file_call = given
         if item_id is not None:
             if not served:
                 # The binder's own refusals, and every other refusal of the row's values, stay the replay's.
@@ -1880,12 +1903,12 @@ def value_refusal(
 
 def _declared_by_call(
     vault_root: Path, action: str, arguments: Mapping[str, Any], manifest: Any,
-) -> tuple[Any, Mapping[str, Any] | None]:
-    """The manifest that a busy save's `new_fields` make, and the values its row carries, read in the busy check's
-    store snapshot; `(None, None)` where the save refuses before its row is checked, which its replay answers.
+) -> structured_collections.CollectionManifest | None:
+    """The manifest that a busy save's `new_fields` make, read in the busy check's store snapshot; None where the save
+    refuses before its row is checked, which its replay answers.
 
-    The save resumes no held candidate, so its row carries the call's own `item` or `changes`. A field the collection
-    declares already adds nothing.
+    The save resumes no held candidate, so its fields are typed from the call's own `item` or `changes`. A field the
+    collection declares already adds nothing.
     """
     current, text, _created = _served_manifest(vault_root, manifest)
     names = arguments["new_fields"]
@@ -1893,9 +1916,8 @@ def _declared_by_call(
         carried = _validate_new_fields(action, arguments, names, None)
         added = automatic_collection.fields_to_add(current, {name: carried[name] for name in names}, vault_root)
     except (CollectionError, OpError):
-        return None, None
-    declared = _declared_with(vault_root, current, text, added) if added else current
-    return (None, None) if declared is None else (declared, carried)
+        return None
+    return _declared_with(vault_root, current, text, added) if added else current
 
 
 def _manifest_create_exclusion(
