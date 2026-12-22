@@ -30,6 +30,7 @@ from evermatter import (
     semantic_contract,
     supersession_candidates,
     write_intake,
+    write_intake_access,
 )
 from evermatter.commands import op_remember
 from evermatter.governance import egress, principal
@@ -513,7 +514,8 @@ def test_a_save_queued_behind_a_long_write_returns_the_candidates_in_its_receipt
     lexstore.ensure_fresh(vault)
     landed = _send(_command("remember"), vault, kwargs)
     with write_intake._write(vault, create=False) as database:
-        database.execute("UPDATE intake SET state = 'failed' WHERE id = ?", (ref.removeprefix(write_intake.REF_PREFIX),))
+        database.execute("UPDATE intake SET state = 'failed', error_code = ? WHERE id = ?",
+                         (write_intake_access.CONFIRMED_CLEANUP, ref.removeprefix(write_intake.REF_PREFIX)))
     landed_with_a_failed_follow_up = _send(_command("remember"), vault, kwargs)
     for resend, state in ((landed, "applied"), (landed_with_a_failed_follow_up, "failed")):
         assert resend["queued_write"] == {**resend["queued_write"], "ref": ref, "state": state}
