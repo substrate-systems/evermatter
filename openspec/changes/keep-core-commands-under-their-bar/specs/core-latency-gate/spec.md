@@ -9,20 +9,10 @@ Keep each sub-second command under its latency bar: bound its work in every pull
 ### Requirement: A pull request cannot add much work unnoticed
 
 A check SHALL count the work of each core case at the base and at the head of a pull request, on two vault sizes. The count SHALL include work inside SQLite. The check SHALL fail in each of these cases:
-- the work rises by more than 10% over the base, or a query starts to walk a whole table;
+- the work rises by more than 10% over the base;
 - the work grows more with the vault than it does at the base;
 - the work rises above the tolerance, and the pull request states no reason;
 - the pull request removes a case.
-
-#### Scenario: A pass starts to walk the whole vault
-
-- **WHEN** a pull request makes a core read visit every page
-- **THEN** the check fails, and names the case and how many times the work of the base it does
-
-#### Scenario: A lookup becomes a full scan
-
-- **WHEN** a pull request replaces an indexed query with a full table scan
-- **THEN** the check fails, and names the case
 
 #### Scenario: Ordinary change
 
@@ -31,8 +21,32 @@ A check SHALL count the work of each core case at the base and at the head of a 
 
 #### Scenario: A bound case loses its stable count
 
-- **WHEN** a case gives one count at the base and different counts at the head
-- **THEN** the check fails
+- **WHEN** a case gives one count at the base and different counts at the head, also after the check counted it again
+- **THEN** the check fails, and gives the line to add after the owner's approval
+
+### Requirement: A new pass over the vault fails, however small
+
+The check SHALL count the steps of each Python function and the walks of each table. It SHALL fail when a function does more for each page of the vault than at the base, or when the queries walk a whole table more often. The share of the case's work SHALL NOT matter.
+
+#### Scenario: A pass starts to walk the whole vault
+
+- **WHEN** a pull request makes a core read visit every page
+- **THEN** the check fails, and names the case and the function
+
+#### Scenario: A small new pass in a large command
+
+- **WHEN** a pull request adds a loop over all pages to a recall case, and the case's work rises by less than the tolerance
+- **THEN** the check fails, and names the case and the function
+
+#### Scenario: A function moves
+
+- **WHEN** a pull request renames a function that visits every page, and the case does no more work
+- **THEN** the check passes
+
+#### Scenario: A lookup becomes a full scan
+
+- **WHEN** a pull request replaces an indexed query with a full table scan
+- **THEN** the check fails, and names the case and the table
 
 ### Requirement: The engine's own work counts
 
@@ -45,21 +59,40 @@ The check SHALL count the work of the engine for each case that the engine serve
 
 ### Requirement: Many small rises do not add up
 
-The check SHALL also compare the head with the last release, with a wider limit of 20%. It SHALL fail a pull request that adds work to a case above that limit. It SHALL NOT fail a pull request that adds no work to such a case. When the last release cannot be counted, the check SHALL say so.
+The check SHALL also compare the head with an anchor, with a wider limit of 20%. The anchor SHALL be a fixed commit that no release moves. It SHALL fail a pull request that takes a case above that limit, and one that adds work to a case above it. It SHALL NOT fail a pull request that adds no work to such a case. When the anchor has no count for a case, the check SHALL fail each rise of that case that it can tell from no change.
 
 #### Scenario: A slow creep
 
-- **WHEN** each of several pull requests since the last release added a little work to a case, and the next one takes the case above the wider limit
-- **THEN** the check fails that pull request, and names the case, the release and the ratio
+- **WHEN** each of many pull requests adds 1.9% work to a case, with several releases among them, and the next one takes the case above the wider limit
+- **THEN** the check fails that pull request, and names the case and the ratio
 
 #### Scenario: A pull request after an approved rise
 
-- **WHEN** the owner approved a rise of 30% that is on `main` and in no release, and another pull request leaves the case as it is
-- **THEN** the check passes
+- **WHEN** the owner approved a rise of 30% that is on `main`, and another pull request leaves the case as it is
+- **THEN** the check passes, and says that the base is above the limit
+
+### Requirement: The anchor moves only in the open
+
+The base revision SHALL name the anchor in one file. While that file names no commit, the anchor SHALL be the oldest release that holds the check. A pull request that changes the anchor SHALL fail without the owner's approval when a case does more work at the new anchor than at the old one. An anchor that cannot be counted SHALL fail the check by name.
+
+#### Scenario: Nobody sets the anchor
+
+- **WHEN** the file names no commit, and ten releases hold the check
+- **THEN** the anchor is the oldest of the ten
+
+#### Scenario: A pull request moves the anchor past a rise
+
+- **WHEN** a pull request names a newer commit, and one case does 15% more work there
+- **THEN** the check fails, names the case, and gives the line to add after the owner's approval
+
+#### Scenario: The anchor no longer builds
+
+- **WHEN** the anchor's counts are not in the cache, and its engine cannot be built
+- **THEN** the check fails, and names the anchor
 
 ### Requirement: No count is stored or published
 
-The check SHALL count each revision that it compares. The repository SHALL hold no count and no limit for a single case. The public log, the report and each failure SHALL give ratios only. The counts of the last release MAY stay in the CI cache under the release's commit.
+The check SHALL count each revision that it compares. The repository SHALL hold no count and no limit for a single case. The public log, the report and each failure SHALL give ratios only. The counts of the anchor MAY stay in the CI cache under its commit.
 
 #### Scenario: A case fails
 
@@ -77,12 +110,17 @@ The checker and the existing cases SHALL come from the base revision.
 
 ### Requirement: Only the owner allows a slower case
 
-A case SHALL do more work than its limits allow only when the pull request names the owner's approval: the case, the ratio that the owner allows, and the date. The ratio SHALL bound the head against its base and against the last release. The independent review MUST confirm that approval.
+A case SHALL pass one of its limits only when the pull request names the owner's approval: the case, what the owner allows, and the date. An approval SHALL allow only what it names. A ratio SHALL bound the head against its base and against the anchor. The independent review MUST confirm that approval.
 
 #### Scenario: A pull request only explains a large rise
 
 - **WHEN** a pull request adds 12% work to a case and states a reason, and names no approval
 - **THEN** the check fails, and gives the line to add after the owner's approval
+
+#### Scenario: An approved ratio meets a new table walk
+
+- **WHEN** the owner allowed 1.25 times the work of a case, and the pull request also adds a walk of a whole table
+- **THEN** the check fails, and names the table
 
 #### Scenario: A case does more than the owner allowed
 
@@ -126,14 +164,28 @@ On a confirmed miss, the service SHALL open one item for the command, and SHALL 
 - **WHEN** a client starts a session while an item is open
 - **THEN** its bootstrap names the command, what made it slow and the last good release
 
+### Requirement: Only a full clean block shows recovery
+
+Only a full block of 60 calls with fewer than 8 slow ones SHALL close an open item or count towards arming. Any other block SHALL change nothing. A call that failed or was refused within the bar SHALL NOT count.
+
 #### Scenario: The command recovers
 
-- **WHEN** the next block of an open item has no confirmed miss
+- **WHEN** a full block of 60 calls after a miss has fewer than 8 slow calls
 - **THEN** the item closes, and the doctor check passes
+
+#### Scenario: People stop using a slow command
+
+- **WHEN** a command with an open item gets 25 fast calls and then none for a month
+- **THEN** the item stays open
+
+#### Scenario: One burst of slow calls
+
+- **WHEN** 8 of the 60 calls in a block are slow, all within one minute
+- **THEN** the block confirms no miss, closes no item, and does not count towards arming
 
 ### Requirement: A slow core read goes back only when Python is faster now
 
-After a confirmed miss of a read that the core serves, the service SHALL compare the core with Python on the same current calls. It SHALL leave the read with Python when Python was slow on fewer of them by the stated margin. It SHALL NOT start a comparison when Python's last measured share of slow calls was not lower.
+After a confirmed miss of a read that the core serves, the service SHALL compare the core with Python on the same current calls. It SHALL leave the read with Python when Python was slow on fewer of them by the stated margin. It SHALL decide only after all calls of the comparison, and from no earlier measurement.
 
 #### Scenario: Python is faster on the same calls
 
@@ -141,10 +193,10 @@ After a confirmed miss of a read that the core serves, the service SHALL compare
 - **THEN** Python keeps the read
 - **AND** the doctor check shows the comparison
 
-#### Scenario: Python was slower before
+#### Scenario: Python is slower on the same calls
 
-- **WHEN** a read misses, and Python's share of slow calls in the last run beside the core was not lower
-- **THEN** the core keeps the read without a comparison, and the item stays open
+- **WHEN** a read misses, and in the comparison Python was slow on more calls than the core
+- **THEN** the core serves the read again, and the item stays open
 
 ### Requirement: Python keeps a read that the core lost
 
@@ -166,7 +218,7 @@ A write SHALL NOT move between implementations without the owner.
 
 ### Requirement: An open item stops further moves
 
-No further command SHALL move to the core by default while a core command has an open item, unless the owner overrides it.
+No further command SHALL move to the core by default while a core command has an open item, or while Python holds a read that the core lost, unless the owner overrides it.
 
 #### Scenario: A second command is ready
 
