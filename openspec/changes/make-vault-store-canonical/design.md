@@ -607,7 +607,7 @@ The acceptance run (`scripts/store_mode_rehearsal.py`, tasks 5.7 and 7.6) comput
 | Task | Criterion | Pass | Fail | Otherwise `incomplete` |
 |---|---|---|---|---|
 | both | build | the imported Evermatter module's file is listed in the installed distribution's `RECORD`, the distribution is not an editable install (`direct_url.json`), and its version equals the release candidate the run names | none | a source checkout, a shadowed or editable install, a version mismatch or an unrecorded origin |
-| 7.6 | reads | both rules of "Read rule" below hold and no read in either mode is unusable | a later cell has a store median above its file median, or a first cell's whole interval is above its margin | otherwise |
+| 7.6 | reads | both rules of "Read rule" below hold and no read in either mode is unusable | a measured later cell has a store median above its file median, or a first cell's whole interval is above its margin | otherwise |
 | 7.6 | store recovery | D7b's rule: the recovery upper bound is at most the median lower bound of the three ordinary saves, with a policy-planted fixture, the restored page's own vectors and the receipt proof that the recovery was governed | the recovery request is refused, the receipt proof shows an ungoverned recovery, or the page is confirmed absent beyond the median upper bound inside a known commit bracket | otherwise, including any observation error |
 | 5.7 | rollback | no file differs from its stored page | a file differs | no rollback ran |
 | 5.7 | re-migrated store | every store table equals a fresh derivation from the files apart from the differences the diff explains, each page with a relations block has the body of its file, the integrity check is ok, and after serving no page that the migration queued still waits and each one holds a resolved scope row | an unexplained difference, a body that differs, a failed integrity check, or a queued page that still waits after serving | the diff was skipped, the queue was not read after serving, or a page left it without a resolved row, which a person then judges |
@@ -617,14 +617,14 @@ A refused recovery fails, because it commits nothing and the window never closes
 
 **Read rule**, closed on 2026-12-22, before any measurement of the build that it judges:
 
-- Two copies of one snapshot serve the reads, one in store mode and one in file mode, both with complete vectors. Their starts run in pairs, one of each mode, on an otherwise idle machine. The mode that starts first alternates from pair to pair. Both starts of a pair read the same pages in the same order, and the first page rotates between pairs.
+- Two copies of one snapshot serve the reads, one in store mode and one in file mode, both with vectors for the same files, which are all the eligible ones. Their starts run in pairs, one of each mode, on an otherwise idle machine. The mode that starts first alternates from pair to pair. Both starts of a pair read the same pages in the same order, and the first page rotates between pairs.
 - The run has 24 pairs. Each start reads every page once for the first cells and once more for the later cells.
-- Later searches and later reads: the store median is at or below the file median, over every later sample of those 24 pairs, at least 192 in each mode.
+- Later searches and later reads: the store median is at or below the file median, over every later sample of those 24 pairs, at least 192 in each mode. With fewer samples in a mode the cell is not measured, and the row is `incomplete`.
 - First request, first search and first read: each start gives one value per cell. These are its first request after the warm-up, the median of its first searches and the median of its first reads. The pair difference is store minus file.
 - Each first cell has a margin: 100 ms for the first request and the first search, 25 ms for the first read. The interval is the two-sided 97.5 % confidence interval of the mean pair difference, from Student's t.
 - A first cell passes when its whole interval is at or below the margin. It fails when its whole interval is above the margin. Otherwise it is open.
 - An open cell gets 24 more pairs, once, and is judged again on all 48 at the same 97.5 %. A cell decided at 24 pairs is not judged again. A cell still open at 48 makes the row `incomplete`, and the person who accepts the run rules on its interval.
-- The report shows every interval. No pair is dropped. A pair in which another heavy job ran is named, and it counts.
+- The report shows every interval. No finished pair is dropped. A pair that the end of a run cut short is served again whole under its number, and the report keeps its first start. A pair in which another heavy job ran is named, and it counts.
 
 The first cells had too few samples to tell a small difference from noise. The margins are the smallest differences that a person would notice.
 

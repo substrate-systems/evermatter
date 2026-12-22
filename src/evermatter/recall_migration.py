@@ -311,7 +311,8 @@ def coverage_unchecked(vault_root: Path) -> bool:
 
     In store mode that holds until the store's drain has compared every page once and this
     process's job has embedded the files outside the store, and again while the drain owes a
-    backlog of failed pages.
+    backlog of failed pages. A job that failed keeps it, because the next start retries that pass;
+    a job that is switched off does not, because nothing will embed those files.
     Otherwise it holds while this process's job has not yet planned and no active
     pointer says an earlier build covered the vault: on a fresh or imported vault
     the sidecar holds nothing, and the build has not begun. Read in constant time
@@ -322,8 +323,8 @@ def coverage_unchecked(vault_root: Path) -> bool:
     try:
         if vectors.in_store_mode(vault_root):
             with _LOCK:  # the job's pass over the files outside the store ends the state "starting"
-                starting = (_STATUS.get(_key(vault_root)) or {}).get("state") == "starting"
-            return starting or vectors.coverage_due(vault_root)
+                state = (_STATUS.get(_key(vault_root)) or {}).get("state")
+            return state in ("starting", "failed") or vectors.coverage_due(vault_root)
     except Exception:  # noqa: BLE001 - an unknown mode proves no coverage; the lane withholds and logs it
         return True
     with _LOCK:
@@ -788,7 +789,7 @@ def start(vault_root: Path, stop: threading.Event) -> threading.Thread:
     try:
         thread.start()
     except Exception as error:
-        # No job will plan, so "starting" must not mark recall for the process's life.
+        # No job will plan, so the status must not stay "starting" for the process's life.
         _update(vault_root, state="failed", error=type(error).__name__)
         raise
     return thread

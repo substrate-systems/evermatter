@@ -6,4 +6,4 @@
 
 ## 2. Proof on a vault copy
 
-- [ ] 2.1 A restored copy of a real vault, served with the recall job switched on, shows one sidecar and one encode for each page. The acceptance run switches that job off, so it cannot show this
+- [ ] 2.1 A restored copy of a real vault, served with the recall job switched on, shows one sidecar and one encode for each page. The acceptance run shows it in the one start that it serves with that job, before its read pairs

@@ -226,7 +226,13 @@ def test_a_restored_store_mode_vault_embeds_each_page_once_in_one_sidecar(
         catch_up(stored)
     assert recall_migration.run(stored, threading.Event()) == "current"
     catch_up(stored)
-    assert encoder.texts and len(encoder.texts) == len(set(encoder.texts))
+    with sqlite3.connect(index_of(stored).path) as sidecar:
+        # Counted against the rows, not for repeats: two pages may hold the same text.
+        rows = sum(
+            sidecar.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            for table in ("chunks", "semantic_unit_vectors")
+        )
+    assert encoder.texts and len(encoder.texts) == rows
     sidecars = [path.name for path in index_of(stored).path.parent.glob("*embeddings*.sqlite")]
     assert sidecars == [index_of(stored).path.name]
     assert index_paths.active_sidecar_name(stored) is None
@@ -275,6 +281,26 @@ def test_the_recall_job_embeds_the_files_that_the_store_does_not_own_and_leaves_
     assert tuple([row for row in rows if vectors.owned(row[0])] for rows in after) == drained
     others = {row[0] for row in after[0] if not vectors.owned(row[0])}
     assert others and all(rel.endswith("/_collection.md") for rel in others)
+
+
+@pytest.mark.parametrize("ends, marked", [("failed", True), ("disabled", False)])
+def test_a_failed_recall_job_keeps_the_mark_and_a_switched_off_one_does_not(stored, encoder, monkeypatch, ends, marked):
+    # Defect: a job that stopped on an error cleared the mark, although files outside the store had no vectors.
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    catch_up(stored)
+    if ends == "failed":
+        monkeypatch.setattr(recall_migration, "_pass", lambda *args, **kwargs: 1 / 0)
+    else:
+        monkeypatch.setenv("EVERMATTER_RECALL_REEMBED", "off")
+    recall_migration.will_start(stored)
+
+    recall_migration._run_logged(stored, threading.Event())
+
+    assert recall_migration.status(stored)["state"] == ends
+    assert recall_migration.coverage_unchecked(stored) is marked
 
 
 def test_recall_stays_marked_while_the_drain_owes_a_backlog_but_not_for_a_few_failing_pages(stored, writer, encoder):
