@@ -332,6 +332,9 @@ def child_env(
         del env["EVERMATTER_DISABLE_EMBEDDINGS"]
         env["HF_HOME"] = str(vectors.model_cache)
         env["HF_HUB_OFFLINE"] = "1"
+        # The store's drain is the only builder, as on a vault whose vectors have settled. The model
+        # migration would build a second sidecar beside it and take the processor from every timing.
+        env["EVERMATTER_RECALL_REEMBED"] = "off"
         if vectors.cpu_threads is not None:
             env["EVERMATTER_CPU_THREADS"] = str(vectors.cpu_threads)
         if vectors.model is not None:
@@ -2365,9 +2368,13 @@ print(json.dumps([[str(connection.store_path(vault)), str(index_paths.sidecar_pa
 #: Fill the copy's vectors with the product's own drain, before anything serves the copy. A backup
 #: holds no vectors, and a serving process would embed a large vault one text at a time.
 _SEED_VECTORS_CHILD = _BOUND_COPY + """
-import json
+import json, shutil
+from evermatter import index_paths
 from evermatter.vault_store import vectors
 vault, turns, embedded = Path(sys.argv[1]), 0, 0
+saved, sidecar = json.load(sys.stdin), index_paths.sidecar_path(vault, nonblocking=True)
+if saved and not sidecar.exists():
+    shutil.copyfile(saved, sidecar)
 while True:
     report = vectors.drain(vault, pages=256)
     if report.blocked is not None:
@@ -2383,7 +2390,7 @@ import json, sqlite3
 from contextlib import closing
 from evermatter import index_paths
 from evermatter.collection_store import connection
-from evermatter.embedding_index import StoreRecord
+from evermatter.embedding_index import PARKED_ATTEMPTS, StoreRecord
 from evermatter.vault_store import vectors
 vault = Path(sys.argv[1])
 def ro(path):
@@ -2401,7 +2408,11 @@ if sidecar.exists():
             found["cursor_seq"] = None if cursor is None else cursor[1]
         if "store_page_vectors" in tables:
             found["stamps"], found["owed"] = side.execute(
-                "SELECT COUNT(*), COALESCE(SUM(owed), 0) FROM store_page_vectors").fetchone()
+                "SELECT COUNT(*), COALESCE(SUM(owed AND attempts < ?), 0) FROM store_page_vectors",
+                (PARKED_ATTEMPTS,)).fetchone()
+            # A page over the preparation budget stays parked until it changes, so nothing waits for it.
+            found["parked"] = side.execute(
+                "SELECT COUNT(*) FROM store_page_vectors WHERE owed AND attempts >= ?", (PARKED_ATTEMPTS,)).fetchone()[0]
 found["caught_up"] = found["cursor_seq"] == head and found["owed"] == 0
 print(json.dumps(found))
 """
@@ -3772,7 +3783,8 @@ class Acceptance(Rehearsal):
         if args.embeddings:
             if args.embed_model:
                 with self.step("fill the vectors offline", fatal=True) as entry:
-                    entry["detail"] = rig.child(_SEED_VECTORS_CHILD, timeout=args.embed_bound)
+                    entry["detail"] = rig.child(
+                        _SEED_VECTORS_CHILD, args.vectors_from and str(args.vectors_from), timeout=args.embed_bound)
             # First of all served sessions: any earlier one would embed pages in the background,
             # and this step would time only what it left over.
             with self.step("store mode: the vector drain catches up", fatal=True) as entry:
@@ -4472,6 +4484,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     accept.add_argument("--model-cache", metavar="DIR", help="HF_HOME that holds the served model")
     accept.add_argument("--cpu-threads", type=at_least(1), default=None, help="the model's threads")
+    accept.add_argument(
+        "--vectors-from",
+        type=Path,
+        metavar="FILE",
+        help="with --embed-model: start from this vector sidecar of the same copy, saved by an earlier run",
+    )
     accept.add_argument(
         "--embed-model",
         metavar="NAME",
