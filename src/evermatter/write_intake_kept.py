@@ -6,8 +6,9 @@ context. Identical refusals from one caller scope share a row (scope, command, a
 Rows that keep content carry the kept-custody mark: they count in the kept caps, per scope and per
 cell, and charge nothing to the queue's admission totals (`write_intake_capacity`).
 
-The kept write has its own bound, so a slow store costs a refused save at most that long: on a miss
-the reply says `kept: unavailable` and the miss is counted.
+The kept write has its own bound, so a slow store costs a refused save about that long: on a miss
+the reply says `kept: unavailable` and the miss is counted. Creating the store, once per vault, runs
+before that bound starts (`_create_store`).
 """
 
 from __future__ import annotations
@@ -554,8 +555,10 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
     """
     from . import write_intake
 
-    # One bound covers the whole kept write: the target key's read takes at most its share, and the
-    # upsert has what is left.
+    if not write_intake.store_path(vault_root).exists():
+        _create_store(vault_root)
+    # The bound covers the target key's read, which takes at most its share, and the upsert up to its last
+    # check; the commit's own flush comes after that check.
     started = time.monotonic()
     if bound is None:
         bound = WRITE_BOUND_SECONDS
@@ -645,10 +648,42 @@ def upgrade_at_start(vault_root: Path) -> None:
         log.warning("the intake store could not take the kept schema at start", exc_info=True)
 
 
+def _create_store(vault_root: Path) -> None:
+    """Create the vault's intake store before a keep's bound starts, waiting for a lock no longer than that bound.
+
+    Creating it commits twice with a full flush, which on a slow disk takes the whole kept-write bound:
+    charged to the bound, a vault's first refused save lost its input. So the creation's work gets the store's
+    own timeout, but a wait for another process's lock gets only the kept-write bound: a peer that holds the
+    new store must not stretch the busy answer. Only a save creates the store, so this runs in the first keep,
+    not at start (`upgrade_at_start`). A failure here leaves the bounded path to try again and to count the miss.
+    """
+    from . import write_intake
+
+    try:
+        started = time.monotonic()
+        store = write_intake._write  # noqa: SLF001
+        with store(vault_root, create=True, deadline=started + WRITE_BOUND_SECONDS,
+                   work_deadline=started + write_intake._STORE_TIMEOUT_SECONDS) as conn:  # noqa: SLF001
+            _index_empty_store(conn)
+    except Exception:  # noqa: BLE001 - the bounded keep below tries again and counts its miss
+        log.warning("the intake store could not be created before a keep", exc_info=True)
+
+
+def _index_empty_store(conn: sqlite3.Connection) -> None:
+    """Give an empty store its scope index, before the first kept row makes it non-empty.
+
+    On an empty store the index is one small write; a store that holds rows gets it in batches, outside a keep.
+    """
+    from . import write_intake_access
+
+    if not write_intake_access.indexed(conn) and conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None:
+        write_intake_access.ensure_index(conn)
+
+
 @contextmanager
 def _transaction(vault_root: Path, deadline: float, *, prepare: bool = False) -> Iterator[sqlite3.Connection]:
     """Use one deadline for opening, preparing and writing the kept store."""
-    from . import write_intake, write_intake_access, write_intake_capacity
+    from . import write_intake, write_intake_capacity
 
     if time.monotonic() >= deadline:
         raise TimeoutError
@@ -668,11 +703,9 @@ def _transaction(vault_root: Path, deadline: float, *, prepare: bool = False) ->
             if not prepare:
                 raise _NotPrepared
             ensure_schema(conn)
-        # An empty store needs its scope index before the first retained row makes it non-empty. This is no part of the
-        # branch above: a first keep that ran out of time leaves a store with the kept schema and no index.
-        if (prepare and not write_intake_access.indexed(conn)
-                and conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None):
-            write_intake_access.ensure_index(conn)
+        # No part of the branch above: a first keep that ran out of time leaves a store with the kept schema and no index.
+        if prepare:
+            _index_empty_store(conn)
         # Every kept write may name the columns, and a store from an older release lacks them.
         _add_late_columns(conn)
         yield conn

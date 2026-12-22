@@ -22,6 +22,7 @@ from .governance import egress
 # met them here is never the reason the terminal drops the whole advisory.
 from .mutation_terminal import _MAX_ROUTING_COLLECTION_CHARS as REF_MAX_CHARS
 from .mutation_terminal import _MAX_ROUTING_TITLE_CHARS as TITLE_MAX_CHARS
+from .vault_store import read
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ def locate(
         # from the Knowledge Base root (`Skills/check/SKILL`) finds it as the read does. The same missing suffix applies.
         for path in get_page.spellings(resolved):
             # The cheap stat first: the spelling a page does not have fails here, before any path is resolved.
-            if not path.endswith(".md") or not (root / path).is_file():
+            if not path.endswith(".md") or not read.holds_file(root, path):
                 continue
             confined = (root / path).resolve()
             # A path that leaves the vault, or that a link spelled around, is no page of this vault.
@@ -115,10 +116,12 @@ def resolution(
         # Only a skill file is read for its status: any other page stays a method whatever its status says.
         if vault_skills.is_skill_file(path) and _switched_off(root, path):
             return Resolution(None, switched_off=True)
-        identity = page_names.read_identity(root, path)
+        # The page's bytes as the vault holds them: a store vault keeps a page that has no file.
+        raw = vault.read_bytes_without_pinning(root / path, root)
+        identity = page_names.identity_from_bytes(root, path, raw)
         if identity is None:
             return Resolution(None)
-        owner = memory_refs.read_reference_owner(root, root / path)
+        owner = memory_refs.reference_owner_from_bytes(root, path, raw)
         title = " ".join(egress.without_wikilinks(identity.title).split())
         if not title:
             return Resolution(None)

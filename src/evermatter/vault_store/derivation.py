@@ -893,6 +893,11 @@ def drain(
                 result.stopped = True
     due_now = _owe_remaining(root, writer, stopped=result.stopped)
     result.cut = due_now and deadline is not None and (yielded or time.monotonic() >= deadline)
+    if result.batches:
+        from .. import working_set_runtime
+
+        # Each committed batch moved the store revision that recall keys on.
+        working_set_runtime.schedule_after_write(root)
     return result
 
 

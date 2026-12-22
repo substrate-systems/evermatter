@@ -7689,6 +7689,9 @@ def _batch_atomic_write_locked(
 
         # A recall serves the catalogue's stored rows, so a skill page this batch wrote is folded once the command commits.
         context_catalogue.fold_written_skills(vault_root, _under_vault(vault_root, replaced))
+        from . import working_set_runtime
+
+        working_set_runtime.schedule_after_write(Path(vault_root))
 
     if fast_receipt is not None:
         if canonical_commit_monotonic is None:  # pragma: no cover - receipt implies a batch

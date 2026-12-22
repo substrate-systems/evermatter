@@ -1241,9 +1241,10 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         assert retried["sync"] == {"state": "unavailable", "reason": cause}
 
 
-def claimed_work(root, match=None):
+def claimed_work(root, match=None, method=None):
     """The store's Work collection, revised to declare the pages that hold a finding, so the
-    QUOKKA save routes to it. The due-state projection is reconciled after the revise."""
+    QUOKKA save routes to it, and `method` as its capture method. The due-state projection is
+    reconciled after the revise."""
     import yaml
     from test_collection_store_writer import manifest_path
 
@@ -1258,7 +1259,8 @@ def claimed_work(root, match=None):
     front, body, _ = vault_module.parse_frontmatter((root / path).read_text(), strict=True)
     guards = call(root, "record_memory", action="inspect", collection=path)["lifecycle_guards"]
     manifest = "---\n" + yaml.safe_dump(
-        {**front, "claims": {"terms": ["quokka", "census"], "match": match or {"category": ["finding"]}}},
+        {**front, "claims": {"terms": ["quokka", "census"], "match": match or {"category": ["finding"]}},
+         **({"capture": {"method": method}} if method else {})},
         sort_keys=False,
     ) + "---\n" + body
     call(root, "record_memory", action="revise", collection=path, why="declared routing",
@@ -1267,6 +1269,36 @@ def claimed_work(root, match=None):
         server.call(lambda: due_state.reconcile(root))
     semantic_contract.warm_corpus_context(root)
     return path
+
+
+def test_a_store_vault_route_and_inspection_name_a_capture_method_the_store_holds(stored, monkeypatch):
+    """A method page the store holds has no file. Each reader of the declaration must still find it.
+
+    Defect: the lookup asked the disk, and the route asked the store's writer outside its
+    authorization scope, so the route dropped the method and inspection reported it unavailable.
+    """
+    from evermatter import capture_method, memory_refs
+    from evermatter import vault as vault_module
+
+    worker_writes(monkeypatch)
+    with store_thread(stored):
+        page = call(stored, "remember", title="Quokka census method", status="active",
+                    summary="How a census is logged.", idempotency_key="census-method",
+                    content="## Observations\n\n- [technique] Count at dawn, then name the nearest site.\n")
+        assert not (stored / page["path"]).exists()
+        frontmatter, _, _ = vault_module.parse_frontmatter(
+            read.owned_bytes(stored, page["path"]).decode(), strict=True)
+        ref = memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id)
+        work = claimed_work(stored, method=ref)
+        saved = call(stored, "remember", **QUOKKA, idempotency_key="census-routed")
+        inspected = call(stored, "record_memory", action="inspect", collection=work)
+        located = capture_method.locate(stored, ref)
+
+    assert saved["records_routing"]["collection"] == work
+    assert saved["records_routing"]["method"] == {"title": "Quokka census method", "read_ref": ref}
+    assert "CAPTURE_METHOD_UNAVAILABLE" not in json.dumps(inspected)
+    # The turn finds a declared method through this lookup.
+    assert located == page["path"]
 
 
 @pytest.mark.parametrize("caller", ["owner", "restricted"])

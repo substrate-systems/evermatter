@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -128,6 +129,9 @@ def test_a_refused_write_is_not_held_for_the_background_gap_after_a_recent_build
     _seed_freshness_live(vault)
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "60")
+    # The service binds this at activation. Without it `stop_builds` below stops nothing, and the build the edit
+    # schedules waits out the whole gap before the cleanup can join it.
+    working_set_runtime.bind_shutdown(vault, threading.Event())
     try:
         # The recall builds in the background, so the next build of the index follows a recent one.
         _stamp(vault)
@@ -219,6 +223,8 @@ def test_a_refusal_unrelated_to_names_stays_unavailable_while_the_lookup_is_stal
     _seed_freshness_live(vault)
     _stamp(vault)
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    # The edit schedules a build itself; none may land before the stale state is read.
+    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda *args: None)
     with request_scope(owner_principal(surface="mcp")):
         _unrelated_edit(vault)
         assert working_set_runtime.name_lookup(vault).state == working_set_runtime.LOOKUP_STALE
@@ -264,8 +270,9 @@ def test_projection_removes_the_carrier_of_an_input_refused_for_a_stale_lookup(
     """The retryable refusal is not the skipped stale-binding code: the carrier stays withheld."""
     binding, note = _note_with_linked_carrier(vault)
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
-    # No build may land between the two checks below.
+    # No build may land between the two checks below: neither the refusal's refresh nor the edit's own.
     monkeypatch.setattr(working_set_runtime, "request_lookup_refresh", lambda *args: None)
+    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda *args: None)
     with request_scope(owner_principal(surface="mcp")):
         _unrelated_edit(vault)
         text = (vault / note).read_text(encoding="utf-8")

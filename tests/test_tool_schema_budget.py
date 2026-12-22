@@ -190,8 +190,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `save_evidence` gained `title` and `domain`, and `create_note` gained `domain`, on 2026-12-21
 # (capture-what-files-and-decisions-say): a photo's page was titled by its file name and a note's subject never
 # reached its topics. `domain` carries a length bound, as `title` does, so a caller cannot send an unbounded key.
-# The two ceilings and the total round up to the next 10 bytes; the test measures the wire, so no byte count is kept here.
-TOTAL_BUDGET = 42_450
+# `add_record.new_collection.references` and `options.references` link a new collection or field to an existing one,
+# the measured-number rule names `{value, unit}`, and `records.save_view` joins the write door (make-collections-
+# relational, 2026-12-21): a link or a unit an agent cannot see in the schema is one it never declares. Round the
+# three ceilings and the total up to the next 10 bytes.
+TOTAL_BUDGET = 42_820
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -199,7 +202,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "add_plan_item": 680,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
-    "add_record": 1880,
+    "add_record": 2200,
     "cancel_uploads": 600,
     "create_note": 2610,
     "decide_review_item": 1200,
@@ -208,7 +211,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-unit-level-supersession).
     "edit_note": 3760,
     "edit_plan_item": 780,
-    "edit_record": 1200,
+    "edit_record": 1300,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
@@ -226,7 +229,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # `records.refresh_source` and `records.deliver_list` joined it, and its description names them
     # (add-connected-sources): 3,108 B.
     # Its description names a skill's files (skill-lifecycle): 3,148 B.
-    "manage_memory": 3150,
+    "manage_memory": 3170,
     "memory_settings": 1080,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on

@@ -411,6 +411,9 @@ class WriterConnection:
         # Each collection's row-id head map at the generation it was read, or None for a collection
         # too large to keep one (``row_binding``); a write advances the generation, and a new handle starts with none.
         self.row_heads: dict[str, tuple[tuple[int, str], Any]] = {}
+        # Each collection's unit-check answers (``unit_declarations.ever_held``) at the generation and audit head
+        # they were read at: a revise reuses its validate pass's answers, and any write moves the pair.
+        self.ever_held: dict[str, tuple[tuple[int, str], dict[str, bool]]] = {}
         self.import_last_turn: tuple[str, str] | None = None
         # This handle's connection to the derived-rows file (``derived_rows``), opened and
         # reconciled on first use, so a new handle, as after a takeover, reconciles again.
@@ -577,6 +580,7 @@ class WriterConnection:
                 reader.close()
             self.import_readers.clear()
             self.row_heads.clear()
+            self.ever_held.clear()
             if self.derived is not None:
                 self.derived.close()
                 self.derived = None
@@ -923,6 +927,8 @@ class SnapshotHandle:
         # snapshot's generation is reused; one built here stays this reader's, so the store
         # thread's own maps are never written off that thread.
         self.row_heads = dict(live.row_heads)
+        # Answers read here stay this reader's, like its head maps.
+        self.ever_held = {}
         # Read before this reader's first store read, so a record either names a member the store
         # snapshot has not checkpointed past or is dropped (``derived_rows.member_progress``).
         # None, unread or unreadable, is a status's unknown, never an absent member.
