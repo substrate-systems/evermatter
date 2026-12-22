@@ -303,7 +303,7 @@ Partition durable material into reusable objects, resolve a canonical home for e
 
 ## What Evermatter does on its own
 
-Read `references/what-evermatter-does-on-its-own.md` before you save, link or restructure without being asked, and before an action that needs a confirmation.
+Read `references/what-evermatter-does-on-its-own.md` before you save, link or restructure without being asked, and before you supersede, merge or delete anything.
 
 ## Semantic authoring contract
 

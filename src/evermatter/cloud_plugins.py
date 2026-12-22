@@ -95,21 +95,21 @@ _ANTIGRAVITY_SCHEMA = "https://antigravity.google/schemas/v1/plugin.json"
 _ANTIGRAVITY_SKILL_BODY_MAX_BYTES = 24_000
 # The core skill passes that limit. Its Antigravity copy therefore moves whole sections into files under
 # `references/`, in this order and only until the body fits, and says in their place when to read each file. The
-# sections that one kind of task needs come first; the last one is a reserve for a longer skill.
+# sections that one kind of task needs come first. When the build says that the body is too long again, choose the
+# next section here: the levels in "Proactive engagement" and the sections that every turn needs stay in the body.
 _ANTIGRAVITY_MOVED_SECTIONS = {
     "Owner skills": (
         "when an entry in the `skills` of a `recall_context` reply covers the task, and before you follow, save or "
         "change an owner skill"
     ),
     "What Evermatter does on its own": (
-        "before you save, link or restructure without being asked, and before an action that needs a confirmation"
+        "before you save, link or restructure without being asked, and before you supersede, merge or delete anything"
     ),
     "Memory connectors": (
         "when several Evermatter connections exist, the user names another one, or a save is refused as read-only"
     ),
     "Durable references": "before you cite a page, show its ref or add IDs to older pages",
     "Global stance": "when a `recall_context` reply holds `stance`, and before you save or change a standing line",
-    "Proactive engagement": "before you save without being asked, and when you interpret the level",
 }
 # An edition whose definition says `packaged` ships inside the Python package, because
 # the wheel, the sdist and the container images take only `src/` as input. It is outside

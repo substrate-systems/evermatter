@@ -322,7 +322,7 @@ def test_antigravity_core_skill_fits_the_client_and_loses_no_text(codex_build: P
         assert moved[name] == f"# {heading}\n\n{section.replace('](references/', '](')}\n"
     assert moved.keys().isdisjoint(path.name for path in (shipped / "references").iterdir())
     # What every turn needs stays in the body.
-    assert {"Loading the tools", "Portable operating rules", "Recall loop"} <= {
+    assert {"Loading the tools", "Portable operating rules", "Proactive engagement", "Recall loop"} <= {
         heading for heading, section in whole.items() if body[heading] == section
     }
     for folder, page in ((core, text), *((core / "references", page) for page in moved.values())):
