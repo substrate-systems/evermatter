@@ -2201,6 +2201,8 @@ def _drop_corpus_caption_locked(cache_key: tuple[str, str]) -> None:
 
 def _forget_corpus_entry_locked(cache_key: tuple[str, str]) -> bool:
     """Withdraw one vault's cached context and everything derived from it."""
+    global _FILTERED_CENSUS
+    _FILTERED_CENSUS = None
     removed = _CORPUS_CONTEXT_CACHE.pop(cache_key, None) is not None
     _drop_corpus_caption_locked(cache_key)
     _CORPUS_CONTEXT_LANGUAGE_HASHES.pop(cache_key, None)
@@ -2227,6 +2229,7 @@ def corpus_context_cache_enabled() -> bool:
 
 def reset_corpus_context_cache() -> None:
     """Drop every cached corpus context; intentionally public for tests."""
+    global _FILTERED_CENSUS
     with _CORPUS_POPULATE_LOCK:
         _CORPUS_POPULATE_MEMO.clear()
     with _CORPUS_CONTEXT_CACHE_LOCK:
@@ -2236,6 +2239,7 @@ def reset_corpus_context_cache() -> None:
         _CORPUS_CONTEXT_LANGUAGE_HASHES.clear()
         _ENRICHED_CONTEXT_MEMO.clear()
         _PREPARED_ENRICHMENT.clear()
+        _FILTERED_CENSUS = None
 
 
 def evict_corpus_context(vault_root: Path) -> bool:
@@ -3884,8 +3888,24 @@ def _config_kind(root: Path, extra: Path) -> str:
     return "cfg"
 
 
+#: The last census that ``_stored_config_census`` filtered, with its result. One slot replaced as one
+#: tuple, so a reader on another thread sees a whole pair. It is dropped with the cached corpora.
+_FILTERED_CENSUS: tuple[tuple, tuple] | None = None
+
+
 def _stored_config_census(census: tuple) -> tuple:
-    return tuple(entry for entry in census if not _is_page_entry(entry))
+    """The entries of ``census`` that are not pages.
+
+    A census holds one entry for each page, and every read that borrows the published corpus asks for
+    this. A census is immutable, so the answer for the same object is kept instead of filtered again.
+    """
+    global _FILTERED_CENSUS
+    kept = _FILTERED_CENSUS
+    if kept is not None and kept[0] is census:
+        return kept[1]
+    config = tuple(entry for entry in census if not _is_page_entry(entry))
+    _FILTERED_CENSUS = (census, config)
+    return config
 
 
 @dataclass(frozen=True, slots=True)
@@ -6785,13 +6805,16 @@ def _activation_candidate(state: SemanticPageState) -> activation_manifest.Activ
     )
 
 
-def _resolver_dependency_keys(root: Path, path: str, title: str) -> set[str]:
-    """Every key under which a wikilink can reach one page.
+def _resolver_dependency_keys(root: Path, entries: Mapping[str, str]) -> set[str]:
+    """Every key under which a wikilink can reach one of these pages, given each path's title.
 
-    Read from the resolver's own maps, so the keys are the ones resolution
+    One resolver serves the batch. It holds one title for each path, so a page's old and new title need
+    a call each. Read from the resolver's own maps, so the keys are the ones resolution
     uses, in the spelling `_dependency_fold` gives every link key.
     """
-    resolver = vault.WikilinkResolver.from_entries(root, ((path, title),))
+    if not entries:
+        return set()
+    resolver = vault.WikilinkResolver.from_entries(root, entries.items())
     keys = {
         _dependency_fold(key)
         for keys in (resolver.full_paths, resolver.kb_stripped, resolver.stems, resolver.titles)
@@ -6799,7 +6822,7 @@ def _resolver_dependency_keys(root: Path, path: str, title: str) -> set[str]:
     }
     # Step 6 reaches a page through its basename under Obsidian's name key, which differs from a casefold when
     # the two spellings normalise differently.
-    keys.add(obsidian_links.basename_key(path))
+    keys.update(obsidian_links.basename_key(path) for path in entries)
     return keys
 
 
@@ -6918,10 +6941,11 @@ def _context_with_page_delta(
     # A link resolves differently only through a key one of these pages held or
     # holds; and a link into a page reads that page's anchors and type.
     keys: set[str] = set()
-    for path in delta:
-        for page in (old.get(path), pages.get(path)):
-            if page is not None:
-                keys |= _resolver_dependency_keys(base.vault_root, page.path, page.title)
+    for states in (old, pages):
+        changed = (states.get(path) for path in delta)
+        keys |= _resolver_dependency_keys(
+            base.vault_root, {page.path: page.title for page in changed if page is not None}
+        )
     if prior_claims is not None:
         from . import prior_claims as claims_module
 
@@ -6931,10 +6955,10 @@ def _context_with_page_delta(
             base.prior_claims if base.prior_claims is not None
             else claims_module.current(base.vault_root)
         )
-        for prior in claims_module.changed_priors(before, prior_claims, delta):
-            keys |= _resolver_dependency_keys(
-                base.vault_root, prior.removesuffix(".md") + ".md", ""
-            )
+        keys |= _resolver_dependency_keys(base.vault_root, {
+            prior.removesuffix(".md") + ".md": ""
+            for prior in claims_module.changed_priors(before, prior_claims, delta)
+        })
     dependent = {
         identity
         for key in keys
