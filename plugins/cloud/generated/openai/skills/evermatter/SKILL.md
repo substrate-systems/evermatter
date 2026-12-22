@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s memory and knowledge (Evermatter). Use it when a turn touches the user''s own life or work: people they know, health, home, equipment, purchases, accounts, money, travel, plans, projects and past decisions, even mid-chat or in general terms. Before you recommend, ask the user for a fact, or write about one of these, load memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. Recall before drafting anything the user will send as themselves, even a one-line text (a message, reply, email or post in their name, any language): their voice and the people involved live in memory. The engagement level a tool reports wins: at off, search memory only when asked. Also for KB, vault, Obsidian or notes (save, log, compile, "interesting, save it", "what did I conclude"), capture as allowed. A general question about nothing of the user''s own needs no recall; a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 0.255.2
+  skill_contract: 0.256.0
   version: "0.32.0"
 ---
 
@@ -87,7 +87,7 @@ If a required reference cannot be read, obtain the portable contract through
 | Ordinary recall | `recall_context` for a turn with no prior context, then `search_memory` and `read_page`; `inspect_memory` for structure | The short recall loop below suffices |
 | Filtered/unit/media recall, unresolved identities, dataset rows, or retrieval diagnostics | `search_memory`, `read_page` (`part="units"` lists unit ids), `inspect_memory` (`connections.*`, `media.*`, `dataset.query`) | [recall](references/recall.md) |
 | Capture/compile/edit a conclusion or entity, connect or supersede knowledge | `create_note`, `add_observation`, `edit_note`, `supersede_note`, `save_source`, `inspect_memory` and `manage_memory` (`connections.*`) | [writing](references/writing.md); [mutation results](references/mutation-results.md) before any mutation |
-| Preserve or retrieve original files, process media | `save_source`, `save_evidence`, `upload_files`, `cancel_uploads`, `download_files`, `inspect_memory` and `manage_memory` (`media.*`) | [tools](references/tools.md); [mutation results](references/mutation-results.md) before any mutation |
+| Preserve or retrieve original files, process media | `save_source`, `save_evidence`, `upload_files`, `cancel_uploads`, `download_files`, `inspect_memory` and `manage_memory` (`media.*`) | [tools](references/tools.md); [upload block](references/upload-block.md) to send a file; [mutation results](references/mutation-results.md) before any mutation |
 | Save intent or observed events; interpret an ambiguous action | `query_plan_items`, `add_plan_item`, `edit_plan_item`, `query_records`, `add_record`, `edit_record`, `inspect_memory` | [Planning and Records](references/planning-records.md); [mutation results](references/mutation-results.md) before any mutation |
 | Record what a conversation worked on, decided and left open | `save_episode`, `inspect_memory` (`episodes.*`) | [engagement](references/engagement.md); [mutation results](references/mutation-results.md) before any mutation |
 | Learn from a context miss or source-backed feedback | Existing recall and governed write tools | [context learning](references/context-learning.md) |
@@ -115,6 +115,8 @@ Ground what you say in memory. Before you recommend a purchase or say what the p
 Before the first operation, load live state as "Loading the tools" says, and honor
 `engagement.envelope` and `available_product_tools`. If the applicable local procedure
 cannot be read, obtain the portable compact contract; do not improvise a write.
+
+A file that shows a row of one of the person's collections is saved with its row, and a standing choice (a decision or rule that holds until replaced) that replaces an earlier one is superseded: the capture workflow and [supersession](references/supersession.md#a-standing-choice) give the steps.
 
 Do not invoke tools absent from `available_product_tools`; use the live capability list even when a bundled workflow mentions a withheld operation.
 

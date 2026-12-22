@@ -9,8 +9,9 @@ tests of the guard modules in `tests/pr_guard_modules.txt`. Next come the module
 commits changed together with the same source files, and those that use the rare
 names on the changed source lines. Each module gets a share of the time, and
 runs the cheapest case of each test function first. The choice depends only on
-the commit, the change and the budget, never on what an earlier run measured or
-on the free memory.
+the commit, the change, the budget and the times that CI measured, never on what
+an earlier run measured here or on the free memory. `gh` fetches CI's times when
+the last copy is a day old; without any, each test counts as one without a time.
 
 It is a fast local answer, not merge evidence: CI and the merge queue run the
 rest. The run does not wait for disk syncs (`NOSYNC_SOURCE`); CI does.
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import hashlib
 import json
 import math
@@ -39,6 +41,8 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+from refresh_test_durations import recorded_times
+
 ROOT = Path(__file__).resolve().parents[1]
 #: Few enough for a machine that other work shares.
 DEFAULT_WORKERS = 2
@@ -51,7 +55,7 @@ CHANGED_TOTAL = 0.75
 MODULE_SHARE = 0.02
 #: Guard tests up to this long always run; CI runs all of them on each pull request.
 GUARD_SECONDS = 1.0
-#: Seconds charged where `.test_durations.json` records nothing.
+#: Seconds charged where CI recorded nothing.
 UNRECORDED_SECONDS = 0.5
 UNRECORDED_MODULE_SECONDS = 3.0
 #: Recorded CI seconds that one worker gets through in a second, without disk syncs.
@@ -76,6 +80,7 @@ int fdatasync(int fd) { return fcntl(fd, F_GETFD) < 0 ? -1 : 0; }
 """
 _CHOICE_ENV = "EVERMATTER_TEST_CHOICE"
 _LIMIT_ENV = "EVERMATTER_TEST_CHOICE_LIMIT"
+_OUT_OF_TIME = "left to the merge queue: the likely-tests job is out of time"
 _TEST_MODULE = re.compile(r"tests/(?:\w+/)*test_\w+\.py")
 _WORD = re.compile(r"[A-Za-z_]\w{3,}")
 
@@ -147,12 +152,9 @@ def cheapest_first(
 
 
 def plan(
-    order: list[str], changed: Iterable[str], guards: Iterable[str], seconds: dict[str, float], budget: float,
-    unrecorded_module: float = UNRECORDED_MODULE_SECONDS,
+    order: list[str], changed: Iterable[str], guards: Iterable[str], seconds: dict[str, float], budget: float
 ) -> dict[str, float]:
     """The seconds each module may take, changed modules first.
-
-    A module without a recorded time is charged `unrecorded_module`, at most its limit.
 
     A guard module may have no seconds of its own: its short tests run in any case (`choose`).
     """
@@ -167,7 +169,7 @@ def plan(
         if left <= 0 and module not in own:
             break
         limit = limits[module] = changed_limit if module in own else budget * MODULE_SHARE
-        left -= cheapest_first(recorded[module], seconds, limit)[1] or min(limit, unrecorded_module)
+        left -= cheapest_first(recorded[module], seconds, limit)[1] or UNRECORDED_MODULE_SECONDS
     return limits
 
 
@@ -235,7 +237,7 @@ def pytest_collection_modifyitems(config, items) -> None:  # noqa: ANN001
     if not (raw := os.environ.get(_CHOICE_ENV)):
         return
     choice = json.loads(Path(raw).read_text(encoding="utf-8"))
-    chosen = choose([item.nodeid for item in items], choice["limits"], guard_modules(), recorded_seconds(),
+    chosen = choose([item.nodeid for item in items], choice["limits"], guard_modules(), choice["seconds"],
                     choice["edited"], choice["unrecorded"])
     dropped = [item for item in items if item.nodeid not in chosen]
     config.hook.pytest_deselected(items=dropped)
@@ -248,18 +250,25 @@ def pytest_runtest_setup(item) -> None:  # noqa: ANN001
     if time.monotonic() - _WORKER_STARTED > limit:
         import pytest
 
-        pytest.skip("left to the merge queue: the likely-tests job is out of time")
+        pytest.skip(_OUT_OF_TIME)
+
+
+def pytest_terminal_summary(terminalreporter) -> None:  # noqa: ANN001
+    """Name the number of tests left out in the job summary: the job passes without them."""
+    left = sum(_OUT_OF_TIME in str(report.longrepr) for report in terminalreporter.stats.get("skipped", []))
+    if left and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
+        with open(summary, "a", encoding="utf-8") as file:
+            file.write(f"The likely-tests job ran out of time and left {left} chosen tests to the merge queue.\n")
 
 
 def cache() -> Path:
-    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "evermatter-tests"
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "evermatter-tests"
 
 
+@functools.cache
 def recorded_seconds() -> dict[str, float]:
-    """CI's committed times. Times measured here would let a failing test that turned slow drop out of the next choice."""
-    return json.loads((ROOT / ".test_durations.json").read_text(encoding="utf-8"))
+    """The times that CI measured. Times measured here would let a failing test that turned slow drop out of the next choice."""
+    return recorded_times(cache() / "test-times.json")
 
 
 def guard_modules() -> list[str]:
@@ -293,14 +302,23 @@ def ci_choice(base: str, changed: list[str], guards: Iterable[str]) -> dict[str,
     # The serial jobs own these modules; core-tests names them in its environment.
     elsewhere |= {value for name, value in os.environ.items() if re.fullmatch(r"EXOMEM_SERIAL_\w+_MODULE", name)}
     order = [module for module in likely_modules(base, changed) if module not in elsewhere]
-    return plan(order, (), (), recorded_seconds(), CI_BUDGET_SECONDS, unrecorded_module=math.inf)
+    return plan(order, (), (), {**unrecorded_tests(order), **recorded_seconds()}, CI_BUDGET_SECONDS)
+
+
+def unrecorded_tests(modules: Iterable[str], root: Path = ROOT) -> dict[str, float]:
+    """The CI charge of each test function without a recorded time, so `plan` counts it too."""
+    known = {item.split("[")[0] for item in recorded_seconds()}
+    names = (f"{module}::{name}" for module in modules
+             for name, _first, _last in _tests(ast.parse((root / module).read_bytes())))
+    return {name: CI_UNRECORDED_SECONDS for name in names if name not in known}
 
 
 def write_choice(
     path: Path, limits: dict[str, float], edited: Iterable[str] = (), unrecorded: float = UNRECORDED_SECONDS
 ) -> None:
-    """The file that `pytest_collection_modifyitems` reads."""
-    path.write_text(json.dumps({"limits": limits, "edited": sorted(edited), "unrecorded": unrecorded}), encoding="utf-8")
+    """The file that `pytest_collection_modifyitems` reads. It holds the times too, so each worker chooses the same tests."""
+    choice = {"limits": limits, "edited": sorted(edited), "unrecorded": unrecorded, "seconds": recorded_seconds()}
+    path.write_text(json.dumps(choice), encoding="utf-8")
 
 
 def workers(wanted: int) -> int:
@@ -320,6 +338,7 @@ def nosync_library() -> str | None:
         return None
     try:
         library = cache() / f"nosync-{hashlib.sha256(NOSYNC_SOURCE.encode()).hexdigest()[:16]}.so"
+        library.parent.mkdir(parents=True, exist_ok=True)
         if not library.exists():
             partial = library.with_suffix(f".{os.getpid()}")
             build = [compiler, "-O2", "-shared", "-fPIC", "-x", "c", "-", "-o", str(partial)]

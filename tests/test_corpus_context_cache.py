@@ -576,6 +576,30 @@ def test_a_page_delta_resolves_a_trailing_path_link_that_only_the_obsidian_rule_
     assert incremental.as_dict() == rebuilt.as_dict()
 
 
+def test_a_retitled_page_settles_the_links_that_its_old_title_made_ambiguous(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Failure caught: two pages share a title, so the link resolves to neither. Only the old title of the page
+    # that changes reaches that link; a delta that looks up the new title alone leaves it unresolved.
+    notes = vault / _INSIGHTS
+    for name in ("arrival.md", "departure.md"):
+        (notes / name).write_text(_page(title="Harbour plan"), encoding="utf-8")
+    (notes / "linker.md").write_text(
+        _page(title="Linker", body="## Relations\n- supports [[Harbour plan]]\n"), encoding="utf-8"
+    )
+    before = _shared_context(vault)
+    assert [fact.resolved_target_path for fact in before.relation_facts] == [None]
+    (notes / "arrival.md").write_text(_page(title="Quay plan"), encoding="utf-8")
+    incremental = _shared_context(vault)
+
+    semantic_contract.reset_corpus_context_cache()
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+    rebuilt = _shared_context(vault)
+
+    assert [fact.resolved_target_path for fact in rebuilt.relation_facts] == [f"{_INSIGHTS}/departure.md"]
+    assert incremental.as_dict() == rebuilt.as_dict()
+
+
 @pytest.mark.parametrize("delta", sorted(_DELTAS))
 def test_a_page_delta_yields_the_corpus_a_full_build_would(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delta: str

@@ -220,6 +220,20 @@ class DisclosureCollector:
         self.outcomes[:] = [outcome for outcome in self.outcomes if outcome.value.get("decision") not in released]
         self.path_outcomes = {outcome for outcome in self.path_outcomes if outcome[1] not in released}
 
+    def adopt(self, earlier: DisclosureCollector) -> None:
+        """Take the decisions of an earlier boundary of this command that nothing emitted, before this one decides any.
+
+        For a command that decides in two steps with other work between them, which must stay out of its receipt: a
+        save's reading before the save runs, and its reply after.
+        """
+        if earlier.vault_root != self.vault_root or earlier.command_name != self.command_name or earlier.sink:
+            raise RuntimeError("a disclosure boundary can adopt only an unemitted boundary of its own vault and command")
+        self.outcomes[:0] = earlier.outcomes
+        self.path_outcomes |= earlier.path_outcomes
+        self.credential_redactions += earlier.credential_redactions
+        self.credential_principal = self.credential_principal or earlier.credential_principal
+        self.credential_purpose = self.credential_purpose or earlier.credential_purpose
+
 
 def _published_paths(entries: Any, field_name: str) -> set[str] | None:
     if not isinstance(entries, list):

@@ -5662,12 +5662,8 @@ def test_an_arrival_save_whose_reply_is_withheld_after_its_commit_reports_it_sto
 
 
 def _bound_ticket(reply: dict) -> str:
-    """The save-bound ticket in a one-step reply's served line, the only place the reply carries it."""
-    import re
-
-    from evermatter import upload_handoff
-
-    return re.search(r"T='(" + re.escape(upload_handoff.TOKEN_PREFIX) + "[0-9a-f]{64})", reply["send"]["shell"])[1]
+    """The save-bound ticket of a one-step reply: its `send` values carry it."""
+    return reply["send"]["ticket"]
 
 
 def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_reads_its_receipt(
