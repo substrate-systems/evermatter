@@ -1979,6 +1979,7 @@ def _matching_existing_event(
 ) -> dict[str, Any] | None:
     if recovery is not None:
         records = recovery.check(instance_dir, event_id)
+    # nosemgrep: ep-word-membership -- closed event types of the receipt schema that this module defines.
     elif event_type in ("critical", "deletion", "recovery"):
         # A state transition and its evidence are looked up by id alone, which a walk of the kept
         # files answers exactly. Every other type parses the whole chain.
