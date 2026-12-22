@@ -757,9 +757,9 @@ def _carried(root, current: Mapping[str, Any], proposed: object, withheld) -> di
             continue
         sent = proposed.get(name)
         shown = released(current[name])
-        # A page read also puts the marker over a reference in the description that is withheld from the writer.
-        if not isinstance(sent, Mapping) or (
-                dict(sent) != shown and dict(sent) != egress.gate_artifact_references(root, shown, scan_all=True)):
+        # A page read also puts the marker over a reference in the description that the writer may not follow.
+        if not isinstance(sent, Mapping) or (dict(sent) != shown and dict(sent) != egress.gate_artifact_references(
+                root, shown, scan_all=True, by_view=True)):
             raise _withheld_change(name)
         carried[name] = current[name]
     return carried

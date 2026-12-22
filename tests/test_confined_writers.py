@@ -230,9 +230,9 @@ def test_a_confined_writer_reads_a_hidden_link_as_withheld_and_cannot_write_over
                          content=f"---\nproject: own-matter\n---\n{read['body']}")
     edited = _call(vault, writer, *_edit(OWN_PAGE)[:1], **_edit(OWN_PAGE)[1])
 
-    assert read["body"] == f"own text, see {egress.WITHHELD_REFERENCE}.\n"
+    assert read["body"] == f"own text, see {egress.UNAVAILABLE_REFERENCE}.\n"
     assert "private" not in json.dumps(read)
-    assert written_back["message"].startswith("WRITE_REFUSED: this page links pages you cannot read"), written_back
+    assert written_back["message"].startswith("WRITE_REFUSED: this text puts"), written_back
     assert "__error__" not in edited, edited
     assert "own edited text, see [[private]]." in (vault / OWN_PAGE).read_text()
 
@@ -244,9 +244,9 @@ def test_a_confined_writer_cannot_drop_one_of_two_references_to_a_hidden_page(co
     (vault / OWN_PAGE).write_text(stored, encoding="utf-8")
 
     refused = _call(vault, authenticate("writer"), "manage_memory_file", operation="create", path=OWN_PAGE,
-                    overwrite=True, content=stored.replace(f"see {PRIVATE}", f"see {egress.WITHHELD_REFERENCE}"))
+                    overwrite=True, content=stored.replace(f"see {PRIVATE}", f"see {egress.UNAVAILABLE_REFERENCE}"))
 
-    assert refused["message"].startswith("WRITE_REFUSED: this page links pages you cannot read"), refused
+    assert refused["message"].startswith("WRITE_REFUSED: this text puts"), refused
     assert (vault / OWN_PAGE).read_text() == stored
 
 
@@ -263,9 +263,9 @@ def test_a_confined_writer_cannot_write_over_a_hidden_link_that_yaml_spells_diff
 
     read = _call(vault, writer, "read_memory", path=OWN_PAGE, include_raw=True)
     summary = read["frontmatter"]["summary"]
-    assert summary == f"see {egress.WITHHELD_REFERENCE}" and "content" not in read
+    assert summary == f"see {egress.UNAVAILABLE_REFERENCE}" and "content" not in read
     refused = write(json.dumps(summary))
-    assert refused["message"].startswith("WRITE_REFUSED: this page links pages you cannot read"), refused
+    assert refused["message"].startswith("WRITE_REFUSED: this text puts"), refused
     assert (vault / OWN_PAGE).read_text() == stored
 
     respelled = write('"see [[private]]"')

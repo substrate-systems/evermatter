@@ -2499,7 +2499,7 @@ def test_nested_mixed_case_resource_text_still_filters_withheld_references(vault
     payload = {"sections": [{"ReSoUrCe_text": {"description": f"Read [[{RESTRICTED_PATH}]] next."}}]}
     with request_scope(_external()):
         out = egress.postfilter("list_directory", payload, vault)
-    assert out == {"sections": [{"ReSoUrCe_text": {"description": f"Read {egress.WITHHELD_REFERENCE} next."}}]}
+    assert out == {"sections": [{"ReSoUrCe_text": {"description": f"Read {egress.UNAVAILABLE_REFERENCE} next."}}]}
 
 
 def test_no_artifact_text_still_scrubs_credentials(vault: Path) -> None:
@@ -4127,12 +4127,12 @@ def test_a_released_page_and_its_search_excerpt_name_no_withheld_page(vault: Pat
         found = call("find", query="rollback stance", limit=5)
         units = call("find", query="rollback stance", limit=5, result_level="unit", detail="full")
     answer = json.dumps(page) + json.dumps(found) + json.dumps(units)
-    assert f"See {egress.WITHHELD_REFERENCE} for the rollback stance." in page["body"]
+    assert f"See {egress.UNAVAILABLE_REFERENCE} for the rollback stance." in page["body"]
     assert "content" not in page
     assert [hit["excerpt"] for hit in found if hit["path"] == visible] == [
-        f"- [decision] See {egress.WITHHELD_REFERENCE} for the rollback stance. ^stance"
+        f"- [decision] See {egress.UNAVAILABLE_REFERENCE} for the rollback stance. ^stance"
     ]
-    assert f"See {egress.WITHHELD_REFERENCE} for the rollback stance." in [hit.get("content") for hit in units]
+    assert f"See {egress.UNAVAILABLE_REFERENCE} for the rollback stance." in [hit.get("content") for hit in units]
     assert "kill-switch" not in answer and "the stance page" not in answer
     with library_scope():
         owner = call("read_memory", path=visible)
@@ -4156,10 +4156,10 @@ def test_a_guest_on_an_ungoverned_vault_cannot_write_its_gated_view_back(vault: 
     _reset_caches()
     with request_scope(_external()):
         read = call("read_memory", path=page)
-        with pytest.raises(ValueError, match="WRITE_REFUSED: this page links pages you cannot read"):
+        with pytest.raises(ValueError, match="WRITE_REFUSED: this text puts"):
             call("edit_memory", path=page, why="Add a closing line.", operation={
                 "kind": "replace_body", "new_body": read["body"] + "More.\n", "expected_hash": read["content_hash"]})
-    assert egress.WITHHELD_REFERENCE in read["body"] and raw not in json.dumps(read)
+    assert egress.UNAVAILABLE_REFERENCE in read["body"] and raw not in json.dumps(read)
     assert f"Original: {raw}" in (vault / page).read_text(encoding="utf-8")
 
 
@@ -4183,7 +4183,7 @@ def test_a_visible_page_that_shares_a_withheld_pages_filename_keeps_its_own_path
         page = call("read_memory", path=twin)
         found = call("find", query="quorn releases", limit=5)
     assert page["path"] == twin and page["body"] == "A visible quorn note about releases.\n"
-    assert egress.WITHHELD_REFERENCE not in json.dumps(page) + json.dumps(found)
+    assert egress.UNAVAILABLE_REFERENCE not in json.dumps(page) + json.dumps(found)
     assert [hit["path"] for hit in found] == [twin]
 
 
@@ -5189,12 +5189,12 @@ def test_traversal_that_escapes_the_root_is_still_rejected(vault: Path, value: s
 # --------------------------------------------------------------------------
 
 
-def test_an_outbound_link_only_a_withheld_page_answers_is_listed_unresolved(
+def test_an_outbound_link_that_no_visible_page_answers_is_left_out(
     vault: Path,
 ) -> None:
-    """`links.outbound` lists the stems the body links. A stem only a withheld
-    page answers is listed exactly as it is when no page answers it: the body
-    already shows it, and dropping it would mark the stem as a withheld page."""
+    """`links.outbound` lists the stems the body links. A restricted reader's list leaves out
+    a stem that no page it may see answers, whether a withheld page answers it or none does,
+    so its absence tells the reader nothing about a withheld page."""
     source = vault / "Knowledge Base" / "Notes" / "Insights" / "links-out.md"
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_text(
@@ -5218,7 +5218,7 @@ def test_an_outbound_link_only_a_withheld_page_answers_is_listed_unresolved(
     absent = links()
 
     assert withheld == absent
-    assert "kill-switch-for-risky-releases" in json.dumps(withheld, default=str)
+    assert withheld["outbound"] == []
 
 
 def test_outbound_links_keep_permitted_stems(vault: Path) -> None:
@@ -6215,7 +6215,7 @@ def test_nested_artifact_references_share_one_lifecycle_capture_per_pass(vault, 
     with request_scope(_external()):
         after = egress.gate_artifact_references(vault, payload, scan_all=True)
     assert RESTRICTED_PATH not in str(after)
-    assert egress.WITHHELD_REFERENCE in str(after)
+    assert egress.UNAVAILABLE_REFERENCE in str(after)
     assert len(captures) == 1
 
 

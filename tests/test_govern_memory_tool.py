@@ -2035,7 +2035,7 @@ def test_declared_session_purpose_narrows_prompt_reference_gate(vault: Path) -> 
         payload,
         principal=_external(),
     )
-    assert gated == {"prompt": "Read [withheld] before answering"}
+    assert gated == {"prompt": "Read [unavailable] before answering"}
 
 
 def test_declared_purpose_notice_grants_without_redundant_purpose(vault: Path) -> None:

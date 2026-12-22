@@ -1654,15 +1654,15 @@ def test_a_restricted_revise_cannot_write_the_marker_over_a_manifests_hidden_lin
     """A revise takes the whole manifest page, so one sent from a gated page read would erase the owner's link."""
     call = _hidden_link_ledger(store, tmp_path, monkeypatch)
     page = call("get", path=manifest_path())
-    assert "Kept beside [withheld]." in page["body"] and "quiet-plan" not in json.dumps(page)
+    assert "Kept beside [unavailable]." in page["body"] and "quiet-plan" not in json.dumps(page)
     stored = store.manifest_text(CID)[1]
     arguments = {} if action == "validate" else {"why": "revise", **store.inspect_collection(CID)["lifecycle_guards"]}
 
     def send(text):
         return call("record_memory", action=action, collection=CID, manifest_text=text, **arguments)
 
-    with pytest.raises(OpError, match="this page links pages you cannot read") as refusal:
-        send(stored.replace("[[quiet-plan]]", "[withheld]"))
+    with pytest.raises(OpError, match="this text puts") as refusal:
+        send(stored.replace("[[quiet-plan]]", "[unavailable]"))
     assert "WRITE_REFUSED" in str(refusal.value) and "quiet-plan" not in str(refusal.value)
     assert store.manifest_text(CID)[1] == stored
 
@@ -1679,9 +1679,9 @@ def test_a_restricted_bulk_upsert_cannot_write_the_marker_over_a_rows_hidden_lin
                     rows=[{"item": {"title": "First", "count": 2}, "body": body}],
                     expected_container_hash=store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"])
 
-    refused = send("Row beside [withheld].\n")
+    refused = send("Row beside [unavailable].\n")
     assert refused["committed"] is False and refused["rows"][0]["code"] == "WRITE_REFUSED"
-    assert "Leave the text around those links as it is" in refused["rows"][0]["message"]
+    assert "Leave the text around that reference as it is" in refused["rows"][0]["message"]
     assert _stored_row_body(store) == "Row beside [[quiet-plan]].\n"
 
     send("Row still beside [[quiet-plan]].\n")
@@ -1699,8 +1699,8 @@ def test_a_restricted_update_keeps_a_rows_hidden_link_and_changes_its_other_fiel
                     expected_item_version=store._version(store._item(CID, OTHER)),
                     expected_container_hash=store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"])
 
-    with pytest.raises(OpError, match="this page links pages you cannot read"):
-        send({"title": "Second beside [withheld]"})
+    with pytest.raises(OpError, match="this text puts"):
+        send({"title": "Second beside [unavailable]"})
     send({"count": 2})
     assert json.loads(store._item(CID, OTHER)["values_json"]) == {"title": title, "count": 2}
 
@@ -1735,7 +1735,7 @@ def test_a_restricted_file_mode_update_says_why_it_cannot_replace_a_hidden_link(
 
     with request_scope(writer), pytest.raises(OpError) as refusal:
         record_memory(root, action="update", collection=manifest.path, item_key=record.identity.key,
-                      changes={"provider": "[withheld]"}, why="update", expected_item_version=record.source.hash,
+                      changes={"provider": "[unavailable]"}, why="update", expected_item_version=record.source.hash,
                       expected_container_hash=records.lifecycle_guards(manifest, snapshot)["expected_container_hash"])
 
     assert refusal.value.code == "WRITE_REFUSED" and "leave that field out" in refusal.value.remediation

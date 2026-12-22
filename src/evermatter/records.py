@@ -1278,7 +1278,7 @@ def bulk_argument_refusals(rows: Sequence[object], source: object) -> list[dict[
 
 
 def hidden_reference_refused() -> collections.CollectionError:
-    """The refusal of a collection write that drops a reference the writer reads as `[withheld]`."""
+    """The refusal of a collection write that puts the marker over a reference the writer cannot open."""
     from .governance import connector_boundary
 
     return collections.CollectionError("WRITE_REFUSED", connector_boundary.HIDDEN_REFERENCE_REFUSAL,
@@ -1286,10 +1286,10 @@ def hidden_reference_refused() -> collections.CollectionError:
 
 
 def require_manifest_references_kept(root: Path, stored: str, proposed: str) -> None:
-    """Refuse a manifest text that drops a reference withheld from the writer, as a write of its page is refused."""
+    """Refuse a manifest text that puts the marker over a reference, as a write of its page is refused."""
     from .governance import connector_boundary
 
-    if connector_boundary.page_drops_hidden_references(root, stored, proposed):
+    if connector_boundary.page_overwrites_hidden_references(root, stored, proposed):
         raise hidden_reference_refused()
 
 

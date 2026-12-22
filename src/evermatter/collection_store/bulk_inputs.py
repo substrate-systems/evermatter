@@ -274,16 +274,16 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
 
 
 def _keep_hidden_references(root, candidates):
-    """Reject each row whose replacement drops a reference that the writer reads as `[withheld]`."""
+    """Reject each row whose replacement puts the marker over a reference that the writer cannot open."""
     if not egress.caller_restricted(root):
         return  # The owner's bulk write collects no row text.
     replaced = [candidate for candidate in candidates if candidate.error is None and candidate.before is not None]
-    dropped = connector_boundary.drops_hidden_references(root, [
+    overwritten = connector_boundary.overwrites_hidden_references(root, [
         (egress.reference_text(candidate.prior, candidate.before["body"]),
          egress.reference_text(candidate.values, candidate.before["body"] if candidate.body is None else candidate.body))
         for candidate in replaced])
-    for candidate, drops in zip(replaced, dropped, strict=True):
-        if drops:
+    for candidate, refused in zip(replaced, overwritten, strict=True):
+        if refused:
             candidate.error = records._bulk_reject(
                 candidate.index, "WRITE_REFUSED",
                 f"{connector_boundary.HIDDEN_REFERENCE_REFUSAL} {connector_boundary.HIDDEN_REFERENCE_REMEDY}")

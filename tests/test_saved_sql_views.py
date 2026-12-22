@@ -381,7 +381,7 @@ def test_a_partial_writers_revise_keeps_a_view_whose_description_links_a_page_it
     stored = vault.parse_frontmatter(bakery.manifest_text(BATCHES)[1])[0]["views"]["fed"]
     plant(bakery, fed={**stored, "description": "fed from [[quiet-field]]"})
     bakery.reconcile_views()
-    assert on_page(bakery, author, "get")["frontmatter"]["views"]["fed"] == {"description": "fed from [withheld]"}
+    assert on_page(bakery, author, "get")["frontmatter"]["views"]["fed"] == {"description": "fed from [unavailable]"}
 
     released_revise(bakery, author, lambda front: front["item_schema"]["fields"].update(colour={"type": "string"}))
 

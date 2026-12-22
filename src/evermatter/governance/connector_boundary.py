@@ -1101,52 +1101,59 @@ def _require_owner_removal(root: Path, path: str, content: bytes) -> None:
         sensitivity_classes.require_owner_removal(root, _labels(stored), _labels(content), item=path)
 
 
-#: What a restricted writer is told when its write would change a reference that it reads as `[withheld]`: why, and
-#: what to send instead.
-HIDDEN_REFERENCE_REFUSAL = "this page links pages you cannot read, shown to you as [withheld]."
+#: What a restricted writer is told when its write would put `egress.UNAVAILABLE_REFERENCE` over a reference: why, and
+#: what to send instead. It says nothing about whether a page answers that reference.
+HIDDEN_REFERENCE_REFUSAL = "this text puts [unavailable] where the stored text holds a reference that you cannot open."
 HIDDEN_REFERENCE_REMEDY = (
-    "Leave the text around those links as it is: on a page, append or replace other text; in a record, leave that "
-    "field out of the changes. Only the vault's owner can change that text."
+    "Leave the text around that reference as it is: on a page, append or replace other text; in a record, leave that "
+    "field out of the changes. To remove the reference on purpose, send the text without [unavailable]."
 )
 
 
 class HiddenReferenceRefused(ValueError):
-    """A restricted writer's page write that would change a reference it reads as `[withheld]`."""
+    """A restricted writer's page write that would put the marker over a reference it reads as that marker."""
 
     def __init__(self) -> None:
         super().__init__(f"WRITE_REFUSED: {HIDDEN_REFERENCE_REFUSAL} {HIDDEN_REFERENCE_REMEDY}")
 
 
-def page_drops_hidden_references(root: Path, stored: str, proposed: str) -> bool:
-    """`drops_hidden_references` for the text of one page."""
+def page_overwrites_hidden_references(root: Path, stored: str, proposed: str) -> bool:
+    """`overwrites_hidden_references` for the text of one page."""
     from . import egress
 
     if stored == proposed or not egress.caller_restricted(Path(root)):
         return False  # The owner's write parses nothing here.
-    return drops_hidden_references(root, [(egress.page_reference_text(stored), egress.page_reference_text(proposed))])[0]
+    texts = egress.page_reference_text(stored), egress.page_reference_text(proposed)
+    return overwrites_hidden_references(root, [texts])[0]
 
 
-def drops_hidden_references(root: Path, changes: Sequence[tuple[str, str]]) -> list[bool]:
-    """For each `(stored, proposed)` text, whether the caller is restricted and `proposed` holds a reference withheld
-    from it fewer times than `stored` does. One gate decides every text, so a batch costs one."""
+def overwrites_hidden_references(root: Path, changes: Sequence[tuple[str, str]]) -> list[bool]:
+    """For each `(stored, proposed)` text, whether the caller is restricted and `proposed` puts the marker over a
+    reference that the caller reads as the marker: it holds the reference fewer times than `stored`, and the marker more
+    times. One gate decides every text, so a batch costs one.
+
+    A plain deletion passes. The caller cannot tell its own link to no page from a link to a withheld page, and neither
+    may this answer, so refusing one deletion would refuse both.
+    """
     from . import egress
 
     changed = [index for index, (stored, proposed) in enumerate(changes) if stored != proposed]
-    dropped = [False] * len(changes)
+    overwritten = [False] * len(changes)
     if not changed or not egress.caller_restricted(Path(root)):
-        return dropped
+        return overwritten
     # The gate reads both texts: a search of `proposed` for a dropped path would find it inside a link that stays.
-    hidden = egress.withheld_references(root, [text for index in changed for text in changes[index]])
+    hidden = egress.unavailable_references(root, [text for index in changed for text in changes[index]])
     for index, before, after in zip(changed, hidden[::2], hidden[1::2], strict=True):
-        dropped[index] = bool(Counter(before) - Counter(after))
-    return dropped
+        stored, proposed = (text.count(egress.UNAVAILABLE_REFERENCE) for text in changes[index])
+        overwritten[index] = proposed > stored and bool(Counter(before) - Counter(after))
+    return overwritten
 
 
 def _require_hidden_references_kept(root: Path, path: str, content: bytes) -> None:
-    """Refuse a restricted writer's page write that drops or rewrites a reference withheld from it.
+    """Refuse a restricted writer's page write that puts the marker over a reference.
 
-    Its read shows each such reference as the marker, so writing that view back would put the marker over the
-    owner's link. An edit applied to the stored text keeps them and passes.
+    Its read shows each reference that it cannot open as the marker, so writing that view back would erase the owner's
+    link. An edit applied to the stored text keeps them and passes.
     """
     from ..vault_store import read
 
@@ -1161,7 +1168,7 @@ def _require_hidden_references_kept(root: Path, path: str, content: bytes) -> No
         before, after = stored.decode("utf-8"), content.decode("utf-8")
     except UnicodeDecodeError:
         return  # Text that is not UTF-8 holds no reference that the gate reads.
-    if page_drops_hidden_references(root, before, after):
+    if page_overwrites_hidden_references(root, before, after):
         raise HiddenReferenceRefused()
 
 

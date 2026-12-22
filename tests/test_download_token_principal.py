@@ -261,6 +261,11 @@ def test_raw_preservation_release_revocation_and_held_download(vault: Path, monk
             vault, path=saved["sidecar_path"], include_raw=True,
         ), vault)
     assert page["content"] == (vault / saved["sidecar_path"]).read_text()
+    released = f"The original is {Path(path).name}."
+    with principal_module.request_scope(recipient):
+        # The release names one original. A line that names another protected one stays hidden whole.
+        for line, shown in ((released, released), (f"{released} See __exomem_raw_v1__other.csv.", egress.UNAVAILABLE_REFERENCE)):
+            assert egress.redact_withheld_references(vault, line, by_view=True) == shown
     assert _download(client, path, _mint_as(vault, other)).status_code == 404
     assert not egress.release_allows_frames(vault, path, principal=recipient)
     assert egress.release_allows_frames(vault, path, principal=local)

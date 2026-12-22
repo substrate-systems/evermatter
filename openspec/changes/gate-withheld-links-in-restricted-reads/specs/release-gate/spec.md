@@ -2,28 +2,42 @@
 
 ### Requirement: A restricted caller's page and search answers name no withheld page
 
-For a caller that the policy may withhold a page from, the dispatcher SHALL pass the whole `read_memory`, `get`, `find` and `ask_memory` answer through the reference gate that excerpts use. The gate SHALL put `[withheld]` in place of each reference to a withheld page, embed mark included, and leave such a name out of `links.outbound`. An answer whose raw `content` the gate changes SHALL omit `content`. The owner SHALL read every answer as released.
+For a caller that the policy may withhold a page from, the dispatcher SHALL pass the whole `read_memory`, `get`, `find` and `ask_memory` answer through the reference gate that excerpts use. The gate SHALL put `[unavailable]` in place of each reference that no page the caller may see answers, embed mark included. An answer whose raw `content` the gate changes SHALL omit `content`. The owner SHALL read every answer as released.
 
 #### Scenario: A released page links a withheld page
 
 - **WHEN** a restricted reader reads a page that the policy releases to it in full
 - **AND** the page's body links a page that the policy withholds from that reader, as a wikilink with or without an alias, as an embed or as a vault path
-- **THEN** the body carries `[withheld]` where the link stood and keeps the rest of its text
+- **THEN** the body carries `[unavailable]` where the link stood and keeps the rest of its text
 - **AND** the answer has no raw `content` and names the withheld page nowhere, its outbound links included
 
 #### Scenario: A search result for that page
 
 - **WHEN** a restricted reader's `find` returns the released page
-- **THEN** its excerpt carries `[withheld]` where the link stood and names the withheld page nowhere
+- **THEN** its excerpt carries `[unavailable]` where the link stood and names the withheld page nowhere
 
 #### Scenario: The owner reads the page
 
 - **WHEN** the owner reads the same page
 - **THEN** the body carries the link as written
 
-### Requirement: A restricted writer keeps the references it cannot read
+### Requirement: A restricted answer never tells whether a hidden page exists
 
-A restricted writer's write of a page SHALL keep each reference of the stored page that the reference gate withholds from that writer, at least as many times as the stored page holds it. A restricted writer is every caller whose reads the gate restricts, with or without a write ceiling. A write that drops or rewrites one SHALL be refused with `WRITE_REFUSED` and a message that tells the writer to keep those links, before anything is written.
+The reference gate SHALL treat a withheld page and an absent page the same, so that a restricted caller's page or search answer equals the answer from a vault without the withheld pages. A literal path SHALL count as a reference only when it is written as a vault path. A reference that a visible page or file answers, a web address, an anchor of the same page and other prose SHALL stay as written.
+
+#### Scenario: A guessed name
+
+- **WHEN** a restricted writer puts a guessed name in its own page, in any form of reference, and reads or searches that page
+- **THEN** each answer is the same whether a withheld page answers the name or no page does
+
+#### Scenario: Text that names no hidden page
+
+- **WHEN** a restricted reader reads a page that links a visible page, an image it may see, a web address and an anchor of the same page
+- **THEN** each of them stays as written and the answer keeps its raw `content`
+
+### Requirement: A restricted writer cannot write the marker over a reference
+
+A write by a caller whose reads the gate restricts SHALL be refused with `WRITE_REFUSED`, before anything is written, when it drops a stored reference that no page the caller may see answers and adds an `[unavailable]`. The message SHALL tell the writer to leave that text as it is. Neither the decision nor the message SHALL tell whether a withheld page answers the reference.
 
 #### Scenario: A writer writes its gated read back
 
@@ -35,14 +49,19 @@ A restricted writer's write of a page SHALL keep each reference of the stored pa
 - **WHEN** the same writer replaces other text of the page
 - **THEN** the edit is written and the page keeps the link
 
+#### Scenario: A writer deletes a reference it cannot open
+
+- **WHEN** a restricted writer removes such a reference and writes no marker in its place
+- **THEN** the edit is written, whether a withheld page answers the reference or no page does
+
 #### Scenario: The stored page spells the link differently in YAML
 
 - **WHEN** a frontmatter value of the page folds, quotes or escapes a link to a withheld page, and the writer sends back the value that its read showed
 - **THEN** the write is refused and the stored page keeps the link
 
-### Requirement: A restricted collection write keeps the references it cannot read
+### Requirement: A restricted collection write cannot write the marker over a reference
 
-A manifest revise and its validation, a record update, and each row that a bulk upsert replaces SHALL keep the references withheld from a restricted writer, as its page write does. A call that would drop or rewrite one SHALL be refused with `WRITE_REFUSED`; a bulk upsert SHALL reject that row and name the reason in its outcome.
+A manifest revise and its validation, a record update, and each row that a bulk upsert replaces SHALL follow the same rule as a restricted writer's page write. A call that would put `[unavailable]` over a reference SHALL be refused with `WRITE_REFUSED`; a bulk upsert SHALL reject that row and name the reason in its outcome.
 
 #### Scenario: A writer revises a collection from its gated read
 
@@ -51,6 +70,22 @@ A manifest revise and its validation, a record update, and each row that a bulk 
 
 #### Scenario: A writer replaces a record that links a withheld page
 
-- **WHEN** a restricted writer sends a bulk upsert row or a record update whose text carries `[withheld]` where the stored record holds the link
+- **WHEN** a restricted writer sends a bulk upsert row or a record update whose text carries `[unavailable]` where the stored record holds the link
 - **THEN** that row or update is refused with `WRITE_REFUSED` and the stored record keeps the link
 - **AND** an update of the record's other fields is written
+
+## MODIFIED Requirements
+
+### Requirement: Link resolution for restricted readers follows their view
+
+For a reader other than the owner, a derived answer that depends on how a visible page's link resolves SHALL use the resolution a vault without the withheld pages would give, for the links whose candidate set includes a withheld page. A page read's link list SHALL leave out each link that no page the reader may see answers. The owner's resolution and its cost SHALL be unchanged.
+
+#### Scenario: A withheld page shares a visible link's stem
+
+- **WHEN** a withheld page's stem or title collides with a visible link's target
+- **THEN** a restricted reader's graph context, context pack, links and inbound counts are those of the twin without the withheld page
+
+#### Scenario: A bare link only a withheld page answers
+
+- **WHEN** a visible page links a bare name that only a withheld page answers
+- **THEN** a restricted reader's link list leaves the name out, and the page text and frontmatter show `[unavailable]` in its place, exactly as when no page answers it

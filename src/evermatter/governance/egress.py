@@ -7325,6 +7325,8 @@ def _annotate_page(
     # L5/L6: the page is released. Its own provenance must still not name a
     # sub-notice item (D3 applies the strip at EVERY level, not just below
     # full), so decide the items this page points at before answering.
+    # A restricted caller's gate decides them instead, by what the caller may see.
+    view = _view_gate(vault_root, principal=who, purpose=purpose)
     referenced: set[str] = set()
     frontmatter = page.get("frontmatter")
     if isinstance(frontmatter, Mapping):
@@ -7358,7 +7360,10 @@ def _annotate_page(
         )
         return ref_decision is None or ref_decision.level < RELEASE_FLOOR
 
-    withheld = frozenset(rel for rel in referenced if rel != rel_path and _below_floor(rel))
+    withheld = (
+        frozenset() if view.judges_view()
+        else frozenset(rel for rel in referenced if rel != rel_path and _below_floor(rel))
+    )
     listing = _released_listing_page(vault_root, rel_path, page, snapshot_content, who, purpose)
     if listing is not None:
         # The caller reads a generated listing as its own text, with a hash of that text (task 6.2).
@@ -7379,6 +7384,7 @@ def _annotate_page(
             body,
             principal=who,
             purpose=declared_purpose,
+            by_view=True,
         )
         shown = _excerpt_of(body, bound)
         excerpt = {
@@ -7396,7 +7402,8 @@ def _annotate_page(
             )
         return excerpt
 
-    out = _strip_page_provenance(dict(page), withheld)
+    out = _strip_unanswered_provenance(dict(page), view) if view.judges_view() else (
+        _strip_page_provenance(dict(page), withheld))
     if decision.release_strip:
         out = bridges.strip_provenance(
             out,
@@ -7532,38 +7539,88 @@ def _strip_page_provenance(
     return page
 
 
+def _strip_unanswered_provenance(page: dict[str, Any], gate: _ArtifactReferenceGate) -> dict[str, Any]:
+    """`_strip_page_provenance` for a restricted caller, which cannot tell a withheld page from an absent one.
+
+    A path, or a link carrying a folder, goes from a reference field when no page the caller may see answers it. Every
+    other such reference in the page is marked.
+    """
+    # The whole page, so that the later passes over it probe nothing more.
+    gate.prepare_text(_artifact_texts(page, True))
+
+    def gone(value: Any) -> bool:
+        if isinstance(value, str):
+            token, _ = _unwrap_reference(value)
+            return ("/" in token and (value.lstrip().startswith("[[") or token.lower().endswith(".md"))
+                    and not gate._answered(token, True))
+        if isinstance(value, Mapping):
+            return any(gone(item) for item in value.values())
+        return isinstance(value, (list, tuple)) and any(gone(item) for item in value)
+
+    def authored_gone(value: Any) -> bool:
+        return gone(value) or (
+            isinstance(value, str) and any("/" in reference for reference in gate.unavailable_references(value)))
+
+    frontmatter = page.get("frontmatter")
+    if isinstance(frontmatter, Mapping):
+        clean = dict(frontmatter)
+        for name in _frontmatter_reference_fields():
+            value = clean.get(name)
+            if isinstance(value, list) and value:
+                clean[name] = [item for item in value if not authored_gone(item)]
+            if value and (clean[name] == [] or not isinstance(value, list) and authored_gone(value)):
+                del clean[name]
+        page["frontmatter"] = clean
+    # Marked here, before the cross-check drops an entry for the withheld page that it names and keeps an absent one's.
+    for part in ("frontmatter", "body"):
+        if part in page:
+            page[part] = gate.gate_payload(page[part], scan_strings=True)
+    for name in _PAGE_PROVENANCE_FIELDS:
+        value = page.get(name)
+        if isinstance(value, list):
+            page[name] = [item for item in value if not gone(item)]
+        elif isinstance(value, Mapping):
+            page[name] = {key: [entry for entry in item if not gone(entry)] if isinstance(item, list) else item
+                          for key, item in value.items() if isinstance(item, list) or not gone(item)}
+        elif value is not None and gone(value):
+            del page[name]
+    return page
+
+
 # ---------------------------------------------------------------------------
 # Terminal postfilter (D1 / D7)
 # ---------------------------------------------------------------------------
 
 
-def _without_withheld_outbound(vault_root: Path, result: Any, *, purpose: str | None) -> Any:
-    """`result` without an outbound link that names a page withheld from the caller.
+def _outbound_lists(value: Any) -> Iterator[list[Any]]:
+    """Each `links.outbound` list of an answer."""
+    if isinstance(value, Mapping):
+        links = value.get("links")
+        if isinstance(links, dict) and isinstance(links.get("outbound"), list):
+            yield links["outbound"]
+        for item in value.values():
+            yield from _outbound_lists(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _outbound_lists(item)
+
+
+def _gate_whole_answer(vault_root: Path, result: Any, *, purpose: str | None) -> Any:
+    """A restricted caller's page or search answer with every reference in it judged by the caller's view.
 
     `links.outbound` holds the bare names that a body links, which free text never reads as references, so each is
-    decided as the link it was written as.
+    decided as the link it was written as and left out when the caller may not follow it.
     """
-    found: list[list[Any]] = []
-
-    def collect(value: Any) -> None:
-        if isinstance(value, Mapping):
-            links = value.get("links")
-            if isinstance(links, dict) and isinstance(links.get("outbound"), list):
-                found.append(links["outbound"])
-            for item in value.values():
-                collect(item)
-        elif isinstance(value, list):
-            for item in value:
-                collect(item)
-
-    collect(result)
-    if not found:
-        return result
-    gate = _ArtifactReferenceGate(Path(vault_root), principal=None, purpose=purpose)
-    gate.prepare_text(f"[[{name}]]" for names in found for name in names if isinstance(name, str))
-    for names in found:
-        names[:] = [name for name in names if not isinstance(name, str) or gate.gate_text(f"[[{name}]]") == f"[[{name}]]"]
-    return result
+    gate = _view_gate(vault_root, principal=None, purpose=purpose)
+    outbound = [f"[[{name}]]" for names in _outbound_lists(result) for name in names if isinstance(name, str)]
+    # One probe for every text of the answer, so its parts cost one store batch together.
+    gate.prepare_text([*_artifact_texts(result, True), *outbound])
+    gated = gate_artifact_references(vault_root, result, purpose=purpose, scan_all=True, by_view=True)
+    gated = _without_changed_raw(result, gated, lambda text: any(gate.unavailable_references(page_reference_text(text))))
+    for names in _outbound_lists(gated):
+        names[:] = [name for name in names
+                    if not isinstance(name, str) or gate.gate_text(f"[[{name}]]") == f"[[{name}]]"]
+    return gated
 
 
 def _without_changed_raw(original: Any, gated: Any, hides: Callable[[str], bool]) -> Any:
@@ -8123,24 +8180,18 @@ def _postfilter(
     # for the cross-check to drop. Resolve those only after structural paths
     # have been removed. A restricted reader's page and search answers are read
     # whole: a released body, its links, units and excerpts name no page withheld
-    # from it. The owner reads them as the page decision released them.
+    # from it, and a link to one reads as a link to no page does. The owner reads them as the page decision released
+    # them.
     scan_all = command_name in {"continue_adoption", "adoption_run", "adoption_runs", "adoption_studio"}
     # nosemgrep: ep-word-set -- The read commands that return page text, a fixed envelope set like the one above.
     read_whole = command_name in {"read_memory", "get", "find", "ask_memory"} and caller_restricted(
         vault_root, purpose=(request_kwargs or {}).get("purpose")
     )
-    if (scan_all or read_whole or isinstance(result, str) or not artifact_scan_demand.complete
+    if read_whole:
+        result = _gate_whole_answer(vault_root, result, purpose=(request_kwargs or {}).get("purpose"))
+    elif (scan_all or isinstance(result, str) or not artifact_scan_demand.complete
             or artifact_scan_demand.required):
-        gated = gate_artifact_references(
-            vault_root, result, purpose=(request_kwargs or {}).get("purpose") if read_whole else None,
-            scan_all=scan_all or read_whole,
-        )
-        if read_whole:
-            purpose = (request_kwargs or {}).get("purpose")
-            gated = _without_changed_raw(result, gated, lambda text: any(
-                withheld_references(vault_root, [page_reference_text(text)], purpose=purpose)[0]))
-            gated = _without_withheld_outbound(vault_root, gated, purpose=purpose)
-        result = gated
+        result = gate_artifact_references(vault_root, result, scan_all=scan_all)
     if hasattr(result, "content") and hasattr(result, "structured_content"):
         with call_spans.span("egress.scrub"):
             cleaned, blocked = _scrub_tool_result(result, vault_root)
@@ -8291,7 +8342,7 @@ def _caller_supplied_references(
     Walking all kwargs looks harmless — each value is caller-supplied, which is
     the whole safety argument — but it hands the caller a de-anonymisation
     channel: put a known path in any free-text field (`why`, `intent`, `title`,
-    `query`) and a redacted collision list stops rendering it as `[withheld]`,
+    `query`) and a redacted collision list stops rendering it as `[unavailable]`,
     revealing WHICH slot that path occupies. A list-shaped field turns that from
     one probe per candidate into one probe per thousand. Seeding from the
     command's own reference arguments keeps the justification ("the caller named
@@ -8334,11 +8385,11 @@ def postfilter_error(
 
     THE CALLER'S OWN REFERENCES ARE EXEMPT, and that exemption is what makes
     this filter safe rather than actively harmful. Redaction here works by
-    SUBSTITUTION — a withheld reference becomes `[withheld]`. That is correct
+    SUBSTITUTION — a withheld reference becomes `[unavailable]`. That is correct
     for a result payload, where the marker sits inside content the caller was
     already entitled to receive. It is catastrophic for an error whose entire
     payload IS a path the caller just sent, because then the substitution is
-    itself the answer: `NOT_FOUND: ... [withheld]` means "exists, restricted"
+    itself the answer: `NOT_FOUND: ... [unavailable]` means "exists, restricted"
     while `NOT_FOUND: ... <your path>` means "does not exist". That is a clean
     binary existence oracle over the whole vault, probeable with a guessed
     slug, and it is strictly worse than emitting the path — which the caller
@@ -9652,9 +9703,23 @@ def _binary_boundary(
         return allowed
 
 
-#: What replaces a withheld reference inside free text. Fixed, like the
-#: scrubber's notice: a per-item description would itself carry information.
-WITHHELD_REFERENCE = "[withheld]"
+#: What replaces a reference inside free text that the caller may not follow. Fixed, like the
+#: scrubber's notice: a per-item description would itself carry information. It is true of a
+#: withheld page and of an absent one, because a restricted read marks both.
+UNAVAILABLE_REFERENCE = "[unavailable]"
+
+#: A run of path characters, percent signs included, because a link destination can be encoded.
+_PATH_TEXT = re.compile(r"[\w./%-]+")
+#: A raw-protected name in text, from the prefix that marks it to the end of its run.
+_PROTECTED_NAME = re.compile(rf"{re.escape(raw_protection.PREFIX)}[\w./%-]*", re.IGNORECASE)
+#: An address with a scheme. No part of it is a vault path; `ARTIFACT_REFERENCE_TOKEN` reads the product's own.
+_ADDRESS = re.compile(r"[A-Za-z][\w+.-]*://\S*")
+#: The rest of a file name that holds spaces, up to its suffix.
+_SPACED_NAME_REST = re.compile(r" [^\n\"`|\[\]<>;:]{0,200}?\.[A-Za-z][A-Za-z0-9]{1,4}(?=\.*(?![\w./%-]))")
+
+
+def _has_file_suffix(path: str) -> bool:
+    return path.lower().endswith(obsidian_links.MARKDOWN_SUFFIX) or obsidian_links.names_attachment(path)
 
 
 def _literal_path(token: str) -> str:
@@ -9677,6 +9742,12 @@ class _ArtifactReferenceGate:
     File existence is the type registry: Markdown, datasets, Office, PDF,
     image/audio/video, extensionless files, and future artifact kinds all take
     the same path.  No suffix allowlist can quietly become incomplete.
+
+    With `by_view`, a restricted caller's text is judged by that caller's view:
+    a reference is blocked when no artifact the caller may see answers it. A
+    withheld page and an absent one then read the same, so the marker answers no
+    guess (`_unanswered_spans`). Without it, a reference that no artifact answers
+    is kept.
     """
 
     def __init__(
@@ -9687,6 +9758,7 @@ class _ArtifactReferenceGate:
         purpose: str | None,
         exempt: frozenset[str] = frozenset(),
         release: Callable[[str], bool] | None = None,
+        by_view: bool = False,
     ) -> None:
         self.vault_root = Path(vault_root)
         # The caller's release filter, when one decides each path in `_decide_path`'s place (`cut_release_filter`).
@@ -9719,6 +9791,16 @@ class _ArtifactReferenceGate:
         self._ungoverned: bool | None = None
         self._indexed = False
         self._index_entered = False
+        self._by_view = by_view and caller_restricted(self.vault_root, principal=principal)
+        self._answers: dict[tuple[str, bool], bool] = {}
+        self._folders: dict[str, bool] = {}
+        self._titles: Any = None
+        self._titles_read = False
+        self._checked_retired: set[str] = set()
+
+    def judges_view(self) -> bool:
+        """Whether this gate blocks each reference that no visible artifact answers. An ungoverned vault never does."""
+        return self._by_view and not self._policy_empty()
 
     def _policy_empty(self) -> bool:
         # One request decides under one policy and one bound writer.
@@ -9744,6 +9826,10 @@ class _ArtifactReferenceGate:
 
     def _index(self) -> None:
         self._index_entered = True
+        if self.release is None and self.judges_view():
+            self.release = cut_release_filter(self.vault_root, release_walk_filter(
+                self.vault_root, principal=self.who, purpose=self.purpose,
+            ))
         self.census = artifact_census.request_census(self.vault_root)
         self.filings = self.census.filings
         self.link_root = managed_join("") if vault.obsidian_uses_kb_root(self.vault_root) else ""
@@ -9830,14 +9916,18 @@ class _ArtifactReferenceGate:
                         if self._exact_paths(self.census.paths(held_fs.vault_name_key(name)), name):
                             self._directly_named(name, editor=True)
         retired = {path for disk in self._directly.values() if disk is not None for path in disk.retired}
+        # A gate that a request shares checks each spelling once: the request reads one store revision.
+        retired -= self._checked_retired
         if retired:
             canonical = {path: self._editor_path(path) or path for path in retired}
             owned = artifact_census.stored_paths(self.vault_root, retired.union(canonical.values()))
-            self._confirmed_retired = frozenset(
+            self._confirmed_retired |= frozenset(
                 path for path, managed in canonical.items() if path not in owned and managed not in owned
             )
+            self._checked_retired |= retired
             self._wikilinks.clear()
             self._wikilink_verdicts.clear()
+            self._answers.clear()
         if tokens:
             self._prepare_listed_filings(tokens)
 
@@ -10144,14 +10234,255 @@ class _ArtifactReferenceGate:
             # Full path strings can prove an exact release without a corpus census.
             if not raw_protection.marked(text) or not content_permits(self.vault_root, text, self.who):
                 lines = text.split("\n")
-                hidden = [line for line in lines if raw_protection.PREFIX in line.casefold()]
-                return "\n".join(WITHHELD_REFERENCE if line in hidden else line for line in lines), hidden
+                hidden = [line for line in lines
+                          if raw_protection.PREFIX in line.casefold() and not self._releases_protected(line)]
+                return "\n".join(UNAVAILABLE_REFERENCE if line in hidden else line for line in lines), hidden
         return text, []
 
+    def _releases_protected(self, line: str) -> bool:
+        """Whether each raw-protected name in `line` is the file name of an artifact released to this caller."""
+        if not self.judges_view():
+            return False
+        self._ensure_index()
+        names = [name.rstrip(".") for name in _PROTECTED_NAME.findall(line)]
+        # A spelling that only case folding shows is not found above, so its line stays hidden.
+        return (len(names) == line.casefold().count(raw_protection.PREFIX)
+                and all(self._visible_name(name) for name in names))
+
+    def _seen(self, candidates: Iterable[str] | None) -> bool:
+        """Whether the caller may see one of `candidates`. A spelling that the file has left counts as its new one."""
+        for path in candidates or ():
+            if path in self._confirmed_retired:
+                disk = self._directly_named(path)
+                if disk is not None and any(self._permits(live) for live in disk.paths if live != path):
+                    return True
+            elif self._permits(path):
+                return True
+        return False
+
+    def _answered(self, page: str, wikilink: bool) -> bool:
+        """Whether an artifact the caller may see answers a reference, or the reference names no artifact at all.
+
+        The answer follows from the text and the visible artifacts alone, so a withheld page cannot change it. `resolve`
+        stops at the first tier that names any artifact, which a withheld one can be; every later tier is therefore
+        asked too.
+        """
+        if not page:
+            return True  # An anchor of the page that holds the link.
+        key = page, wikilink
+        if key not in self._answers:
+            self._answers[key] = self._find_answer(page, wikilink)
+        return self._answers[key]
+
+    def _find_answer(self, page: str, wikilink: bool) -> bool:
+        if memory_refs.has_ref_prefix(page):
+            return memory_refs.parse_memory_ref(page) is None or self._seen(self.resolve(page))
+        if "://" in page and context_refs.encoded_path(page) is None:
+            return True  # An address, or a product reference in a namespace that names no artifact.
+        name = _context_path(page)
+        if name.endswith("/"):
+            return self._visible_folder(name)
+        if self._visible_path(name) or self._seen(self.resolve(page)):
+            return True
+        if not wikilink:
+            return False
+        link = f"[[{page}]]"
+        return (self._seen(self.resolve(link)) or self._seen(self.resolve(link, legacy_wikilink=True))
+                or self._visible_name(name) or self._visible_title(name))
+
+    def _visible_path(self, path: str) -> bool:
+        """Whether `path` is a visible artifact's own path, with or without the managed root, its suffix and encoding."""
+        for spelling in dict.fromkeys((path, unquote(path))):
+            token = _literal_path(spelling)
+            for form in dict.fromkeys((token, managed_form(token))) if token else ():
+                found = self._paths_for(form)
+                if self._seen((_markdown_path(form),) if found == () and self._store_holds(form) else found):
+                    return True
+        return False
+
+    def _store_holds(self, form: str) -> bool:
+        """Whether the store holds a page at `form`. The census misses a stored page whose file is gone from disk."""
+        from ..vault_store import read
+
+        if not self._store_mode():
+            return False
+        path = _markdown_path(form)
+        titles = self._title_index()
+        if titles is not None:
+            return path.removesuffix(obsidian_links.MARKDOWN_SUFFIX) in titles.full_paths
+        try:
+            return read.owned_meta(self.vault_root, path) is not None
+        except FileNotFoundError:
+            return False
+
+    def _visible_name(self, page: str) -> bool:
+        """Whether a visible artifact's path ends with `page` at a folder boundary, with or without its suffix."""
+        for spelling in dict.fromkeys((page, unquote(page))):
+            token = _literal_path(spelling)
+            if not token:
+                continue
+            tail = "/" + held_fs.vault_name_key(token)
+            name = token.rsplit("/", 1)[-1]
+            for aliases, filed in ((self.census, False), (self.filings, True)):
+                key = held_fs.vault_name_key(name)
+                found = [path for path in dict.fromkeys((*aliases.names(key), *aliases.stems(key)))
+                         if any(f"/{held_fs.vault_name_key(form)}".endswith(tail)
+                                for form in (path, path[:-len(PurePosixPath(path).suffix) or None]))]
+                if "/" not in token:
+                    found.extend(aliases.stems(held_fs.vault_name_key(Path(token).stem)))
+                if any(self._seen(self._filing(path) if filed else (path,)) for path in found):
+                    return True
+        return False
+
+    def _visible_title(self, page: str) -> bool:
+        """Whether a visible page holds `page` as its title or left it as a former path.
+
+        The title index can be cold. The link then counts as unanswered, as a link that no page answers does.
+        """
+        titles = self._title_index()
+        return titles is not None and self._seen(vault.wikilink_candidate_paths(page, self.vault_root, titles))
+
+    def _title_index(self) -> vault.WikilinkResolver | None:
+        from .. import find, page_names
+
+        if not self._titles_read:
+            try:
+                self._titles = page_names._default_resolver(self.vault_root)
+            except find.RetrievalIndexWarming:
+                self._titles = None
+            self._titles_read = True
+        return self._titles
+
+    def _visible_folder(self, path: str) -> bool:
+        """Whether a folder holds an artifact the caller may see. A folder of withheld pages alone reads as absent."""
+        key = held_fs.vault_name_key(_literal_path(unquote(path)))
+        if key not in self._folders:
+            census = self.census
+            added = () if census.overlay is None else (rel for rels in census.overlay.by_path.values() for rel in rels)
+            below = tuple(f"{held_fs.vault_name_key(form)}/" for form in dict.fromkeys((key, managed_form(key))))
+            listed = (f"{directory}/{name}" for directory, listing in census.base.listings.items()
+                      if directory and f"{held_fs.vault_name_key(directory)}/".startswith(below) for name in listing.files)
+            loose = (rel for rels in (census.base.unprojected, added) for rel in rels
+                     if held_fs.vault_name_key(rel).startswith(below))
+            self._folders[key] = bool(key) and (self._seen(listed) or self._seen(loose))
+        return self._folders[key]
+
+    def _names_vault_path(self, run: str) -> bool:
+        """Whether a run of path characters is written as a path from the vault's or the managed root's top.
+
+        Prose joins words with slashes and cites files of other trees, so the run must start at a folder the caller may
+        see and go below it, to a file name with a suffix or at least two folders down.
+        """
+        first, _, rest = unquote(run).partition("/")
+        if not rest:
+            return False
+        if held_fs.vault_name_key(first) == held_fs.vault_name_key(managed_root_rel()):
+            return True
+        return ("/" in rest or _has_file_suffix(rest)) and self._visible_folder(first)
+
+    def _unanswered_paths(self, text: str, skipped: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+        """The spans of `text` outside `skipped` that are written as a vault path and name no visible artifact.
+
+        A bare file name is ordinary prose and is kept: marking one only where a page answers it would confirm the name.
+        """
+        runs = {run.start(): run.end() for run in _PATH_TEXT.finditer(text)
+                if "/" in run.group() or text.startswith("](", run.start() - 2)}
+        root = artifact_census._case_key(managed_join(""))
+        key = artifact_census._case_key(text) if root else ""
+        at = key.find(root) if root else -1
+        rooted = set()
+        while at != -1:
+            run = _PATH_TEXT.match(text, at + len(root))
+            if run is not None and (at == 0 or not _PATH_TEXT.match(text, at - 1)):
+                runs[at] = run.end()
+                rooted.add(at)
+            at = key.find(root, at + 1)
+        blocked: list[tuple[int, int]] = []
+        resume = 0
+        covers = iter(sorted(skipped))
+        cover = next(covers, None)
+        for start in sorted(runs):
+            request_budget.checkpoint()
+            end = start + len(text[start:runs[start]].rstrip("."))
+            while cover is not None and cover[1] <= start:
+                cover = next(covers, None)
+            if start < resume or (cover is not None and cover[0] <= start and end <= cover[1]):
+                continue
+            linked = start >= 2 and text.startswith("](", start - 2)
+            opened = start + len(text[start:end]) - len(text[start:end].lstrip("./"))
+            run = text[opened:end]
+            if start not in rooted and not self._names_vault_path(run):
+                if not linked or not run.lower().endswith(obsidian_links.MARKDOWN_SUFFIX) or self._answered(run, True):
+                    continue
+                blocked.append((opened, end))
+                continue
+            answered = self._answered_end(text, opened, end)
+            resume = answered if answered is not None else self._named_end(text, opened, end)
+            if answered is None:
+                blocked.append((opened, resume))
+        return blocked
+
+    def _answered_end(self, text: str, start: int, end: int) -> int | None:
+        """Where the longest visible artifact or folder named at `start` ends, at or after `end`, or None for none."""
+        if self._answered(text[start:end], False) or self._visible_folder(text[start:end]):
+            found = end
+        else:
+            found = None
+        line = text.find("\n", start)
+        longest = max((literals.longest for literals in self.census.literals), default=0)
+        limit = min(len(text) if line == -1 else line, start + longest)
+        stops = {run.start() + len(run.group().rstrip(".")) for run in _PATH_TEXT.finditer(text, end, max(end, limit))}
+        if (close := text.find("`", end, limit)) != -1:
+            stops.add(close)
+        for stop in sorted(stops, reverse=True):
+            if stop > end and self._visible_path(text[start:stop]):
+                return stop
+        return found
+
+    @staticmethod
+    def _named_end(text: str, start: int, end: int) -> int:
+        """Where a path at `start` that names nothing visible ends. A file name can hold spaces, which end a run."""
+        line = text.find("\n", start)
+        if start and text[start - 1] == "`":
+            close = text.find("`", end, len(text) if line == -1 else line)
+            if close != -1:
+                return close
+        if _has_file_suffix(text[start:end]):
+            return end
+        rest = _SPACED_NAME_REST.match(text, end)
+        return end if rest is None else rest.end()
+
+    def _unanswered_spans(self, text: str) -> list[tuple[int, int]]:
+        """The spans of `text` that name no artifact the caller may see (`_answered`)."""
+        self._ensure_index()
+        blocked: list[tuple[int, int]] = []
+        skipped = [address.span() for address in _ADDRESS.finditer(text)]
+        code: str | None = None
+        for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
+            token = match.group()
+            page, wikilink = self._unwrap(token)
+            if self._answered(page, wikilink):
+                start = token.find(page, 2) if wikilink and page else -1
+                if start != -1:
+                    skipped.append((match.start() + start, match.start() + start + len(page)))
+                continue
+            if wikilink and token[2].isspace() and token[-3].isspace():
+                # A shell test in code has a link's brackets, with the spaces that the shell requires.
+                if code is None:
+                    code = vault._mask_code_spans(text)
+                if code[match.start()] != "[":
+                    continue
+            blocked.append(match.span())
+        return blocked + self._unanswered_paths(text, skipped)
+
     def _blocked_spans(self, text: str) -> list[tuple[int, int]]:
-        """The disjoint, ordered spans of `text` that name an artifact withheld from the caller."""
+        """The disjoint, ordered spans of `text` that the marker replaces for the caller."""
         if not text or (self._policy_empty() and not self.tombstones):
             return []
+        return self._merged(text, self._unanswered_spans(text) if self.judges_view() else self._withheld_spans(text))
+
+    def _withheld_spans(self, text: str) -> list[tuple[int, int]]:
+        """The spans of `text` that name an artifact withheld from the caller."""
         self._ensure_index()
 
         def _decision(token: str) -> tuple[bool, str]:
@@ -10204,7 +10535,10 @@ class _ArtifactReferenceGate:
                 continue  # The link decision covers its page alone. Aliases, anchors and larger filenames still count.
             if _decision(text[start:end])[0]:
                 blocked.append((start, end))
+        return blocked
 
+    @staticmethod
+    def _merged(text: str, blocked: list[tuple[int, int]]) -> list[tuple[int, int]]:
         # An embed's `!` belongs to the link it marks, so the marker replaces both.
         blocked = [(start - 1, end) if start and text.startswith("![[", start - 1) else (start, end)
                    for start, end in blocked]
@@ -10216,7 +10550,7 @@ class _ArtifactReferenceGate:
                 merged.append((start, end))
         return merged
 
-    def withheld_references(self, text: str) -> list[str]:
+    def unavailable_references(self, text: str) -> list[str]:
         """Each passage of `text` that `gate_text` would replace with the marker, in order."""
         request_budget.checkpoint()
         text, hidden = self._protected_lines(text)
@@ -10231,7 +10565,7 @@ class _ArtifactReferenceGate:
         output: list[str] = []
         cursor = 0
         for start, end in blocked:
-            output.extend((text[cursor:start], WITHHELD_REFERENCE))
+            output.extend((text[cursor:start], UNAVAILABLE_REFERENCE))
             cursor = end
         output.append(text[cursor:])
         return "".join(output)
@@ -10285,15 +10619,40 @@ def _artifact_texts(value: Any, scan_strings: bool) -> Iterator[str]:
             yield from _artifact_texts(item, scan_strings)
 
 
+def _view_gate(vault_root: Path, *, principal: RequestPrincipal | None, purpose: str | None) -> _ArtifactReferenceGate:
+    """The `by_view` gate of one request. The passes that build one answer share its probes and verdicts, so the store
+    is asked once. Outside a pinned store request each call builds its own."""
+    from ..vault_store import read
+
+    root = Path(vault_root)
+    memo = read.request_memo(root)
+    if memo is None:
+        return _ArtifactReferenceGate(root, principal=principal, purpose=purpose, by_view=True)
+    who = principal if principal is not None else effective_principal()
+    key = (_view_gate, _declared_purpose(root, who, purpose))
+    held = memo.setdefault(key, [])
+    for holder, gate in held:
+        if holder == who:
+            return gate
+    gate = _ArtifactReferenceGate(root, principal=principal, purpose=purpose, by_view=True)
+    held.append((who, gate))
+    return gate
+
+
 def redact_withheld_references(
     vault_root: Path,
     text: str,
     *,
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
+    by_view: bool = False,
 ) -> str:
-    """Replace any actual vault-artifact reference withheld from the caller."""
-    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose)
+    """Replace any actual vault-artifact reference withheld from the caller.
+
+    `by_view` is for text that is shown to a restricted caller: it replaces an absent page's reference too.
+    """
+    gate = (_view_gate(vault_root, principal=principal, purpose=purpose) if by_view
+            else _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose))
     gate.prepare_text((text,))
     return gate.gate_text(text)
 
@@ -10313,17 +10672,18 @@ def page_reference_text(text: str) -> str:
     return reference_text(frontmatter, body)
 
 
-def withheld_references(
+def unavailable_references(
     vault_root: Path,
     texts: Sequence[str],
     *,
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
 ) -> list[list[str]]:
-    """For each text, its passages that name a vault artifact withheld from the caller, in order."""
-    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose)
+    """For each text, its passages that the caller reads as the marker, in order."""
+    # A write asks, and what it wrote may be newer than a gate that a read of the same request built.
+    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, by_view=True)
     gate.prepare_text(texts)
-    return [gate.withheld_references(text) for text in texts]
+    return [gate.unavailable_references(text) for text in texts]
 
 
 def release_generated_listing(
@@ -10337,7 +10697,8 @@ def release_generated_listing(
     """A generated listing's body as `principal` may read it (`indexes.released_listing`), or None when `rel_path` is
     no generated listing or the caller reads every page.
 
-    An entry is withheld when the artifact gate would replace a reference in it. The gate and the folder counts decide
+    An entry is withheld when the artifact gate would replace a reference in it, which for a restricted caller is any
+    reference that no page it may see answers. The gate and the folder counts decide
     each page that the store holds from the caller's `released_pages` cut where one applies (D9).
     """
     from .. import indexes
@@ -10354,7 +10715,9 @@ def release_generated_listing(
     if _request_caller_unfiltered(vault_root, keep, purpose):
         return None
     keep = cut_release_filter(vault_root, keep)
-    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep)
+    gate = _view_gate(vault_root, principal=principal, purpose=purpose)
+    if not gate.judges_view():
+        gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep)
     gate.prepare_text((text,))
 
     def released_path(forms: tuple[str, ...]) -> str | None:
@@ -10387,8 +10750,12 @@ def gate_artifact_references(
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
     scan_all: bool = False,
+    by_view: bool = False,
 ) -> Any:
-    """Recursively gate nested prompt/resource payloads with one verdict cache."""
+    """Recursively gate nested prompt/resource payloads with one verdict cache.
+
+    `by_view` judges the references of a restricted caller's page or search answer by that caller's view.
+    """
     started = cpu_started = None
     gate = None
     if call_spans.MCP_CALL_TOKEN.get() is not None:
@@ -10398,7 +10765,8 @@ def gate_artifact_references(
         except Exception:  # noqa: BLE001 - observation cannot refuse disclosure
             pass
     try:
-        gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose)
+        gate = (_view_gate(vault_root, principal=principal, purpose=purpose) if by_view
+                else _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose))
         return gate.gate_payload(payload, scan_strings=scan_all or isinstance(payload, str))
     finally:
         if started is not None:

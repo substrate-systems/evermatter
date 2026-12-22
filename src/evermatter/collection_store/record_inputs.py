@@ -313,7 +313,7 @@ def update(writer, row, manifest, declared, arguments):
     records._validate_body(final_body)
     change = (egress.reference_text(old_values, before["body"]),
               egress.reference_text(final, final_body))
-    if any(connector_boundary.drops_hidden_references(writer.root, [change])):
+    if any(connector_boundary.overwrites_hidden_references(writer.root, [change])):
         raise records.hidden_reference_refused()
     # A ref that an earlier release stored in the other scheme is no change either.
     unchanged = context_refs.stored_values(final) == context_refs.stored_values(old_values)

@@ -1201,4 +1201,4 @@ def test_redaction_keeps_a_withheld_overlay_page_before_it_projects(stored_root)
     assert "BRIEF.md" not in {file.name for file in folder.iterdir()}
 
     with request_scope(EXTERNAL), read.request_snapshot(stored_root):
-        assert egress.redact_withheld_references(stored_root, reference) == egress.WITHHELD_REFERENCE
+        assert egress.redact_withheld_references(stored_root, reference) == egress.UNAVAILABLE_REFERENCE
