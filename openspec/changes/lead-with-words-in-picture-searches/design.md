@@ -75,7 +75,7 @@ The rule adds none: it compares no scores, and on each turn the holder goes befo
 ## Failures
 
 - A lexical catalogue that is not ready refuses the search before ranking. The rule does not change that.
-- When the BM25 lane fails, the keyword lane still names the candidates that hold the words as typed. An accent that stands only on the picture is then missed, and that picture keeps its present place.
+- When the BM25 lane fails, the keyword lane still names the candidates that hold the words as typed. An accent that stands only on the picture is then missed, and that picture keeps its present place. A hybrid search does not report this failure today. Reporting it would also change the reply of a search of everything, so it needs its own change.
 - A page that changed after it was indexed is dropped as today. The turns are taken again over what is left.
 
 ## Cost
