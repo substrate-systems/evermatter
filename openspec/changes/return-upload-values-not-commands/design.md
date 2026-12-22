@@ -58,10 +58,12 @@ Reason: a review can read text that ships in the package. It cannot read text th
 
 The skill package holds one upload block in a fenced code block of a reference `.md` that the plugin ships. On first use the skill tells the agent to copy the block from the plugin's own text into a private file, then run it with arguments. The block is POSIX `sh` and `curl`. It has no length cap. It has two branches:
 
-1. A file within the packaged one-request limit goes in one request: a multipart `POST` to the ticket's upload URL. The block takes the file name that a plain ticket needs, and the ticket's lane, as arguments. When the server answers 413, the ticket is usable and parts were not refused yet, the block sends the file in parts.
-2. A file above that limit goes in tus 1.0.0 parts first, as in the steps below. A ticket with the `exomem-upload-resumable:` prefix always goes in parts, whatever the file's size. When the server refuses the create with 404 (the gateway with sessions off) or 403 (a login that is not the owner), the block sends one request with the same ticket, and the server's own limit decides.
+1. One request: a multipart `POST` to the ticket's upload URL. The block takes the file name that a plain ticket needs, and the ticket's lane, as arguments.
+2. Tus 1.0.0 parts, as in the steps below.
 
-The one-request limit is owner configuration (`EVERMATTER_UPLOAD_MAX_BYTES`, `EVERMATTER_UPLOAD_EDGE_MAX_BYTES` and the ticket's `max_bytes`). The packaged 100 MiB is only the block's first guess. A 413 is final only after parts were refused. The block then exits with a distinct code, and the skill says "this server cannot take a file this large yet". The invariant: no file that the server can take in parts ends in that sentence.
+The ticket picks the branch, because the claim of a session refuses every ticket that is not save-bound. A ticket with the `exomem-upload-resumable:` prefix always goes in parts, whatever the file's size. A plain ticket with a lane (an `upload_files`, import or `transfer_artifact` ticket) goes in one request, whatever the file's size: the server sends a file too large for one request through the resumable prefix, so this ticket never opens a session, and a 413 for it is final. A plain ticket with no lane is save-bound. A file within the packaged one-request limit goes in one request, and when the server answers 413, the ticket is usable and parts were not refused yet, the block sends the file in parts. A larger file goes in parts first. When the server refuses the create with 404 (the gateway with sessions off) or 403 (a login that is not the owner), the block sends one request with the same ticket, and the server's own limit decides. The invariant: the block opens a session only for a ticket whose claim may open one.
+
+The one-request limit is owner configuration (`EVERMATTER_UPLOAD_MAX_BYTES`, `EVERMATTER_UPLOAD_EDGE_MAX_BYTES` and the ticket's `max_bytes`). The packaged 100 MiB is only the first guess for a save-bound ticket. A 413 is final for a ticket with a lane, and for a save-bound ticket only after parts were refused. The block then exits with a distinct code, and the skill says "this server cannot take a file this large yet". The invariant: no file that the server can take in parts ends in that sentence.
 
 The parts branch, in steps:
 
@@ -100,7 +102,7 @@ Reason: a line that an older cell issued up to 900 seconds before it moved still
 
 ### D4. Cells with sessions off
 
-A cell with sessions off takes a file within one request's limit by the block's first branch, so no cell loses uploads. For a larger file the block tries parts, gets 404 from the create, and sends one request. The Cloud gateway refuses a file over 101 MiB before the cell sees it, with the sentence of `_CLOUD_TOO_LARGE` and a 413. The ticket stays usable. The block exits with the distinct code of D2. There is no second client path.
+A cell with sessions off takes a file within one request's limit by the block's first branch, so no cell loses uploads. For a larger file a save-bound ticket tries parts, gets 404 from the create, and sends one request, and a ticket with a lane sends one request at once. The Cloud gateway refuses a file over 101 MiB before the cell sees it, with the sentence of `_CLOUD_TOO_LARGE` and a 413. The ticket stays usable. The block exits with the distinct code of D2. There is no second client path.
 
 ### D5. Pinned import commands, and the download gap
 
@@ -134,7 +136,7 @@ The maintainer can contest each ruling.
 
 ### R1. No change to who can open a session
 
-Parts stay owner-only, as today. For a file above the packaged limit, a login that is not the owner's gets 403 at create, and the block tries one request. The server's own limit decides, so that login keeps files above the packaged limit on a server with a raised limit. This change touches no isolation rule.
+Parts stay owner-only, as today. For a save-bound file above the packaged limit, a login that is not the owner's gets 403 at create, and the block tries one request. The server's own limit decides, so that login keeps files above the packaged limit on a server with a raised limit. This change touches no isolation rule.
 
 ### R2. The block takes a lock
 

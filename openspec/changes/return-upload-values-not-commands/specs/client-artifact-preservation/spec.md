@@ -77,7 +77,7 @@ An upload reply SHALL carry `send` with `url` and `ticket` and nothing else. It 
 
 ### Requirement: One packaged block sends every upload
 
-The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenced code block of a reference `.md`. On first use the skill SHALL tell the agent to copy the block from the plugin's own text into a private file and run it with arguments. The block SHALL send a file in one request or in tus 1.0.0 parts. It SHALL have no length cap. The order of the two follows "The packaged limit is a first guess" and "Only a 413 after refused parts is final".
+The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenced code block of a reference `.md`. On first use the skill SHALL tell the agent to copy the block from the plugin's own text into a private file and run it with arguments. The block SHALL send a file in one request or in tus 1.0.0 parts. It SHALL have no length cap. "The ticket picks the route" gives the order of the two.
 
 #### Scenario: A small file goes in one request
 
@@ -91,29 +91,48 @@ The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenc
 - **THEN** the second run sends only the parts after the server's offset, prints the saved answer and exits 0
 - **AND** the receipt's SHA-256 equals the file's
 
-### Requirement: The packaged limit is a first guess
+### Requirement: The ticket picks the route
 
-The one-request limit is owner configuration (`EVERMATTER_UPLOAD_MAX_BYTES`, `EVERMATTER_UPLOAD_EDGE_MAX_BYTES` and the ticket's `max_bytes`). The packaged limit SHALL be only the block's first guess. A file above it SHALL go in parts first. A file within it SHALL go in one request, and a 413 there SHALL send it in parts while the ticket is usable and parts were not refused. A ticket with the `exomem-upload-resumable:` prefix SHALL always go in parts.
-
-#### Scenario: A file below the packaged limit on a lowered server limit
-
-- **WHEN** a server's limit is set below the packaged limit and a file lies between the two
-- **THEN** the one-request send answers 413 and the block sends the file in parts with the same ticket
-- **AND** the file is saved
+A ticket with the `exomem-upload-resumable:` prefix SHALL always go in parts. A plain ticket with a lane (an `upload_files`, import or `transfer_artifact` ticket, never save-bound) SHALL go in one request, whatever the file's size, because the server sends a file too large for one request through the resumable prefix. A plain ticket with no lane is save-bound and follows "The packaged limit is a first guess".
 
 #### Scenario: A resumable ticket with a small file
 
 - **WHEN** the ticket carries the `exomem-upload-resumable:` prefix and the file is 1 MiB
 - **THEN** the block creates a session and sends parts, and makes no one-request send
 
-#### Scenario: A file above the packaged limit
+#### Scenario: A ticket with a lane on a server whose limit is above the packaged limit
 
-- **WHEN** the file is above the packaged limit
+- **WHEN** `upload_files` issues a plain ticket with a lane for a file between the packaged limit and the server's higher limit
+- **THEN** the block sends one request, makes no `POST` to the sessions route, and the file is held for its lane
+
+### Requirement: The packaged limit is a first guess
+
+The one-request limit is owner configuration (`EVERMATTER_UPLOAD_MAX_BYTES`, `EVERMATTER_UPLOAD_EDGE_MAX_BYTES` and the ticket's `max_bytes`). For a save-bound ticket the packaged limit SHALL be only the block's first guess. A file above it SHALL go in parts first. A file within it SHALL go in one request, and a 413 there SHALL send it in parts while the ticket is usable and parts were not refused.
+
+#### Scenario: A file below the packaged limit on a lowered server limit
+
+- **WHEN** a server's limit is set below the packaged limit, and a save-bound ticket's file lies between the two
+- **THEN** the one-request send answers 413 and the block sends the file in parts with the same ticket
+- **AND** the file is saved
+
+#### Scenario: A save-bound file above the packaged limit
+
+- **WHEN** a save-bound ticket's file is above the packaged limit
 - **THEN** the block creates a session first
+
+### Requirement: The block opens a session only where the claim may
+
+The block SHALL open a session only for a ticket whose claim may open one: a resumable ticket, or a save-bound one. It SHALL open none for a plain ticket with a lane, which the session claim refuses with a 401.
+
+#### Scenario: Every upload path
+
+- **WHEN** the block sends a file between the packaged limit and the server's limit for each ticket of `upload_files` (a single, a batch and an import) and `transfer_artifact` with `upload`
+- **THEN** each goes in one request and the block makes no session create
+- **AND** a file of a `save_source` or `save_evidence` with `upload` goes in parts and is saved
 
 ### Requirement: Only a 413 after refused parts is final
 
-When the create is refused with 404 or 403, the block SHALL send the file in one request with the same ticket, and the server's own limit SHALL decide. A 413 after that refusal SHALL be final. The block SHALL then print the body, exit with a distinct code that the skill names, and the skill SHALL say "this server cannot take a file this large yet". No file that the server can take in parts SHALL end in that code.
+When the create is refused with 404 or 403, the block SHALL send the file in one request with the same ticket, and the server's own limit SHALL decide. A 413 after that refusal SHALL be final, and so SHALL a 413 to the one request of a ticket with a lane. The block SHALL then print the body, exit with a distinct code that the skill names, and the skill SHALL say "this server cannot take a file this large yet". No file that the server can take in parts SHALL end in that code.
 
 #### Scenario: A login that cannot open parts
 
@@ -128,7 +147,7 @@ When the create is refused with 404 or 403, the block SHALL send the file in one
 
 #### Scenario: A 413 is final
 
-- **WHEN** the one-request send answers 413 after the create was refused
+- **WHEN** the one-request send answers 413 after the create was refused, or to a ticket with a lane
 - **THEN** the block prints the body, exits with the distinct code, and tries nothing else
 - **AND** the skill says "this server cannot take a file this large yet"
 
@@ -315,7 +334,7 @@ A Cloud cell that does not serve upload sessions SHALL take a file within one re
 #### Scenario: A large file on a cell with sessions off
 
 - **WHEN** an agent sends a file above one request's limit to that cell
-- **THEN** the block tries parts, gets 404, tries one request, and the gateway answers 413 with its `outcome`
+- **THEN** the block tries one request, after parts that a save-bound ticket tries first and gets 404 for, and the gateway answers 413 with its `outcome`
 - **AND** the cell sees no byte, the ticket stays usable, and the block exits with the distinct code
 
 ### Requirement: An older skill is told to update

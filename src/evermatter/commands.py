@@ -14896,7 +14896,7 @@ def op_observe_transfer(
        it stops because space ran out, wait until space is free.
     4. Go through what was not filed with the person, and discard it with transfer_memory.
     Finishing removes the staged copy of each checked file; the rest stay until discarded. When
-    an export is ready, status gives a Home link and a command to download it.
+    an export is ready, status gives the Home link that downloads it.
 
     Args:
         action: status (default) or import_handoff.

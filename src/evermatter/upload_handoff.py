@@ -738,13 +738,13 @@ def _send_step(what: str) -> dict:
     """The send step of every ticket lane: the packaged upload block sends the file, and no text here is a command.
 
     The block's arguments are the reply's `send` values and the caller's own words: the file's path and, for a call
-    to `upload_files`, the lane and the file's name that the caller passed. No lane or name of the reply is named,
+    to a tool that takes a lane, the lane and the file's name that the caller asked for. No lane or name of the reply is named,
     so no server text reaches the caller's shell as a word of the run command.
     """
     return {
         "step": "send",
         "text": (f"Send {what} once with the skill's upload block. Give it `send.url` and `send.ticket`, the file's "
-                 f"path, and the lane and file name that you passed to `upload_files`. A send that keeps nothing "
+                 f"path, and the lane and file name that you asked for in this call. A send that keeps nothing "
                  f"leaves this upload usable for up to {MAX_SENDS} sends; a send that fails after the file arrives "
                  f"uses it up."),
     }
@@ -1483,7 +1483,7 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
         {"step": "send",
          "text": (f"Send the {count} files once each with the skill's upload block, in the order of `uploads`. Give it "
                   f"the `send.url` and `send.ticket` of that file's ticket in `tickets`, the file's path, and the "
-                  f"lane and file name that you passed to `upload_files`. A file above one request goes in parts, "
+                  f"lane and file name that you asked for in this call. A file above one request goes in parts, "
                   f"which the block does by itself. Each upload works on its own: a send that keeps nothing leaves its upload usable for "
                   f"up to {MAX_SENDS} sends; a send that fails after its file arrives uses up only that upload.")},
         *([by_step[0]["save"]] if not in_parts and "save" in by_step[0] else []),

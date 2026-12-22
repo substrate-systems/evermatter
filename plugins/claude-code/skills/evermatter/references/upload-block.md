@@ -22,24 +22,24 @@ If it prints that sentence a second time, stop. Tell the person you could not se
 ## Run it
 
 Run this one command with your shell tool. Put each value in single quotes. Take only `url` and `ticket` from the
-reply, exactly as it gives them. Every other word is your own: the file's path, and for `upload_files` the lane you
-asked for and the file's name. Never take the lane from the reply.
+reply, exactly as it gives them. Every other word is your own: the file's path, and for a call that takes a lane the
+lane you asked for and the file's name. Never take the lane from the reply.
 
 Check every value that you copy from the reply before you run anything. Do not run the command when `url`,
 `ticket` or any other copied value holds a quote, a space or a character other than letters, digits and
 `-._:/[]`. Ask for a new reply instead.
 
 ```sh
-( f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 1c4bec38c89986bf84886112e57df89e0602e4a6095ad2c4f57033274dfef9ea*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 377ce081b679e026c0c90afe25e3aa8a9299eed4f778b2114b2e8649bb8dcb6d*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are the reply's `send.url` and `send.ticket`. The ticket sits in the `T=` word, so the
   block's own process arguments never hold it.
 - The word after `URL` is the file's absolute path. Quote it too. A path that holds a single quote needs the
   shell's own quoting for it: write `'` as `'\''`.
-- A call to `upload_files` needs two more words after the path: the lane you passed to that call (`source`,
-  `evidence` or `import`), then the file's name as the person gives it, quoted the same way. The block keeps the
-  file under that name. A save with `upload` takes only the path.
+- A call to `upload_files`, or to `transfer_artifact` with `upload`, needs two more words after the path: the lane
+  you asked for in that call (`source`, `evidence` or `import`), then the file's name as the person gives it, quoted
+  the same way. The block keeps the file under that name. A save with `upload` takes only the path.
 
 The client applies its own shell permission policy to this command. The call shows the ticket. The ticket is
 single use and short lived, and the block gives it to `curl` through a file, never through an argument.
@@ -65,7 +65,8 @@ repeat that sentence.
 - On exit 1 with "Whether it was saved is not known yet.", read `inspect_memory` with `operation` `uploads.status`
   and the `status` name from the reply's `diagnostics`.
 - Run the same command again with the same values to resume a send that was cut. The block keeps a private record
-  of the session and sends only what the server does not hold. It works after the ticket has expired.
+  of the session and sends only what the server does not hold. It works after the ticket has expired. The block
+  deletes the record when the server settles the upload.
 - A second run while the first still runs prints "This upload is already running; wait for it to finish."
 
 ## Imports and downloads
@@ -189,10 +190,11 @@ head_offset() {
   case $o in ''|*[!0-9]*) stop "$NOT_KNOWN" 1 ;; esac
 }
 # The end of a session that the server settled. Held and committed lanes end well only for a ticket with a lane.
+# An upload that ended well deletes the record that holds the session's secret.
 finish() {
   case $1 in
-    "$SAVED"|"$ALREADY") reply t.g 1; exit 0 ;;
-    "$HELD"|"$COMMITTED") reply t.g 1; [ -z "$lane" ] || exit 0; exit 1 ;;
+    "$SAVED"|"$ALREADY") rm -f state; reply t.g 1; exit 0 ;;
+    "$HELD"|"$COMMITTED") [ -z "$lane" ] || rm -f state; reply t.g 1; [ -z "$lane" ] || exit 0; exit 1 ;;
   esac
   reply t.g 1
   exit 1
@@ -210,8 +212,8 @@ one_request() {
   # The status is the exit signal: 201 is a save and 202 holds or keeps the file; the body's outcome says which.
   case ${c%% *} in
     201|202) reply t.r 1; exit 0 ;;
-    # A 413 before parts were refused: the limit of this server is lower than the packaged one, so go in parts.
-    # A 413 after parts were refused is final.
+    # A save-bound ticket that gets a 413: the limit of this server is lower than the packaged one, so go in parts.
+    # Any other 413, and a 413 after parts were refused, is final.
     413)
       [ -z "$no_parts" ] || { reply t.r 1; exit 4; }
       cp t.r t.r413 2>/dev/null || :
@@ -372,13 +374,23 @@ if ! mkdir lock 2>/dev/null; then
   mkdir lock 2>/dev/null || stop 'This upload is already running; wait for it to finish.' 1
 fi
 echo "$$" >lock/pid
-# The record `state` stays, so a rerun resumes. Everything else of this run goes.
+# The record `state` stays until the server settles the upload, so a rerun resumes. Everything else of this run goes.
 trap 'rm -rf lock t.*' EXIT
 trap 'exit 1' HUP INT TERM
 printf 'Authorization: Bearer %s\n' "$t" >t.auth
 
+# The ticket's own shape picks the route, because only some tickets may open a session. A resumable ticket goes in
+# parts. A plain ticket with a lane (upload_files, an import, transfer_artifact) is never save-bound, so its claim
+# opens no session: it goes in one request, whatever the size, and its 413 is final. The server sends a file that is too
+# large for one request through the resumable prefix. A plain ticket with no lane is save-bound: parts above the
+# packaged limit, and parts after a 413 while parts are not refused.
 no_parts=
-if [ -f state ] || [ -n "$parts_only" ] || [ "$s" -gt "$ONE" ]; then
+if [ -f state ] || [ -n "$parts_only" ]; then
+  parts
+elif [ -n "$lane" ]; then
+  no_parts=1
+  one_request
+elif [ "$s" -gt "$ONE" ]; then
   parts
 else
   one_request

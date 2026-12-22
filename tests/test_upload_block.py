@@ -205,14 +205,14 @@ def test_a_cut_send_resumes_after_its_ticket_expired_with_no_second_create(uploa
     flag.touch()
     tools = _cut_tools(tmp_path, flag)
 
-    with _personal(upload_env, monkeypatch, tmp_path, shell=shell, block_one=16 * KIB, part=16 * KIB, ttl=2) as server:
+    with _personal(upload_env, monkeypatch, tmp_path, shell=shell, block_one=16 * KIB, part=16 * KIB, ttl=10) as server:
         reply = server.save(file)
         rc, output = server.sandbox.send(reply, file, extra_path=tools)
         assert rc == NOT_KEPT and output.splitlines() == [NOT_KNOWN], output
         assert server.wire.count("POST", upload_sessions.SESSIONS_PATH) == 1
         sent_before = server.wire.count("PATCH", Wire.SESSION)
         # The ticket's short life is over, so only the kept session can take the rest.
-        time.sleep(3)
+        time.sleep(11)
         flag.unlink()
         rc, output = server.sandbox.send(reply, file, extra_path=tools)
 
@@ -446,6 +446,33 @@ def test_a_private_folder_that_is_not_the_users_own_is_not_used(upload_env, monk
     assert server.wire.log == [] and not list(elsewhere.iterdir())
 
 
+def _state_spy(tmp_path):
+    """A `curl` that copies the block's private `state` record before each call, so a test can read the secret."""
+    copy = tmp_path / "state-copy"
+    return curl_wrapper(tmp_path / "tools", f'[ ! -f state ] || cp state "{copy}"'), copy
+
+
+@needs_shell
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_settled_upload_leaves_no_session_secret_in_its_private_folder(upload_env, monkeypatch, tmp_path, shell):  # noqa: F811
+    file = tmp_path / "large.bin"
+    file.write_bytes(_payload(40 * KIB))
+    tools, copy = _state_spy(tmp_path)
+
+    with _personal(upload_env, monkeypatch, tmp_path, shell=shell, block_one=16 * KIB, part=16 * KIB) as server:
+        reply = server.save(file)
+        rc, output = server.sandbox.send(reply, file, extra_path=tools)
+        private = server.sandbox.record(reply["send"]["ticket"])
+        files = [p for p in private.rglob("*") if p.is_file()]
+
+    assert rc == TOOK, output
+    assert server.wire.count("POST", upload_sessions.SESSIONS_PATH) == 1
+    # The spy copied the record while the session lived: its second line is the session's secret.
+    secret = copy.read_text().splitlines()[1]
+    assert secret and not (private / "state").exists()
+    assert [p.name for p in files if secret in p.read_text(errors="replace")] == [], files
+
+
 @needs_shell
 @pytest.mark.skipif(not Path("/proc/self/cmdline").exists(), reason="the process listing is read from /proc")
 def test_the_ticket_and_the_secret_never_reach_a_process_listing_or_the_tools_environment(upload_env, monkeypatch, tmp_path):  # noqa: F811
@@ -455,6 +482,7 @@ def test_the_ticket_and_the_secret_never_reach_a_process_listing_or_the_tools_en
     # Each `curl` records its own arguments, its environment and every process's command line, which is what
     # `ps` shows to every user: the block's own `sh -c`, with its URL and path, is among them.
     spy = curl_wrapper(tmp_path / "tools", (
+        f'[ ! -f state ] || cp state "{tmp_path / "state-copy"}"\n'
         f'printf "%s\\n" "$@" >> "{arguments}"\n'
         f'env >> "{environment}"\n'
         f'for p in /proc/[0-9]*; do tr "\\0" " " <"$p/cmdline" 2>/dev/null; echo; done >> "{listing}"'))
@@ -463,8 +491,8 @@ def test_the_ticket_and_the_secret_never_reach_a_process_listing_or_the_tools_en
         reply = server.save(file)
         # The client feeds the command through stdin, so the one process that could show the ticket is the block's `sh`.
         rc, output = server.sandbox.send(reply, file, extra_path=spy, stdin=True)
-        # The secret is the record's second line, which the private folder keeps for a rerun.
-        secret = (server.sandbox.record(reply["send"]["ticket"]) / "state").read_text().splitlines()[1]
+    # The secret is the second line of the record that each call copied while the session lived.
+    secret = (tmp_path / "state-copy").read_text().splitlines()[1]
 
     assert rc == TOOK, output
     ticket = reply["send"]["ticket"]
@@ -534,7 +562,93 @@ def test_no_send_step_names_a_lane_or_a_file_name_for_the_agents_command(upload_
         steps = [step for step in reply["next"] if step["step"] == "send"]
         assert len(steps) == 1, reply["next"]
         assert f"`{lane}`" not in steps[0]["text"] and filename not in steps[0]["text"], steps[0]["text"]
-        assert "that you passed to `upload_files`" in steps[0]["text"]
+        # The reply may come from `upload_files` or from `transfer_artifact`, so the step names neither tool.
+        assert "that you asked for in this call" in steps[0]["text"] and "upload_files" not in steps[0]["text"]
+    items = [{"filename": f"{name}.pdf", "size_bytes": 1024, "expected_sha256": "ab" * 32} for name in ("one", "two")]
+    with principal.request_scope(who):
+        batch = commands.op_transfer_artifact(vault, operation="upload", lane="evidence", batch=items)
+    [step] = [step for step in batch["next"] if step["step"] == "send"]
+    assert "that you asked for in this call" in step["text"] and "upload_files" not in step["text"], step["text"]
+
+
+# The ticket picks the route: the block opens a session only where the ticket's claim may open one.
+
+LANE_PATHS = ["upload_files", "upload_files-batch", "upload_files-import", "transfer_artifact"]
+
+
+def _lane_reply(server, upload_env, monkeypatch, tmp_path, path, file):  # noqa: F811
+    """The reply of one upload path whose ticket has a lane, and the lane and name its caller asked for."""
+    data = file.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if path == "upload_files":
+        return server.files(file, lane="evidence"), "evidence"
+    if path == "upload_files-import":
+        return server.files(file, lane="import"), "import"
+    if path == "upload_files-batch":
+        reply = _ask(upload_env, monkeypatch, tmp_path, "upload_files", {"lane": "evidence", "uploads": [
+            {"filename": file.name, "size_bytes": len(data), "expected_sha256": digest}]})
+        return {"send": reply["tickets"][0]["send"]}, "evidence"
+    with principal.request_scope(upload_env[1]):
+        reply = commands.op_transfer_artifact(
+            upload_env[0], operation="upload", lane="evidence", hold=True, expected_sha256=digest,
+            size_bytes=len(data), filename=file.name)
+    return reply, "evidence"
+
+
+@needs_shell
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_ticket_with_a_lane_goes_in_one_request_on_a_server_whose_limit_is_above_the_packaged_one(
+        upload_env, monkeypatch, tmp_path, shell):  # noqa: F811
+    """Defect: the block chose parts by its packaged size, and the session claim refuses a ticket with a lane."""
+    payload = _payload(40 * KIB)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+
+    with _personal(upload_env, monkeypatch, tmp_path, shell=shell, server_one=64 * KIB, block_one=16 * KIB,
+                   part=16 * KIB) as server:
+        reply = server.files(file, lane="evidence")
+        assert not reply["send"]["ticket"].startswith(upload_handoff.RESUMABLE_PREFIX), reply
+        rc, output = server.sandbox.send(reply, file, "evidence", file.name)
+
+    assert rc == TOOK, output
+    assert server.wire.log == [("POST", "/upload")], server.wire.log
+    assert _body(output)["file"], output
+
+
+@needs_shell
+@pytest.mark.parametrize("path", LANE_PATHS)
+def test_a_ticket_with_a_lane_opens_no_session_on_any_upload_path(upload_env, monkeypatch, tmp_path, path):  # noqa: F811
+    """The block opens a session only for a ticket whose claim may open one; these tickets' claims refuse it."""
+    file = tmp_path / "large.bin"
+    file.write_bytes(_payload(40 * KIB))
+
+    with _personal(upload_env, monkeypatch, tmp_path, server_one=64 * KIB, block_one=16 * KIB, part=16 * KIB) as server:
+        reply, lane = _lane_reply(server, upload_env, monkeypatch, tmp_path, path, file)
+        assert not reply["send"]["ticket"].startswith(upload_handoff.RESUMABLE_PREFIX), reply
+        rc, output = server.sandbox.send(reply, file, lane, file.name)
+
+    assert rc == TOOK, output
+    assert server.wire.log == [("POST", "/upload")], server.wire.log
+
+
+@needs_shell
+@pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
+def test_a_save_bound_ticket_opens_a_session_for_a_file_above_the_packaged_limit_and_saves_it(
+        upload_env, monkeypatch, tmp_path, tool):  # noqa: F811
+    payload = _payload(40 * KIB)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+    arguments = {"title": "Held recording", "source_kind": "session"} if tool == "save_source" else {
+        "scope": "Test", "category": "Audio"}
+
+    with _personal(upload_env, monkeypatch, tmp_path, server_one=64 * KIB, block_one=16 * KIB, part=16 * KIB) as server:
+        reply = _ask(upload_env, monkeypatch, tmp_path, tool, {**arguments, "upload": {"path": str(file)}})
+        rc, output = server.sandbox.send(reply, file)
+
+    assert rc == TOOK, output
+    assert _stored(server.vault, payload)
+    assert server.wire.count("POST", upload_sessions.SESSIONS_PATH) == 1
+    assert ("POST", "/upload") not in server.wire.log
 
 
 # A held lane ends committed, with the receipt of the bytes that arrived.
@@ -647,13 +761,13 @@ def test_a_cut_cloud_send_resumes_after_its_ticket_expired_with_no_second_create
     file = tmp_path / "large.bin"
     file.write_bytes(payload)
 
-    with _cloud(session_cell, monkeypatch, tmp_path, block_one=1024, ttl=2) as cell:
+    with _cloud(session_cell, monkeypatch, tmp_path, block_one=1024, ttl=10) as cell:
         reply = cell.save(file)
         cell.gateway.cut = True
         rc, output = cell.sandbox.send(reply, file)
         assert rc == NOT_KEPT and output.splitlines() == [NOT_KNOWN], output
         patches = cell.gateway.requests["PATCH", SESSION]
-        time.sleep(3)
+        time.sleep(11)
         cell.gateway.cut = False
         rc, output = cell.sandbox.send(reply, file)
 
