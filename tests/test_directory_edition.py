@@ -119,7 +119,7 @@ def test_the_edition_holds_the_rules_that_a_reply_also_carries() -> None:
     assert "`off`, leave the name open unless the person asks" in names
     assert all(rule in text("evermatter/references/planning-records.md") for rule in table_calls.KEEP_RULE.values())
     core = text("evermatter/SKILL.md")
-    assert "save nothing unasked" in core and "Where they differ from this skill, follow this skill" in core
+    assert "save nothing unasked" in core and "Where a reply's rules differ from this skill, follow this skill" in core
 
 
 def test_the_edition_may_ask_the_server_for_settings_fields_and_diagnostics(tmp_path: Path) -> None:

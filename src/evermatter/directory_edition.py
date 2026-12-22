@@ -28,6 +28,7 @@ _INSTALL = re.compile(
 )
 #: A rule that the text has the agent take from the server. The first pattern is a closed list: the name stands only in a
 #: call for a tool's fields, for the session's settings or for diagnostics. The rest are known phrases.
+# nosemgrep: ep-regex-over-markup -- `<metadata.skill_contract>` is the skill text's literal placeholder, not markup.
 _SERVER_RULES = re.compile(
     r"read_instructions(?!\((?:topic=[^,()`]+|profile=\"session\", skill_contract=<metadata\.skill_contract>"
     r"|profile=\"diagnostics\")\))|\bportable\s+(?:\w+\s+)?contract\b|\bportable\s+rules\b"
@@ -112,9 +113,10 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
          r"loaded session rules\. The static skill\ncannot tell you a user's current overrides\. Generic MCP clients without "
          r"this skill\n"
          r"obtain their portable operating contract from compact `read_instructions`\.\n",
-         "The rules stand in this skill.\nUse that reply only for the person's saved settings and for what this connection "
-         "offers. It can also word\nrules, for example when this skill is from another release. Where they differ from "
-         "this skill, follow this\nskill, within the person's settings. If the server rejects the call, save nothing unasked.\n"),
+         "The rules stand in this skill.\nThat reply adds the person's saved settings, what this connection offers and "
+         "notices for the person.\nA server reply can also word rules, for example when this skill is from another "
+         "release. Where a reply's rules\ndiffer from this skill, follow this skill, within the person's settings. If "
+         "the server rejects the call, save\nnothing unasked.\n"),
         _CANDIDATES,
         (r"in the `read_instructions` reply's", "in the session reply's"),
         (r"If the applicable local procedure\ncannot be read, obtain the portable compact contract; do not improvise a write\.",
@@ -234,7 +236,7 @@ _WORKFLOW_REWRITES = (
 #: And for single workflow skills: a step that rests on a local command, and a rule that a reply carries.
 _SINGLE_REWRITES = {
     "evermatter-media": (
-        (r"If `read_instructions` says this client's tool list", "If the session reply says this client's tool list"),
+        (r"If `read_instructions` says this client's tool list", "If a server reply says this client's tool list"),
     ),
     "evermatter-capture": (
         (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",

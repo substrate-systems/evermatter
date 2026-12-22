@@ -48,7 +48,7 @@ The skills of the listed Claude edition SHALL hold their operating rules themsel
 
 ### Requirement: The listed Claude edition takes only state from the server
 
-The skills of the listed Claude edition SHALL name `read_instructions` only as a call for one operation's fields, for the session's settings or for diagnostics, and the build SHALL fail on any other mention. They SHALL tell the agent to use the session reply only for the person's settings and the connection's capabilities, and to follow the skill, within those settings, where a reply words a rule differently.
+The skills of the listed Claude edition SHALL name `read_instructions` only as a call for one operation's fields, for the session's settings or for diagnostics, and the build SHALL fail on any other mention. They SHALL tell the agent to follow the skill, within the person's settings, where a server reply words a rule differently.
 
 #### Scenario: The server is on another release
 

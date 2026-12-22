@@ -63,9 +63,10 @@ Use `read_instructions(profile="session", skill_contract=<metadata.skill_contrac
 when this session lacks the current `engagement` (including `envelope`) or active
 capability information. Reuse it until policy, connection, adapter, or returned
 vault configuration/registry state changes. The rules stand in this skill.
-Use that reply only for the person's saved settings and for what this connection offers. It can also word
-rules, for example when this skill is from another release. Where they differ from this skill, follow this
-skill, within the person's settings. If the server rejects the call, save nothing unasked.
+That reply adds the person's saved settings, what this connection offers and notices for the person.
+A server reply can also word rules, for example when this skill is from another release. Where a reply's rules
+differ from this skill, follow this skill, within the person's settings. If the server rejects the call, save
+nothing unasked.
 Use only the tools this connection lists, even when a workflow names another.
 Use `profile="diagnostics"` only when investigating compute, timing, reranking, or
 retrieval configuration.
