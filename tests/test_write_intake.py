@@ -3420,6 +3420,32 @@ def test_an_observation_that_names_a_queued_save_by_its_reference_is_refused_as_
     _wait_for_state(vault, note, "applied")
 
 
+@pytest.mark.parametrize(("command", "kwargs"), [
+    ("edit_memory", {"operation": {"kind": "append", "content": "One more step."}, "why": "add a step"}),
+    ("replace_memory", {k: v for k, v in _SUCCESSOR.items() if k != "old_path"}),
+    ("connect_memory", {"operation": "add-relation", "target": _FLAG_PAGE, "requested_relation": "supports"}),
+], ids=["edit", "replace", "connect"])
+def test_an_edit_that_names_a_queued_save_by_its_reference_is_refused_as_not_a_note_and_never_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, kwargs: dict,
+) -> None:
+    """Defect: only an observation's page was checked, so a busy edit, replacement or connection that named a
+    queued save by its reference queued and failed later as a note that does not exist."""
+    _writer, holder = managers
+    _warm_the_corpus(vault)
+    note, paused = _queue_a_note_and_hold_the_replay(vault, holder, monkeypatch, 8)
+    page_argument = {"edit_memory": "path", "replace_memory": "old_path", "connect_memory": "path"}[command]
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command(command), vault, {**kwargs, page_argument: note}, scope="principal:session-b")
+        code, message = _code_and_message(refused.value)
+        assert code == "INVALID_REFERENCE"
+        assert "queued save's reference, not a note" in message
+        assert [item["ref"] for item in _queue_listing(vault)] == [note]
+    finally:
+        paused.set()
+    _wait_for_state(vault, note, "applied")
+
+
 @pytest.mark.parametrize("name", ["queued SAVE 8", "queued-save-8", "queued-save-8.md"],
                          ids=["title", "file-name", "file-name-with-suffix"])
 def test_an_observation_of_a_name_a_queued_note_gives_its_page_is_queued_and_applies(

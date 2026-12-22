@@ -19003,6 +19003,13 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
 })
 
 
+#: The commands whose leaf resolves each argument of a page role through `page_names.resolve_page`, which refuses
+#: a reference that names no page before it reads anything. So a busy save of one is refused the same way at the call.
+_PAGE_ARGUMENT_COMMANDS = frozenset({"edit_memory", "replace_memory", "connect_memory"})  # nosemgrep: ep-word-dict -- registered command names.
+#: The `PathRole.value_kind` values that hold one page name; a list or a unit reference is checked by its own leaf.
+_ONE_PAGE_VALUE_KINDS = frozenset({"path", "path-or-ref"})
+
+
 def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
     """The refusal that a busy save's arguments alone are certain to get, or None.
 
@@ -19041,6 +19048,12 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
             rules.validate(arguments.get(operations.selector), fields)
         except Exception as error:  # noqa: BLE001 - the command's own refusal, whatever its type
             return error
+    if command.name in _PAGE_ARGUMENT_COMMANDS:
+        for role in command.path_roles:
+            if role.value_kind in _ONE_PAGE_VALUE_KINDS and (
+                refusal := page_names_module.non_page_reference_refusal(arguments.get(role.argument))
+            ) is not None:
+                return refusal
     if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
         try:
             return check(vault_root, arguments)
