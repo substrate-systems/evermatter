@@ -133,11 +133,14 @@ def normalize_match(values: Mapping[str, Iterable[object]] | None) -> dict[str, 
 
 
 def held_predicates(
-    target: RoutingTarget, facets: Mapping[str, frozenset[str]]
+    match: Mapping[str, frozenset[str]], facets: Mapping[str, frozenset[str]]
 ) -> list[str]:
-    """`key:value` evidence for each declared predicate the page holds, by key."""
+    """`key:value` evidence for each predicate of a folded `match` that the page holds, by key.
+
+    `route_page` never names a collection of whose `match` the page holds nothing.
+    """
     evidence: list[str] = []
-    for key, allowed in sorted(target.match.items()):
+    for key, allowed in sorted(match.items()):
         hits = sorted(facets.get(key, frozenset()) & allowed)
         if hits:
             evidence.append(f"{key}:{hits[0]}")
@@ -283,7 +286,7 @@ def route_page(
     for target, claims, declared in zip(
         corpus.targets, corpus.claims, corpus.declared, strict=True
     ):
-        held = held_predicates(target, observed)
+        held = held_predicates(target.match, observed)
         if not held:
             continue
         matched = _matched_in(normalized, compounds, claims)
