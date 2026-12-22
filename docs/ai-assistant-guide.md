@@ -519,7 +519,7 @@ reach Evermatter only through its MCP server.
 
 1. If you ran `evermatter install-hook` for Claude Code, run `evermatter install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
 2. Replace `<version>` with the newest release, then run the command below.
-3. Enable `evermatter` in `/plugins`. Grok Build leaves a new plugin off.
+3. Open your project in Grok Build and trust the folder with `/hooks-trust`. Grok Build runs a plugin's hooks only in a folder that you trust. `/plugins` shows whether `evermatter` is on.
 4. Sign in to the `evermatter` server when Grok Build asks.
 
 ```bash

@@ -105,7 +105,7 @@
         "Remove any older Evermatter entry from your Grok Build MCP settings, so Grok Build holds one connection.",
           "If you ran Evermatter's `install-hook` for Claude Code, run `uvx evermatter@{version} install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.",
         "Run `grok plugin install substrate-systems/evermatter@v{version}#plugins/cloud/generated/grok --trust`.",
-        "Enable the plugin. Grok Build leaves a new plugin off until you enable it in `/plugins`.",
+        "Open your project in Grok Build and trust the folder with `/hooks-trust`. Grok Build runs a plugin's hooks only in a folder that you trust. `/plugins` shows whether `evermatter` is on.",
         "Sign in to your Evermatter account when Grok Build asks. Check the account shown on the sign-in page before approving access."
       ],
       "update_steps": [

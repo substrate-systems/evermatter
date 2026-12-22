@@ -383,7 +383,7 @@ The `grok` plugin connects Grok Build to your Evermatter account. It adds the Cl
 grok plugin install substrate-systems/evermatter@v<version>#plugins/cloud/generated/grok --trust
 ```
 
-4. Enable `evermatter` in `/plugins`. Grok Build leaves a new plugin off.
+4. Open your project in Grok Build and trust the folder with `/hooks-trust`. Grok Build runs a plugin's hooks only in a folder that you trust. `/plugins` shows whether `evermatter` is on.
 5. Sign in to your Evermatter account when Grok Build asks. Check the account on the sign-in page.
 
 To update, run the same command with the newest release and check in `/plugins` that the plugin is still enabled.

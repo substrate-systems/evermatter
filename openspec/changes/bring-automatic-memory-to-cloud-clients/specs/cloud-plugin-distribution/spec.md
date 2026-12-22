@@ -50,7 +50,7 @@ The README and the assistant guide SHALL name an edition as the Cloud setup for 
 
 #### Scenario: A Grok Build Cloud user follows the README
 - **WHEN** a person reads the Grok Build section for Evermatter Cloud
-- **THEN** it gives the pinned install step with `--trust`, the enable step, and says that recall rests on the skill and the server's instructions, and that below `maximal` the hooks ask for nothing
+- **THEN** it gives the pinned install step with `--trust`, the step that trusts the project folder, and says that recall rests on the skill and the server's instructions, and that below `maximal` the hooks ask for nothing
 
 ### Requirement: Antigravity has a Cloud plugin
 

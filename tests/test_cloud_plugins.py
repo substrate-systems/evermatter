@@ -393,7 +393,7 @@ def test_grok_edition_carries_the_server_the_skills_and_the_hooks(codex_build: P
         f"grok plugin install substrate-systems/evermatter@v{version}"
         "#plugins/cloud/generated/grok --trust"
     ) in readme
-    assert "/plugins" in readme  # a new plugin stays off until it is enabled
+    assert "/hooks-trust" in readme  # an untrusted folder runs no plugin hooks, and the client says nothing
     assert "Below `maximal`" in readme and "the hooks ask for nothing" in readme
     # Grok Build also runs the hooks of Claude Code, so a local install would ask twice.
     steps = readme.split("## Getting started")[1].split("\n## ")[0]

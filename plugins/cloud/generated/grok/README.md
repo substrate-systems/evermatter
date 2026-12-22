@@ -13,7 +13,7 @@ Pick up projects in another conversation or across supported AI assistants conne
 1. Remove any older Evermatter entry from your Grok Build MCP settings, so Grok Build holds one connection.
 2. If you ran Evermatter's `install-hook` for Claude Code, run `uvx evermatter@0.255.2 install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
 3. Run `grok plugin install substrate-systems/evermatter@v0.255.2#plugins/cloud/generated/grok --trust`.
-4. Enable the plugin. Grok Build leaves a new plugin off until you enable it in `/plugins`.
+4. Open your project in Grok Build and trust the folder with `/hooks-trust`. Grok Build runs a plugin's hooks only in a folder that you trust. `/plugins` shows whether `evermatter` is on.
 5. Sign in to your Evermatter account when Grok Build asks. Check the account shown on the sign-in page before approving access.
 
 Then chat normally. When something is worth keeping, ask Evermatter to remember it; in a new chat, ask about what you saved or where you left off.
