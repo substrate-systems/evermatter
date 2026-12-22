@@ -1587,6 +1587,7 @@ def task_candidates(
     from . import (
         bm25,
         collection_claims,
+        context_catalogue,
         context_task,
         find,
         find_types,
@@ -1643,6 +1644,24 @@ def task_candidates(
             statistics = bm25.CorpusStatistics.of(token_corpus)
             context_task._deadline_check()
             allowed = set(token_corpus)
+    # A thread is one lead, its newest revision, as the map serves it (`context_views._world`). The heads are read
+    # among the pages this caller may be served, so a head it may not see never silences its thread. Every revision
+    # stays searchable, so an older revision's words still reach the thread, at the best rank any revision reached.
+    heads: dict[str, Any] = {}
+    for entry in entries:
+        if entry.kind == context_catalogue.KIND_THREAD and entry.thread_key and entry.path in allowed:
+            head = heads.get(entry.thread_key)
+            if head is None or (entry.thread_order, entry.entry_id) > (head.thread_order, head.entry_id):
+                heads[entry.thread_key] = entry
+
+    def newest(paths: Iterable[str]) -> list[str]:
+        """Each page, a thread revision as its thread's head, once, in the order the lane ranked them."""
+        return list(dict.fromkeys(
+            heads[entry.thread_key].path
+            if path in allowed and (entry := by_path.get(path)) is not None and entry.thread_key in heads
+            else path
+            for path in paths
+        ))
 
     def add(path: str, origin: str) -> None:
         if path not in by_path or path not in allowed:
@@ -1694,7 +1713,7 @@ def task_candidates(
             context_task._deadline_check()
             if len(hits) > limit:
                 missing.append({"role": "task_context", "reason": "lane_truncated"})
-            for path, _score in hits[:limit]:
+            for path in newest(path for path, _score in hits[:limit]):
                 add(path, origin)
             continue
         kept_units: list = []
@@ -1723,9 +1742,10 @@ def task_candidates(
             hits = result.value or []
             if len(hits) > depth:
                 missing.append({"role": "task_context", "reason": "lane_truncated"})
-            for path, _score in hits[:depth]:
+            ranked = newest(path for path, _score in hits[:depth])
+            for path in ranked:
                 add(path, origin)
-            rankings.append([path for path, _score in hits[:depth]])
+            rankings.append(ranked)
         if budget_exhausted("working_set.task_context_vector"):
             missing.append({"role": "task_context", "reason": "budget"})
             break
@@ -1741,9 +1761,10 @@ def task_candidates(
             dense = origin, reading
         if vector_state == "lane_failed":
             missing.append({"role": "task_context", "reason": "lane_failed"})
-        for path in vector_paths:
+        ranked = newest(vector_paths)
+        for path in ranked:
             add(path, origin)
-        rankings.append(list(vector_paths))
+        rankings.append(ranked)
         if categories:
             method_queries.append((origin, query_text))
     if restricted:
@@ -1780,9 +1801,10 @@ def task_candidates(
         if not methods.readiness.complete:
             missing.append({"role": "task_context", "reason": "lane_failed"})
         else:
-            for hit in (methods.value or [])[:limit]:
-                add(hit.parent_path, origin)
-            rankings.append([hit.parent_path for hit in (methods.value or [])[:limit]])
+            ranked = newest(hit.parent_path for hit in (methods.value or [])[:limit])
+            for path in ranked:
+                add(path, origin)
+            rankings.append(ranked)
     if len(found) > limit:
         missing.append({"role": "task_context", "reason": "lane_truncated"})
     with find_types.timing_span(timings, "working_set.task_context_order"):
