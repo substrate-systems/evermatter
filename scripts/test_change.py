@@ -9,8 +9,9 @@ tests of the guard modules in `tests/pr_guard_modules.txt`. Next come the module
 commits changed together with the same source files, and those that use the rare
 names on the changed source lines. Each module gets a share of the time, and
 runs the cheapest case of each test function first. The choice depends only on
-the commit, the change and the budget, never on what an earlier run measured or
-on the free memory.
+the commit, the change, the budget and the times that CI measured, never on what
+an earlier run measured here or on the free memory. `gh` fetches CI's times when
+the last copy is a day old; without any, each test counts as one without a time.
 
 It is a fast local answer, not merge evidence: CI and the merge queue run the
 rest. The run does not wait for disk syncs (`NOSYNC_SOURCE`); CI does.
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import hashlib
 import json
 import math
@@ -39,6 +41,8 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+from refresh_test_durations import recorded_times
+
 ROOT = Path(__file__).resolve().parents[1]
 #: Few enough for a machine that other work shares.
 DEFAULT_WORKERS = 2
@@ -51,7 +55,7 @@ CHANGED_TOTAL = 0.75
 MODULE_SHARE = 0.02
 #: Guard tests up to this long always run; CI runs all of them on each pull request.
 GUARD_SECONDS = 1.0
-#: Seconds charged where `.test_durations.json` records nothing.
+#: Seconds charged where CI recorded nothing.
 UNRECORDED_SECONDS = 0.5
 UNRECORDED_MODULE_SECONDS = 3.0
 #: Recorded CI seconds that one worker gets through in a second, without disk syncs.
@@ -233,7 +237,7 @@ def pytest_collection_modifyitems(config, items) -> None:  # noqa: ANN001
     if not (raw := os.environ.get(_CHOICE_ENV)):
         return
     choice = json.loads(Path(raw).read_text(encoding="utf-8"))
-    chosen = choose([item.nodeid for item in items], choice["limits"], guard_modules(), recorded_seconds(),
+    chosen = choose([item.nodeid for item in items], choice["limits"], guard_modules(), choice["seconds"],
                     choice["edited"], choice["unrecorded"])
     dropped = [item for item in items if item.nodeid not in chosen]
     config.hook.pytest_deselected(items=dropped)
@@ -258,14 +262,13 @@ def pytest_terminal_summary(terminalreporter) -> None:  # noqa: ANN001
 
 
 def cache() -> Path:
-    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "evermatter-tests"
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "evermatter-tests"
 
 
+@functools.cache
 def recorded_seconds() -> dict[str, float]:
     """The times that CI measured. Times measured here would let a failing test that turned slow drop out of the next choice."""
-    return json.loads((ROOT / ".test_durations.json").read_text(encoding="utf-8"))
+    return recorded_times(cache() / "test-times.json")
 
 
 def guard_modules() -> list[str]:
@@ -313,8 +316,9 @@ def unrecorded_tests(modules: Iterable[str], root: Path = ROOT) -> dict[str, flo
 def write_choice(
     path: Path, limits: dict[str, float], edited: Iterable[str] = (), unrecorded: float = UNRECORDED_SECONDS
 ) -> None:
-    """The file that `pytest_collection_modifyitems` reads."""
-    path.write_text(json.dumps({"limits": limits, "edited": sorted(edited), "unrecorded": unrecorded}), encoding="utf-8")
+    """The file that `pytest_collection_modifyitems` reads. It holds the times too, so each worker chooses the same tests."""
+    choice = {"limits": limits, "edited": sorted(edited), "unrecorded": unrecorded, "seconds": recorded_seconds()}
+    path.write_text(json.dumps(choice), encoding="utf-8")
 
 
 def workers(wanted: int) -> int:
@@ -334,6 +338,7 @@ def nosync_library() -> str | None:
         return None
     try:
         library = cache() / f"nosync-{hashlib.sha256(NOSYNC_SOURCE.encode()).hexdigest()[:16]}.so"
+        library.parent.mkdir(parents=True, exist_ok=True)
         if not library.exists():
             partial = library.with_suffix(f".{os.getpid()}")
             build = [compiler, "-O2", "-shared", "-fPIC", "-x", "c", "-", "-o", str(partial)]

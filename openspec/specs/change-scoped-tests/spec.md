@@ -1,4 +1,10 @@
-## ADDED Requirements
+# change-scoped-tests Specification
+
+## Purpose
+
+Run the tests that a source change is likely to break before the change merges, on a pull request and on a contributor's machine, within a fixed cost, and choose them with the test times that CI measured.
+
+## Requirements
 
 ### Requirement: One local command runs the tests that a change is likely to break
 
@@ -11,6 +17,11 @@ The repository SHALL provide one command that compares the working tree with the
 #### Scenario: A test that turned slow stays in the choice
 - **WHEN** a chosen test fails and takes far longer than its recorded time
 - **THEN** the next run for the same change chooses it again
+
+#### Scenario: CI's test times cannot be fetched
+- **WHEN** the machine has no network or no signed-in `gh`, or CI has published no times
+- **THEN** the command uses the last copy that it fetched, or else counts each test as one without a recorded time
+- **AND** it says so in one line and runs the chosen tests
 
 ### Requirement: The budget never drops an edited test or a short guard test
 
