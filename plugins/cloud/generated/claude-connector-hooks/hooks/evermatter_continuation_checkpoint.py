@@ -1544,15 +1544,78 @@ def _require_private_state_directory(directory: _SecureDirectory) -> None:
         raise OSError(f"state directory permissions are too broad: {mode:04o}")
 
 
+def _is_private_group(gid: int) -> bool:
+    return _private_group_for_user(os.geteuid(), gid)
+
+
+@cache
+def _private_group_for_user(euid: int, gid: int) -> bool:
+    """Require the user-private-group convention and no other known members."""
+    # A cached private answer lasts for the process lifetime unless explicitly cleared.
+    try:
+        import grp
+        import pwd
+
+        user = pwd.getpwuid(euid)
+        if gid != user.pw_gid:
+            return False
+        group = grp.getgrgid(gid)
+        if group.gr_name != user.pw_name:
+            return False
+        if any(member != user.pw_name for member in group.gr_mem):
+            return False
+        # gr_mem omits primary-group users, so an empty list can still be shared.
+        members = pwd.getpwall()
+        # NSS may return only local users. Refuse an enumeration missing this user.
+        if not any(
+            member.pw_name == user.pw_name and member.pw_uid == user.pw_uid
+            for member in members
+        ):
+            return False
+        return not any(
+            member.pw_gid == gid and member.pw_name != user.pw_name
+            for member in members
+        )
+    except (ImportError, KeyError, OSError):
+        return False
+
+
+def _has_untrusted_writers(info: os.stat_result, target: int | Path) -> bool:
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o002:
+        return True
+    if not mode & 0o020:
+        return False
+    if (
+        sys.platform != "linux"
+        or info.st_uid != os.geteuid()
+        or not _is_private_group(info.st_gid)
+    ):
+        return True
+    # ACLs can grant writers beyond the private group described by the mode bits.
+    try:
+        attrs = (
+            os.listxattr(target) if isinstance(target, int)
+            else os.listxattr(target, follow_symlinks=False)
+        )
+        return bool({"system.posix_acl_access", "system.nfs4_acl", "system.cifs_acl"}.intersection(attrs))
+    except OSError as error:
+        return error.errno not in {errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
 def unsafe_trusted_directory_ancestors(path: Path) -> list[tuple[str, str]]:
     """Every ancestor of `path` (and `path`) that fails the trusted-directory rule.
 
     Returns `[(offending path, reason)]`, nearest-root first, empty when the whole
     chain is trusted. Separated from the raise so a preflight can report the full
     chain before anything is attempted: the guard rejects any ancestor, but the
-    caller only ever learns about one path per run, and on a `umask 0002` box
-    (the Debian/Ubuntu default) three separate directories fail in sequence.
-    Fixing them one failed run at a time is three installs to get one.
+    caller only ever learns about one path per run, and several directories can
+    fail in sequence. Fixing them one failed run at a time is three installs to
+    get one.
+
+    The installer and the hooks share this rule. Group write by the owner's
+    private group is accepted: `umask 0002`, the Debian/Ubuntu default, sets it
+    on every directory a client creates, and it adds no writer.
     """
     if os.name == "nt":
         return []
@@ -1575,14 +1638,14 @@ def unsafe_trusted_directory_ancestors(path: Path) -> list[tuple[str, str]]:
             if index == len(parts) - 1:
                 if info.st_uid != os.geteuid():
                     offenders.append((str(walked), "owned by another user"))
-                elif mode & 0o022:
+                elif _has_untrusted_writers(info, child):
                     offenders.append((str(walked), f"group/other-writable ({mode:04o})"))
             else:
                 sticky_trusted = bool(mode & stat.S_ISVTX) and info.st_uid in {
                     0,
                     os.geteuid(),
                 }
-                if mode & 0o022 and not sticky_trusted:
+                if _has_untrusted_writers(info, child) and not sticky_trusted:
                     offenders.append((str(walked), f"group/other-writable ({mode:04o})"))
     finally:
         while handles:

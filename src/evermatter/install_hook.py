@@ -42,7 +42,6 @@ native activation. No-option installs retain the legacy reminder/stub behaviour.
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import os
@@ -51,12 +50,15 @@ import secrets
 import shlex
 import stat
 import subprocess
-import sys
 import time
 import tomllib
-from functools import cache
 from pathlib import Path
 
+from ._hooks.evermatter_continuation_checkpoint import (
+    _has_untrusted_writers,
+    _private_group_for_user,
+    _require_trusted_directory,
+)
 from .hook_stamp import STAMP_NAME
 
 _HOOK_DIR_SRC = Path(__file__).parent / "_hooks"
@@ -326,117 +328,6 @@ def _hook_entry(item: dict, timeout: int) -> dict:
     if item.get("commandWindows"):
         entry["commandWindows"] = item["commandWindows"]
     return entry
-
-
-def _is_private_group(gid: int) -> bool:
-    return _private_group_for_user(os.geteuid(), gid)
-
-
-@cache
-def _private_group_for_user(euid: int, gid: int) -> bool:
-    """Require the user-private-group convention and no other known members."""
-    # A cached private answer lasts for the process lifetime unless explicitly cleared.
-    try:
-        import grp
-        import pwd
-
-        user = pwd.getpwuid(euid)
-        if gid != user.pw_gid:
-            return False
-        group = grp.getgrgid(gid)
-        if group.gr_name != user.pw_name:
-            return False
-        if any(member != user.pw_name for member in group.gr_mem):
-            return False
-        # gr_mem omits primary-group users, so an empty list can still be shared.
-        members = pwd.getpwall()
-        # NSS may return only local users. Refuse an enumeration missing this user.
-        if not any(
-            member.pw_name == user.pw_name and member.pw_uid == user.pw_uid
-            for member in members
-        ):
-            return False
-        return not any(
-            member.pw_gid == gid and member.pw_name != user.pw_name
-            for member in members
-        )
-    except (ImportError, KeyError, OSError):
-        return False
-
-
-def _has_untrusted_writers(info: os.stat_result, target: int | Path) -> bool:
-    mode = stat.S_IMODE(info.st_mode)
-    if mode & 0o002:
-        return True
-    if not mode & 0o020:
-        return False
-    if (
-        sys.platform != "linux"
-        or info.st_uid != os.geteuid()
-        or not _is_private_group(info.st_gid)
-    ):
-        return True
-    # ACLs can grant writers beyond the private group described by the mode bits.
-    try:
-        attrs = (
-            os.listxattr(target) if isinstance(target, int)
-            else os.listxattr(target, follow_symlinks=False)
-        )
-        return bool({"system.posix_acl_access", "system.nfs4_acl", "system.cifs_acl"}.intersection(attrs))
-    except OSError as error:
-        return error.errno not in {errno.ENOTSUP, errno.EOPNOTSUPP}
-
-
-def _require_trusted_directory(directory) -> None:
-    """Keep the secure ancestor walk, accepting only the owner's private group.
-
-    This is installer policy. The standalone continuation hook retains its
-    stricter directory rule for private checkpoint state.
-    """
-    if os.name == "nt":
-        return
-    from ._hooks import evermatter_continuation_checkpoint as safe
-
-    absolute = directory.path.absolute()
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    handles: list[int] = []
-    offenders: list[tuple[str, str]] = []
-    try:
-        current = os.open(absolute.anchor or "/", flags)
-        handles.append(current)
-        walked = Path(absolute.anchor or "/")
-        parts = absolute.parts[1:]
-        for index, part in enumerate(parts):
-            current = os.open(part, flags, dir_fd=current)
-            handles.append(current)
-            walked /= part
-            info = os.fstat(current)
-            mode = stat.S_IMODE(info.st_mode)
-            if index == len(parts) - 1:
-                if info.st_uid != os.geteuid():
-                    offenders.append((str(walked), "owned by another user"))
-                elif _has_untrusted_writers(info, current):
-                    offenders.append((str(walked), f"group/other-writable ({mode:04o})"))
-            else:
-                sticky_trusted = bool(mode & stat.S_ISVTX) and info.st_uid in {0, os.geteuid()}
-                if _has_untrusted_writers(info, current) and not sticky_trusted:
-                    offenders.append((str(walked), f"group/other-writable ({mode:04o})"))
-        if offenders:
-            detail = "; ".join(f"{path} ({reason})" for path, reason in offenders)
-            leaf = str(absolute)
-            scope = detail if offenders[-1][0] == leaf else f"{detail} (ancestor(s) of {leaf})"
-            raise OSError(
-                errno.EPERM,
-                f"unsafe writable or foreign-owned directory: {scope}; "
-                f"fix: {safe.trusted_directory_remediation(offenders)}",
-            )
-        retained = os.fstat(directory.fd)
-        reopened = os.fstat(current)
-        if (retained.st_dev, retained.st_ino) != (reopened.st_dev, reopened.st_ino):
-            raise OSError(errno.EPERM, "trusted directory identity changed")
-    finally:
-        while handles:
-            os.close(handles.pop())
 
 
 def _safe_file_status(path: Path) -> dict:

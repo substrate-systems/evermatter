@@ -51,6 +51,8 @@
 - [x] 5.8 A level that the server reports counts although nobody saved it: with `--account-level` the hooks store `default`, `config` and `env` for a day, and the coding default for a connection in the `conversation` context; a reply about an unreadable saved record stores nothing, also when its source is `config`
 - [x] 5.9 "Client hooks resolve their level from the stored saved level" limits the machine's configuration to installs for a local vault; the served `hook_cadence` statement, its requirement and the engagement skill reference do the same
 - [x] 5.10 The change to the two existing Claude editions stated in the proposal, the migration plan and their readmes
+- [x] 5.11 One folder rule in the hook script, which the installer imports: group write by the owner's private group is accepted; the limit and the `chmod` remedy in the distribution guide
+- [ ] 5.12 A test that runs the generated `claude-hooks` tool-result hook under a 0775 folder: a private group stores the level; a shared group or 0777 stores nothing
 
 ## 6. Delivery
 

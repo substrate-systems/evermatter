@@ -140,6 +140,14 @@ setting or to `balanced`, because a person who saved `off` must not be asked to 
 Evermatter. In a conversation longer than a day, the hooks can stay neutral until the assistant reads the
 instructions again.
 
+The hooks keep their state only under folders that no other account can write to. Group write by the
+person's own private group is accepted on Linux: a umask of 0002, the default of Debian and Ubuntu, sets it on
+the folders that a client creates. A shared group, write access for everyone, another owner or an access
+list that lets others write is refused. The hook then stores no level, so it stays neutral, and nothing tells
+the person. The remedy is `chmod g-w,o-w <folder>` on each such folder on the path to the plugin's data folder
+(`plugins/data/<plugin>` in the Claude Code configuration folder). For another owner or an access list, correct
+that instead.
+
 This is a change for `claude-hooks` and `claude-connector-hooks`. With no level seen yet, or one older than a
 day, their hooks acted at this machine's setting, else at `balanced`, and could ask for a save after a commit or
 a push.
