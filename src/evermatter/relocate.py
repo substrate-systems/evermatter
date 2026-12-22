@@ -7,10 +7,14 @@ only, and seals it through the curation lane:
 - a page that stays where it is gets a pointer correction of its project;
 - each Source that a relocated page cites gains the new project key. It loses the old key only
   when no page outside the set that still carries that key cites it;
-- the `repoint-links` steps come last and rewrite every link to a moved page. A plan with more
-  referrers than one step rewrites in a short hold splits them by referring page.
+- each move rewrites the links to its page in the same commit (`relocation_step`), so a stop at
+  any point leaves no broken link. A page with more linking pages than one step rewrites in a
+  short hold (`relocation_step.REFERRERS_PER_MOVE_STEP`) is left out and listed on its own.
 
-The plan is sealed with `derived_by="relocate"`. Preparing it runs under the request budget: a
+The corrections bind the field they patch, not the page's bytes, so a move that rewrote a link in
+the page first does not stop them.
+
+The plan is sealed with `derived_by=relocation_step.SHAPE`. Preparing it runs under the request budget: a
 call that runs short keeps the steps it prepared and answers `preparing`, and the same call made
 again goes on from them. A call that ends after its caller stopped waiting keeps its seal or its
 refusal for that same call. The preparation runs on the request's own worker, so it never holds
@@ -42,7 +46,7 @@ from . import (
     note_types,
     page_fields,
     project_keys,
-    repoint_links,
+    relocation_step,
     vault,
 )
 from .cli_ops import OpError
@@ -51,11 +55,6 @@ from .cli_ops import OpError
 MAX_PAGES: Final[int] = curation.MAX_DERIVED_STEPS // 2
 #: How many pages a proposal drops for a leaf refusal, preparing again each time, before it fails.
 MAX_EXCLUSIONS: Final[int] = 3
-#: The most referring pages one repoint step rewrites. A step holds the vault for its whole batch,
-#: so a plan with more referrers splits them by referring page into steps of this size.
-#: Measured 2026-11-23 on a laptop disk under WSL, corpus cache on: 100 pages relocated in a
-#: 3,000-page vault split 451 referring pages into 19 steps, and no step held the vault past 3.0 s.
-REFERRERS_PER_STEP: Final[int] = 25
 #: How often a review item's batch is halved when its plan is too large to seal (200 pages
 #: reach 12).
 MAX_HALVINGS: Final[int] = 4
@@ -63,6 +62,9 @@ MAX_HALVINGS: Final[int] = 4
 _CARRIES = page_fields.CARRIES_PROJECT_KEY
 #: The refusal code of a page whose planned path cannot be derived, which name drift reports too.
 NO_DESTINATION: Final[str] = "RELOCATE_NO_DESTINATION"
+#: The refusal code of a page whose move has more linking pages than one step rewrites. The reply
+#: lists such pages under their own heading (`_summary`).
+TOO_MANY_LINKERS_CODE: Final[str] = "RELOCATE_TOO_MANY_LINKERS"
 #: How long a paused preparation waits for the same call to go on from it. The calls of one
 #: proposal follow each other at once (`next_action`), so an older one was abandoned.
 PREPARATION_TTL_SECONDS: Final[float] = 900.0
@@ -335,6 +337,22 @@ def _propose(
     if not resumed:
         remember(refused)
 
+    def crowded(error: curation.CurationError, derived: _Derived) -> bool:
+        """Leave out a page whose move has more linking pages than one step rewrites.
+
+        Its move is not sealed, whoever named the page, and it spends no exclusion: each pass drops
+        that page, so the loop ends. A review item's batch stops choosing it until it changes.
+        """
+        nonlocal selected
+        page = derived.step_pages.get(error.step_id or "")
+        if error.code != TOO_MANY_LINKERS_CODE or page is None:
+            return False
+        rows = [_refusal(page, error.code, relocation_step.TOO_MANY_LINKERS)]
+        refused.extend(rows)
+        selected = [item for item in selected if item.path != page]
+        remember(rows)
+        return True
+
     def shrink(error: curation.CurationError) -> bool:
         """Halve a review item's batch that is too large to seal.
 
@@ -449,12 +467,16 @@ def _propose(
                 return pause(derived)
             try:
                 prepared = curation.prepare_proposal(
-                    root, plan, derived_by="relocate", preparation=preparation, stop=out_of_time
+                    root,
+                    plan,
+                    derived_by=relocation_step.SHAPE,
+                    preparation=preparation,
+                    stop=out_of_time,
                 )
             except curation.PreparationPaused:
                 return pause(derived)
             except curation.CurationError as error:
-                if shrink(error) or leave_out(error, derived):
+                if crowded(error, derived) or shrink(error) or leave_out(error, derived):
                     continue
                 page = derived.step_pages.get(error.step_id or "")
                 if page is None or exclusions == MAX_EXCLUSIONS:
@@ -469,6 +491,10 @@ def _propose(
             if preparation.this_call and out_of_time(preparation.slowest):
                 # Every step is prepared; the same call made again seals at once.
                 return pause(derived)
+            derived.mentions_unchecked = any(
+                binding["prepared"].get("mentions_unchecked") is True
+                for binding in prepared.binding_manifest
+            )
             summary = _summary(
                 derived,
                 to_project=to_project,
@@ -964,7 +990,10 @@ def _derive(
             ))
             continue
         if target is not None:
-            args: dict[str, Any] = {"old_path": page.path, "new_path": target}
+            # The move rewrites the links to its page in its own commit (`relocation_step`).
+            args: dict[str, Any] = {
+                "old_path": page.path, "new_path": target, "update_wikilinks": True,
+            }
             if changes:
                 args["fields"] = changes
                 if registers and folder:
@@ -996,34 +1025,7 @@ def _derive(
             derived.step_pages[step_id] = row["page"]
             if prefix == "source":
                 derived.source_steps.add(step_id)
-    if moves:
-        derived.steps.extend(
-            _repoint_steps(
-                root, [(row["args"]["old_path"], row["args"]["new_path"]) for row in moves], derived
-            )
-        )
     return derived
-
-
-def _repoint_steps(
-    root: Path, moves: Sequence[tuple[str, str]], derived: _Derived
-) -> list[dict[str, Any]]:
-    """The link rewrite: one step, or steps of `REFERRERS_PER_STEP` referring pages each.
-
-    Each referring page is named by exactly one step, so a page's rewrite never spans two holds.
-    """
-    referrers, complete = repoint_links.referrers(root, moves)
-    derived.mentions_unchecked = not complete
-    if len(referrers) <= REFERRERS_PER_STEP:
-        return [{"step_id": "repoint", "kind": curation.REPOINT_STEP_KIND, "args": {}}]
-    return [
-        {
-            "step_id": f"repoint-{ordinal:04d}",
-            "kind": curation.REPOINT_STEP_KIND,
-            "args": {"referrers": referrers[start : start + REFERRERS_PER_STEP]},
-        }
-        for ordinal, start in enumerate(range(0, len(referrers), REFERRERS_PER_STEP), start=1)
-    ]
 
 
 def _refusal(page: str, code: str, reason: str) -> dict[str, str]:
@@ -1031,6 +1033,11 @@ def _refusal(page: str, code: str, reason: str) -> dict[str, str]:
 
 
 def _correction(page: _Page, name: str, value: Any, why: str) -> dict[str, Any]:
+    """A pointer correction bound to the field it patches and that field's state now (D9).
+
+    A move can rewrite a link in the page before this step runs, so the step binds the field, and
+    it checks the page's bytes only as its own step reads them.
+    """
     return {
         "path": page.path,
         "why": why,
@@ -1040,6 +1047,7 @@ def _correction(page: _Page, name: str, value: Any, why: str) -> dict[str, Any]:
             "value": value,
             "expected_hash": vault.content_hash(page.text),
         },
+        "field_bound": relocation_step.field_state(page.frontmatter, name),
     }
 
 
@@ -1415,8 +1423,14 @@ def _summary(
         "sources_keeping_old_key": curation.summary_group(derived.keeping),
         "referrers_rewritten": referrers,
         "unchanged": curation.summary_group(derived.unchanged),
-        "refused": curation.summary_group(derived.refused),
+        "refused": curation.summary_group(
+            [row for row in derived.refused if row["code"] != TOO_MANY_LINKERS_CODE]
+        ),
     }
+    crowded = [row for row in derived.refused if row["code"] == TOO_MANY_LINKERS_CODE]
+    if crowded:
+        # Each such page is left out whoever named it; its move needs a step of its own design.
+        summary["too_many_linking_pages"] = curation.summary_group(crowded)
     if derived.unchecked:
         summary["sources_unchecked"] = curation.summary_group(derived.unchecked)
     if derived.deferred:

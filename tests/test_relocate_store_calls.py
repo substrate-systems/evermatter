@@ -156,7 +156,9 @@ def test_a_relocation_that_spent_the_window_answers_preparing_and_the_next_call_
         return derive(*arguments, **keywords)
 
     def step_that_took_a_share(*arguments, **keywords):
-        clock.ahead += WINDOW_SECONDS * 0.45
+        # Each move rewrites its own links, so the two pages make two steps: each takes more than
+        # half of the window, so that a call holds room for one of them only.
+        clock.ahead += WINDOW_SECONDS * 0.6
         return prepare(*arguments, **keywords)
 
     monkeypatch.setattr(relocate, "_derive", derive_that_spent_the_window)

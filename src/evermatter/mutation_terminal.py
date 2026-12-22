@@ -3118,10 +3118,19 @@ def project_terminal(
                     "summary",
                     "progress",
                     "stopped",
+                    # A relocation's run (D9): the steps it refused, when to resume, and the links
+                    # that still name an old path. Each list is a bounded `curation.summary_group`.
+                    "refused_steps",
+                    "retry_after",
+                    "residual_links",
                 )
                 if key in leaf
             }
         )
+        if isinstance(leaf.get("lead"), str):
+            # A relocation states its counts in place of the generic lead, which names only the
+            # last step's page, so a partial run never reads as complete.
+            compact["user_summary"] = f"{leaf['lead']} {serving_vault.summary_suffix()}"
     elif _is_adoption_leaf(leaf):
         # An Adoption Studio call: the caller carries on with the run id, the plan id
         # and the continuation cursor, so these must survive the compact view. A `file`

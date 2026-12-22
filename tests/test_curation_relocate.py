@@ -20,7 +20,15 @@ import pytest
 import yaml
 from granted_writer import grant_writer
 
-from evermatter import commands, curation, memory_refs, page_fields, relocate, writer_lease
+from evermatter import (
+    commands,
+    curation,
+    memory_refs,
+    page_fields,
+    relocate,
+    relocation_step,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault import find_body_wikilinks, parse_frontmatter
@@ -216,8 +224,10 @@ def test_one_relocation_and_one_approval_move_forty_pages_their_sources_and_thei
     assert summary["referrers_rewritten"] >= 1
     steps = proposed["steps"]
     plan = curation.CurationStore(vault).load_plan(proposed["run_id"])
-    repoints = sum(1 for step in plan["steps"] if step["kind"] == curation.REPOINT_STEP_KIND)
-    assert steps == 39 + 1 + 40 + repoints
+    # Each move rewrites the links to its own page, so no closing link-rewrite step is left (D9).
+    assert not any(step["kind"] == curation.REPOINT_STEP_KIND for step in plan["steps"])
+    assert plan["derived_by"] == relocation_step.SHAPE
+    assert steps == 39 + 1 + 40
     assert [item["step_id"] for item in plan["binding_manifest"] if item["preimage"] is not None] == []
     preview = _maintain(vault, "preview", run_id=proposed["run_id"])
     assert "actions" not in preview and "binding_manifest" not in preview
@@ -486,51 +496,59 @@ def _apply_to_the_end(vault: Path, proposed: dict[str, object]) -> dict[str, obj
     return result
 
 
-def test_a_relocation_with_many_referrers_rewrites_them_in_bounded_disjoint_steps(
+def test_a_move_with_more_linking_pages_than_one_step_rewrites_is_left_out(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The repoint that held the vault for every referring page in one step, past the request budget.
+    """A move whose linking pages exceed what one step rewrites, beside moves within the bound.
 
-    It catches a referring page that no step or two steps name, a step that names more pages than
-    the bound, a step that seals every move of the plan, which multiplies the sealed plan by its
-    steps, and an undo whose unrepoint is one unbounded step.
+    A move step holds the vault while it rewrites the pages that link to its page, so a move with
+    more than `REFERRERS_PER_MOVE_STEP` of them is not sealed (D9). It catches a crowded move that
+    is sealed anyway or stops the whole relocation, a crowded page counted as refused, a move step
+    that names a page linking only to another moved page, and an undo that leaves a link behind.
     """
-    monkeypatch.setattr(relocate, "REFERRERS_PER_STEP", 2)
+    monkeypatch.setattr(relocation_step, "REFERRERS_PER_MOVE_STEP", 3)
     built = _relocation_vault(vault)
     pages: list[str] = built["pages"][:6]  # type: ignore[index]
-    old_links = {_link(rel).strip("[]") for rel in pages}
+    crowded = pages[0]
+    for number in (1, 2):
+        _write(
+            vault,
+            f"{RESEARCH}/Harbor/crowd-{number}.md",
+            f"---\nexomem_id: {uuid.uuid4()}\ntype: research-note\nstatus: active\n"
+            f"project: harbor\ncreated: 2026-03-04\nsources: []\n---\n\n# Crowd {number}\n\n"
+            f"See {_link(crowded)}.\n",
+        )
     linking = {
         path.relative_to(vault).as_posix()
         for path in (vault / "Knowledge Base").rglob("*.md")
-        if any(link.group(1).strip() in old_links for link in find_body_wikilinks(path.read_text(encoding="utf-8")))
+        if any(_link(rel) in path.read_text(encoding="utf-8") for rel in pages)
     }
     before = _snapshot(vault, sorted(linking | set(pages)))
 
     proposed = propose_relocation(vault, pages=pages, to_project="meadow")
 
+    summary = proposed["summary"]
+    assert [row["page"] for row in summary["too_many_linking_pages"]["shown"]] == [crowded]
+    assert summary["refused"]["count"] == 0, "a crowded page is not a refusal of the person's choice"
     plan = curation.CurationStore(vault).load_plan(proposed["run_id"])
-    chunks = [step["args"]["referrers"] for step in plan["steps"] if step["kind"] == curation.REPOINT_STEP_KIND]
-    assert len(chunks) > 1 and all(1 <= len(chunk) <= 2 for chunk in chunks)
-    named = [rel for chunk in chunks for rel in chunk]
-    assert len(named) == len(set(named)) and set(named) == linking
-    links_of = {
-        rel: {link.group(1).strip() for link in find_body_wikilinks(before[rel].decode("utf-8"))}
-        for rel in linking
+    moves = {
+        step["args"]["old_path"]: binding
+        for step, binding in zip(plan["steps"], plan["binding_manifest"], strict=True)
+        if step["kind"] == "move"
     }
-    for step, binding in zip(plan["steps"], plan["binding_manifest"], strict=True):
-        if step["kind"] == curation.REPOINT_STEP_KIND:
-            used = set().union(*(links_of[rel] for rel in step["args"]["referrers"]))
-            assert {old for old, _new in binding["prepared"]["moves"]} == {
-                rel for rel in pages if _link(rel).strip("[]") in used
-            }, "a step seals only the moves its own referring pages link to"
+    assert set(moves) == set(pages) - {crowded}
+    for old, binding in moves.items():
+        named = {row["path"] for row in binding["prepared"]["linking"]}
+        assert 1 <= len(named) <= 3
+        assert named == {
+            rel for rel in linking if _link(old) in before[rel].decode("utf-8")
+        }, "a move step names only the pages that link to its own page"
     assert _apply_to_the_end(vault, proposed)["phase"] == "completed"
-    assert not _links_everywhere(vault) & old_links, "a link still names an old path"
+    assert (vault / crowded).read_bytes() == before[crowded]
+    gone = {_link(rel).strip("[]") for rel in moves}
+    assert not _links_everywhere(vault) & gone, "a link still names an old path"
 
     undo = _maintain(vault, "propose-compensation", run_id=proposed["run_id"])
-    undo_plan = curation.CompensationStore(vault, proposed["run_id"], undo["plan_id"]).load_plan(proposed["run_id"])
-    unrepoints = [step for step in undo_plan["steps"] if step["kind"] == curation.UNREPOINT_STEP_KIND]
-    assert len(unrepoints) == len(chunks)
-    assert all(len(step["args"]["repoint"]["pages"]) <= 2 for step in unrepoints)
     undone = _maintain(
         vault,
         "apply-compensation",
@@ -585,7 +603,6 @@ def test_a_proposal_that_runs_short_goes_on_from_its_prepared_steps_to_the_same_
     It catches a call that stops without keeping its steps, a later call that prepares them again,
     a call that never stops, and a plan sealed in parts that differs from the one sealed at once.
     """
-    monkeypatch.setattr(relocate, "REFERRERS_PER_STEP", 2)
     built = _relocation_vault(vault)
     pages: list[str] = built["pages"][:6]  # type: ignore[index]
     window = _StepWindow(monkeypatch, steps=2)
@@ -611,15 +628,15 @@ def test_a_proposal_that_runs_short_goes_on_from_its_prepared_steps_to_the_same_
     assert at_once["run_id"] == result["run_id"]
 
 
-def test_a_page_that_changes_after_its_step_was_kept_refuses_the_seal(
+def test_a_page_that_changes_after_its_step_was_kept_is_sealed_and_moves_with_the_change(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A step kept from an earlier call, sealed against bytes its page no longer holds.
+    """A step kept from an earlier call, whose page another session saved before the seal.
 
-    It catches a kept step that reaches the seal after its page changed, and a refused proposal
-    whose stale steps the next call keeps.
+    A relocation's move seals no hash of its page and checks the page when its step runs (D9), so
+    the save is part of what the step reads. It catches a seal that refuses an ordinary save, which
+    made a busy vault stop every relocation, and a move that lands bytes without the save.
     """
-    monkeypatch.setattr(relocate, "REFERRERS_PER_STEP", 2)
     built = _relocation_vault(vault)
     pages: list[str] = built["pages"][:6]  # type: ignore[index]
     window = _StepWindow(monkeypatch, steps=2)
@@ -629,15 +646,13 @@ def test_a_page_that_changes_after_its_step_was_kept_refuses_the_seal(
     first.write_text(first.read_text(encoding="utf-8") + f"\n{added}\n", encoding="utf-8")
     window.steps = math.inf
 
-    with pytest.raises(curation.CurationError) as refused:
-        propose_relocation(vault, pages=pages, to_project="meadow")
-    assert refused.value.code == "CURATION_BINDING_STALE"
-    resealed = propose_relocation(vault, pages=pages, to_project="meadow")
+    sealed = propose_relocation(vault, pages=pages, to_project="meadow")
 
-    assert resealed["sealed"] is True
-    assert _apply_to_the_end(vault, resealed)["phase"] == "completed"
-    moves = _all_moves(vault, resealed["run_id"])
+    assert sealed["sealed"] is True
+    assert _apply_to_the_end(vault, sealed)["phase"] == "completed"
+    moves = _all_moves(vault, sealed["run_id"])
     landed = next(move["to"] for move in moves if move["from"] == pages[0])
+    assert not first.exists()
     assert added in (vault / landed).read_text(encoding="utf-8")
 
 
@@ -684,7 +699,8 @@ def test_a_kept_preparation_goes_on_only_for_a_caller_under_the_same_ceiling(
         own = propose_relocation(vault, pages=[plan])
     assert own["summary"]["referrers_rewritten"] == 1
 
-    window = _StepWindow(monkeypatch, steps=2)
+    # The plan holds one move, which rewrites its own links: the window closes after it.
+    window = _StepWindow(monkeypatch, steps=1)
     with request_scope(owner_principal(surface="mcp")):
         paused = _maintain(vault, "relocate", pages=[plan])
     assert paused["phase"] == "preparing"

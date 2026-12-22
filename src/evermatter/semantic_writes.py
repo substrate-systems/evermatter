@@ -147,6 +147,24 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
     that keeps its basename resolves as before and keeps its bytes, so a page
     holding only such links is neither rewritten nor, when append-only, refused.
     """
+    spans = link_rewrites_for_move(text, old_rel, new_rel)
+    if not spans:
+        return text, 0
+    pieces: list[str] = []
+    kept = 0
+    for start, end, rewritten in spans:
+        pieces += (text[kept:start], rewritten)
+        kept = end
+    pieces.append(text[kept:])
+    return "".join(pieces), len(spans)
+
+
+def link_rewrites_for_move(text: str, old_rel: str, new_rel: str) -> list[tuple[int, int, str]]:
+    """Each link whose bytes a move of `old_rel` to `new_rel` changes: its span and its new text.
+
+    `rewrite_wikilinks_for_move` applies exactly these; a relocation seals them for an append-only
+    page (its span digest), so a step can prove it changes that page only there.
+    """
     old_no_ext = obsidian_links.without_suffix(old_rel)
     # The extensionless original stays distinct from a companion ending in .md.md.
     new_text = obsidian_links.page_text(new_rel)
@@ -159,12 +177,10 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
         # Each target this move rewrites ends in the old basename, so a text without it holds none.
         # A batch asks this of every referring page for every move, and the link grammar below
         # costs more than this check.
-        return text, 0
+        return []
     new_basename = new_text.rsplit("/", 1)[-1]
     renamed = obsidian_links.without_suffix(new_rel).rsplit("/", 1)[-1] != old_basename
-    changed = 0
-    pieces: list[str] = []
-    kept = 0
+    spans: list[tuple[int, int, str]] = []
     for start, end in vault.rewritable_link_ranges(text):
         # A link's target holds no `|`, so the first one starts its alias.
         target, bar, label = text[start + 2 : end - 2].partition("|")
@@ -186,11 +202,8 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
             continue
         rewritten = f"[[{replacement}{anchor_suffix}{alias}]]"
         if rewritten != text[start:end]:
-            changed += 1
-            pieces += (text[kept:start], rewritten)
-            kept = end
-    pieces.append(text[kept:])
-    return "".join(pieces), changed
+            spans.append((start, end, rewritten))
+    return spans
 
 
 def _bounded_feedback_text(value: str, truncation: dict[str, int]) -> str:

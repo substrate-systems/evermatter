@@ -673,6 +673,16 @@ class ReferrerProof:
         Sequence[InboundLink], Sequence[str], Sequence[InboundRewrite],
         Callable[[str], bool] | None, Callable[[str], bool], bool,
     ], Callable[[], None]]
+    #: The caller's guarded read of the moved page and of each linking page, so the move commits
+    #: against the bytes its caller read and checked (curation's move step); None reads afresh.
+    read_text: Callable[[Path, Path], tuple[str, PathGuard]] | None = None
+    #: Called with the moved page's read text and its moved bytes once every write is planned and
+    #: before anything commits, in both vault modes: curation writes its intent record there.
+    before_commit: Callable[[str, str], None] | None = None
+    #: Called with a linking page's path and read text before the move plans its rewrite, and
+    #: returns the text to rewrite from: an undo puts a link's recorded form back there, so an
+    #: append-only page's write and its proof cover the restored form.
+    restore_link_forms: Callable[[str, str], str] | None = None
 
 
 #: The outcome a move preview gives each referrer; the command-surface specification fixes the set.
@@ -714,10 +724,15 @@ def plan_inbound_rewrites(
     undo: bool = False,
     check: Callable[[], None] | None = None,
     resolver_factory: Callable[[], WikilinkResolver] | None = None,
+    read_text: Callable[[Path, Path], tuple[str, PathGuard]] | None = None,
+    restore_link_forms: Callable[[str, str], str] | None = None,
+    pointer_record_revert: bool = True,
 ) -> list[InboundRewrite]:
     return list(iter_inbound_rewrites(
         vault_root, old_rel, new_rel, inbound, moved_text=moved_text, named_in=named_in,
         paired=paired, undo=undo, check=check, resolver_factory=resolver_factory,
+        read_text=read_text, restore_link_forms=restore_link_forms,
+        pointer_record_revert=pointer_record_revert,
     ))
 
 
@@ -734,6 +749,8 @@ def iter_inbound_rewrites(
     check: Callable[[], None] | None = None,
     resolver_factory: Callable[[], WikilinkResolver] | None = None,
     read_text: Callable[[Path, Path], tuple[str, PathGuard]] | None = None,
+    restore_link_forms: Callable[[str, str], str] | None = None,
+    pointer_record_revert: bool = True,
 ) -> Iterator[InboundRewrite]:
     """Rewrite each page `inbound` or `named_in` names, in path order, without writing it.
 
@@ -746,6 +763,8 @@ def iter_inbound_rewrites(
     follow the move when they name a page with an `exomem_id`, and its registry pointer fields
     may change. An `undo` returns each append-only page to the before bytes of the record
     that the move it undoes left on it, and refuses one that move did not change.
+    `pointer_record_revert=False` keeps that record out of an undo: each page is rewritten as a
+    move rewrites it, from `restore_link_forms`, which gets each read page's text first.
     """
     from . import page_fields, pointer_write
 
@@ -808,6 +827,9 @@ def iter_inbound_rewrites(
             yield InboundRewrite(rel, abs_file, in_append_only_tree(rel), 0, text, guard, kept=True)
             continue
         new_text, n_changed = text, 0
+        if restore_link_forms is not None:
+            new_text = restore_link_forms(rel, text)
+            n_changed = int(new_text != text)
         relinked: list[str] = []
         for before, after in targets.items():
             if before in withheld:
@@ -841,12 +863,12 @@ def iter_inbound_rewrites(
         elif append_tree is not None and n_changed:
             record = None
             try:
-                if undo:
+                if undo and pointer_record_revert:
                     if restore is None:
                         restore = _undo_records(vault_root, old_rel)
                     if rel in restore:
                         record = pointer_write.load_record(vault_root, restore[rel])
-                if undo and record is None:
+                if undo and pointer_record_revert and record is None:
                     raise pointer_write.PointerWriteError(
                         "POINTER_RECORD_UNKNOWN",
                         f"undoing the move would change {rel} in append-only {append_tree}/, "
@@ -938,6 +960,7 @@ def move_file(
     _exact_content: bool = False,
     _caller_judges_contract: bool = False,
     fields: Mapping[str, Any] | None = None,
+    pointer_record_revert: bool = True,
 ) -> MoveFileResult | MoveFileValidation:
     """Relocate a file; see `_move_file_local`.
 
@@ -963,6 +986,8 @@ def move_file(
     `_caller_judges_contract` leaves a validation's contract to its caller, which judges the move
     from another state: curation's inverse move, from what the plan's earlier steps leave
     (`semantic_writes.ProjectedMoves`). Its commit judges the vault as it is then.
+    `pointer_record_revert=False` keeps an undo's lineage rule but rewrites each append-only
+    referrer as a move does, not from the record the undone move left (`_undo_records`).
     """
     manager = writer_lease.active_manager()
     validate_only = validate_only or preview
@@ -975,7 +1000,7 @@ def move_file(
         if not (validate_only and store_targets.owns_any(vault_root, files=(old_path, new_path))):
             mutation_context.enter_context(boundary(vault_root, operation="move_file"))
         try:
-            return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields)
+            return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields, pointer_record_revert=pointer_record_revert)
         except originals.RetirementUnconfirmed as error:
             raise MoveFileError(code=error.code, reason=error.reason) from error
 
@@ -1300,6 +1325,7 @@ def _move_file_local(
     _exact_content: bool = False,
     _caller_judges_contract: bool = False,
     fields: Mapping[str, Any] | None = None,
+    pointer_record_revert: bool = True,
 ) -> MoveFileResult | MoveFileValidation:
     """Relocate a file, optionally rewriting wikilinks that point at it.
 
@@ -1797,9 +1823,14 @@ def _move_file_local(
     moved_prelineage: str | None = None
     moved_text: str | None = None
     source_changes = 0
+    page_reader = (
+        _referrer_proof.read_text
+        if _referrer_proof is not None and _referrer_proof.read_text is not None
+        else read_guarded_text
+    )
     if markdown_move:
         try:
-            source, source_guard = read_guarded_text(vault_root, old_abs)
+            source, source_guard = page_reader(vault_root, old_abs)
         except PathGuardError as error:
             raise MoveFileError(code=error.code, reason=error.reason) from error
         except ContentHashMismatchError as error:
@@ -1849,7 +1880,7 @@ def _move_file_local(
     elif old_rel.lower().endswith(".md"):
         # A move that is not Markdown-to-Markdown renames the current bytes unchanged.
         try:
-            moved_text, _unchanged_guard = read_guarded_text(vault_root, old_abs)
+            moved_text, _unchanged_guard = page_reader(vault_root, old_abs)
         except UnicodeDecodeError:
             moved_text = None
         except PathGuardError as error:
@@ -1863,6 +1894,11 @@ def _move_file_local(
         plans = plan_inbound_rewrites(
             vault_root, old_rel, new_rel, inbound, moved_text=moved_text, named_in=named_in,
             paired=paired_binary, undo=undo_lineage,
+            read_text=_referrer_proof.read_text if _referrer_proof is not None else None,
+            restore_link_forms=(
+                _referrer_proof.restore_link_forms if _referrer_proof is not None else None
+            ),
+            pointer_record_revert=pointer_record_revert,
         ) if inbound or named_in else []
         if _referrer_proof is not None:
             recheck_referrers = _referrer_proof.verify(
@@ -2325,6 +2361,8 @@ def _move_file_local(
                     raise
                 rename_attempted = False
                 try:
+                    if _referrer_proof is not None and _referrer_proof.before_commit is not None:
+                        _referrer_proof.before_commit(source, moved_source)
                     if _stage is not None:
                         _stage("before-rename")
                     if recheck_referrers is not None:
@@ -2490,6 +2528,8 @@ def _move_file_local(
                         **relocation.expect(),
                     },
                 )
+                if _referrer_proof is not None and _referrer_proof.before_commit is not None:
+                    _referrer_proof.before_commit(source, moved_source)
                 # The moved page is the move's one piece of work; its link rewrites earn nothing.
                 with working_set_heat.primary_paths((new_rel,)):
                     left = _commit_in_store(
