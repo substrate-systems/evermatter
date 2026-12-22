@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from lifecycle_fixtures import PLANNING_PATH, seed_vault
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item
 from test_collection_store_writer import create, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
@@ -32,7 +33,7 @@ from test_write_intake import managers as managers  # noqa: F401 - the fixture, 
 from test_write_intake_notice import _notice_for, _wait_for_recorded_call
 from test_write_intake_redeem import _kept_record, _prepare_record_intake
 from test_write_intake_settle import _unknown_remember
-from test_write_no_loss import _command, _mcp_call
+from test_write_no_loss import _command, _mcp, _mcp_call
 
 from evermatter import (
     commands,
@@ -73,6 +74,88 @@ def test_a_later_record_with_the_same_natural_key_supersedes_the_kept_one(
 
     assert saved["outcome"] == "committed"
     assert _kept_rows(vault) == [("kept", superseded, 1)]
+
+
+_PAGE_TEXT = "The ladder leans on the shed."
+
+
+def _refused(mcp, tool: str, call: dict) -> str:
+    """The ref under which a refused call's input is kept."""
+    error = _mcp_call(mcp, tool, call)["error"]
+    return error["kept"]["ref"]
+
+
+def _open_kept(vault: Path) -> int:
+    return sum(state == "kept" and not superseded for state, superseded, _input in _kept_rows(vault))
+
+
+@pytest.mark.parametrize(("landed", "still_open"), [
+    ({"old_text": _PAGE_TEXT, "new_text": "Tamlin borrowed the ladder.\nIt comes back on Friday."}, 0),
+    ({"old_text": _PAGE_TEXT, "new_text": "The ladder leans on the fence."}, 1),
+], ids=["with-its-text", "another-edit"])
+def test_a_landed_page_edit_replaces_a_refused_one_only_when_it_carries_its_text(
+    vault: Path, monkeypatch, landed: dict, still_open: int,
+) -> None:
+    """Defect: a refused edit of a page stayed in the save notice after its corrected retry landed, because an edit
+    has several routes and its row kept no target. An edit with other text must leave the refused one listed."""
+    mcp = _mcp(monkeypatch)
+    created = _mcp_call(mcp, "create_note", {
+        "title": "Ladder", "content": f"# Ladder\n\n## Observations\n\n- [finding] {_PAGE_TEXT} #shed\n",
+        "unlinked_reason": "a page of its own"})
+    assert "error" not in created, created
+    edit = {"note": "Ladder", "action": "replace_text", "why": "it was lent", "unlinked_reason": "a page of its own"}
+    _refused(mcp, "edit_note", {**edit, "old_text": "No such line.", "new_text": "Tamlin borrowed the ladder."})
+    assert _open_kept(vault) == 1
+
+    saved = _mcp_call(mcp, "edit_note", {**edit, **landed})
+
+    assert "error" not in saved, saved
+    assert _open_kept(vault) == still_open
+
+
+@pytest.mark.parametrize(("landed", "still_open"), [
+    ({"status": "cancelled"}, 0),
+    ({"changes": {"status": "cancelled", "title": "Return both ladders"}}, 0),
+    ({"changes": {"title": "Return both ladders"}}, 1),
+], ids=["corrected-status", "corrected-among-changes", "another-edit"])
+def test_a_landed_plan_edit_replaces_a_refused_one_only_when_it_sets_its_fields(
+    vault: Path, monkeypatch, landed: dict, still_open: int,
+) -> None:
+    """Defect: a refused status move stayed in the save notice after the corrected move landed."""
+    mcp = _mcp(monkeypatch)
+    seed_vault(vault)
+    added = _mcp_call(mcp, "add_plan_item", {
+        "collection": PLANNING_PATH, "item": {"title": "Return the ladder"}, "why": "keep it"})
+    move = {"collection": PLANNING_PATH, "plan_item": added["id"], "why": "it is not needed"}
+    _refused(mcp, "edit_plan_item", {**move, "status": "dropped-off"})
+    assert _open_kept(vault) == 1
+
+    saved = _mcp_call(mcp, "edit_plan_item", {**move, **landed})
+
+    assert "error" not in saved, saved
+    assert _open_kept(vault) == still_open
+
+
+@pytest.mark.parametrize(("item", "still_open"), [
+    ({"tool": "Ladder", "lent_on": "2026-03-01", "to": "Tamlin"}, 0),
+    ({"tool": "Ladder", "lent_on": "2026-03-01"}, 1),
+    ({"tool": "Saw", "lent_on": "2026-03-01", "to": "Tamlin"}, 1),
+], ids=["all-fields", "a-field-left-out", "another-row"])
+def test_a_landed_first_row_replaces_the_refused_add_that_would_have_started_its_collection(
+    vault: Path, monkeypatch, item: dict, still_open: int,
+) -> None:
+    """Defect: a refused add with `new_collection` stayed in the save notice after its corrected retry started the
+    collection, because no collection id existed when it was refused."""
+    mcp = _mcp(monkeypatch)
+    add = {"collection": "Lent tools", "why": "it was lent", "new_collection": {"natural_key": ["tool", "lent_on"]}}
+    _refused(mcp, "add_record", {
+        **add, "item": {"tool": "Ladder", "lent_on": "2026-03-01", "to": "Tamlin"}, "effective_at": "not a date"})
+    assert _open_kept(vault) == 1
+
+    saved = _mcp_call(mcp, "add_record", {**add, "item": item})
+
+    assert "error" not in saved, saved
+    assert _open_kept(vault) == still_open
 
 
 def test_an_exact_resend_also_supersedes_other_kept_input_for_its_target(vault: Path) -> None:

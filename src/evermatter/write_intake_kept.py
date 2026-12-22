@@ -1128,8 +1128,14 @@ def _leaf_of(
     from .public_tools import TOOLS
 
     surface = TOOLS.get(tool or "")
-    route = None if surface is None else surface.selected_route(arguments)
-    if route is None or route.command != command:
+    if surface is None:
+        return None
+    route = surface.selected_route(arguments)
+    if route is None:
+        # The implied wire values fit more than one route, so the tool's own translation decides.
+        reached, translated = _translated(surface, arguments)
+        return translated if reached == command else None
+    if route.command != command:
         return None
     bag = arguments.get(route.bag) if route.bag else None
     if isinstance(bag, Mapping):
@@ -1141,6 +1147,19 @@ def _leaf_of(
         supplied = {name: value for name, value in bag.items() if name not in route.derived}
         return {**supplied, **spelled}
     return surface.leaf_spelling(route, arguments)
+
+
+def _translated(surface: Any, arguments: Mapping[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+    """The grouped command and fields that a tool's own translation gives a stored call, or Nones where it refuses it.
+
+    The translation is pure and reads no page. A refused call reaches it unvalidated, so it may fail anywhere.
+    """
+    from . import public_surface
+
+    try:
+        return surface.translate(dict(arguments), public_surface._CONTEXT)  # noqa: SLF001 - the surface's own translation context
+    except Exception:  # noqa: BLE001 - a call that the tool cannot read has no clear route
+        return None, None
 
 
 def _written_key(vault_root: Path, attempt: Attempt,
@@ -1179,7 +1198,8 @@ def _written_key(vault_root: Path, attempt: Attempt,
             if custody.binding == "relation_review":
                 proof = write_intake_relation.recorded(vault_root, leaf, dead_claim=attempt.claim_key is not None)
                 return write_intake_target.key(vault_root, custody, leaf, proof), proof, None
-            target = write_intake_target.key(vault_root, custody, leaf, for_resend=True)
+            target = (write_intake_target.key(vault_root, custody, leaf, for_resend=True)
+                      or write_intake_target.first_row_key(custody, leaf))
             if custody.binding is not None:
                 resolved, guard = write_intake_guard.bound_recorded(
                     vault_root, custody, leaf, dead_claim=attempt.claim_key is not None,
@@ -1540,6 +1560,53 @@ def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: 
     ]
 
 
+def _replaced(conn: sqlite3.Connection, same_target: str, values: tuple[Any, ...], own_call: tuple[str, str],
+              custody: Any, leaf: Mapping[str, Any]) -> tuple[bool, list[str]]:
+    """Whether the landed save `leaf` replaces an open kept row of its target, and the ids of the rows it does not.
+
+    A row of the same call is replaced. So is another call's row, as decision 15 says, unless its target proves
+    nothing about its content (`write_intake_carried`): then the landed save must carry that content.
+    """
+    replaces, missing = False, []
+    # The read before the write also opens a store that no kept write has given the late columns yet.
+    present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+    own_digest = "resend_digest" if "resend_digest" in present else "NULL AS resend_digest"
+    for row in conn.execute(
+        f"SELECT id, command, argument_digest, {own_digest}, argument_form, surface, target_collection "
+        f"FROM intake INDEXED BY intake_kept_target WHERE {same_target}", values,
+    ).fetchall():
+        if row["command"] == own_call[0] and own_call[1] in (row["argument_digest"], row["resend_digest"]):
+            replaces = True
+        elif _target_proves_replacement(conn, row, custody, leaf):
+            replaces = True
+        else:
+            missing.append(row["id"])
+    return replaces, missing
+
+
+def _target_proves_replacement(conn: sqlite3.Connection, row: sqlite3.Row, custody: Any, leaf: Mapping[str, Any]) -> bool:
+    """Whether a landed save of the row's target replaces the row, by its target alone or by its content too.
+
+    The content decides for an add that starts its own collection, and for a tool whose stored calls name no route by
+    themselves (`_translated`): `edit_note`, `edit_plan_item`.
+    """
+    from . import commands, write_intake_carried, write_intake_target
+    from .command_surface import resolve_command
+    from .public_tools import TOOLS
+
+    tool = (json.loads(row["surface"]) if row["surface"] else {}).get("tool") if row["argument_form"] == "wire" else None
+    stored = conn.execute("SELECT arguments FROM intake WHERE id = ?", (row["id"],)).fetchone()["arguments"]
+    arguments = json.loads(stored) if stored is not None else {}
+    if not row["target_collection"].startswith(write_intake_target.FIRST_ROW) and (
+        tool not in TOOLS or TOOLS[tool].selected_route(arguments) is not None
+    ):
+        return True
+    kept_leaf = _leaf_of(row["command"], arguments, row["argument_form"] or "leaf", tool)
+    command = resolve_command(row["command"], commands.product_commands_for("mcp"))
+    kept_custody = None if kept_leaf is None or command is None else commands.save_custody(command, kept_leaf)
+    return kept_custody is not None and write_intake_carried.carries(custody, leaf, kept_custody, kept_leaf)
+
+
 def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                    result: Mapping[str, Any] | None,
                    context: dict[str, Any] | None = None) -> str | None:
@@ -1563,7 +1630,12 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     target = None if custody is None else write_intake_target.key(vault_root, custody, leaf, result, for_resend=True)
     same_target = ("target_collection = ? AND target_item = ? AND state IN (?, ?) AND scope = ? "
                    f"AND superseded_at IS NULL AND kept_custody = 1 AND {_resendable_target_sql()} = 1")
-    target_values = (*(target or ("", "")), KEPT, write_intake.FAILED, captured.scope)
+    own_call = (captured.command, argument_digest)
+    first_row = None if custody is None else write_intake_target.first_row_key(custody, leaf)
+    target_values, first_row_values = (
+        None if found_key is None or found_key[1] is None else (*found_key, KEPT, write_intake.FAILED, captured.scope)
+        for found_key in (target, first_row)
+    )
     answered = (f"target_collection = ? AND target_item = ? AND scope = ? AND later_save_at IS NULL "
                 f"AND {_answerable_failure_sql()}")
     answered_values = (*(target or ("", "")), captured.scope)
@@ -1586,10 +1658,8 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                     f"SELECT 1 FROM intake INDEXED BY {FAILED_TARGET_INDEX} WHERE {queued_unknown} LIMIT 1",
                     target).fetchone() is not None
             )
-            superseding = keyed and conn.execute(
-                f"SELECT 1 FROM intake INDEXED BY intake_kept_target WHERE {same_target} LIMIT 1",
-                target_values,
-            ).fetchone() is not None
+            replacing = [values for values in (target_values, first_row_values)
+                         if values is not None and _replaced(conn, same_target, values, own_call, custody, leaf)[0]]
             # A local owner has no registration: only its own scope.
             failed = _failed_by_call(conn, leaf, captured.command, captured.scope,
                                      write_intake_access.registration_range(captured.scope))
@@ -1612,7 +1682,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     if context is not None:
         rows = [row["id"] for row in found] + [row for row, _scope, _unknown in failed]
         context["intake_ids"] = tuple(rows)
-    if not found and not superseding and not failed and not answering and not marking:
+    if not found and not replacing and not failed and not answering and not marking:
         return None
     pins: tuple[str, ...] = ()
     closed_unknown = False
@@ -1628,7 +1698,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             if changed:
                 pins += write_intake_pins.drop(conn, row["id"])
                 closed_unknown = closed_unknown or bool(row["unresolved"])
-        if superseding:
+        for replaced_values in replacing:
             # A superseded row is `kept`: a `not_landed` row leaves the failed saves with it, and
             # its redeem and owner review read it as every superseded row. The row the resend's own
             # call belongs to is marked so `read` can say it was replaced rather than lost; a row
@@ -1639,13 +1709,14 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                 "updated_at = ?, "
                 "outcome = json_set(COALESCE(outcome, '{}'), '$.settled_by_resend', json('true')) "
                 f"WHERE {same_target} AND command = ? AND (resend_digest = ? OR argument_digest = ?)",
-                (now, KEPT, now, *target_values, captured.command, argument_digest, argument_digest),
+                (now, KEPT, now, *replaced_values, captured.command, argument_digest, argument_digest),
             )
             # The own call's rows are superseded already, so `same_target` leaves them out here.
+            _any, missing = _replaced(conn, same_target, replaced_values, own_call, custody, leaf)
             conn.execute(
                 "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
-                f"updated_at = ? WHERE {same_target}",
-                (now, KEPT, now, *target_values),
+                f"updated_at = ? WHERE {same_target} AND id NOT IN ({', '.join('?' for _id in missing)})",
+                (now, KEPT, now, *replaced_values, *missing),
             )
         if failed:
             # The same call has landed, so its failure is closed. A row that another process dismissed or settled
