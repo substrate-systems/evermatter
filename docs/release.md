@@ -30,11 +30,10 @@ After `1.0.0`, use standard SemVer:
 
 ## Pre-release checks
 
-Run from the repo root:
+CI's Full tier runs the whole test suite. Run the rest from the repo root:
 
 ```bash
 uv sync
-uv run python -m pytest -q
 uvx ruff check .
 source infra/tool-versions.env && node scripts/openspec_strict_gate.mjs -- npm exec --yes @fission-ai/openspec@$OPENSPEC_VERSION --
 uv run evermatter demo --json

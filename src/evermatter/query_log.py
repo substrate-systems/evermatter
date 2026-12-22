@@ -39,7 +39,9 @@ import json
 import logging
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +99,20 @@ def _target(default_path: Path, filename: str) -> Path:
     if env:
         return Path(env) / filename
     return default_path
+
+
+#: Set while a find call runs only to count what another search left out: its hits are shown to nobody.
+_UNLOGGED: ContextVar[bool] = ContextVar("evermatter_query_log_unlogged", default=False)
+
+
+@contextmanager
+def unlogged() -> Iterator[None]:
+    """Keep the find calls made inside out of the query log, for an internal probe whose hits nobody sees."""
+    token = _UNLOGGED.set(True)
+    try:
+        yield
+    finally:
+        _UNLOGGED.reset(token)
 
 
 def _disabled() -> bool:
@@ -200,7 +216,7 @@ def log_find_call(
     diagnostics) carries total/cache/per-stage milliseconds ONLY — the
     paths-and-signals-never-content rule above applies to it too.
     """
-    if _disabled():
+    if _disabled() or _UNLOGGED.get():
         return
     try:
         top_k = []

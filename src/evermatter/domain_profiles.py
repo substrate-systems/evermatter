@@ -239,11 +239,14 @@ class Reading:
             if not scored:
                 return {"route": chosen.route, "floor": chosen.floor}
             return {"route": chosen.route, "score": round(chosen.score, 3), "floor": chosen.floor}
-        if domain in self.subjects or domain in self.cut_subjects:
+        if domain in self.subjects:
             return {"route": "subject"}
+        # Before a cut subject: a subject domain the subject cap cut is in the block only as an ancestor, if at all.
         for touched in self.touched:
             if domain in self.taxonomy.domain_ancestors(touched):
                 return {"route": "ancestor", "of": touched}
+        if domain in self.cut_subjects:
+            return {"route": "subject"}
         return None
 
 

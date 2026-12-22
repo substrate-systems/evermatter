@@ -14,6 +14,10 @@ Read `CONTRIBUTING.md` before committing: use the pinned project-local uv writer
 
 `ci.yml` runs one fast tier per pull request: the integration jobs plus the pull request's own changed test modules and the repository-wide guard modules in `tests/pr_guard_modules.txt` (core on py3.11 and py3.13, harness on py3.11), without the core and harness shards. Every push to `main` runs all those shards on py3.11, and the Full tier runs on `main`, on schedule, for release evidence and on manual dispatch. Hosted runners are a shared finite pool and the queue is saturated; one Full run costs an estimated 490 runner-minutes across about 92 jobs (815 across 148 before the latency suites moved, measured 2026-11-15 to 2026-11-22). Latency measurements run nightly in `latency-measurements.yml` and do not gate releases. `ci.yml` refuses a Full dispatch on a feature branch. To prove a fix to a check that exists only in Full, fix forward on `main` and dispatch Full there. A failure that only the shards on `main` or the Full tier catch is fixed forward on `main`.
 
+## Local tests: one command, about two minutes
+
+Run `uv run python scripts/test_change.py` for a change, and `uv run python scripts/test_change.py <test ids>` for named tests. It picks the tests that the change is most likely to break, and does not wait for disk syncs, which are most of the wait of a plain `pytest` run. It is a quick answer, not merge evidence: CI and the merge queue run the rest. Never run the whole suite locally.
+
 ## Delegated worker tasks
 
 When using `scripts/codex_task.sh`, or receiving a `.task/TASK.md` worker brief, first read `docs/agent-guidance/workers.md`. Its scope, verification and no-push rules apply to those delegated workers. The current orchestrator owns integration; Codex and Claude can both hold that role. Ordinary inline work follows the shared task-routing rules.

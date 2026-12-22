@@ -341,6 +341,7 @@
     "too-long change/amend-no-nudge-bench-families/epistemic-state-bench :: Emergence budget constants are calibrated once, then frozen and versioned",
     "too-long change/amend-no-nudge-bench-families/epistemic-state-bench :: No-nudge scenario families f20–f26",
     "too-long change/amend-no-nudge-bench-families/epistemic-state-bench :: Sequence-2 families are expected red and withheld until acknowledgment",
+    "too-long change/apply-standing-decisions-before-asking/guided-setup :: Setup offers the learning instruction",
     "too-long change/automate-cell-storage-deletion/cloud-cell-storage-deletion :: The key watcher computes each cell's watch window",
     "too-long change/automate-cell-storage-deletion/cloud-cell-storage-deletion :: The key watcher raises an anomaly alert for a stalled or early deletion",
     "too-long change/automate-cell-storage-deletion/cloud-cell-storage-deletion :: The media edge hides a deleted cell's media after the grace",
