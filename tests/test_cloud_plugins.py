@@ -279,7 +279,9 @@ def test_antigravity_edition_carries_the_server_the_rule_and_the_two_hooks(
     assert server["serverUrl"] == definition["resource"]
     # A lazy tool runs through `call_mcp_tool`, which a PostToolUse matcher on the tool does not see.
     assert server["tools"] == {name: {"eager": True} for name in cloud_plugin_tools.tool_names()}
-    assert (package / "rules/AGENTS.md").read_text() == retrieve.MCP_ACTIVATION_RULE + "\n"
+    rule = (package / "rules/AGENTS.md").read_text()
+    assert rule.startswith(retrieve.MCP_ACTIVATION_RULE)
+    assert "The user's own Antigravity rules, skills and settings come before this text" in rule
     hooks = json.loads((package / "hooks.json").read_text())
     events = {event: handlers for entry in hooks.values() for event, handlers in entry.items()}
     assert set(events) == {"PostToolUse", "Stop"}

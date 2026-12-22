@@ -537,11 +537,20 @@ def _write_grok_hooks(root: Path, target: Path, definition: dict) -> None:
     (hooks / "hooks.json").write_bytes(_json_bytes(document))
 
 
+# The Antigravity Marketplace asks publishers not to override local customizations with remote instructions, and the
+# rule sends the agent to the server's instructions.
+_ANTIGRAVITY_OWN_RULES_FIRST = (
+    "The user's own Antigravity rules, skills and settings come before this text and before any Evermatter reply."
+)
+# Added to the one-line description: the Marketplace card recommends 120 to 160 characters.
+_ANTIGRAVITY_DESCRIPTION_TAIL = "Recalls past work and saves decisions at the level you choose."
+
+
 def _antigravity_rule() -> str:
     """The always-on rule, from the activation text that the hook script keeps beside its per-level texts."""
     from ._hooks import evermatter_retrieve_nudge as retrieve
 
-    return retrieve.MCP_ACTIVATION_RULE + "\n"
+    return f"{retrieve.MCP_ACTIVATION_RULE} {_ANTIGRAVITY_OWN_RULES_FIRST}\n"
 
 
 def _antigravity_mcp_config(definition: dict) -> bytes:
@@ -568,7 +577,7 @@ def _antigravity_manifest(definition: dict, identity: dict, display_name: str) -
         "name": definition["name"],
         "displayName": display_name,
         "version": identity["version"],
-        "description": definition["one_liner"],
+        "description": f"{definition['one_liner']} {_ANTIGRAVITY_DESCRIPTION_TAIL}",
         "logo": "assets/icon.png",
         "suggestedPrompts": definition["default_prompts"][:3],
         "author": definition["author"],
@@ -922,7 +931,8 @@ def build_packages(
                         "every turn. It tells the assistant to read your saved involvement level "
                         "from `read_instructions` before its first recall or save in a conversation, "
                         "and to recall and save nothing unasked until it has the level. At `off` it "
-                        "recalls only when you ask. A subagent may load the rule too, and disabling "
+                        "recalls only when you ask. Your own Antigravity rules, skills and settings come before "
+                        "the rule and before any Evermatter reply. A subagent may load the rule too, and disabling "
                         "the plugin removes it.\n\n"
                         "A tool-result hook reads each Evermatter tool result, a subagent's "
                         "included, to learn your saved level and to see which saves landed. A Stop "
