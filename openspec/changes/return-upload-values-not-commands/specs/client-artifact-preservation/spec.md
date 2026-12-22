@@ -77,7 +77,7 @@ An upload reply SHALL carry `send` with `url` and `ticket` and nothing else. It 
 
 ### Requirement: One packaged block sends every upload
 
-The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenced code block of a reference `.md`. The listed Claude edition ships that block as a script file and runs it in place. In every other edition, on first use, the skill SHALL tell the agent to copy the block from the plugin's own text into a private file and run it with arguments. The block SHALL send a file in one request or in tus 1.0.0 parts. It SHALL have no length cap. "The ticket picks the route" gives the order of the two.
+The skill package SHALL hold one fixed block in POSIX `sh` and `curl`. On first use the skill SHALL tell the agent to copy it from a reference `.md` into a private file and run it with arguments; the listed Claude edition ships it as a script file instead. The block SHALL send a file in one request or in tus 1.0.0 parts. It SHALL have no length cap. "The ticket picks the route" gives the order of the two.
 
 #### Scenario: A small file goes in one request
 
