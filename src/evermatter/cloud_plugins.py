@@ -61,6 +61,10 @@ _HOOK_LEVEL_UNKNOWN = (
 _HOOK_LEVEL_CHANGED = (
     "Earlier versions of this plugin did guess: with no level they acted at the one in this machine's "
     "Evermatter settings, or at `balanced`, so they could ask for a save after a commit or a push. "
+    "The hooks keep the level in the plugin's data folder, and refuse that folder when others can write to it "
+    "or to a folder above it, or when a symbolic link is on its path. They then never learn the level and never "
+    "ask for a save, and no message says so. To correct it, take that write access away, or give Claude Code a "
+    "configuration folder whose path holds no link. "
 )
 # A self-hosted server's own plugin keeps the resolution of a local install (`_write_hooks`).
 _HOOK_LEVEL_LOCAL = "Until then they use the level in this machine's Evermatter settings, or `balanced`. "

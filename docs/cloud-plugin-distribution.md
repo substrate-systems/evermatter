@@ -148,9 +148,19 @@ the person. The remedy is `chmod g-w,o-w <folder>` on each such folder on the pa
 (`plugins/data/<plugin>` in the Claude Code configuration folder). For another owner or an access list, correct
 that instead.
 
+A symbolic link on that path is refused as well, and so is a data folder that is itself a link, because a link
+could take the state to a folder that the hooks did not check. `chmod` does not help there: every part of the
+path must be a real folder. Claude Code gives its hooks the path below its configuration folder without
+resolving links. When that folder is a link, or sits below one, either replace the link with the real folder or
+start Claude Code with `CLAUDE_CONFIG_DIR` set to the resolved path. With that variable, Claude Code keeps its
+`.claude.json` in the configuration folder and does not use the one in the home folder, so what that file holds,
+such as the person's own MCP servers, does not carry over. When a link is below the configuration folder,
+replace it with a real folder.
+
 This is a change for `claude-hooks` and `claude-connector-hooks`. With no level seen yet, or one older than a
 day, their hooks acted at this machine's setting, else at `balanced`, and could ask for a save after a commit or
-a push.
+a push. Where the hooks refuse the data folder, that fallback was all they had, so those installs get no save ask
+until the folder is corrected.
 
 The Grok Build edition, `generated/grok`, uses the Claude plugin layout:
 `.claude-plugin/plugin.json`, `.mcp.json`, the skills and `hooks/hooks.json`. Its hooks run with

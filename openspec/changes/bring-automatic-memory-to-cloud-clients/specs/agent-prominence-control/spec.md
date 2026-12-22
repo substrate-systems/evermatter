@@ -92,6 +92,19 @@ The `PostToolUse` hook SHALL record each successful Evermatter write and episode
 - **WHEN** the result of an Evermatter write is an error, or a successful call whose text is a refusal
 - **THEN** the hook records no write
 
+### Requirement: Client hooks keep state only where no other account can write
+
+The hooks SHALL keep state only in a folder that no other account can write to, below folders that no other account can change. On Linux, group write by a private group, whose only member is the owner, SHALL be accepted. A shared group, write access for everyone, an access list that grants more, another owner of the folder and a symlink on the path SHALL be refused. A folder above with the sticky bit, such as `/tmp`, SHALL be accepted. The installer SHALL apply the same rule.
+
+#### Scenario: Folders that a client created for the owner's private group
+- **WHEN** a client created the plugin's data folder and the folders above it with group write, and the group's only member is the owner
+- **THEN** the tool-result hook stores the level there, in a state folder that only the owner can open
+
+#### Scenario: A folder that others can write to
+- **WHEN** the group of such a folder has another member, or everyone can write to it
+- **THEN** the hook stores nothing and reports no error to the client
+- **AND** a hook of a remote account keeps the level unknown
+
 ## MODIFIED Requirements
 
 ### Requirement: Hook-capable clients are told what their hooks read
