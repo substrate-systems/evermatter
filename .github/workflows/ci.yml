@@ -276,10 +276,14 @@ jobs:
       - name: Select the pull request's own test modules
         # The appended --changed-tests makes tests/conftest.py ignore every other module; the
         # tier and --ignore rules still apply to these, and exit 5 means none of them belongs to this job.
-        if: matrix.selection
+        if: matrix.selection && matrix.shard != 0
         env:
           CHANGED_TESTS: ${{ needs.scope.outputs.changed_tests }}
         run: echo "EXOMEM_CHANGED_TESTS=$CHANGED_TESTS" >> "$GITHUB_ENV"
+      - name: Choose the other tests that the change is likely to break
+        # HEAD is the pull request's merge commit and HEAD^1 its base.
+        if: matrix.shard == 0
+        run: python3 scripts/test_change.py --base HEAD^1 --ci "$RUNNER_TEMP/test-choice.json" >> "$GITHUB_ENV"
       - name: Run tests (core tier — BM25/keyword, server media extraction off)
         env: *core-test-env
         # Full runs replace the scratch snapshot with measured cases and upload it.
@@ -291,7 +295,8 @@ jobs:
         # On queue, main and Full runs, pytest-rerunfailures reruns a failed test once in the same worker
         # (first run attempt only), so a flake costs seconds instead of a whole-job rerun. --dist loadfile keeps
         # a crashed test from moving to another worker, so a crash still fails. The next step reruns each such
-        # test alone in a new process. The pull request tier never reruns.
+        # test alone in a new process. The pull request tier reruns only a likely test, which the pull request
+        # did not write.
         run: >-
           uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q
           --basetemp=/tmp/exomem-pytest
@@ -314,15 +319,16 @@ jobs:
           --durations=50
           --durations-min=1
           --junitxml=test-results/junit-core-${{ matrix.python-version }}-shard-${{ matrix.shard }}.xml
-          ${{ github.event_name != 'pull_request' && github.run_attempt == '1' && '-p rerunfailures --reruns 1 --rerun-show-tracebacks --reran-tests-file=$EXOMEM_RERAN_TESTS' || '' }}
+          ${{ (github.event_name != 'pull_request' || matrix.shard == 0) && github.run_attempt == '1' && '-p rerunfailures --reruns 1 --rerun-show-tracebacks --reran-tests-file=$EXOMEM_RERAN_TESTS' || '' }}
           ${{ needs.scope.outputs.pytest_args }}
           ${{ needs.scope.outputs.full == 'true' && '--store-durations --clean-durations' || '' }}
+          ${{ matrix.selection && matrix.shard == 0 && '--group=1 -p test_change' || '' }}
           ${{ matrix.selection && '--changed-tests="$EXOMEM_CHANGED_TESTS" || test $? -eq 5' || '' }}
       - name: Run tests (core tier — reran tests, each in a new process)
         # A warm worker hides a failure that only a test's first call in a process shows, such as a wrong
         # cold cache, so a test that passed only on its rerun must also pass alone. The queue reads this
         # step's junit like the shard's; the job summary lists flakes and breakages.
-        if: github.event_name != 'pull_request' && github.run_attempt == '1'
+        if: (github.event_name != 'pull_request' || matrix.shard == 0) && github.run_attempt == '1'
         # One process per test: a timeout bounds a shard with many reruns, and fails into the queue's whole-job rerun.
         timeout-minutes: 10
         env: *core-test-env
