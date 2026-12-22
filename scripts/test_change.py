@@ -15,6 +15,10 @@ on the free memory.
 It is a fast local answer, not merge evidence: CI and the merge queue run the
 rest. The run does not wait for disk syncs (`NOSYNC_SOURCE`); CI does.
 Fewer workers run when memory is short, and the run then takes longer.
+
+`--ci FILE` makes the choice for the pull request's likely-tests job in `ci.yml`
+and runs nothing: it leaves out what the other jobs run, writes the choice to
+FILE and prints the job's environment lines.
 """
 
 from __future__ import annotations
@@ -54,6 +58,8 @@ CI_SECONDS_PER_SECOND = 1.25
 #: Its tests need the `tui` extra, and one of its modules stops a run that lacks it.
 TUI_TESTS = "tests/tui/"
 TUI_COMMAND = f"uv run --extra tui --group tui-dev python -m pytest {TUI_TESTS}"
+#: Recorded test seconds that the likely-tests job of a pull request may take, over its four workers.
+CI_BUDGET_SECONDS = 1200
 #: Preloaded so that a run does not wait for the disk. A killed process still leaves its written
 #: data to the kernel, so only a power cut would differ.
 NOSYNC_SOURCE = """
@@ -257,6 +263,20 @@ def likely_modules(base: str, changed: list[str]) -> list[str]:
     return rank(changed, "\n".join(lines), history, modules)
 
 
+def ci_choice(base: str, changed: list[str], guards: Iterable[str]) -> dict[str, float]:
+    """The likely core tests outside the changed, guard, harness and serial timing modules."""
+    elsewhere = {*changed, *guards, *(ROOT / "tests/harness_modules.txt").read_text(encoding="utf-8").splitlines()}
+    # The serial jobs own these modules; core-tests names them in its environment.
+    elsewhere |= {value for name, value in os.environ.items() if re.fullmatch(r"EXOMEM_SERIAL_\w+_MODULE", name)}
+    order = [module for module in likely_modules(base, changed) if module not in elsewhere]
+    return plan(order, (), (), recorded_seconds(), CI_BUDGET_SECONDS)
+
+
+def write_choice(path: Path, limits: dict[str, float], edited: Iterable[str] = ()) -> None:
+    """The file that `pytest_collection_modifyitems` reads."""
+    path.write_text(json.dumps({"limits": limits, "edited": sorted(edited)}), encoding="utf-8")
+
+
 def workers(wanted: int) -> int:
     """At most `wanted`, and fewer when memory or processors are short."""
     try:
@@ -291,6 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--minutes", type=float, default=2, help="how long the run may take (default 2)")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="at most this many workers (default %(default)s)")
     parser.add_argument("--list", action="store_true", help="print the chosen modules and stop")
+    parser.add_argument("--ci", metavar="FILE", type=Path, help="write the likely-tests job's choice and stop")
     args = parser.parse_args(argv)
 
     if any((ROOT / item.split("::")[0]).resolve().is_relative_to(ROOT / TUI_TESTS) for item in args.tests):
@@ -303,6 +324,13 @@ def main(argv: list[str] | None = None) -> int:
         base = git("merge-base", args.base, "HEAD").strip()
         changed = changed_files(base)
         budget = args.minutes * 60 * wanted * CI_SECONDS_PER_SECOND
+        if args.ci:
+            limits = ci_choice(base, changed, guard_modules())
+            write_choice(args.ci, limits)
+            # An empty list would collect the whole tier; a name that no module has collects nothing.
+            modules = " ".join(limits) or "none"
+            print(f"{_CHOICE_ENV}={args.ci}\nEXOMEM_CHANGED_TESTS={modules}\nPYTHONPATH={ROOT / 'scripts'}")
+            return 0
         limits = plan(likely_modules(base, changed), changed, guard_modules(), recorded_seconds(), budget)
         if any(path.startswith((TUI_TESTS, "src/evermatter/tui/")) for path in changed):
             print(f"This run leaves out {TUI_TESTS}: {TUI_COMMAND}")
@@ -312,11 +340,12 @@ def main(argv: list[str] | None = None) -> int:
 
     scratch = Path(tempfile.mkdtemp(prefix="evt-"))
     (scratch / "state").mkdir()
-    environment = {**os.environ, "TMPDIR": str(scratch), "XDG_STATE_HOME": str(scratch / "state")}
+    # The product keeps its state under XDG_STATE_HOME, and under LOCALAPPDATA on Windows.
+    state = dict.fromkeys(("XDG_STATE_HOME", "LOCALAPPDATA"), str(scratch / "state"))
+    environment = {**os.environ, "TMPDIR": str(scratch), **state}
     if limits:
         choice = scratch / "choice.json"
-        edited = sorted(edited_tests(base, changed))
-        choice.write_text(json.dumps({"limits": limits, "edited": edited}), encoding="utf-8")
+        write_choice(choice, limits, edited_tests(base, changed))
         environment[_CHOICE_ENV] = str(choice)
         environment["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT / "scripts"), os.environ.get("PYTHONPATH")]))
     selected = args.tests or list(limits)

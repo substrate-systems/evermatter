@@ -11,7 +11,7 @@ The first version of the command went through four rejected review rounds. Each 
 - One local command, `scripts/test_change.py`, runs the tests that a change is most likely to break, within a time budget and without waiting for disk syncs.
 - The worker gate, the release steps and the agent instructions use that command in place of a local run of the whole suite.
 - Two store tests that depend on what runs beside them wait for the right event.
-- A later pull request uses the same choice for one more job on a pull request. It brings its own spec delta, because today's contract says that a pull request run reruns no test.
+- A pull request that changes `src/` gets one more CI job, which uses the same choice. Its tests may rerun once, because the pull request did not write them. The pull request's own tests still never rerun.
 
 ## Capabilities
 
@@ -21,8 +21,8 @@ The first version of the command went through four rejected review rounds. Each 
 
 ### Modified Capabilities
 
-None. CI, the merge queue and the Full tier keep their contract.
+- `software-release`: a pull request that changes `src/` runs its likely tests. The merge queue, pushes to main and the Full tier keep their contract.
 
 ## Impact
 
-`scripts/test_change.py`, `scripts/codex_task.sh`, `AGENTS.md`, `docs/release.md`, `docs/agent-guidance/workers.md` and tests. No product code.
+`scripts/test_change.py`, `scripts/codex_task.sh`, `AGENTS.md`, `docs/release.md`, `docs/agent-guidance/workers.md`, `.github/workflows/ci.yml`, `scripts/ci_change_scope.py` and tests. No product code.
