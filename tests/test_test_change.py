@@ -47,13 +47,49 @@ def test_each_function_runs_once_before_any_function_runs_twice():
     assert spent == 4
 
 
-def test_the_plan_stops_at_the_budget_and_keeps_only_short_guard_tests():
+def test_the_plan_stops_at_the_budget():
     slow = [f"tests/test_slow_{number}.py" for number in range(100)]
-    seconds = {f"{module}::t": 2.0 for module in slow} | {"tests/test_guard.py::quick": 0.5, "tests/test_guard.py::long": 90}
-    order = ["tests/test_new.py", *slow]
+    seconds = {f"{module}::t": 2.0 for module in slow}
 
-    limits = test_change.plan(order, ["tests/test_new.py"], ["tests/test_guard.py"], seconds, budget=100)
+    limits = test_change.plan(["tests/test_new.py", *slow], ["tests/test_new.py"], [], seconds, budget=100)
 
-    assert limits["tests/test_guard.py"] == 0.5
     assert limits["tests/test_new.py"] == 25
     assert len([module for module in limits if module in slow]) == 49
+
+
+def test_every_changed_module_runs_however_many_there_are():
+    own = [f"tests/test_own_{number}.py" for number in range(12)]
+    seconds = {f"{module}::t[{case}]": 1.0 for module in own for case in range(100)}
+
+    limits = test_change.plan(own, own, [], seconds, budget=60)
+
+    assert set(limits) == set(own)
+    assert all(limit >= 1 for limit in limits.values())
+
+
+def test_every_short_guard_test_runs_whether_or_not_it_has_a_recorded_time():
+    guard = "tests/test_guard.py"
+    ids = [f"{guard}::unrecorded", f"{guard}::quick", f"{guard}::long", "tests/test_far.py::t"]
+    seconds = {f"{guard}::quick": 1.0, f"{guard}::long": 90.0}
+
+    # No budget is left for the guard module itself.
+    limits = test_change.plan([], [], [guard], seconds, budget=0)
+
+    assert guard in limits
+    assert test_change.choose(ids, limits, [guard], seconds) == {f"{guard}::unrecorded", f"{guard}::quick"}
+
+
+def test_the_choice_reads_no_time_measured_on_this_machine(tmp_path, monkeypatch):
+    """A failing test that turned slow must stay in the next choice on the same tree."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    (tmp_path / "evermatter-tests").mkdir()
+    (tmp_path / "evermatter-tests" / "durations.json").write_text('{"tests/test_x.py::local_only": 999.0}')
+
+    assert "tests/test_x.py::local_only" not in test_change.recorded_seconds()
+
+
+def test_a_module_that_needs_the_tui_extra_is_never_chosen():
+    chosen = test_change.likely_modules("HEAD", ["src/evermatter/tui/app.py", "tests/tui/test_viewmodels.py"])
+
+    assert (test_change.ROOT / "tests/tui/test_viewmodels.py").is_file()
+    assert not [module for module in chosen if module.startswith("tests/tui/")]

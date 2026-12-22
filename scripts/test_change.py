@@ -8,7 +8,8 @@ The choice starts with the changed test modules and the short tests of the guard
 modules in `tests/pr_guard_modules.txt`. Next come the modules that earlier
 commits changed together with the same source files, and those that use the rare
 names on the changed source lines. Each module gets a share of the time, and
-runs the cheapest case of each test function first.
+runs the cheapest case of each test function first. The choice depends only on
+the commit, the change and the budget, never on what an earlier run measured.
 
 It is a fast local answer, not merge evidence: CI and the merge queue run the
 rest. The run does not wait for disk syncs (`NOSYNC_SOURCE`); CI does.
@@ -18,7 +19,6 @@ Workers follow free memory, at most four.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import json
 import math
@@ -37,7 +37,9 @@ MAX_WORKERS = 4
 #: Free memory that one worker needs before the run adds it.
 WORKER_BYTES = 2 * 1024**3
 #: The share of the budget that one module may take: a changed test module, and any other.
+#: Many changed modules divide `CHANGED_TOTAL` evenly, so that each of them runs.
 CHANGED_SHARE = 0.25
+CHANGED_TOTAL = 0.75
 MODULE_SHARE = 0.02
 #: Guard tests up to this long always run; CI runs all of them on each pull request.
 GUARD_SECONDS = 1.0
@@ -46,7 +48,8 @@ UNRECORDED_SECONDS = 0.5
 UNRECORDED_MODULE_SECONDS = 3.0
 #: Recorded CI seconds that one worker gets through in a second, without disk syncs.
 CI_SECONDS_PER_SECOND = 1.25
-LOCAL_DURATIONS = "durations.json"
+#: Its tests need the `tui` extra, and one of its modules stops a run that lacks it.
+TUI_TESTS = "tests/tui/"
 #: Preloaded so that a run does not wait for the disk. A killed process still leaves its written
 #: data to the kernel, so only a power cut would differ.
 NOSYNC_SOURCE = """
@@ -125,24 +128,33 @@ def cheapest_first(items: Iterable[str], seconds: dict[str, float], limit: float
 def plan(
     order: list[str], changed: Iterable[str], guards: Iterable[str], seconds: dict[str, float], budget: float
 ) -> dict[str, float]:
-    """The seconds each module may take: changed modules first, then short guards, then rank order."""
+    """The seconds each module may take, changed modules first.
+
+    A guard module may have no seconds of its own: its short tests run in any case (`choose`).
+    """
     recorded: dict[str, list[str]] = defaultdict(list)
     for item in seconds:
         recorded[item.split("::")[0]].append(item)
-    own = set(changed)
-    limits: dict[str, float] = {}
-    left = budget
-    for guard in guards:
-        short = [item for item in recorded[guard] if seconds[item] <= GUARD_SECONDS]
-        limits[guard] = cheapest_first(short, seconds, math.inf)[1]
-        left -= limits[guard]
+    own = set(changed).intersection(order)
+    changed_limit = budget * min(CHANGED_SHARE, CHANGED_TOTAL / max(1, len(own)))
+    limits: dict[str, float] = dict.fromkeys(guards, 0.0)
+    left = budget - sum(seconds[item] for guard in limits for item in recorded[guard] if seconds[item] <= GUARD_SECONDS)
     for module in order:
-        if left <= 0:
+        if left <= 0 and module not in own:
             break
-        limit = budget * (CHANGED_SHARE if module in own else MODULE_SHARE)
-        limits[module] = max(limit, limits.get(module, 0))
+        limit = limits[module] = changed_limit if module in own else budget * MODULE_SHARE
         left -= cheapest_first(recorded[module], seconds, limit)[1] or UNRECORDED_MODULE_SECONDS
-    return {module: limit for module, limit in limits.items() if limit > 0}
+    return limits
+
+
+def choose(ids: Iterable[str], limits: dict[str, float], guards: Iterable[str], seconds: dict[str, float]) -> set[str]:
+    """The chosen ids: what fits each module's seconds, and every short test of a guard module."""
+    modules: dict[str, list[str]] = defaultdict(list)
+    for item in ids:
+        modules[item.split("::")[0]].append(item)
+    chosen = {item for module, own in modules.items() for item in cheapest_first(own, seconds, limits.get(module, 0))[0]}
+    short = {item for guard in guards for item in modules[guard] if seconds.get(item, UNRECORDED_SECONDS) <= GUARD_SECONDS}
+    return chosen | short
 
 
 def pytest_collection_modifyitems(config, items) -> None:  # noqa: ANN001
@@ -150,13 +162,7 @@ def pytest_collection_modifyitems(config, items) -> None:  # noqa: ANN001
     if not (raw := os.environ.get(_CHOICE_ENV)):
         return
     limits = json.loads(Path(raw).read_text(encoding="utf-8"))
-    seconds = recorded_seconds()
-    modules: dict[str, list[str]] = defaultdict(list)
-    for item in items:
-        modules[item.nodeid.split("::")[0]].append(item.nodeid)
-    chosen = {
-        item for module, ids in modules.items() for item in cheapest_first(ids, seconds, limits.get(module, 0))[0]
-    }
+    chosen = choose([item.nodeid for item in items], limits, guard_modules(), recorded_seconds())
     dropped = [item for item in items if item.nodeid not in chosen]
     config.hook.pytest_deselected(items=dropped)
     items[:] = [item for item in items if item.nodeid in chosen]
@@ -169,12 +175,13 @@ def cache() -> Path:
 
 
 def recorded_seconds() -> dict[str, float]:
-    """CI's recorded times, and over them the times that earlier runs of this command measured here."""
-    seconds: dict[str, float] = {}
-    for path in (ROOT / ".test_durations.json", cache() / LOCAL_DURATIONS):
-        with contextlib.suppress(FileNotFoundError, json.JSONDecodeError):
-            seconds |= json.loads(path.read_text(encoding="utf-8"))
-    return seconds
+    """CI's committed times. Times measured here would let a failing test that turned slow drop out of the next choice."""
+    return json.loads((ROOT / ".test_durations.json").read_text(encoding="utf-8"))
+
+
+def guard_modules() -> list[str]:
+    lines = (ROOT / "tests/pr_guard_modules.txt").read_text(encoding="utf-8").splitlines()
+    return [line for line in lines if _TEST_MODULE.fullmatch(line) and (ROOT / line).is_file()]
 
 
 def likely_modules(base: str, changed: list[str]) -> list[str]:
@@ -184,7 +191,7 @@ def likely_modules(base: str, changed: list[str]) -> list[str]:
     modules = {
         path: _words((ROOT / path).read_text(encoding="utf-8"))
         for path in git("ls-files", "-co", "--exclude-standard", "tests").splitlines()
-        if _TEST_MODULE.fullmatch(path) and path not in skipped and (ROOT / path).is_file()
+        if _TEST_MODULE.fullmatch(path) and path not in skipped and not path.startswith(TUI_TESTS) and (ROOT / path).is_file()
     }
     log = git("log", "--first-parent", "--no-merges", "--format=%x01", "--name-only", base, "--", "src", "tests")
     history = [block.replace("src/exomem/", "src/evermatter/").split("\n") for block in log.split("\x01")[1:]]
@@ -235,8 +242,9 @@ def main(argv: list[str] | None = None) -> int:
         base = git("merge-base", args.base, "HEAD").strip()
         changed = changed_files(base)
         budget = args.minutes * 60 * count * CI_SECONDS_PER_SECOND
-        guards = (ROOT / "tests/pr_guard_modules.txt").read_text(encoding="utf-8").splitlines()
-        limits = plan(likely_modules(base, changed), changed, guards, recorded_seconds(), budget)
+        limits = plan(likely_modules(base, changed), changed, guard_modules(), recorded_seconds(), budget)
+        if any(path.startswith((TUI_TESTS, "src/evermatter/tui/")) for path in changed):
+            print(f"This run leaves out {TUI_TESTS}: uv run --extra tui --group tui-dev python -m pytest {TUI_TESTS}")
         if args.list:
             print("\n".join(limits))
             return 0
@@ -256,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
         print("No C compiler here, so this run waits for disk syncs and takes longer.")
 
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", str(count), "--dist", "worksteal",
-               "-o", "timeout=180", "--store-durations", "--durations-path", str(cache() / LOCAL_DURATIONS), *(["-p", "test_change"] if limits else []), *selected]
+               "-o", "timeout=180", *(["-p", "test_change"] if limits else []), *selected]
     print(f"{len(selected)} test modules or ids, {count} workers", flush=True)
     code = subprocess.run(command, cwd=ROOT, env=environment).returncode
     if code:

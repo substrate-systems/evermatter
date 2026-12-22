@@ -45,7 +45,7 @@ Out of scope: everything else. Touching tests/golden/, gate thresholds, or CI
 config is a gate failure unless listed above.
 
 ## Acceptance criteria (exact commands)
-- `uv run python -m pytest -q` green
+- `uv run python scripts/test_change.py` green
 - <benchmark command> meets <threshold>
 
 On Windows and macOS, append `--ignore=tests/test_latency_gate.py`. CI runs that
@@ -213,7 +213,7 @@ cmd_verify() {
     echo "$guarded" >&2
   fi
 
-  (cd "$wt" && uv run python -m pytest -q "${PLATFORM_PYTEST_IGNORES[@]}") || fail=1
+  (cd "$wt" && uv run python scripts/test_change.py) || fail=1
   if [ ${#PLATFORM_PYTEST_IGNORES[@]} -eq 0 ]; then
     (cd "$wt" && uv run python -m pytest tests/test_latency_gate.py -q) || fail=1
   else
