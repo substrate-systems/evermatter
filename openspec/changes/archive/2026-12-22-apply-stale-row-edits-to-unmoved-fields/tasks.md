@@ -8,6 +8,7 @@
 - [x] 1.4 Apply the same check in the busy save before it queues, and check its values as for a current id.
 - [x] 1.5 Prove it: an edit of another field applies and history keeps both versions; an edit whose own field, held field, past value, corrected write or body moved is refused; a busy edit queues only when the save would apply it.
 - [x] 1.6 Count a removed field as written and as moved, also when a held candidate or a busy save carries the removal.
+- [x] 1.7 Check a row that adds fields under them before they are declared, directly and in the busy save, and end a save whose row only its commit refuses as that refusal, never as saved.
 
 ## 2. Name a page by its bare id or the first part of its short id
 

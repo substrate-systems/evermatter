@@ -60,11 +60,26 @@ A field that a stale edit removes SHALL count as a field that it writes, also wh
 - **THEN** the save is refused `STALE_ITEM` at the call and is not queued
 
 ### Requirement: A busy save checks a stale edit as the commit does
-A busy save SHALL check an update by a stale id as it checks one by the current id. An update that the commit would refuse for its id or for a value SHALL be refused at the call, and an update that the commit would apply SHALL be queued.
+A busy save SHALL check an update by a stale id as it checks one by the current id. An update that the commit would refuse for its id or for a value SHALL be refused at the call, and an update that the commit would apply SHALL be queued. On a collection that the store serves, this SHALL hold for an update that adds fields with `new_fields`, checked under the fields it adds, unless it resumes a held candidate or declares references.
 
 #### Scenario: A busy save by a stale id carries a value the commit refuses
 - **WHEN** the store is busy and a caller sends an update by a stale id with an undeclared field or a value of the wrong type
 - **THEN** the call is refused as the same update by the current id is, and nothing is queued
+
+#### Scenario: A busy stale edit that adds a field carries a value the commit refuses
+- **WHEN** the store is busy and a caller sends an update by a stale id that adds `colour` with `new_fields` and gives `title` a value of the wrong type
+- **THEN** the call is refused as the commit refuses that value, nothing is queued, and `colour` is not declared
+
+### Requirement: A save that adds fields ends as its row's save ends
+A Records add or update with `new_fields` SHALL check its row under the fields it adds before it declares them, and a row that its save refuses SHALL be refused with the code and message of that save, with no field declared. A row that only its commit refuses SHALL end the save as that refusal, with its input kept, and never as saved. The same SHALL hold for the window fields that a Planning add or update declares first.
+
+#### Scenario: An add that adds a field carries a value of the wrong type
+- **WHEN** a caller adds a row with `new_fields` naming `colour` and gives `count` a value of the wrong type
+- **THEN** the add is refused as the same add without `colour` is, the input is kept, no row is written, and `colour` is not declared
+
+#### Scenario: The row's commit refuses the row after its fields were declared
+- **WHEN** the fields that `new_fields` names commit and the row's own commit then refuses the row
+- **THEN** the save ends refused with that commit's code and its input kept, directly and through the busy intake, and is not reported as saved
 
 ### Requirement: An applied stale edit keeps the version its caller named
 The receipt of an update that "A stale row edit applies when nothing it writes moved" applies SHALL carry `named_item_hash`, the version the id names, beside `before_item_hash`, the version the update was applied to. Row history SHALL show both. The reply SHALL carry `applied_to_current` with the stale id and the applied id. An update that adds fields with `new_fields` SHALL carry the same.
