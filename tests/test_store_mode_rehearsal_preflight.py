@@ -697,7 +697,7 @@ def test_complete_copies_run_their_pairs_and_the_report_holds_them(layout):
     layout.out.mkdir()
     run, served, closed = _paired(layout, _CAUGHT_UP, _INDEXED)
     run.report["store_job"] = {
-        "job": {"ended": "current"}, "files_encoded": 2,
+        "job": {"ended": "current", "status": {"chunks_encoded": 5}}, "files_encoded": 2,
         "sidecars_before": [_SERVING], "sidecars_after": [_SERVING],
     }
     asyncio.run(run.paired_reads())
@@ -707,7 +707,10 @@ def test_complete_copies_run_their_pairs_and_the_report_holds_them(layout):
     written = json.loads((layout.out / "report.json").read_text())
     assert len(written["reads_paired"]["pairs"]) == 24 and written["reads_compared"]["later_read"]["verdict"] == "pass"
     summary = "\n".join(rehearsal.reads_summary(written))
-    assert "ended current, encoded 2 files outside the store" in summary
+    assert "ended current, encoded 2 files outside the store (5 chunks in all)" in summary
+    assert "served again" not in summary
+    written["reads_paired"]["unfinished"] = [{"pair": 3, "starts": []}]
+    assert "cut short and served again whole — [3]" in "\n".join(rehearsal.reads_summary(written))
     assert "'store': {'chunks': 1, 'units': 1}, 'file': {'chunks': 1, 'units': 1}" in summary
 
 

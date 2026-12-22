@@ -4536,10 +4536,14 @@ def reads_summary(report: Mapping[str, Any]) -> list[str]:
     if record.get("disk_bytes"):
         lines.append(f"- Disk bytes of the two copies — {record['disk_bytes']}")
     preparation = record.get("preparation") or {}
+    if again := [half["pair"] for half in record.get("unfinished") or []]:
+        lines.append(f"- Pairs cut short and served again whole — {again}")
     if job := report.get("store_job"):
+        encoded = (job["job"].get("status") or {}).get("chunks_encoded")
         lines.append(
             f"- Recall job on the store-mode copy — ended {job['job']['ended']}, encoded {job['files_encoded']} "
-            f"files outside the store; vector sidecars {job['sidecars_before']} before and "
+            f"files outside the store ({encoded if encoded is not None else 'an unknown number of'} chunks in all); "
+            f"vector sidecars {job['sidecars_before']} before and "
             f"{job['sidecars_after']} after"
         )
     if held := (preparation.get("vectors") or {}).get("paths_with_vectors"):
