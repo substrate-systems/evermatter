@@ -622,6 +622,7 @@ A refused recovery fails, because it commits nothing and the window never closes
 - First request, first search and first read: 24 pairs. Each start gives one value per cell: its first request, the median of its first searches and the median of its first reads. The pair difference is store minus file.
 - A first cell passes when the upper end of the confidence interval of the mean pair difference is at or below its margin: 100 ms for the first request and the first search, 25 ms for the first read. The interval is two-sided at 95 %, from Student's t.
 - A cell with its mean at or below the margin and its upper end above it is not decided. The run then adds 24 pairs once, and judges all 48 pairs at 97.5 %. A cell that is still not decided leaves the row `incomplete`.
+- The first request gives one value per start, so it can stay not decided after 48 pairs. Then the first search decides it, because the first request is a search. The mean of the first request must still be at or below its margin; above it, the cell fails. The report shows its interval in every case.
 - No pair is dropped. A pair in which another heavy job ran is named, and it counts.
 
 The first cells had too few samples to tell a small difference from noise. The margins are the smallest differences that a person would notice.
