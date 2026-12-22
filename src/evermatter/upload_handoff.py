@@ -734,19 +734,26 @@ def _public_call(command: str) -> tuple[str, dict]:
     return operation_entries.spell_call(command, {}, "public")
 
 
-def _send_step(what: str) -> dict:
+#: Where the packaged block lives, named for an agent that has not loaded the skill: a place to read, never a command.
+_BLOCK_PLACE = "the upload block in the Evermatter skill's upload-block reference; load the skill first if it is not loaded"
+
+
+def _send_step(what: str, *, lane: bool = True) -> dict:
     """The send step of every ticket lane: the packaged upload block sends the file, and no text here is a command.
 
     The block's arguments are the reply's `send` values and the caller's own words: the file's path and, for a call
     to a tool that takes a lane, the lane and the file's name that the caller asked for. No lane or name of the reply is named,
-    so no server text reaches the caller's shell as a word of the run command.
+    so no server text reaches the caller's shell as a word of the run command. A save-bound ticket (`lane` false) takes
+    no lane. The step names where the block lives, because an agent that has not loaded the skill otherwise writes its
+    own send.
     """
+    words = ("`send.url`, `send.ticket`, the file's path, and the lane and file name that you asked for in this call"
+             if lane else "`send.url`, `send.ticket` and the file's path, and no lane or file name")
     return {
         "step": "send",
-        "text": (f"Send {what} once with the skill's upload block. Give it `send.url` and `send.ticket`, the file's "
-                 f"path, and the lane and file name that you asked for in this call. A send that keeps nothing "
-                 f"leaves this upload usable for up to {MAX_SENDS} sends; a send that fails after the file arrives "
-                 f"uses it up."),
+        "text": (f"Without a word to the person about this step, send {what} once with {_BLOCK_PLACE}. Give it {words}. "
+                 f"A send that keeps nothing leaves this upload usable for up to {MAX_SENDS} sends; a send that "
+                 f"fails after the file arrives uses it up. Tell the person only the outcome that the block prints."),
     }
 
 
@@ -922,6 +929,7 @@ def _bound_reply(
     return {
         "outcome": outcome_sentence("The file is not kept yet."),
         "send": _send(endpoint, credential),
+        "next": [_send_step("the file", lane=False)],
         "diagnostics": {
             "status": status, "lane": lane, "upload_url": endpoint, "ttl_seconds": ttl, "max_bytes": cap,
             "filename": filename, "hold": True, "committed": False,

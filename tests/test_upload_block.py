@@ -715,6 +715,24 @@ def test_a_save_bound_ticket_opens_a_session_for_a_file_above_the_packaged_limit
     assert ("POST", "/upload") not in server.wire.log
 
 
+
+@pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
+def test_a_save_reply_names_where_the_block_lives_and_asks_for_no_lane(upload_env, monkeypatch, tmp_path, tool):  # noqa: F811
+    # On a real model, a save reply that held only the two values left the agent writing its own send; a step that
+    # names the skill's upload-block reference made it load the skill and run the block.
+    file = tmp_path / "small.bin"
+    file.write_bytes(_payload(KIB))
+    arguments = {"title": "Held recording", "source_kind": "session"} if tool == "save_source" else {
+        "scope": "Test", "category": "Audio"}
+
+    with _personal(upload_env, monkeypatch, tmp_path, server_one=64 * KIB, block_one=16 * KIB, part=16 * KIB):
+        reply = _ask(upload_env, monkeypatch, tmp_path, tool, {**arguments, "upload": {"path": str(file)}})
+
+    [step] = reply["next"]
+    assert step["step"] == "send" and "upload-block reference" in step["text"], step
+    assert "no lane" in step["text"] and "that you asked for in this call" not in step["text"], step
+    assert set(reply["send"]) == {"url", "ticket"}, reply
+
 # A held lane ends committed, with the receipt of the bytes that arrived.
 
 @needs_shell
@@ -1055,3 +1073,18 @@ def test_a_path_with_quotes_and_a_random_looking_folder_reaches_the_block_and_sa
     assert rc == TOOK, output
     assert _body(output)["outcome"] == SAVED
     assert _stored(server.vault, payload)
+
+
+@needs_shell
+def test_the_skills_shell_copy_of_the_block_matches_the_run_commands_digest(tmp_path):
+    # The skill copies the block with this shell line, so no file tool has to ask; the copy must pass the digest check.
+    reference = Path(__file__).resolve().parents[1] / "plugins/claude-code/skills/evermatter/references/upload-block.md"
+    text = reference.read_text(encoding="utf-8")
+    copy = tmp_path / "upload-block.sh"
+    import subprocess
+
+    subprocess.run(["sh", "-c", "sed -n '/^```sh upload-block$/,/^```$/{//!p;}' \"$1\" > \"$2\"", "sh",
+                    str(reference), str(copy)], check=True)
+    normal = copy.read_bytes().replace(b"\r", b"").rstrip(b"\n") + b"\n"
+    assert hashlib.sha256(normal).hexdigest() in text
+    assert "sed -n '/^```sh upload-block$/,/^```$/{//!p;}'" in text
