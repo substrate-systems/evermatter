@@ -178,9 +178,9 @@ capture hook sees a save that happened inside a Codex code-mode script. A Cloud 
 hold no service credential and cannot fetch the session context, so this is how a saved
 `maximal` reaches them.
 
-Those hooks run with `--account-level`, and never read this machine's configuration file. They store every
-level that the server reports, also one that nobody saved: the server's default, its configuration or its
-environment. An unavailable answer stores nothing. With no stored level, or one older than a day, they serve the
+Those hooks run with `--account-level`, and never take the level from this machine's configuration file. They
+store every level that the server reports, also one that nobody saved: the server's default, its configuration
+or its environment. An unavailable answer stores nothing. With no stored level, or one older than a day, they serve the
 level-neutral text and ask for no save. In a conversation longer than a day they can stay neutral until the
 assistant calls `read_instructions` again.
 

@@ -989,8 +989,8 @@ def hook_cadence(surface: str | None) -> dict | None:
     identity receives that identity's level. The block names the MCP activation mode, so an agent does
     not promise more than the hooks can do; the bootstrap core has no room for the identity limit.
 
-    The hooks in a plugin for a remote account make no fetch and never read that config file. They keep
-    the level that this server's reply to the agent carried, for a day. The server cannot tell which of
+    The hooks in a plugin for a remote account make no fetch and take no level from that config file. They
+    keep the level that this server's reply to the agent carried, for a day. The server cannot tell which of
     the two kinds a client runs, so the block states both. The account line names tools, and it is a string
     of its own because `_filter_bootstrap_payload` drops each string that names a tool the surface lacks.
 
