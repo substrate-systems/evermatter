@@ -945,20 +945,13 @@ def _external_custody_requires_projected_boundary(root: Path) -> bool:
 def _unsupported_schema_requires_projected_boundary(root: Path) -> bool:
     if _external_custody_requires_projected_boundary(root):
         return True
-    legacy: sqlite3.Connection | None = None
     try:
-        legacy = store.open_readonly_connection(root)
-        if legacy is not None:
-            return False
-    except (OSError, RuntimeError, sqlite3.Error):
+        # None: no store yet, or one that `open_connection` is creating. Neither holds authority.
+        version = store.authorization_session_schema_version(root, refuse_unfinished=True)
+    except store.GovernanceStoreUnreadable:
+        # Present and not readable is unknown authority, not "ungoverned".
         return True
-    finally:
-        if legacy is not None:
-            legacy.close()
-    # The exact v3 opener intentionally maps corrupt and future schemas to
-    # ``None``.  Their physical presence therefore means "unknown authority",
-    # not "ungoverned".
-    return os.path.lexists(store.sidecar_path(root))
+    return version not in (None, store.SCHEMA_USER_VERSION)
 
 
 def requires_projected_read_boundary(vault_root: Path) -> bool:

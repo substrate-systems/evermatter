@@ -727,7 +727,7 @@ def _unresolved_identity(
     ``records`` is the receipt history when the caller already read it.
     """
     if records is None:
-        records = receipts.event_records(vault_root)
+        records = receipts.transition_records(vault_root)
     terminals = {
         str(item.get("causation_id"))
         for item in records
@@ -2538,7 +2538,8 @@ def is_tombstoned(vault_root: Path, value: str) -> bool:
 
 
 def _records(vault_root: Path) -> list[dict[str, Any]]:
-    return receipts.event_records(vault_root)
+    """What the recovery path reads: the transitions, without disclosures and credential blocks."""
+    return receipts.transition_records(vault_root)
 
 
 def _has_terminal(records: list[dict[str, Any]], event_id: str, phase: str | None = None) -> bool:
@@ -2688,7 +2689,8 @@ def _abort_staged_recovery(operation: LifecycleOperation, path: Path, records: l
 def reconcile(vault_root: Path, *, dry_run: bool = False) -> dict[str, Any]:
     """Reconcile markers independently of unresolved critical intents."""
     repairs: list[dict[str, Any]] = []
-    records = _records(vault_root)
+    # Reconciliation is the repair of last resort: it parses the whole history.
+    records = receipts.event_records(vault_root)
     for path, marker in _iter_tombstones(vault_root):
         if marker.get("operation") != "deletion":
             continue
@@ -2752,7 +2754,7 @@ def _resolve_intent(vault_root: Path, intent: Mapping[str, Any]) -> str | None:
         paths = [_recovery_root(vault_root) / f"{event_id}.json"]
     else:
         return None
-    records = _records(vault_root)
+    records = receipts.event_records(vault_root)
     allowed = (
         frozenset({"deletion"})
         if operation_name == "governed_delete"
