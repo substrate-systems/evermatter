@@ -3,15 +3,15 @@
 ## 1. Cases first
 
 - [x] 1.1 Write the engine-neutral cases (collections, rows, turn, expected entries) and a Python runner. Show which fail on main.
-- [ ] 1.2 Add ordinary turns that name nothing in Records, in more than one language, with a pasted link, a time and an ordinal, against a vault with many pages and one with few. Require no entry reached by words, and count those that remain before release.
-- [ ] 1.3 Test the summary, the limits and the next step of a recall that finds only a row, also when it runs out of time and when a weak route reached the collection too.
+- [x] 1.2 Add ordinary turns that name nothing in Records, in more than one language, with a pasted link, a time and an ordinal, against a vault with many pages and one with few. Require no entry reached by words, and count those that remain before release.
+- [x] 1.3 Test the summary, the limits and the next step of a recall that finds only a row, also when it runs out of time and when a weak route reached the collection too.
 
 ## 2. The index
 
-- [ ] 2.1 Read a collection into the index and record the state that was read.
-- [ ] 2.2 Read only changed rows when the change log names them all. Test insert, update, retract, manifest revision, import without named rows, restored store, deleted file and a pass that is cut.
-- [ ] 2.3 Run the pass at service start, after a commit and after a reply that was behind, in the lease holder only.
-- [ ] 2.4 List the file in the sidecar registry and the reserved paths.
+- [x] 2.1 Read a collection into the index and record the state that was read.
+- [x] 2.2 Read only changed rows when the change log names them all. Test insert, update, retract, manifest revision, import without named rows, restored store, deleted file and a pass that is cut.
+- [x] 2.3 Run the pass at service start, after a commit and after a reply that was behind, in the lease holder only.
+- [x] 2.4 List the file in the sidecar registry and the reserved paths.
 
 ## 3. Recall
 

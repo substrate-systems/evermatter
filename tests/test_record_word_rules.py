@@ -56,6 +56,18 @@ def test_the_rules_give_the_rows_of_every_case():
     assert not faults
 
 
+def test_an_ordinary_message_brings_no_records():
+    """In a vault with few pages no word is common yet, so there the case names what still comes: the known cost."""
+    ordinary, faults = DATA["ordinary"], {}
+    many = {"pages": {"total": 500, "words": {stem: 21 for word in rules.words_of(ordinary["common"], STOPWORDS).words
+                                              for stem in word.stems}}}
+    for case in ordinary["turns"]:
+        got = list(found(case["turn"], case=many)), list(found(case["turn"]))
+        if got != ([], case.get("few_pages", [])):
+            faults[case["turn"]] = got
+    assert not faults
+
+
 def test_the_rules_alone():
     faults = {}
     for case in DATA["rule_cases"]:
