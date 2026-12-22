@@ -7,6 +7,7 @@ isolation setting that stops that is proved here; nothing here starts a service.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -14,7 +15,9 @@ import socket
 import stat
 import subprocess
 import sys
+from argparse import Namespace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -295,8 +298,422 @@ def test_a_fast_search_that_missed_the_page_cannot_pass_parity():
 # --- Verdicts (design D19): one rule per criterion, one judge ------------------------------------
 
 
-def _cells(ms):
-    return {name: rehearsal.spread([ms, ms]) for name in rehearsal.READ_CELLS}
+#: Eight invented pages, as the run samples them.
+PAGES = [{"path": f"page-{n}.md", "query": f"page {n}", "bytes": 300, "id": None} for n in range(1, 9)]
+
+
+def _start(number, mode, pages, repeats, ms):
+    """One cold start's answers, all usable, timed by ``ms(mode, pair, tool, repeat, position)``."""
+    calls = [
+        {
+            "repeat": repeat, "tool": tool, "path": page["path"], "code": None, "usable": True,
+            "found": True if tool == "search_memory" else None,
+            "ms": ms(mode, number, tool, repeat, position),
+        }
+        for repeat in range(repeats + 1)
+        for position, page in enumerate(pages)
+        for tool in ("search_memory", "read_page")
+    ]
+    warm = {"recall_seconds": 0.0, "lanes_seconds": 0.0}
+    return {"load_average": [0.5, 0.5, 0.5], "start_seconds": 1.0, "warm": warm, "calls": calls, "stop": {}}
+
+
+def _even(mode, pair, tool, repeat, position):
+    return 1000.0
+
+
+def _slower(by, tool, *, later=False):
+    """Store mode takes ``by`` ms longer on one tool, on its first or on its later requests."""
+
+    def ms(mode, pair, asked, repeat, position):
+        return 1000.0 + (by if mode == "store" and asked == tool and (repeat > 0) == later else 0.0)
+
+    return ms
+
+
+def _first(extra):
+    """Store mode's first calls differ from file mode's by ``extra(pair, tool)`` ms."""
+
+    def ms(mode, pair, tool, repeat, position):
+        return 1000.0 + (extra(pair, tool) if mode == "store" and repeat == 0 else 0.0)
+
+    return ms
+
+
+def _swing(pair, by=300.0):
+    """``by`` ms one way, then the other: a mean of zero with a wide interval."""
+    return by if pair % 2 else -by
+
+
+def _open_reads(extra=lambda pair, tool: 0.0):
+    """The first reads swing up to pair 24, which leaves only that cell open at the first look.
+
+    ``extra`` adds to the store-mode first calls of either tool.
+    """
+    return _first(lambda pair, tool: (_swing(pair) if tool == "read_page" and pair <= 24 else 0.0) + extra(pair, tool))
+
+
+def _one_search(extra):
+    """Only the first search of each start differs, so the median of the first searches does not."""
+
+    def ms(mode, pair, tool, repeat, position):
+        first = mode == "store" and tool == "search_memory" and repeat == 0 and position == 0
+        return 1000.0 + (extra(pair) if first else 0.0)
+
+    return ms
+
+
+def _run_pairs(ms=_even, *, trial=None, record=None, log=None, stop_at=None):
+    record = {"trial_pairs": trial, "pairs": [], "unfinished": []} if record is None else record
+
+    async def serve(mode, number, pages, repeats):
+        if stop_at == (number, mode):
+            raise TimeoutError("the run stopped here")
+        if log is not None:
+            log.append((number, mode, [page["path"] for page in pages], repeats))
+        return _start(number, mode, pages, repeats, ms)
+
+    asyncio.run(rehearsal.run_pairs(record, PAGES, serve, lambda: None))
+    return record
+
+
+def _judged(record):
+    return rehearsal.reads_verdict({"reads_paired": record})
+
+
+def _rule(pairs, trial=None):
+    return rehearsal.compare_reads(rehearsal.pair_values(pairs), trial)
+
+
+def _verdicts(cells):
+    return {cell: found["verdict"] for cell, found in cells.items()}
+
+
+def _accept_args(**changes):
+    found = {
+        "embeddings": True, "cpu_threads": None, "embed_model": None, "pages": 8, "trial_pairs": None,
+        "release_candidate": None, "recovery_bound": 1.0, "embed_bound": 1.0, "plant_policy": False,
+        "plant_relationships": False, "no_table_diff": False, "seed": 7, "no_file_watcher": False,
+        "long_step_seconds": 60, "warm_bound": 1.0,
+    }
+    return Namespace(**{**found, **changes})
+
+
+def _acceptance(layout, args, earlier=None):
+    interpreter = {"build": {"version": "1.2.3"}, "vault_state_dir": str(layout.scratch / "state" / "v")}
+    return rehearsal.Acceptance(args, SimpleNamespace(layout=layout), {"interpreter": interpreter}, earlier)
+
+
+# --- The read pairs and the read rule ---------------------------------------------------------
+
+
+def test_pairs_alternate_the_first_mode_and_both_starts_read_the_same_rotated_pages():
+    log = []
+    record = _run_pairs(log=log)
+
+    assert [pair["pair"] for pair in record["pairs"]] == list(range(1, 25))
+    names = [page["path"] for page in PAGES]
+    for number in range(1, 25):
+        first, second = log[2 * number - 2 : 2 * number]
+        assert (first[0], second[0]) == (number, number)
+        assert (first[1], second[1]) == (("store", "file") if number % 2 else ("file", "store"))
+        shift = (number - 1) % 8
+        assert first[2] == second[2] == names[shift:] + names[:shift]
+        assert first[3] == second[3] == 1  # one later round of every page in each start
+    cells = _rule(record["pairs"])["cells"]
+    for cell in ("later_search", "later_read"):
+        assert cells[cell]["store_samples"] == cells[cell]["file_samples"] == 24 * 8
+
+
+@pytest.mark.parametrize(
+    ("ms", "pairs", "verdict", "reason"),
+    [
+        pytest.param(_even, 24, "pass", "meets the read rule", id="equal"),
+        pytest.param(_slower(1, "search_memory", later=True), 24, "fail", "slower in later_search",
+                     id="later-median-has-no-slack"),
+        pytest.param(_slower(25, "read_page"), 24, "pass", "meets", id="interval-at-the-margin-passes"),
+        pytest.param(_slower(26, "read_page"), 24, "fail", "slower in first_read", id="interval-above-the-margin"),
+        pytest.param(_slower(26, "search_memory"), 24, "pass", "meets", id="first-search-margin-is-wider"),
+        pytest.param(_slower(101, "search_memory"), 24, "fail", "slower in first_request, first_search",
+                     id="search-interval-above-its-margin"),
+        # A mean above the margin is no fail while the interval still reaches it.
+        pytest.param(_first(lambda pair, tool: (40 + _swing(pair, 100) if pair <= 24 else 80) if tool == "read_page"
+                            else 0.0), 48, "fail", "slower in first_read", id="open-then-wholly-above"),
+        # At 95 % the first 24 pairs would decide this: at 97.5 % they leave it open.
+        pytest.param(_first(lambda pair, tool: _swing(pair, 215) if tool == "search_memory" else 0.0), 48,
+                     "pass", "meets", id="both-looks-at-the-higher-confidence"),
+        pytest.param(_open_reads(), 48, "incomplete", "first_read after 48 pairs", id="still-open-at-48"),
+        # The first request is judged like any other cell: a passing search decides nothing for it.
+        pytest.param(_one_search(_swing), 48, "incomplete",
+                     "rule on: first_request after 48 pairs", id="open-first-request-takes-no-verdict"),
+    ],
+)
+def test_each_branch_of_the_read_rule(ms, pairs, verdict, reason):
+    record = _run_pairs(ms)
+    found = _judged(record)
+    assert len(record["pairs"]) == pairs
+    assert found[0] == verdict and reason in found[1], found
+
+
+def test_a_mean_above_the_margin_is_open_while_the_interval_reaches_the_margin():
+    record = _run_pairs(_first(lambda pair, tool: 40 + _swing(pair, 100) if tool == "read_page" else 0.0))
+
+    look = _rule(record["pairs"])["first_look"]["first_read"]
+    assert look["verdict"] == "open" and look["mean_ms"] == 40 > look["margin_ms"]
+    assert look["interval_ms"][0] < look["margin_ms"] < look["interval_ms"][1]
+
+
+def test_only_an_open_cell_is_judged_again_and_every_interval_is_reported():
+    # Read pairs 1 to 24 leave only the first read open. Pairs 25 to 48 then slow every first search.
+    record = _run_pairs(_open_reads(lambda pair, tool: 500.0 if tool == "search_memory" and pair > 24 else 0.0))
+    judged = _rule(record["pairs"])
+
+    assert len(record["pairs"]) == 48
+    cells = judged["cells"]
+    assert (cells["first_read"]["pairs"], judged["first_look"]["first_read"]["verdict"]) == (48, "open")
+    assert [(cells[c]["pairs"], cells[c]["verdict"]) for c in ("first_request", "first_search")] == [(24, "pass")] * 2
+    record["first_look"] = judged["first_look"]
+    summary = rehearsal.reads_summary({"reads_compared": cells, "reads_paired": record})
+    row = next(line for line in summary if line.startswith("| first_read |"))
+    first, final = judged["first_look"]["first_read"], cells["first_read"]
+    for found in (first, final):
+        assert " to ".join(f"{end:.1f}" for end in found["interval_ms"]) in row
+    # Until the extension is in, the open cell stays open and the decided cells stand.
+    early = _rule(record["pairs"][:30])["cells"]
+    assert (early["first_read"]["verdict"], early["first_read"]["pairs"]) == ("open", 24)
+    assert early["first_search"]["verdict"] == "pass"
+
+
+def test_a_cell_that_failed_at_the_first_look_stays_failed_through_the_extension():
+    record = _run_pairs(_open_reads(lambda pair, tool: 150.0 if tool == "search_memory" and pair <= 24 else 0.0))
+
+    cell = _rule(record["pairs"])["cells"]["first_search"]
+    assert len(record["pairs"]) == 48 and (cell["verdict"], cell["pairs"], cell["mean_ms"]) == ("fail", 24, 150)
+
+
+def test_the_later_cells_come_from_the_first_24_pairs():
+    record = _run_pairs(_open_reads())
+    for pair in record["pairs"][24:]:
+        for call in next(s for s in pair["starts"] if s["mode"] == "store")["calls"]:
+            call["ms"] += 500 if call["repeat"] else 0
+
+    cells = _rule(record["pairs"])["cells"]
+    for cell in ("later_search", "later_read"):
+        assert (cells[cell]["verdict"], cells[cell]["store_samples"]) == ("pass", 24 * 8)
+    assert set(_verdicts(_rule(record["pairs"][:23])["cells"]).values()) == {"unmeasured"}
+
+
+def test_unusable_reads_never_pass_and_no_pair_is_dropped():
+    record = _run_pairs()
+    store = next(s for s in record["pairs"][0]["starts"] if s["mode"] == "store")
+    store["calls"][1]["usable"] = False
+    assert _judged(record) == ("incomplete", "unusable reads: 1 in store mode, 0 in file mode")
+
+    for call in store["calls"]:
+        call["usable"] = call["usable"] and not (call["tool"] == "read_page" and call["repeat"] == 0)
+    cell = _rule(record["pairs"])["cells"]["first_read"]
+    assert cell["verdict"] == "unmeasured" and cell["differences_ms"].count(None) == 1 and cell["pairs"] == 24
+
+
+def test_a_slower_measured_cell_fails_beside_unusable_reads():
+    record = _run_pairs(_slower(30, "read_page"))
+    record["pairs"][0]["starts"][0]["calls"][0]["usable"] = False
+    assert _judged(record)[0] == "fail"
+
+
+def test_the_reads_row_needs_finished_pairs():
+    assert rehearsal.reads_verdict({}) == ("incomplete", "the read comparison did not run")
+
+
+def test_a_search_that_finds_no_page_stops_the_pairs_after_the_pair_is_recorded():
+    record = {"trial_pairs": None, "pairs": [], "unfinished": []}
+
+    async def serve(mode, number, pages, repeats):
+        start = _start(number, mode, pages, repeats, _even)
+        if mode == "file":
+            for call in start["calls"]:
+                call["found"] = call["usable"] = False
+        return start
+
+    with pytest.raises(RuntimeError, match="no search found its page in file mode"):
+        asyncio.run(rehearsal.run_pairs(record, PAGES, serve, lambda: None))
+    assert [pair["pair"] for pair in record["pairs"]] == [1]
+
+
+def test_a_trial_runs_fewer_pairs_and_never_passes():
+    log = []
+    record = _run_pairs(trial=8, log=log)
+    assert len(record["pairs"]) == 8 and len(log) == 16
+    assert _judged(record) == ("incomplete", "a trial of 8 pairs never passes")
+    assert set(_verdicts(_rule(record["pairs"], 8)["cells"]).values()) == {"unmeasured"}
+    slow = _run_pairs(_slower(900, "read_page"), trial=8)
+    assert _judged(slow)[0] == "incomplete" and len(slow["pairs"]) == 8
+
+    # A report that says it is a trial never passes, however many pairs it holds.
+    full = {**_run_pairs(), "trial_pairs": 23}
+    assert _judged(full) == ("incomplete", "a trial of 23 pairs never passes")
+
+
+def test_a_resumed_run_continues_the_sequence_without_dropping_or_repeating_a_pair():
+    record = {"trial_pairs": None, "pairs": [], "unfinished": []}
+    with pytest.raises(TimeoutError):
+        _run_pairs(record=record, stop_at=(6, "store"))  # pair 6 starts in file mode, so one start is done
+    assert len(record["pairs"]) == 5 and len(record["open"]["starts"]) == 1
+
+    resumed, log = json.loads(json.dumps(record)), []  # what the report holds
+    _run_pairs(record=resumed, log=log)
+
+    assert [entry[:2] for entry in log[:3]] == [(6, "file"), (6, "store"), (7, "store")]
+    assert [pair["pair"] for pair in resumed["pairs"]] == list(range(1, 25))
+    assert resumed["pairs"][:5] == record["pairs"]
+    assert [len(half["starts"]) for half in resumed["unfinished"]] == [1] and "open" not in resumed
+    assert _rule(resumed["pairs"])["cells"]["later_read"]["file_samples"] == 24 * 8
+
+
+def test_the_report_keeps_finished_pairs_and_a_resume_refuses_another_measurement(layout):
+    layout.out.mkdir()
+    first = _acceptance(layout, _accept_args())
+    first.read_cases = PAGES
+    first.same_sequence()
+    first.report["reads_paired"]["pairs"] = _run_pairs()["pairs"][:5]
+    first.save_reads()
+
+    report = layout.out / "report.json"
+    again = _acceptance(layout, _accept_args(), rehearsal.earlier_reads(report))
+    assert again.report["reads_paired"]["pairs"] == first.report["reads_paired"]["pairs"]
+    assert again.report["reads_compared"] == first.report["reads_compared"]
+    again.read_cases = PAGES
+    again.same_sequence()
+
+    other = _acceptance(layout, _accept_args(seed=8, trial_pairs=9), rehearsal.earlier_reads(report))
+    other.read_cases = PAGES
+    with pytest.raises(RuntimeError, match="seed, trial_pairs"):
+        other.same_sequence()
+
+
+@pytest.mark.parametrize("numbers", [[2], [1, 1], [1, 3]])
+def test_a_resume_refuses_pairs_out_of_sequence(tmp_path, numbers):
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps({"reads_paired": {"pairs": [{"pair": n} for n in numbers]}}))
+    with pytest.raises(rehearsal.Refusal, match="out of sequence"):
+        rehearsal.earlier_reads(report)
+
+
+@pytest.mark.parametrize(
+    ("changes", "refusal"),
+    [
+        ({}, "1 finished read pairs, which this run would overwrite"),
+        ({"trial_pairs": 24}, "fewer than 24"),
+    ],
+)
+def test_accept_refuses_what_would_break_the_read_pairs(layout, live, tmp_path, changes, refusal):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    layout.out.mkdir()
+    report = layout.out / "report.json"
+    kept = json.dumps({"reads_paired": {"pairs": [{"pair": 1}]}})
+    report.write_text(kept)
+    args = Namespace(**{
+        "vault": layout.vault, "scratch": layout.scratch, "out": layout.out, "never": [live],
+        "state_from": stage, "model_cache": None, "embeddings": False, "pages": 8, "trial_pairs": None,
+        "resume_from": None, **changes,
+    })
+    with pytest.raises(rehearsal.Refusal, match=refusal):
+        rehearsal.accept_command(args)
+    assert report.read_text() == kept and not layout.scratch.exists()
+
+
+_CAUGHT_UP = {"caught_up": True, "parked": 0}
+_INDEXED = {"scanned": 8, "files_to_embed": 0, "unit_parents_to_embed": 0}
+
+
+def _paired(layout, store, files, **changes):
+    """An acceptance run whose copies answer as given, and the labels of the starts it makes."""
+    run = _acceptance(layout, _accept_args(**changes))
+    run.read_cases = PAGES
+    served, closed = [], []
+    second = rehearsal.Layout(
+        vault=layout.scratch / "second" / "vault", scratch=layout.scratch / "second" / "run",
+        out=layout.scratch / "second" / "out",
+    )
+    rig = SimpleNamespace(layout=second, cli_json=lambda *a, **k: files, close=lambda: closed.append(True))
+
+    async def catch_up(label):
+        return {"caught_up": True}
+
+    async def file_copy():
+        interpreter = {"vault_state_dir": str(second.scratch / "state" / "v")}
+        report = {"prepared": {}, "isolation": {"interpreter": interpreter}}
+        return SimpleNamespace(rig=rig, layout=second, report=report)
+
+    async def read_start(used, label, pages, repeats):
+        served.append(label)
+        number = int(label.split("-")[1]) if label.startswith("pair-") else 0
+        return _start(number, label.rsplit("-", 1)[1], pages, repeats, _even)
+
+    run.catch_up_vectors, run.file_copy, run.read_start = catch_up, file_copy, read_start
+    run.vectors_now = lambda: store
+    return run, served, closed
+
+
+@pytest.mark.parametrize(
+    ("store", "files", "why"),
+    [
+        ({"caught_up": False}, _INDEXED, "has not caught up"),
+        ({**_CAUGHT_UP, "parked": 2}, _INDEXED, "2 pages of the store-mode copy are parked"),
+        (_CAUGHT_UP, {**_INDEXED, "files_to_embed": 3}, "still has to embed"),
+        (_CAUGHT_UP, {**_INDEXED, "unit_parents_to_embed": 1}, "still has to embed"),
+        (_CAUGHT_UP, {**_INDEXED, "scanned": 0}, "walked no page"),
+        (_CAUGHT_UP, {}, "still has to embed"),
+    ],
+)
+def test_no_pair_starts_unless_both_copies_hold_complete_vectors(layout, store, files, why):
+    run, served, closed = _paired(layout, store, files)
+    with pytest.raises(RuntimeError, match=why):
+        asyncio.run(run.paired_reads())
+    assert served == ["settle-store", "settle-file"] and run.report["reads_paired"]["pairs"] == [] and closed
+
+
+def test_complete_copies_run_their_pairs_and_the_report_holds_them(layout):
+    layout.out.mkdir()
+    run, served, closed = _paired(layout, _CAUGHT_UP, _INDEXED)
+    asyncio.run(run.paired_reads())
+
+    assert served[:4] == ["settle-store", "settle-file", "pair-01-store", "pair-01-file"]
+    assert len(served) == 50 and closed
+    written = json.loads((layout.out / "report.json").read_text())
+    assert len(written["reads_paired"]["pairs"]) == 24 and written["reads_compared"]["later_read"]["verdict"] == "pass"
+
+
+def test_the_read_pairs_refuse_a_run_without_vectors(layout):
+    run, served, _ = _paired(layout, _CAUGHT_UP, _INDEXED, embeddings=False)
+    with pytest.raises(RuntimeError, match="add --embeddings"):
+        asyncio.run(run.paired_reads())
+    assert not served
+
+
+def test_a_copied_vault_may_not_link_out_of_itself(tmp_path):
+    vault = tmp_path / "copy"
+    vault.mkdir()
+    (vault / "page.md").write_text("A page.\n")
+    (vault / "inside.md").symlink_to("page.md")
+    rehearsal.refuse_outward_links(vault)
+    (tmp_path / "other.md").write_text("Another tree.\n")
+    (vault / "outside.md").symlink_to(tmp_path / "other.md")
+    with pytest.raises(rehearsal.Refusal, match="outside.md"):
+        rehearsal.refuse_outward_links(vault)
+
+
+@pytest.mark.parametrize(
+    ("confidence", "df", "published"),
+    [
+        (0.95, 1, 12.706), (0.95, 2, 4.303), (0.95, 5, 2.571), (0.95, 23, 2.069), (0.95, 47, 2.012),
+        (0.975, 20, 2.423), (0.975, 30, 2.360), (0.975, 40, 2.329), (0.975, 60, 2.299),
+        (0.975, 23, 2.398), (0.975, 47, 2.315),  # the degrees of freedom the rule uses
+    ],
+)
+def test_the_critical_values_are_the_published_ones(confidence, df, published):
+    assert rehearsal.t_critical(confidence, df) == pytest.approx(published, abs=5e-4)
 
 
 def _window(**changes):
@@ -320,14 +737,16 @@ _SIDE = {
 
 
 def _passing_report():
+    record = _run_pairs()
     return {
         "isolation": {"interpreter": {"build": {
             "distribution": "evermatter", "version": "1.2.3", "listed": True, "editable": False,
         }}},
         "options": {"release_candidate": "1.2.3", "table_diff": True, "embeddings": True},
-        "reads_compared": rehearsal.compare_reads(_cells(100), _cells(100)),
+        "reads_compared": _rule(record["pairs"])["cells"],
         "reads_store": {"unusable": 0},
         "reads_file": {"unusable": 0},
+        "reads_paired": record,
         "recovery_store": _window(),
         "rollback": {"files_differing": [], "stored_pages": 3},
         "after_migrate": {
@@ -397,30 +816,6 @@ def test_the_build_row_passes_only_the_installed_release_candidate(tmp_path, lay
         "options": {"release_candidate": candidate},
     }
     found = rehearsal.build_verdict(report)
-    assert found[0] == verdict and reason in found[1], found
-
-
-@pytest.mark.parametrize(
-    ("store_ms", "unusable", "verdict", "reason"),
-    [
-        (100, (0, 0), "pass", "no slower"),
-        (109, (0, 0), "fail", "slower in first_request"),  # polling noise is no slack
-        (109, (2, 0), "fail", "slower"),  # a slower measured cell fails even beside unusable reads
-        (None, (0, 0), "incomplete", "unmeasured read cells: later_read"),
-        (100, (0, 1), "incomplete", "1 in file mode"),
-        (100, (None, 0), "incomplete", "unknown number in store mode"),
-    ],
-)
-def test_the_reads_row(store_ms, unusable, verdict, reason):
-    store = _cells(100 if store_ms is None else store_ms)
-    if store_ms is None:
-        store["later_read"] = rehearsal.spread([])
-    report = {
-        "reads_compared": rehearsal.compare_reads(store, _cells(100)),
-        "reads_store": {"unusable": unusable[0]},
-        "reads_file": {"unusable": unusable[1]},
-    }
-    found = rehearsal.reads_verdict(report)
     assert found[0] == verdict and reason in found[1], found
 
 
@@ -561,12 +956,15 @@ def test_conclude_ranks_fail_over_incomplete_and_shows_each_reason_that_is_not_a
     assert totals["verdict"] == {"7.6": "pass", "5.7": "pass"}
     assert totals["file_recovery_served"] is False
 
-    report["reads_compared"] = rehearsal.compare_reads(_cells(109), _cells(100))
+    slow = _run_pairs(_slower(150, "search_memory"))
+    judged = _rule(slow["pairs"])
+    report["reads_paired"], report["reads_compared"] = {**slow, "first_look": judged["first_look"]}, judged["cells"]
     report["options"]["release_candidate"] = None
     totals = rehearsal.Acceptance.conclude(run)
     assert totals["verdict"] == {"7.6": "fail", "5.7": "incomplete"}
     summary = rehearsal.accept_summary_markdown(report, totals)
-    assert "  - reads — fail: store mode is slower in first_request" in summary
+    assert "  - reads — fail: store mode is slower in first_request, first_search" in summary
+    assert "| first_search | 24 | 150.0 | 150.0 to 150.0 | 150.0 to 150.0 | 100.0 | fail |" in summary
     assert "  - build — incomplete: the run names no release candidate" in summary
     assert "  - rollback — pass\n" in summary
     assert "Rows excused by the explained-difference rule — 6" in summary

@@ -626,7 +626,7 @@ A refused recovery fails, because it commits nothing and the window never closes
 - An open cell gets 24 more pairs, once, and is judged again on all 48 at the same 97.5 %. A cell decided at 24 pairs is not judged again. A cell still open at 48 makes the row `incomplete`, and the person who accepts the run rules on its interval.
 - The report shows every interval. No pair is dropped. A pair in which another heavy job ran is named, and it counts.
 
-The first cells had too few samples to tell a small difference from noise. The margins are the smallest differences that a person would notice. The paired run is not in the acceptance script yet, and a run without it cannot pass the reads row.
+The first cells had too few samples to tell a small difference from noise. The margins are the smallest differences that a person would notice.
 
 For the recovery row, file mode is reported evidence only, from request start (D7b). It never decides 7.6, because it is the mode being retired and it has no store commit to bracket.
 

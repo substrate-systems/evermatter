@@ -25,10 +25,11 @@ remote door has no owner identity without an OAuth login.
 
 ``accept`` is the acceptance run of tasks 7.6 and 5.7 on a copy of a vault that is already
 in store mode. It starts from the product backup's state stage of that vault (``--state-from``),
-restored from a snapshot, never from a live state root. It times the owner's reads in store mode
-and, after ``store-mode rollback --apply --export-to``, in file mode; times a governed recovery of
-a restricted page in both modes; and compares the stored relationships before the rollback with
-the ones after ``store-mode migrate --apply``. ``--embeddings`` serves with vectors on, from a
+restored from a snapshot, never from a live state root. It times the owner's reads on two copies
+of that snapshot, one in store mode and one rolled back to file mode, in alternating pairs of cold
+starts (the read rule of design D19); rolls the copy back with ``store-mode rollback --apply
+--export-to``; times a governed recovery of a restricted page in both modes; and compares the stored
+relationships before the rollback with the ones after ``store-mode migrate --apply``. ``--embeddings`` serves with vectors on, from a
 model cache that the run never downloads into; the stage holds no vectors, so the drain embeds
 the whole vault first. Use ``--plant-policy`` with ``--embeddings`` to measure a matched recovery
 and three independent ordinary saves. A run without either leaves the lag comparison incomplete.
@@ -36,6 +37,11 @@ One function per criterion of design D19 computes each verdict from the report, 
 follows the verdicts. ``--release-candidate`` names the version that the installed build must match.
 ``prepare`` puts a generated vault in store mode and stages its state as
 the product backup does, so the same ``accept`` command runs on it.
+
+The read rule needs ``--embeddings``: both copies hold complete vectors before the first pair. The
+report is written after every start, so a stopped run keeps its finished pairs, and
+``--resume-from`` continues their sequence on a fresh scratch root. ``--trial-pairs`` runs fewer
+pairs as a trial, which never passes the reads.
 
 Answer cases are two files. Recall canary cases use the format that ``python -m
 evermatter.recall_canary --cases`` reads. Query cases hold one query per line; each runs with the
@@ -74,6 +80,7 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import random
 import secrets
@@ -2258,9 +2265,10 @@ class Rehearsal:
 # 1. Install the stage into the run's state root and write its manifest (see `_INSTALL_STATE_CHILD`).
 # 2. Record the stored relationships; plant some through the door when the copy holds none.
 # 3. With `--embeddings`, serve until the vector drain has caught up: the stage holds no vectors.
-# 4. Store mode: read timings (task 7.6).
+# 4. The reads of task 7.6: a second copy of this snapshot, rolled back to file mode with these
+#    vectors, and alternating pairs of cold starts of the two copies (the read rule, design D19).
 # 5. `store-mode rollback --apply --export-to`: the file-mode baseline and 5.7's rollback.
-# 6. File mode: the same read timings, then a governed recovery window (task 7.6's comparison).
+# 6. File mode: the rolled-back copy serves, then a governed recovery window (task 7.6).
 # 7. `store-mode migrate --apply`: 5.7's re-migration; relationships compared with step 2.
 # 8. Store mode: a governed recovery window (task 7.6).
 
@@ -2595,21 +2603,262 @@ def timing_cells(starts: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     }
 
 
-def compare_reads(
-    store: dict[str, dict[str, Any]], files: dict[str, dict[str, Any]]
-) -> dict[str, dict[str, Any]]:
-    """Store mode against file mode, cell by cell: no slower when its median does not exceed file mode."""
-    compared = {}
-    for cell in READ_CELLS:
-        first, second = store[cell]["median"], files[cell]["median"]
-        known = first is not None and second is not None
-        compared[cell] = {
-            "store_median_ms": first,
-            "file_median_ms": second,
-            "store_minus_file_ms": round(first - second, 1) if known else None,
-            "no_slower": first <= second if known else None,
+# --- The read rule (design D19) --------------------------------------------------------------
+#
+# Two copies of one snapshot serve the reads, one in each mode. Their cold starts run in pairs.
+# Every start gives one value of each first cell and one later round of every page. The later
+# cells compare medians over the first pairs. A first cell is judged on the differences within the
+# pairs: its Student's t interval against its margin.
+
+MODES = ("store", "file")
+#: The pairs of the run, and the pairs that one extension adds for an open cell.
+FIRST_PAIRS = 24
+EXTRA_PAIRS = 24
+#: The later rounds of every page in one start, after its first.
+LATER_ROUNDS = 1
+FIRST_CELLS = ("first_request", "first_search", "first_read")
+#: How much slower store mode may be in a first cell, in milliseconds.
+FIRST_MARGINS_MS = {"first_request": 100.0, "first_search": 100.0, "first_read": 25.0}
+#: The two-sided confidence of the interval, at both looks.
+CONFIDENCE = 0.975
+
+
+def t_within(t: float, df: int) -> float:
+    """P(|T| <= t) for Student's t with ``df`` whole degrees of freedom, by its finite series."""
+    theta = math.atan(t / math.sqrt(df))
+    cos2 = math.cos(theta) ** 2
+    odd = df % 2
+    term = math.cos(theta) if odd else 1.0
+    total = 0.0
+    for k in range(df // 2):
+        total += term
+        term *= cos2 * ((2 * k + 2) / (2 * k + 3) if odd else (2 * k + 1) / (2 * k + 2))
+    inner = math.sin(theta) * total
+    return (2 / math.pi) * (theta + inner) if odd else inner
+
+
+def t_critical(confidence: float, df: int) -> float:
+    """The value that Student's t stays within, on both sides, with probability ``confidence``."""
+    low, high = 0.0, 1.0
+    while t_within(high, df) < confidence:
+        high *= 2
+    for _ in range(100):
+        middle = (low + high) / 2
+        if t_within(middle, df) < confidence:
+            low = middle
+        else:
+            high = middle
+    return high
+
+
+def pair_plan(number: int, pages: Sequence[Any]) -> tuple[tuple[str, str], list[Any]]:
+    """Pair ``number``, from 1: the order of its two starts, and the page order both of them read."""
+    order = MODES if number % 2 else MODES[::-1]
+    shift = (number - 1) % len(pages)
+    return order, [*pages[shift:], *pages[:shift]]
+
+
+def pair_starts(pairs: Sequence[Mapping[str, Any]], mode: str) -> list[dict[str, Any]]:
+    return [start for pair in pairs for start in pair["starts"] if start["mode"] == mode]
+
+
+def pair_values(pairs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """What each finished pair measured in each mode: all that the read verdict is made from.
+
+    A first cell has one value per start: the first request, or the median of the first searches or
+    first reads; None when the start has no usable one. A later cell keeps every usable sample.
+    """
+    values = []
+    for pair in pairs:
+        found: dict[str, Any] = {"pair": pair["pair"]}
+        for start in pair["starts"]:
+            cells = timing_cells([start])
+            later = [call for call in start["calls"] if call["usable"] and call["repeat"] > 0]
+            found[start["mode"]] = {
+                **{cell: cells[cell]["median"] for cell in FIRST_CELLS},
+                "later_search": [call["ms"] for call in later if call["tool"] == "search_memory"],
+                "later_read": [call["ms"] for call in later if call["tool"] == "read_page"],
+                "unusable": sum(not call["usable"] for call in start["calls"]),
+            }
+        values.append(found)
+    return values
+
+
+def compare_reads(values: Sequence[Mapping[str, Any]], trial: int | None = None) -> dict[str, Any]:
+    """The read verdict, from the pair values alone: every branch of the read rule is in this function.
+
+    Returns ``cells``, the pairs that the run ``owed``, the ``first_look`` at the first pairs (None
+    until they are in, and in a trial) and the ``row``. A trial judges no cell.
+    """
+
+    def judge_first(rows: Sequence[Mapping[str, Any]], cell: str) -> dict[str, Any]:
+        # Store minus file within each pair. No pair is dropped: a missing value leaves it unmeasured.
+        differences = [
+            None if row["store"][cell] is None or row["file"][cell] is None else row["store"][cell] - row["file"][cell]
+            for row in rows
+        ]
+        margin = FIRST_MARGINS_MS[cell]
+        found = {
+            "pairs": len(rows), "margin_ms": margin, "differences_ms": differences,
+            "mean_ms": None, "interval_ms": None, "verdict": "unmeasured",
         }
-    return compared
+        if len(differences) < 2 or None in differences:
+            return found
+        mean = statistics.fmean(differences)
+        half = t_critical(CONFIDENCE, len(rows) - 1) * statistics.stdev(differences) / math.sqrt(len(rows))
+        low, high = mean - half, mean + half
+        verdict = "pass" if high <= margin else "fail" if low > margin else "open"
+        return {**found, "mean_ms": mean, "interval_ms": [low, high], "verdict": verdict}
+
+    complete = not trial and len(values) >= FIRST_PAIRS
+    first_look = {cell: judge_first(values[:FIRST_PAIRS], cell) for cell in FIRST_CELLS} if complete else None
+    owed = trial or FIRST_PAIRS
+    if first_look and any(found["verdict"] == "open" for found in first_look.values()):
+        owed = FIRST_PAIRS + EXTRA_PAIRS
+
+    cells: dict[str, dict[str, Any]] = {}
+    for cell in FIRST_CELLS:
+        if first_look is None:
+            cells[cell] = {**judge_first(values, cell), "verdict": "unmeasured"}
+        elif first_look[cell]["verdict"] == "open" and len(values) >= FIRST_PAIRS + EXTRA_PAIRS:
+            cells[cell] = judge_first(values[: FIRST_PAIRS + EXTRA_PAIRS], cell)
+        else:  # a cell that the first look decided is not judged again
+            cells[cell] = first_look[cell]
+    for cell in ("later_search", "later_read"):
+        rows = values[:FIRST_PAIRS]
+        samples = {mode: spread([ms for row in rows for ms in row[mode][cell]]) for mode in MODES}
+        store, files = samples["store"]["median"], samples["file"]["median"]
+        measured = complete and store is not None and files is not None
+        cells[cell] = {
+            "store_median_ms": store,
+            "file_median_ms": files,
+            "store_minus_file_ms": None if store is None or files is None else round(store - files, 1),
+            "store_samples": samples["store"]["n"],
+            "file_samples": samples["file"]["n"],
+            "verdict": "unmeasured" if not measured else "fail" if store > files else "pass",
+        }
+
+    def cells_with(verdict: str) -> str:
+        return ", ".join(cell for cell in READ_CELLS if cells[cell]["verdict"] == verdict)
+
+    unusable = {mode: sum(row[mode]["unusable"] for row in values) for mode in MODES}
+    if not values:
+        row = ("incomplete", "the read comparison did not run")
+    elif slower := cells_with("fail"):
+        row = ("fail", f"store mode is slower in {slower}")
+    elif any(unusable.values()):
+        counts = ", ".join(f"{count} in {mode} mode" for mode, count in unusable.items())
+        row = ("incomplete", f"unusable reads: {counts}")
+    elif trial:
+        row = ("incomplete", f"a trial of {trial} pairs never passes")
+    elif unmeasured := cells_with("unmeasured"):
+        row = ("incomplete", f"unmeasured read cells: {unmeasured}")
+    elif cells_with("open"):
+        still = ", ".join(f"{c} after {cells[c]['pairs']} pairs" for c in FIRST_CELLS if cells[c]["verdict"] == "open")
+        row = ("incomplete", f"open, for the person who accepts the run to rule on: {still}")
+    else:
+        row = ("pass", "every read cell meets the read rule")
+    return {"cells": cells, "owed": owed, "first_look": first_look, "row": row}
+
+
+def pairs_owed(record: Mapping[str, Any]) -> int:
+    """How many pairs the run of ``record`` owes."""
+    return compare_reads(pair_values(record["pairs"]), record["trial_pairs"])["owed"]
+
+
+def mode_reads(pairs: Sequence[Mapping[str, Any]], mode: str) -> dict[str, Any]:
+    """One mode's counts over every finished pair."""
+    starts = pair_starts(pairs, mode)
+    calls = [call for start in starts for call in start["calls"]]
+    return {
+        "starts": len(starts),
+        "warm_seconds": [
+            round(start["warm"]["recall_seconds"] + start["warm"]["lanes_seconds"], 1) for start in starts
+        ],
+        "refused": sum(call["code"] is not None for call in calls),
+        "unusable": sum(not call["usable"] for call in calls),
+        "searches_that_found_their_page": sum(bool(call["found"]) for call in calls),
+        "searches": sum(call["tool"] == "search_memory" for call in calls),
+    }
+
+
+async def run_pairs(
+    record: dict[str, Any],
+    pages: Sequence[dict[str, Any]],
+    serve: Callable[[str, int, list[dict[str, Any]], int], Any],
+    save: Callable[[], None],
+) -> None:
+    """Serve the pairs that ``record`` still owes, in the sequence that the pair number fixes.
+
+    ``serve(mode, number, pages, repeats)`` makes one cold start. ``save`` runs after every start
+    and every finished pair, so a stopped run keeps both. A pair that a stop left half done moves
+    to ``unfinished`` and is served again under its own number.
+    """
+    if half := record.pop("open", None):
+        record["unfinished"].append(half)
+    while (number := len(record["pairs"]) + 1) <= pairs_owed(record):
+        order, ordered = pair_plan(number, pages)
+        pair = record["open"] = {
+            "pair": number, "order": list(order), "pages": [page["path"] for page in ordered], "starts": [],
+        }
+        for mode in order:
+            pair["starts"].append({"mode": mode, **await serve(mode, number, ordered, LATER_ROUNDS)})
+            save()
+        record["pairs"].append(record.pop("open"))
+        save()
+        blind = [start["mode"] for start in pair["starts"] if not any(call["found"] for call in start["calls"])]
+        if blind:
+            raise RuntimeError(f"pair {number}: no search found its page in {' and '.join(blind)} mode")
+
+
+def incomplete_vectors(store: Mapping[str, Any], files: Mapping[str, Any]) -> list[str]:
+    """Why a copy lacks complete vectors; empty when neither does.
+
+    ``store`` is `_VECTORS_CHILD`'s answer on the store-mode copy, and ``files`` is what
+    ``exomem index --dry-run`` answers on the file-mode copy.
+    """
+    why = []
+    if not store.get("caught_up"):
+        why.append("the store-mode drain has not caught up")
+    if store.get("parked"):
+        why.append(f"{store['parked']} pages of the store-mode copy are parked without vectors")
+    owed = {key: files.get(key) for key in ("files_to_embed", "unit_parents_to_embed")}
+    if any(count != 0 for count in owed.values()):
+        why.append(f"the file-mode copy still has to embed: {owed}")
+    if not files.get("scanned"):
+        why.append("the file-mode index walked no page")
+    return why
+
+
+def refuse_outward_links(vault: Path) -> None:
+    """Refuse a copied vault with a link that leaves it: a write through it would reach elsewhere."""
+    root = vault.resolve()
+    for directory, folders, names in os.walk(vault):
+        for name in (*folders, *names):
+            path = Path(directory, name)
+            if path.is_symlink() and not path.resolve().is_relative_to(root):
+                raise Refusal(f"the vault holds a link that leaves it: {path.relative_to(vault).as_posix()}")
+
+
+def copy_vectors(source: Rig, target: Rig) -> None:
+    """Give ``target``'s copy the whole vector sidecar of ``source``'s; neither is serving."""
+    (_, sidecar), _ = source.child(_PROBE_PATHS)
+    (_, own), _ = target.child(_PROBE_PATHS)
+    with contextlib.closing(sqlite3.connect(Path(sidecar).as_uri() + "?mode=ro", uri=True)) as read:
+        with contextlib.closing(sqlite3.connect(own)) as write:
+            read.backup(write)
+
+
+def earlier_reads(path: Path) -> dict[str, Any]:
+    """The read pairs of an earlier run's report, which `--resume-from` continues."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))["reads_paired"]
+        numbers = [pair["pair"] for pair in record["pairs"]]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Refusal(f"--resume-from is not a report with read pairs ({type(error).__name__}).") from None
+    if numbers != list(range(1, len(numbers) + 1)):
+        raise Refusal("--resume-from holds read pairs out of sequence.")
+    return record
 
 
 #: The history actions that record what retired a relationship: the closed set that the
@@ -3005,20 +3254,9 @@ def build_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
 
 
 def reads_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
-    """Store mode is no slower than file mode in every read cell, and every read in both modes is usable."""
-    compared = report.get("reads_compared")
-    if not compared:
-        return "incomplete", "the read comparison did not run"
-    cells = {cell: (compared.get(cell) or {}).get("no_slower") for cell in READ_CELLS}
-    if slower := [cell for cell, no_slower in cells.items() if no_slower is False]:
-        return "fail", f"store mode is slower in {', '.join(slower)}"
-    if unmeasured := [cell for cell, no_slower in cells.items() if no_slower is None]:
-        return "incomplete", f"unmeasured read cells: {', '.join(unmeasured)}"
-    unusable = {mode: (report.get(f"reads_{mode}") or {}).get("unusable") for mode in ("store", "file")}
-    if any(count != 0 for count in unusable.values()):
-        counts = ", ".join(f"{'an unknown number' if n is None else n} in {mode} mode" for mode, n in unusable.items())
-        return "incomplete", f"unusable reads: {counts}"
-    return "pass", "every read cell is no slower in store mode"
+    """The reads row, judged by `compare_reads` from the report's raw pairs."""
+    record = report.get("reads_paired") or {}
+    return compare_reads(pair_values(record.get("pairs") or []), record.get("trial_pairs"))["row"]
 
 
 def store_recovery_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
@@ -3163,7 +3401,13 @@ ACCEPTANCE_CRITERIA: dict[str, tuple[tuple[str, Callable[[Mapping[str, Any]], tu
 class Acceptance(Rehearsal):
     """The acceptance run of tasks 7.6 and 5.7 on a copy of a vault in store mode."""
 
-    def __init__(self, args: argparse.Namespace, rig: Rig, isolation: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        args: argparse.Namespace,
+        rig: Rig,
+        isolation: dict[str, Any],
+        earlier: dict[str, Any] | None = None,
+    ) -> None:
         self.args = args
         self.rig = rig
         self.layout = rig.layout
@@ -3178,8 +3422,7 @@ class Acceptance(Rehearsal):
                 "cpu_threads": args.cpu_threads,
                 "embed_model": args.embed_model or "the product's default",
                 "pages_read": args.pages,
-                "repeats": args.repeats,
-                "starts": args.starts,
+                "trial_pairs": args.trial_pairs,
                 "recovery_bound_seconds": args.recovery_bound,
                 "embed_bound_seconds": args.embed_bound,
                 "plant_policy": args.plant_policy,
@@ -3191,6 +3434,12 @@ class Acceptance(Rehearsal):
             },
             "steps": self.steps,
         }
+        self.report["reads_paired"] = earlier or {
+            "trial_pairs": args.trial_pairs, "identity": None, "pairs": [], "unfinished": [],
+        }
+        if earlier:
+            # In the report from its first write, so this run can lose none of them.
+            self.judge_reads()
 
     async def warm(self, client: Any) -> dict[str, Any]:
         """Wait until recall answers and no lane reports itself warming, as each phase starts."""
@@ -3537,65 +3786,189 @@ class Acceptance(Rehearsal):
 
     # -- Reads (task 7.6) ------------------------------------------------------------------------
 
-    async def read_timings(self, label: str) -> dict[str, Any]:
-        """Each sampled page searched for and read, first after the warm-up and then repeated.
+    async def read_start(
+        self, rig: Rig, label: str, pages: Sequence[dict[str, Any]], repeats: int
+    ) -> dict[str, Any]:
+        """One cold start of one copy: each page searched for and read after the warm-up, then repeated.
 
         One instrument for both modes: the client's own clock around each call through the stdio
-        door. Pass 0 is the first request of each page after the warm-up; passes 1 to `repeats`
-        are the later requests. Each start is a fresh served process.
+        door. Pass 0 is the first request of each page; passes 1 to `repeats` are the later ones.
         """
-        starts = []
-        for number in range(1, self.args.starts + 1):
-            async with Served(self.rig, f"{label}-{number}") as served:
-                client = served.client
-                warm = await self.warm(client)
-                calls = []
-                for repeat in range(self.args.repeats + 1):
-                    for case in self.read_cases:
-                        for tool, arguments in (
-                            ("search_memory", search_arguments(case, 10)),
-                            ("read_page", {"page": case["path"]}),
-                        ):
-                            started = time.perf_counter()
-                            data = await call(client, tool, arguments)
-                            ms = (time.perf_counter() - started) * 1000
-                            found = search_finds(data, case) if tool == "search_memory" else None
-                            usable = found if tool == "search_memory" else read_returns(data, case)
-                            calls.append(
-                                {
-                                    "repeat": repeat,
-                                    "tool": tool,
-                                    "path": case["path"],
-                                    "ms": ms,
-                                    "code": refusal_code(data),
-                                    "found": found,
-                                    "usable": usable,
-                                }
-                            )
-                stop = await served.stop()
-            starts.append(
-                {
-                    "start_seconds": served.start_seconds,
-                    "warm": warm,
-                    "load_average": [round(value, 2) for value in os.getloadavg()],
-                    "calls": calls,
-                    "stop": stop,
-                }
-            )
+        load = [round(value, 2) for value in os.getloadavg()]
+        async with Served(rig, label) as served:
+            client = served.client
+            warm = await self.warm(client)
+            calls = []
+            for repeat in range(repeats + 1):
+                for case in pages:
+                    for tool, arguments in (
+                        ("search_memory", search_arguments(case, 10)),
+                        ("read_page", {"page": case["path"]}),
+                    ):
+                        started = time.perf_counter()
+                        data = await call(client, tool, arguments)
+                        ms = (time.perf_counter() - started) * 1000
+                        found = search_finds(data, case) if tool == "search_memory" else None
+                        usable = found if tool == "search_memory" else read_returns(data, case)
+                        calls.append(
+                            {
+                                "repeat": repeat,
+                                "tool": tool,
+                                "path": case["path"],
+                                "ms": ms,
+                                "code": refusal_code(data),
+                                "found": found,
+                                "usable": usable,
+                            }
+                        )
+            stop = await served.stop()
         return {
-            "starts": starts,
-            "cells": timing_cells(starts),
-            "warm_seconds": [
-                round(start["warm"]["recall_seconds"] + start["warm"]["lanes_seconds"], 1)
-                for start in starts
-            ],
-            "refused": sum(call["code"] is not None for s in starts for call in s["calls"]),
-            "unusable": sum(not call["usable"] for s in starts for call in s["calls"]),
-            "searches_that_found_their_page": sum(
-                bool(call["found"]) for s in starts for call in s["calls"]
-            ),
-            "searches": sum(call["tool"] == "search_memory" for s in starts for call in s["calls"]),
+            "load_average": load,
+            "start_seconds": served.start_seconds,
+            "warm": warm,
+            "calls": calls,
+            "stop": stop,
         }
+
+    def reads_identity(self) -> dict[str, Any]:
+        """What two runs must share for their pairs to belong to one sequence."""
+        args = self.args
+        build = (self.report["isolation"].get("interpreter") or {}).get("build") or {}
+        return {
+            "pages": [{key: case[key] for key in ("path", "query", "bytes")} for case in self.read_cases],
+            "seed": args.seed,
+            "snapshot": self.report.get("snapshot"),
+            "build_version": build.get("version"),
+            "embed_model": args.embed_model,
+            "cpu_threads": args.cpu_threads,
+            "file_watcher": not args.no_file_watcher,
+            "trial_pairs": args.trial_pairs,
+        }
+
+    def same_sequence(self) -> None:
+        """Refuse to add pairs to a sequence that measured something else."""
+        record, identity = self.report["reads_paired"], self.reads_identity()
+        earlier = record.get("identity")
+        if earlier is not None and (differs := [key for key in identity if identity[key] != earlier.get(key)]):
+            raise RuntimeError(f"--resume-from measured something else; these differ: {', '.join(differs)}")
+        record.update(identity=identity, trial_pairs=self.args.trial_pairs)
+
+    def judge_reads(self) -> None:
+        """The read rule on the pairs so far, so that every written report holds its own verdict."""
+        record = self.report["reads_paired"]
+        judged = compare_reads(pair_values(record["pairs"]), record["trial_pairs"])
+        record["target_pairs"], record["first_look"] = judged["owed"], judged["first_look"]
+        self.report["reads_compared"] = judged["cells"]
+        for mode in MODES:
+            self.report[f"reads_{mode}"] = mode_reads(record["pairs"], mode)
+
+    def save_reads(self) -> None:
+        self.judge_reads()
+        try:
+            write_report(self.layout.out, {**self.report, "partial": "the run had not finished"})
+        except OSError as error:  # the next start writes it again
+            print(f"report not saved during the read pairs: {error}", flush=True)
+
+    async def file_copy(self) -> Acceptance:
+        """A second copy of this snapshot in file mode, with its own vault, state and coordinator.
+
+        It is prepared as the first copy was (the product's state stage, its install and the
+        adoption of the store), rolled back to files, and given the first copy's vectors, which the
+        file-mode index then completes. The caller closes its rig.
+        """
+        args, layout = self.args, self.layout
+        root = layout.scratch / "file-copy"
+        stage, vault = root / "stage", root / "vault"
+        root.mkdir(mode=0o700)
+        staged = self.rig.child(_STAGE_CHILD, {"stage": str(stage)}, args.long_step_seconds)
+        if staged["findings"]:
+            raise RuntimeError(f"the state stage of the first copy is incomplete: {staged['findings'][:5]}")
+        shutil.copytree(layout.vault, vault, symlinks=True)
+        refuse_outward_links(vault)
+        own = Layout(vault=vault, scratch=root / "run", out=root / "out")
+        first_state = Path(self.report["isolation"]["interpreter"]["vault_state_dir"])
+        settings = Settings(free_port(), secrets.token_hex(16), secrets.token_hex(16))
+        vectors = Vectors(_resolved(args.model_cache), args.cpu_threads, args.embed_model)
+        # The first copy and its state are paths this copy must never touch.
+        never = [*map(Path, args.never), layout.vault, first_state]
+        isolation = preflight(own, never, settings, python=self.rig.python, vectors=vectors)
+        rig = Rig(
+            own, settings, python=self.rig.python, file_watcher=not args.no_file_watcher, vectors=vectors
+        )
+        copy = Acceptance(argparse.Namespace(**{**vars(args), "state_from": stage}), rig, isolation)
+        try:
+            rig.start_coordinator()
+            installed = copy.install_stage()
+            shutil.rmtree(stage)
+            adopted = await copy.adopt_store()
+            rolled = copy.rollback()
+            if rolled["files_differing"]:
+                raise RuntimeError(f"{len(rolled['files_differing'])} files differ from their stored pages")
+            copy_vectors(self.rig, rig)
+            indexed = rig.cli_json("index", "index", "--vault", str(vault), timeout=args.embed_bound)
+        except BaseException:
+            rig.close()
+            raise
+        copy.report["prepared"] = {
+            "install": installed,
+            "adoption_route": adopted["route"],
+            "rollback": {key: value for key, value in rolled.items() if key != "files_differing"},
+            "indexed": indexed,
+        }
+        return copy
+
+    def require_complete_vectors(self, files: Rig) -> dict[str, Any]:
+        """Both copies' vector state, or a refusal when either lacks vectors."""
+        found = {
+            "store": self.vectors_now(),
+            "file": files.cli_json(
+                "index --dry-run", "index", "--vault", str(files.layout.vault), "--dry-run",
+                timeout=self.args.long_step_seconds,
+            ),
+        }
+        if why := incomplete_vectors(found["store"], found["file"]):
+            raise RuntimeError(f"the read pairs need complete vectors in both copies: {'; '.join(why)}")
+        return found
+
+    async def paired_reads(self) -> None:
+        """Task 7.6's reads: two copies of this snapshot, served in alternating pairs of cold starts."""
+        if not self.args.embeddings:
+            raise RuntimeError("the read rule compares two copies with complete vectors: add --embeddings")
+        record = self.report["reads_paired"]
+        # Pages written since the drain last caught up, such as planted ones, are embedded now.
+        caught = await self.catch_up_vectors("pairs-store-vectors")
+        if not caught["caught_up"]:
+            raise RuntimeError("the vector drain did not catch up within --embed-bound")
+        preparation = record["preparation"] = {
+            "store_catch_up": {key: value for key, value in caught.items() if key != "samples"}
+        }
+        if len(record["pairs"]) >= pairs_owed(record):
+            return  # the earlier run finished its pairs
+        files = await self.file_copy()
+        try:
+            rigs = {"store": self.rig, "file": files.rig}
+            preparation["file_copy"] = files.report["prepared"]
+            # One uncounted start of each copy, so that neither builds anything inside a pair.
+            for mode, rig in rigs.items():
+                preparation[f"{mode}_settle"] = await self.read_start(rig, f"settle-{mode}", self.read_cases, 0)
+            preparation["vectors"] = self.require_complete_vectors(files.rig)
+            first_state, second_state = (
+                Path(run.report["isolation"]["interpreter"]["vault_state_dir"]) for run in (self, files)
+            )
+            record["disk_bytes"] = {
+                "first_vault": vault_stats(self.layout.vault)["bytes"],
+                "first_state": vault_stats(first_state)["bytes"],
+                "second_vault": vault_stats(files.layout.vault)["bytes"],
+                "second_state": vault_stats(second_state)["bytes"],
+                "second_total": vault_stats(files.layout.vault.parent)["bytes"],
+            }
+
+            async def serve(mode: str, number: int, pages: list[dict[str, Any]], repeats: int) -> dict[str, Any]:
+                return await self.read_start(rigs[mode], f"pair-{number:02d}-{mode}", pages, repeats)
+
+            await run_pairs(record, self.read_cases, serve, self.save_reads)
+        finally:
+            files.rig.close()
 
     # -- The governed recovery window (task 7.6) -------------------------------------------------
 
@@ -3826,6 +4199,7 @@ class Acceptance(Rehearsal):
             entry["detail"] = {k: status.get(k) for k in ("mode", "pages", "binaries", "revision", "held")}
             if status.get("mode") != "store":
                 raise RuntimeError(f"the installed state is not in store mode: {status}")
+            self.report["snapshot"] = {key: status.get(key) for key in ("revision", "pages")}
         self.report["vault"] = vault_stats(self.layout.vault)
         with self.step("sample the pages that the reads and the recovery use", fatal=True) as entry:
             sample = rig.child(
@@ -3837,6 +4211,7 @@ class Acceptance(Rehearsal):
                 raise RuntimeError(f"only {len(sample['chosen'])} pages fit the sample")
             self.read_cases, self.recovery_page = sample["chosen"][:-1], sample["chosen"][-1]
             self.report["sample"] = sample
+            self.same_sequence()
             # What a vector drain would embed from nothing: the cost basis of a run with vectors on.
             self.report["vectors_at_start"] = self.vectors_now()
             entry["detail"] = {
@@ -3881,22 +4256,25 @@ class Acceptance(Rehearsal):
             }
             if not before["relationships"]:
                 raise RuntimeError("the store holds no stored relationship")
-        with self.step("store mode: read timings", fatal=True) as entry:
-            store_reads = self.report["reads_store"] = await self.read_timings("store-reads")
-            entry["detail"] = store_reads["cells"]
-            if store_reads["refused"] or not store_reads["searches_that_found_their_page"]:
-                raise RuntimeError("the read timings hold refused calls or no usable search")
+        # Not fatal: the reads decide their own row, and the rows below do not depend on them.
+        with self.step("paired reads: both modes in alternating cold starts") as entry:
+            await self.paired_reads()
+            record = self.report["reads_paired"]
+            entry["detail"] = {
+                "pairs": len(record["pairs"]),
+                "target_pairs": record.get("target_pairs"),
+                "cells": {cell: found["verdict"] for cell, found in (self.report.get("reads_compared") or {}).items()},
+            }
         with self.step("rollback --dry-run") as entry:
             entry["detail"] = rig.store_json("rollback", "--dry-run")
         with self.step("rollback --apply --export-to", fatal=True) as entry:
             rolled = self.report["rollback"] = self.rollback()
             entry["detail"] = {k: v for k, v in rolled.items() if k != "files_differing"}
-        with self.step("file mode: read timings", fatal=True) as entry:
-            file_reads = self.report["reads_file"] = await self.read_timings("file-reads")
-            entry["detail"] = file_reads["cells"]
-        self.report["reads_compared"] = compare_reads(
-            store_reads["cells"], file_reads["cells"]
-        )
+        with self.step("file mode: the rolled-back copy serves before the recovery", fatal=True) as entry:
+            # Two starts of ten passes over the sampled pages, so that the recovery window finds the
+            # copy with as much of its derived work done as when these starts were its read timings.
+            served = [await self.read_start(self.rig, f"file-served-{n}", self.read_cases, 9) for n in (1, 2)]
+            entry["detail"] = {"unusable": sum(not call["usable"] for start in served for call in start["calls"])}
         with self.step("a page that a policy restricts", fatal=True) as entry:
             assert self.recovery_page is not None
             if args.plant_policy:
@@ -3996,6 +4374,62 @@ def slim_answer(answer: Any) -> str:
     return json.dumps(answer, default=str)[:2000]
 
 
+def reads_summary(report: Mapping[str, Any]) -> list[str]:
+    """The read cells, the pairs and the load at each start, for the private summary."""
+
+    def ms(value: float | None) -> str:
+        return "unmeasured" if value is None else f"{value:.1f}"
+
+    compared = report.get("reads_compared") or {}
+    record = report.get("reads_paired") or {}
+    pairs = record.get("pairs") or []
+    first_look = record.get("first_look") or {}
+
+    def interval(found: Mapping[str, Any] | None) -> str:
+        ends = (found or {}).get("interval_ms")
+        return "unmeasured" if ends is None else " to ".join(map(ms, ends))
+
+    trial = f" (a trial of {record['trial_pairs']})" if record.get("trial_pairs") else ""
+    lines = [f"- Read pairs finished — {len(pairs)} of {record.get('target_pairs', FIRST_PAIRS)}{trial}"]
+    if record.get("disk_bytes"):
+        lines.append(f"- Disk bytes of the two copies — {record['disk_bytes']}")
+    lines += [
+        "",
+        *_table(
+            (
+                "first cell", "pairs", "mean store minus file ms", f"{CONFIDENCE:.1%} interval ms",
+                f"interval at {FIRST_PAIRS} pairs ms", "margin ms", "verdict",
+            ),
+            [
+                (cell, c["pairs"], ms(c["mean_ms"]), interval(c), interval(first_look.get(cell)),
+                 c["margin_ms"], c["verdict"])
+                for cell, c in compared.items() if cell in FIRST_MARGINS_MS
+            ],
+        ),
+        "",
+        *_table(
+            ("later cell", "store median ms", "file median ms", "store minus file ms", "samples", "verdict"),
+            [
+                (cell, ms(c["store_median_ms"]), ms(c["file_median_ms"]), ms(c["store_minus_file_ms"]),
+                 f"{c['store_samples']} and {c['file_samples']}", c["verdict"])
+                for cell, c in compared.items() if cell not in FIRST_MARGINS_MS
+            ],
+        ),
+        "",
+        "Name a pair here if another heavy job ran during it. It counts either way.",
+        "",
+        *_table(
+            ("pair", "first", "store load average", "file load average"),
+            [
+                (pair["pair"], pair["order"][0],
+                 *[next(s["load_average"] for s in pair["starts"] if s["mode"] == mode) for mode in MODES])
+                for pair in pairs
+            ],
+        ),
+    ]
+    return lines
+
+
 def accept_summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> str:
     """The summary: counts and verdicts first, then the measured cells, which stay private."""
     verdict = totals["verdict"]
@@ -4020,14 +4454,7 @@ def accept_summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> s
         "",
         "## Measurements (private evidence)",
         "",
-        *_table(
-            ("cell", "store median ms", "file median ms", "store minus file ms", "no slower"),
-            [
-                (cell, shown(c["store_median_ms"]), shown(c["file_median_ms"]),
-                 shown(c["store_minus_file_ms"]), shown(c["no_slower"]))
-                for cell, c in (report.get("reads_compared") or {}).items()
-            ],
-        ),
+        *reads_summary(report),
         "",
         f"- Ordinary save vector intervals from commit (s) — {shown(totals['ordinary_vector_intervals'])}",
         f"- Recovery vector interval from commit (s) — {shown(totals['store_vector_interval'])}",
@@ -4362,6 +4789,23 @@ def accept_command(args: argparse.Namespace) -> int:
     for directory, folders, names in os.walk(read["state stage"]):
         if any(Path(directory, name).is_symlink() for name in (*folders, *names)):
             raise Refusal("The restored state stage contains a link. Use a self-contained backup.")
+    if args.trial_pairs and args.trial_pairs >= FIRST_PAIRS:
+        raise Refusal(f"--trial-pairs lowers the pairs of a trial: pass fewer than {FIRST_PAIRS}.")
+    resume = _resolved(args.resume_from) if args.resume_from else None
+    if resume is not None:
+        refuse_overlaps({"--resume-from": resume}, never)
+    earlier = None if resume is None else earlier_reads(resume)
+    kept = layout.out / "report.json"
+    if kept.is_file() and resume != kept:
+        try:
+            finished = len(json.loads(kept.read_text(encoding="utf-8"))["reads_paired"]["pairs"])
+        except (OSError, ValueError, KeyError, TypeError):
+            finished = 0
+        if finished:
+            raise Refusal(
+                f"--out holds a report with {finished} finished read pairs, which this run would overwrite: "
+                "pass --resume-from that report, or another --out."
+            )
     vectors = Vectors(read["model cache"], args.cpu_threads, args.embed_model) if args.embeddings else None
     settings = Settings(
         args.coordinator_port or free_port(), secrets.token_hex(16), secrets.token_hex(16)
@@ -4372,7 +4816,7 @@ def accept_command(args: argparse.Namespace) -> int:
         layout, settings, python=args.python, file_watcher=not args.no_file_watcher, vectors=vectors
     )
     adopt_isolation(rig)
-    run = Acceptance(args, rig, isolation)
+    run = Acceptance(args, rig, isolation, earlier)
     try:
         asyncio.run(run.run())
     except Abort as stopped:
@@ -4558,7 +5002,7 @@ def build_parser() -> argparse.ArgumentParser:
     accept.add_argument(
         "--embeddings",
         action="store_true",
-        help="measure recovery with vectors enabled. Task 7.6 requires this and --plant-policy for matched saves",
+        help="serve with vectors. The read pairs need it; recovery also needs --plant-policy for matched saves",
     )
     accept.add_argument(
         "--release-candidate",
@@ -4578,12 +5022,20 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help="embed with this cached model through torch instead of the product's default",
     )
-    accept.add_argument("--pages", type=at_least(1), default=8, help="pages read (default 8)")
     accept.add_argument(
-        "--repeats", type=at_least(1), default=9, help="later requests of each page (default 9)"
+        "--pages", type=at_least(1), default=8, help="pages read (default 8)"
     )
     accept.add_argument(
-        "--starts", type=at_least(1), default=2, help="served starts in each mode (default 2)"
+        "--trial-pairs",
+        type=at_least(1),
+        metavar="N",
+        help=f"a trial: run N pairs of starts, fewer than {FIRST_PAIRS}; the reads never pass",
+    )
+    accept.add_argument(
+        "--resume-from",
+        type=Path,
+        metavar="REPORT",
+        help="continue the read pairs of an earlier run's report.json; the run is otherwise fresh",
     )
     accept.add_argument(
         "--recovery-bound",
