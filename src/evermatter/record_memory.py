@@ -259,8 +259,17 @@ def record_memory(
     appending the same natural key later brings the row back. A store-routed collection
     without one view file per row takes it; any other refuses RETRACT_UNAVAILABLE.
     """
+    unfinished: list[str] = []
     if action != "find_title":
-        collection = collection_refs.resolve_collection(vault_root, collection, profile="records")
+        # A call that may create its collection keeps a title that names an unfinished one: it replays a resend
+        # of that create before anything else (`_append_creating`).
+        def keep_title(path: str) -> str | None:
+            unfinished.append(path)
+            return collection  # still the title as sent: this runs before the assignment below
+
+        creating = automatic_collection.creates_from_row(action, collection, new_collection)
+        collection = collection_refs.resolve_collection(
+            vault_root, collection, profile="records", unfinished=keep_title if creating else None)
     if item_id is not None:
         reads_history = action == "history"
         if reads_history:
@@ -377,7 +386,7 @@ def record_memory(
         if new_fields is not None:
             return _with_new_fields(vault_root, action, values, new_fields, new_collection, references)
         if automatic_collection.creates_from_row(action, collection, new_collection):
-            return _append_creating(vault_root, values, new_collection)
+            return _append_creating(vault_root, values, new_collection, *unfinished)
         conversions: tuple[str, ...] = ()
         carried_key = "item" if action == "append" else "changes" if action == "update" else None
         if carried_key is not None and measurement_units.any_measured(values.get(carried_key)):
@@ -738,7 +747,8 @@ def _query_output_format(output_format: str | None) -> str | None:
     return None if command_surface.serves_no_rendered() else "json"
 
 
-def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[str, Any]) -> dict[str, Any]:
+def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[str, Any],
+                     unfinished: str | None = None) -> dict[str, Any]:
     """`add_record` with `new_collection` for a title that names no collection: create it from the row, with the row.
 
     The create is the ordinary automatic create, whose bounds all hold. It takes a derived request identity
@@ -773,6 +783,9 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     resent = _resent_creating(root, request_id, title, append, natural_key)
     if resent is not None:
         return resent
+    if unfinished is not None:
+        # The title names a collection that is still being made, so the row goes to it, as by its path.
+        return record_memory(root, "append", collection=unfinished, **append)
     targets = (_reference_targets(root, declared["references"], item, "new_collection.references")
                if declared.get("references") is not None else None)
     draft = automatic_collection.minimal_manifest(root, title, item, natural_key, targets)
@@ -867,9 +880,17 @@ def _reference_targets(vault_root: Path, named: Any, carried: Mapping[str, Any],
             "ref: id, or retry once that store is served",
         )
 
+    def unfinished(path: str) -> str:
+        # A read of the target's path says that its create has not finished and that a retry helps.
+        from .collection_store import preview
+
+        preview.selected_writer(vault_root, path)
+        return path
+
     found: dict[str, str] = {}
     for field, target in named.items():
-        selector = collection_refs.resolve_collection(vault_root, target.strip(), profile="records", unserved=unserved)
+        selector = collection_refs.resolve_collection(
+            vault_root, target.strip(), profile="records", unserved=unserved, unfinished=unfinished)
         cid = collection_refs.selected_collection_id(vault_root, selector)
         if cid is None:
             raise CollectionError(
