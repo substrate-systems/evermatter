@@ -1,10 +1,10 @@
-"""The Antigravity and Grok Build editions' hooks, run on payloads built from each client's documented fields.
+"""The Antigravity and Grok Build editions' hooks, run on payloads built from each client's published contract.
 
-Antigravity's `PostToolUse` carries `toolCall`, a string `result`, an optional `error` and
-`rootConversationId`; its `Stop` carries `conversationId`, `rootConversationId`, `terminationReason`,
-`fullyIdle` and `continuationActive`, and no reply text. Grok Build's hooks carry camelCase keys
-(`sessionId`, `toolName`, `toolResult`; on Stop `reason`, `stopHookActive`, `lastAssistantMessage`). The
-shapes a real client sends are checked in the real-client proof, which belongs to the release gate.
+Antigravity documents its payloads: `PostToolUse` carries `toolCall`, a string `result`, an optional `error`
+and `rootConversationId`; `Stop` carries `conversationId`, `rootConversationId`, `terminationReason`,
+`fullyIdle`, `continuationActive` and the common field `lastUserInput`, and no reply text. Grok Build
+publishes its source (xai-org/grok-build), and the builders below name the Rust type that each payload
+mirrors. No payload here was recorded from a client; the real-client proof is a separate step.
 """
 
 from __future__ import annotations
@@ -32,6 +32,27 @@ SUBSTANTIVE = "We compared the two lamps and settled the finish. " + "x" * 400
 AGY_TOOL = "mcp_evermatter_evermatter_{}"
 GROK_TOOL = "evermatter__{}"
 SAVED = json.dumps({"success": True, "data": {"saved_to_vault": True}})
+REFUSED = json.dumps({"error": {"code": "NOTE_INVALID", "message": "Nothing was saved."}})
+TYPED = "Compare the two lamps for me"
+#: What a client can put where a prompt goes although no person typed it.
+MACHINE_TEXTS = {
+    "task notification": "<task-notification>The export finished.</task-notification>",
+    "reminder": "<system-reminder>\nBackground task export completed.\n</system-reminder>",
+    "nothing": "",
+}
+
+
+def _engagement(level: str, *, context: str = "coding", **preference: object) -> dict:
+    """The `engagement` block of a `read_instructions` reply, as the server fills it in each context."""
+    source = "preference:context" if context == "coding" else "default"
+    return {
+        "engagement": {
+            "level": level if context == "coding" else "maximal",
+            "source": source,
+            "context": context,
+            "preference": {"stored": None, "contexts": {"coding": level}, "operator_override": None, **preference},
+        }
+    }
 
 
 @pytest.fixture
@@ -94,6 +115,7 @@ def _agy_stop(
     idle: bool = True,
     continuation: bool = False,
     root: str | None = ROOT,
+    last_input: str | None = TYPED,
 ) -> dict:
     event = {
         "hookEventName": "Stop",
@@ -105,6 +127,8 @@ def _agy_stop(
     }
     if root is not None:
         event["rootConversationId"] = root
+    if last_input is not None:
+        event["lastUserInput"] = last_input
     return event
 
 
@@ -172,6 +196,11 @@ def test_a_stop_that_does_not_end_the_root_turn_records_nothing_and_asks_nothing
 
     assert not any(_is_episode_ask(reply) for reply in replies[:-1])
     assert _is_episode_ask(replies[-1])
+
+
+@pytest.mark.parametrize("text", [*MACHINE_TEXTS.values(), None], ids=[*MACHINE_TEXTS, "no field"])
+def test_an_antigravity_turn_that_no_person_typed_never_makes_the_ask_due(agy: Agy, text: str | None) -> None:
+    assert [agy.stop(last_input=text) for _ in range(_k() + 2)] == [{}] * (_k() + 2)
 
 
 def test_a_subagent_save_counts_for_the_root_and_its_own_stop_asks_nothing(agy: Agy, tmp_path: Path) -> None:
@@ -251,24 +280,75 @@ def test_a_capture_reminder_never_waits_for_a_next_turn_that_no_hook_delivers(
     assert hook._delivery() == "stop"
 
 
+@pytest.mark.parametrize("level", ["light", "balanced"])
+def test_below_maximal_the_antigravity_hooks_ask_for_nothing(
+    agy: Agy, monkeypatch: pytest.MonkeyPatch, level: str
+) -> None:
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
+    turns = hook._EPISODE_ASK_PRESETS[level][0] + 1
+
+    assert [agy.stop() for _ in range(turns)] == [{}] * turns
+
+
 # ---- Grok Build ----
 
 
-def _grok_tool(name: str, result: str = SAVED, *, args=None) -> dict:  # noqa: ANN001
+def _mcp_output(name: str, text: str) -> dict:
+    """`ToolOutput::MCP(MCPOutput { output: MCPOutputDetails::OkayOutput(text), .. })`, whose `type` tag and false
+    flags serde writes and leaves out in this way."""
+    return {"type": "MCP", "tool_name": name, "server_name": "evermatter", "output": {"OkayOutput": text}}
+
+
+def _mcp_error(name: str, text: str) -> dict:
+    """`MCPOutput::errored`: `MCPOutputDetails::Error(text)` with `is_error`."""
+    return {**_mcp_output(name, text), "output": {"Error": text}, "is_error": True}
+
+
+def _grok_tool(name: str, result: str | dict = SAVED, *, args=None, cut: bool = False) -> dict:  # noqa: ANN001
+    """`HookPayload::PostToolUse` in its envelope. A string `result` is the tool's text; `cut` gives the string
+    that `truncate_payload` leaves of a value over the hook limit."""
+    output: object = _mcp_output(name, result) if isinstance(result, str) else result
+    if cut:
+        output = json.dumps(output)[:-20] + " [truncated]"
     return {
-        "hookEventName": "PostToolUse",
+        "hookEventName": "post_tool_use",
+        "hook_event_name": "PostToolUse",
         "sessionId": GROK_SESSION,
         "cwd": "/work",
         "workspaceRoot": "/work",
         "toolName": GROK_TOOL.format(name),
+        "toolUseId": "call-1",
         "toolInput": args or {},
-        "toolResult": result,
+        "toolResult": output,
+        "tool_response": output,
+        "toolInputTruncated": False,
+        "toolResultTruncated": cut,
+        "isBackgrounded": False,
     }
 
 
-def _grok_stop(*, reason: str = "end_turn", active: bool = False, message: str | None = SUBSTANTIVE) -> dict:
+def _grok_prompt(
+    text: str = TYPED, *, prompt_id: str | None = "3f1c9a52-7f0e-4a86-9a55-0a4c1d3b7e21", subagent: str | None = None
+) -> dict:
+    """`HookPayload::UserPromptSubmit { prompt, subagent_type }` in its envelope, which carries `promptId`."""
     event = {
-        "hookEventName": "Stop",
+        "hookEventName": "user_prompt_submit",
+        "hook_event_name": "UserPromptSubmit",
+        "sessionId": GROK_SESSION,
+        "prompt": text,
+    }
+    if prompt_id is not None:
+        event["promptId"] = prompt_id
+    if subagent is not None:
+        event["subagentType"] = subagent
+    return event
+
+
+def _grok_stop(*, reason: str = "end_turn", active: bool = False, message: str | None = SUBSTANTIVE) -> dict:
+    """`HookPayload::Stop` in its envelope."""
+    event = {
+        "hookEventName": "stop",
+        "hook_event_name": "Stop",
         "sessionId": GROK_SESSION,
         "reason": reason,
         "stopHookActive": active,
@@ -284,6 +364,16 @@ class Grok:
 
     def tool(self, *args, **kwargs) -> str:  # noqa: ANN002, ANN003
         return _run(tool_result_hook, "grok", _grok_tool(*args, **kwargs), self.monkeypatch, self.capsys)
+
+    def prompt(self, *args, **kwargs) -> None:  # noqa: ANN002, ANN003
+        """Grok blocks a prompt on some hook replies, so its prompt hook says nothing."""
+        event = _grok_prompt(*args, **kwargs)
+        assert _run(retrieve_hook, "grok", event, self.monkeypatch, self.capsys) == ""
+
+    def turn(self, **kwargs) -> dict | None:  # noqa: ANN003
+        """A turn that the person typed: the prompt, then the Stop that ends it."""
+        self.prompt()
+        return self.stop(**kwargs)
 
     def stop(self, **kwargs) -> dict | None:  # noqa: ANN003
         out = _run(hook, "grok", _grok_stop(**kwargs), self.monkeypatch, self.capsys)
@@ -318,7 +408,7 @@ def test_a_grok_turn_ending_stop_counts_and_the_kth_blocks_with_an_episode_ask(g
     replies = []
     for _ in range(_k()):
         grok.tool("create_note", args={"title": "n"})  # keeps the per-turn reminder out of the way
-        replies.append(grok.stop())
+        replies.append(grok.turn())
 
     assert replies[:-1] == [None] * (_k() - 1)
     assert _is_episode_ask(replies[-1])
@@ -330,32 +420,130 @@ def test_a_grok_turn_ending_stop_counts_and_the_kth_blocks_with_an_episode_ask(g
 def test_a_grok_stop_that_is_not_a_finished_turn_gets_nothing(grok: Grok, reason: str) -> None:
     for _ in range(_k() - 1):
         grok.tool("create_note", args={"title": "n"})
-        grok.stop()
+        grok.turn()
     grok.tool("create_note", args={"title": "n"})
 
-    assert grok.stop(reason=reason) is None  # no ask, and the write mark is still waiting
-    assert _is_episode_ask(grok.stop())  # so the next finished turn is the k-th
+    assert grok.turn(reason=reason) is None  # no ask, and the write mark is still waiting
+    assert _is_episode_ask(grok.turn())  # so the next finished turn is the k-th
 
 
 def test_a_grok_continuation_stop_asks_nothing_and_a_record_there_resets_the_count(grok: Grok) -> None:
     for _ in range(_k() - 1):
         grok.tool("create_note", args={"title": "n"})
-        grok.stop()
+        grok.turn()
     grok.tool("save_episode", args={"subject": "Harbor lamp purchase"})
 
     assert grok.stop(active=True) is None
     replies = []
     for _ in range(_k()):
         grok.tool("create_note", args={"title": "n"})
-        replies.append(grok.stop())
+        replies.append(grok.turn())
     assert not any(_is_episode_ask(reply) for reply in replies[:-1])
     assert _is_episode_ask(replies[-1])
 
 
 def test_a_short_grok_reply_is_not_a_counted_turn(grok: Grok) -> None:
-    replies = [grok.stop(message="Done.") for _ in range(_k() + 3)]
+    replies = [grok.turn(message="Done.") for _ in range(_k() + 3)]
 
     assert not any(_is_episode_ask(reply) for reply in replies if reply)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        json.dumps(_engagement("light")),
+        "Your instructions follow.\n" + json.dumps(_engagement("light")),
+        # A text over Grok's MCP limit is cut and gets a notice; the members before the cut are whole.
+        json.dumps({**_engagement("light"), "workflow": "x" * 50})[:-20] + "\n\n[MCP output truncated: showing first 1 KB]",
+        json.dumps(_engagement("light", context="conversation")),
+    ],
+    ids=["whole", "after prose", "cut text", "conversation context"],
+)
+def test_a_grok_result_teaches_the_saved_coding_level(
+    grok: Grok, monkeypatch: pytest.MonkeyPatch, result: str
+) -> None:
+    monkeypatch.delenv("EVERMATTER_PROMINENCE")
+
+    grok.tool("read_instructions", result)
+
+    assert (hook._prominence(), retrieve_hook._prominence()) == ("light", "light")
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        _grok_tool("read_instructions", json.dumps(_engagement("light"))[:60]),
+        _grok_tool("read_instructions", _mcp_error("read_instructions", json.dumps(_engagement("light")))),
+        _grok_tool("read_instructions", json.dumps(_engagement("light")), cut=True),
+        _grok_tool("read_instructions", {"type": "Text", "text": json.dumps(_engagement("light"))}),
+        _grok_tool("read_instructions", json.dumps(_engagement("light", context="conversation", operator_override="off"))),
+    ],
+    ids=["cut inside the level", "error", "cut payload", "another output type", "operator's level"],
+)
+def test_a_grok_result_that_proves_no_saved_level_teaches_none(
+    grok: Grok, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, event: dict
+) -> None:
+    monkeypatch.delenv("EVERMATTER_PROMINENCE")
+
+    assert _run(tool_result_hook, "grok", event, monkeypatch, grok.capsys) == ""
+
+    assert core.stored_hook_cadence(tmp_path / "state") is None
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        _grok_tool("save_episode", REFUSED),
+        _grok_tool("save_episode", "Nothing was saved.\n" + REFUSED),
+        _grok_tool("save_episode", _mcp_error("save_episode", "connection closed")),
+        _grok_tool("save_episode", "The server gave no structured reply."),
+        _grok_tool("save_episode", SAVED, cut=True),
+    ],
+    ids=["refusal", "refusal after prose", "error", "no payload", "cut payload"],
+)
+def test_a_grok_call_that_proves_no_save_leaves_no_mark(
+    grok: Grok, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, event: dict
+) -> None:
+    _run(tool_result_hook, "grok", event, monkeypatch, grok.capsys)
+
+    assert core.take_nudge_marks(tmp_path / "state", "grok", GROK_SESSION) == []
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        *({"text": text} for text in MACHINE_TEXTS.values()),
+        # Grok names the origin of a prompt that it starts itself in `promptId`; the text can be plain.
+        {"prompt_id": "task-completed-7"},
+        {"prompt_id": "notifications-7"},
+        {"prompt_id": "scheduler-fired-7"},
+        {"subagent": "explore"},
+    ],
+    ids=[*MACHINE_TEXTS, "finished task", "plain notification", "schedule", "subagent"],
+)
+def test_a_grok_prompt_that_no_person_typed_never_makes_the_ask_due(grok: Grok, prompt: dict) -> None:
+    for _ in range(_k() + 2):
+        grok.prompt(**prompt)
+        grok.tool("create_note", args={"title": "n"})
+        assert grok.stop() is None
+
+
+@pytest.mark.parametrize("level", ["light", "balanced"])
+def test_below_maximal_the_grok_hooks_ask_for_nothing(
+    grok: Grok, monkeypatch: pytest.MonkeyPatch, level: str
+) -> None:
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
+    turns = hook._EPISODE_ASK_PRESETS[level][0] + 1
+
+    assert [grok.turn() for _ in range(turns)] == [None] * turns
+
+
+def test_at_off_a_grok_prompt_leaves_no_mark(grok: Grok, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "off")
+
+    grok.prompt()
+
+    assert core.take_nudge_marks(tmp_path / "state", "grok", GROK_SESSION) == []
 
 
 def test_grok_state_lives_in_the_plugin_data_directory(

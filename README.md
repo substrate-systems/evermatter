@@ -287,11 +287,10 @@ uv run evermatter demo
 | --- | --- |
 | Claude Code | `evermatter setup` registers it for you (see above) |
 | Codex CLI | `codex mcp add` plus optional `evermatter install-hook --client codex` - see [docs/ai-assistant-guide.md#codex-cli](docs/ai-assistant-guide.md#codex-cli) |
-| Codex CLI (Evermatter Cloud) | The `codex-hooks` plugin: the Cloud server, the skills and automatic recall and capture - see "Evermatter Cloud in Codex" below |
 | claude.ai or hosted chat | Remote MCP/connector - see [docs/remote-quickstart.md](docs/remote-quickstart.md) and [docs/ai-assistant-guide.md#hosted-chat-clients](docs/ai-assistant-guide.md#hosted-chat-clients) |
 | Gemini CLI (Evermatter Cloud) | The extension: the Cloud server and the skills - see "Evermatter Cloud in Gemini CLI" below |
-| Google Antigravity (Evermatter Cloud) | The `antigravity` plugin: the Cloud server, the skills, an always-on rule and hooks that check saves - see "Evermatter Cloud in Antigravity" below |
-| Grok Build (Evermatter Cloud) | The `grok` plugin: the Cloud server, the skills and hooks that check saves - see "Evermatter Cloud in Grok Build" below |
+| Google Antigravity (Evermatter Cloud) | The `antigravity` plugin: the Cloud server, the skills, an always-on rule for recall and, at the `maximal` level, a hook that asks for saves - see "Evermatter Cloud in Antigravity" below |
+| Grok Build (Evermatter Cloud) | The `grok` plugin: the Cloud server, the skills and, at the `maximal` level, hooks that ask for saves - see "Evermatter Cloud in Grok Build" below |
 | Any MCP client | Generic stdio config - see below and [docs/ai-assistant-guide.md#generic-stdio-mcp-clients](docs/ai-assistant-guide.md#generic-stdio-mcp-clients); call `read_instructions()` first |
 | Docker (no Python) | One `docker run` line — see below and [docs/docker.md](docs/docker.md) |
 
@@ -329,36 +328,6 @@ env = { EVERMATTER_VAULT_PATH = "/path/to/vault" }
 </details>
 
 <details>
-<summary>Evermatter Cloud in Codex</summary>
-
-The `codex-hooks` plugin connects Codex to your Evermatter account in a browser sign-in and needs no key. It adds the Cloud MCP server, the Evermatter skills and lifecycle hooks. The hooks recall before your work and save what lasts, following the involvement level and the saving setting of your account.
-
-1. Remove any Evermatter MCP server entry from your Codex `config.toml`, so Codex holds one connection.
-2. Remove the Evermatter plugin from the OpenAI directory, if you installed it.
-3. If you ran `evermatter install-hook --client codex`, run `evermatter install-hook --client codex --uninstall`.
-4. Add the marketplace and install the plugin. Replace `<version>` with the newest release on [GitHub](https://github.com/substrate-systems/evermatter/releases).
-
-```bash
-codex plugin marketplace add substrate-systems/evermatter --ref v<version> --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks
-codex plugin add evermatter@evermatter
-```
-
-5. Start Codex, open `/hooks` and trust the Evermatter hooks.
-6. Sign in to your Evermatter account when Codex asks. Check the account on the sign-in page.
-
-To update, run these three commands with the newest release in `--ref`, then trust the hooks again in `/hooks`. All five hooks return as untrusted after every update.
-
-```bash
-codex plugin marketplace remove evermatter
-codex plugin marketplace add substrate-systems/evermatter --ref v<new-version> --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks
-codex plugin add evermatter@evermatter
-```
-
-If you cannot use the plugin, run `codex mcp add evermatter --url https://mcp.evermatter.ai/mcp` and `codex mcp login evermatter`, then `uvx evermatter@<version> install-hook --client codex --activation-mode mcp`. That installs the same hooks from the package. The last fallback is the standing instruction in [docs/ai-assistant-guide.md](docs/ai-assistant-guide.md#copyable-instruction-block) in your `AGENTS.md`. It works only when the assistant follows it, and it can skip it.
-
-</details>
-
-<details>
 <summary>Evermatter Cloud in Gemini CLI</summary>
 
 Gemini CLI signs you in to your Evermatter account in a browser and needs no key. The extension adds the Cloud MCP server and the Evermatter skills. It installs the latest release and updates with later ones:
@@ -374,7 +343,7 @@ Then start `gemini` and run `/mcp auth evermatter` once to sign in.
 <details>
 <summary>Evermatter Cloud in Antigravity</summary>
 
-The `antigravity` plugin connects Antigravity to your Evermatter account. It needs Antigravity CLI 1.5.22 or App 2.38 or newer. It adds the Cloud MCP server with its tools loaded eagerly, the Evermatter skills, an always-on rule for recall and two hooks that check your saves.
+The `antigravity` plugin connects Antigravity to your Evermatter account. It needs Antigravity CLI 1.5.22 or App 2.38 or newer. It adds the Cloud MCP server with its tools loaded eagerly, the Evermatter skills, an always-on rule for recall and two hooks.
 
 1. Remove any older Evermatter entry from your MCP server settings, such as one at `https://exomem.substratesystems.io/mcp`, so Antigravity holds one connection.
 2. Delete `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.
@@ -385,7 +354,7 @@ The `antigravity` plugin connects Antigravity to your Evermatter account. It nee
 
 To update, run `agy plugin uninstall evermatter`, then repeat steps 3 to 5 with the newest archive.
 
-The always-on rule makes the assistant read your saved involvement level before its first recall or save, and recall and save nothing unasked until it has it. A tool-result hook learns the level and records which saves landed, and a Stop hook, which acts only in the root conversation, asks for an episode record at the `maximal` level. The hooks keep bounded state in `~/.gemini/evermatter-hooks` and run `python3` with a relative path, so use macOS, Linux or WSL.
+The always-on rule makes the assistant read your saved involvement level before its first recall or save, and recall and save nothing unasked until it has it. A tool-result hook learns the level and records which saves landed. A Stop hook, which acts only in the root conversation, asks for an episode record at the `maximal` level. Below `maximal` the hooks ask for nothing, because they cannot see a commit, a push or a file handed over; saving then rests on the rule, the skill and the server's own instructions. The hooks keep bounded state in `~/.gemini/evermatter-hooks` and run `python3` with a relative path, so use macOS, Linux or WSL.
 
 An older client does not send the root conversation key that the hooks need. For one, do not install the plugin. Add this entry to `mcp_config.json`, then create `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in its front matter and the text of `rules/AGENTS.md` from the archive under it. That gives recall by rule only, with no hooks and no skills.
 
@@ -404,17 +373,18 @@ An older client does not send the root conversation key that the hooks need. For
 <details>
 <summary>Evermatter Cloud in Grok Build</summary>
 
-The `grok` plugin connects Grok Build to your Evermatter account. It adds the Cloud MCP server, the Evermatter skills and two hooks that check your saves. Grok Build lets no hook add context before a turn, so recall rests on the skill and the server's own instructions; the hooks check that saves happen. Grok Bot and bots built on the plain xAI API do not load plugins and reach Evermatter only through its MCP server.
+The `grok` plugin connects Grok Build to your Evermatter account. It adds the Cloud MCP server, the Evermatter skills and hooks. Grok Build lets no hook add context before a turn, so recall rests on the skill and the server's own instructions. At the `maximal` level the hooks ask for a missing save or an episode record. Below `maximal` they ask for nothing, because they cannot see a commit, a push or a file handed over; saving then rests on the skill and the server's instructions. Grok Bot and bots built on the plain xAI API do not load plugins and reach Evermatter only through its MCP server.
 
 1. Remove any older Evermatter entry from your Grok Build MCP settings, so Grok Build holds one connection.
-2. Replace `<version>` with the newest release on [GitHub](https://github.com/substrate-systems/evermatter/releases), then run the command below.
+2. If you ran `evermatter install-hook` for Claude Code, run `evermatter install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
+3. Replace `<version>` with the newest release on [GitHub](https://github.com/substrate-systems/evermatter/releases), then run the command below.
 
 ```bash
 grok plugin install substrate-systems/evermatter@v<version>#plugins/cloud/generated/grok --trust
 ```
 
-3. Enable `evermatter` in `/plugins` if Grok Build leaves it off.
-4. Sign in to your Evermatter account when Grok Build asks. Check the account on the sign-in page.
+4. Enable `evermatter` in `/plugins`. Grok Build leaves a new plugin off.
+5. Sign in to your Evermatter account when Grok Build asks. Check the account on the sign-in page.
 
 To update, run the same command with the newest release and check in `/plugins` that the plugin is still enabled.
 

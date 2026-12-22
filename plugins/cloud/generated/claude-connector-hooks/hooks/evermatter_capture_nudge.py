@@ -429,7 +429,11 @@ def _stored_cadence() -> dict | None:
     return {"level": level, "source": stored["source"]} if level else None
 
 
-def _prominence() -> str:
+#: Whether this process runs for a plugin edition of a remote account (`--account-level`), set by each `main`.
+_account_level = False
+
+
+def _prominence() -> str | None:
     """Active level: `EVERMATTER_PROMINENCE` env -> stored saved level -> config file -> balanced.
 
     The stored level is the person's saved involvement, which the retrieve hook's session fetch
@@ -439,6 +443,10 @@ def _prominence() -> str:
     Defaults to `balanced` rather than auto-detecting a surface: if this hook is
     running at all, the client supports hooks, which is exactly the case that wants
     the hook-backed default.
+
+    With `--account-level` the level is the account's alone: this machine's config file describes a local
+    vault, and a guess could push someone who saved `off` or `light`. With no stored level the answer is then
+    None, "not known", which asks for nothing.
     """
     from_env = _canonical_level(os.environ.get("EVERMATTER_PROMINENCE"))
     if from_env:
@@ -446,6 +454,8 @@ def _prominence() -> str:
     stored = _stored_cadence()
     if stored:
         return stored["level"]
+    if _account_level:
+        return None
     try:
         data = json.loads(_config_path().read_text("utf-8"))
         from_config = _canonical_level(data.get("prominence")) if isinstance(data, dict) else None
@@ -483,7 +493,7 @@ def _delivery() -> str:
 #: `evermatter_continuation_checkpoint.py` reads the same four.
 _CLIENTS = ("claude", "codex", "antigravity", "grok")
 #: The clients whose plugin registers no prompt hook that adds text: Antigravity recalls through its always-on
-#: rule, and Grok Build's `UserPromptSubmit` cannot add context. Their Stop hook counts the turn itself.
+#: rule, and Grok Build's `UserPromptSubmit` cannot add context.
 _NO_PROMPT_HOOK_CLIENTS = ("antigravity", "grok")
 
 
@@ -1590,17 +1600,27 @@ def _continue_turn(reason: str, transcript: str | None) -> None:
 
 
 class _StopEvent(NamedTuple):
-    """What one Stop payload says: the session key, a continuation, and whether the hook counts the turn.
+    """What one Stop payload says: the session key, a continuation, and whether a person typed the turn.
 
-    `counts_turn` is None for Claude Code and Codex, whose prompt hook leaves the typed-turn mark. For
-    Antigravity and Grok Build, whose prompt hooks give no usable text, it is True: the Stop that ends the
-    turn is the only place the turn is seen, so a scheduled prompt counts as a turn too (the episode ask's
-    doubling bounds it).
+    `typed` is None where the prompt hook leaves the typed-turn mark (Claude Code, Codex and Grok Build).
+    The Antigravity plugin registers no prompt hook; its Stop carries the prompt.
     """
 
     session_id: str
     continuing: bool
-    counts_turn: bool | None
+    typed: bool | None
+
+
+def _typed_prompt(prompt: object) -> bool:
+    """Whether a person can have typed `prompt`: the retrieve hook's own test, so the clients cannot differ.
+
+    False without the retrieve script or on any fault: a turn that cannot be judged never makes an ask due.
+    """
+    try:
+        retrieve = _state_core().optional_sibling_module("evermatter_retrieve_nudge.py")
+        return isinstance(prompt, str) and retrieve._is_typed_prompt({"prompt": prompt})
+    except Exception:  # noqa: BLE001 - a hook must never break the session
+        return False
 
 
 def _stop_event(data: dict) -> _StopEvent | None:
@@ -1609,7 +1629,8 @@ def _stop_event(data: dict) -> _StopEvent | None:
     Antigravity's Stop fires in every conversation and for every way a run ends, so only the root
     conversation's Stop that ends a turn counts: `conversationId` equals `rootConversationId`,
     `terminationReason` is `NO_TOOL_CALL` and `fullyIdle` is true. A subagent's Stop, a cancel, a limit, an
-    error and a client without `rootConversationId` get nothing. Grok Build counts only `reason` `end_turn`.
+    error and a client without `rootConversationId` get nothing. Its `lastUserInput` is the latest prompt of
+    the conversation. Grok Build counts only `reason` `end_turn`.
     """
     client = _hook_client()
     if client == "antigravity":
@@ -1618,14 +1639,11 @@ def _stop_event(data: dict) -> _StopEvent | None:
             return None
         if data.get("terminationReason") != "NO_TOOL_CALL" or data.get("fullyIdle") is not True:
             return None
-        return _StopEvent(root, data.get("continuationActive") is True, True)
+        return _StopEvent(root, data.get("continuationActive") is True, _typed_prompt(data.get("lastUserInput")))
+    if client == "grok" and data.get("reason") != "end_turn":
+        return None
     session_id = str(data.get("session_id") or data.get("sessionId") or "")
-    continuing = bool(data.get("stop_hook_active") or data.get("stopHookActive"))
-    if client == "grok":
-        if data.get("reason") != "end_turn":
-            return None
-        return _StopEvent(session_id, continuing, True)
-    return _StopEvent(session_id, continuing, None)
+    return _StopEvent(session_id, bool(data.get("stop_hook_active") or data.get("stopHookActive")), None)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1638,16 +1656,19 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _stop(argv: list[str] | None) -> int:
+    global _account_level
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--client", choices=_CLIENTS)
     home = parser.add_mutually_exclusive_group()
     home.add_argument("--hook-home")
     home.add_argument("--hook-home-env")
     parser.add_argument("--activation-mode", choices=("mcp", "working-set"))
+    parser.add_argument("--account-level", action="store_true")
     try:
         args = parser.parse_args(argv or [])
     except SystemExit:
         return 0
+    _account_level = args.account_level
     # Inherited names are renamed first, so a flag below wins over every name for its setting.
     conflicts = _normalize_env_aliases()
     if args.hook_home_env is not None:
@@ -1669,8 +1690,7 @@ def _stop(argv: list[str] | None) -> int:
     if os.environ.get("EVERMATTER_CAPTURE_NUDGE_DISABLE"):
         return 0
     level = _prominence()
-    preset = _PROMINENCE_PRESETS[level]
-    if preset is None:  # prominence=off — the user asked for explicit invocation only
+    if level == "off":  # the user asked for explicit invocation only
         return 0
     try:
         raw = sys.stdin.read()
@@ -1688,6 +1708,9 @@ def _stop(argv: list[str] | None) -> int:
     marked_record = "record" in marks
     marked_write = marked_record or "write" in marks
 
+    preset = _PROMINENCE_PRESETS.get(level)
+    if preset is None:  # no level is known: this turn's marks are spent and nothing is asked
+        return 0
     if event.continuing:  # already blocked once
         tpath = data.get("transcript_path") or data.get("transcriptPath")
         if (tpath or marked_record) and _EPISODE_ASK_PRESETS.get(level) is not None:
@@ -1703,7 +1726,7 @@ def _stop(argv: list[str] | None) -> int:
     )
     if not isinstance(event_assistant_text, str):
         event_assistant_text = ""
-    if not tpath and not event_assistant_text and event.counts_turn is None:
+    if not tpath and not event_assistant_text and _hook_client() not in _NO_PROMPT_HOOK_CLIENTS:
         return 0
 
     # Explicit env still wins; the prominence level only moves the default.
@@ -1719,7 +1742,7 @@ def _stop(argv: list[str] | None) -> int:
         return 0
     substantive = len(assistant_text.strip()) >= min_chars
     # A reply the client does not expose cannot fail the length gate, so a typed turn without one still counts.
-    typed_turn = (event.counts_turn if event.counts_turn is not None else "typed" in marks) and (
+    typed_turn = (event.typed if event.typed is not None else "typed" in marks) and (
         substantive or not assistant_text.strip()
     )
     # Before the attempted-capture checks below: a write or a Saved marker

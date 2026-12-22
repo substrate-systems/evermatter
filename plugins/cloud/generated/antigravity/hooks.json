@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ./scripts/evermatter_tool_result.py --client antigravity --activation-mode mcp",
+            "command": "python3 ./scripts/evermatter_tool_result.py --client antigravity --activation-mode mcp --account-level",
             "timeout": 5
           }
         ]
@@ -17,7 +17,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python3 ./scripts/evermatter_capture_nudge.py --client antigravity --activation-mode mcp",
+        "command": "python3 ./scripts/evermatter_capture_nudge.py --client antigravity --activation-mode mcp --account-level",
         "timeout": 5
       }
     ]

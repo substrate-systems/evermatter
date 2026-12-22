@@ -370,9 +370,8 @@ content-read smoke-tested before their new digest is marked verified.
 | --- | --- | --- |
 | Claude Code | Local MCP via setup or manual config | Evermatter skill, optional hooks |
 | Codex CLI | `codex mcp add ...` | `AGENTS.md`, optional hooks, `read_instructions()` fallback |
-| Codex CLI with Evermatter Cloud | The `codex-hooks` plugin | Skills and hooks that recall and save on their own |
-| Antigravity with Evermatter Cloud | The `antigravity` plugin | An always-on rule, skills and hooks that check saves |
-| Grok Build with Evermatter Cloud | The `grok` plugin | Skills, server instructions and hooks that check saves |
+| Antigravity with Evermatter Cloud | The `antigravity` plugin | An always-on rule and skills; at `maximal`, a hook that asks for an episode record |
+| Grok Build with Evermatter Cloud | The `grok` plugin | Skills and server instructions; at `maximal`, hooks that ask for saves |
 | ChatGPT or hosted chat clients | Remote MCP/connector when supported | Custom instructions plus `read_instructions()` |
 | claude.ai web/mobile | Remote connector | Custom instructions plus `read_instructions()` |
 | Cursor, Windsurf, Gemini, generic MCP clients | Stdio or remote MCP config | `read_instructions()` at session start |
@@ -485,39 +484,6 @@ Codex reads repository instructions from `AGENTS.md`. Put the instruction block
 there, or keep an equivalent policy. Restart Codex sessions after changing MCP
 or hook config.
 
-## Codex CLI with Evermatter Cloud
-
-For an Evermatter Cloud account, install the `codex-hooks` plugin. It carries the Cloud MCP
-server, the skills and hooks that recall before work and save what lasts, at the involvement
-level and saving setting of the account. Codex signs you in through a browser and needs no key.
-
-1. Remove any Evermatter MCP entry from `config.toml`, the Evermatter directory plugin and any `install-hook --client codex` registration.
-2. Replace `<version>` with the newest release, then run the two commands below.
-3. Open `/hooks` in Codex and trust the Evermatter hooks.
-
-```bash
-codex plugin marketplace add substrate-systems/evermatter --ref v<version> --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks
-codex plugin add evermatter@evermatter
-```
-
-All five hooks return as untrusted after every update. To update, run the three commands below, then trust the hooks again in `/hooks`.
-`install-hook --client codex` wires no hook of its own while this plugin is enabled in Codex's `config.toml`.
-
-```bash
-codex plugin marketplace remove evermatter
-codex plugin marketplace add substrate-systems/evermatter --ref v<new-version> --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks
-codex plugin add evermatter@evermatter
-```
-
-A tool-result hook reads each Evermatter tool result. It learns your saved involvement level from
-`read_instructions` and `memory_settings`, and it records which saves landed, also those that a
-code-mode script made. At `maximal`, a few typed turns with a substantial reply are enough for the
-capture hook to ask for an episode record, even when nothing landed.
-
-Without the plugin, run `codex mcp add evermatter --url https://mcp.evermatter.ai/mcp` and
-`uvx evermatter@<version> install-hook --client codex --activation-mode mcp`. As a last fallback, put the
-instruction block above in `AGENTS.md`; it works only when the assistant follows it.
-
 ## Antigravity with Evermatter Cloud
 
 For an Evermatter Cloud account, install the `antigravity` plugin. It needs Antigravity CLI 1.5.22
@@ -534,7 +500,10 @@ The always-on rule, `rules/AGENTS.md`, makes the assistant read your saved invol
 `read_instructions` before its first recall or save in a conversation, and recall and save nothing
 unasked until it has the level. A tool-result hook, which also runs for subagents, learns the level and
 records which saves landed. A Stop hook acts only in the root conversation, and only when a turn ends
-with no tool call while the agent is idle. The hooks keep bounded state in `~/.gemini/evermatter-hooks`
+with no tool call while the agent is idle. At `maximal` it asks for an episode record
+after a few typed turns without one. Below `maximal` the hooks ask for nothing, because they cannot see
+a commit, a push or a file handed over; saving then rests on the rule, the skill and the server's
+instructions. The hooks keep bounded state in `~/.gemini/evermatter-hooks`
 and call `python3` with a relative path, so use macOS, Linux or WSL. To update, run
 `agy plugin uninstall evermatter` and install the newest archive. On an older client, create
 `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in its front matter, put the text of
@@ -543,21 +512,25 @@ and call `python3` with a relative path, so use macOS, Linux or WSL. To update, 
 ## Grok Build with Evermatter Cloud
 
 For an Evermatter Cloud account, install the `grok` plugin. It carries the Cloud MCP server, the skills
-and two hooks. Recall rests on the skill and on the server's own instructions, which name the
-`read_instructions` call; Grok Build lets no hook add context before a turn. The hooks check that saves
-happen at the level of the account. Grok Bot and bots on the plain xAI API do not load plugins and
+and hooks. Recall rests on the skill and on the server's own instructions, which name the
+`read_instructions` call; Grok Build lets no hook add context before a turn. Grok Bot and bots on the
+plain xAI API do not load plugins and
 reach Evermatter only through its MCP server.
 
-1. Replace `<version>` with the newest release, then run the command below.
-2. Enable `evermatter` in `/plugins` if Grok Build does not enable it.
-3. Sign in to the `evermatter` server when Grok Build asks.
+1. If you ran `evermatter install-hook` for Claude Code, run `evermatter install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
+2. Replace `<version>` with the newest release, then run the command below.
+3. Enable `evermatter` in `/plugins`. Grok Build leaves a new plugin off.
+4. Sign in to the `evermatter` server when Grok Build asks.
 
 ```bash
 grok plugin install substrate-systems/evermatter@v<version>#plugins/cloud/generated/grok --trust
 ```
 
-A tool-result hook learns your saved level and records which saves landed. A Stop hook acts only when
-a turn ends with `reason` `end_turn` and no hook is already continuing it. The hooks keep bounded state
+A prompt hook notes that you typed a turn. A tool-result hook learns your saved level and records which
+saves landed. A Stop hook acts only when a turn ends with `reason` `end_turn` and no hook is already
+continuing it. At `maximal` it asks for a missing save after a substantial reply, or for an episode record
+after a few turns without one. Below `maximal` the hooks ask for nothing, because they cannot see a commit,
+a push or a file handed over; saving then rests on the skill and the server's instructions. The hooks keep bounded state
 in the plugin's data folder. To update, run the same command with the newest release.
 
 ## Generic stdio MCP clients

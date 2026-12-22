@@ -6,6 +6,7 @@ tools, so a tool added there reaches the listing text and the Antigravity plugin
 
 from __future__ import annotations
 
+import re
 from functools import cache
 from typing import NamedTuple
 
@@ -16,6 +17,12 @@ class CloudTool(NamedTuple):
     read_only: bool
     destructive: bool
     open_world: bool
+    does: str
+
+
+def _first_sentence(text: str) -> str:
+    """What a tool's served description says first, on one line and without its full stop."""
+    return " ".join(re.split(r"\.(?:\s|$)", text.strip(), maxsplit=1)[0].split())
 
 
 @cache
@@ -34,6 +41,7 @@ def cloud_tools() -> tuple[CloudTool, ...]:
     for name in surface.listed_names(available):
         if name in published:
             annotations, title = published[name].annotations, published[name].title
+            description = published[name].description
         else:
             # A command that keeps its own spelling is listed under its public name.
             command = next(
@@ -42,6 +50,7 @@ def cloud_tools() -> tuple[CloudTool, ...]:
                 if public_surface.PASSTHROUGH_COMMANDS.get(item.name) == name
             )
             annotations, title = command.mcp_annotations, command.mcp_annotations.title
+            description = command.description
         tools.append(
             CloudTool(
                 name,
@@ -49,6 +58,7 @@ def cloud_tools() -> tuple[CloudTool, ...]:
                 bool(annotations.read_only_hint),
                 bool(annotations.destructive_hint),
                 bool(annotations.open_world_hint),
+                _first_sentence(description or ""),
             )
         )
     return tuple(tools)
@@ -58,27 +68,29 @@ def tool_names() -> list[str]:
     return [tool.name for tool in cloud_tools()]
 
 
-def disclosure_lines(notes: dict[str, str]) -> list[str]:
-    """One line per tool that is not read-only, from its hints: what it can change and where it can reach.
+def disclosure_lines(lines: dict[str, str], notes: dict[str, str]) -> list[str]:
+    """One line per tool that is not read-only: what it does, then what its hints say it can change and reach.
 
-    A note names what a tool covers that its hints cannot say; it refuses a note for a tool that
-    is gone, so a rename cannot leave a stale claim in a listing.
+    What it does is the first sentence of the description that the server gives the assistant. `lines` holds the
+    listing's own sentence for a tool whose description opens with an instruction to the assistant, and `notes`
+    adds what neither the sentence nor the hints say. Both refuse a tool that is gone, so a rename cannot leave
+    a stale claim in a listing.
     """
-    unknown = sorted(set(notes) - set(tool_names()))
+    changing = [tool for tool in cloud_tools() if not tool.read_only]
+    unknown = sorted((set(lines) | set(notes)) - {tool.name for tool in changing})
     if unknown:
-        raise ValueError(f"A listing note names a tool the Cloud server does not list: {unknown}")
-    lines = []
-    for tool in cloud_tools():
-        if tool.read_only:
-            continue
-        # Every tool that is not read-only changes the account, but not each one writes to the memory (a
-        # download, for one, leaves the notes as they are), so the base clause stays as wide as the hint.
-        effects = ["changes something in your Evermatter account"]
+        raise ValueError(f"A listing names a changing tool that the Cloud server does not list: {unknown}")
+    listed = []
+    for tool in changing:
+        does = lines.get(tool.name, tool.does)
+        if not does:
+            raise ValueError(f"The Cloud server gives {tool.name} no description for its listing line")
+        effects = [does]
         if tool.destructive:
             effects.append("can overwrite, supersede or delete saved content")
         if tool.open_world:
             effects.append("can send data to or fetch data from outside your memory")
         if tool.name in notes:
             effects.append(notes[tool.name])
-        lines.append(f"- `{tool.name}` ({tool.title}): {'; '.join(effects)}.")
-    return lines
+        listed.append(f"- `{tool.name}` ({tool.title}): {'; '.join(effects)}.")
+    return listed

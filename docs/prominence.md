@@ -167,15 +167,20 @@ fetch. A hook installed without that mode resolves from the environment and the 
 alone, as before.
 
 A tool-result hook (`PostToolUse`, matched to Evermatter tools) gives the hooks a second way to learn
-the level. When the assistant calls `read_instructions` or `memory_settings`, the hook reads the
-engagement block in the result and stores a saved level the same way, under the same rules: it
-never stores a default, a configuration or environment level, or an unavailable answer, and it
-never clears the stored level. It also records each successful write and episode record, so the
+the level. When the assistant calls `read_instructions`, the hook reads the engagement block in the
+result and stores the saved coding level the same way, under the same rules: it never stores a default, a
+configuration or environment level, or an unavailable answer. A server that places the client in the
+conversation context still names the saved coding level, under `preference`, and the hook reads it there. A
+`memory_settings` reply has no engagement block, so the hook stores the level that the call changed, once the
+reply shows that level in force for coding. It never clears the stored level, so after a reset the old level
+can hold for up to a day. It also records each successful write and episode record, so the
 capture hook sees a save that happened inside a Codex code-mode script. A Cloud plugin's hooks
 hold no service credential and cannot fetch the session context, so this is how a saved
-`maximal` reaches them.
+`maximal` reaches them. Those hooks run with `--account-level`: with no stored level, or one older than a day,
+they serve the level-neutral text and ask for no save, instead of acting as `balanced` or reading this
+machine's configuration file.
 
-At `maximal`, the episode ask is due after a few typed person turns even when no commit, push or
+At `maximal`, the episode ask is due after a few turns that a person typed even when no commit, push or
 file landed, once the reply is substantial and no Stop-hook continuation is pending. An ask that
 the assistant does not answer with a record makes the next one wait twice as many typed turns, up to
 24. A recorded episode returns the wait to the preset. Below `maximal`, the ask is unchanged.

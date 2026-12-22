@@ -34,26 +34,26 @@ MCP tool arguments, including user turns sent to `recall_context`, reach the aut
 
 ## What the tools do
 
-Most Evermatter tools only read your memory. These tools change something in your account, and each line says what that tool can change and where it can reach:
+Most Evermatter tools only read your memory. These tools change something in your account. Each line says what the tool does and where it can reach:
 
-- `create_note` (Create note): changes something in your Evermatter account.
-- `add_observation` (Add observation): changes something in your Evermatter account.
-- `edit_note` (Edit note): changes something in your Evermatter account; can overwrite, supersede or delete saved content.
-- `supersede_note` (Supersede note): changes something in your Evermatter account; can overwrite, supersede or delete saved content.
-- `save_source` (Save source): changes something in your Evermatter account; can send data to or fetch data from outside your memory.
-- `save_evidence` (Save evidence): changes something in your Evermatter account; can send data to or fetch data from outside your memory.
-- `save_episode` (Save episode): changes something in your Evermatter account.
-- `upload_files` (Upload files): changes something in your Evermatter account; can send data to or fetch data from outside your memory.
-- `download_files` (Download files): changes something in your Evermatter account.
-- `cancel_uploads` (Cancel waiting uploads): changes something in your Evermatter account.
-- `add_record` (Add record): changes something in your Evermatter account.
-- `edit_record` (Edit record): changes something in your Evermatter account; can overwrite, supersede or delete saved content.
-- `add_plan_item` (Add plan item): changes something in your Evermatter account.
-- `edit_plan_item` (Edit plan item): changes something in your Evermatter account; can overwrite, supersede or delete saved content.
-- `decide_review_item` (Decide review item): changes something in your Evermatter account.
-- `memory_settings` (Memory settings): changes something in your Evermatter account.
-- `manage_memory` (Manage memory): changes something in your Evermatter account; can overwrite, supersede or delete saved content; can send data to or fetch data from outside your memory; also changes sharing, imports, exports and connections to other services.
-- `transfer_memory` (Cancel or discard an import, or request an export): changes something in your Evermatter account; can overwrite, supersede or delete saved content.
+- `create_note` (Create note): Save a conclusion as a note, or a method assistants should follow as type skill.
+- `add_observation` (Add observation): Add one line (an observation) to an existing note.
+- `edit_note` (Edit note): Change a note with one action; can overwrite, supersede or delete saved content.
+- `supersede_note` (Supersede note): Replace a changed conclusion, keeping the old note linked and readable; can overwrite, supersede or delete saved content.
+- `save_source` (Save source): Keep original material unchanged; while silent saving is on, also keep each file that you show, without being asked; can send data to or fetch data from outside your memory.
+- `save_evidence` (Save evidence): Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}; can send data to or fetch data from outside your memory.
+- `save_episode` (Save episode): Save a recap of this session: what was worked on, decided, left open or said.
+- `upload_files` (Upload files): Send files, or an archive to import, into your memory; can send data to or fetch data from outside your memory.
+- `download_files` (Download files): Get the original files of pages back out of memory.
+- `cancel_uploads` (Cancel waiting uploads): Cancel files you sent in this session that were never saved, and free their space.
+- `add_record` (Add record): Add a row to a Records collection: something that happened or is tracked, such as a purchase.
+- `edit_record` (Edit record): Change fields of one Records row; can overwrite, supersede or delete saved content.
+- `add_plan_item` (Add plan item): Add to a plan.
+- `edit_plan_item` (Edit plan item): Edit a plan item; can overwrite, supersede or delete saved content.
+- `decide_review_item` (Decide review item): Decide a review item.
+- `memory_settings` (Memory settings): See and change how Evermatter works for the person, and what it is doing for them now.
+- `manage_memory` (Manage memory): Change files (a skill's page and its reference files), schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits; can overwrite, supersede or delete saved content; can send data to or fetch data from outside your memory; also starts exports.
+- `transfer_memory` (Cancel or discard an import, or request an export): Cancel or discard an import, or request an export of this Evermatter Cloud memory; can overwrite, supersede or delete saved content.
 
 ## Recordings and voices
 
@@ -75,7 +75,7 @@ Publisher: Substrate Systems OÜ.
 
 Codex asks you to trust each hook in `/hooks` the first time, and again after every update. The hooks invoke canonical Python scripts directly and require a real `python3` executable (`py -3` on Windows) on the execution host; Python dependencies are not installed by this package. Hooks use only the admitted MCP connection. Retrieval requests context activation; capture asks the assistant to preserve governed outcomes. Neither bypasses the live server's write policy. A tool-result hook reads each Evermatter tool result to learn your saved involvement level and to see which saves landed, including saves made from a code-mode script. Local hooks inspect the client transcript and workspace metadata for cadence and structural continuation, keeping bounded state in `PLUGIN_DATA`, not inside the versioned package. Hook logs contain metadata only, not prompt or assistant snippets.
 
-The hooks learn the involvement level of your Evermatter account when the assistant reads your instructions or settings, and keep it for a day. Until then they use `balanced`. At `balanced` the capture check runs after a turn that lands work (a commit, push, merge, pull request or a file handed over). At `maximal` it runs after each substantial reply, within a short per-session cooldown, and a few typed turns are enough to ask for an episode record even when nothing landed.
+The hooks learn the involvement level of your Evermatter account when the assistant reads your instructions or changes the level, and keep it for a day. While they hold no level, they do not guess: each prompt gets a text that sends the assistant to your saved level, and no save is asked for. At `balanced` the capture check runs after a turn that lands work (a commit, push, merge, pull request or a file handed over). At `maximal` it runs after each substantial reply, within a short per-session cooldown, and a few typed turns are enough to ask for an episode record even when nothing landed.
 
 ## Updating
 

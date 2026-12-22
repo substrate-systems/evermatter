@@ -2,7 +2,7 @@
 
 ### Requirement: An Evermatter tool result stores the saved level for the hooks
 
-A `PostToolUse` hook matched to the Evermatter tools SHALL read the top-level `engagement` of a `read_instructions` or `memory_settings` result from the client's structured tool result. It SHALL store the level as the `hook_cadence` record only for a saved-preference source, with the same precedence and one-day expiry as a level from the session fetch. It SHALL NOT clear a stored level from a tool result.
+A `PostToolUse` hook SHALL store the person's saved coding level as the `hook_cadence` record, with the one-day expiry of a level from the session fetch. It SHALL take the level from the `engagement` of a structured `read_instructions` result, whatever context the server placed the connection in, or from a coding level that a `memory_settings` call changed. Only a saved-preference source counts, and a tool result SHALL NOT clear a stored level.
 
 #### Scenario: A Cloud hook runs at the saved level
 - **WHEN** a Cloud hook has no REST lane, the person's saved level is `maximal`, and the agent's `read_instructions` result names `maximal` from a saved preference
@@ -15,6 +15,38 @@ A `PostToolUse` hook matched to the Evermatter tools SHALL read the top-level `e
 #### Scenario: A default or machine level stores nothing
 - **WHEN** the result's `engagement` source is `default`, `config`, `env` or `preference:unavailable`
 - **THEN** the hook leaves the stored record unchanged
+
+#### Scenario: A connection in the conversation context
+- **WHEN** the result's `engagement` has the context `conversation`, and its `preference` names `light` as the saved coding level with no operator override
+- **THEN** the hook stores `light`, not the conversation's level
+
+#### Scenario: The level changes during a conversation
+- **WHEN** the agent sets involvement to `off` through `memory_settings` and the reply shows `off` in force for coding
+- **THEN** the hooks resolve `off` from then on
+
+#### Scenario: A settings call that changes no coding level
+- **WHEN** a `memory_settings` call only shows the settings, changes the conversation level, resets a level or is refused
+- **THEN** the hook leaves the stored record unchanged
+
+#### Scenario: A Grok Build result
+- **WHEN** Grok Build passes the result as its MCP output type with the text of a successful reply
+- **THEN** the hook reads the level from that text, and an error variant, a cut payload or another output type stores nothing
+
+### Requirement: A hook of a remote account never guesses the level
+
+A hook in an edition of a remote account SHALL resolve the level from the environment, else from a stored level of the last day, else as unknown. With an unknown level the prompt hook SHALL serve the level-neutral activation text and the Stop hook SHALL ask for no save. Such a hook SHALL NOT fall back to `balanced` or to the configuration of the machine that it runs on. A local install and the packaged self-hosted archive SHALL keep the configuration and the default in their precedence.
+
+#### Scenario: A day passes after the person saved off
+- **WHEN** a person saved `off`, the stored level is older than a day, and a turn lands work in Codex
+- **THEN** the prompt hook serves the level-neutral text, and the Stop hook asks for nothing
+
+#### Scenario: No level was ever read
+- **WHEN** a Cloud edition runs its first turn on a machine whose configuration file says `maximal`
+- **THEN** the prompt hook serves the level-neutral text, and the Stop hook asks for nothing
+
+#### Scenario: A local install
+- **WHEN** hooks from `install-hook` hold no stored level and the configuration file says `light`
+- **THEN** they act at `light`
 
 ### Requirement: Only a structured Evermatter tool result supplies the level
 
@@ -31,3 +63,7 @@ The `PostToolUse` hook SHALL record each successful Evermatter write and episode
 #### Scenario: A code-mode save quiets the capture reminder
 - **WHEN** the agent saves a note from a Codex code-mode cell in a turn
 - **THEN** the Stop hook of that turn does not ask for a capture check
+
+#### Scenario: A refused or failed save is not a write
+- **WHEN** the result of an Evermatter write is an error, or a successful call whose text is a refusal
+- **THEN** the hook records no write

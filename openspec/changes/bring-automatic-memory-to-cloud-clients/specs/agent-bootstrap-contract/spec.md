@@ -37,7 +37,8 @@ candidate-coverage asks, `off` and cadence overrides SHALL be unaffected.
 At `maximal`, typed person turns not continued by a Stop hook, whose reply meets
 the substantive length where the client exposes it, SHALL make the episode ask
 due without a landing. A record seen in the transcript or in the
-session state SHALL reset the count. Each ask answered without a record SHALL
+session state SHALL reset the count. A turn SHALL count only when its prompt is
+text that a person typed, as far as the client shows it. Each ask answered without a record SHALL
 double the turns needed before the next ask, up to 24 turns.
 
 #### Scenario: A conversation at maximal is asked without a landing
@@ -53,4 +54,9 @@ double the turns needed before the next ask, up to 24 turns.
 #### Scenario: Harness messages do not count
 
 - **WHEN** a session at `maximal` receives only machine envelopes and harness notifications as prompts
+- **THEN** the episode ask does not become due
+
+#### Scenario: A prompt that the client starts itself
+
+- **WHEN** Grok Build at `maximal` starts prompts for a schedule, a finished task or a subagent, or Antigravity ends turns whose last user input is a machine envelope
 - **THEN** the episode ask does not become due

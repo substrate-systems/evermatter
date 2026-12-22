@@ -90,11 +90,13 @@ The Codex edition, `generated/codex-hooks`, is named `evermatter`. It carries th
 the skills and `hooks/hooks.json` with the retrieval, tool-result, capture and continuation hooks. The
 hooks run the canonical scripts with `--client codex --activation-mode mcp`, keep state in
 `PLUGIN_DATA`, and carry a `commandWindows` line that calls `py -3`. OpenAI's directory refuses
-lifecycle hooks, so the `openai` edition stays without them and its readme links this edition.
+lifecycle hooks, so the `openai` edition stays without them.
+The README and the assistant guide name this edition only after its real-client proof has passed; until
+then its setup steps live here and in its own readme.
 Codex installs from the repository, not from a release asset. `.agents/plugins/marketplace.json`
 at the repository root lists the edition with `source: local` and
 `path: ./plugins/cloud/generated/codex-hooks`. `check` compares that file with the build. A person
-pins the install to a release and clones only what the edition needs:
+pins the install to a release. The sparse paths limit what Codex checks out, not the history that it fetches:
 
 ```bash
 codex plugin marketplace add substrate-systems/evermatter --ref v<version> --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks
@@ -118,23 +120,37 @@ unpacked folder into `~/.gemini/config/plugins/` in the App. It holds `plugin.js
 lives once. `hooks.json` registers a tool-result hook for `mcp_evermatter_.*` and a Stop hook.
 Both run from `scripts/` with `--client antigravity`, keep state in `~/.gemini/evermatter-hooks`,
 and key it on `rootConversationId`, so a subagent's tool results count toward the root
-conversation. The Stop hook acts only where `conversationId` equals `rootConversationId`, and only
+conversation. The Stop hook reads the common field `lastUserInput`, so a turn that a client's own message
+started does not count as typed. It acts only where `conversationId` equals `rootConversationId`, and only
 when `terminationReason` is `NO_TOOL_CALL`, `fullyIdle` is true and no continuation is active.
 Antigravity CLI 1.5.22 and App 2.38 are the first releases that send the root key. Older clients
 get the rule as `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in its front
 matter, without the plugin.
 
+Below `maximal`, the Antigravity and Grok Build hooks ask for nothing. A lower level asks only after a
+commit, a push or a file handed over, and neither client documents transcript rows that would show one.
+Saving then rests on the skill, the rule and the server's instructions. At `maximal`, Antigravity gets only
+the episode ask, because its Stop payload carries no reply text.
+
+Every hook of an edition that holds the Cloud address, and of the connector edition, runs with
+`--account-level`. Such a hook takes the level from the environment or from an Evermatter tool result of the
+last day. With neither, it serves the level-neutral activation text and asks for no save. It never falls back
+to this machine's setting or to `balanced`, because a person who saved `off` must not be asked to save after a
+day without Evermatter.
+
 The Grok Build edition, `generated/grok`, uses the Claude plugin layout:
 `.claude-plugin/plugin.json`, `.mcp.json`, the skills and `hooks/hooks.json`. Its hooks run with
 `--client grok`, keep state in `GROK_PLUGIN_DATA`, and match tools as `evermatter__.*`. The Stop
-hook acts only when `reason` is `end_turn` and `stopHookActive` is false. Grok Build lets no hook
-add context before a turn, so recall rests on the skills and the server's instructions, and the
-hooks check saves. `.grok-plugin/marketplace.json` at the repository root lists the edition, and a
-person installs it pinned to a release with
+hook acts only when `reason` is `end_turn` and `stopHookActive` is false. A `UserPromptSubmit` hook
+notes that a person typed the turn: Grok Build gives a prompt of its own a `promptId` that is not a bare
+UUID, and a subagent's a `subagentType`. That hook prints nothing, because Grok Build drops its text. No
+hook can add context before a turn, so recall rests on the skills and the server's instructions. A person
+installs the edition pinned to a release with
 `grok plugin install substrate-systems/evermatter@v<version>#plugins/cloud/generated/grok --trust`.
-`check` compares the marketplace file with the build. Grok Build documents the install and trust
-flow, not the marketplace file's format or the Stop payload; the real-client proof for this
-edition settles both.
+The repository holds no Grok marketplace file, because an install from one is not pinned. Grok Build also
+reads `.claude-plugin/marketplace.json`, so a person who adds this repository as a Grok marketplace sees the
+Claude plugins, not this edition. The hook payloads follow Grok Build's public source
+(`xai-org/grok-build`); the real-client proof still has to confirm them.
 
 The hooked and connector editions name themselves in `plugins/cloud/definition.json`
 under `edition_identities`. The hooked edition shows as "Evermatter" and the
@@ -329,11 +345,14 @@ After operator approval, use the existing OpenAI plugin:
 4. Select the approved submission or publication action; the portal records the selected version and its actual state.
 
 Every edition's readme carries two generated sections that a directory reviewer reads. "What the
-tools do" has one line per Cloud tool that is not read-only, built from the tool's own hints in
-`src/evermatter/cloud_plugin_tools.py`, and "Recordings and voices" is the paragraph that
+tools do" has one line per Cloud tool that is not read-only: the first sentence of the description that the
+server sends for it, then what its hints allow, built in `src/evermatter/cloud_plugin_tools.py`. `tool_lines`
+in `definition.json` replaces a first sentence that instructs the assistant, and `tool_notes` adds what the
+hints do not say. Then "Recordings and voices" is the paragraph that
 `definition.json` holds under `recordings`. Paste both from the `claude` edition's readme into the
 Claude connector listing and the OpenAI portal's description, and never write them by hand. The
-build refuses a `tool_notes` entry that names a tool the server no longer lists.
+build refuses a `tool_lines` or `tool_notes` entry that names a tool the server no longer lists. The OpenAI
+manifest's long description carries the recordings paragraph too; no Claude manifest carries either text.
 
 After operator approval, use the existing Claude listing:
 

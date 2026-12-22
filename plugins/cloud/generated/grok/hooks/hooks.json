@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$GROK_PLUGIN_ROOT/hooks/evermatter_tool_result.py\" --client grok --hook-home-env GROK_PLUGIN_DATA --activation-mode mcp",
+            "command": "python3 \"$GROK_PLUGIN_ROOT/hooks/evermatter_tool_result.py\" --client grok --hook-home-env GROK_PLUGIN_DATA --activation-mode mcp --account-level",
             "timeout": 5
           }
         ]
@@ -17,7 +17,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$GROK_PLUGIN_ROOT/hooks/evermatter_capture_nudge.py\" --client grok --hook-home-env GROK_PLUGIN_DATA --activation-mode mcp",
+            "command": "python3 \"$GROK_PLUGIN_ROOT/hooks/evermatter_capture_nudge.py\" --client grok --hook-home-env GROK_PLUGIN_DATA --activation-mode mcp --account-level",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$GROK_PLUGIN_ROOT/hooks/evermatter_retrieve_nudge.py\" --client grok --hook-home-env GROK_PLUGIN_DATA --activation-mode mcp --account-level",
             "timeout": 5
           }
         ]

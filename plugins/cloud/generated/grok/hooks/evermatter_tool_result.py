@@ -4,11 +4,12 @@
 Two facts reach the hooks only through the agent's own tool calls, and both are in the result
 the client hands this hook, never in transcript text:
 
-1. The person's saved involvement level. A `read_instructions` or `memory_settings` result carries a
-   top-level `engagement` block. When its `source` is a saved preference, the level is stored as the
-   `hook_cadence` record that the retrieve hook's session fetch also writes, with the same precedence and
-   one-day expiry. A result is never allowed to clear the record: `config` or `default` there does not
-   prove that the preference read succeeded, and the expiry ends a cleared level.
+1. The person's saved involvement level. A `read_instructions` result carries a top-level `engagement`
+   block, and a `memory_settings` change names the level it saved. When that is a saved preference for the
+   coding context, the level is stored as the `hook_cadence` record that the retrieve hook's session fetch
+   also writes, with the same precedence and one-day expiry. A result is never allowed to clear the record:
+   `config` or `default` there does not prove that the preference read succeeded, and the expiry ends a
+   cleared level.
 2. The agent's writes. A successful Evermatter write or episode record leaves one append-only mark in
    the session state that the Stop hook reads and deletes, so a save made from a Codex code-mode cell,
    which a transcript shows only as `exec`, still quiets the capture reminder and resets the episode count.
@@ -36,6 +37,8 @@ _LEVEL_TOOLS = ("read_instructions", "memory_settings")
 #: Only the coding context describes a hooked client; `evermatter.hook_cadence_carrier.block` serves the
 #: same context and no other.
 _CODING_CONTEXT = "coding"
+#: The one setting of a `memory_settings` change that is the level.
+_LEVEL_SETTING = "involvement"
 
 
 @lru_cache(maxsize=1)
@@ -72,38 +75,130 @@ def _payloads(response: object) -> tuple[list[dict], bool]:
     return payloads, errored
 
 
+def _leading_object(text: str) -> dict:
+    """The JSON object that starts at the first `{` of `text`, or the whole members a cut one still holds.
+
+    Grok Build joins a result's text blocks and appends the structured content, so prose can come before the
+    object. It also cuts a long MCP text (20,000 bytes by default) and adds a notice, so the object can end in
+    the middle of a member: every member before that one is whole and is read.
+    """
+    decoder = json.JSONDecoder()
+    start = text.find("{")
+    if start < 0:
+        return {}
+    try:
+        value, _end = decoder.raw_decode(text, start)
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        pass
+    members: dict = {}
+    space = re.compile(r"\s*")
+    position = start + 1
+    try:
+        while True:
+            key, position = decoder.raw_decode(text, space.match(text, position).end())
+            position = space.match(text, position).end()
+            if not isinstance(key, str) or text[position : position + 1] != ":":
+                return members
+            value, position = decoder.raw_decode(text, space.match(text, position + 1).end())
+            position = space.match(text, position).end()
+            if text[position : position + 1] != ",":
+                return members  # the cut may have shortened this value
+            members[key] = value
+            position += 1
+    except ValueError:
+        return members
+
+
+def _grok_payloads(response: object) -> tuple[list[dict], bool]:
+    """The payload of Grok Build's `toolResult`, and whether the call failed or cannot be read.
+
+    Grok serialises its own `ToolOutput`: an MCP call is
+    `{"type": "MCP", "tool_name", "server_name", "output": {"OkayOutput": text}}`, or `{"Error": text}` for a
+    failed one. A value over Grok's hook limit arrives as a cut JSON string with `toolResultTruncated`; it
+    proves nothing, and like any other shape it counts as a failure.
+    """
+    output = response.get("output") if isinstance(response, dict) and response.get("type") == "MCP" else None
+    text = output.get("OkayOutput") if isinstance(output, dict) else None
+    if not isinstance(text, str) or response.get("is_error") is True:
+        return [], True
+    payload = _leading_object(text)
+    return ([payload], False) if payload else ([], True)
+
+
 def _unwrapped(payload: dict) -> dict:
     """The tool's own result: the REST-style envelope `{"success": true, "data": {...}}` is opened."""
     data = payload.get("data")
     return data if payload.get("success") is True and isinstance(data, dict) else payload
 
 
-def _saved_level(tool_name: str, payloads: list[dict]) -> tuple[str, str] | None:
-    """The level and saved source of a `read_instructions` or `memory_settings` result, or None."""
+def _served_level(engagement: object, core) -> tuple[object, object] | None:  # noqa: ANN001
+    """The saved coding level in an `engagement` block, with its source.
+
+    The block's `level` is the one in force where the server placed the caller. A connection that it placed in
+    `conversation` still runs these hooks in a coding client, so there the block's `preference`, which lists the
+    saved levels of every context, says what the person saved for coding. An operator's level hides a saved one.
+    """
+    if not isinstance(engagement, dict):
+        return None
+    if engagement.get("context") == _CODING_CONTEXT:
+        source = engagement.get("source")
+        return (engagement.get("level"), source) if source in core.HOOK_CADENCE_SOURCES else None
+    preference = engagement.get("preference")
+    if not isinstance(preference, dict) or preference.get("operator_override") or preference.get("unavailable"):
+        return None
+    contexts = preference.get("contexts")
+    coding = contexts.get(_CODING_CONTEXT) if isinstance(contexts, dict) else None
+    return (coding, "preference:context") if coding else (preference.get("stored"), "preference")
+
+
+def _changed_level(tool_input: object, result: dict) -> tuple[object, object] | None:
+    """The coding level that a `memory_settings` change just saved, with its source.
+
+    The reply carries no `engagement` block and no source: its `involvement` entry shows the level in force. So
+    the level counts as saved only when this call asked for it and the reply shows it in force for coding.
+    """
+    change = tool_input.get("change") if isinstance(tool_input, dict) else None
+    asked = change.get(_LEVEL_SETTING) if isinstance(change, dict) else None
+    context = tool_input.get("context") if isinstance(tool_input, dict) else None
+    settings = result.get("settings")
+    if not asked or context not in (None, _CODING_CONTEXT) or not isinstance(settings, list):
+        return None
+    for entry in settings:
+        if not isinstance(entry, dict) or entry.get("name") != _LEVEL_SETTING:
+            continue
+        others = entry.get("other_context")
+        in_force = (
+            entry.get("value")
+            if entry.get("applies") == _CODING_CONTEXT
+            else others.get(_CODING_CONTEXT) if isinstance(others, dict) else None
+        )
+        if _capture()._canonical_level(asked) != _capture()._canonical_level(in_force):
+            return None
+        return in_force, "preference:context" if context else "preference"
+    return None
+
+
+def _saved_level(tool_name: str, tool_input: object, payloads: list[dict]) -> tuple[str, str] | None:
+    """The level and saved source that a `read_instructions` or `memory_settings` call proves, or None."""
     capture = _capture()
     if not tool_name.lower().endswith(_LEVEL_TOOLS):
         return None
     core = capture._state_core()
     for payload in payloads:
-        engagement = _unwrapped(payload).get("engagement")
-        if not isinstance(engagement, dict):
-            continue
-        source = engagement.get("source")
-        level = capture._canonical_level(engagement.get("level"))
-        if (
-            source in core.HOOK_CADENCE_SOURCES
-            and level
-            and engagement.get("context") == _CODING_CONTEXT
-        ):
-            return level, source
+        result = _unwrapped(payload)
+        found = _served_level(result.get("engagement"), core) or _changed_level(tool_input, result)
+        level = capture._canonical_level(found[0]) if found else None
+        if level:
+            return level, found[1]
     return None
 
 
 def _event(data: dict, client: str | None) -> tuple[str, object, object, bool, str]:
     """The tool name, input, response, a client-reported failure and the session key of one PostToolUse payload.
 
-    Claude Code, Codex and Grok Build name these fields alike (snake_case or camelCase, and Grok's result under
-    `toolResult`). Antigravity differs: `toolCall` holds the name and arguments, `result` is a string and a
+    Claude Code, Codex and Grok Build name these fields alike (snake_case or camelCase; Grok's result is under
+    `toolResult` and `tool_response`). Antigravity differs: `toolCall` holds the name and arguments, `result` is a string and a
     failed call carries an `error` string. A subagent runs in a conversation of its own, so Antigravity keys the
     state on `rootConversationId`: a save made there counts for the turn the person is in. A client without that
     field (before CLI 1.5.22 or App 2.38) leaves the key empty and records nothing.
@@ -152,6 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     home.add_argument("--hook-home-env")
     # Every installed hook command carries the mode; this hook behaves the same in each.
     parser.add_argument("--activation-mode", choices=("mcp", "working-set"))
+    parser.add_argument("--account-level", action="store_true")
     try:
         args = parser.parse_args(argv or [])
     except SystemExit:
@@ -168,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     capture = _capture()
+    capture._account_level = args.account_level
     conflicts = capture._normalize_env_aliases()
     if args.hook_home_env is not None:
         args.hook_home = os.environ.get(args.hook_home_env)
@@ -189,17 +286,18 @@ def _run(args: argparse.Namespace) -> int:
     tool_name, tool_input, response, client_error, session_id = _event(data, args.client)
     if not re.search(capture._KB_SERVER, tool_name, re.I):
         return 0
-    payloads, errored = _payloads(response)
+    payloads, errored = _grok_payloads(response) if args.client == "grok" else _payloads(response)
     errored = errored or client_error
     core = capture._state_core()
     hook_home = capture._hook_home()
 
-    saved = None if errored else _saved_level(tool_name, payloads)
+    saved = None if errored else _saved_level(tool_name, tool_input, payloads)
     if saved is not None:
         core.save_hook_cadence(hook_home, *saved)
 
     # At `off` the Stop hook returns before it reads the state, so a mark would only wait for the next take.
-    if not session_id or capture._PROMINENCE_PRESETS[capture._prominence()] is None:
+    # While no level is known the mark is kept: the level may be learned later in this turn.
+    if not session_id or capture._prominence() == "off":
         return 0
     kind = _mark_kind(tool_name, tool_input, payloads, errored)
     if kind is not None:

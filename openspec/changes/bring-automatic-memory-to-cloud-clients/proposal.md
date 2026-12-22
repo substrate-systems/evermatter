@@ -1,6 +1,6 @@
 ## Why
 
-A person on Evermatter Cloud sets involvement to `maximal` and saving without asking to `silent`, then works in Codex, Antigravity or Grok Build. Recall and episode saves happen only when the person asks for them. Three things cause this:
+When a person on Evermatter Cloud sets involvement to `maximal` and saving without asking to `silent`, then works in Codex, Antigravity or Grok Build, recall and episode saves happen only when the person asks for them. Three things cause this:
 
 1. Evermatter ships no lifecycle hooks for Codex, Antigravity or Grok Build on Cloud. The OpenAI package is the ChatGPT directory edition, and OpenAI's public submission refuses hooks. Antigravity gets only an MCP address. The local `evermatter install-hook --client codex --activation-mode mcp` does work against Cloud, but no Cloud setup names it.
 2. A hook learns the saved level only from its own REST session fetch. A Cloud install has no REST credential, so the hooks fall back to `balanced`. At `balanced` the capture reminder fires only after a landing: a commit, push, merge, tag or pull request.
@@ -9,17 +9,22 @@ A person on Evermatter Cloud sets involvement to `maximal` and saving without as
 ## What Changes
 
 - Add a hooked Codex edition to the Cloud plugin build, installed from a release-pinned marketplace line. It bundles the Cloud MCP server, the skills and the hooks.
-- Add an `antigravity` edition (an Agent Plugin with the Cloud MCP server, the skills and native hooks) and a `grok` edition (a Grok Build plugin with the same hook set), each installed from this repository at a release. The OpenAI directory edition keeps no hooks and links Codex users to the hooked edition.
+- Add an `antigravity` edition (an Agent Plugin with the Cloud MCP server, the skills and native hooks) and a `grok` edition (a Grok Build plugin with the skills and hooks), each installed at a release. Below `maximal` their hooks ask for nothing, because they cannot see a landing; saving then rests on the skill, the rule and the server's instructions. The OpenAI directory edition keeps no hooks.
 - The Claude and OpenAI listing text describes every tool that saves, edits, deletes, shares or exports, uploads or downloads, and states how recordings of other people are handled.
-- A new `PostToolUse` hook on the Evermatter tools reads the saved level from the agent's own `read_instructions` or `memory_settings` result, and records the agent's Evermatter writes for the Stop hook. Cloud hooks no longer fall back to `balanced`, and Codex code-mode saves stop being invisible.
+- A new `PostToolUse` hook on the Evermatter tools reads the saved level from the agent's own `read_instructions` result, or from a level that the agent changed with `memory_settings`, and records the agent's Evermatter writes for the Stop hook. Codex code-mode saves stop being invisible.
+- A Cloud hook that holds no level, or one older than a day, serves the level-neutral text and asks for no save. It no longer falls back to `balanced`.
 - At `maximal` the episode ask counts typed person turns without a landing, with a backoff after unanswered asks. Below `maximal` the landing rule stays.
-- Setup documentation names the hooked edition for Codex, Antigravity and Grok Build on Cloud, with each client's limits stated.
+- Setup documentation names the Antigravity and Grok Build editions, with each client's limits stated. It names the Codex edition only after that edition's real-client proof has passed.
+- This change submits nothing to any store or directory. The listings follow in the directory work.
 
 ## Capabilities
 
+### New Capabilities
+
+- `cloud-plugin-distribution`: no canonical spec exists yet, and two other active changes also add to this capability. The first of the three to be archived creates the spec, and the later ones add to it. This change adds the `codex-hooks`, `antigravity` and `grok` editions beside the directory and hooked Claude editions.
+
 ### Modified Capabilities
 
-- `cloud-plugin-distribution`: adds the `codex-hooks`, `antigravity` and `grok` editions beside the directory and hooked Claude editions.
 - `agent-prominence-control`: a hook learns the saved level from the agent's own Evermatter tool result through `PostToolUse`.
 - `agent-bootstrap-contract`: the episode ask at `maximal` no longer needs a landing in a person-driven session.
 
@@ -27,4 +32,4 @@ A person on Evermatter Cloud sets involvement to `maximal` and saving without as
 
 - `src/evermatter/cloud_plugins.py`, `plugins/cloud/definition.json`, `plugins/cloud/generated/`, the marketplace files, `README.md`, `docs/ai-assistant-guide.md`, `docs/cloud-plugin-distribution.md`, `src/evermatter/install_hook.py`.
 - `plugins/claude-code/hooks/evermatter_retrieve_nudge.py`, `evermatter_capture_nudge.py`, `evermatter_continuation_checkpoint.py`, `evermatter_tool_result.py` (the hook scripts shared by every edition), and `src/evermatter/command_surface.py` as the source of the listing tool lines.
-- Real-client proof before merge, against the Cloud canary test account, with only the shipped edition: Codex, the Antigravity CLI and Grok Build on the laptop, and one Claude Code session.
+- Real-client proof against a Cloud test account, with only the shipped edition. The Antigravity CLI, Grok Build and one Claude Code session run before the merge. Codex runs on a subscription after its usage reset, before any setup text announces that edition.

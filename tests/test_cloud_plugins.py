@@ -153,7 +153,8 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
                         "CLAUDE_PLUGIN_DATA",
                     ]
                     if event in {"Stop", "UserPromptSubmit", "PostToolUse"}:
-                        assert args[5:] == ["--activation-mode", "mcp"]
+                        # The account's level, never this machine's setting or the default.
+                        assert args[5:] == ["--activation-mode", "mcp", "--account-level"]
         for filename in (
             "evermatter_retrieve_nudge.py",
             "evermatter_capture_nudge.py",
@@ -201,10 +202,19 @@ def test_codex_edition_carries_the_cloud_server_skills_and_hooks(codex_build: Pa
                 ).read_bytes()
                 assert "--client codex --hook-home-env PLUGIN_DATA" in handler["command"]
                 assert handler["commandWindows"].startswith("py -3 ")
-                assert ("--activation-mode mcp" in handler["command"]) == (
+                assert ("--activation-mode mcp --account-level" in handler["command"]) == (
                     event in {"UserPromptSubmit", "PostToolUse", "Stop"}
                 )
     assert hooks["PostToolUse"][0]["matcher"] == client_config.TOOL_RESULT_MATCHER
+
+
+def test_the_self_hosted_archive_keeps_the_machines_own_level() -> None:
+    # That archive serves a vault on the person's own machine, whose configuration file holds the level.
+    with zipfile.ZipFile(ROOT / "src/evermatter/_plugins/claude-server.zip") as archive:
+        hooks = archive.read("hooks/hooks.json").decode()
+        readme = archive.read("README.md").decode()
+    assert '"--activation-mode"' in hooks and "--account-level" not in hooks
+    assert "the level in this machine's Evermatter settings, or `balanced`" in readme
 
 
 def test_codex_readme_names_the_pinned_install_and_the_retrust_step(codex_build: Path) -> None:
@@ -219,10 +229,10 @@ def test_codex_readme_names_the_pinned_install_and_the_retrust_step(codex_build:
     assert "codex plugin marketplace remove evermatter" in readme
     assert "/hooks" in readme and "return as untrusted after an update" in readme
     assert "without lifecycle hooks" not in readme
-    # The directory edition stays hook-free, and points Codex users at the edition that has them.
+    # The directory edition stays hook-free. It names no other edition: this one's setup is announced only
+    # after its real-client proof.
     directory = (codex_build / "openai/README.md").read_text()
-    assert "without lifecycle hooks" in directory
-    assert f"/tree/v{version}/plugins/cloud/generated/codex-hooks" in directory
+    assert "without lifecycle hooks" in directory and "codex-hooks" not in directory
 
 
 def test_codex_marketplace_entry_and_the_local_hook_skip_follow_the_built_plugin() -> None:
@@ -280,9 +290,10 @@ def test_antigravity_edition_carries_the_server_the_rule_and_the_two_hooks(
         assert (package / "scripts" / script).read_bytes() == (
             ROOT / "src/evermatter/_hooks" / script
         ).read_bytes()
-        assert "--client antigravity" in handler["command"]
+        assert "--client antigravity --activation-mode mcp --account-level" in handler["command"]
     assert {path.name for path in (package / "scripts").iterdir()} >= {
-        "evermatter_continuation_checkpoint.py"  # both hooks load it as a sibling
+        "evermatter_continuation_checkpoint.py",  # both hooks load it as a sibling
+        "evermatter_retrieve_nudge.py",  # the Stop hook asks it whether a person typed the turn
     }
     with zipfile.ZipFile(codex_build / "antigravity.zip") as archive:
         assert archive.read("rules/AGENTS.md") == (package / "rules/AGENTS.md").read_bytes()
@@ -295,9 +306,10 @@ def test_antigravity_readme_names_versions_and_what_to_remove_first(codex_build:
     assert "`~/.gemini/config/rules/evermatter.md`" in readme  # remove an earlier rule file first
     assert f"release `v{version}`" in readme and "agy plugin install" in readme
     assert "no Antigravity hooks" not in readme
+    assert "Below `maximal`" in readme and "the hooks ask for nothing" in readme
 
 
-def test_grok_edition_carries_the_server_the_skills_and_the_two_hooks(codex_build: Path) -> None:
+def test_grok_edition_carries_the_server_the_skills_and_the_hooks(codex_build: Path) -> None:
     # Catch a Grok Build install whose hooks cannot find their scripts or its state folder.
     definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
     package = codex_build / "grok"
@@ -310,15 +322,17 @@ def test_grok_edition_carries_the_server_the_skills_and_the_two_hooks(codex_buil
         path.name for path in (codex_build / "claude-hooks/skills").iterdir()
     }
     hooks = json.loads((package / "hooks/hooks.json").read_text())["hooks"]
-    assert set(hooks) == {"PostToolUse", "Stop"}
+    assert set(hooks) == {"UserPromptSubmit", "PostToolUse", "Stop"}
     (group,) = hooks["PostToolUse"]
     assert re.fullmatch(group["matcher"], f"{definition['server_key']}__search_memory")
-    for handler in (*group["hooks"], *hooks["Stop"][0]["hooks"]):
+    for handler in (*group["hooks"], *hooks["Stop"][0]["hooks"], *hooks["UserPromptSubmit"][0]["hooks"]):
         script = re.search(r"hooks/(\w+\.py)", handler["command"]).group(1)
         assert (package / "hooks" / script).read_bytes() == (
             ROOT / "src/evermatter/_hooks" / script
         ).read_bytes()
-        assert "--client grok --hook-home-env GROK_PLUGIN_DATA" in handler["command"]
+        assert handler["command"].endswith(
+            "--client grok --hook-home-env GROK_PLUGIN_DATA --activation-mode mcp --account-level"
+        )
         assert handler["command"].startswith('python3 "$GROK_PLUGIN_ROOT/hooks/')
     version = manifest["version"]
     readme = (package / "README.md").read_text()
@@ -327,11 +341,12 @@ def test_grok_edition_carries_the_server_the_skills_and_the_two_hooks(codex_buil
         "#plugins/cloud/generated/grok --trust"
     ) in readme
     assert "/plugins" in readme  # a new plugin stays off until it is enabled
-    marketplace = json.loads((ROOT / ".grok-plugin/marketplace.json").read_text())
-    (entry,) = marketplace["plugins"]
-    assert entry["name"] == manifest["name"]
-    assert entry["source"] == "./plugins/cloud/generated/grok"
-    assert (ROOT / entry["source"] / ".claude-plugin/plugin.json").is_file()
+    assert "Below `maximal`" in readme and "the hooks ask for nothing" in readme
+    # Grok Build also runs the hooks of Claude Code, so a local install would ask twice.
+    steps = readme.split("## Getting started")[1].split("\n## ")[0]
+    assert "install-hook --client claude --uninstall" in steps and "[compat.claude]" in steps
+    # A marketplace file would offer an install that no tag pins.
+    assert not (ROOT / ".grok-plugin").exists()
 
 
 def test_every_edition_discloses_the_tools_that_change_the_account_and_the_recordings_rule(
@@ -358,14 +373,30 @@ def test_every_edition_discloses_the_tools_that_change_the_account_and_the_recor
     section = (codex_build / "claude/README.md").read_text().split("## What the tools do")[1]
     assert re.search(r"- `edit_note` .*can overwrite, supersede or delete", section)
     assert re.search(r"- `save_source` .*can send data to or fetch data from outside", section)
-    assert re.search(r"- `manage_memory` .*sharing, imports, exports and connections", section)
-    assert "- `create_note` (Create note): changes something in your Evermatter account.\n" in section
+    assert re.search(r"- `manage_memory` .*sharing, imports.*connections.*exports", section)
+    # Each line starts with what the tool does, in the words that the server sends for it.
+    by_name = {tool.name: tool for tool in tools}
+    rows = dict(re.findall(r"^- `(\w+)` \([^)]*\): (.+)$", section, flags=re.MULTILINE))
+    assert set(rows) == set(changing)
+    for name in set(changing) - set(definition["tool_lines"]):
+        assert rows[name].startswith(by_name[name].does.rstrip(".")), name
+    for name, line in definition["tool_lines"].items():
+        assert rows[name].startswith(line.rstrip(".")), name
+    # The manifests: OpenAI's long description carries the recordings paragraph, Claude's has no room for it.
+    openai = json.loads((codex_build / "openai/plugin.json").read_text())["extensions"]["com.openai"]
+    assert definition["recordings"] in openai["interface"]["longDescription"]
+    claude = json.loads((codex_build / "claude/.claude-plugin/plugin.json").read_text())
+    assert definition["recordings"] not in claude["description"] and len(claude["description"]) <= 500
 
 
-def test_a_listing_note_for_a_tool_that_is_gone_is_refused() -> None:
+@pytest.mark.parametrize("argument", [0, 1], ids=["line", "note"])
+@pytest.mark.parametrize("name", ["no_such_tool", "search_memory"], ids=["gone", "only reads"])
+def test_a_listing_claim_for_a_tool_that_the_listing_lacks_is_refused(name: str, argument: int) -> None:
     # A renamed tool must not leave a claim about it in a listing.
-    with pytest.raises(ValueError, match="no_such_tool"):
-        cloud_plugin_tools.disclosure_lines({"no_such_tool": "sends mail"})
+    claims: list[dict[str, str]] = [{}, {}]
+    claims[argument] = {name: "sends mail"}
+    with pytest.raises(ValueError, match=name):
+        cloud_plugin_tools.disclosure_lines(*claims)
 
 
 def test_connector_edition_adds_hooks_to_an_existing_connection_without_a_server(
