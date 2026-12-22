@@ -5566,6 +5566,9 @@ class IdempotencyStore:
                 return disposition, stored
             remaining = deadline - self.monotonic()
             if remaining <= 0:
+                from . import write_intake
+
+                write_intake.note_resend()
                 raise OpError(
                     "MUTATION_ACKNOWLEDGEMENT_PENDING",
                     "an identical mutation is still executing; its commit outcome is not yet known",

@@ -435,7 +435,7 @@ def test_the_admission_and_not_the_reply_says_that_a_save_is_a_resend(
         supersession_candidates.serving(command, (vault,), leaf, leaf) as additions,
     ):
         if resent:
-            write_intake._note_resend()
+            write_intake.note_resend()
         extra = additions({"queued_write": {"ref": "evermatter://write/1"}, "committed": committed})
 
     if resent:

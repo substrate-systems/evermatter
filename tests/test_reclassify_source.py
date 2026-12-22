@@ -1379,6 +1379,28 @@ def test_a_topic_set_after_an_earlier_release_corrected_the_domain_stays(
     assert _front(vault, after.new_path)["topics"] == expected
 
 
+@pytest.mark.parametrize(("line", "corrected"), [
+    # A path-only history is from a release that wrote no topics, so the domain there is the person's topic.
+    ("domain: travel\ntopics: [travel, boats]\nreclassified_from: Sources/Reports/kelp.md\n",
+     ["travel", "boats", "marine-biology"]),
+    ("domain:\n", ["marine-biology"]),
+])
+def test_a_correction_reads_an_old_or_blank_classification(
+    vault: Path, source_schema: schema_module.SourceSchema, line: str, corrected: list[str],
+) -> None:
+    captured = _capture(vault, source_schema, title="Kelp survey", domain="travel")
+    page = vault / captured.path
+    text = page.read_text(encoding="utf-8")
+    page.write_text(text.replace("domain: travel\ntopics: [travel]\n", line), encoding="utf-8")
+    assert line in page.read_text(encoding="utf-8")
+
+    result = rc.reclassify(
+        vault, path=captured.path, domain="marine-biology", reason="the survey", today=TODAY,
+    )
+
+    assert _front(vault, result.new_path)["topics"] == corrected
+
+
 def test_a_history_entry_with_malformed_topics_refuses_the_undo(
     vault: Path, source_schema: schema_module.SourceSchema,
 ) -> None:

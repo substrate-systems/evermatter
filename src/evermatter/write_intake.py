@@ -932,7 +932,8 @@ def noticing_resend() -> Iterator[Resend]:
         _RESEND.reset(token)
 
 
-def _note_resend() -> None:
+def note_resend() -> None:
+    """An earlier send of this save exists, so the reading before it may hold the save's own rules."""
     if (resend := _RESEND.get()) is not None:
         resend.found = True
 
@@ -3083,7 +3084,7 @@ class Admission:
                 except (OSError, sqlite3.Error, OpError, RuntimeError):
                     raise _scoped_retry_unavailable() from None
                 if claimed:
-                    _note_resend()
+                    note_resend()
                     try:
                         return call()
                     except OpError as error:
@@ -3286,7 +3287,7 @@ class Admission:
         self, intake_id: str, state: str, *, checked_at: float, observed_open: str | None = None,
         during_admission: bool = False,
     ) -> dict[str, Any] | None:
-        _note_resend()
+        note_resend()
         if self.claim_only:
             # An authorization session reads no receipt: the earlier save's state answers (decision 4).
             answer = self._newest_answer(checked_at)
@@ -3866,7 +3867,7 @@ class Admission:
                 (self.origin, *_OPEN_STATES),
             ).fetchone()
             if row is not None:
-                _note_resend()
+                note_resend()
                 _refuse_unverified_resend(verified)
                 if not write_intake_access.row_matches(row, self.receipt_scopes):
                     raise _receipt_unavailable()

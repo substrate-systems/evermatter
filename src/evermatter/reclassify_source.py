@@ -412,13 +412,13 @@ def _domain_topic_is_ours(front: Mapping[str, Any], domain: str) -> bool:
     """
     for entry in reversed(_history(front)):
         if not isinstance(entry, dict):
-            # A path-only entry is from a release that wrote no Source's domain in `topics`.
-            return False
+            continue
         if TOPICS_KEY in entry:
             return domain in _restorable_topics(entry)["added"]
         if "domain" in entry and entry["domain"] != domain:
             return False
-    return True
+    # A legacy value that is only a path is from a release that wrote no Source's domain in `topics`.
+    return not isinstance(front.get(HISTORY_FIELD), str)
 
 
 def _topic_change(
@@ -431,7 +431,7 @@ def _topic_change(
     to it, unless a correction found it there as a topic of the page.
     """
     recorded, topics = _recorded(front, "domain"), _topics(front)
-    if domain is None or domain == recorded or (recorded is None and "domain" in front):
+    if domain is None or domain == recorded or (recorded is None and front.get("domain") is not None):
         return None
 
     def names(topic: Any, key: str) -> bool:
