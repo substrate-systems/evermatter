@@ -128,6 +128,11 @@ When the `records` block serves a row that matched by words, `user_summary` SHAL
 - **WHEN** a word of the turn stands in one field of one row and in another field of another row
 - **THEN** the entry's call, run as given, returns both rows
 
+#### Scenario: The rows that were found could not be read in time
+- **WHEN** words found rows and the time ended before those rows were read
+- **THEN** the reply SHALL say that rows were found and not read
+- **AND** it SHALL NOT say that nothing matches the message
+
 ### Requirement: The word lookup is honest about its coverage
 
 When the lookup was not done in full for a readable collection that the index covers, whatever the cause, `limits` SHALL say that words inside some Records were not checked and name the Records query. For collections that the index never covers, `limits` SHALL say so only when the recall found nothing. Recall SHALL NOT write the index or wait for it. A matching row SHALL be served only if its current released values still hold the words that matched.

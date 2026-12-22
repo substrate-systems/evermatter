@@ -26,6 +26,7 @@ from .vocabulary_delta import STAGE as VOCABULARY_NOTICE_STAGE
 _SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
 _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
 _SUMMARY_ROWS = "Memory found rows in <titles> that hold words of this message. They were not checked for relevance."
+_SUMMARY_ROWS_UNREAD = "Memory found rows in <titles> that hold words of this message, but could not read them this time."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
 _SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
@@ -276,11 +277,17 @@ def found_leads(packet: Mapping[str, Any]) -> bool:
     return bool(_leads(packet)) or _any_unchanged(packet)
 
 
-def _found_rows(packet: Mapping[str, Any]) -> list[str]:
-    """Titles of the collections beside the leads whose served rows hold words of the message."""
+def _found_rows(packet: Mapping[str, Any], *, served: bool = True) -> list[str]:
+    """Titles of the collections beside the leads whose served rows hold words of the message.
+
+    Without ``served``, of those where the words found rows that this reply does not hold: it could not read them.
+    """
+    from . import records_digest
+
     leads = {place for item in _leads(packet) for place in (item.get("ref"), item.get("path")) if place}
     names = [_title(entry["collection"]) for entry in _items(packet.get("records"), "entries")
-             if entry.get("matched") and entry.get("rows") and isinstance(entry.get("collection"), Mapping)
+             if (entry.get("matched") or entry.get("reached_by") == records_digest.WORDS)
+             and bool(entry.get("rows")) is served and isinstance(entry.get("collection"), Mapping)
              and entry["collection"].get("ref") not in leads]
     return [name for name in names if name]
 
@@ -447,7 +454,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     fired["planning_reached"] = bool(planning_sentence)
     # `record_word_recall` says how far the lookup of the message's words inside rows came.
     looked_up = generation.get("record_words") if isinstance(generation, Mapping) else None
-    fired["words_unchecked"] = looked_up == record_word_recall.INCOMPLETE or (
+    fired["words_unchecked"] = looked_up == record_word_recall.INCOMPLETE or bool(_found_rows(packet, served=False)) or (
         looked_up == record_word_recall.UNCOVERED and not (found_leads(packet) or _found_rows(packet)))
     fired["incomplete_records"] = (
         any(fired[cause] for cause in ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale"))
@@ -512,7 +519,8 @@ def _user_summary(
     if _abstained(packet):
         # The agenda does not depend on the search, so a recall that abstained still says what the day holds.
         return _abstained_summary(packet.get("abstention"), fired, empty_turn=empty_turn) + _agenda_line(packet)
-    rows = _SUMMARY_ROWS.replace("<titles>", _join_names(found)) if (found := _found_rows(packet)) else ""
+    rows = " ".join(sentence.replace("<titles>", _join_names(titles)) for sentence, titles in (
+        (_SUMMARY_ROWS, _found_rows(packet)), (_SUMMARY_ROWS_UNREAD, _found_rows(packet, served=False))) if titles)
     if unfinished and not rows:
         # Agents repeat the first sentence, so a search that was cut must not open with "nothing matches".
         return _SUMMARY_UNFINISHED + _agenda_line(packet)
@@ -581,7 +589,7 @@ def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     unfinished = _found_nothing_unfinished(packet, fired, empty_turn=empty_turn)
     summary = _user_summary(packet, fired, limits, empty_turn=empty_turn, unfinished=unfinished)
     if unfinished:
-        read_next_action.attach_unfinished(packet, found_rows=bool(_found_rows(packet)))
+        read_next_action.attach_unfinished(packet, found_rows=bool(_found_rows(packet) or _found_rows(packet, served=False)))
     if PARSER_PASS_LANE in (packet.get("degraded") or ()):
         summary = f"{PARSER_PASS_SUMMARY} {summary}"
     # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.

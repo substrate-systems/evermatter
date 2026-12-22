@@ -26,6 +26,7 @@ from evermatter import (
 )
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine.errors import QueryError
 
 CABLE = "do i already own a zorblex cable?"
 INDEXED = record_word_index.offered
@@ -144,6 +145,19 @@ def a_lookup_that_was_not_done_in_full_says_so(world, monkeypatch, changes):
     assert asked == ([world] if "behind" in changes else [])
     assert recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
     assert packet["user_summary"].startswith("Memory found rows in Workshop gear")
+
+
+@check()
+def rows_that_were_found_but_not_read_in_time_are_never_called_missing(world, monkeypatch):
+    def late(*_args, **_kwargs):
+        raise QueryError("QUERY_TIMEOUT", "the time is up")
+
+    monkeypatch.setattr(records_rows, "read_matching", late)
+    packet, _cuts = recalled(world, CABLE)
+    entry = entry_of(packet, "gear")
+    assert entry["state"] == "unavailable" and "ran out of time" in entry["summary"] and "rows" not in entry
+    assert packet["user_summary"].startswith("Memory found rows in Workshop gear") and "could not read them" in packet["user_summary"]
+    assert recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
 
 
 @check()
