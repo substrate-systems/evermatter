@@ -4,20 +4,20 @@
 
 - [x] 1.1 Write the engine-neutral cases (collections, rows, turn, expected entries) and a Python runner. Show which fail on main.
 - [ ] 1.2 Add ordinary turns that name nothing in Records, in more than one language, and require no entry reached by words.
-- [ ] 1.3 Test the summary, the limits and the next step of a recall that finds only a row.
+- [ ] 1.3 Test the summary, the limits and the next step of a recall that finds only a row, also when it runs out of time and when a weak route reached the collection too.
 
 ## 2. The index
 
 - [ ] 2.1 Read a collection into the index and record the state that was read.
 - [ ] 2.2 Read only changed rows when the change log names them all. Test insert, update, retract, manifest revision, import without named rows, restored store, deleted file and a pass that is cut.
-- [ ] 2.3 Run the background pass for larger changes, yielding to foreground work.
+- [ ] 2.3 Run the pass at service start, after a commit and after a reply that was behind, in the lease holder only.
 - [ ] 2.4 List the file in the sidecar registry and the reserved paths.
 
 ## 3. Recall
 
 - [ ] 3.1 Choose the words that count and the collections that they reach.
 - [ ] 3.2 Read matching rows by row id through the governed reader, check them again, and put them first.
-- [ ] 3.3 Count them as found, state the matched words and the missing coverage, and leave the next step alone.
+- [ ] 3.3 Count them as found, state the matched words, give the call that returns every match, state the missing coverage, correct the sentence about newest rows, and leave the next step alone.
 - [ ] 3.4 Keep the reply of every caller but the unrestricted owner unchanged.
 
 ## 4. Proof and delivery

@@ -14,58 +14,84 @@ What exists and why it does not serve:
 
 ## Decisions
 
-1. **A separate derived file.** `.record-words.sqlite` in the vault's state directory. One FTS5 table holds one entry for each short value: its stems, the row id, the field's position and the collection. One table holds, for each collection, the state that was read. `reserved_paths` and the sidecar registry list the file.
+### The index
 
-2. **What is indexed.** String values of at most 8 words, from any field without an enum, in current rows of collections that are held in the store with the `records` profile. A name is short wherever it stands: in the key, in a model field or in a person field. Longer text, row bodies, links, lists, numbers, dates and enum values are left out. A collection with more than `records_word_scan_rows` (20,000) rows is not indexed and counts as unchecked.
+1. **A separate derived file.** `.record-words.sqlite` in the vault's state directory. One FTS5 table holds one entry for each indexed value: its stems, the row id, the field's position, the collection and the value's class (decision 2). One table holds, for each collection, the state that was read. `reserved_paths` and the sidecar registry list the file.
 
-3. **How a collection counts as read.** The state is the collection's `audit_head`, generation and manifest version. `audit_head` is the hash of its last event, so an import, a revision or a restored store changes it, whichever writer or engine made the change. When the state differs from the one that was read:
-   - if the head that was read is still an event of that collection, and every later transaction names its rows in `audit_effects`, only those rows are read again;
-   - else the collection is read again in full.
+2. **What is indexed, and in which class.** String values without an enum, in current rows of collections that are held in the store with the `records` profile.
 
-   A `legacy_import` transaction names no rows, so it always takes the second path. So does a collection without a head.
+   | Class | Values | What it can do |
+   |---|---|---|
+   | name | the natural key, the presentation title and the `title_lookup` field, up to 40 words | one word or a pair |
+   | label | any other value of at most 4 words | one word or a pair |
+   | phrase | any other value of 5 to 8 words | a pair only |
 
-4. **When it is brought up to date.** Recall reads changes of at most 200 rows itself, before the lookup. For more it starts one background pass and goes on. The pass takes one collection at a time, commits each, and yields to foreground work. It ends when nothing is left. The service that holds the writer lease runs it. A pass that is cut starts again at the first collection whose state differs. There is no standing worker.
+   Longer values, row bodies, links, lists, numbers, dates and enum values are left out. In a script without spaces, 3 characters count as one word. A brand in a model field is a label. A short remark is a phrase, so one common word in it reaches nothing.
 
-5. **Which words of the turn count.** The surface words come from `working_set_index.tokens_of` over the turn and the caller's `focus`. A possessive ending is dropped, and a word with a hyphen counts as its parts. A word is left out when the vault's effective stop words hold its surface form, when it is a bare number, or when it has fewer than three characters in a script with spaces. A run in a script without spaces is one word and matches as `bm25.unit_present` decides. The first 32 different words count.
+   A collection with more than `records_word_scan_rows` (20,000) rows is not indexed. A collection without an indexable field is not indexed either, and never counts as unchecked.
 
-6. **Distinctive.** A word is distinctive when at most 25 rows (`records_word_rows`) and at most 2 collections (`records_word_collections`) hold it, and at most 1 in 100 pages does, with a floor of 20 pages. When the page counts cannot be read, only decision 8 applies and the lookup counts as incomplete.
+3. **When a collection counts as read.** Its state is the store instance, the collection's generation, `audit_head` with that transaction's id, the manifest version, the tokenizer version and the index's own rule version. Every change of rows moves the generation and the head, whichever writer or engine made it. Transactions that keep the generation change no row and are skipped. When the state differs:
+   - if only the generation and the head moved, the head that was read still stands at its transaction id, and each later transaction that moved the generation names its rows in `audit_effects`, only those rows are read again;
+   - else the collection is read again in full. An import that names no rows and a restored store take this path.
 
-7. **When words reach a collection.** Some value in it
-   - holds a distinctive word, or
-   - holds two different words of the turn, at most 25 rows in all hold both in one value, and at least one of the two is within the page bound.
+4. **One writer, in one place.** A pass in the Python service that holds the writer lease is the only writer of the file. It starts at service start, after a commit that changed Records rows, and after a recall whose reply says that the index is behind, whichever engine made that reply. Starts within two seconds make one pass. The pass visits each collection once, commits each, yields to foreground work and ends. A cut pass goes on at the next start. Recall, in either engine and in any process, only reads the file. For a collection whose state differs, recall still uses the hits, because decision 11 checks each row again, and reports the collection as behind.
 
-   The second rule finds "zorblex cable" among many Zorblex rows and many cables.
+### Matching
 
-8. **In a collection reached another way.** A word counts there when at most 25 of that collection's rows hold it. Matching rows come first and the newest rows fill the remaining places. A collection that today reports `TOO_LARGE` or `NO_ORDER` serves its matching rows. A weakly reached collection gets rows only if decision 7 reaches it too, and then the entry names the word route.
+5. **Which words of the turn count.** The surface words come from `working_set_index.tokens_of` over the turn and the caller's `focus`. A possessive ending is dropped. A word with a hyphen counts as its parts. Any other word that an apostrophe splits is dropped, so "don't" never looks for "don". A word is left out when the vault's effective stop words hold its surface form, when it is a bare number, or when it is written in an alphabet and has fewer than three characters. Two words with the same stem are one word. The first 32 count.
 
-9. **Order.** Rows rank by the number of different turn words they hold, then by the last transaction that changed them, newest first, then by row id. At most two collections enter by words alone: the ones whose best row ranks first, then by manifest path. They come after collections with another strong route, and share `records_max_collections`, `records_rows`, `records_max_chars` and the block's deadline.
+6. **Scripts without spaces.** A turn is one long run there, and a name is a short one. So a run of the turn matches a value's run when more than half of the content bigrams of the shorter run stand in the longer one. Candidates come from the run's bigrams that at most 200 values hold. A run counts as one word, and its rows are the rows that match.
 
-10. **The governed read stays the authority.** The index gives row ids. `records_rows` reads those rows through the same admission, field plan and release as today. The current released value must still hold the word, or the row is dropped. With no row left there is no entry. The matching field is always among the fields that a row shows.
+7. **Distinctive.** A word is distinctive when at most 25 rows (`records_word_rows`) and at most 2 collections (`records_word_collections`) hold it, and it is within the page bound: at most 1 in 100 pages, with a floor of 20 pages. Pages are counted as recall's own weak-evidence check counts them, without navigation pages. For a run, the page count is the one of its rarest matching bigram. When page counts cannot be read, only decision 9 applies and the lookup counts as incomplete.
 
-11. **What the agent is told.** An entry reached by words says: "2 rows hold words of this message (zorblex, cable). They were not checked for relevance." `user_summary` counts it as found. Its call filters the matching field with `icontains` on the word as the row spells it. Such an entry gives no `next_action`, so a chance match never displaces another next step.
+8. **When words reach a collection.** One of its values
+   - is a name or a label and holds a distinctive word, or
+   - holds two different words of the turn that are both within the page bound, and at most 25 rows in all hold both in one value.
 
-12. **Only the unrestricted owner.** What is distinctive depends on counts over all rows. So the lookup runs only for a caller that `records_rows.edits_whole` accepts. Everyone else gets today's reply unchanged.
+   The second rule finds "zorblex cable" among many Zorblex rows and many cables. A pair with an already distinctive word is not looked up again.
 
-13. **Where it runs.** After the packet's own reach is known and before the next step's room is reserved, because a new strong reach changes that room. The `anchors` packet mode, which exists for rollback, is unchanged.
+9. **In a collection reached another way.** A word counts there when at most 25 of that collection's rows hold it, in any class. For a strong route, matching rows come first and the newest rows fill the remaining places. A collection that today reports `TOO_LARGE` or `NO_ORDER` serves its matching rows. A weakly reached collection that decision 8 also reaches is served as *reached by words*: matching rows only.
+
+10. **Order.** Rows rank by the number of different turn words that the row holds in all its values, then by the last transaction that changed them, newest first, then by row id, highest first. At most two collections are served as reached by words: the ones whose best row ranks first, then by manifest path. They come after collections with a strong route, and share `records_max_collections`, `records_rows`, `records_max_chars` and the block's deadline.
+
+### The reply
+
+11. **The governed read stays the authority.** The index gives row ids. `records_rows` reads those rows through the same admission, field plan and release as today. The current released values must still hold the words that made the row match, or the row is dropped. With no row left there is no entry. Each matching field is among the fields that a row shows.
+
+12. **What the agent is told.** An entry reached by words says: "2 rows hold words of this message (zorblex, cable). They were not checked for relevance." `user_summary` counts it as found. Its call returns every matching row: it takes any of the matched fields with `icontains` on the word as the rows spell it, and both words where a pair matched. Its order is the collection's date order, or the query's default where the collection has none.
+
+13. **The next step.** *Reached by words* means that no strong route but words reached the collection. Such an entry never gives `records_query`. The turn gets the move that it would get without the entry, with one exception: a recall that ran out of time says that it did not finish, and not that it found nothing.
+
+14. **Coverage.** Two cases, told apart:
+    - A collection whose index is behind, being built or missing may hold a row that recall would have found. `limits` says so.
+    - Collections in files, derived collections and collections above the row bound are never checked. `limits` says so only when the recall found nothing, because then the answer may stand there.
+
+    The existing sentence that recall serves only the newest rows is corrected.
+
+15. **Only the unrestricted owner.** What is distinctive depends on counts over all rows. So the lookup runs only for a caller that `records_rows.edits_whole` accepts. Everyone else gets today's reply unchanged.
+
+16. **Where it runs.** After the packet's own reach is known and before the next step's room is reserved, because a new strong reach changes that room. The `anchors` packet mode, which exists for rollback, is unchanged.
 
 ## Two engines
 
-The Rust engine will serve recall too. Both sides of this change merge together, so that the two never answer differently. The index file, the bounds and every tie-break above are engine-neutral. The Python pass is the only writer of the file. The cases are data (collections, rows, a turn and the expected rows), and both engines run the same files.
+The Rust engine will serve recall too. Both sides of this change merge together, so that the two never answer differently. The file, the bounds and every tie-break above are engine-neutral. The Rust side only reads. The cases are data (collections, rows, a turn and the expected rows), and both engines run the same files.
 
 ## Scale
 
-Each word reads its posting list to at most 26 rows, and a pair reads the intersection to the same bound. The query stops there, so the lookup does not grow with the number of rows, apart from intersecting two common words. A recall reads at most `records_rows` rows for each entry. The proof measures the added recall time, the pass and the file size at 20,000 rows for each of 10 collections, before and after on one instrument.
+Each word reads its posting list to at most 26 rows, and a pair reads the intersection to the same bound. The query stops there, so the lookup does not grow with the number of rows, apart from intersecting two common words. When the block's deadline cuts the lookup, it counts as incomplete. The proof measures the added recall time, the pass and the file size at 20,000 rows for each of 10 collections, before and after on one instrument.
 
 ## Known limits
 
 - A chance name is possible: a rare first name in a row that the turn does not mean. The entry says so, and the proof counts such entries on ordinary turns.
-- Not found: a name inside a joined word ("ZorblexPro"), a misspelt name, a name inflected in a language that the stemmer does not cover, and a name that stands only in long text.
+- Not found: a name inside a joined word ("ZorblexPro"), a brand of two letters, a misspelt name, a name inflected in a language that the stemmer does not cover, and a name that stands only in long text.
+- For a moment after a save, the new row is not found by words. The reply says that the collection is behind.
 - Retracting a row keeps its history in the store. The index drops its words, but it is not a way to erase data.
 
 ## Alternatives
 
 - *Follow the store-wide change log with one cursor.* It misses rows that an import adds without naming them, and a restore can move the store behind the cursor.
-- *A standing worker.* Nothing needs the index between recalls.
+- *A standing worker.* Commits are the only thing that makes the index stale, so a pass after a commit is enough.
+- *Recall reads small changes into the index itself.* Then every engine and process that serves recall would write the file.
 - *Scan only collections that the turn already reached.* It helps the list that is too large, but not the collection that no word of the turn reaches, which is the commoner miss.
 - *Tell the agent to query Records.* Recall says so today, and agents still answer without it.
 - *Make each row an anchor.* Anchors are resolved in memory for each turn, so thousands of rows would slow every recall.

@@ -12,7 +12,11 @@
         {"item": "Bench lamp", "model": "Halvard L2", "quantity": 2, "notes": "The switch sticks. Ask Quillon about a spare."},
         {"item": "Puurvasar", "model": "Tarmo 18V", "quantity": 1, "notes": "Hoitakse kuuris."},
         {"item": "空調機", "model": "Kitakaze", "quantity": 1},
-        {"item": "Café grinder", "model": "Molina", "quantity": 1}
+        {"item": "Café grinder", "model": "Molina", "quantity": 1},
+        {"item": "Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch", "model": "V-26800", "quantity": 1},
+        {"item": "冷蔵庫", "model": "Kitakaze", "quantity": 1},
+        {"item": "우산", "model": "파란색", "quantity": 1},
+        {"item": "Sander", "model": "Orbit 5", "quantity": 1, "notes": "Bought from Don Smith"}
       ]
     },
     "loans": {
@@ -119,6 +123,52 @@
       "turn": "can you make that paragraph shorter and a bit friendlier?",
       "expect": {},
       "absent": ["gear", "loans", "books"]
+    },
+    {
+      "id": "long-product-name",
+      "why": "A shop's product name is long, and it is the row's key.",
+      "turn": "do I own a Vantorre charger?",
+      "expect": {"gear": {"first": ["Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch"], "only_matching": true}}
+    },
+    {
+      "id": "common-word-in-a-short-note",
+      "why": "One word shared with a remark of a few words is chance.",
+      "turn": "help me plan a trip to the coast",
+      "expect": {},
+      "absent": ["gear", "loans", "books"]
+    },
+    {
+      "id": "sentence-in-an-unspaced-script",
+      "why": "The name is a small part of the sentence.",
+      "turn": "冷蔵庫の保証書はどこにありますか",
+      "expect": {"gear": {"first": ["冷蔵庫"], "only_matching": true}}
+    },
+    {
+      "id": "korean-two-characters",
+      "why": "Two characters are a whole word in Korean.",
+      "turn": "내 우산 어디 있어?",
+      "expect": {"gear": {"first": ["우산"], "only_matching": true}}
+    },
+    {
+      "id": "contraction",
+      "why": "A contraction must not look for the letters before its apostrophe.",
+      "turn": "I don't want to talk about it",
+      "expect": {},
+      "absent": ["gear", "loans", "books"]
+    },
+    {
+      "id": "one-stem-twice",
+      "why": "Two forms of one word are one word, not a pair.",
+      "turn": "is one bracket enough or do I need two brackets",
+      "expect": {},
+      "absent": ["gear", "loans", "books"]
+    },
+    {
+      "id": "weak-route-and-words",
+      "why": "A weak route gives no rows by itself. Words then bring matching rows only.",
+      "turn": "gear: where is the zorblex cable?",
+      "reached": {"gear": "lexical_partial"},
+      "expect": {"gear": {"first": ["Zorblex USB cable"], "only_matching": true}}
     }
   ]
 }

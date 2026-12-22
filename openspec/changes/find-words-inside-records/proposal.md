@@ -6,11 +6,11 @@ A person asks about something by its name, and the only place that holds the nam
 
 ## What Changes
 
-- Recall looks up the words of the turn in the short text values of store-held Records rows, through a derived word index.
+- Recall looks up the words of the turn in the names and short text values of store-held Records rows, through a derived word index.
 - A collection is reached when a row holds a distinctive word of the turn, in whatever field, or two of its words that few rows hold together. The `records` block serves the matching rows and says which words matched. The summary counts them as found.
 - In a collection that the turn reached another way, rows that hold the turn's words come before the newest rows, also where the collection is too large to be read by date.
-- The index is a separate file that can be deleted and rebuilt. No save waits for it, and no standing worker maintains it.
-- When a collection could not be checked, the reply says that words inside some Records were not checked and names the call that checks.
+- The index is a separate file that can be deleted and rebuilt. No save waits for it. A short pass after a commit keeps it current, and recall only reads it.
+- When the index is behind, the reply says that words inside some Records were not checked and names the call that checks.
 
 ## Capabilities
 
@@ -27,6 +27,6 @@ Only the unrestricted owner gets the lookup. Every other caller gets today's rep
 Out of scope, each a possible next step:
 
 - `search_memory` still does not search rows and still says so.
-- Collections kept in files, derived collections and collections above the row bound are not indexed. The reply says that they were not checked.
+- Collections kept in files, derived collections and collections above the row bound are not indexed. The reply says so when it found nothing.
 - Long text in rows is not searched.
 - Matching by meaning. The lookup compares words and their stems only.
