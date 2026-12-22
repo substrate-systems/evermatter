@@ -546,11 +546,16 @@ def saved():
 #: through any rewording, including one that stopped being true.
 EXPECTED_HOOK_CADENCE = {
     "reads": (
-        "environment, then the saved level (hooks in MCP activation mode), then this machine's config"
+        "local install: environment, then the saved level (hooks in MCP activation mode), "
+        "then this machine's config"
     ),
     "change_with": (
-        "evermatter prominence <level> on the hook machine "
+        "local install: evermatter prominence <level> on the hook machine "
         "(hook cadence only, below a saved level; a saved preference still decides what is served)"
+    ),
+    "account_plugin": (
+        "plugin for a remote account: environment, then the level in your last read_instructions "
+        "reply, for a day; change it with memory_settings"
     ),
 }
 
@@ -587,11 +592,22 @@ def test_the_cadence_block_follows_the_coding_context_exactly(config, surface):
     assert served is (prominence.context_for_surface(surface) == prominence.CODING_CONTEXT)
 
 
-def test_the_cadence_block_names_no_agent_callable_command(config):
-    """It rides through `_filter_bootstrap_payload`, which drops command mentions."""
+def test_only_the_account_line_of_the_cadence_block_names_a_tool(config):
+    """It rides through `_filter_bootstrap_payload`, which drops each string that names an absent command."""
     block = prominence.resolved("claude-code")["hook_cadence"]
 
     assert "configure_memory" not in json.dumps(block)
+    assert [key for key, text in block.items() if "memory_settings" in text] == ["account_plugin"]
+
+
+def test_the_cadence_block_sends_a_remote_account_to_its_own_level_not_to_this_machine(config):
+    """That machine may have no Evermatter at all, and its config file never reaches such a plugin's hooks."""
+    block = prominence.resolved("claude-code")["hook_cadence"]
+
+    for key in ("reads", "change_with"):
+        assert block[key].startswith("local install: ")
+    assert "config" not in block["account_plugin"]
+    assert "evermatter prominence" not in block["account_plugin"]
 
 
 def test_the_cadence_route_says_it_moves_only_the_hooks(config):

@@ -989,6 +989,11 @@ def hook_cadence(surface: str | None) -> dict | None:
     identity receives that identity's level. The block names the MCP activation mode, so an agent does
     not promise more than the hooks can do; the bootstrap core has no room for the identity limit.
 
+    The hooks in a plugin for a remote account make no fetch and never read that config file. They keep
+    the level that this server's reply to the agent carried, for a day. The server cannot tell which of
+    the two kinds a client runs, so the block states both. The account line names tools, and it is a string
+    of its own because `_filter_bootstrap_payload` drops each string that names a tool the surface lacks.
+
     Gated on the CODING context rather than a two-name allowlist. The hookless
     set is the thing actually known here -- a web connector has no filesystem to
     install a hook into -- and everything else is a client that may well run
@@ -1007,15 +1012,20 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     return {
         # The bootstrap core sits within bytes of its ceiling, so this stays one terse block.
         "reads": (
-            "environment, then the saved level (hooks in MCP activation mode), then this machine's config"
+            "local install: environment, then the saved level (hooks in MCP activation mode), "
+            "then this machine's config"
         ),
         # Scoped deliberately. Without the parenthesis an agent reads the CLI as
         # THE way to set the level and starts telling users to run it for
         # everything, which would undo the identity-scoped preference the
         # agent-accessible control exists to offer.
         "change_with": (
-            "evermatter prominence <level> on the hook machine "
+            "local install: evermatter prominence <level> on the hook machine "
             "(hook cadence only, below a saved level; a saved preference still decides what is served)"
+        ),
+        "account_plugin": (
+            "plugin for a remote account: environment, then the level in your last read_instructions "
+            "reply, for a day; change it with memory_settings"
         ),
     }
 
