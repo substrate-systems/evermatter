@@ -61,15 +61,17 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
    - *The turn reached the collection by another strong route.* Every row that satisfies decision 8 matches, so naming a collection never finds less than not naming it. Besides, a word counts there when at most 25 of that collection's rows hold its stem, in a value of any class and whatever its page count. Matching rows come first and the newest rows fill the remaining places. A collection that today reports `TOO_LARGE` or `NO_ORDER` serves its matching rows only.
    - *No other strong route reached it.* The collection is *reached by words*, also when a weak route reached it. The rows that match are those with a value that satisfies decision 8, and only they are served. A row that holds one distinctive word matches also beside a row that holds two: for "zorblex cable", every Zorblex and every cable is worth showing while they are few.
 
-10. **Order.** Rows that satisfy decision 8 come before rows that only the word rule of a named collection adds, so naming a collection never moves the right row down. Then rows rank by the number of different turn words that the row holds in all its indexed values, where a name that is said twice counts once, then by the last transaction that changed them, newest first, then by row id, highest first. At most two collections are served as reached by words: the ones whose best row ranks first, then by manifest path. Further ones are counted in the block's `omitted`. They come after collections with a strong route, and share `records_max_collections`, `records_rows`, `records_max_chars` and the block's deadline.
+10. **Order.** Rows that satisfy decision 8 come before rows that only the word rule of a named collection adds, so naming a collection never moves the right row down. Then rows rank by the number of different turn words that the row holds in all its indexed values, where a name that is said twice counts once, then by the last transaction that changed them, newest first, then by row id, highest first. At most two collections are served as reached by words: the ones whose best row ranks first, then by collection id. Further ones are counted in the block's `omitted`. They come after collections with a strong route, and share `records_max_collections`, `records_rows`, `records_max_chars` and the block's deadline.
 
 ### The reply
 
 11. **The governed read stays the authority.** The index gives row ids. `records_rows` reads those rows through the same admission, field plan and release as today. The current released values must still hold the words that made the row match, or the row is dropped. With no row left there is no entry. Each matching field is among the fields that a row shows.
 
 12. **What the agent is told.** An entry reached by words says: "3 rows hold words of this message (zorblex, cable). They were not checked for relevance." `user_summary` counts it as found.
-   - The call of an entry reached by words returns every matching row. It takes any of the matched fields with `icontains` on the word as the rows spell it, and both words where a pair matched. A call holds at most 60 conditions, below the query's own limit. When more are needed, those of the best ranked rows are kept, and the entry says that the call leaves rows out.
+   - The call of an entry reached by words returns every matching row. The query engine searches text only in fields that a declared index holds, so the call asks for the rows by name: `in` on a part of the natural key, a text part where the key has one. A key of several parts can return more rows, never fewer.
+   - The names in a call hold at most 600 characters, so that the reply can repeat it. The best ranked rows are kept, and the entry says that the call leaves rows out. A key that cannot be shown gives the collection's plain call, and the entry says that too.
    - Its order is the date order where a declared index leads with that date, else the query's default order.
+   - At most 50 matching rows of a collection are read and checked. The entry counts further ones as the index gave them.
    - An entry with another strong route keeps the call that it has today. That call has no filter, so it returns the matching rows among all others.
 
 13. **The next step.** *Reached by words* means that no strong route but words reached the collection. Such an entry never gives `records_query`. The turn gets the move that it would get without the entry, with one exception: a recall that ran out of time says that it did not finish, and not that it found nothing.
@@ -82,7 +84,7 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
 
 15. **Only the unrestricted owner.** What is distinctive depends on counts over all rows. So the lookup runs only for a caller that `records_rows.edits_whole` accepts. Everyone else gets today's reply unchanged.
 
-16. **Where it runs.** After the packet's own reach is known and before the next step's room is reserved, because a new strong reach changes that room. The `anchors` packet mode, which exists for rollback, is unchanged.
+16. **Where it runs.** With the block's own reads, after the packet's reach is known. A collection that only words reached never gives the next step, so it needs no room reserved. The lookup may use half of the block's time, so that the rows it finds can still be read. How far it came stands in `generation.record_words`. The `anchors` packet mode, which exists for rollback, is unchanged.
 
 ## Two engines
 

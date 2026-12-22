@@ -1,0 +1,235 @@
+"""What recall says about rows that the words of a turn found: the entry, its call, the summary, the limits, the next step.
+
+Which rows are found is the matter of `test_record_word_rules` and `test_record_words`. The world is theirs.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+
+import pytest
+from test_collection_store_writer import store as store  # noqa: F401
+from test_record_words import COLLECTIONS, identity, path
+from test_record_words import world as world  # noqa: F401
+from test_records_digest import lead, packet_of
+
+from evermatter import (
+    commands,
+    memory_refs,
+    read_next_action,
+    recall_summary,
+    record_word_index,
+    record_word_recall,
+    records_digest,
+    records_rows,
+)
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+
+CABLE = "do i already own a zorblex cable?"
+INDEXED = record_word_index.offered
+CHECKS: list[tuple] = []
+#: The writer handle of the world's store, which the tool's own query is served from.
+SERVED: dict = {}
+
+
+def check(*cases):
+    """One statement about the reply. All run on one world, because building it is the slow part."""
+    def keep(function):
+        CHECKS.extend((function, (case,)) for case in cases) if cases else CHECKS.append((function, ()))
+        return function
+    return keep
+
+
+def reached(name: str, match: str = "resolved", evidence: tuple[str, ...] = ("exact_alias",)) -> dict:
+    title = COLLECTIONS[name]["title"]
+    return lead(match=match, evidence=evidence, manifest=path(title), title=title, ref=memory_refs.memory_ref(identity(name)))
+
+
+def recalled(root, turn: str, *items, focus: str = "", **packet) -> tuple[dict, list]:
+    """The packet as recall leaves it for these leads, and the cuts that the next step may use."""
+    out = packet_of(*items, **packet)
+    with request_scope(owner_principal()):
+        cuts = records_digest.for_packet(root, out, turn=turn, focus=focus)
+        recall_summary.attach(out)
+    return out, cuts
+
+
+def entry_of(packet: dict, name: str) -> dict:
+    return next(entry for entry in packet["records"]["entries"] if entry["collection"]["title"] == COLLECTIONS[name]["title"])
+
+
+def query(root, entry: dict) -> list[dict]:
+    """The rows of the entry's call, run as the agent runs it, with the arguments that its sentence spells."""
+    call = ast.parse(re.search(r"record_memory\(.*\)(?=\.)", entry["summary"])[0], mode="eval").body
+    asked = {each.arg: ast.literal_eval(each.value) for each in call.keywords}
+    with request_scope(owner_principal()), preview_store(root, SERVED["handle"]):
+        return commands.op_record_memory(root, **asked)["rows"]
+
+
+@check()
+def the_entry_says_what_matched_and_that_nobody_judged_it(world, _patch):
+    packet, cuts = recalled(world, CABLE)
+    entry = entry_of(packet, "gear")
+    assert entry["reached_by"] == records_digest.WORDS and entry["matched"] == {"rows": 3, "words": ["zorblex", "cable"]}
+    assert "3 rows of Workshop gear hold words of this message (zorblex, cable)" in entry["summary"]
+    assert "They were not checked for relevance." in entry["summary"]
+    # The collection holds more rows than these, so nothing may read the entry as the whole collection.
+    assert entry["truncated"] is True and entry["total"] is None
+    assert cuts == [], "words inside rows never give the records_query step"
+
+
+@check()
+def the_summary_names_the_collection_when_a_row_is_all_that_was_found(world, _patch):
+    packet, _cuts = recalled(world, CABLE)
+    assert packet["user_summary"].startswith("Memory found rows in Workshop gear that hold words of this message.")
+    assert "Nothing in the part of memory" not in packet["user_summary"]
+
+
+@check()
+def the_matching_value_is_shown_with_its_field(world, _patch):
+    packet, _cuts = recalled(world, "what did I pay for the Halvard?")
+    row, = entry_of(packet, "gear")["rows"]
+    assert row["key"] == "Bench lamp" and row["values"]["model"] == "Halvard L2" and next(iter(row["values"])) == "model"
+
+
+@check(CABLE, "what did I pay for the Halvard?", "空調機はどこ", "où est mon cafe")
+def the_call_returns_every_matching_row(world, _patch, turn):
+    packet, _cuts = recalled(world, turn)
+    entry = entry_of(packet, "gear")
+    names = [row["item"] for row in query(world, entry)]
+    assert sorted(names) == sorted(row["key"] for row in entry["rows"]), entry["summary"]
+
+
+@check()
+def a_named_collection_puts_the_matching_row_first_and_keeps_its_own_call(world, _patch):
+    turn = "tool loans: who has the tile cutter?"
+    packet, cuts = recalled(world, turn, reached("loans"))
+    plain, plain_cuts = recalled(world, "tool loans", reached("loans"))
+    entry = entry_of(packet, "loans")
+    assert "Tile cutter" in entry["rows"][0]["key"] and entry["reached_by"] == "exact_alias"
+    assert "then the newest by borrowed_on" in entry["summary"]
+    assert [cut.arguments for cut in cuts] == [cut.arguments for cut in plain_cuts] and cuts
+
+
+@check()
+def a_row_that_changed_after_it_was_indexed_is_not_served(world, monkeypatch):
+    from evermatter.query_engine import runtime
+
+    whole = runtime.ReadSession.lookup_values
+    monkeypatch.setattr(runtime.ReadSession, "lookup_values", lambda self, *args: {
+        name: "Changed" if name in ("item", "model") else value for name, value in whole(self, *args).items()})
+    packet, _cuts = recalled(world, CABLE)
+    assert "records" not in packet and packet["user_summary"].startswith("Nothing in the part of memory")
+    weak, _cuts = recalled(world, CABLE, reached("gear", "partial", ("lexical_partial",)))
+    entry = entry_of(weak, "gear")
+    assert entry["state"] == "header" and entry["reached_by"] == "partial", "the weak route stands as without the words"
+
+
+def state_of(**changes):
+    """`offered` with the given fields of its answer replaced."""
+    from dataclasses import replace
+
+    return lambda *args, **kwargs: replace(INDEXED(*args, **kwargs), **changes)
+
+
+@check({"behind": ("x",)}, {"cut": True})
+def a_lookup_that_was_not_done_in_full_says_so(world, monkeypatch, changes):
+    monkeypatch.setattr(record_word_index, "offered", state_of(**changes))
+    packet, _cuts = recalled(world, CABLE)
+    assert recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
+    assert packet["user_summary"].startswith("Memory found rows in Workshop gear")
+
+
+@check()
+def unread_page_counts_and_a_message_that_is_too_long_say_so(world, monkeypatch):
+    long = " ".join(f"word{chr(97 + n // 26)}{chr(97 + n % 26)}" for n in range(70)) + " zorblex"
+    packet, _cuts = recalled(world, long)
+    assert "records" not in packet and recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
+    packet, _cuts = recalled(world, long, focus="zorblex cable")
+    assert "records" in packet and recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
+    monkeypatch.setattr(record_word_recall, "_uncommon", lambda *_args: None)
+    packet, _cuts = recalled(world, CABLE)
+    assert "records" not in packet and recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
+
+
+@check()
+def a_collection_that_is_never_covered_is_named_only_when_nothing_was_found(world, monkeypatch):
+    monkeypatch.setattr(record_word_index, "offered", state_of(uncovered={"x": record_word_index.TOO_MANY_ROWS}))
+    assert recall_summary._LIMIT_WORDS_UNCHECKED not in recalled(world, CABLE)[0].get("limits", [])
+    assert recall_summary._LIMIT_WORDS_UNCHECKED in recalled(world, "where is the wobblefrange")[0]["limits"]
+    # A collection without a text field has nothing that words could find.
+    monkeypatch.setattr(record_word_index, "offered", state_of(uncovered={"x": record_word_index.NO_FIELD}))
+    monkeypatch.setattr(record_word_recall, "keeps_file_collections", lambda _root: False)
+    assert recall_summary._LIMIT_WORDS_UNCHECKED not in recalled(world, "where is the wobblefrange")[0].get("limits", [])
+
+
+@check()
+def a_restricted_caller_gets_the_reply_without_the_lookup(world, monkeypatch):
+    monkeypatch.setattr(records_rows, "edits_whole", lambda _root: False)
+    monkeypatch.setattr(record_word_index, "offered", lambda *_args, **_kwargs: pytest.fail("the index was read"))
+    packet, _cuts = recalled(world, CABLE)
+    assert "records" not in packet and "generation" not in packet
+    named, _cuts = recalled(world, CABLE, reached("loans"))
+    assert "matched" not in entry_of(named, "loans") and "generation" not in named
+
+
+@check()
+def an_empty_turn_looks_nothing_up(world, monkeypatch):
+    monkeypatch.setattr(record_word_index, "offered", lambda *_args, **_kwargs: pytest.fail("the index was read"))
+    packet, _cuts = recalled(world, " ")
+    assert "records" not in packet and "generation" not in packet
+
+
+@check()
+def a_recall_that_ran_out_of_time_says_so_and_not_that_it_found_nothing(world, _patch):
+    cut = {"request_budget": {"skipped": ["working_set.positions"], "truncated": []}}
+    packet, _cuts = recalled(world, CABLE, **cut)
+    assert packet["user_summary"].startswith("Memory found rows in Workshop gear"), packet
+    say = packet.get("next_action", {}).get("say", "")
+    assert "found no lead" not in say
+
+
+def test_an_unfinished_move_does_not_deny_the_rows():
+    packet = {"budget": {"limit_chars": 6000, "used_chars": 0}}
+    with request_scope(owner_principal()):
+        read_next_action.attach_unfinished(packet, found_rows=True)
+        said = packet.get("next_action", {}).get("say", "Recall did not finish searching")
+    assert said.startswith("Recall did not finish searching") and "found no lead" not in said
+
+
+@check()
+def a_failure_of_the_lookup_leaves_the_rest_of_the_block(world, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("damaged")
+
+    monkeypatch.setattr(record_word_index, "offered", broken)
+    packet, _cuts = recalled(world, "tool loans", reached("loans"))
+    assert entry_of(packet, "loans")["rows"] and packet["generation"]["record_words"] == record_word_recall.INCOMPLETE
+
+
+def test_every_statement_about_the_reply(world, store, monkeypatch):  # noqa: F811
+    monkeypatch.setitem(SERVED, "handle", store.handle)
+    faults = []
+    for function, case in CHECKS:
+        with pytest.MonkeyPatch.context() as patch:
+            try:
+                function(world, patch, *case)
+            except (AssertionError, pytest.fail.Exception) as error:
+                faults.append(f"- {function.__name__}{case or ''}: {str(error)[:900]}")
+    assert not faults, f"{len(faults)} of {len(CHECKS)} statements:\n" + "\n".join(faults)
+
+
+def test_the_call_names_as_many_rows_as_fit_and_says_when_some_are_left_out(world):  # noqa: F811
+    from evermatter.record_words import Match, Row, words_of
+
+    with request_scope(owner_principal()), records_digest.open_reads(world) as reads, reads.session(world) as session:
+        rows = [row for row, in session.connection.execute(
+            "SELECT row_id FROM items WHERE collection_id=? ORDER BY row_id", (identity("gear"),))][-60:]
+        words = words_of(["bracket"], frozenset()).words
+        found = [Match(Row(identity("gear"), row, 1, ()), ("bracket",)) for row in rows]
+        some = records_rows.read_matching(session, identity("gear"), found, words, rows=5).matched
+        few = records_rows.read_matching(session, identity("gear"), found[:7], words, rows=5).matched
+    assert some.rows == 60 and not some.whole and len("".join(some.where["value"])) <= records_rows.NAMES_CHARS
+    assert few.rows == 7 and few.whole and len(few.where["value"]) == 7

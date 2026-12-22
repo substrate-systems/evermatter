@@ -25,6 +25,7 @@ from .vocabulary_delta import STAGE as VOCABULARY_NOTICE_STAGE
 
 _SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
 _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
+_SUMMARY_ROWS = "Memory found rows in <titles> that hold words of this message. They were not checked for relevance."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
 _SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
@@ -54,6 +55,9 @@ _LIMIT_PLANNING_AGENDA = (
     "The agenda shows only the dated and waiting items of <names>, and up to three agreed follow-ups with no date."
 )
 _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
+#: For a caller whose words recall also looks up inside rows, so that not only the newest are served.
+_LIMIT_INCOMPLETE_RECORDS_WORDS = _LIMIT_INCOMPLETE_RECORDS.replace("only the newest rows", "only some rows")
+_LIMIT_WORDS_UNCHECKED = "Words inside some Records were not checked: use query_records before saying that something is not recorded."
 _LIMIT_INCOMPLETE_BEYOND_RECORDS = "This reply holds every row of <names>. The rest of this recall was incomplete: check query_records before saying what the person has, bought or planned beyond those rows."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
 _LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
@@ -267,6 +271,20 @@ def _leads(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return leads
 
 
+def found_leads(packet: Mapping[str, Any]) -> bool:
+    """Whether the packet holds a lead for this message, or a block that the reply says is unchanged."""
+    return bool(_leads(packet)) or _any_unchanged(packet)
+
+
+def _found_rows(packet: Mapping[str, Any]) -> list[str]:
+    """Titles of the collections beside the leads whose served rows hold words of the message."""
+    leads = {place for item in _leads(packet) for place in (item.get("ref"), item.get("path")) if place}
+    names = [_title(entry["collection"]) for entry in _items(packet.get("records"), "entries")
+             if entry.get("matched") and entry.get("rows") and isinstance(entry.get("collection"), Mapping)
+             and entry["collection"].get("ref") not in leads]
+    return [name for name in names if name]
+
+
 def _missing_entries(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     entries = [e for e in packet.get("missing") or [] if isinstance(e, Mapping)]
     for block in packet.values():
@@ -329,6 +347,7 @@ def _agenda_plans(packet: Mapping[str, Any]) -> set[str] | None:
 
 def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[frozenset[str], list[str]]:
     """Every cause that fired, and the sentences of those that fit the cap."""
+    from . import record_word_recall
     from .vault_store.read import PARSER_PASS_LANE
 
     entries = _missing_entries(packet)
@@ -336,7 +355,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
 
     fired = dict.fromkeys(
         ("out_of_time", "did_not_fit", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
-         "collections_reached", "planning_reached", "incomplete_records"),
+         "collections_reached", "planning_reached", "words_unchecked", "incomplete_records"),
         False,
     )
     abstained = bool(packet.get("abstained"))
@@ -426,6 +445,10 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         planning_sentence += _LIMIT_PLANNING_ROUTE.replace("<tool>", planning_tool)
     fired["collections_reached"] = bool(reached)
     fired["planning_reached"] = bool(planning_sentence)
+    # `record_word_recall` says how far the lookup of the message's words inside rows came.
+    looked_up = generation.get("record_words") if isinstance(generation, Mapping) else None
+    fired["words_unchecked"] = looked_up == record_word_recall.INCOMPLETE or (
+        looked_up == record_word_recall.UNCOVERED and not (found_leads(packet) or _found_rows(packet)))
     fired["incomplete_records"] = (
         any(fired[cause] for cause in ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale"))
         # A records gap means the reply reached collections whose rows it left out.
@@ -452,12 +475,13 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         "planning_reached": planning_sentence,
         "incomplete_records": (
             _LIMIT_INCOMPLETE_BEYOND_RECORDS.replace("<names>", _join_names(whole))
-            if whole else _LIMIT_INCOMPLETE_RECORDS
+            if whole else _LIMIT_INCOMPLETE_RECORDS_WORDS if looked_up else _LIMIT_INCOMPLETE_RECORDS
         ),
+        "words_unchecked": _LIMIT_WORDS_UNCHECKED,
     }
     # Order and cap: keep at most four, dropping from the end except that a
     # collection route is always kept when it fired.
-    collection_causes = ("collections_unavailable", "collections_reached", "planning_reached", "incomplete_records")
+    collection_causes = ("collections_unavailable", "collections_reached", "planning_reached", "words_unchecked", "incomplete_records")
     kept = [cause for cause in fired if fired[cause]][:_LIMIT_CAP]
     for cause in (c for c in fired if fired[c] and c in collection_causes and c not in kept):
         for index in range(len(kept) - 1, -1, -1):
@@ -478,7 +502,7 @@ def _found_nothing_unfinished(packet: Mapping[str, Any], fired: frozenset[str], 
     """Whether recall served and left nothing for this message because it did not search all it should have."""
     return (
         ("out_of_time" in fired or "unavailable" in fired)
-        and not (empty_turn or _abstained(packet) or _leads(packet) or _any_unchanged(packet))
+        and not (empty_turn or _abstained(packet) or found_leads(packet))
     )
 
 
@@ -488,7 +512,8 @@ def _user_summary(
     if _abstained(packet):
         # The agenda does not depend on the search, so a recall that abstained still says what the day holds.
         return _abstained_summary(packet.get("abstention"), fired, empty_turn=empty_turn) + _agenda_line(packet)
-    if unfinished:
+    rows = _SUMMARY_ROWS.replace("<titles>", _join_names(found)) if (found := _found_rows(packet)) else ""
+    if unfinished and not rows:
         # Agents repeat the first sentence, so a search that was cut must not open with "nothing matches".
         return _SUMMARY_UNFINISHED + _agenda_line(packet)
 
@@ -504,6 +529,9 @@ def _user_summary(
         if any(item.get("collection_profile") != "planning" for item in leads):
             lead = "it" if len(leads) == 1 else "one"
             summary += f" Open {lead} with read_page before relying on it."
+        summary += f" {rows}" if rows else ""
+    elif rows:
+        summary = rows
     elif _any_unchanged(packet):
         summary = _SUMMARY_HELD
     else:
@@ -553,7 +581,7 @@ def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     unfinished = _found_nothing_unfinished(packet, fired, empty_turn=empty_turn)
     summary = _user_summary(packet, fired, limits, empty_turn=empty_turn, unfinished=unfinished)
     if unfinished:
-        read_next_action.attach_unfinished(packet)
+        read_next_action.attach_unfinished(packet, found_rows=bool(_found_rows(packet)))
     if PARSER_PASS_LANE in (packet.get("degraded") or ()):
         summary = f"{PARSER_PASS_SUMMARY} {summary}"
     # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.

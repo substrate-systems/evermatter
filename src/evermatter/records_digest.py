@@ -8,7 +8,8 @@ Records query (`records_rows`).
 
 Reach decides what a collection gets. A resolved collection anchor, an exact alias, a claims route, a
 task-context collection method and a link from an Entity page the turn resolved are strong: each gets rows, up to
-`records_max_collections` of them. Every other route is weak (a lexical partial, an ambiguous, carried or named
+`records_max_collections` of them. Words of the turn that rows hold are a route too (`record_word_recall`):
+such an entry serves only the rows that hold them, after the other strong ones. Every other route is weak (a lexical partial, an ambiguous, carried or named
 match, a related lead, a skills-block turn item, a link from any other lead): the entry is a header and the call,
 with no rows. A collection that matched only the similarity band never reaches the packet, so it has no entry.
 Every entry says how it was reached. A served row carries, for a reader of whole rows, when it last changed
@@ -42,6 +43,7 @@ from . import (
     capabilities,
     memory_refs,
     record_currency,
+    record_word_recall,
     records_rows,
     request_budget,
 )
@@ -66,9 +68,11 @@ MAX_LISTED = 8
 EXACT_ALIAS, CLAIMS_MATCH, RESOLVED = "exact_alias", "claims_match", "resolved"
 PARTIAL, AMBIGUOUS, CARRIED, NAMED, RELATED = "partial", "ambiguous", "carried", "named", "related"
 SKILLS, LINKED, RETRIEVED = "skills", "linked", "retrieved"
+#: Rows of the collection hold words of the turn, and no other strong route reached it.
+WORDS = "words"
 # nosemgrep: ep-word-set -- the closed routes this block ranks, strongest first
 _ROUTES = (EXACT_ALIAS, CLAIMS_MATCH, RESOLVED, METHOD_FIT, PARTIAL, AMBIGUOUS, CARRIED, NAMED, RELATED, SKILLS,
-           LINKED, RETRIEVED)
+           LINKED, RETRIEVED, WORDS)
 _STRONG = frozenset(_ROUTES[:4])
 # A match the packet gives a collection is weak whatever its evidence: the turn did not name it.
 # nosemgrep: ep-word-set -- the closed matches of the activation packet
@@ -121,9 +125,17 @@ class Reach:
     via: str | None = None
     #: For a linked collection, whether ``via`` is an Entity page the turn resolved, which makes the link strong.
     entity: bool = False
+    #: For a collection that words reached, the weak reach it stands for.
+    instead: Reach | None = None
 
     @property
     def strong(self) -> bool:
+        """Whether the entry carries rows."""
+        return self.named or self.route == WORDS
+
+    @property
+    def named(self) -> bool:
+        """Whether the turn reached the collection itself, and not only rows of it by their words."""
         return self.route in _STRONG or (self.route == LINKED and self.entity)
 
     @property
@@ -204,14 +216,16 @@ def _reads_within(root: Path, seconds: float) -> Iterator[runtime.SharedSnapshot
 
 
 def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSnapshot | None = None, *,
-               linked: Iterable[tuple[str, str]] = ()) -> list[Cut]:
+               linked: Iterable[tuple[str, str]] = (), turn: str = "", focus: str = "") -> list[Cut]:
     """Attach `records` to a served packet and return its cut strong reaches. Never raises.
 
     A block that holds a strong reach has its own bound, `records_max_chars`, and is charged outside `used_chars`, as
     the skills catalogue is; a block of weak routes only is charged inside `limit_chars`. ``reads`` is the request's
     shared snapshot (`open_reads`); without it the block opens its own. ``linked`` holds (collection manifest path,
     reaching lead ref) pairs from the served leads' links (`linked_collections`), with the caller's visibility
-    already applied. A link from an Entity page the turn resolved is strong; every other link is weak.
+    already applied. A link from an Entity page the turn resolved is strong; every other link is weak. For the
+    unrestricted owner, the words of ``focus`` and ``turn`` find rows too, and `generation.record_words` says how far
+    that lookup came. An entry that only they reached is never among the returned cuts.
     """
     try:
         if packet.get("abstained"):
@@ -221,7 +235,8 @@ def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSn
         if settings is None:
             return []
         reached = _reached(packet, linked)
-        if not reached:
+        texts = [text for text in (focus, turn) if text.strip()] if record_word_recall.applies(root) else []
+        if not reached and not texts:
             return []
         from . import working_set
 
@@ -233,10 +248,15 @@ def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSn
         with ExitStack() as stack:
             if reads is None and not skipped:
                 reads = stack.enter_context(open_reads(root))
+            found = record_word_recall.Found()
+            if texts:
+                reached, found = _by_words(root, reached, texts, reads, window, skipped=skipped)
+                _note_lookup(root, packet, found)
             items = _items(root, reached, reads, settings, skipped=skipped, window=window,
-                           served=_served_ids(packet))
+                           served=_served_ids(packet), found=found)
         if items:
-            return _attach(packet, items, settings, now, record_currency.owner_day(root), skipped=skipped)
+            return _attach(packet, items, settings, now, record_currency.owner_day(root), skipped=skipped,
+                           omitted=found.omitted)
     except Exception:  # noqa: BLE001 - an optional block never breaks an activation
         log.debug("records digest: unavailable for this packet", exc_info=True)
     return []
@@ -530,11 +550,60 @@ def _served_ids(packet: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(found for found in ids if found)
 
 
+# --- words ---------------------------------------------------------------------------------------------------
+
+
+def _by_words(root: Path, reached: list[Reach], texts: Sequence[str], reads: runtime.SharedSnapshot | None,
+              window: float, *, skipped: bool) -> tuple[list[Reach], record_word_recall.Found]:
+    """``reached`` with the collections that only words of the turn reached, after the strong ones, and what they found.
+
+    A weak reach that words reach too becomes strong by its rows; it falls back to its header when none is served.
+    """
+    none = record_word_recall.Found(state=record_word_recall.INCOMPLETE)
+    if reads is None:
+        # Without a store there is no row to look in; a spent budget leaves the rows unread.
+        return reached, none if skipped or connection.store_path(root).exists() else record_word_recall.Found()
+    try:
+        with reads.session(root) as session:
+            strong = [reach for reach in reached if reach.strong]
+            held = _store_held(session, strong)
+            found = record_word_recall.find(root, texts, named=frozenset(held.values()), store=session.connection,
+                                            seconds=_left(reads, time.monotonic(), window))
+            more = [collection_id for collection_id in found.matches if collection_id not in held.values()]
+            paths = {collection_id: path for path, collection_id in _held_collections(session, [], more).items()}
+    except QueryError as error:
+        log.debug("records digest: words were not looked up: %s", error)
+        return reached, none
+    weak = [reach for reach in reached if not reach.strong]
+    by_words = []
+    for collection_id in more:
+        new = Reach(WORDS, _folder_title(paths[collection_id]), ref=memory_refs.memory_ref(collection_id),
+                    path=paths[collection_id])
+        same = next((old for old in weak if _same(old, new)), None)
+        by_words.append(new if same is None else replace(new, title=same.title or new.title, instead=same))
+    replaced = [reach.instead for reach in by_words]
+    return [*strong, *by_words, *(reach for reach in weak if reach not in replaced)], found
+
+
+def _note_lookup(root: Path, packet: dict[str, Any], found: record_word_recall.Found) -> None:
+    """Say in the packet's machinery how far the lookup came; `recall_summary` turns it into words.
+
+    File collections are looked for only when nothing else was found: only then does the reply speak of them.
+    """
+    from . import recall_summary
+
+    state = found.state
+    if (state == record_word_recall.COMPLETE and not found.matches and not recall_summary.found_leads(packet)
+            and record_word_recall.keeps_file_collections(root)):
+        state = record_word_recall.UNCOVERED
+    packet.setdefault("generation", {})["record_words"] = state
+
+
 # --- reads ---------------------------------------------------------------------------------------------------
 
 
 def _items(root: Path, reached: Sequence[Reach], reads: runtime.SharedSnapshot | None, settings: _Settings, *,
-           skipped: bool, window: float, served: frozenset[str]) -> list[_Item]:
+           skipped: bool, window: float, served: frozenset[str], found: record_word_recall.Found) -> list[_Item]:
     """Every entry of the block in reach order: the strong ones read, the rest as headers or counted stubs."""
     strong = [reach for reach in reached if reach.strong]
     reading, beyond = strong[:settings.max_collections], strong[settings.max_collections:]
@@ -542,15 +611,17 @@ def _items(root: Path, reached: Sequence[Reach], reads: runtime.SharedSnapshot |
         reads_of: dict[Reach, Read | None] = {
             reach: Read(records_rows.HEADER, reach.title, _SKIPPED) for reach in reading}
     else:
-        reads_of = _read_all(root, reading, reads, settings, served, window)
+        reads_of = _read_all(root, reading, reads, settings, served, window, found)
     items = [_Item(reach, reads_of[reach], reads_of[reach].state) for reach in reading if reads_of.get(reach) is not None]
     items += [_Item(reach, None, "omitted") for reach in beyond]
-    items += [_Item(reach, None, records_rows.HEADER) for reach in reached if not reach.strong]
+    # No row of these could be served after all, so the weak route stands as it would without the words.
+    weak = [reach.instead for reach in reading if reach.instead is not None and reads_of.get(reach) is None]
+    items += [_Item(reach, None, records_rows.HEADER) for reach in (*weak, *reached) if not reach.strong]
     return items
 
 
 def _read_all(root: Path, jobs: Sequence[Reach], reads: runtime.SharedSnapshot | None, settings: _Settings,
-              served: frozenset[str], window: float) -> dict[Reach, Read | None]:
+              served: frozenset[str], window: float, found: record_word_recall.Found) -> dict[Reach, Read | None]:
     """Each job's read; None leaves a collection the caller may not read out of the block.
 
     One session classifies every job (a store-held collection is read through it, a file collection is not) and reads
@@ -574,8 +645,7 @@ def _read_all(root: Path, jobs: Sequence[Reach], reads: runtime.SharedSnapshot |
                         out[job] = Read(records_rows.HEADER, job.title, _SERVED_ABOVE)
                     else:
                         try:
-                            out[job] = records_rows.read_store(session, held[job], rows=settings.rows,
-                                                               scan_rows=settings.scan_rows)
+                            out[job] = _read_held(session, held[job], job, settings, found)
                         except QueryError as error:
                             out[job] = _refused(error, job)
         except QueryError as error:
@@ -593,6 +663,20 @@ def _read_all(root: Path, jobs: Sequence[Reach], reads: runtime.SharedSnapshot |
             out[job] = records_rows.read_file(root, job.path, rows=settings.rows, scan_rows=settings.scan_rows,
                                               seconds=left)
     return out
+
+
+def _read_held(session, collection_id: str, job: Reach, settings: _Settings,
+               found: record_word_recall.Found) -> Read | None:
+    """A store-held collection's rows: those that hold words of the turn first, then the newest; only the former for a
+    collection that nothing else reached."""
+    matching = None
+    if collection_id in found.matches:
+        matching = records_rows.read_matching(session, collection_id, found.matches[collection_id], found.words,
+                                              rows=settings.rows)
+    if not job.named:
+        return matching
+    newest = records_rows.read_store(session, collection_id, rows=settings.rows, scan_rows=settings.scan_rows)
+    return records_rows.with_matches(newest, matching, rows=settings.rows)
 
 
 def _left(reads: runtime.SharedSnapshot | None, started: float, window: float) -> float:
@@ -659,6 +743,9 @@ def _arguments(item: _Item, *, columns: bool = False) -> dict[str, Any]:
     No call names a page size: one the size of the block returns only the rows the caller was already shown.
     """
     read, arguments = item.read, {"action": "query", "collection": item.reach.selector}
+    if item.reach.route == WORDS and read is not None and read.matched is not None:
+        order, where = read.matched.order, read.matched.where
+        return arguments | ({"filters": [where]} if where else {}) | ({"sort_by": order, "descending": True} if order else {})
     chosen = list(read.select) if read is not None and read.select and (columns or read.last_change) else None
     if read is not None and read.order is not None and read.rows:
         if read.engine:
@@ -751,6 +838,8 @@ def _rows_entry(item: _Item, now: dt.datetime, count: int, fields: int, wide: in
     unknown = read.total is None
     truncated = unknown or (read.total or 0) > count
     more = {}
+    if read.matched is not None:
+        more["matched"] = {"rows": read.matched.rows, "words": list(read.matched.words)}
     if read.more_than is not None:
         more["more_than"] = read.more_than
     if left_rows or left_fields:
@@ -788,7 +877,9 @@ def _sentence(item: _Item, now: dt.datetime, count: int, day: record_currency.Da
     when = f"read at {now.strftime('%H:%M')} UTC"
     call = _call(item)
     rest = "read one page at a time with"
-    if read.total == 0:
+    if read.matched is not None:
+        lead = _matched_lead(item, read.matched, count, by, when, call)
+    elif read.total == 0:
         lead = f"{item.title} holds no rows, {when}; read again with: {call}."
     elif read.total is not None and read.total <= count:
         lead = f"All {_plural(count)} of {item.title}, {by}, {when}; to read again: {call}."
@@ -804,11 +895,33 @@ def _sentence(item: _Item, now: dt.datetime, count: int, day: record_currency.Da
     return " ".join(part for part in (lead, noted, _AGES.get(read.ages or "")) if part)
 
 
+def _matched_lead(item: _Item, matched: records_rows.Matched, count: int, by: str, when: str, call: str) -> str:
+    """The first sentences of an entry whose rows hold words of the turn. Holding a word is not being what it asks for."""
+    words = ", ".join(matched.words)
+    read, first = item.read, min(count, matched.rows)
+    assert read is not None
+    checked = "They were not checked for relevance."
+    if item.reach.route == WORDS or not (read.select and read.order):
+        hold = f"{_plural(matched.rows)} of {item.title} {'holds' if matched.rows == 1 else 'hold'} words of this message ({words}), {when}."
+        shown = f" Showing {first}." if first < matched.rows else ""
+        if item.reach.route != WORDS:
+            return f"{hold}{shown} {checked} Read the whole collection with: {call}."
+        rest = ("Read them whole with" if matched.whole else "Read some of them, not all, whole with" if matched.where
+                else "Read the collection with")
+        return f"{hold}{shown} {checked} {rest}: {call}."
+    total = f"of {read.total} rows" if read.total is not None else (
+        f"rows of more than {read.more_than}" if read.more_than is not None else "rows")
+    newest = f", then the newest {by}" if count > first else ""
+    return (f"Showing {count} {total} of {item.title}, {when}: first {first} of the {matched.rows} that "
+            f"{'holds' if matched.rows == 1 else 'hold'} words of this message ({words}){newest}. {checked} "
+            f"Read the collection one page at a time with: {call}.")
+
+
 # --- attach ----------------------------------------------------------------------------------------------------
 
 
 def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now: dt.datetime,
-            day: record_currency.Day, *, skipped: bool) -> list[Cut]:
+            day: record_currency.Day, *, skipped: bool, omitted: int = 0) -> list[Cut]:
     """Charge what fits of the block to the packet, and return the strong reaches whose rows it cut.
 
     Each entry takes its fullest form that fits, then its header, then a counted stub. The block's own state names
@@ -825,19 +938,19 @@ def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now
     room = settings.max_chars if own else min(
         int(budget.get("limit_chars") or 0) - int(budget.get("used_chars") or 0), settings.max_chars)
     listed = items[:MAX_LISTED]
-    omitted = len(items) - len(listed)
+    omitted += len(items) - len(listed)
     forms = [_forms(item, now, settings, day) for item in listed]
     # The frame at its widest for this block: the key, the reason of the state that carries the longest one, and the
     # count of everything left out. A skipped block's reason is longer than an unavailable block's.
     frame = {"state": "skipped", "reason": _BLOCK_SKIPPED} if skipped else {"state": "unavailable", "reason": _BLOCK_UNAVAILABLE}
-    spent = len(f'"{KEY}":,') + len(_compact({**frame, "entries": [], "omitted": len(items)}))
+    spent = len(f'"{KEY}":,') + len(_compact({**frame, "entries": [], "omitted": len(items) + omitted}))
     if spent > room:
         # Not even the frame fits, so the reply's own gaps say rows were left out; a silent drop reads as "none held".
         gap = {"role": KEY, "reason": "budget"}
         missing = packet.setdefault("missing", [])
         if gap not in missing:
             missing.append(gap)
-        return [_cut(item) for item in items if item.reach.strong]
+        return [_cut(item) for item in items if item.reach.named]
     # Rows first, across the whole block: each entry takes the most rows that fit without its saved views, while
     # every later entry keeps room for its bare header. Saved views then share the room left, in lead order, and never
     # cost a row. One view on each of three collections otherwise took every row from the first.
@@ -868,9 +981,9 @@ def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now
         kept.append((item, fitted))
     for item in listed:
         fitted = next((entry for each, entry in kept if each is item), None)
-        if item.reach.strong and _was_cut(item, fitted):
+        if item.reach.named and _was_cut(item, fitted):
             cuts.append(_cut(item))
-    cuts += [_cut(item) for item in items[MAX_LISTED:] if item.reach.strong]
+    cuts += [_cut(item) for item in items[MAX_LISTED:] if item.reach.named]
     entries = [entry for _, entry in kept]
     served = {**_block_state(kept, omitted, skipped), "entries": entries, "omitted": omitted}
     packet[KEY] = served

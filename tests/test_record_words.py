@@ -6,9 +6,9 @@ must serve for it. This file only builds that world in a store and compares the 
 
 from __future__ import annotations
 
-import inspect
 import json
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -20,8 +20,8 @@ from test_records_bulk_upsert import EVIDENCE, _evidence
 from test_records_digest import lead, packet_of
 from test_working_set_index import _seed_structure
 
-from evermatter import lexstore, memory_refs, records_digest
-from evermatter.collection_store import connection
+from evermatter import lexstore, memory_refs, record_word_index, records_digest
+from evermatter.collection_store import connection, runtime
 from evermatter.governance.principal import owner_principal, request_scope
 
 DATA = json.loads((Path(__file__).parent / "fixtures/record_words/cases.json").read_text(encoding="utf-8"))
@@ -60,6 +60,9 @@ def rows_of(spec: dict) -> list[dict]:
 def world(store, monkeypatch):  # noqa: F811
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    # The cases are about which rows are served. A loaded machine must not turn one into a question of time.
+    settings = records_digest.settings_for
+    monkeypatch.setattr(records_digest, "settings_for", lambda root: replace(settings(root), deadline_s=60.0))
     _seed_structure(store.root)
     _evidence(store.root)
     _built(store.root).close()
@@ -71,6 +74,9 @@ def world(store, monkeypatch):  # noqa: F811
             store.bulk_upsert_records(identity(name), rows=[{"item": row} for row in rows_of(spec)], why="import",
                                       source=EVIDENCE, expected_container_hash=guards["expected_container_hash"])
         _ready(store, identity(name))
+    # This test process holds the store by its own writer, not by a service lease.
+    monkeypatch.setattr(runtime, "admitted", lambda root: True)
+    assert record_word_index.run_pass(store.root)
     return store.root
 
 
@@ -79,10 +85,10 @@ def served(root: Path, case: dict) -> dict[str, dict]:
     leads = [lead(evidence=(route,), match="partial" if route in WEAK else "resolved", manifest=path(COLLECTIONS[name]["title"]), title=COLLECTIONS[name]["title"],
                   ref=memory_refs.memory_ref(identity(name))) for name, route in case.get("reached", {}).items()]
     packet = packet_of(*leads)
-    # Before the lookup exists, `for_packet` takes no turn; the cases then show what today's reach gives.
-    turn = {"turn": case["turn"]} if "turn" in inspect.signature(records_digest.for_packet).parameters else {}
     with request_scope(owner_principal()):
-        records_digest.for_packet(root, packet, **turn)
+        records_digest.for_packet(root, packet, turn=case["turn"])
+    # File collections are never covered, and the structure that this vault starts with may hold some.
+    assert packet["generation"]["record_words"] in ("complete", "uncovered")
     names = {spec["title"]: name for name, spec in COLLECTIONS.items()}
     return {names[entry["collection"]["title"]]: entry for entry in packet.get("records", {}).get("entries", [])}
 
