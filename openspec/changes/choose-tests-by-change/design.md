@@ -39,6 +39,14 @@ Alternatives:
 - `pytest-testmon` needs a coverage run of the whole suite for each new base.
 - `libeatmydata` skips syncs in the same way, but needs root to install.
 
+## The pull request job
+
+The job makes the same choice with a fixed budget, inside the job, so the scope job stays short and a rerun of the job chooses the same tests. It leaves out every module that another job of the pull request runs, so it repeats no work.
+
+It uses the shards' rerun flags and their fresh-process check. A pull request should not fail on a flaky test that it did not write, and a failure that repeats still blocks it.
+
+A miss costs what it costs today: the queue finds it. A wrong block costs one rerun of one job.
+
 ## Undo
 
-Revert the pull request. Nothing in the product, in CI or in the merge queue uses the command.
+Revert the pull request that added the part. The job can go without the command, and nothing in the merge queue uses either.
