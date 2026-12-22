@@ -4333,6 +4333,34 @@ def test_a_busy_file_record_edit_by_id_with_an_undeclared_field_is_refused_at_th
     _wait_for_state(vault, first, "applied")
 
 
+def test_a_busy_file_record_edit_that_deletes_a_field_is_checked_as_its_save_merges_it(
+    vault, managers, drainer, monkeypatch,
+):
+    """The busy check reads the row as the edit leaves it, with the fields it deletes removed, as the edit's own save
+    does: an edit that deletes a required field is refused at the call as the direct one is, and one that deletes an
+    optional field beside a change queues and is saved."""
+    _, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    guards, _item_id = _record_a_draft_entry(vault, collection)
+    call = {"action": "update", "collection": collection, **guards, "changes": {"word_count": 50},
+            "delete_fields": ["exact_text"], "why": "drop the text"}
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as direct:
+        commands.op_record_memory(vault, **call)
+    assert (direct.value.code, direct.value.details["field"]) == ("INVALID_RECORD_CHANGES", "exact_text")
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        busy = _refused_before_queueing(vault, "record_memory", call, first=first)
+        assert (busy.code, busy.message) == (direct.value.code, direct.value.message)
+        receipt = _send(_command("record_memory"), vault, {**call, "delete_fields": ["published_at"]},
+                        scope="principal:session-c")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    (row,) = _send(_command("record_memory"), vault, {"action": "query", "collection": collection})["rows"]
+    assert row["word_count"] == 50 and row.get("published_at") is None
+
+
 def test_a_busy_file_record_edit_by_id_with_a_field_a_queued_revision_declares_still_queues_and_is_saved(
     vault, managers, drainer, monkeypatch,
 ):
