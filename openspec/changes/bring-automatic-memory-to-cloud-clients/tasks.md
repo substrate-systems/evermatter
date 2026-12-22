@@ -34,7 +34,7 @@
 ## 4. Proof on real clients
 
 - [ ] 4.1 Before any setup text announces the edition, on a Codex subscription after its usage reset and not on an API key: fresh Codex 0.179.0 sessions, installed only from the unmodified `codex-hooks` edition through a branch-pinned marketplace, signed in to a Cloud test account. Cases at `maximal` and silent: recall on a work question; a governed save or `save_episode` without a landing; no recall on chit-chat; a Japanese turn; a short follow-up; a turn with heavy tool output before the next prompt; a migration case starting from a manual MCP entry at the legacy Cloud address; an update that needs a re-trust. Paired with the same cases without the plugin's hooks. Report pass^3 on the claimed cases, and check that the stored level file and the fired ask exist. Then add the Codex setup steps to README and `docs/ai-assistant-guide.md`, the link in the `openai` readme and the user note
-- [ ] 4.2 One Claude Code session with the `claude-hooks` edition at `maximal` shows the level from the tool-result hook
+- [ ] 4.2 Before merge: one Claude Code session with the `claude-hooks` edition at `maximal` shows the level from the tool-result hook
 
 - [ ] 4.3 Before merge: the Antigravity CLI, installed only from the release-archive edition, signed in to a Cloud test account: pass^3 on recall on a work question and the episode ask at `maximal`, where each run also checks that the stored level file holds the saved level and that the Stop hook fired the ask, not only that a save happened; the context in which the gateway places the client; one run each at `off` on a fresh conversation's first turn (the agent recalls only when asked and saves nothing unasked) and at `light` (recall only for the person's own case), and for a subagent's save (counts for the root), a cancelled turn (no count, no ask) and a Stop continuation (no second ask)
 - [ ] 4.4 Before merge: Grok Build, installed only from the edition, signed in to a Cloud test account: pass^3 on a governed save or `save_episode` at `maximal` without a landing, where each run also checks that the stored level file holds the saved level and that the Stop hook fired the ask; pass^3 on recall on a work question with only the skill and server instructions; the context in which the gateway places the client; a prompt that Grok Build starts itself (no count)
@@ -48,6 +48,9 @@
 - [x] 5.5 Typed turns from Antigravity's `lastUserInput` and Grok Build's `UserPromptSubmit`; machine envelopes and prompts that the client starts itself never count
 - [x] 5.6 The limits below `maximal` stated in the readmes, release notes, guides and specs; the Grok Build step for local Claude Code hooks; no `.grok-plugin/marketplace.json`
 - [x] 5.7 Listing lines say what each tool does, from the server's own descriptions
+- [x] 5.8 A level that the server reports counts although nobody saved it: with `--account-level` the hooks store `default`, `config` and `env` for a day, and the coding default for a connection in the `conversation` context; `preference:unavailable` stores nothing
+- [x] 5.9 "Client hooks resolve their level from the stored saved level" limits the machine's configuration to installs for a local vault, and the served `hook_cadence` statement does the same
+- [x] 5.10 The change to the two existing Claude editions stated in the proposal, the migration plan and their readmes
 
 ## 6. Delivery
 

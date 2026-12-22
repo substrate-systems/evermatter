@@ -420,9 +420,9 @@ def _canonical_level(value):
 
 
 def _stored_cadence() -> dict | None:
-    """The saved level this hook home's session fetch last carried, or None. Never raises."""
+    """The level that the service last gave this hook home, or None. Never raises."""
     try:
-        stored = _state_core().stored_hook_cadence(_hook_home())
+        stored = _state_core().stored_hook_cadence(_hook_home(), account=_account_level)
     except Exception:  # noqa: BLE001 - a partial hook update must keep the hook usable
         return None
     level = _canonical_level(stored.get("level")) if stored else None
@@ -445,7 +445,8 @@ def _prominence() -> str | None:
     the hook-backed default.
 
     With `--account-level` the level is the account's alone: this machine's config file describes a local
-    vault, and a guess could push someone who saved `off` or `light`. With no stored level the answer is then
+    vault, and a guess could push someone who saved `off` or `light`. A level that the account's server reported
+    counts although nobody saved it (its default, its own configuration). With no stored level the answer is then
     None, "not known", which asks for nothing.
     """
     from_env = _canonical_level(os.environ.get("EVERMATTER_PROMINENCE"))

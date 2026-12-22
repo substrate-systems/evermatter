@@ -134,9 +134,15 @@ the episode ask, because its Stop payload carries no reply text.
 
 Every hook of an edition that holds the Cloud address, and of the connector edition, runs with
 `--account-level`. Such a hook takes the level from the environment or from an Evermatter tool result of the
-last day. With neither, it serves the level-neutral activation text and asks for no save. It never falls back
-to this machine's setting or to `balanced`, because a person who saved `off` must not be asked to save after a
-day without Evermatter.
+last day. A level that the server reports counts although the person never saved one. With neither source, the
+hook serves the level-neutral activation text and asks for no save. It never falls back to this machine's
+setting or to `balanced`, because a person who saved `off` must not be asked to save after a day without
+Evermatter. In a conversation longer than a day, the hooks can stay neutral until the assistant reads the
+instructions again.
+
+This is a change for `claude-hooks` and `claude-connector-hooks`. With no level seen yet, or one older than a
+day, their hooks acted at this machine's setting, else at `balanced`, and could ask for a save after a commit or
+a push.
 
 The Grok Build edition, `generated/grok`, uses the Claude plugin layout:
 `.claude-plugin/plugin.json`, `.mcp.json`, the skills and `hooks/hooks.json`. Its hooks run with

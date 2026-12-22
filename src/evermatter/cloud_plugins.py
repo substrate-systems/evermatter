@@ -53,8 +53,14 @@ _HOOK_LEVEL = (
     "your instructions or changes the level, and keep it for a day. "
 )
 _HOOK_LEVEL_UNKNOWN = (
-    "While they hold no level, they do not guess: each prompt gets a text that sends the assistant to "
-    "your saved level, and no save is asked for. "
+    "If you never chose a level, they use the one that the server reports. Until the first such reply, and "
+    "from a day after the last one, they hold no level and do not guess: each prompt gets a text that sends "
+    "the assistant to your saved level, and no save is asked for. In a conversation longer than a day, that "
+    "can last until the assistant reads your instructions again. "
+)
+_HOOK_LEVEL_CHANGED = (
+    "Earlier versions of this plugin did guess: with no level they acted at the one in this machine's "
+    "Evermatter settings, or at `balanced`, so they could ask for a save after a commit or a push. "
 )
 # A self-hosted server's own plugin keeps the resolution of a local install (`_write_hooks`).
 _HOOK_LEVEL_LOCAL = "Until then they use the level in this machine's Evermatter settings, or `balanced`. "
@@ -905,7 +911,7 @@ def build_packages(
                         "inside the versioned package. Hook logs contain metadata only, "
                         "not prompt or assistant snippets. Hooks do not execute in Claude Chat. "
                         + _HOOK_LEVEL
-                        + (_HOOK_LEVEL_LOCAL if packaged else _HOOK_LEVEL_UNKNOWN)
+                        + (_HOOK_LEVEL_LOCAL if packaged else _HOOK_LEVEL_UNKNOWN + _HOOK_LEVEL_CHANGED)
                         + _HOOK_CADENCE
                         + "\n"
                     )

@@ -1915,6 +1915,10 @@ def unlink_nudge_file(path: Path) -> None:
 #: `hook_cadence_carrier.SAVED_SOURCES`, and `HOOK_CADENCE_NONE` is its `NO_SAVED_LEVEL`; a test keeps them equal.
 HOOK_CADENCE_MAX_BYTES = 512
 HOOK_CADENCE_SOURCES = ("preference:context", "preference")
+#: What a hook of a remote account keeps besides: a level that the server reports although the person saved none.
+#: Such a hook has no other way to learn it, while a local install reads its own config file and default. An
+#: unreadable record (`preference:unavailable`) is no level in either.
+HOOK_CADENCE_ACCOUNT_SOURCES = (*HOOK_CADENCE_SOURCES, "env", "config", "default")
 HOOK_CADENCE_NONE = "none"
 #: Only a hook in MCP activation mode refreshes the record, on every prompt. One that left that mode would otherwise
 #: let a stale level outrank this machine's config file for good.
@@ -1925,10 +1929,13 @@ def hook_cadence_path(hook_home: Path) -> Path:
     return hook_home / ".cache" / "exomem-nudge" / "hook_cadence"
 
 
-def stored_hook_cadence(hook_home: Path, *, max_age: int = HOOK_CADENCE_MAX_AGE_SECONDS) -> dict | None:
+def stored_hook_cadence(
+    hook_home: Path, *, max_age: int = HOOK_CADENCE_MAX_AGE_SECONDS, account: bool = False
+) -> dict | None:
     """The last answer within the requested age, including an explicit clearance without a level.
 
-    Each hook checks the level against its own table. Only a saved preference may supply a level.
+    Each hook checks the level against its own table. Only a saved preference may supply a level, except to a
+    hook of a remote `account`, which also takes one that the server reported from another source.
     """
     try:
         data = json.loads(read_nudge_file(hook_cadence_path(hook_home), HOOK_CADENCE_MAX_BYTES, private=True))
@@ -1943,18 +1950,19 @@ def stored_hook_cadence(hook_home: Path, *, max_age: int = HOOK_CADENCE_MAX_AGE_
         return None
     if data.get("source") == HOOK_CADENCE_NONE:
         return {"source": HOOK_CADENCE_NONE}
-    if data.get("source") not in HOOK_CADENCE_SOURCES:
+    if data.get("source") not in (HOOK_CADENCE_ACCOUNT_SOURCES if account else HOOK_CADENCE_SOURCES):
         return None
     return {"level": data.get("level"), "source": data["source"]}
 
 
-def save_hook_cadence(hook_home: Path, level: str, source: str) -> None:
-    """Store a saved level as the `hook_cadence` record: the one writer, for each hook that learns one.
+def save_hook_cadence(hook_home: Path, level: str, source: str, *, account: bool = False) -> None:
+    """Store a level as the `hook_cadence` record: the one writer, for each hook that learns one.
 
-    Only a saved-preference source is kept, so the file can never hold an operator environment, a config
-    file or a default. Raises on an unsafe state directory; the callers stay best-effort.
+    Only a saved-preference source is kept, so a local install's file can never hold an operator environment, a
+    config file or a default, which it resolves itself. A hook of a remote `account` keeps those too, because
+    the server's answer is all it has. Raises on an unsafe state directory; the callers stay best-effort.
     """
-    if source not in HOOK_CADENCE_SOURCES:
+    if source not in (HOOK_CADENCE_ACCOUNT_SOURCES if account else HOOK_CADENCE_SOURCES):
         return
     document = {"level": level, "source": source, "received_at": int(time.time())}
     write_nudge_file(hook_cadence_path(hook_home), json.dumps(document).encode("utf-8"))

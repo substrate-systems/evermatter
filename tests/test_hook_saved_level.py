@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import hook_cadence_carrier
+from evermatter import hook_cadence_carrier, prominence
 from evermatter._hooks import evermatter_continuation_checkpoint as checkpoint
 from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
 
@@ -386,3 +386,134 @@ def test_a_fetch_that_carries_off_marks_nothing_as_shown(tmp_path):
 
     assert len(service.requests) == 1
     assert not checkpoint.activation_token_path(tmp_path / "state", "claude", SESSION).exists()
+
+
+# A plugin edition of a remote account (`--account-level`): its hooks have no session fetch of their own and no
+# local vault, so the agent's `read_instructions` reply is what teaches them the level.
+
+
+def _reply(
+    monkeypatch, tmp_path, *, surface: str = "codex", config: str = "", operator: str = "", **preference: object
+) -> dict:
+    """What the server puts in `read_instructions` for this account: the server's own block, never a copy of it."""
+    server_config = tmp_path / "server.json"
+    server_config.write_text(json.dumps({"prominence": config} if config else {}), encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(server_config))
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", operator)
+    read = {"stored": None, "contexts": {}, "revision": "missing", **preference}
+    token = prominence._REQUEST_PREFERENCE.set({"vault_root": tmp_path, "preference": read})
+    try:
+        return {"engagement": prominence.resolved(surface)}
+    finally:
+        prominence._REQUEST_PREFERENCE.reset(token)
+
+
+def _account_hook(script: str, env: dict[str, str], event: dict, *flags: str) -> dict:
+    """One shipped hook, run as an account edition registers it."""
+    done = subprocess.run(
+        [sys.executable, str(HOOKS / script), "--client", "codex", "--account-level", *flags],
+        input=json.dumps({"session_id": SESSION, **event}), capture_output=True, text=True, env=env, timeout=60,
+        check=False, cwd=env["HOME"],
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout) if done.stdout.strip() else {}
+
+
+def _account_env(tmp_path: Path) -> dict[str, str]:
+    """No credential for a session fetch, and a config file whose level describes some local vault."""
+    (tmp_path / "config.json").write_text(json.dumps({"prominence": "maximal"}), encoding="utf-8")
+    return {k: v for k, v in _env(tmp_path).items() if k not in ("EVERMATTER_REST_API_KEY", "EVERMATTER_RETRIEVE_INJECT")}
+
+
+def _teach(env: dict[str, str], reply: dict) -> None:
+    event = {"tool_name": "mcp__evermatter__read_instructions", "tool_input": {}}
+    _account_hook("evermatter_tool_result.py", env, {**event, "tool_response": {"structuredContent": reply}})
+
+
+def _account_turn(tmp_path: Path, env: dict[str, str]) -> tuple[str, bool]:
+    """The text that a prompt gets, and whether the Stop after a turn that pushed asks for a save."""
+    prompt = _account_hook(
+        "evermatter_retrieve_nudge.py", env, {"hook_event_name": "UserPromptSubmit", "prompt": PROMPT},
+        "--activation-mode", "mcp",
+    )
+    call = {"type": "function_call", "name": "exec_command", "arguments": json.dumps({"cmd": "git push"}), "call_id": "c"}
+    output = {"type": "function_call_output", "call_id": "c", "output": "Process exited with code 0\nOutput:\n"}
+    rows = (
+        {"type": "event_msg", "payload": {"type": "user_message", "message": PROMPT}},
+        {"type": "response_item", "payload": call},
+        {"type": "response_item", "payload": output},
+    )
+    transcript = tmp_path / "rollout.jsonl"
+    transcript.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+    stop = {"hook_event_name": "Stop", "transcript_path": str(transcript), "last_assistant_message": REPLY}
+    text = prompt.get("hookSpecificOutput", {}).get("additionalContext", "")
+    return text, _account_hook("evermatter_capture_nudge.py", env, stop).get("decision") == "block"
+
+
+@pytest.mark.parametrize(
+    ("server", "source", "level"),
+    [
+        ({}, "default", "balanced"),
+        ({"config": "maximal"}, "config", "maximal"),
+        ({"config": "off"}, "config", "off"),
+        ({"operator": "light", "stored": "maximal"}, "env", "light"),
+        # A coding client that the server places in the conversation context, whose own default is `maximal`.
+        ({"surface": "claude-ai"}, "default", "balanced"),
+        ({"surface": "claude-ai", "config": "light"}, "config", "light"),
+        ({"surface": "claude-ai", "operator": "off"}, "env", "off"),
+    ],
+    ids=[
+        "default", "server config", "server config off", "server environment", "conversation default",
+        "conversation config", "conversation environment off",
+    ],
+)
+def test_an_account_hook_acts_at_the_level_its_server_reports_though_none_is_saved(
+    tmp_path, monkeypatch, server, source, level
+):
+    env = _account_env(tmp_path)
+
+    _teach(env, _reply(monkeypatch, tmp_path, **server))
+
+    record = _stored(tmp_path) or {}
+    assert (record.get("level"), record.get("source")) == (level, source)
+    text, asked = _account_turn(tmp_path, env)
+    assert not text.startswith(retrieve_hook.MCP_ACTIVATION_RULE)
+    assert (bool(text), asked) == ((False, False) if level == "off" else (True, True))
+    # The same record is no saved level, so a local install beside it still follows its own config file.
+    assert _both_levels(env) == ("maximal", "maximal")
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        {"unavailable": "PREFERENCE_STATE_UNAVAILABLE"},
+        {"surface": "claude-ai", "unavailable": "PREFERENCE_STATE_UNAVAILABLE"},
+        # The reply names the chat's level and its source, and shows nothing about the one for coding.
+        {"surface": "claude-ai", "contexts": {"conversation": "maximal"}},
+    ],
+    ids=["unreadable", "unreadable in conversation", "only a conversation level saved"],
+)
+def test_an_account_hook_learns_nothing_from_a_reply_that_proves_no_coding_level(tmp_path, monkeypatch, server):
+    env = _account_env(tmp_path)
+    reply = _reply(monkeypatch, tmp_path, **server)
+
+    _teach(env, reply)
+
+    assert _stored(tmp_path) is None
+    text, asked = _account_turn(tmp_path, env)
+    assert text.startswith(retrieve_hook.MCP_ACTIVATION_RULE)
+    assert not asked
+
+    _teach(env, _reply(monkeypatch, tmp_path, contexts={"coding": "light"}))
+    known = _stored(tmp_path)
+    _teach(env, reply)
+    assert known and _stored(tmp_path) == known
+
+
+def test_a_default_replaces_the_level_that_the_person_reset(tmp_path, monkeypatch):
+    env = _account_env(tmp_path)
+    _teach(env, _reply(monkeypatch, tmp_path, contexts={"coding": "off"}))
+
+    _teach(env, _reply(monkeypatch, tmp_path))
+
+    assert (_stored(tmp_path) or {}).get("level") == "balanced"

@@ -11,8 +11,10 @@ When a person on Evermatter Cloud sets involvement to `maximal` and saving witho
 - Add a hooked Codex edition to the Cloud plugin build, installed from a release-pinned marketplace line. It bundles the Cloud MCP server, the skills and the hooks.
 - Add an `antigravity` edition (an Agent Plugin with the Cloud MCP server, the skills and native hooks) and a `grok` edition (a Grok Build plugin with the skills and hooks), each installed at a release. Below `maximal` their hooks ask for nothing, because they cannot see a landing; saving then rests on the skill, the rule and the server's instructions. The OpenAI directory edition keeps no hooks.
 - The Claude and OpenAI listing text describes every tool that saves, edits, deletes, shares or exports, uploads or downloads, and states how recordings of other people are handled.
-- A new `PostToolUse` hook on the Evermatter tools reads the saved level from the agent's own `read_instructions` result, or from a level that the agent changed with `memory_settings`, and records the agent's Evermatter writes for the Stop hook. Codex code-mode saves stop being invisible.
-- A Cloud hook that holds no level, or one older than a day, serves the level-neutral text and asks for no save. It no longer falls back to `balanced`.
+- A new `PostToolUse` hook on the Evermatter tools reads the level from the agent's own `read_instructions` result, or from a level that the agent changed with `memory_settings`, and records the agent's Evermatter writes for the Stop hook. Codex code-mode saves stop being invisible.
+- A Cloud hook takes any level that the server reports, saved or not, and keeps it for a day. With no level, or one older than a day, it serves the level-neutral text and asks for no save.
+- This changes the two Claude editions that people already use, `claude-hooks` and `claude-connector-hooks`. With no level seen yet, or an expired one, their hooks acted at the level in the machine's configuration file, else at `balanced`, and could ask for a save after a landing. They now ask for nothing until the agent next reads the instructions. A person who never saved a level then gets the server's default, `balanced`, as before.
+- The `hook_cadence` statement that agents read limits the machine's configuration and `evermatter prominence` to local installs, and names `memory_settings` for a plugin of a remote account.
 - At `maximal` the episode ask counts typed person turns without a landing, with a backoff after unanswered asks. Below `maximal` the landing rule stays.
 - Setup documentation names the Antigravity and Grok Build editions, with each client's limits stated. It names the Codex edition only after that edition's real-client proof has passed.
 - This change submits nothing to any store or directory. The listings follow in the directory work.
@@ -25,7 +27,7 @@ When a person on Evermatter Cloud sets involvement to `maximal` and saving witho
 
 ### Modified Capabilities
 
-- `agent-prominence-control`: a hook learns the saved level from the agent's own Evermatter tool result through `PostToolUse`.
+- `agent-prominence-control`: a hook learns the level from the agent's own Evermatter tool result through `PostToolUse`. The fallback to the machine's configuration now applies to installs for a local vault only.
 - `agent-bootstrap-contract`: the episode ask at `maximal` no longer needs a landing in a person-driven session.
 
 ## Impact

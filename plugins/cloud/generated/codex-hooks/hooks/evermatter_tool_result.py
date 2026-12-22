@@ -5,11 +5,11 @@ Two facts reach the hooks only through the agent's own tool calls, and both are 
 the client hands this hook, never in transcript text:
 
 1. The person's saved involvement level. A `read_instructions` result carries a top-level `engagement`
-   block, and a `memory_settings` change names the level it saved. When that is a saved preference for the
-   coding context, the level is stored as the `hook_cadence` record that the retrieve hook's session fetch
-   also writes, with the same precedence and one-day expiry. A result is never allowed to clear the record:
-   `config` or `default` there does not prove that the preference read succeeded, and the expiry ends a
-   cleared level.
+   block, and a `memory_settings` change names the level it saved. The coding level there is stored as the
+   `hook_cadence` record that the retrieve hook's session fetch also writes, with the same precedence and
+   one-day expiry. A local install stores only a saved preference, because it reads its own configuration. A
+   hook of a remote account (`--account-level`) also stores a level that the server reports from its default,
+   its configuration or its environment. An unreadable preference stores nothing and clears nothing.
 2. The agent's writes. A successful Evermatter write or episode record leaves one append-only mark in
    the session state that the Stop hook reads and deletes, so a save made from a Codex code-mode cell,
    which a transcript shows only as `exec`, still quiets the capture reminder and resets the episode count.
@@ -132,24 +132,37 @@ def _unwrapped(payload: dict) -> dict:
     return data if payload.get("success") is True and isinstance(data, dict) else payload
 
 
-def _served_level(engagement: object, core) -> tuple[object, object] | None:  # noqa: ANN001
-    """The saved coding level in an `engagement` block, with its source.
+def _served_level(engagement: object, core, account: bool) -> tuple[object, object] | None:  # noqa: ANN001
+    """The coding level in an `engagement` block, with its source.
 
     The block's `level` is the one in force where the server placed the caller. A connection that it placed in
     `conversation` still runs these hooks in a coding client, so there the block's `preference`, which lists the
-    saved levels of every context, says what the person saved for coding. An operator's level hides a saved one.
+    saved levels of every context, says what the person saved for coding. The server's environment and
+    configuration set one level for every context, while the default is each context's own. With a level saved for
+    the conversation alone, the block does not show the coding one, which the server's configuration may set.
     """
     if not isinstance(engagement, dict):
         return None
+    source = engagement.get("source")
     if engagement.get("context") == _CODING_CONTEXT:
-        source = engagement.get("source")
-        return (engagement.get("level"), source) if source in core.HOOK_CADENCE_SOURCES else None
+        kept = core.HOOK_CADENCE_ACCOUNT_SOURCES if account else core.HOOK_CADENCE_SOURCES
+        return (engagement.get("level"), source) if source in kept else None
+    if source == "env":
+        return (engagement.get("level"), source) if account else None
     preference = engagement.get("preference")
-    if not isinstance(preference, dict) or preference.get("operator_override") or preference.get("unavailable"):
+    preference = preference if isinstance(preference, dict) else {}
+    if preference.get("operator_override") or preference.get("unavailable"):
         return None
     contexts = preference.get("contexts")
     coding = contexts.get(_CODING_CONTEXT) if isinstance(contexts, dict) else None
-    return (coding, "preference:context") if coding else (preference.get("stored"), "preference")
+    if coding:
+        return coding, "preference:context"
+    if preference.get("stored"):
+        return preference["stored"], "preference"
+    if account and source == "config":
+        return engagement.get("level"), source
+    # The hooks' own name for the coding default; the block's `level` is the conversation's.
+    return ("default", source) if account and source == "default" else None
 
 
 def _changed_level(tool_input: object, result: dict) -> tuple[object, object] | None:
@@ -179,15 +192,17 @@ def _changed_level(tool_input: object, result: dict) -> tuple[object, object] | 
     return None
 
 
-def _saved_level(tool_name: str, tool_input: object, payloads: list[dict]) -> tuple[str, str] | None:
-    """The level and saved source that a `read_instructions` or `memory_settings` call proves, or None."""
+def _proven_level(
+    tool_name: str, tool_input: object, payloads: list[dict], account: bool
+) -> tuple[str, str] | None:
+    """The coding level and its source that a `read_instructions` or `memory_settings` call proves, or None."""
     capture = _capture()
     if not tool_name.lower().endswith(_LEVEL_TOOLS):
         return None
     core = capture._state_core()
     for payload in payloads:
         result = _unwrapped(payload)
-        found = _served_level(result.get("engagement"), core) or _changed_level(tool_input, result)
+        found = _served_level(result.get("engagement"), core, account) or _changed_level(tool_input, result)
         level = capture._canonical_level(found[0]) if found else None
         if level:
             return level, found[1]
@@ -291,9 +306,9 @@ def _run(args: argparse.Namespace) -> int:
     core = capture._state_core()
     hook_home = capture._hook_home()
 
-    saved = None if errored else _saved_level(tool_name, tool_input, payloads)
-    if saved is not None:
-        core.save_hook_cadence(hook_home, *saved)
+    proven = None if errored else _proven_level(tool_name, tool_input, payloads, args.account_level)
+    if proven is not None:
+        core.save_hook_cadence(hook_home, *proven, account=args.account_level)
 
     # At `off` the Stop hook returns before it reads the state, so a mark would only wait for the next take.
     # While no level is known the mark is kept: the level may be learned later in this turn.
