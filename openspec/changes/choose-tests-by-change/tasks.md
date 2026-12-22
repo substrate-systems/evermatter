@@ -8,7 +8,7 @@
 
 - [x] 2.1 Add the spec delta for the extra job: which pull requests get it, what it runs, and that its tests, unlike the pull request's own tests, may rerun once with the fresh-process check
 - [x] 2.2 Add the job to `.github/workflows/ci.yml` with the same choice, real disk syncs and a fixed budget
-- [ ] 2.3 After the merge, confirm on the first pull request that changes `src/` that the job ran the chosen tests, and no changed, guard, harness or serial timing module
+- [x] 2.3 After the merge, confirm on the first pull request that changes `src/` that the job ran the chosen tests, and no changed, guard, harness or serial timing module
 - [x] 2.4 Charge tests without a recorded time in the plan too, and name the tests that ran out of time in the job summary
 
 ## 3. Test times from CI
