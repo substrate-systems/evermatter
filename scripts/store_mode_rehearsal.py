@@ -2384,13 +2384,17 @@ print(json.dumps([[str(connection.store_path(vault)), str(index_paths.sidecar_pa
 #: Fill the copy's vectors with the product's own drain, before anything serves the copy. A backup
 #: holds no vectors, and a serving process would embed a large vault one text at a time.
 _SEED_VECTORS_CHILD = _BOUND_COPY + """
-import json, shutil
+import contextlib, json, shutil, sqlite3
 from evermatter import index_paths
+from evermatter.embedding_index import STORE_CURSOR_REVISION, STORE_CURSOR_SEQ
 from evermatter.vault_store import vectors
 vault, turns, embedded = Path(sys.argv[1]), 0, 0
 saved, sidecar = json.load(sys.stdin), index_paths.sidecar_path(vault, nonblocking=True)
 if saved and not sidecar.exists():
     shutil.copyfile(saved, sidecar)
+    # Its cursor counts the audit rows of the copy it came from. Without one, the drain compares every page.
+    with contextlib.closing(sqlite3.connect(sidecar)) as conn, conn:
+        conn.execute("DELETE FROM meta WHERE key IN (?, ?)", (STORE_CURSOR_REVISION, STORE_CURSOR_SEQ))
 while True:
     report = vectors.drain(vault, pages=256)
     if report.blocked is not None:
