@@ -200,7 +200,11 @@ def test_a_library_that_cannot_be_built_leaves_the_syncs_on(tmp_path, monkeypatc
     assert test_change.nosync_library() is None
 
 
-@pytest.mark.parametrize("named", ("tests/tui", "./tests/tui/test_app_shell.py::test_x"))
+@pytest.mark.parametrize(
+    "named",
+    ("tests/tui", "./tests/tui/test_app_shell.py::test_x", str(test_change.ROOT / "tests" / "tui")),
+    ids=("folder", "dotted", "absolute"),
+)
 def test_a_named_test_that_needs_the_tui_extra_is_refused_with_its_command(capsys, named):
     with pytest.raises(SystemExit):
         test_change.main([named])

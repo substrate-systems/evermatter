@@ -293,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="print the chosen modules and stop")
     args = parser.parse_args(argv)
 
-    if any(os.path.normpath(item).startswith(TUI_TESTS.rstrip("/")) for item in args.tests):
+    if any((ROOT / item.split("::")[0]).resolve().is_relative_to(ROOT / TUI_TESTS) for item in args.tests):
         parser.error(f"{TUI_TESTS} needs the tui extra: {TUI_COMMAND}")
     wanted = max(1, args.workers)
     count = workers(wanted)
