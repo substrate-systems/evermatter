@@ -25,7 +25,7 @@ The listed Claude edition SHALL carry the upload block as one script file, `scri
 
 ### Requirement: The listed Claude edition installs nothing
 
-The listed Claude edition SHALL name no package install, package launcher or plugin install, pinned or not, and the build SHALL fail and name the file when one appears. It SHALL send a person's import to their signed-in Home page. It SHALL leave out the routes that depend on an install.
+The listed Claude edition SHALL name no package install, package launcher or plugin install, pinned or not, and the build SHALL fail and name the file when a known install command appears. It SHALL send a person's import to their signed-in Home page. It SHALL leave out the routes that depend on an install.
 
 #### Scenario: A pinned launcher in the listed edition
 
@@ -48,7 +48,7 @@ The skills of the listed Claude edition SHALL hold their operating rules themsel
 
 ### Requirement: The build refuses the listed Claude edition's barred text
 
-The build SHALL fail when a file of the listed Claude edition installs a package, names a command of a program that the edition does not ship, or holds a known phrasing that sends the agent to a reply for a rule. It SHALL admit one script, at its one path and with the packaged upload block's own bytes.
+The build SHALL fail when a file of the listed Claude edition holds a known install command, names a command of a program that the edition does not ship, or holds a known phrasing that sends the agent to a reply for a rule. It SHALL admit one script, at its one path and with the packaged upload block's own bytes.
 
 #### Scenario: Another script takes the admitted name
 

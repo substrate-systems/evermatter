@@ -42,11 +42,12 @@ say() { printf '%s\n' "$1"; }
 stop() { say "$1"; exit "$2"; }
 not_kept() { stop "Not kept this time: $1." 2; }
 reach() { stop 'Could not reach Evermatter.' 3; }
-# Every request goes to the one address of the reply: no `[1-3]` range in it is expanded, no redirect is followed even
-# when the person's own curl settings do, and no proxy stands in front of a loopback host.
+# Every request goes to the one address of the reply: no `[1-3]` range in it is expanded, no redirect is followed, and no
+# proxy stands in front of a plain loopback host. `-q` leaves the person's curl settings file out, because one line there
+# can add an address or a trace of the ticket; proxy and certificate variables still count. It works only as the first word.
 fetch() {
   case $u in http://*) set -- --noproxy '*' "$@" ;; esac
-  curl -g --no-location "$@"
+  curl -q -g --no-location "$@"
 }
 # The last value of one response header in a `curl -D` dump, without its line ending.
 header() {

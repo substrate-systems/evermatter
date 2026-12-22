@@ -33,7 +33,7 @@ Check every value that you copy from the reply before you run anything. Do not r
 `-._:/[]`. Ask for a new reply instead.
 
 ```sh
-( f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; b2a89f25cd0f0a1d073e7eae1a4b312e89e415f2b16f28ed2403d8f9a0a94803*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 47cf366cebcbfbe75ee8688d230374d31261a7626b77c6db24081acbb6dc4781*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are the reply's `send.url` and `send.ticket`. The ticket sits in the `T=` word, so the
@@ -133,11 +133,12 @@ say() { printf '%s\n' "$1"; }
 stop() { say "$1"; exit "$2"; }
 not_kept() { stop "Not kept this time: $1." 2; }
 reach() { stop 'Could not reach Evermatter.' 3; }
-# Every request goes to the one address of the reply: no `[1-3]` range in it is expanded, no redirect is followed even
-# when the person's own curl settings do, and no proxy stands in front of a loopback host.
+# Every request goes to the one address of the reply: no `[1-3]` range in it is expanded, no redirect is followed, and no
+# proxy stands in front of a plain loopback host. `-q` leaves the person's curl settings file out, because one line there
+# can add an address or a trace of the ticket; proxy and certificate variables still count. It works only as the first word.
 fetch() {
   case $u in http://*) set -- --noproxy '*' "$@" ;; esac
-  curl -g --no-location "$@"
+  curl -q -g --no-location "$@"
 }
 # The last value of one response header in a `curl -D` dump, without its line ending.
 header() {

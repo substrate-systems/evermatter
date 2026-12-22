@@ -334,7 +334,7 @@ def _recorder(status=404, location=None):
 
 
 @needs_shell
-@pytest.mark.parametrize("trap", ["range", "redirect", "proxy"])
+@pytest.mark.parametrize("trap", ["range", "redirect", "proxy", "settings"])
 def test_the_file_and_the_ticket_go_to_one_address_only(upload_env, monkeypatch, tmp_path, trap):  # noqa: F811
     file = tmp_path / "recording.bin"
     file.write_bytes(b"bytes")
@@ -345,6 +345,8 @@ def test_the_file_and_the_ticket_go_to_one_address_only(upload_env, monkeypatch,
         url = f"{address}/[1-3]/upload" if trap == "range" else f"{address}/upload"
         if trap == "redirect":
             (server.sandbox.home / ".curlrc").write_text("location\n")
+        if trap == "settings":
+            (server.sandbox.home / ".curlrc").write_text(f'url = "{elsewhere}/upload"\nverbose\n')
         if trap == "proxy":
             monkeypatch.setenv("http_proxy", elsewhere)
         reply = server.save(file)
@@ -352,6 +354,7 @@ def test_the_file_and_the_ticket_go_to_one_address_only(upload_env, monkeypatch,
 
     assert rc != TOOK, output
     assert (len(seen), leaked) == (1, [])
+    assert reply["send"]["ticket"] not in output
 
 
 @needs_shell
