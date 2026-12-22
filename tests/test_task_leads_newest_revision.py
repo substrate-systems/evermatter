@@ -193,6 +193,7 @@ def test_a_project_filtered_search_says_how_many_matches_belong_to_no_project(va
         keyword = commands.op_ask_memory(vault, query="Harbourline", projects=["larkfield"], mode="keyword")
         hybrid = commands.op_ask_memory(vault, query="Harbourline", projects=["larkfield"])
         unfiltered = commands.op_ask_memory(vault, query="Harbourline", mode="keyword")
+        listing = commands.op_ask_memory(vault, query="", projects=["larkfield"])
 
     assert len(keyword["hits"]) == 2
     assert keyword["notice"] == "3 more matches belong to no project; search without the project filter to see them."
@@ -201,6 +202,8 @@ def test_a_project_filtered_search_says_how_many_matches_belong_to_no_project(va
         "At least 3 more matches belong to no project; search without the project filter to see them."
     )
     assert "belong to no project" not in (unfiltered.get("notice") or "")
+    # A listing of the project's pages asks for no match that the filter could hide.
+    assert "belong to no project" not in (listing.get("notice") or "")
 
 
 def test_a_restricted_caller_learns_of_no_withheld_successor_head_or_count(

@@ -217,8 +217,6 @@ def replacement_marks(root: Path, source: SourceProjection, caller: Any) -> dict
         return {} if status.carryable else marks
     try:
         successor = _current_successor(root, path, caller, basis=basis)
-    except TaskDeadline:
-        raise
     except Exception:  # noqa: BLE001 - an unread chain leaves the lead marked, without a successor
         log.debug("task lead successor unavailable for %s", path, exc_info=True)
         successor = None

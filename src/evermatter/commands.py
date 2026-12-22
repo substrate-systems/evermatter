@@ -7702,7 +7702,8 @@ def op_ask_memory(
             # The citations are decided under the purpose the search declared, as its hits were.
             with principal_module.declared_purpose_scope(purpose):
                 _cite_search_hits(vault_root, result["hits"])
-            if projects and continuation is None and not deep:
+            # A listing without a query asks for the project's pages, not for matches a filter could hide.
+            if projects and query.strip() and continuation is None and not deep:
                 unfiled = _unfiled_matches_notice(vault_root, {
                     "query": query, "types": types, "tags": tags, "speakers": speakers, "file_types": file_types,
                     "exclude_file_types": exclude_file_types, "categories": categories, "kinds": kinds,
