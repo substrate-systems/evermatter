@@ -281,6 +281,8 @@ class CandidateBundle:
     #: are the ones fusion used, so they no longer hold these pages.
     lexical_votes_withheld: dict[str, dict[str, int]] = field(default_factory=dict)
     frame_sources: dict[str, str] = field(default_factory=dict)
+    #: The pages that a word lane matched, by the path each is emitted as; only for a search restricted to pictures.
+    word_pages: dict[str, set[str]] = field(default_factory=dict)
     ranking_pages: Mapping[str, RankingInputs | None] = field(default_factory=dict)
     neutral_prefix: tuple[str, ...] = ()
     #: The fused candidates in final order for a reader that walks them; `fused`
@@ -345,8 +347,12 @@ def collapse_frame_children(
     recall_paths: AbstractSet[str] | None = None,
     metadata_paths: AbstractSet[str] | None = None,
     frame_sources: dict[str, str] | None = None,
+    members: dict[str, set[str]] | None = None,
 ) -> list[str]:
-    """Remap scene-frame candidates onto their parent video sidecar, and part pages onto their Source."""
+    """Remap scene-frame candidates onto their parent video sidecar, and part pages onto their Source.
+
+    `members`, when given, collects every candidate that each returned path stands for.
+    """
     if not ranking:
         return ranking
     out: list[str] = []
@@ -371,6 +377,7 @@ def collapse_frame_children(
             else page_of(rel)
         )
         parent_sidecar = page.emitted_parent if page is not None else None
+        member = rel
         if page is not None and page.part_of is not None and not extraction_parts.listed(vault_root / rel):
             continue  # a part left over from a longer extraction is no text of its Source
         if parent_sidecar:
@@ -395,6 +402,8 @@ def collapse_frame_children(
                 # A part is its Source's text, never a memory of its own: with no
                 # admitted Source, no part is reported.
                 continue
+        if members is not None:
+            members.setdefault(rel, set()).add(member)
         if rel in seen:
             continue
         seen.add(rel)
@@ -1123,6 +1132,7 @@ def collect_candidates(
         frame_sources=frame_sources,
     )
     clip_ranking = _eligible(clip_ranking)
+    lexical_members: dict[str, set[str]] | None = {} if media_restricted else None
     bm25_ranking = collapse_frame_children(
         bm25_ranking,
         vault_root,
@@ -1133,6 +1143,7 @@ def collect_candidates(
         recall_paths=recall_paths,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
+        members=lexical_members,
     )
     bm25_ranking = _eligible(bm25_ranking)
     keyword_ranking = collapse_frame_children(
@@ -1144,8 +1155,13 @@ def collect_candidates(
         recall_paths=recall_paths,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
+        members=lexical_members,
     )
     keyword_ranking = _eligible(keyword_ranking)
+    # Taken before the visibility guard below withholds votes: what a picture says does not depend on its votes.
+    word_pages = {
+        path: lexical_members[path] for path in _eligible(list(lexical_members))
+    } if lexical_members else {}
     visibility = _LEXICALLY_VISIBLE
     if mode != "vector" and vector_ranking:
         guard_weights = config.intent_weights(intent or find_policy.classify_intent(query))
@@ -1601,6 +1617,7 @@ def collect_candidates(
         lexical_crossing=visibility.crossing,
         lexical_votes_withheld=lexical_votes_withheld,
         frame_sources=frame_sources,
+        word_pages=word_pages,
         ranking_pages=rows if rows is not None else ranking_pages,
         neutral_prefix=neutral_prefix,
         ranked=ranked,

@@ -8111,6 +8111,7 @@ def _find_semantic(
             embeddings,
             lexstore,
             media_engines,
+            picture_words,
             readiness,
             scene_frames,
             transcript_passages,
@@ -8428,7 +8429,22 @@ def _find_semantic(
                     continue
             yield path
 
+    def ranked_pictures() -> Iterable[str]:
+        # `selected_page` drops the same paths; dropped there, they would first have taken a turn.
+        for path in ranked_paths():
+            if eligible_paths is None or path in eligible_paths:
+                yield path
+
     paths = ranked_paths()
+    on_pictures = None
+    if media_restricted and bundle.word_pages:
+        on_pictures = picture_words.WordsOnPictures(
+            picture_words.QueryWords.of(query),
+            bundle.word_pages,
+            lambda rel: bundle.ranking_pages.get(rel) if rel in bundle.ranking_pages else _page_of(rel),
+            _page_of,
+        )
+        paths = picture_words.alternate(ranked_pictures(), on_pictures.held, lambda: bundle.word_pages)
     extra_paths: set[str] = set()
     verified_transcripts: set[str] = set()
     timed_passages: set[str] = set()
@@ -8970,6 +8986,9 @@ def _find_semantic(
 
         built = {hit.path: hit for hit in hits}
         hits = [hit for hit in hits if hit.path not in extra_paths]
+        if on_pictures is not None:
+            # Again, because a rerank has its own order and a page dropped since then has left its turn empty.
+            hits = list(picture_words.alternate(hits, lambda hit: hit.path in on_pictures.holders, lambda: True))
         passage_preference = None
         if bundle.neutral_prefix:
             passages = {
@@ -9039,6 +9058,9 @@ def _find_semantic(
                 scorer_input_count=scorer_input_count,
                 unscored_tail_count=unscored_tail_count,
             )
+            if on_pictures is not None:
+                for path in (hit.path for hit in final_hits if hit.path in on_pictures.holders):
+                    retrieval_trace.evidence_by_id[path]["ordering_path"].append({"stage": "words_on_picture"})
             if passage_preference in retrieval_trace.evidence_by_id:
                 retrieval_trace.evidence_by_id[passage_preference]["ordering_path"].append(
                     {"stage": "source_passage_preference"},
