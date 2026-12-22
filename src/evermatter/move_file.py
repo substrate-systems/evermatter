@@ -664,6 +664,31 @@ class InboundRewrite:
     kept: bool = False
 
 
+#: What a move does with one linking page's planned rewrite (`rewrite_admission`).
+REWRITE_UNCHANGED = "unchanged"
+REWRITE_LEFT = "left"
+REWRITE_REFUSED = "refused"
+REWRITE_WRITTEN = "written"
+
+
+def rewrite_admission(item: InboundRewrite, writable: Callable[[str], bool]) -> str:
+    """Whether a move writes one linking page's planned rewrite, in the order the move decides it.
+
+    A page with nothing to change, or that keeps its links from a reader who may not learn the
+    moved page's new name (`kept`), is unchanged. A page the mover may not write
+    (`connector_boundary.effect_admission`) keeps its link and the move commits. A refused change
+    to an append-only page refuses the move. Every other page is written. A curation step that
+    finishes a stopped move decides each page by this same rule.
+    """
+    if not (item.changes or item.mentions):
+        return REWRITE_UNCHANGED
+    if not writable(item.path):
+        return REWRITE_LEFT
+    if item.refusal is not None:
+        return REWRITE_REFUSED
+    return REWRITE_WRITTEN
+
+
 @dataclass(frozen=True)
 class ReferrerProof:
     """Select the approved reference scope before planning the guarded writes."""
@@ -1923,11 +1948,12 @@ def _move_file_local(
             unchanged = KEPT if keeps_lineage else KEPT_DANGLING
             if item.left_mentions and shown:
                 kept_mentions += 1
-            if not (item.changes or item.mentions):
+            admitted = rewrite_admission(item, writable_page)
+            if admitted == REWRITE_UNCHANGED:
                 if shown and (item.left_mentions or item.kept):
                     referrers.append({"path": rel, "outcome": unchanged})
                 continue
-            if not writable_page(rel):
+            if admitted == REWRITE_LEFT:
                 # A page the mover may not write keeps its link and the move commits. Only a page
                 # the mover may see is counted, so a withheld page leaves the answer as it is without it.
                 if shown:
@@ -1939,7 +1965,7 @@ def _move_file_local(
                     continue
                 hidden_changes[rel] = item.changes
                 hidden_mentions[rel] = item.mentions
-            if item.refusal is not None:
+            if admitted == REWRITE_REFUSED and item.refusal is not None:
                 code, reason = item.refusal
                 referrers.append({"path": rel, "outcome": REFUSED, "code": code, "cause": reason})
                 refused.append(MoveFileError(code=code, reason=reason))

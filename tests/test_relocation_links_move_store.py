@@ -166,12 +166,13 @@ def test_a_kill_inside_a_store_mode_move_resumes_to_no_broken_link(
     served, writer, monkeypatch: pytest.MonkeyPatch, cut  # noqa: F811, ANN001
 ) -> None:
     """A store-mode process that ends between the intent record and the commit, inside the store
-    transaction that lands the page and its links, or right after it committed. The store commits
-    the rename and the links together, so these stand for the file-mode leaf's `after-rename` and
-    mid-batch stages.
+    transaction that lands the page and its links, or right after it committed; `status` is read
+    before the run resumes. The store commits the rename and the links together, so these stand for
+    the file-mode leaf's `after-rename` and mid-batch stages.
 
     It catches a store-mode kill that blocks as unprovable because the move wrote no intent record,
-    a resume that commits the move twice, and one that leaves the linking page on the old path.
+    a resume that commits the move twice, one that leaves the linking page on the old path, and a
+    `status` that reports as blocked a step that `resume` finishes.
     """
     with principal.library_scope():
         pages = _buoy_pages(writer)
@@ -181,6 +182,9 @@ def test_a_kill_inside_a_store_mode_move_resumes_to_no_broken_link(
             cut(cutting)
             with pytest.raises(_ProcessCut):
                 _apply(served, proposed)
+        status = curation.status(served, run_id=proposed["run_id"])
+        assert status["phase"] != "blocked" and status["next_action"] == "resume", status
+        assert status.get("error_code") is None, status
         result = _to_the_end(
             served,
             proposed,
@@ -416,11 +420,11 @@ def test_a_store_mode_commit_refused_at_every_read_by_pages_the_caller_cannot_se
 ) -> None:
     """Right before each commit of a call, another session stores a new withheld page that links
     the moved note, so the store refuses the commit, which binds the pages that link the note;
-    the cause still holds 15 minutes after it first held the step.
+    the cause still holds when the step is tried again 15 minutes after it first held the step.
 
     It catches a step refused for good at once on a change it cannot show its caller, one held as
-    busy without end, which a client retries forever, and a reply or receipt that names a withheld
-    page.
+    busy without end, which a client retries forever, one refused after the limit without being
+    tried again, and a reply or receipt that names a withheld page.
     """
     client, paths, proposed = _withheld_linker(
         served, writer, tmp_path, monkeypatch, withheld="Notes/Insights/Tide chart*.md"
@@ -444,7 +448,6 @@ def test_a_store_mode_commit_refused_at_every_read_by_pages_the_caller_cannot_se
     monkeypatch.setattr(move_file, "_commit_in_store", linked_meanwhile)
     with principal.request_scope(client):
         held = _apply(served, proposed)
-    monkeypatch.setattr(move_file, "_commit_in_store", real)
 
     assert len(added) == relocation_step.GUARD_RETRIES + 1
     assert held["phase"] == "executing" and held["next_action"] == "resume", held
@@ -460,9 +463,12 @@ def test_a_store_mode_commit_refused_at_every_read_by_pages_the_caller_cannot_se
         if (found := since(state, step_id)) is None
         else (found[0] + relocation_step.PENDING_LIMIT_SECONDS, found[1]),
     )
+    # The cause still holds when the resume tries the step again after the limit.
     with principal.request_scope(client):
         refused = curation.resume(served, run_id=proposed["run_id"], plan_id=proposed["plan_id"])
+    monkeypatch.setattr(move_file, "_commit_in_store", real)
 
+    assert len(added) == 2 * (relocation_step.GUARD_RETRIES + 1)
     assert refused["phase"] == "completed", refused
     assert str(refused["user_summary"]).startswith("0 of 1 pages moved, 1 refused"), refused["user_summary"]
     [row] = refused["refused_steps"]["shown"]
@@ -621,3 +627,161 @@ def test_a_store_mode_call_whose_store_deadline_passed_starts_no_further_step(
     assert receipts == [] and still is not None
     assert result["phase"] == "completed", result
     assert _text(served, pages["note"]) is None
+
+
+def test_a_store_mode_save_to_the_moved_page_between_its_intent_and_its_commit_is_kept(
+    served, writer, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Another session stores the moved page after its step wrote the intent record and before
+    the store commit.
+
+    It catches a step that answers uncertain for a page that is still at its old path, which
+    wedges the run for good, and a move that drops the save.
+    """
+    saved: list[str] = []
+    with principal.library_scope():
+        pages = _buoy_pages(writer)
+        proposed = _propose(served, [pages["note"]])
+        landed = _landed(served, proposed["run_id"])
+
+        def save_once(name: str) -> None:
+            if name == "move-after-intent" and not saved:
+                saved.append(_text(served, pages["note"]) + "\nSaved inside the commit window.\n")
+                _put(writer, {pages["note"]: saved[-1]})
+
+        monkeypatch.setattr(curation, "_fault_barrier", save_once)
+        result = _to_the_end(served, proposed, lambda: _apply(served, proposed))
+
+    assert saved, "the barrier never ran"
+    assert result["phase"] == "completed", result
+    assert result["user_summary"].startswith("1 of 1 pages moved."), result["user_summary"]
+    assert _text(served, pages["note"]) is None
+    moved = _text(served, landed)
+    assert "Saved inside the commit window." in moved
+    assert [entry["path"] for entry in parse_frontmatter(moved)[0]["moved_from"]] == [pages["note"]]
+    assert _link(landed) in _text(served, pages["overview"])
+
+
+def test_a_store_mode_cause_that_cleared_before_a_resume_after_the_pending_limit_moves_the_page(
+    served, writer, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """A move's leaf fails once on a disk fault, which then clears; the run resumes after the
+    pending limit.
+
+    It catches a step refused for good on a cause that cleared, without being tried again.
+    """
+    real = move_file.move_file
+    faults = {"left": 1}
+
+    def faulty_once(*arguments, **keywords):  # noqa: ANN002, ANN003, ANN202 - the leaf's own signature
+        if not keywords.get("validate_only") and faults["left"]:
+            faults["left"] -= 1
+            raise OSError("the disk did not answer once")
+        return real(*arguments, **keywords)
+
+    with principal.library_scope():
+        pages = _buoy_pages(writer)
+        proposed = _propose(served, [pages["note"]])
+        landed = _landed(served, proposed["run_id"])
+        monkeypatch.setattr(move_file, "move_file", faulty_once)
+        held = _apply(served, proposed)
+        assert held["phase"] == "executing" and faults["left"] == 0, held
+        since = curation._pending_since
+        monkeypatch.setattr(
+            curation,
+            "_pending_since",
+            lambda state, step_id: None
+            if (found := since(state, step_id)) is None
+            else (found[0] + relocation_step.PENDING_LIMIT_SECONDS, found[1]),
+        )
+        result = _to_the_end(
+            served,
+            proposed,
+            lambda: curation.resume(served, run_id=proposed["run_id"], plan_id=proposed["plan_id"]),
+        )
+
+    assert result["phase"] == "completed", result
+    assert "refused_steps" not in result, result["refused_steps"]
+    assert result["user_summary"].startswith("1 of 1 pages moved."), result["user_summary"]
+    assert _text(served, pages["note"]) is None
+    assert _link(landed) in _text(served, pages["overview"])
+
+
+def test_a_store_mode_field_edit_whose_page_is_saved_before_its_receipt_can_still_be_undone(
+    served, writer, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The relocation's project correction of a Source commits, the process ends before its
+    receipt, and another session stores the Source before the run resumes.
+
+    It catches an undo that takes the field's after value from bytes read again at recovery, which
+    a save since makes unreadable as the edit's own, so the whole relocation can never be undone.
+    """
+    registry = served / "Knowledge Base/_Schema/project-keys.yaml"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(
+        "projects:\n  harbor:\n    folder: Harbor\n    category: product\n"
+        "  lantern:\n    folder: Lantern\n    category: product\n",
+        encoding="utf-8",
+    )
+    note = f"{AREA}/buoy-note-01.md"
+    source = "Knowledge Base/Sources/Articles/2026-04-01-buoy-log-01.md"
+    cut = {"at": None, "seen": 0}
+
+    def barrier(name: str) -> None:
+        if name == "after-leaf-witness":
+            cut["seen"] += 1
+            if cut["seen"] == cut["at"]:
+                raise _ProcessCut(name)
+
+    with principal.library_scope():
+        _put(
+            writer,
+            {
+                source: (
+                    "---\ntype: source\nsource_type: article\ncaptured: 2026-04-01\nproject: harbor\n"
+                    f'ingested_into:\n  - "{_link(note)}"\n---\n\n# Source: Buoy log 1\n\nReadings logged.\n'
+                ),
+                note: (
+                    f"---\nexomem_id: {uuid.uuid4()}\ntype: research-note\nstatus: active\nproject: harbor\n"
+                    f'created: 2026-04-02\nsources:\n  - "{_link(source)}"\n---\n\n# Buoy reading 1\n\n'
+                    "What buoy reading 1 found.\n"
+                ),
+            },
+        )
+        proposed = relocate.propose(served, pages=[note], to_project="lantern")
+        while proposed.get("next_action") == "relocate":
+            proposed = relocate.propose(served, pages=[note], to_project="lantern")
+        assert proposed.get("sealed"), proposed
+        run_id = str(proposed["run_id"])
+        plan = curation.CurationStore(served).load_plan(run_id)
+        [ordinal] = [
+            ordinal
+            for ordinal, binding in enumerate(plan["binding_manifest"])
+            if isinstance(binding.get("prepared", {}).get("field_bound"), dict)
+        ]
+        assert plan["binding_manifest"][ordinal]["path"] == source
+        cut["at"] = ordinal + 1
+        monkeypatch.setattr(curation, "_fault_barrier", barrier)
+        with pytest.raises(_ProcessCut):
+            _to_the_end(served, proposed, lambda: _apply(served, proposed))
+        cut["at"] = None
+        _put(writer, {source: _text(served, source) + "\nSaved by another session.\n"})
+        done = _to_the_end(
+            served, proposed, lambda: curation.resume(served, run_id=run_id, plan_id=proposed["plan_id"])
+        )
+        assert done["phase"] == "completed", done
+
+        undo = curation.propose_compensation(served, run_id=run_id)
+        undone = curation.apply_compensation(
+            served, run_id=run_id, plan_id=undo["plan_id"],
+            expected_plan_fingerprint=undo["plan_fingerprint"], why="Undo the relocation.",
+        )
+        while undone["phase"] == "executing":
+            undone = curation.resume(served, run_id=run_id, plan_id=undo["plan_id"])
+
+    assert undone["phase"] == "compensated", undone
+    assert "refused_steps" not in undone, undone["refused_steps"]
+    text = _text(served, source)
+    assert parse_frontmatter(text)[0]["project"] == "harbor", text
+    assert "Saved by another session." in text
+    assert _text(served, note) is not None

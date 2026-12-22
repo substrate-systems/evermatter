@@ -456,10 +456,11 @@ def test_a_kill_inside_a_move_step_resumes_to_no_broken_link(
     vault: Path, monkeypatch: pytest.MonkeyPatch, cut: str
 ) -> None:
     """A file-mode process that ends between the intent record and the commit, after the rename,
-    or after one page of the link batch.
+    or after one page of the link batch; `status` is read before the run resumes.
 
     It catches a crash after the rename that leaves links dangling until an undo, a resume that
-    rewrites a link twice or not at all, and a step that stays blocked as unprovable.
+    rewrites a link twice or not at all, a step that stays blocked as unprovable, and a `status`
+    that reports as blocked a step that `resume` finishes.
     """
     built = _buoy_vault(vault, notes=2)
     pages: list[str] = built["pages"]  # type: ignore[assignment]
@@ -476,6 +477,10 @@ def test_a_kill_inside_a_move_step_resumes_to_no_broken_link(
         with pytest.raises(_ProcessCut):
             _apply(vault, proposed)
     barriers.clear()
+
+    status = _maintain(vault, "status", run_id=proposed["run_id"])
+    assert status["phase"] != "blocked" and status["next_action"] == "resume", status
+    assert status.get("error_code") is None, status
 
     result = _resume_to_the_end(vault, proposed)
 
@@ -1285,12 +1290,12 @@ def test_a_commit_that_keeps_refusing_for_a_page_the_caller_cannot_see_holds_the
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The move's commit refuses as changed at every read of a call, naming no page the client
-    sees, while a withheld page links the moved note; the cause still holds 15 minutes after it
-    first held the step.
+    sees, while a withheld page links the moved note; the cause still holds when the step is tried
+    again 15 minutes after it first held the step.
 
     It catches a step refused for good at once on a change it cannot show its caller, one held as
-    busy without end, which a client retries forever, and a reply or receipt that names the
-    withheld page.
+    busy without end, which a client retries forever, one refused after the limit without being
+    tried again, and a reply or receipt that names the withheld page.
     """
     client, paths, proposed, hidden_bytes = _withheld_linker(vault, tmp_path, monkeypatch)
     barriers = _Barriers(monkeypatch)
@@ -1301,7 +1306,8 @@ def test_a_commit_that_keeps_refusing_for_a_page_the_caller_cannot_see_holds_the
         )
 
     reads = relocation_step.GUARD_RETRIES + 1
-    for occurrence in range(1, reads + 1):
+    # The first call's reads, then the reads of the resume after the limit: the cause still holds.
+    for occurrence in range(1, 2 * reads + 1):
         barriers.at("move-before-intent", changed, occurrence=occurrence)
 
     with request_scope(client):
@@ -1324,6 +1330,7 @@ def test_a_commit_that_keeps_refusing_for_a_page_the_caller_cannot_see_holds_the
     with request_scope(client):
         refused = curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"])
 
+    assert barriers.counts["move-before-intent"] == 2 * reads
     assert refused["phase"] == "completed", refused
     assert str(refused["user_summary"]).startswith("0 of 1 pages moved, 1 refused"), refused["user_summary"]
     [row] = refused["refused_steps"]["shown"]
@@ -1996,17 +2003,21 @@ def test_an_undo_proposal_goes_on_only_for_the_caller_who_kept_it(
 
     It catches a kept undo, prepared under one caller's view, that another caller's call seals, as
     a kept relocation preparation must not be, and a caller that cannot be keyed stopping at its
-    deadline with nothing kept, so that it never seals.
+    deadline with nothing kept, so that it never seals. The caller that cannot be keyed proposes
+    the undo of a second run, because a run whose undo is sealed hands that plan back (B3).
     """
     import time
 
     from evermatter import relocate, request_budget, writer_lease
 
-    built = _buoy_vault(vault, notes=2)
+    built = _buoy_vault(vault, notes=4)
     pages: list[str] = built["pages"]  # type: ignore[assignment]
-    proposed = propose_relocation(vault, pages=pages)
-    run_id = str(proposed["run_id"])
-    assert _resume_to_the_end(vault, proposed, _apply(vault, proposed))["phase"] == "completed"
+    runs: list[str] = []
+    for part in (pages[:2], pages[2:]):
+        proposed = propose_relocation(vault, pages=part)
+        assert _resume_to_the_end(vault, proposed, _apply(vault, proposed))["phase"] == "completed"
+        runs.append(str(proposed["run_id"]))
+    run_id, other_run = runs
     derive = curation._derived_inverse  # noqa: SLF001 - one forward step's undo
     worked_out: list[str] = []
     who = ["first"]
@@ -2033,7 +2044,8 @@ def test_an_undo_proposal_goes_on_only_for_the_caller_who_kept_it(
         who[0] = None  # type: ignore[call-overload]
         with monkeypatch.context() as passed:
             _deadline_passed(passed)
-            unkeyed = _maintain(vault, "propose-compensation", run_id=run_id)
+            unkeyed = _maintain(vault, "propose-compensation", run_id=other_run)
+            again = _maintain(vault, "propose-compensation", run_id=run_id)
     finally:
         request_budget.reset_current(token)
 
@@ -2043,6 +2055,465 @@ def test_an_undo_proposal_goes_on_only_for_the_caller_who_kept_it(
     assert worked_out[:3] == ["first", "second", "second"], worked_out
     assert sealed["phase"] == "proposed" and isinstance(sealed.get("plan_id"), str), sealed
     assert any(key[1] == run_id and key[2] == "first" for key in curation._KEPT_UNDO)  # noqa: SLF001
-    # A caller that cannot be keyed ran past its deadline to the same seal.
+    # A caller that cannot be keyed ran past its deadline to a seal, working out the whole undo.
     assert worked_out[3:] == [None, None], worked_out
-    assert unkeyed["plan_id"] == sealed["plan_id"], unkeyed
+    assert unkeyed["phase"] == "proposed" and isinstance(unkeyed.get("plan_id"), str), unkeyed
+    # The run whose undo the second caller sealed hands that plan back and works out nothing.
+    assert again["plan_id"] == sealed["plan_id"], again
+
+
+def test_a_save_to_the_moved_page_between_its_intent_and_its_rename_is_kept_and_the_move_goes_on(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another session saves the moved page after its step wrote the intent record and before the
+    rename.
+
+    It catches a step that answers uncertain for a page that is still at its old path, which
+    wedges the run for good, and a move that drops the save.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    overview: str = built["overview"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages[:1])
+    landed = _landed(vault, str(proposed["run_id"]))
+    barriers = _Barriers(monkeypatch)
+    barriers.at("move-after-intent", lambda: _append(vault, pages[0], "Saved inside the commit window."))
+
+    result = _resume_to_the_end(vault, proposed, _apply(vault, proposed))
+
+    assert barriers.counts["move-after-intent"] >= 1
+    assert result["phase"] == "completed", result
+    assert result["user_summary"].startswith("1 of 1 pages moved."), result["user_summary"]
+    assert not (vault / pages[0]).exists()
+    moved = (vault / landed[pages[0]]).read_text(encoding="utf-8")
+    assert "Saved inside the commit window." in moved
+    assert [entry["path"] for entry in parse_frontmatter(moved)[0]["moved_from"]] == [pages[0]]
+    assert _link(landed[pages[0]]) in (vault / overview).read_text(encoding="utf-8")
+    assert _broken(vault, pages) == set()
+
+
+def test_a_save_at_the_new_path_after_a_crash_past_the_rename_keeps_the_lineage_and_the_field(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The process ends after the rename, and an editor that had the page open saves it at its
+    new path before the run resumes; the relocation also moves the page to another project.
+
+    It catches a resume that commits the step without the page's lineage entry or its project
+    change, so a page that a caller cannot see, still linking the old path, resolves to nothing,
+    and one that drops the save.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    overview: str = built["overview"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages[:1], to_project="lantern")
+    landed = _landed(vault, str(proposed["run_id"]))
+    barriers = _Barriers(monkeypatch)
+    barriers.cut("move-after-rename")
+    with pytest.raises(_ProcessCut):
+        _apply(vault, proposed)
+    barriers.clear()
+    _append(vault, landed[pages[0]], "Saved at the new path.")
+
+    status = _maintain(vault, "status", run_id=proposed["run_id"])
+    result = _resume_to_the_end(vault, proposed)
+
+    assert status["phase"] != "blocked" and status["next_action"] == "resume", status
+    assert result["phase"] == "completed", result
+    moved = (vault / landed[pages[0]]).read_text(encoding="utf-8")
+    front = parse_frontmatter(moved)[0]
+    assert [entry["path"] for entry in front["moved_from"]] == [pages[0]], front
+    assert front["project"] == "lantern", front
+    assert "Saved at the new path." in moved
+    assert _link(landed[pages[0]]) in (vault / overview).read_text(encoding="utf-8")
+    assert _broken(vault, pages) == set()
+
+
+def test_a_field_edit_whose_page_is_saved_before_its_receipt_can_still_be_undone(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The relocation's project correction of a Source commits, the process ends before its
+    receipt, and another session saves the Source before the run resumes.
+
+    It catches an undo that takes the field's after value from bytes read again at recovery, which
+    a save since makes unreadable as the edit's own, so the whole relocation can never be undone.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    shared: str = built["shared"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages, to_project="lantern")
+    run_id = str(proposed["run_id"])
+    plan = curation.CurationStore(vault).load_plan(run_id)
+    [ordinal] = [
+        ordinal
+        for ordinal, binding in enumerate(plan["binding_manifest"])
+        if isinstance(binding.get("prepared", {}).get("field_bound"), dict)
+    ]
+    assert plan["binding_manifest"][ordinal]["path"] == shared
+    barriers = _Barriers(monkeypatch)
+    barriers.cut("after-leaf-witness", occurrence=ordinal + 1)
+    with pytest.raises(_ProcessCut):
+        _resume_to_the_end(vault, proposed, _apply(vault, proposed))
+    barriers.clear()
+    _append(vault, shared, "Saved by another session.")
+    done = _resume_to_the_end(vault, proposed)
+    assert done["phase"] == "completed", done
+    assert parse_frontmatter((vault / shared).read_text(encoding="utf-8"))[0]["project"] == "lantern"
+
+    undone = _undo_to_the_end(vault, run_id)
+
+    assert undone["phase"] == "compensated", undone
+    assert "refused_steps" not in undone, undone["refused_steps"]
+    text = (vault / shared).read_text(encoding="utf-8")
+    assert parse_frontmatter(text)[0]["project"] == "harbor", text
+    assert "Saved by another session." in text
+    assert (vault / pages[0]).exists() and (vault / pages[1]).exists()
+
+
+@pytest.mark.parametrize("surfaces", [("mcp", "cli"), ("mcp", "mcp")])
+def test_a_second_undo_proposal_of_the_owner_returns_the_first_and_the_run_stays_readable(
+    vault: Path, surfaces: tuple[str, str]
+) -> None:
+    """The owner proposes the undo of a finished relocation, then proposes it again, on another
+    surface or the same one.
+
+    It catches a second undo plan sealed for one run, which leaves `status` blocked as uncertain
+    for good.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    with request_scope(owner_principal(surface=surfaces[0])):
+        proposed = propose_relocation(vault, pages=pages[:1])
+        assert _resume_to_the_end(vault, proposed, _apply(vault, proposed))["phase"] == "completed"
+    run_id = str(proposed["run_id"])
+    with request_scope(owner_principal(surface=surfaces[0])):
+        first = curation.propose_compensation(vault, run_id=run_id)
+    with request_scope(owner_principal(surface=surfaces[1])):
+        second = curation.propose_compensation(vault, run_id=run_id)
+        status = curation.status(vault, run_id=run_id)
+
+    assert second["plan_id"] == first["plan_id"], (first, second)
+    assert second["plan_fingerprint"] == first["plan_fingerprint"]
+    assert len(_undo_plans(vault, run_id)) == 1
+    assert status["phase"] == "proposed" and status.get("error_code") is None, status
+    with request_scope(owner_principal(surface=surfaces[1])):
+        undone = curation.apply_compensation(
+            vault, run_id=run_id, plan_id=second["plan_id"],
+            expected_plan_fingerprint=second["plan_fingerprint"], why="Undo the relocation.",
+        )
+        while undone["phase"] == "executing":
+            undone = curation.resume(vault, run_id=run_id, plan_id=second["plan_id"])
+    assert undone["phase"] == "compensated", undone
+    assert (vault / pages[0]).exists()
+
+
+@pytest.mark.parametrize("first_by", ["client", "owner"])
+def test_a_second_undo_proposal_under_another_view_is_refused_and_names_the_proposer_only_to_the_owner(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_by: str
+) -> None:
+    """A client relocates a note; the client proposes the undo and then the owner does, or the
+    owner first and then the client.
+
+    It catches a second undo plan sealed for one run under another view, which leaves `status`
+    blocked as uncertain for good, a refusal that does not say where the undo stands, and one that
+    names the proposer to a connector.
+    """
+    client, paths, proposed, _hidden = _withheld_linker(vault, tmp_path, monkeypatch)
+    run_id = str(proposed["run_id"])
+    owner = owner_principal(surface="mcp")
+    with request_scope(client):
+        assert _resume_to_the_end(vault, proposed, _approve(vault, proposed))["phase"] == "completed"
+    first_caller, second_caller = (client, owner) if first_by == "client" else (owner, client)
+    with request_scope(first_caller):
+        first = curation.propose_compensation(vault, run_id=run_id)
+    with request_scope(second_caller), pytest.raises(curation.CurationError) as refused:
+        curation.propose_compensation(vault, run_id=run_id)
+    with request_scope(owner):
+        status = curation.status(vault, run_id=run_id)
+    with request_scope(first_caller):
+        again = curation.propose_compensation(vault, run_id=run_id)
+
+    assert refused.value.code == "CURATION_RUN_OTHER_VIEW", refused.value
+    assert "an undo of this run is already proposed under another view" in refused.value.reason
+    if first_by == "client":
+        assert "the connector 'writer'" in refused.value.reason, refused.value.reason
+    else:
+        assert "connector" not in refused.value.reason and "surface" not in refused.value.reason
+    assert len(_undo_plans(vault, run_id)) == 1
+    assert status["phase"] == "proposed" and status.get("error_code") is None, status
+    assert again["plan_id"] == first["plan_id"]
+    assert not (vault / paths["page"]).exists()
+
+
+def test_the_end_of_a_run_reads_the_links_to_every_moved_page_in_one_inbound_read(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that moves four pages reports the links still on their old paths when it ends.
+
+    It catches one inbound read per moved page, each a store query or a freshness walk of the
+    vault, for a run that may move many pages.
+    """
+    from evermatter import vault as vault_module
+
+    built = _buoy_vault(vault, notes=4)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages)
+    plan = curation.CurationStore(vault).load_plan(str(proposed["run_id"]))
+    assert _resume_to_the_end(vault, proposed, _apply(vault, proposed))["phase"] == "completed"
+    _append(vault, built["overview"], f"- {_link(pages[2])}")  # type: ignore[arg-type]
+    real = vault_module.find_inbound_wikilinks_many
+    reads: list[list[str]] = []
+
+    def counted(root, targets, **keywords):  # noqa: ANN001, ANN003, ANN202 - the index's own signature
+        reads.append(list(targets))
+        return real(root, targets, **keywords)
+
+    monkeypatch.setattr(vault_module, "find_inbound_wikilinks_many", counted)
+    moved = [step for step in plan["steps"] if step["kind"] == "move"]
+
+    rows = curation._residual_links(vault, plan, moved)  # noqa: SLF001 - the run's last read
+
+    assert len(moved) == 4
+    assert len(reads) == 1 and sorted(reads[0]) == sorted(pages), reads
+    assert rows == [{"path": built["overview"], "links": pages[2]}], rows
+
+
+def test_a_link_batch_that_raised_after_its_witness_with_a_page_rolled_back_finishes_the_links(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The leaf's link batch commits the step's witness, then raises with a linking page rolled
+    back to its old bytes.
+
+    It catches a step recorded committed from a witness that a raise left, with a link still on
+    the moved page's old path.
+    """
+    from evermatter.vault import BatchTargetSummary, BatchWriteError
+
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    overview: str = built["overview"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages[:1])
+    landed = _landed(vault, str(proposed["run_id"]))
+    before = (vault / overview).read_bytes()
+    real = move_file.batch_atomic_write
+
+    def rolled_back_in_part(writes, **keywords):  # noqa: ANN001, ANN003, ANN202 - the leaf's own batch signature
+        result = real(writes, **keywords)
+        if any(write.path.as_posix().endswith(overview) for write in writes):
+            (vault / overview).write_bytes(before)
+            raise BatchWriteError("BATCH_ROLLBACK_INCOMPLETE", BatchTargetSummary(1, (overview,), 0), False)
+        return result
+
+    with monkeypatch.context() as failing:
+        failing.setattr(move_file, "batch_atomic_write", rolled_back_in_part)
+        first = _apply(vault, proposed)
+    result = _resume_to_the_end(vault, proposed, first)
+
+    assert result["phase"] == "completed", result
+    assert result["user_summary"].startswith("1 of 1 pages moved."), result["user_summary"]
+    assert _link(landed[pages[0]]) in (vault / overview).read_text(encoding="utf-8")
+    assert _broken(vault, pages) == set()
+
+
+def test_an_undo_whose_forward_record_cannot_be_read_refuses_only_that_move_back(vault: Path) -> None:
+    """The intent record of one of two moves is damaged after the run, before its undo.
+
+    It catches an undo that cannot be proposed at all for one unreadable record, so no page of
+    the run can be moved back, and one that moves that page back without the record's links.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages)
+    run_id = str(proposed["run_id"])
+    assert _resume_to_the_end(vault, proposed, _apply(vault, proposed))["phase"] == "completed"
+    landed = _landed(vault, run_id)
+    store = curation.CurationStore(vault)
+    plan = store.load_plan(run_id)
+    [first] = [
+        curation.operation_id(str(proposed["plan_id"]), ordinal, step["step_id"])
+        for ordinal, step in enumerate(plan["steps"])
+        if step["kind"] == "move" and step["args"]["old_path"] == pages[0]
+    ]
+    record = store.rename_intent_path(run_id, first)
+    record.write_text("{not a record", encoding="utf-8")
+
+    undone = _undo_to_the_end(vault, run_id)
+
+    assert undone["phase"] == "compensated", undone
+    assert undone["user_summary"].startswith("1 of 2 pages moved back, 1 refused"), undone["user_summary"]
+    [row] = undone["refused_steps"]["shown"]
+    assert row["code"] == "RELOCATE_RECORD_UNREADABLE" and row["path"] == landed[pages[0]], row
+    assert (vault / landed[pages[0]]).exists() and (vault / pages[1]).exists()
+    assert _broken(vault, [*pages, *landed.values()]) == set()
+
+
+def test_a_cause_that_cleared_before_a_resume_after_the_pending_limit_moves_the_page(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move's leaf fails once on a disk fault, which then clears; the run resumes after the
+    pending limit.
+
+    It catches a step refused for good on a cause that cleared, without being tried again.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages)
+    real = move_file.move_file
+    faults = {"left": 1}
+
+    def faulty_once(*arguments, **keywords):  # noqa: ANN002, ANN003, ANN202 - the leaf's own signature
+        if not keywords.get("validate_only") and keywords.get("old_path") == pages[0] and faults["left"]:
+            faults["left"] -= 1
+            raise OSError("the disk did not answer once")
+        return real(*arguments, **keywords)
+
+    monkeypatch.setattr(move_file, "move_file", faulty_once)
+    held = _apply(vault, proposed)
+    assert held["phase"] == "executing" and faults["left"] == 0, held
+    _limit_passed(monkeypatch)
+
+    result = _resume_to_the_end(vault, proposed)
+
+    assert result["phase"] == "completed", result
+    assert "refused_steps" not in result, result["refused_steps"]
+    assert result["user_summary"].startswith("2 of 2 pages moved."), result["user_summary"]
+    assert not (vault / pages[0]).exists() and not (vault / pages[1]).exists()
+    assert _broken(vault, pages) == set()
+
+
+def test_a_cause_that_follows_another_after_the_pending_limit_starts_its_own_clock(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move's leaf fails on one disk fault past the pending limit, and the next attempt stops
+    for another cause.
+
+    It catches a clock that counts from the first stop of any cause, which refuses a step at once
+    for a cause that has just begun.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages[:1])
+    real = move_file.move_file
+    faults = ["disk"]
+
+    def faulty(*arguments, **keywords):  # noqa: ANN002, ANN003, ANN202 - the leaf's own signature
+        if not keywords.get("validate_only") and faults:
+            if faults.pop(0) == "disk":
+                raise OSError("the disk did not answer once")
+            raise OpError("INDEX_WARMING", "the index is still warming up", details={"status": "retryable"})
+        return real(*arguments, **keywords)
+
+    monkeypatch.setattr(move_file, "move_file", faulty)
+    held = _apply(vault, proposed)
+    assert held["phase"] == "executing", held
+    assert held["stopped"]["code"] == "CURATION_RETRYABLE_FAILURE", held["stopped"]
+    _limit_passed(monkeypatch)
+    faults.append("warming")
+
+    again = _maintain(vault, "resume", run_id=proposed["run_id"], plan_id=proposed["plan_id"])
+
+    assert again["phase"] == "executing" and "refused_steps" not in again, again
+    assert again["stopped"]["code"] == "INDEX_WARMING", again["stopped"]
+    result = _resume_to_the_end(vault, proposed, again)
+    assert result["phase"] == "completed" and "refused_steps" not in result, result
+    assert not (vault / pages[0]).exists()
+
+
+def test_a_crash_finish_rewrites_a_changed_generated_source_index_as_the_move_does(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The generated index of the Sources links the moved note. The process ends after the rename,
+    and a capture adds a line to the index before the run resumes.
+
+    It catches a resume that takes the generated index for captured content and leaves its link on
+    the old path, where the move itself rewrites it.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    index = _write(vault, "Knowledge Base/Sources/index.md", f"# Sources\n\n- {_link(pages[0])}\n")
+    proposed = propose_relocation(vault, pages=pages[:1])
+    landed = _landed(vault, str(proposed["run_id"]))
+    barriers = _Barriers(monkeypatch)
+    barriers.cut("move-after-rename")
+    with pytest.raises(_ProcessCut):
+        _apply(vault, proposed)
+    barriers.clear()
+    _append(vault, index, "- a capture added meanwhile")
+
+    result = _resume_to_the_end(vault, proposed)
+
+    assert result["phase"] == "completed", result
+    text = (vault / index).read_text(encoding="utf-8")
+    assert _link(landed[pages[0]]) in text and _link(pages[0]) not in text, text
+    assert "- a capture added meanwhile" in text
+    assert _broken(vault, pages) == set()
+
+
+def test_a_crash_finish_rewrites_a_source_that_changed_since_as_the_move_does(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Source that cites the moved note gets a new line in its text after the rename, before
+    the run resumes.
+
+    It catches a resume that leaves the Source's link on the old path though its approved rewrite
+    still applies, or that rewrites the captured text beyond the link.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    shared: str = built["shared"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages[:1])
+    landed = _landed(vault, str(proposed["run_id"]))
+    barriers = _Barriers(monkeypatch)
+    barriers.cut("move-after-rename")
+    with pytest.raises(_ProcessCut):
+        _apply(vault, proposed)
+    barriers.clear()
+    _append(vault, shared, "A reading added later.")
+    saved = (vault / shared).read_text(encoding="utf-8")
+
+    result = _resume_to_the_end(vault, proposed)
+
+    assert result["phase"] == "completed", result
+    text = (vault / shared).read_text(encoding="utf-8")
+    assert text == saved.replace(f'"{_link(pages[0])}"', f'"{_link(landed[pages[0]])}"', 1), text
+    assert _broken(vault, pages) == set()
+
+
+def test_a_crash_finish_leaves_a_new_linker_the_caller_cannot_write_or_see(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client's move stops after the rename. Before it resumes, a page the client sees but may
+    not write starts linking the old path, and the page its connector withholds adds a link too.
+
+    It catches a resume that writes a page outside the client's write scope, or reads, writes,
+    counts or names the withheld page, where the move at step time leaves both alone; each keeps a
+    link that resolves through the moved page's lineage.
+    """
+    client, paths, proposed, _hidden = _withheld_linker(vault, tmp_path, monkeypatch)
+    landed = _landed(vault, str(proposed["run_id"]))
+    barriers = _Barriers(monkeypatch)
+    barriers.cut("move-after-rename")
+    with request_scope(client), pytest.raises(_ProcessCut):
+        _approve(vault, proposed)
+    barriers.clear()
+    unwritable = _write(
+        vault,
+        f"{INSIGHTS}/Anchor log.md",
+        f"---\nexomem_id: {uuid.uuid4()}\ntype: insight\nstatus: active\ncreated: 2026-04-03\n"
+        f"sources: []\n---\n\n# Anchor log\n\nSee {_link(paths['page'])}.\n",
+    )
+    _append(vault, paths["hidden"], f"Also {_link(paths['page'])}.")
+    kept = {rel: (vault / rel).read_bytes() for rel in (unwritable, paths["hidden"])}
+
+    with request_scope(client):
+        replies = [curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"])]
+        while replies[-1]["phase"] == "executing":
+            replies.append(curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"]))
+
+    assert replies[-1]["phase"] == "completed", replies[-1]
+    assert {rel: (vault / rel).read_bytes() for rel in kept} == kept
+    assert _link(landed[paths["page"]]) in (vault / paths["seen"]).read_text(encoding="utf-8")
+    moved = parse_frontmatter((vault / landed[paths["page"]]).read_text(encoding="utf-8"))[0]
+    assert [entry["path"] for entry in moved["moved_from"]] == [paths["page"]]
+    receipts = curation.CurationStore(vault).reconstruct(str(proposed["run_id"]))["receipts"]
+    for shown in (*replies, receipts):
+        assert "Tide chart" not in json.dumps(shown, default=str), shown

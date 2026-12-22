@@ -473,6 +473,38 @@ class Planned:
     unrestored: list[str] = field(default_factory=list)
 
 
+def append_only_approved(
+    item: Any,
+    text: str,
+    *,
+    old: str,
+    new: str,
+    expected: str | None,
+    row: Mapping[str, Any] | None = None,
+) -> bool:
+    """Whether the move's planned rewrite of an append-only page (`item`, the leaf's
+    `InboundRewrite`) is the one its approval names, from the page's `text` as read.
+
+    The rewrite must match the approved span digest (`expected`) and give exactly the text the
+    move writes: the live links to the old path rewritten, or for an undo (`row`, the forward
+    move's record of the page) every region the move wrote put back (`undo_text`). A pointer-write
+    proof that refuses the rewrite now refused nothing at the seal, so the page changed since and
+    its rewrite no longer matches. The step's checks and the finish of a stopped move share it.
+    """
+    if expected is None or item.refusal is not None:
+        return False
+    if row is not None:
+        restored_text, whole = undo_text(text, row)
+        pairs = [[str(region["after"]), str(region["before"])] for region in row.get("regions") or ()]
+        return whole and span_digest(item.path, pairs) == expected and item.content == restored_text
+    from . import semantic_writes
+
+    return (
+        span_digest(item.path, span_pairs(text, old, new)) == expected
+        and item.content == semantic_writes.rewrite_wikilinks_for_move(text, old, new)[0]
+    )
+
+
 def verifier(
     root: Path,
     *,
@@ -523,30 +555,10 @@ def verifier(
                 raise GuardFailed(item.path)
             if item.append_only:
                 expected = spans.get(item.path)
-                if undo:
-                    # The same text the undo's leaf rewrites the page from (`undo_text`), which
-                    # must put back every region the move wrote here.
-                    row = (restored or {}).get(item.path) or {}
-                    restored_text, whole = undo_text(text, row)
-                    pairs = [[str(region["after"]), str(region["before"])] for region in row.get("regions") or ()]
-                    matches = (
-                        expected is not None
-                        and whole
-                        and span_digest(item.path, pairs) == expected
-                        and item.content == restored_text
-                    )
-                else:
-                    pairs = span_pairs(text, old, new)
-                    from . import semantic_writes
-
-                    matches = (
-                        expected is not None
-                        and span_digest(item.path, pairs) == expected
-                        and item.content == semantic_writes.rewrite_wikilinks_for_move(text, old, new)[0]
-                    )
-                # A pointer-write proof that refuses the rewrite now refused nothing at the seal,
-                # so the page changed since: its rewrite no longer matches the approved one.
-                matches = matches and item.refusal is None
+                matches = append_only_approved(
+                    item, text, old=old, new=new, expected=expected,
+                    row=((restored or {}).get(item.path) or {}) if undo else None,
+                )
                 if expected is None:
                     raise StepRefused(
                         "RELOCATE_NEW_APPEND_ONLY_LINKER",
@@ -600,11 +612,18 @@ def unimported(root: Path, old: str, visible: Callable[[str], bool]) -> None:
 
 def inbound_paths(root: Path, target: str) -> set[str] | None:
     """The pages that link `target` now, by one inbound read; None when the read fails."""
+    found = inbound_paths_many(root, [target])
+    return None if found is None else found.get(target, set())
+
+
+def inbound_paths_many(root: Path, targets: Iterable[str]) -> dict[str, set[str]] | None:
+    """The pages that link each of `targets` now, by one inbound read for all of them; None when
+    the read fails."""
     try:
-        found = vault.find_inbound_wikilinks_many(Path(root), [target])
+        found = vault.find_inbound_wikilinks_many(Path(root), list(targets))
     except Exception:  # noqa: BLE001 - the commit's own guards still bind every planned page
         return None
-    return {hit.path for hits in found.values() for hit in hits}
+    return {target: {hit.path for hit in hits} for target, hits in found.items()}
 
 
 def intent_pages(planned: Planned) -> list[dict[str, Any]]:

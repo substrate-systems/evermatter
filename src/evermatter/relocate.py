@@ -72,8 +72,8 @@ PREPARATION_TTL_SECONDS: Final[float] = 900.0
 #: the same call can redo, not vault content.
 PREPARATIONS_DIRNAME: Final[str] = "relocate-preparations"
 #: What a call leaves before the store stops waiting for its answer (`stop_by`): time to keep the
-#: preparation it pauses and to hand the `preparing` answer back. A live name-drift batch measured
-#: every pause and the seal well inside this room, and each pausing call answered in time.
+#: preparation it pauses and to hand the `preparing` answer back. The value is provisional until a
+#: measurement backs it.
 PAUSE_ROOM_SECONDS: Final[float] = 2.0
 #: The estimate of what a sealed plan holds for each moved page, each page that links to one and
 #: each link between them, besides the link lines that a rewrite seals twice (`_fitting`).

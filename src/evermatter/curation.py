@@ -2485,9 +2485,12 @@ def _prepare_links_unmove(material: Mapping[str, Any]) -> tuple[str, dict[str, A
     destination = normalize_target_path(material.get("new_path"), field="move.new_path")
     pages = material.get("pages")
     fields = material.get("fields")
+    unread = material.get("unread", False)
     if (
         not isinstance(pages, list)
         or not isinstance(fields, Mapping)
+        or unread not in (True, False)
+        or (unread is True and (pages or fields))
         or not isinstance(material.get("forward_operation"), str)
         or not _HEX64.fullmatch(str(material["forward_operation"]))
         or not all(
@@ -5072,6 +5075,16 @@ def _evidence_path(store: CurationStore, run_identity: str, operation_identity: 
     return store.evidence_dir(run_identity) / f"{operation_identity}.json"
 
 
+def _held_digest(vault_root: Path, path: str) -> str | None:
+    """The hash of a page's bytes; None when the path is empty and "" when it cannot be read."""
+    if _guarded_absent(vault_root, path):
+        return None
+    try:
+        return _guarded_digest(vault_root, path, stale=True)
+    except CurationError:
+        return ""
+
+
 #: Where a move whose intent record exists left its page, by the rename-after state it sealed.
 _UNPROVABLE = "unprovable"
 _ADOPT = "adopt"
@@ -5088,16 +5101,7 @@ def _rename_placement(vault_root: Path, binding: Mapping[str, Any]) -> str:
     """
     old, new = str(binding["path"]), str(binding["postcondition"]["path"])
     sealed = binding["before_hash"]
-
-    def held(path: str) -> str | None:
-        if _guarded_absent(vault_root, path):
-            return None
-        try:
-            return _guarded_digest(vault_root, path, stale=True)
-        except CurationError:
-            return ""
-
-    at_old, at_new = held(old), held(new)
+    at_old, at_new = _held_digest(vault_root, old), _held_digest(vault_root, new)
     if at_new is None and at_old == sealed:
         return _UNPROVABLE
     if at_old is None and at_new == sealed:
@@ -6057,27 +6061,107 @@ def _unmove_links_call(vault_root: Path, material: Mapping[str, Any]) -> dict[st
     return call
 
 
-def _held_digest(vault_root: Path, path: str) -> str | None:
-    """The hash of a page's bytes; None when the path is empty and "" when it cannot be read."""
-    if _guarded_absent(vault_root, path):
-        return None
-    try:
-        return _guarded_digest(vault_root, path, stale=True)
-    except CurationError:
-        return ""
+#: Where a move that rewrites its own links stands by its intent record (`_links_move_placement`).
+_LINKS_UNLANDED = "unlanded"
+_LINKS_LANDED = "landed"
+_LINKS_HELD = "held"
+_LINKS_UNCERTAIN = "uncertain"
+
+
+@dataclass(frozen=True)
+class _LinksPlacement:
+    """Where a stopped move that rewrites its own links left its page (`_links_move_placement`)."""
+
+    state: str
+    #: The hash of the bytes at the new path, when the move landed.
+    at_new: str | None = None
+    #: The text at the new path, when the move landed.
+    text: str | None = None
+    #: Whether a store-mode vault holds the page.
+    stored: bool = False
+    #: The page that must be read and cannot be, and its read error.
+    held: str | None = None
+    error: BaseException | None = None
+    reason: str = ""
+
+
+def _links_move_placement(vault_root: Path, intent: Mapping[str, Any]) -> _LinksPlacement:
+    """Where a stopped move that rewrites its own links left its page, by its intent record (D9).
+
+    Recovery, a step that raised and `status` decide by this one rule. The move never landed
+    when the old path holds the intent's before bytes, when the new path is empty and the old path
+    holds a page (a rename rolled back after a save to the page made its commit refuse), or when
+    another page holds the new path and the old path holds the moved page by its `exomem_id`: the
+    step runs again from fresh reads. It landed when the new path holds one of the intent's hashes
+    or the moved page's `exomem_id`, and, in a store-mode vault, the store's trail records the
+    move. A page that this rule must read and cannot be read holds the step until it is repaired.
+    Every other state is uncertain.
+    """
+    from . import relocation_step
+    from .vault_store import targets as store_targets
+
+    root = Path(vault_root)
+    if intent.get("version") != 2:
+        return _LinksPlacement(
+            _LINKS_UNCERTAIN, reason="the move's intent record is not one that this step writes"
+        )
+    old, new = str(intent["old_path"]), str(intent["new_path"])
+    before, after = str(intent["before_hash"]), str(intent["after_hash"])
+    uncertain = _LinksPlacement(
+        _LINKS_UNCERTAIN,
+        reason=f"the move of {old!r} to {new!r} stopped, and neither path holds the page as the "
+        f"move left it, so no link was written; put the page back at {old!r} or {new!r} and resume",
+    )
+    at_old = _held_digest(root, old)
+    if at_old == before:
+        return _LinksPlacement(_LINKS_UNLANDED)
+    identity = intent.get("exomem_id")
+
+    def read(path: str) -> tuple[str | None, BaseException | None]:
+        try:
+            return read_guarded_text(root, root / path)[0], None
+        except FileNotFoundError:
+            return None, None
+        except (OSError, UnicodeDecodeError, PathGuardError) as error:
+            return None, error
+
+    def the_page(text: str | None) -> bool:
+        return identity is not None and text is not None and relocation_step.page_identity(text) == identity
+
+    at_new = _held_digest(root, new)
+    text: str | None = None
+    if at_new is not None:
+        text, error = read(new)
+        if error is not None:
+            return _LinksPlacement(_LINKS_HELD, held=new, error=error)
+        if text is None:
+            at_new = None
+    if at_new is None:
+        return _LinksPlacement(_LINKS_UNLANDED) if at_old is not None else uncertain
+    if at_new in {before, after} or the_page(text):
+        stored = store_targets.owns_any(root, files=(old, new))
+        if stored and not _store_audited_move(root, old, new):
+            return uncertain
+        return _LinksPlacement(_LINKS_LANDED, at_new=at_new, text=text, stored=stored)
+    if at_old is not None:
+        found, error = read(old)
+        if error is not None:
+            return _LinksPlacement(_LINKS_HELD, held=old, error=error)
+        if the_page(found):
+            return _LinksPlacement(_LINKS_UNLANDED)
+    return uncertain
 
 
 def _void_links_intent(
     vault_root: Path, store: CurationStore, run_identity: str, operation_identity: str
 ) -> None:
-    """Void the intent record of a move attempt that raised in this process before its rename.
+    """Void the intent record of a move attempt that raised in this process and never landed.
 
-    The page's before bytes at its old path prove that the move never committed, so the next
-    attempt or `resume` runs the step again from fresh reads.
+    The next attempt or `resume` runs the step again from fresh reads (`_links_move_placement`).
     """
     try:
         intent = store.rename_intent(run_identity, operation_identity)
-        if intent is not None and _held_digest(vault_root, str(intent["old_path"])) == intent["before_hash"]:
+        if intent is not None and _links_move_placement(vault_root, intent).state == _LINKS_UNLANDED:
             store.void_rename_intent(run_identity, operation_identity)
     except (CurationError, OSError):
         log.warning("could not void the intent record of %s", operation_identity, exc_info=True)
@@ -6095,9 +6179,9 @@ def _settle_unlanded_links_move(
 
     A store-mode move publishes its witness file before the store transaction that lands the page
     and its links, so a process that ends between the two leaves the witness while the store holds
-    the page at its old path. The old path decides (D9): holding the intent's before bytes, the
-    move never committed. With `settle`, the witness is moved aside and the intent voided, so the
-    step runs again from fresh reads.
+    the page at its old path. The intent record decides (`_links_move_placement`): a move that
+    never landed never committed, whatever was saved to its page since. With `settle`, the witness
+    is moved aside and the intent voided, so the step runs again from fresh reads.
     """
     if not _evidence_path(store, run_identity, operation_identity).exists():
         return False
@@ -6105,11 +6189,7 @@ def _settle_unlanded_links_move(
         intent = store.rename_intent(run_identity, operation_identity)
     except CurationError:
         return False
-    if (
-        intent is None
-        or intent.get("version") != 2
-        or _held_digest(vault_root, str(intent["old_path"])) != intent["before_hash"]
-    ):
+    if intent is None or _links_move_placement(vault_root, intent).state != _LINKS_UNLANDED:
         return False
     if settle:
         store.set_aside_witness(run_identity, operation_identity)
@@ -6188,20 +6268,31 @@ def _store_audited_move(vault_root: Path, old: str, new: str) -> bool:
 
 
 def _finish_links(
-    vault_root: Path, intent: Mapping[str, Any], *, spans: Mapping[str, str], undo: bool
+    vault_root: Path,
+    intent: Mapping[str, Any],
+    *,
+    spans: Mapping[str, str],
+    undo: bool,
+    moved_text: str | None,
 ) -> tuple[list[PlannedWrite], dict[str, str], list[str]]:
     """Finish the link rewrites of a move whose rename landed, from each page's current bytes (R6).
 
     A page that still holds the bytes the step read gets the recorded regions by position, and
-    keeps them only when that gives the bytes the step planned. Any other page has changed: an
-    ordinary one gets each recorded region found exactly once, and every live link to the old path
-    follows the move; an ordinary page that started linking the old path is rewritten as well. An
-    append-only page that changed gets only the live link rewrite, and only when it still matches
-    its approved span digest (`spans`); the undo of a move approves no such rewrite. Every other
-    append-only page is left and reported. It returns the writes, the hash each linking page will
-    hold, and the pages it left.
+    keeps them only when that gives the bytes the step planned. Every other page the caller sees,
+    a page that started linking the old path included, is decided as the move leaf decides it at
+    step time, by its own classification (`move_file.plan_inbound_rewrites`, where a generated
+    index is an ordinary page) and admission (`move_file.rewrite_admission`, under
+    `connector_boundary.effect_admission`): a page that may not learn the moved page's new name
+    (`moved_text`) or that the caller may not write keeps its link, which resolves through the
+    moved page's lineage, and is reported. An ordinary page that changed gets each recorded region
+    found exactly once before its live links follow the move. An append-only page is rewritten
+    only when the rewrite still matches its approved span digest (`spans`); the undo of a move
+    approves no such rewrite. A page the caller cannot see is never read, counted, written or
+    named. It returns the writes, the hash each linking page will hold, and the pages it left.
     """
-    from . import relocation_step, semantic_writes
+    from . import move_file as move_module
+    from . import relocation_step
+    from .governance import connector_boundary
 
     root = Path(vault_root)
     old, new = str(intent["old_path"]), str(intent["new_path"])
@@ -6212,48 +6303,86 @@ def _finish_links(
     # A page the caller cannot see is not one its move rewrites, as the leaf left it out.
     visible = _referrer_visibility(root)
     found = {path for path in relocation_step.inbound_paths(root, old) or () if visible(path)}
-    for path in sorted((set(rows) | found) - {old, new}):
-        row = rows.get(path)
-        if row is None and in_append_only_tree(path) is not None:
-            left.append(path)
-            continue
+    texts: dict[str, str] = {}
+
+    def read(rel: str) -> tuple[str, PathGuard] | None:
         try:
-            text, guard = read_guarded_text(root, root / path)
+            text, guard = read_guarded_text(root, root / rel)
         except FileNotFoundError:
-            continue
+            return None
         except (OSError, UnicodeDecodeError, PathGuardError) as error:
             raise _error(
                 "CURATION_RETRYABLE_FAILURE",
-                f"the linking page {path} cannot be read ({type(error).__name__}), so the stopped "
+                f"the linking page {rel} cannot be read ({type(error).__name__}), so the stopped "
                 "move cannot finish its links; make it readable and resume",
             ) from error
+        texts[rel] = text
+        return text, guard
+
+    rest: dict[str, tuple[str, PathGuard]] = {}
+    for path in sorted((set(rows) | found) - {old, new}):
+        held = read(path)
+        if held is None:
+            continue
+        text, guard = held
+        row = rows.get(path)
         digest = text_content_hash(text)
-        updated: str | None = None
         if row is not None and digest == row["after_hash"]:
-            updated = text
-        elif row is not None and digest == row["before_hash"]:
+            hashes[path] = digest
+            continue
+        if row is not None and digest == row["before_hash"]:
             with suppress(ValueError):
                 advanced = relocation_step.advance(text, row["regions"])
                 if text_content_hash(advanced) == row["after_hash"]:
-                    updated = advanced
-        if updated is None and in_append_only_tree(path) is not None:
-            rewritten = semantic_writes.rewrite_wikilinks_for_move(text, old, new)[0]
-            approved = spans.get(path)
-            if undo or approved is None or relocation_step.span_digest(
-                path, relocation_step.span_pairs(text, old, new)
-            ) != approved:
-                left.append(path)
-                continue
-            updated = rewritten
-        elif updated is None:
-            updated = text
-            if row is not None:
-                updated = relocation_step.restore(text, row["regions"], forward=True)[0]
-            updated = semantic_writes.rewrite_wikilinks_for_move(updated, old, new)[0]
-        hashes[path] = text_content_hash(updated)
-        if updated != text:
-            writes.append(PlannedWrite(path=root / path, content=updated, guard=guard))
-    return writes, hashes, left
+                    hashes[path] = row["after_hash"]
+                    writes.append(PlannedWrite(path=root / path, content=advanced, guard=guard))
+                    continue
+        rest[path] = held
+
+    def read_text(_root: Path, absolute: Path) -> tuple[str, PathGuard]:
+        # The leaf plans from the bytes this pass read, so each guard binds them.
+        for base in (root, root.resolve()):
+            with suppress(ValueError):
+                held = rest.get(Path(absolute).relative_to(base).as_posix())
+                if held is not None:
+                    return held
+        raise FileNotFoundError(str(absolute))
+
+    def restore_link_forms(rel: str, text: str) -> str:
+        # An ordinary page the step wrote gets each recorded region found exactly once first.
+        row = rows.get(rel)
+        if row is None or row.get("append_only"):
+            return text
+        return relocation_step.restore(text, row["regions"], forward=True)[0]
+
+    writable = connector_boundary.effect_admission(root)
+    plans = move_module.plan_inbound_rewrites(
+        root, old, new, [], moved_text=moved_text, named_in=sorted(rest), undo=undo,
+        read_text=read_text, restore_link_forms=restore_link_forms, pointer_record_revert=False,
+    ) if rest else []
+    for item in plans:
+        text, guard = rest[item.path]
+        admitted = move_module.rewrite_admission(item, writable)
+        if admitted == move_module.REWRITE_UNCHANGED:
+            if item.kept:
+                left.append(item.path)
+            hashes[item.path] = text_content_hash(text)
+            continue
+        if admitted != move_module.REWRITE_WRITTEN or (
+            item.append_only
+            and (
+                undo
+                or not relocation_step.append_only_approved(
+                    item, text, old=old, new=new, expected=spans.get(item.path)
+                )
+            )
+        ):
+            left.append(item.path)
+            hashes[item.path] = text_content_hash(text)
+            continue
+        hashes[item.path] = text_content_hash(item.content)
+        writes.append(PlannedWrite(path=root / item.path, content=item.content, guard=guard))
+    return writes, hashes, sorted(set(left))
 
 
 def _links_move_transform(
@@ -6281,42 +6410,114 @@ def _links_move_transform(
 
 
 def _adopt_links_move(
-    vault_root: Path, step: Mapping[str, Any], intent: Mapping[str, Any], writes: Sequence[PlannedWrite]
+    vault_root: Path,
+    step: Mapping[str, Any],
+    intent: Mapping[str, Any],
+    writes: Sequence[PlannedWrite],
+    *,
+    source_hash: str | None = None,
+    transform: Callable[[str], str] | None = None,
 ) -> None:
-    """Commit what a cut move's batch would have: the moved page's own transform and its links."""
+    """Commit what a cut move's batch would have: the moved page's own transform and its links.
+
+    A page saved at its new path since the rename is adopted from the bytes it holds now
+    (`source_hash`), with `transform` alone deciding them (`_saved_page_transform`).
+    """
     from . import move_file as move_module
 
-    transform, extra, undo = _links_move_transform(vault_root, step, intent)
+    own, extra, undo = _links_move_transform(vault_root, step, intent)
     move_module.adopt_move(
         vault_root,
         old_path=str(intent["old_path"]),
         new_path=str(intent["new_path"]),
-        source_hash=str(intent["before_hash"]),
-        content_transform=transform,
+        source_hash=source_hash or str(intent["before_hash"]),
+        content_transform=transform or own,
         extra_writes=(*extra, *writes),
-        exact_content=undo,
+        exact_content=undo or transform is not None,
     )
 
 
 def _moved_page_writes(
-    vault_root: Path, step: Mapping[str, Any], intent: Mapping[str, Any], source: str
+    vault_root: Path,
+    step: Mapping[str, Any],
+    intent: Mapping[str, Any],
+    source: str,
+    *,
+    source_hash: str | None = None,
+    transform: Callable[[str], str] | None = None,
 ) -> list[PlannedWrite]:
     """The moved page's own transform as plain writes, for a cut move whose old path now holds a
-    new page: the move cannot be adopted there, and that page is left alone (D9)."""
+    new page: the move cannot be adopted there, and that page is left alone (D9).
+
+    The write is guarded by the bytes the page holds now (`source_hash`, the intent's before bytes
+    by default); a page saved since gets `transform` (`_saved_page_transform`).
+    """
     from . import move_file as move_module
 
     old, new = str(intent["old_path"]), str(intent["new_path"])
-    transform, extra, undo = _links_move_transform(vault_root, step, intent)
-    if not undo:
-        transform = move_module._compose_transforms(  # noqa: SLF001
-            transform, move_module._lineage_transform(old, new, None, False)  # noqa: SLF001
-        )
+    own, extra, undo = _links_move_transform(vault_root, step, intent)
+    if transform is None:
+        transform = own
+        if not undo:
+            transform = move_module._compose_transforms(  # noqa: SLF001
+                transform, move_module._lineage_transform(old, new, None, False)  # noqa: SLF001
+            )
     return [
         PlannedWrite(
-            path=Path(vault_root) / new, content=transform(source), expected_hash=str(intent["before_hash"])
+            path=Path(vault_root) / new,
+            content=transform(source),
+            expected_hash=source_hash or str(intent["before_hash"]),
         ),
         *extra,
     ]
+
+
+def _saved_page_transform(
+    vault_root: Path, step: Mapping[str, Any], intent: Mapping[str, Any]
+) -> Callable[[str], str]:
+    """The moved page's own transform for a cut move whose page was saved at its new path since
+    its rename (D9).
+
+    The save is kept. Each `fields` entry goes from what the step found to what it wrote only while
+    the page still holds what the step found, so a save that changed the field keeps its value. The
+    page's own links follow the move. Its lineage records the move, or loses the entry an undo
+    takes back, unless its newest entry already says so.
+    """
+    from . import move_file as move_module
+    from . import page_lineage, semantic_writes
+
+    root = Path(vault_root)
+    old, new = str(intent["old_path"]), str(intent["new_path"])
+    undo = step["kind"] != "move"
+    # `_field_patch_transform` puts a field back to `before` while it holds `after`: swapped, it
+    # changes a field to what the step wrote while it holds what the step found.
+    fields = {
+        str(name): {"before": values["after"], "after": values["before"]}
+        for name, values in (intent.get("fields") or {}).items()
+    }
+    patch = _field_patch_transform(root, new, fields) if fields else None
+
+    def transform(text: str) -> str:
+        if patch is not None:
+            text = patch(text)
+        text = semantic_writes.rewrite_wikilinks_for_move(text, old, new)[0]
+        front, block = page_lineage.read_front(text)
+        latest = page_lineage.latest_entry(front) if block else None
+        named = page_lineage.entry_path(latest) if latest is not None else None
+        try:
+            if undo:
+                return page_lineage.remove_latest(text, new) if named == new else text
+            return text if named == old else page_lineage.append_entry(text, old)
+        except page_lineage.LineageError as error:
+            raise move_module.MoveFileError(error.code, error.reason) from error
+
+    return transform
+
+
+#: A guard that failed while a stopped move finished: another session saved a page it writes.
+_RECOVERY_GUARD_CODES: Final[frozenset[str]] = frozenset(
+    {"SOURCE_CHANGED", "PATH_GUARD_CHANGED", "PATH_GUARD_CONTENT"}
+)
 
 
 def _recover_links_move(
@@ -6334,18 +6535,19 @@ def _recover_links_move(
 ) -> dict[str, Any] | None:
     """Decide from its intent record where a stopped move that rewrites its own links stands (D9).
 
-    The old path alone decides. Holding the intent's before bytes, the move never committed: the
-    intent is voided and None says to run the step again. The rename landed only when the old path
-    lacks those bytes and the new path holds one of the intent's hashes or the moved page's identity
-    (and, in a store-mode vault, the store's trail records the move). A store-mode move committed
-    everything, so its witness is recorded. A file-mode move finishes its link rewrites from current
-    bytes, and the moved page's own transform only while the page holds the intent's before bytes;
-    a page someone changed since keeps its bytes and the receipt names it. Any other state raises
+    `_links_move_placement` decides. A move that never landed has its intent voided, and None says
+    to run the step again from fresh reads. A page that the rule cannot read holds the step until
+    it is repaired. A store-mode move that landed committed the page and every link in one
+    transaction, so its witness is recorded. A file-mode move finishes its link rewrites from
+    current bytes, and the moved page's own transform (its lineage, its `fields` patch and its own
+    links) from the bytes the page holds, under a guard on them: a page saved since keeps the save
+    (`_saved_page_transform`). A guard that keeps failing holds the step `pending`
+    (`RELOCATE_MOVE_UNFINISHED`, which never counts toward the pending limit), so the step is never
+    recorded committed without the page's lineage. Any other state raises
     `CURATION_OUTCOME_UNCERTAIN` and writes nothing.
     """
     from . import curation_witness, relocation_step
     from . import move_file as move_module
-    from .vault_store import targets as store_targets
 
     root = Path(vault_root)
 
@@ -6355,37 +6557,7 @@ def _recover_links_move(
         )
         raise _error("CURATION_OUTCOME_UNCERTAIN", reason)
 
-    if intent.get("version") != 2:
-        uncertain("the move's intent record is not one that this step writes")
-    old, new = str(intent["old_path"]), str(intent["new_path"])
-    before, after = str(intent["before_hash"]), str(intent["after_hash"])
-    if _held_digest(root, old) == before:
-        store.void_rename_intent(run_identity, operation_identity)
-        return None
-    at_new = _held_digest(root, new)
-    text: str | None = None
-    if at_new is not None:
-        # The page at the new path is read for its `exomem_id`. One that is not text or that fails
-        # its path guard pauses the step until it is repaired, as the step's own read does (R5).
-        try:
-            text = read_guarded_text(root, root / new)[0]
-        except FileNotFoundError:
-            text = None
-        except (OSError, UnicodeDecodeError, PathGuardError) as error:
-            relocation_step.hold_unreadable(
-                new, error, shown=_referrer_visibility(root)(new), code="RELOCATE_PAGE_UNREADABLE",
-                what="the moved page",
-            )
-    identity = intent.get("exomem_id")
-    same_page = at_new in {before, after} or (
-        identity is not None and relocation_step.page_identity(text) == identity
-    )
-    stored = store_targets.owns_any(root, files=(old, new))
-    if not same_page or (stored and not _store_audited_move(root, old, new)):
-        uncertain(
-            f"the move of {old!r} to {new!r} stopped, and neither path holds the page as the move "
-            f"left it, so no link was written; put the page back at {old!r} or {new!r} and resume"
-        )
+    old, new = str(intent.get("old_path")), str(intent.get("new_path"))
     witness = canonical_json(
         _witness_payload(
             run_identity=run_identity,
@@ -6398,54 +6570,101 @@ def _recover_links_move(
         )
     )
     evidence_path = _evidence_path(store, run_identity, operation_identity)
-    runtime: dict[str, Any] = {"intent": intent, "finishing": True, "finished": {new: at_new or after}}
-    kept = [] if at_new in {before, after} else [new]
-    left: list[str] = []
-    if stored:
-        # One store transaction committed the page and every link: the witness names its bytes.
-        rendered = _finalize_links_move(root, runtime, [], witness, {new: after})
-        store.create_evidence(run_identity, operation_identity, json.loads(str(rendered)))
-    else:
-        writes, hashes, left = _finish_links(
-            root, intent, spans=binding["prepared"].get("spans") or {}, undo=step["kind"] != "move"
-        )
-        runtime["finished"] = {**runtime["finished"], **hashes}
-        adopt = at_new == before
-        if adopt and not _guarded_absent(root, old):
-            # A new page took the old path after the rename, as a viewer creates one from a
-            # dangling link. It stays; the moved page's own transform lands as plain writes.
-            if text is None:
-                raise _error(
-                    "CURATION_RETRYABLE_FAILURE",
-                    f"the moved page {new} cannot be read, so the stopped move cannot finish; "
-                    "make it readable and resume",
-                )
-            adopt = False
-            writes = [*_moved_page_writes(root, step, intent, str(text)), *writes]
-        runtime["adopt"] = adopt
-        if writes or adopt:
-            with curation_witness.atomic_witness(
-                root,
-                evidence_path,
-                witness,
-                finalize=lambda planned, content, landed: _finalize_links_move(
-                    root, runtime, planned, content, landed
-                ),
-            ) as pending:
-                try:
+    undo = step["kind"] != "move"
+    for _attempt in range(relocation_step.GUARD_RETRIES + 1):
+        placement = _links_move_placement(root, intent)
+        if placement.state == _LINKS_UNLANDED:
+            store.void_rename_intent(run_identity, operation_identity)
+            return None
+        if placement.state == _LINKS_HELD:
+            # A page that is not text or that fails its path guard pauses the step until it is
+            # repaired, as the step's own read does (R5).
+            held = str(placement.held)
+            relocation_step.hold_unreadable(
+                held, placement.error or OSError(), shown=_referrer_visibility(root)(held),
+                code="RELOCATE_PAGE_UNREADABLE", what="the moved page",
+            )
+        if placement.state != _LINKS_LANDED:
+            uncertain(placement.reason)
+        before, after = str(intent["before_hash"]), str(intent["after_hash"])
+        at_new, text = placement.at_new, placement.text
+        runtime: dict[str, Any] = {"intent": intent, "finishing": True, "finished": {new: at_new or after}}
+        kept: list[str] = []
+        left: list[str] = []
+        if placement.stored:
+            # One store transaction committed the page and every link: the witness names its bytes.
+            rendered = _finalize_links_move(root, runtime, [], witness, {new: after})
+            store.create_evidence(run_identity, operation_identity, json.loads(str(rendered)))
+            break
+        try:
+            saved = at_new not in {before, after}
+            transform = _saved_page_transform(root, step, intent) if saved else None
+            # The bytes the moved page will hold decide which linking pages may learn its new name.
+            moved_text = text
+            if transform is not None and text is not None:
+                moved_text = transform(text)
+                landed = relocation_step.field_states(moved_text, intent.get("fields") or ())
+                if any(landed[name] != values["after"] for name, values in (intent.get("fields") or {}).items()):
+                    # A save changed a field the move patches: it keeps the saved value.
+                    kept = [new]
+            elif at_new == before and text is not None:
+                moved_text = _links_move_transform(root, step, intent)[0](text)
+            writes, hashes, left = _finish_links(
+                root, intent, spans=binding["prepared"].get("spans") or {}, undo=undo,
+                moved_text=moved_text,
+            )
+            runtime["finished"] = {**runtime["finished"], **hashes}
+            adopt = at_new != after
+            if adopt and not _guarded_absent(root, old):
+                # A new page took the old path after the rename, as a viewer creates one from a
+                # dangling link. It stays; the moved page's own transform lands as plain writes.
+                if text is None:
+                    raise _error(
+                        "CURATION_RETRYABLE_FAILURE",
+                        f"the moved page {new} cannot be read, so the stopped move cannot finish; "
+                        "make it readable and resume",
+                    )
+                adopt = False
+                writes = [
+                    *_moved_page_writes(
+                        root, step, intent, str(text), source_hash=at_new, transform=transform
+                    ),
+                    *writes,
+                ]
+            runtime["adopt"] = adopt
+            if writes or adopt:
+                with curation_witness.atomic_witness(
+                    root,
+                    evidence_path,
+                    witness,
+                    finalize=functools.partial(_finalize_links_move, root, runtime),
+                ) as pending:
                     if adopt:
-                        _adopt_links_move(root, step, intent, writes)
+                        _adopt_links_move(
+                            root, step, intent, writes, source_hash=at_new, transform=transform
+                        )
                     else:
                         batch_atomic_write(writes, vault_root=root)
-                except move_module.MoveFileError as error:
-                    raise _move_refusal(error.code, error.reason, error.diagnostics) from error
-                if not pending.consumed:
-                    raise _error(
-                        "CURATION_OUTCOME_UNCERTAIN", "the finished move did not commit its witness"
-                    )
-        else:
-            rendered = _finalize_links_move(root, runtime, [], witness, {})
-            store.create_evidence(run_identity, operation_identity, json.loads(str(rendered)))
+                    if not pending.consumed:
+                        raise _error(
+                            "CURATION_OUTCOME_UNCERTAIN", "the finished move did not commit its witness"
+                        )
+            else:
+                rendered = _finalize_links_move(root, runtime, [], witness, {})
+                store.create_evidence(run_identity, operation_identity, json.loads(str(rendered)))
+            break
+        except (PathGuardError, ContentHashMismatchError) as error:
+            # Another session saved a page this pass writes, after the pass read it: read again.
+            log.info("a stopped move's finish met a save: %s", type(error).__name__)
+        except move_module.MoveFileError as error:
+            if error.code not in _RECOVERY_GUARD_CODES:
+                raise _move_refusal(error.code, error.reason, error.diagnostics) from error
+    else:
+        raise relocation_step.StepPending(
+            "RELOCATE_MOVE_UNFINISHED",
+            "another session kept saving a page that the moved page's step finishes, so the move "
+            "is not finished yet and nothing of the save was lost; resume finishes it",
+        )
     if _guarded_absent(root, old):
         _forget_old_path(root, binding)
     validated = _validate_witness(
@@ -6512,42 +6731,35 @@ def _checked_effect(
     return effect
 
 
-def _finalize_field_edit(
-    vault_root: Path,
-    step: Mapping[str, Any],
-    binding: Mapping[str, Any],
-    runtime: dict[str, Any],
-    writes: list[Any],
-    content: str,
-    landed: Mapping[str, str] | None,
-) -> str | None:
-    """`_finalize_witness_batch` for an edit bound to its field, keeping the bytes it writes."""
-    target = (Path(vault_root) / str(binding["path"])).absolute()
-    for write in writes:
-        if isinstance(getattr(write, "content", None), str) and Path(write.path).absolute() == target:
-            runtime["written"] = write.content
-    return _finalize_witness_batch(vault_root, step, binding, writes, content, landed)
+def _sealed_field_after(step: Mapping[str, Any], binding: Mapping[str, Any]) -> dict[str, Any]:
+    """The state an edit bound to its field leaves the field in, from the step's sealed operation.
 
-
-def _field_after(
-    vault_root: Path, binding: Mapping[str, Any], written: str | None, witness: Mapping[str, Any]
-) -> dict[str, Any]:
-    """The patched field's state in the bytes an edit wrote, as its witness names them.
-
-    A step that stopped before it kept those bytes reads the page, while it still holds them.
+    The edit writes the sealed value, or removes the field (`unset`), so its after state never
+    depends on bytes read later, which another session may have saved since.
     """
     from . import relocation_step
 
     name = str(binding["prepared"]["field_bound"]["field"])
-    landed = str(witness["after"][0].get("content_hash"))
-    if written is None:
-        with suppress(CurationError):
-            text, digest = _guarded_text(vault_root, str(binding["path"]), stale=True)
-            if digest == landed:
-                written = text
-    if written is None or text_content_hash(written) != landed:
-        return {}
-    return {"after": relocation_step.field_states(written, [name])[name], "after_hash": landed}
+    args = step["args"]
+    if args.get("unset") is True:
+        return relocation_step.field_state({}, name)
+    return relocation_step.field_state({name: args["operation"]["value"]}, name)
+
+
+def _field_after(
+    step: Mapping[str, Any], binding: Mapping[str, Any], witness: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The patched field's state after an edit, and the hash of the bytes its witness names.
+
+    The state comes from the step's sealed operation (`_sealed_field_after`), never from the page
+    read again, so a step that stopped after its commit and a page saved since it record the
+    same values, and the edit's undo is derived from them.
+    """
+    landed = witness["after"][0].get("content_hash")
+    return {
+        "after": _sealed_field_after(step, binding),
+        **({"after_hash": landed} if isinstance(landed, str) else {}),
+    }
 
 
 def _recorded_field_text(
@@ -6619,26 +6831,34 @@ def _checked_receipt(
 
 
 def _pending_since(state: Mapping[str, Any], step_id: str) -> tuple[float, Mapping[str, Any]] | None:
-    """Seconds since a retryable cause first held this step, with its latest `pending` receipt.
+    """Seconds since the step's current cause first held it, with its latest `pending` receipt.
 
-    A pause for a repair elsewhere in the vault (`repair`) never counts.
+    The current cause is the latest `pending` receipt's code, and its clock starts at the first of
+    the step's latest `pending` receipts in a row with that code: another cause before them starts
+    its own clock. A pause for a repair elsewhere in the vault (`repair`) never counts.
     """
     from . import relocation_step
 
-    held = [
-        receipt
-        for receipt in state.get("receipts") or ()
-        if receipt.get("step_id") == step_id
-        and receipt.get("outcome") == relocation_step.PENDING
-        and "repair" not in receipt
-    ]
+    held = sorted(
+        (
+            receipt
+            for receipt in state.get("receipts") or ()
+            if receipt.get("step_id") == step_id
+            and receipt.get("outcome") == relocation_step.PENDING
+            and "repair" not in receipt
+        ),
+        key=lambda receipt: int(receipt["attempt"]),
+    )
     if not held:
         return None
-    first = min(
-        dt.datetime.fromisoformat(str(receipt["stopped_at"]).replace("Z", "+00:00")) for receipt in held
-    )
-    latest = max(held, key=lambda receipt: int(receipt["attempt"]))
-    return (dt.datetime.now(dt.UTC) - first).total_seconds(), latest
+    latest = held[-1]
+    first = latest
+    for receipt in reversed(held):
+        if receipt.get("error_code") != latest.get("error_code"):
+            break
+        first = receipt
+    started = dt.datetime.fromisoformat(str(first["stopped_at"]).replace("Z", "+00:00"))
+    return (dt.datetime.now(dt.UTC) - started).total_seconds(), latest
 
 
 def _census_stop(root: Path, error: Any) -> tuple[str, str, str, Sequence[str], str | None]:
@@ -6728,13 +6948,19 @@ def _forward_rows(
 ) -> dict[str, Mapping[str, Any]]:
     """The forward move's intent rows by page, which its undo reads when it runs (R3).
 
-    A record that cannot be read refuses the undo's step alone (`refused-kept`): without it the
-    undo cannot put the move's link forms back.
+    A record that cannot be read, at the proposal (`unread`) or now, refuses the undo's step alone
+    (`refused-kept`): without it the undo cannot put the move's link forms back.
     """
     from . import relocation_step
 
     try:
-        intent = CurationStore(root).rename_intent(run_identity, str(material.get("forward_operation")))
+        # An undo proposed while the record could not be read names no page and no field, so it
+        # is refused when it runs even if the record reads again by then.
+        intent = (
+            None
+            if material.get("unread") is True
+            else CurationStore(root).rename_intent(run_identity, str(material.get("forward_operation")))
+        )
     except CurationError:
         intent = None
     if not isinstance(intent, Mapping) or intent.get("version") != 2 or not isinstance(intent.get("pages"), list):
@@ -6925,8 +7151,29 @@ def _checked_step(
             )
 
     def finish(
-        outcome: str, code: str, reason: str, pages: Sequence[str] = (), repair: str | None = None
+        outcome: str,
+        code: str,
+        reason: str,
+        pages: Sequence[str] = (),
+        repair: str | None = None,
+        *,
+        counts: bool = True,
     ) -> dict[str, Any]:
+        if outcome == relocation_step.PENDING and repair is None and counts:
+            # A cause that held the step since the pending limit, and still holds it at this
+            # attempt, refuses the step; a cause that cleared never does, and another cause starts
+            # its own clock (`_pending_since`).
+            held = _pending_since(reconstructed, step["step_id"])
+            if (
+                held is not None
+                and held[0] >= relocation_step.PENDING_LIMIT_SECONDS
+                and str(held[1].get("error_code")) == code
+            ):
+                outcome = relocation_step.REFUSED_KEPT
+                reason = (
+                    f"{reason} (still so {relocation_step.PENDING_LIMIT_SECONDS // 60} minutes "
+                    "after it first held the step)"
+                )
         settle()
         receipt = _checked_receipt(
             store, run_identity, ordinal=ordinal, step=step, operation_identity=operation_identity,
@@ -6953,6 +7200,22 @@ def _checked_step(
             compensation=compensation,
         )
 
+    def recover(intent: Mapping[str, Any]) -> dict[str, Any] | None:
+        # Where a stopped move stands, by its intent record (`_recover_links_move`). A page it
+        # cannot read (R5) or a save it keeps meeting holds the step: the intent stays, and the
+        # step decides again from it. That pause never counts toward the pending limit, so a move
+        # that landed is never refused.
+        try:
+            return _recover_links_move(
+                vault_root, store, run_identity, plan_identity=plan_identity, ordinal=ordinal,
+                step=step, binding=binding, operation_identity=operation_identity,
+                intent=intent, compensation=compensation,
+            )
+        except relocation_step.StepPending as hold:
+            return finish(
+                relocation_step.PENDING, hold.code, hold.reason, repair=hold.repair, counts=False
+            )
+
     if links:
         try:
             intent = store.rename_intent(run_identity, operation_identity)
@@ -6966,16 +7229,7 @@ def _checked_step(
         if intent is not None:
             if scoped:
                 return under_boundary()
-            try:
-                recovered = _recover_links_move(
-                    vault_root, store, run_identity, plan_identity=plan_identity, ordinal=ordinal,
-                    step=step, binding=binding, operation_identity=operation_identity,
-                    intent=intent, compensation=compensation,
-                )
-            except relocation_step.StepPending as hold:
-                # The page at the new path cannot be read (R5): the intent stays, and the step
-                # decides again from it once the page is repaired.
-                return finish(relocation_step.PENDING, hold.code, hold.reason, repair=hold.repair)
+            recovered = recover(intent)
             if recovered is not None:
                 return recovered
     if refused:
@@ -6994,15 +7248,6 @@ def _checked_step(
             operation_identity=operation_identity, code=blockers[0]["code"], retryable=False,
         )
         raise _error(blockers[0]["code"], blockers[0]["reason"])
-    held = _pending_since(reconstructed, step["step_id"])
-    if held is not None and held[0] >= relocation_step.PENDING_LIMIT_SECONDS:
-        latest = held[1]
-        return finish(
-            relocation_step.REFUSED_KEPT,
-            str(latest["error_code"]),
-            f"{latest['reason']} (still so {relocation_step.PENDING_LIMIT_SECONDS // 60} minutes "
-            "after it first held the step)",
-        )
     store.write_state(
         run_identity,
         {
@@ -7040,7 +7285,7 @@ def _checked_step(
                     vault_root, step, binding, reads, runtime
                 )
                 finalize = functools.partial(
-                    _finalize_field_edit, vault_root, runtime_step, execution_binding, runtime
+                    _finalize_witness_batch, vault_root, runtime_step, execution_binding
                 )
             with curation_witness.atomic_witness(
                 vault_root, evidence_path, canonical_json(witness), finalize=finalize
@@ -7071,8 +7316,50 @@ def _checked_step(
                 _void_links_intent(vault_root, store, run_identity, operation_identity)
             return finish(relocation_step.PENDING, hold.code, hold.reason, repair=hold.repair)
         except Exception as error:
-            if (pending is not None and pending.consumed) or evidence_path.exists():
-                # The batch committed the witness: the step committed, whatever raised after it.
+            witnessed = (pending is not None and pending.consumed) or evidence_path.exists()
+            placement: _LinksPlacement | None = None
+            if links:
+                # The intent record decides where a move that raised stands, by the rule `resume`
+                # uses (`_links_move_placement`).
+                try:
+                    raised_intent = store.rename_intent(run_identity, operation_identity)
+                except CurationError:
+                    settle()
+                    _record_blocked_state(
+                        store, run_identity, operation_identity=operation_identity, step_id=step["step_id"]
+                    )
+                    raise
+                if raised_intent is not None:
+                    placement = _links_move_placement(root, raised_intent)
+                    if placement.state == _LINKS_UNLANDED:
+                        # The move never landed: a witness that a rollback left proves nothing,
+                        # and the step runs again from fresh reads, as the error below says.
+                        if witnessed:
+                            store.set_aside_witness(run_identity, operation_identity)
+                        store.void_rename_intent(run_identity, operation_identity)
+                        witnessed = False
+                    elif not (witnessed and placement.stored and placement.state == _LINKS_LANDED):
+                        # The rename stands: the step finishes from the vault as it is now. A file-mode
+                        # batch that raised may have rolled back some link writes, so its witness
+                        # is set aside, never recorded as a commit with links unfinished.
+                        settle()
+                        if witnessed:
+                            store.set_aside_witness(run_identity, operation_identity)
+                        recovered = recover(raised_intent)
+                        if recovered is not None:
+                            return recovered
+                        witnessed = False
+                elif witnessed:
+                    settle()
+                    _record_blocked_state(
+                        store, run_identity, operation_identity=operation_identity, step_id=step["step_id"]
+                    )
+                    raise _error(
+                        "CURATION_OUTCOME_UNCERTAIN", "the move's witness stands without its intent record"
+                    ) from error
+            if witnessed:
+                # The batch committed the witness: the step committed, whatever raised after it. A
+                # store-mode move committed its page and links in that one transaction.
                 settle()
                 committed_witness = _validated_operation_witness(
                     store, run_identity, plan_identity=plan_identity, ordinal=ordinal, step=step,
@@ -7081,8 +7368,10 @@ def _checked_step(
                 )
                 if committed_witness is None:
                     raise
-                if not links:
-                    runtime.update(_field_after(root, binding, runtime.get("written"), committed_witness))
+                if links:
+                    runtime["intent"] = raised_intent
+                else:
+                    runtime.update(_field_after(step, binding, committed_witness))
                 recovered = _recover_committed_witness(
                     store, run_identity, ordinal=ordinal, step=step,
                     operation_identity=operation_identity, witness=committed_witness,
@@ -7090,20 +7379,6 @@ def _checked_step(
                 )
                 recovered["step"]["path"] = str(_checked_effect(step, binding, runtime, {})["path"])
                 return recovered
-            if links:
-                _void_links_intent(vault_root, store, run_identity, operation_identity)
-                if store.rename_intent(run_identity, operation_identity) is not None:
-                    # The page is not where an unrenamed move leaves it: `resume` decides from the
-                    # intent record where the step stands.
-                    settle()
-                    _record_blocked_state(
-                        store, run_identity, operation_identity=operation_identity, step_id=step["step_id"]
-                    )
-                    raise _error(
-                        "CURATION_OUTCOME_UNCERTAIN",
-                        "the move stopped after its intent record and its page is not at its old "
-                        "path; resume decides where it stands",
-                    ) from error
             code = getattr(error, "code", None)
             # A census refusal, a busy vault and a retryable fault are what they are whatever else
             # the step saw, so they are decided first; none of them is a guard failure.
@@ -7190,7 +7465,7 @@ def _checked_step(
     )
     _fault_barrier("after-compensation-leaf-witness" if compensation else "after-leaf-witness")
     if not links:
-        runtime.update(_field_after(root, binding, runtime.get("written"), validated))
+        runtime.update(_field_after(step, binding, validated))
     runtime["unrestored"] = planned.unrestored
     effect = _checked_effect(step, binding, runtime, leaf_result)
     receipt = {
@@ -7305,7 +7580,7 @@ def _execute_step(
                 with suppress(CurationError):
                     known["intent"] = store.rename_intent(run_identity, operation_identity)
             else:
-                known = _field_after(root, binding, None, committed_witness)
+                known = _field_after(step, binding, committed_witness)
             recovered_effect = _checked_effect(step, binding, known, {})
         recovered = _recover_committed_witness(
             store,
@@ -8009,24 +8284,28 @@ def _relocation_outcome(
 def _residual_links(
     vault_root: Path, plan: Mapping[str, Any], moved: Sequence[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
-    """The pages that still link the old path of a page the run moved, by one inbound read each."""
+    """The pages that still link the old path of a page the run moved, by one inbound read for
+    every moved page (`relocation_step.inbound_paths_many`)."""
     from . import relocation_step
 
     plan_by_step = {
         str(step["step_id"]): binding
         for step, binding in zip(plan["steps"], plan["binding_manifest"], strict=True)
     }
+    olds = [
+        str(binding["path"])
+        for step in moved
+        if (binding := plan_by_step.get(str(step["step_id"]))) is not None and _links_move(binding)
+    ]
+    if not olds:
+        return []
+    found = relocation_step.inbound_paths_many(Path(vault_root), olds) or {}
     visible = _referrer_visibility(vault_root)
-    rows: list[dict[str, Any]] = []
-    for step in moved:
-        binding = plan_by_step.get(str(step["step_id"]))
-        if binding is None or not _links_move(binding):
-            continue
-        old = str(binding["path"])
-        found = relocation_step.inbound_paths(Path(vault_root), old)
-        for page in sorted(path for path in found or () if visible(path)):
-            rows.append({"path": page, "links": old})
-    return rows
+    return [
+        {"path": page, "links": old}
+        for old in olds
+        for page in sorted(path for path in found.get(old) or () if visible(path))
+    ]
 
 
 def _require_current_shape(plan: Mapping[str, Any]) -> None:
@@ -8093,16 +8372,83 @@ def _require_run_key(
             "this run was proposed under another view than this connection's, so this connection "
             "can neither see nor change it; propose the relocation again from this connection",
         )
-    who = plan.get("proposer") or {}
-    if who.get("connector"):
-        named = f"the connector {who['connector']!r} for the audience {who.get('audience')!r}"
-    else:
-        named = f"the {who.get('surface')} surface for the audience {who.get('audience')!r}"
     raise _error(
         "CURATION_RUN_OTHER_VIEW",
-        f"this run was proposed through {named}, under that view, so only a caller with that view "
-        "applies or resumes it; act on it there, or propose the relocation again here",
+        f"this run was proposed through {_proposer_named(plan)}, under that view, so only a caller "
+        "with that view applies or resumes it; act on it there, or propose the relocation again here",
     )
+
+
+def _proposer_named(plan: Mapping[str, Any]) -> str:
+    """Who proposed a keyed plan, for a caller that sees the whole vault alone."""
+    who = plan.get("proposer") or {}
+    if who.get("connector"):
+        return f"the connector {who['connector']!r} for the audience {who.get('audience')!r}"
+    return f"the {who.get('surface')} surface for the audience {who.get('audience')!r}"
+
+
+def _compensation_plan_ids(store: CurationStore, run_identity: str) -> list[str]:
+    """The undo plans proposed for a run; one at most, as `propose-compensation` seals."""
+    return [
+        record.relative_path
+        for record in store._artifact_records(store.compensation_root(run_identity), recursive=False)
+        if record.identity.kind == "directory" and _HEX64.fullmatch(record.relative_path)
+    ]
+
+
+def _existing_undo(
+    root: Path, forward_store: CurationStore, run_id: str, *, other_than: str | None = None
+) -> dict[str, Any] | None:
+    """The undo plan already proposed for a run, which proposing its undo again returns (B3).
+
+    A run has one undo plan, so a second proposal never seals another. It returns that plan to a
+    caller with the plan's own key, as `apply-compensation` admits, and refuses any other caller
+    with `CURATION_RUN_OTHER_VIEW`, naming who proposed it only to a caller that sees the whole
+    vault. A plan sealed without a key returns as it is.
+    """
+    from . import relocation_step
+    from .governance import egress
+
+    found = [identity for identity in _compensation_plan_ids(forward_store, run_id) if identity != other_than]
+    if not found:
+        return None
+    if len(found) > 1:
+        raise _error("CURATION_OUTCOME_UNCERTAIN", "this run already has more than one undo plan")
+    store = CompensationStore(root, run_id, found[0])
+    plan = store.load_plan(run_id)
+    sealed = plan.get("run_key")
+    if sealed is not None:
+        key = relocation_step.run_key(root)
+        if key is None:
+            raise _error("CURATION_VIEW_UNAVAILABLE", _VIEW_UNAVAILABLE)
+        if key != sealed:
+            raise _error(
+                "CURATION_RUN_OTHER_VIEW",
+                "an undo of this run is already proposed under another view, and a run has one "
+                "undo, so this connection cannot propose another; that undo is applied under the "
+                "view that proposed it"
+                if egress.caller_restricted(root)
+                else "an undo of this run is already proposed under another view, through "
+                f"{_proposer_named(plan)}, and a run has one undo, so no other is proposed; apply "
+                "that undo there",
+            )
+    identity, fingerprint = store.identities(run_id)
+    run = _sealed_run(
+        store,
+        run_id,
+        {
+            "version": 1,
+            "run_id": run_id,
+            "plan_id": identity,
+            "plan_fingerprint": fingerprint,
+            "forward_plan_id": plan.get("forward_plan_id"),
+            "phase": "proposed",
+            "active_step": None,
+        },
+    )
+    if plan.get("derived_by") is not None:
+        return {**run, "summary": derived_summary(plan)}
+    return {**run, "plan": plan}
 
 
 def apply(
@@ -8166,6 +8512,39 @@ def resume(vault_root: Path, *, run_id: str, plan_id: str) -> dict[str, Any]:
         )
 
 
+def _links_move_recovery(
+    vault_root: Path, store: CurationStore, run_identity: str, operation_identity: str
+) -> dict[str, Any] | None:
+    """What `status` says of a stopped move that rewrites its own links: the decision `resume`
+    takes from its intent record (`_links_move_placement`), or None when it has none.
+    """
+    try:
+        intent = store.rename_intent(run_identity, operation_identity)
+    except CurationError as error:
+        return {
+            "recovery": "blocked",
+            "next_action": None,
+            "error_code": error.code,
+            "needs_inspection": error.reason,
+        }
+    if intent is None:
+        return None
+    placement = _links_move_placement(vault_root, intent)
+    if placement.state == _LINKS_LANDED:
+        return {"recovery": "roll-forward-required", "next_action": "resume"}
+    if placement.state == _LINKS_UNLANDED:
+        return {"recovery": "retry-uncommitted", "next_action": "resume"}
+    if placement.state == _LINKS_HELD:
+        # `resume` names the page to repair, to a caller that sees it.
+        return {"recovery": "repair-required", "next_action": "resume"}
+    return {
+        "recovery": "blocked",
+        "next_action": None,
+        "error_code": "CURATION_OUTCOME_UNCERTAIN",
+        "needs_inspection": placement.reason,
+    }
+
+
 def status(vault_root: Path, *, run_id: str) -> dict[str, Any]:
     """Inspect recovery state without writing or repairing any artifact."""
     root = Path(vault_root)
@@ -8175,13 +8554,7 @@ def status(vault_root: Path, *, run_id: str) -> dict[str, Any]:
     forward_store.identities(run_id)
     store: CurationStore = forward_store
     compensation = False
-    compensation_root = forward_store.compensation_root(run_id)
-    candidates = [
-        record.relative_path
-        for record in forward_store._artifact_records(compensation_root, recursive=False)
-        if record.identity.kind == "directory"
-        and _HEX64.fullmatch(record.relative_path)
-    ]
+    candidates = _compensation_plan_ids(forward_store, run_id)
     if candidates:
         if len(candidates) > 1:
             return {
@@ -8215,6 +8588,15 @@ def status(vault_root: Path, *, run_id: str) -> dict[str, Any]:
             "error_code": str(projection.get("error_code") or "CURATION_OUTCOME_UNCERTAIN"),
             "recovery": "blocked",
         }
+        item = _next_step(plan, reconstructed)
+        if item is not None and _links_move(item[2]):
+            decided = _links_move_recovery(
+                root, store, run_id, operation_id(identity, item[0], item[1]["step_id"])
+            )
+            if decided is not None and decided["recovery"] == "blocked":
+                return {**blocked, "next_action": None, "needs_inspection": decided["needs_inspection"]}
+            if decided is not None:
+                return {**blocked, **decided}
         moved = _blocked_move(store, run_id, plan, reconstructed)
         if moved is None:
             return blocked
@@ -8253,6 +8635,22 @@ def status(vault_root: Path, *, run_id: str) -> dict[str, Any]:
     if next_item is not None:
         ordinal, step, binding, _refused = next_item
         operation_identity = operation_id(identity, ordinal, step["step_id"])
+        if _links_move(binding) and _settle_unlanded_links_move(
+            root, store, run_id, operation_identity, settle=False
+        ):
+            # A witness of a move that never landed: `resume` sets it aside and runs the step again.
+            return _compensation_phase(
+                {
+                    **reconstructed,
+                    "action": "status",
+                    "mutated": False,
+                    "phase": "executing",
+                    "recovery": "retry-uncommitted",
+                    "active_step": step["step_id"],
+                    "next_action": "resume",
+                },
+                compensation=compensation,
+            )
         try:
             committed_witness = _validated_operation_witness(
                 store,
@@ -8295,7 +8693,33 @@ def status(vault_root: Path, *, run_id: str) -> dict[str, Any]:
             binding = plan["binding_manifest"][ordinal]
             operation_identity = operation_id(identity, ordinal, step["step_id"])
             recovery = "retry-uncommitted"
-            if step["kind"] in _RENAME_STEP_KINDS:
+            decided = (
+                _links_move_recovery(root, store, run_id, operation_identity)
+                if _links_move(binding)
+                else None
+            )
+            if decided is not None and decided["recovery"] == "blocked":
+                return {
+                    **reconstructed,
+                    "action": "status",
+                    "mutated": False,
+                    "phase": "blocked",
+                    "error_code": decided["error_code"],
+                    "recovery": "blocked",
+                    "next_action": None,
+                    "needs_inspection": decided["needs_inspection"],
+                }
+            if decided is not None:
+                result = {
+                    **reconstructed,
+                    "action": "status",
+                    "mutated": False,
+                    "phase": "executing",
+                    **decided,
+                    "active_step": step["step_id"],
+                }
+                return _compensation_phase(result, compensation=compensation)
+            if step["kind"] in _RENAME_STEP_KINDS and not _links_move(binding):
                 # A move past its intent record resumes by its placement (`_recover_rename`).
                 try:
                     intent = store.rename_intent(run_id, operation_identity)
@@ -8776,9 +9200,12 @@ class CurationStore:
     def set_aside_witness(self, run_identity: str, operation_identity: str) -> None:
         """Move aside the witness of a step whose commit is known not to stand, keeping its bytes.
 
-        Only `_settle_unlanded_links_move` calls it: a store-mode move publishes its witness file
-        before the store transaction, and a process that ends between them leaves a witness of a
-        move that never committed. Nothing reads the evidence directory but by an exact name.
+        A move that rewrites its own links calls it in two cases. A store-mode move publishes its
+        witness file before the store transaction, and a process that ends between them leaves a
+        witness of a move that never committed (`_settle_unlanded_links_move`). A file-mode link
+        batch that raised after it wrote the witness may have rolled back some of its pages, so
+        the step finishes from the vault as it is and records its own witness (`_checked_step`).
+        Nothing reads the evidence directory but by an exact name.
         """
         path = _evidence_path(self, run_identity, operation_identity)
         self._assert_safe(path)
@@ -9282,11 +9709,13 @@ def _compensation_args(
     receipt: Mapping[str, Any],
     operation_identity: str,
     intent: Mapping[str, Any] | None = None,
+    landed_hash: str | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
     """The inverse step of one committed forward step, or None when it changed nothing to undo.
 
     `operation_identity` is the forward step's operation id, under which its pointer writes
     were recorded. `intent` is the intent record of a move that rewrote its own links.
+    `landed_hash` is the hash of the bytes the forward step's witness names for its page.
     """
     kind = str(forward_step["kind"])
     inverse = compensation_kind(kind, binding)
@@ -9337,11 +9766,20 @@ def _compensation_args(
             or not isinstance(record.get("pages"), list)
             or not isinstance(record.get("fields"), Mapping)
         ):
-            raise _error(
-                "CURATION_COMPENSATION_UNAVAILABLE",
-                f"the move of {binding['path']!r} keeps no intent record that names the pages it "
-                "rewrote, so its undo cannot be derived; move the page back by hand",
-            )
+            # A record that cannot be read refuses this undo step alone when it runs, as it does
+            # at step time (`_forward_rows`); the rest of the undo goes on.
+            return inverse, {
+                "move": {
+                    "old_path": str(binding["prepared"]["destination"]),
+                    "new_path": str(binding["path"]),
+                    "links": True,
+                    "allow_curated": bool(forward_step["args"].get("allow_curated", False)),
+                    "fields": {},
+                    "forward_operation": operation_identity,
+                    "pages": [],
+                    "unread": True,
+                }
+            }
         return inverse, {
             "move": {
                 "old_path": str(binding["prepared"]["destination"]),
@@ -9374,25 +9812,36 @@ def _compensation_args(
         }
     if inverse == "edit" and isinstance(binding.get("prepared", {}).get("field_bound"), Mapping):
         # The undo of an edit bound to its field puts the field's before value back while the
-        # field holds the edit's after value; else its step is `refused-kept` (D9).
+        # field holds the edit's after value; else its step is `refused-kept` (D9). The after value
+        # is the sealed operation's, never bytes read again: a field changed since refuses that
+        # undo step alone when it runs.
         changed = effect.get("field")
-        if not isinstance(changed, Mapping) or not isinstance(changed.get("after"), Mapping):
+        if not isinstance(changed, Mapping) or not isinstance(changed.get("before"), Mapping):
             raise _error(
                 "CURATION_COMPENSATION_UNAVAILABLE",
                 f"the edit of {binding['path']!r} does not record its field's values; correct the "
                 "field by hand",
             )
-        before, after = dict(changed["before"]), dict(changed["after"])
+        before, after = dict(changed["before"]), _sealed_field_after(forward_step, binding)
         if {"present": before.get("present"), "value": before.get("value")} == after:
             return None
+        after_hash = changed.get("after_hash")
+        if not (isinstance(after_hash, str) and _HEX64.fullmatch(after_hash)):
+            after_hash = landed_hash
+        if not (isinstance(after_hash, str) and _HEX64.fullmatch(after_hash)):
+            raise _error(
+                "CURATION_COMPENSATION_UNAVAILABLE",
+                f"the edit of {binding['path']!r} does not record the bytes it wrote; correct the "
+                "field by hand",
+            )
         return inverse, {
             "path": str(binding["path"]),
             "why": f"Undo of {forward_step['step_id']}.",
             "operation": {
                 "kind": "patch_frontmatter",
-                "field": str(changed["name"]),
+                "field": str(binding["prepared"]["field_bound"]["field"]),
                 "value": before["value"],
-                "expected_hash": str(changed["after_hash"]),
+                "expected_hash": str(after_hash),
             },
             "field_bound": after,
             # A field the page lacked before the edit is removed again; one it held gets its own
@@ -9568,6 +10017,10 @@ def _propose_compensation(root: Path, *, run_id: str, entry: float) -> dict[str,
     forward_plan = forward_store.load_plan(run_id)
     _require_run_key(root, forward_plan, viewing=True)
     forward_identity, _forward_fingerprint = forward_store.identities(run_id)
+    # A run has one undo plan: proposing again returns it, to the view that proposed it (B3).
+    existing = _existing_undo(root, forward_store, run_id)
+    if existing is not None:
+        return existing
     state = forward_store.reconstruct(run_id)
     committed = _committed_step_ids(state)
     if not committed:
@@ -9736,17 +10189,22 @@ def _propose_compensation(root: Path, *, run_id: str, entry: float) -> dict[str,
                         "the forward run committed another step while its undo was prepared; "
                         "propose again",
                     )
-                blockers = _binding_blockers(root, sealed, plan_registry_identities(root, sealed))
-                if blockers:
-                    raise _error(blockers[0]["code"], blockers[0]["reason"])
-                store._create_plan_at(store.plan_path(run_id), sealed)
-                run = _sealed_run(store, run_id, projection)
+                # Another call may have sealed this run's undo while this one prepared it.
+                existing = _existing_undo(root, forward_store, run_id, other_than=identity)
+                if existing is None:
+                    blockers = _binding_blockers(root, sealed, plan_registry_identities(root, sealed))
+                    if blockers:
+                        raise _error(blockers[0]["code"], blockers[0]["reason"])
+                    store._create_plan_at(store.plan_path(run_id), sealed)
+                    run = _sealed_run(store, run_id, projection)
         except (CurationError, OpError) as error:
             if answer_by is not None and _late_busy(error, answer_by):
                 # The wait for the boundary ran to the deadline: nothing was sealed, and the
                 # prepared plan is kept for the same call made again.
                 return pause(error)
             raise
+    if existing is not None:
+        return existing
     if derived_by is not None:
         # The undo of a derived run is as large as the run: the person approves its summary.
         return {**run, "summary": derived_summary(sealed)}
@@ -9798,7 +10256,11 @@ def _derived_inverse(
             },
             drift="CURATION_BINDING_STALE",
         )
-    return _compensation_args(root, forward_step, binding, receipt, operation_identity, intent=intent)
+    landed = (witness.get("after") or [{}])[0].get("content_hash")
+    return _compensation_args(
+        root, forward_step, binding, receipt, operation_identity, intent=intent,
+        landed_hash=landed if isinstance(landed, str) else None,
+    )
 
 
 def apply_compensation(
