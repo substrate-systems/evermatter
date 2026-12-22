@@ -404,11 +404,12 @@ def _topics(front: Mapping[str, Any]) -> list[Any]:
 
 
 def _domain_topic_is_ours(front: Mapping[str, Any], domain: str) -> bool:
-    """Whether capture or a correction wrote the page's domain into `topics`, so a correction may take it out.
+    """Whether capture or a correction wrote the page's domain into `topics`.
 
-    The latest entry that corrected the domain and still stands says what it added. A correction by a release
-    that left `topics` alone added nothing, so a topic there is the page's own. With no such entry the domain
-    is the one the Source was captured with.
+    Only then may a correction take it out. The latest entry that corrected the domain and still
+    stands says what it added. A correction by a release that left `topics` alone added nothing,
+    so a topic there is the page's own. With no such entry the domain is the one the Source was
+    captured with.
     """
     for entry in reversed(_history(front)):
         if not isinstance(entry, dict):
@@ -417,43 +418,45 @@ def _domain_topic_is_ours(front: Mapping[str, Any], domain: str) -> bool:
             return domain in _restorable_topics(entry)["added"]
         if "domain" in entry and entry["domain"] != domain:
             return False
-    # A legacy value that is only a path is from a release that wrote no Source's domain in `topics`.
+    # A legacy value that is only a path is from a release that wrote no domain in `topics`.
     return not isinstance(front.get(HISTORY_FIELD), str)
 
 
 def _topic_change(
     front: Mapping[str, Any], domain: str | None, taxonomy: source_taxonomy.SourceTaxonomy,
 ) -> dict[str, list[str]] | None:
-    """What a correction to `domain` adds to and removes from `topics`; None when the domain stays as stated.
+    """What a correction to `domain` adds to and removes from `topics`; None when the domain stays.
 
-    The capture and recall settings read `topics`, so the corrected domain goes there, also on a page
-    captured before `topics` was written. The old domain leaves, in any spelling that the registry resolves
-    to it, unless a correction found it there as a topic of the page.
+    The capture and recall settings read `topics`, so the corrected domain goes there, also on a
+    page captured before `topics` was written. The old domain leaves, in any spelling that the
+    registry resolves to it, unless a correction found it there as a topic of the page.
     """
     recorded, topics = _recorded(front, "domain"), _topics(front)
-    if domain is None or domain == recorded or (recorded is None and front.get("domain") is not None):
+    unreadable = recorded is None and front.get("domain") is not None
+    if domain is None or domain == recorded or unreadable:
         return None
 
     def names(topic: Any, key: str) -> bool:
-        return isinstance(topic, str) and (
-            topic == key or vocabulary_resolution.resolve_topics(taxonomy, (topic,)).resolved == (key,)
-        )
+        if not isinstance(topic, str):
+            return False
+        found = vocabulary_resolution.resolve_topics(taxonomy, (topic,))
+        return topic == key or found.resolved == (key,)
 
-    removed = [
-        topic for topic in topics
-        if recorded is not None and names(topic, recorded) and _domain_topic_is_ours(front, recorded)
-    ]
+    removed: list[str] = []
+    if recorded is not None and _domain_topic_is_ours(front, recorded):
+        removed = [topic for topic in topics if names(topic, recorded)]
     added = [] if any(names(topic, domain) for topic in topics) else [domain]
     return {"added": added, "removed": removed}
 
 
 def _changed_topics(front: Mapping[str, Any], change: Mapping[str, list[str]]) -> list[Any] | None:
-    """The page's topics after `change`, or None when it changes nothing. An empty list means none is left."""
+    """The page's topics after `change`, or None when it changes nothing; empty for none left."""
     topics = _topics(front)
     places = [index for index, topic in enumerate(topics) if topic in change["removed"]]
     kept = [topic for topic in topics if topic not in change["removed"]]
     place = places[0] if places else len(kept)
-    changed = [*kept[:place], *(topic for topic in change["added"] if topic not in kept), *kept[place:]]
+    added = [topic for topic in change["added"] if topic not in kept]
+    changed = [*kept[:place], *added, *kept[place:]]
     return None if changed == topics else changed
 
 
@@ -468,8 +471,8 @@ def _restorable_topics(entry: Any) -> dict[str, list[str]]:
     ):
         raise ReclassifyError(
             "INVALID_HISTORY",
-            f"a history entry's `{TOPICS_KEY}` is not the lists of topics that a correction `added` and "
-            "`removed`; correct the entry first.",
+            f"a history entry's `{TOPICS_KEY}` is not the lists of topics that a correction "
+            "`added` and `removed`; correct the entry first.",
         )
     return {key: list(values) for key, values in recorded.items()}
 

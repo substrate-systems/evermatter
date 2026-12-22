@@ -1380,7 +1380,7 @@ def test_a_topic_set_after_an_earlier_release_corrected_the_domain_stays(
 
 
 @pytest.mark.parametrize(("line", "corrected"), [
-    # A path-only history is from a release that wrote no topics, so the domain there is the person's topic.
+    # A path-only history is from a release that wrote no topics, so the topic is the person's.
     ("domain: travel\ntopics: [travel, boats]\nreclassified_from: Sources/Reports/kelp.md\n",
      ["travel", "boats", "marine-biology"]),
     ("domain:\n", ["marine-biology"]),
