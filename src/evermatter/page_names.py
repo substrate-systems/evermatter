@@ -21,7 +21,7 @@ import base64
 import difflib
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -87,7 +87,12 @@ def read_identity(root: Path, rel_path: str) -> PageIdentity | None:
         raw = (Path(root) / rel_path).read_bytes()
     except OSError:
         return None
-    return identity_from_bytes(root, rel_path, raw)
+    identity = identity_from_bytes(root, rel_path, raw)
+    # A reply gets these names after the release has judged it, so a title that names a page is judged here.
+    if identity is not None and (by_view := egress.stored_values_by_view(root)) is not None:
+        title, skill_name = by_view([identity.title, identity.skill_name])
+        identity = replace(identity, title=title, skill_name=skill_name)
+    return identity
 
 
 def identity_from_bytes(root: Path, rel_path: str, raw: bytes) -> PageIdentity | None:
@@ -786,7 +791,13 @@ def _title_link_renderer(root: Path) -> Callable[[str], str] | None:
     resolver = find.borrow_query_resolver(root, visible, schedule_rebuild=False)
     if resolver is None:
         return None
-    return lambda text: vault.render_title_links(text, root, resolver=resolver, visible=visible).text
+    by_view = egress.stored_values_by_view(root)
+
+    def render(text: str) -> str:
+        shown = vault.render_title_links(text, root, resolver=resolver, visible=visible).text
+        return shown if by_view is None else by_view([shown])[0]
+
+    return render
 
 
 def _without_cut_link(text: str) -> str:

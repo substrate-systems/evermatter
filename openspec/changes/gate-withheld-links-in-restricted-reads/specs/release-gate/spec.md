@@ -31,6 +31,11 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 - **WHEN** the owner reads the same page
 - **THEN** the body carries the link as written
 
+#### Scenario: A policy that withholds nothing from the caller
+
+- **WHEN** a caller other than an unrestricted owner reads a page that links a page nobody has written, in a governed vault that withholds nothing from that caller
+- **THEN** the body carries `[unavailable]` where the link stood, as it would once a page is withheld
+
 ### Requirement: A restricted answer never tells whether a hidden page exists
 
 The reference gate SHALL treat a withheld page and an absent page the same, so that a restricted caller's answer or error equals the one from a vault without the withheld pages. A literal path SHALL count as a reference only when it is written as a vault path, and a bare file name only in an error or an adoption answer. A reference that a visible page or file answers, a web address, an anchor of the same page and other prose SHALL stay as written.
@@ -109,6 +114,93 @@ A manifest revise and its validation, a record update, and each row that a bulk 
 - **WHEN** a restricted writer sends a bulk upsert row or a record update whose text carries `[unavailable]` where the stored record holds the link
 - **THEN** that row or update is refused with `WRITE_REFUSED` and the stored record keeps the link
 - **AND** an update of the record's other fields is written
+
+### Requirement: Every exit of stored text names where it is decided
+
+Each HTTP route, MCP resource, prompt and extension method SHALL stand in the list of this requirement's first scenario with the place that decides a restricted caller's text. A check SHALL fail when one is registered that the list does not name.
+
+#### Scenario: The list of exits
+
+- **WHEN** a restricted caller gets text through an exit
+- **THEN** the place that this list names decides the text
+
+| Exit | What it gives | Where it is decided |
+| --- | --- | --- |
+| MCP tools, `/mcp`, `/api/{exposed_name}` | A command's answer or error. A plugin hook's packet, a saved result, a job's state, a held save and an upload's state are fetched through these. | The dispatcher (`writer_lease.invoke_command`), by the caller's view |
+| Page titles that an MCP reply gets after the dispatcher | Titles read from the stored page | `page_names.read_identity` and its link renderer, by the caller's view |
+| `collections.sql_queries` | Values of an expression over stored text | `query_engine/sql_copy.py`, before a statement runs; then the dispatcher |
+| `/download`, `evermatter://original/{grant}` | A file's exact bytes | `egress.release_allows_download`, when the link is minted and when it is served: the file's level, then each reference in its text |
+| `/download` with a picture box, a frame or an audio range | Pixels or sound of one original | `egress.release_allows_download` and `release_allows_frames`: the file's level. A picture's words are not read. |
+| `skill://{name}/{path*}`, `skills/list`, `skills/get` | A vault skill's files | `skills_extension._offered`: a restricted caller gets none |
+| `evermatter://adoption/runs`, `evermatter://adoption/run/{run_id}`, `continue_adoption` | The state of an adoption run | `egress.owner_only_aggregate`: a restricted caller gets none; another caller's text passes the dispatcher's filter |
+| `/upload`, `/upload/sessions`, `/upload/sessions/{session_id}` | A receipt of the caller's own file | The route: a receipt names only what this caller sent |
+| `/review/confirm` | A page that settles a held save | The route: only the signed-in owner |
+| `/upload/send`, `/upload/sessions/sender`, `/studio`, `/studio/`, `/studio/assets/{asset_path:path}`, `/claude-plugin.zip`, `/favicon.ico`, `/favicon.svg`, `/api/openapi.json` | Files that the package ships | No stored text |
+| `/health`, `/health/ready`, `/metrics.json`, `/control/promote`, `/import-recipient`, `/.well-known/exomem-cell`, `/.well-known/evermatter-cell`, `/.well-known/openid-configuration`, `/.well-known/oauth-protected-resource` | State, counters, keys and identity of the server | No stored text |
+| `/v1/vaults/{vault_id:str}/lease`, `/v1/vaults/{vault_id:str}/lease/{operation:str}`, `/v1/vaults/{vault_id:str}/collection-store-fence`, `/v1/vaults/{vault_id:str}/collection-store-fence/retire`, `/v1/vaults/{vault_id:str}/collection-store-fence/retired`, `/v1/vaults/{vault_id:str}/schema-fence`, `/v1/vaults/{vault_id:str}/schema-fence/admit`, `/v1/state/{namespace:str}/{operation:str}` | The lease and state records of writers | The coordinator's own token: a service of the operator, no caller of the vault |
+| `/internal/v1/restore/permission`, `/internal/v1/export/{step}`, `/internal/v1/import-recipient/register`, `/healthz` | Steps of a hosted export, import or restore | The service's own token: a service of the operator, no caller of the vault |
+
+#### Scenario: A new route
+
+- **WHEN** a change registers a route, a resource, a prompt or an extension method that the list does not name
+- **THEN** the check fails and names the registration
+
+#### Scenario: A title that is added after the dispatcher
+
+- **WHEN** a restricted caller's MCP reply names a page whose title holds a reference that no visible page answers
+- **THEN** the title carries `[unavailable]` in its place
+
+### Requirement: A restricted download gives no hidden reference
+
+A download, and the mint of its link, SHALL answer a restricted caller as for a missing file when the file is text and holds a reference that no page the caller may see answers. The answer SHALL be the same whether a withheld page answers the reference or no page does. A file that is not text SHALL be decided by its level alone. The owner's downloads SHALL be unchanged.
+
+#### Scenario: A page that links a withheld page
+
+- **WHEN** a restricted caller asks for a link to a page that the policy releases in full and that links a withheld page, or uses a download token on its path
+- **THEN** both answer as for a path that no file has
+- **AND** a page that links an absent page gets the same answers
+
+#### Scenario: A page that links only visible pages
+
+- **WHEN** a restricted caller downloads a page whose references visible pages answer
+- **THEN** it gets the exact bytes
+
+#### Scenario: A link that was minted before
+
+- **WHEN** a page that a file links is gone or withheld after the link was minted
+- **THEN** the link answers as for a missing file
+
+### Requirement: Restricted SQL computes over marked text
+
+The copy that a restricted caller's SQL statement reads SHALL hold `[unavailable]` in place of each reference that no page the caller may see answers, before the statement runs.
+
+#### Scenario: An expression over a hidden reference
+
+- **WHEN** a restricted caller's statement takes a part of a text cell that links a withheld page, with `substr`, `replace`, `hex`, `instr` or `LIKE`
+- **THEN** the result holds no part of the name and equals the result in a vault where no page has it
+
+### Requirement: A cut text shows no part of a hidden reference
+
+A restricted caller's answer SHALL carry `[unavailable]` in place of an unclosed `[[`, of the text before an unopened `]]`, of an unclosed Markdown or HTML address that holds a `/`, and of a vault path or a memory reference that an ellipsis cuts. A cut text whose answer names its page by path or by reference SHALL take the decision of that page's whole text.
+
+#### Scenario: A cut link beside its page
+
+- **WHEN** an answer gives a page's path or reference and a text of that page that ends inside a link
+- **THEN** the text shows no part of the link's target
+
+#### Scenario: A cut link beside nothing
+
+- **WHEN** an answer gives a text that ends inside a link and names no page for it
+- **THEN** the text shows no part of the link's target
+
+### Requirement: A guessed path tells nothing
+
+A command that takes a path from a restricted caller SHALL answer a path that a withheld file or folder has as it answers a path that nothing has. A folder asked for as a file SHALL answer a restricted caller as absent.
+
+#### Scenario: A file that one vault holds
+
+- **WHEN** a restricted caller sends the path of a withheld page, picture or folder to `browse_memory`, `overview`, `read_media` or any operation of `process_media`
+- **THEN** the answer is the one of a vault without that file
 
 ## MODIFIED Requirements
 

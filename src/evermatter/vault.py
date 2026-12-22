@@ -8562,6 +8562,16 @@ def _write_target_withheld(vault_root: Path, resolved: Path, vault_resolved: Pat
     return egress.write_target_withheld(vault_root, rel)
 
 
+def not_a_file(vault_root: Path, rel: str) -> VaultPathError:
+    """The refusal of a folder where a file is needed. A folder can exist only to hold pages withheld from a restricted
+    caller, so that caller is told that the path is absent."""
+    from .governance import egress
+
+    if egress.caller_restricted(vault_root):
+        return VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
+    return VaultPathError(code="NOT_A_FILE", reason=f"path is not a regular file: {rel}")
+
+
 def missing_path_reason(path: str) -> str:
     """The NOT_FOUND text for a vault path that does not exist.
 
@@ -8739,10 +8749,7 @@ def resolve_under_vault(
     if must_be_file and (exists if stored else _path_exists(candidate)) and not (
         is_file if stored else candidate.is_file()
     ):
-        raise VaultPathError(
-            code="NOT_A_FILE",
-            reason=f"path is not a regular file: {rel}",
-        )
+        raise not_a_file(vault_root, rel)
     if must_be_dir and (exists if stored else _path_exists(candidate)) and not (
         is_dir if stored else candidate.is_dir()
     ):

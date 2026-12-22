@@ -130,15 +130,14 @@ def _resolve_subtree(root: Path, path: str) -> tuple[Path, str]:
     store_mode_read = store_mode.store_mode_for_reads(root)
 
     def refuse_leaf(resolved_rel: str | None = None) -> None:
-        if store_mode_read:
-            from .governance import egress
+        from .governance import egress
 
-            if egress.caller_restricted(root):
-                keep = egress.cut_release_filter(root, egress.release_walk_filter(root))
-                if keep is not None and (
-                    not keep(rel) or (resolved_rel is not None and not keep(resolved_rel))
-                ):
-                    raise OverviewError("NOT_FOUND", f"no such vault path: {rel}")
+        if egress.caller_restricted(root):
+            keep = egress.cut_release_filter(root, egress.release_walk_filter(root))
+            if keep is not None and (
+                not keep(rel) or (resolved_rel is not None and not keep(resolved_rel))
+            ):
+                raise OverviewError("NOT_FOUND", f"no such vault path: {rel}")
         raise OverviewError("NOT_A_DIR", f"not a directory: {rel}")
 
     if store_mode_read and rel and (

@@ -790,7 +790,9 @@ def run(writer, raw, *, production: bool, paged: bool = False) -> dict:
     inherited = runtime.current_deadline() if isinstance(writer.handle, store_connection.SnapshotHandle) else None
     deadline = inherited or Deadline(limits.timeout_ms)
     link_text = LinkText(writer.root)
-    cache = sql_copy.CopyCache(writer.handle.path)
+    from ..governance import egress
+
+    cache = sql_copy.CopyCache(writer.handle.path, by_view=egress.stored_values_by_view(writer.root) is not None)
     found = None
     phase = _RESOLVING if request.describe is None else (
         _DESCRIBING if request.describe.get("relation") is not None else _LISTING)

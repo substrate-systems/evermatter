@@ -12063,6 +12063,11 @@ def op_process_media(
     from .cli_ops import OpError
 
     validate_process_media_operation(operation)
+    unseen = _unseen_media(vault_root, [path] if paths is None else paths)
+    if unseen is not None and operation == "status" and paths is None:
+        return {"operation": operation, "results": []}
+    if unseen is not None and operation != "status":
+        raise OpError("MEDIA_NOT_FOUND", vault.missing_path_reason(unseen), remediation=_media_remediation("MEDIA_NOT_FOUND"))
     if operation == readings_schema_module.ATTACH_READINGS_OPERATION:
         if any(value is not None for value in (paths, language, store, diarize, tracks, segments, asr, renames)) \
                 or multilingual or turns or names or replace_labelled:
@@ -12140,6 +12145,32 @@ def op_process_media(
     # the commit gate inside the carrier keeps it silent — that is the contract,
     # not an omission.
     return _carrying_batch_advisories(vault_root, result)
+
+
+def _unseen_media(vault_root: Path, selected: object) -> str | None:
+    """The first of a restricted caller's media paths that it may not see or that is not there; None for the owner.
+
+    The release boundary drops a row for a withheld path and keeps one for an absent path, so both need one answer
+    before that. An original can be gone from its path while its companion page still stands for it.
+    """
+    from . import originals
+    from .vault_store import read as store_read
+
+    if not isinstance(selected, list) or not egress_module.caller_restricted(vault_root):
+        return None
+    root = Path(vault_root).resolve()
+
+    def seen(relative: str) -> bool:
+        return store_read.holds_file(root, relative) and not egress_module.write_target_withheld(root, relative)
+
+    for value in selected:
+        if not isinstance(value, str) or not value:
+            continue  # The operation says what is wrong with the value.
+        [(_binary, relative)] = _selected_media_paths(root, path=None, paths=[value])
+        if not seen(relative) and (egress_module.write_target_withheld(root, relative)
+                                   or not seen(originals.sidecar_path(Path(relative)).as_posix())):
+            return value
+    return None
 
 
 def _declared_tracks(operation: str, path: str | None, tracks: object) -> tuple[Any, ...] | None:

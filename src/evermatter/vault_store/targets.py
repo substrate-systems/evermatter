@@ -54,7 +54,7 @@ def resolve_existing(vault_root: Path, path: str) -> tuple[Path, str]:
     """``resolve_under_vault`` for an existing file, with the store's answer for a page.
 
     It raises the ``VaultPathError`` that the disk form raises: NOT_FOUND for an absent page and
-    for a withheld one, whose text is the same, and NOT_A_FILE for a folder. A path that the store
+    for a withheld one, whose text is the same, and NOT_A_FILE for a folder (`vault.not_a_file`). A path that the store
     holds a page or a binary record at is a file: only a file that the store does not hold is
     asked of the disk.
     """
@@ -70,7 +70,7 @@ def resolve_existing(vault_root: Path, path: str) -> tuple[Path, str]:
     if withheld or not (in_store or _on_disk(vault_root, rel)):
         raise vault.VaultPathError(code="NOT_FOUND", reason=vault.missing_path_reason(rel))
     if not in_store and resolution.candidate.exists() and not resolution.candidate.is_file():
-        raise vault.VaultPathError(code="NOT_A_FILE", reason=f"path is not a regular file: {rel}")
+        raise vault.not_a_file(vault_root, rel)
     return resolution.candidate, rel
 
 

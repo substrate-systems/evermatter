@@ -6,6 +6,7 @@ Every test compares twins: the page that a text names is withheld in A, absent i
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -28,10 +29,10 @@ from test_derived_identifier_egress import (
 )
 from test_derived_identifier_egress import granted_writer as granted_writer
 
-from evermatter import commands
+from evermatter import commands, page_names
 from evermatter.cli_ops import OpError
 from evermatter.governance import egress
-from evermatter.governance.principal import request_scope
+from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.source_capture import SourceCaptureError
 
 GONE = egress.UNAVAILABLE_REFERENCE
@@ -318,6 +319,48 @@ def test_a_guessed_path_argument_answers_the_same_whether_the_page_is_withheld_o
     assert f"{WITHHELD_DIR}/quiet-otter.md" in sent["outcome"]
 
 
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_path_that_one_vault_holds_answers_the_same_in_the_vault_that_does_not(tmp_path: Path, audience: str) -> None:
+    """The guess is a page, a picture or a folder that exists only in A, asked of each command that looks at a path."""
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "Text.", type="insight")}, WITHHELD, audience)
+
+    wrong = {}
+    for path in (f"{WITHHELD_DIR}/{NAME}.md", f"{WITHHELD_DIR}/{NAME}.png", WITHHELD_DIR):
+        asked = [("browse_memory", {"path": path, "mode": mode}) for mode in ("overview", "list")]
+        asked += [("overview", {"path": path}), ("list_directory", {"path": path}), ("read_media", {"path": path})]
+        for operation in ("status", "process", "retry", "reprocess"):
+            asked.append(("process_media", {"path": path, "operation": operation}))
+            if operation != "status":  # It takes one path.
+                asked.append(("process_media", {"paths": [path], "operation": operation}))
+        for command, kwargs in asked:
+            answers = _ask(vaults, audience, command, **kwargs)
+            for answer in answers.values():  # Each refusal has a request id of its own.
+                answer["message"] = re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{16,}", "<id>", answer.get("message", ""))
+            try:
+                answer = _same(answers)
+                assert "NOT_FOUND" in answer["message"] or (kwargs.get("operation") == "status" and answer["results"] == [])
+            except (AssertionError, KeyError):
+                wrong[(command, *kwargs.values())] = {variant: _text(answer)[:300] for variant, answer in answers.items()}
+    assert wrong == {}
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_title_that_is_added_after_the_dispatcher_reads_as_the_marker(tmp_path: Path, audience: str) -> None:
+    """An MCP reply gets its page titles from the stored page, after the gate has judged the reply."""
+    page = "---\ntype: insight\n---\n# Probe of [[quiet-otter]]\n\nText.\n"
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, audience)
+
+    def named(vault: Path, who: Any) -> list[Any]:
+        replies = ({"path": PROBE, "user_summary": f"Saved {PROBE}."}, {"candidates": [{"path": PROBE}]}, {"hits": [{"path": PROBE}]})
+        with request_scope(who):
+            return [page_names.name_released_reply(vault, dict(reply)) for reply in replies]
+
+    reply = _same({variant: named(vault, _principal(audience)) for variant, vault in vaults.items()})
+    _tells_nothing(reply)
+    assert reply[0]["title"] == f"Probe of {GONE}" and reply[0]["user_summary"] == f"Saved Probe of {GONE}."
+    assert named(vaults["A"], owner_principal(surface="mcp"))[0]["title"] == "Probe of [[quiet-otter]]"
+
+
 #: What the product writes in its own answers: a contract's examples, a starter folder and a route to call.
 _SHIPPED = {
     "bootstrap": {}, "record_memory": {"action": "describe"}, "plan_memory": {"action": "inspect"},
@@ -361,6 +404,49 @@ def test_a_bare_file_name_is_a_reference_in_a_text_that_the_operation_wrote(tmp_
     assert "See quiet-otter.md today." in body
 
 
+def _cuts(form: str, *, least: int = 5) -> list[str]:
+    """`form` cut at each place inside the hidden name, after at least `least` of its letters."""
+    name = next((name for name in (NAME, SPACED, "Hidden Draft", _ID) if name in form), None)
+    assert name is not None, form
+    at = form.index(name)
+    return [form[: at + size] for size in range(least, len(name))]
+
+
+#: Any four letters in a row of a hidden name tell it.
+_PIECES = tuple({name[at:at + 4] for name in (NAME, SPACED, "Hidden Draft") for at in range(len(name) - 3)}
+                - {"tter"})  # A part of every `evermatter://` reference too.
+_VAULT_REF = "evermatter://vault/Knowledge%20Base/Notes/probe.md"
+
+
+def _cut_answer(pieces: list[str]) -> dict[str, Any]:
+    """Each piece as an answer can give it: beside its page, beside only a reference to it, and beside nothing."""
+    return {
+        "by_path": [{"path": PROBE, "excerpt": f"It cites {piece}"} for piece in pieces],
+        "by_ref": [{"ref": _VAULT_REF, "snippet": f"It cites {piece}…"} for piece in pieces],
+        "alone": [f"It cites {piece}…" for piece in pieces],
+        "links": [f"It cites {piece}" for piece in pieces if "[[" in piece or ("](" in piece and "/" in piece)],
+    }
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The gate is one code path for both.
+def test_a_reference_that_a_cut_ends_shows_no_part_of_its_name(tmp_path: Path) -> None:
+    """Every form, cut at every place inside the name. The page is the text that the pieces come from."""
+    forms = [form for form in _forms() if not form.startswith(("[r]", "<"))]
+    page = _page("Probe", "\n\n".join(f"It cites {form}" for form in _forms()), type="insight")
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, "external")
+
+    for form in forms:
+        given = {}
+        for variant, vault in vaults.items():
+            with request_scope(_principal("external")):
+                given[variant] = egress.postfilter("read_memory", _cut_answer(_cuts(form)), vault)
+        _tells_nothing(_same(given, form), form, _PIECES)
+    # The end of a link tells the name as its start does.
+    for tail in (f"{NAME[size:]}]] is next." for size in range(1, 6)):
+        with request_scope(_principal("external")):
+            _tells_nothing(egress.postfilter("read_memory", {"text": tail, "cut": f"…{tail}"}, vaults["A"]), tail, _PIECES)
+
+
 def _registered() -> list[str]:
     return sorted({command.name for command in (*commands.COMMANDS, *commands.PRODUCT_COMMANDS)})
 
@@ -371,6 +457,8 @@ def test_the_answer_and_the_error_of_every_command_pass_the_gate(tmp_path: Path,
     """Every registered command, so that a new one cannot give out a text that no view judged."""
     vaults = _twins(tmp_path, {**_filler(), PROBE: _probe()}, WITHHELD, audience)
 
+    cuts = [_cuts(form)[0] for form in _forms() if not form.startswith(("[r]", "<"))]
+    told = (*_TOLD, *_PIECES)
     wrong = []
     for name in _registered():
         answers, errors = {}, {}
@@ -378,11 +466,12 @@ def test_the_answer_and_the_error_of_every_command_pass_the_gate(tmp_path: Path,
             with request_scope(_principal(audience)):
                 try:
                     answers[variant] = egress.postfilter(
-                        name, {"notes": [f"See:\n\n{form}" for form in _forms()], "rows": [{"text": form} for form in _forms()]}, vault)
+                        name, {"notes": [f"See:\n\n{form}" for form in _forms()], "rows": [{"text": form} for form in _forms()],
+                               **_cut_answer(cuts)}, vault)
                 except SourceCaptureError as error:  # A command that only the owner may call.
                     answers[variant] = type(error).__name__
                 errors[variant] = str(egress.postfilter_error(name, OpError("INVALID", "\n".join(_forms())), vault))
         for kind, given in (("answer", answers), ("error", errors)):
-            if not given["A"] == given["B"] == given["C"] or any(word in json.dumps(given["A"]) for word in _TOLD):
+            if not given["A"] == given["B"] == given["C"] or any(word in json.dumps(given["A"]) for word in told):
                 wrong.append((name, kind, given["A"]))
     assert wrong == [], wrong[:3]

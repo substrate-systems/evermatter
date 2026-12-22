@@ -16,6 +16,16 @@
       Verify: `test_a_preview_refuses_the_overwrite_that_its_commit_refuses` passes.
 - [x] 1.8 Add a user note.
       Verify: the `User note decision` check passes.
+- [x] 1.9 Name every exit of stored text and the place that decides it, and gate the titles that an MCP reply gets after the dispatcher.
+      Verify: `tests/test_release_exits.py` and `test_a_title_that_is_added_after_the_dispatcher_reads_as_the_marker` pass.
+- [x] 1.10 Refuse a restricted download, and the mint of its link, for a text that holds a reference that no visible page answers.
+      Verify: `test_a_file_that_names_an_unavailable_page_downloads_like_a_missing_file` and `test_a_link_to_an_original_is_minted_and_served_by_the_references_of_its_text` pass.
+- [x] 1.11 Mark the string cells of a restricted caller's SQL copy before a statement runs, and do not reuse that copy.
+      Verify: `test_an_expression_reads_the_marker_of_a_hidden_reference_and_never_its_name` passes.
+- [x] 1.12 Mark a reference that a cut ends.
+      Verify: `test_a_reference_that_a_cut_ends_shows_no_part_of_its_name` and `test_the_answer_and_the_error_of_every_command_pass_the_gate` pass.
+- [x] 1.13 Answer a guessed path the same whether a withheld file has it or none does.
+      Verify: `test_a_path_that_one_vault_holds_answers_the_same_in_the_vault_that_does_not` passes.
 
 ## 2. Verify the released package
 

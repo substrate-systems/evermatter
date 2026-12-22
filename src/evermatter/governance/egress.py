@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import bisect
+import codecs
 import copy
 import enum
 import functools
@@ -7649,25 +7650,32 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-#: The shortest text that can have been cut from a page without an ellipsis to show it. A listing's titles and paths
+#: The shortest text that can have been cut from a page with nothing in it to show that. A listing's titles and paths
 #: are shorter, so a listing reads no page.
 _MIN_PRINTED_TEXT = 60
+#: What shows in a shorter text that it was cut, or that it holds a link or a part of one.
+_PRINTED_MARKS = ("\u2026", "...", "[[", "]]", "](")
 
 
 def _answer_pages(value: Any) -> Iterator[str]:
-    """The pages whose text an answer prints a part of: each page that an entry names beside or above such a text."""
+    """The pages whose text an answer prints a part of: each page that an entry names beside or above such a text, by
+    its path or by its reference."""
     found: list[str] = []
+
+    def names_page(text: str) -> bool:
+        return "\n" not in text and (text.lower().endswith(obsidian_links.MARKDOWN_SUFFIX)
+                                     or memory_refs.names_reference(text))
 
     def prints(item: Any, above: bool) -> bool:
         """Whether `item` prints page text. Adds the pages of each entry that does, or that lies in one."""
         if isinstance(item, str):
-            return len(item) >= _MIN_PRINTED_TEXT or "\u2026" in item or "..." in item
+            return len(item) >= _MIN_PRINTED_TEXT or any(mark in item for mark in _PRINTED_MARKS)
         if isinstance(item, (list, tuple)):
             return any([prints(entry, False) for entry in item])
         if not isinstance(item, Mapping):
             return False
         paths = [text for part in item.values() for text in (part if isinstance(part, (list, tuple)) else (part,))
-                 if isinstance(text, str) and text.lower().endswith(obsidian_links.MARKDOWN_SUFFIX) and "\n" not in text]
+                 if isinstance(text, str) and names_page(text)]
         here = above or bool(item.keys() & {"excerpt", "outbound", "sources"}) or any(
             prints(part, False) for part in item.values() if isinstance(part, str) and part not in paths)
         inside = [prints(part, here) for part in item.values() if not isinstance(part, str)]
@@ -7705,7 +7713,8 @@ def _gate_whole_answer(
     links = [f"[[{name}]]" for names in _name_lists(result) for name in names if isinstance(name, str)]
     # One probe for every text of the answer, so its parts cost one store batch together.
     gate.prepare_text([*_artifact_texts(result, True), *links, *_entry_paths(result)])
-    gate.read_pages(path for path in _answer_pages(result) if sealed.isdisjoint(_reference_keys(frozenset({path}))))
+    gate.read_pages(path for path in gate.named_paths(_answer_pages(result))
+                    if sealed.isdisjoint(_reference_keys(frozenset({path}))))
     sent = _caller_supplied_references(command_name, request_kwargs)
     if command_name == "transfer_artifact":  # Its download pages are no path role, so no other rule reads them.
         sent |= _reference_keys(frozenset(_strings((request_kwargs or {}).get("artifacts"))))
@@ -9883,28 +9892,31 @@ def _binary_boundary(
     principal: RequestPrincipal | None,
     purpose: str | None,
     artifact_copy: reserved_paths.GenericFileCopy | None = None,
+    refused: bool = False,
 ) -> bool:
-    """Own direct download/frame authorization when no command dispatcher does."""
+    """Own direct download/frame authorization when no command dispatcher does. `refused` withholds what the level
+    alone would release."""
+    decision = "withheld" if refused else "release_authorized"
     if _collector() is not None:
         level = release_level_for(
             vault_root,
             rel_path,
             principal=principal,
             purpose=purpose,
-            receipt_decision="release_authorized",
+            receipt_decision=decision,
             artifact_copy=artifact_copy,
         )
-        return level is not None and level >= minimum_level
+        return level is not None and level >= minimum_level and not refused
     with disclosure_boundary(vault_root, boundary_name) as collector:
         level = release_level_for(
             vault_root,
             rel_path,
             principal=principal,
             purpose=purpose,
-            receipt_decision="release_authorized",
+            receipt_decision=decision,
             artifact_copy=artifact_copy,
         )
-        allowed = level is not None and level >= minimum_level
+        allowed = level is not None and level >= minimum_level and not refused
         emit_boundary_receipt(collector)
         return allowed
 
@@ -9928,11 +9940,11 @@ _ADDRESS = re.compile(r"(?<![\w+.-])(?!file:|obsidian:)[A-Za-z][\w+.-]*://\S*", 
 #: A wikilink whose label holds brackets, which `ARTIFACT_REFERENCE_TOKEN` does not read.
 _BRACKETED_LABEL = re.compile(r"\[\[([^\[\]|\n]+)\|[^\n]{0,2000}?\]\]")
 #: Where Markdown and HTML write a destination: a link or an image, a reference definition, an attribute. Each
-#: alternative has one group, the destination as written.
+#: alternative has one group, the destination as written. A cut text can end before the mark that closes it.
 _DESTINATION = re.compile(
-    r"\]\(\s*(?:<([^<>\n]*)>|((?:[^()\n]|\([^()\n]*\))*))"
-    r"|^ {0,3}\[[^\]\n^][^\]\n]*\]:[ \t]*(?:<([^<>\n]*)>|([^\s<]\S*))(?=[ \t]*(?:[\"'(][^\n]*)?$)"
-    r"|\b(?:href|src)\s*=\s*(?:\"([^\"\n]*)\"|'([^'\n]*)'|([^\s\"'<>]+))",
+    r"\]\(\s*(?:<([^<>\n]*)(?:>|$)|((?:[^()\n]|\([^()\n]*\))*))"
+    r"|^ {0,3}\[[^\]\n^][^\]\n]*\]:[ \t]*(?:<([^<>\n]*)(?:>|$)|([^\s<]\S*))(?=[ \t]*(?:[\"'(][^\n]*)?$)"
+    r"|\b(?:href|src)\s*=\s*(?:\"([^\"\n]*)(?:\"|$)|'([^'\n]*)(?:'|$)|([^\s\"'<>]+))",
     re.IGNORECASE | re.MULTILINE,
 )
 #: The title after a link destination.
@@ -9941,6 +9953,13 @@ _DESTINATION_TITLE = re.compile(r"""\s+(?:"[^"]*"|'[^']*'|\([^()]*\))?\s*$""")
 _EDITOR_ADDRESS = re.compile(r"obsidian://[^\s\"'<>)\]]+", re.IGNORECASE)
 #: A scheme before a destination. `file:` holds a path, so it is not one of them.
 _SCHEME = re.compile(r"(?!file:)[A-Za-z][\w+.-]+:", re.IGNORECASE)
+#: What a cut text shows in place of the part that is gone.
+_ELLIPSIS = ("\u2026", "...")
+#: A wikilink's opening and the page after it, up to a character that no page name holds.
+_OPENED_LINK = re.compile(r"\[\[([^\[\]|#\n]*)")
+_BRACKET_OR_CUT = re.compile(r"[\[\]\n\u2026]|\.\.\.")
+#: The start of a memory id, which a cut memory reference ends in.
+_CUT_MEMORY_ID = re.compile(r"[0-9a-f][0-9a-f-]{3,35}", re.IGNORECASE)
 #: What stands before a path without changing the page it names.
 _PATH_LEAD = re.compile(r"(?:~?/|\.{1,2}/)+")
 #: Words that can still belong to a file name without a suffix: up to the punctuation or the line end after it.
@@ -10588,7 +10607,9 @@ class _ArtifactReferenceGate:
         if memory_refs.has_ref_prefix(page):
             memory_id = memory_refs.parse_memory_ref(page)
             # A page that the caller may see answers, although a withheld page holds the same identity.
-            return memory_id is None or self._seen(self._identity_paths(memory_id))
+            if memory_id is None:
+                return _CUT_MEMORY_ID.fullmatch(page.rsplit("/", 1)[-1].rstrip("\u2026")) is None
+            return self._seen(self._identity_paths(memory_id))
         if "://" in page and context_refs.encoded_path(page) is None:
             return True  # An address, or a product reference in a namespace that names no artifact.
         name = _context_path(page)
@@ -10695,18 +10716,18 @@ class _ArtifactReferenceGate:
         return self._seen(f"{path}{obsidian_links.MARKDOWN_SUFFIX}" for path in self._stored_pages()
                           if held_fs.vault_name_key(path).startswith(below))
 
-    def _names_vault_path(self, run: str) -> bool:
+    def _names_vault_path(self, run: str, cut: bool) -> bool:
         """Whether a run of path characters is written as a path from the vault's or the managed root's top.
 
         Prose joins words with slashes and cites files of other trees, so the run must start at a folder the caller may
-        see and go below it, to a file name with a suffix or at least two folders down.
+        see and go below it, to a file name with a suffix, at least two folders down, or to an ellipsis (`cut`).
         """
         first, _, rest = unquote(run).partition("/")
         if not rest:
             return False
         if held_fs.vault_name_key(first) == held_fs.vault_name_key(managed_root_rel()):
             return True
-        return ("/" in rest or _has_file_suffix(rest)) and self._visible_folder(first)
+        return (cut or "/" in rest or _has_file_suffix(rest)) and self._visible_folder(first)
 
     def _unanswered_destinations(self, text: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
         """The Markdown and HTML destinations of `text` that name no visible artifact, and every other one.
@@ -10721,9 +10742,14 @@ class _ArtifactReferenceGate:
             start, end = match.span(match.lastindex or 0)
             written = text[start:end]
             if match.lastindex == 2:
-                # A text that ends inside the link has no closing parenthesis: what follows the first word is prose.
-                closed = text.startswith(")", end)
-                written = _DESTINATION_TITLE.sub("", written) if closed else re.split(r"\s", written, maxsplit=1)[0]
+                if text.startswith(")", end):
+                    written = _DESTINATION_TITLE.sub("", written)
+                else:
+                    # A text that ends inside the link has no closing parenthesis. A file name can hold spaces, so
+                    # nothing shows where it ends unless its first word already names something.
+                    word = re.split(r"\s", written, maxsplit=1)[0]
+                    if "/" not in written or self._answered(word, True) or self._visible_folder(word):
+                        written = word
             end = start + len(written)
             page = re.split(r"[#?]", written, maxsplit=1)[0].strip()
             if not page or _SCHEME.match(page):
@@ -10773,7 +10799,7 @@ class _ArtifactReferenceGate:
                 continue
             opened = start + len(text[start:end]) - len(text[start:end].lstrip("./"))
             run = text[opened:end]
-            if start not in rooted and not self._names_vault_path(run):
+            if start not in rooted and not self._names_vault_path(run, text.startswith(_ELLIPSIS, end)):
                 continue
             answered = self._answered_end(text, opened, end)
             resume = answered if answered is not None else self._named_end(text, opened, end)
@@ -10830,10 +10856,14 @@ class _ArtifactReferenceGate:
         """
         blocked: list[tuple[int, int]] = []
         skipped = [address.span() for address in _ADDRESS.finditer(text)]
+        labelled = [match.span() for match in _BRACKETED_LABEL.finditer(text)]
+        whole = list(labelled)
         code: str | None = None
         for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
             token = match.group()
             page, wikilink = self._unwrap(token)
+            if wikilink:
+                whole.append(match.span())
             if self._answered(page, wikilink):
                 start = token.find(page, 2) if wikilink and page else -1
                 if start != -1:
@@ -10846,12 +10876,70 @@ class _ArtifactReferenceGate:
                 if code[match.start()] != "[":
                     continue
             blocked.append(match.span())
-        blocked += [match.span() for match in _BRACKETED_LABEL.finditer(text)
-                    if not self._answered(self._unwrap(match.group())[0], True)]
+        blocked += [(start, end) for start, end in labelled
+                    if not self._answered(self._unwrap(text[start:end])[0], True)]
+        blocked += self._cut_links(text, sorted(whole))
         destinations, kept = self._unanswered_destinations(text)
         blocked += destinations
         blocked += self._unanswered_paths(text, [*skipped, *destinations, *kept])
         return [*blocked, *self._unanswered_names(text, blocked, skipped)]
+
+    def _cut_links(self, text: str, whole: Sequence[tuple[int, int]]) -> Iterator[tuple[int, int]]:
+        """The wikilinks that `text` opens and does not close, and the ends of those that it closes and did not open.
+
+        The name in one can be a part of a longer name, so it is marked although a visible page has it. A link whose
+        page a `|` or a `#` ends is whole, and is judged. The rest of the line goes too, because nothing shows where the
+        name ends. A `[[` that a single `]` closes before other text, or that is right before a backtick, is no link.
+        """
+        starts = [start for start, _end in whole]
+
+        def inside(at: int) -> bool:
+            index = bisect.bisect_right(starts, at) - 1
+            return index >= 0 and at < whole[index][1]
+
+        code: str | None = None
+        for match in _OPENED_LINK.finditer(text):
+            page, end = match.group(1), match.end()
+            if not page.strip() or page.startswith("`") or inside(match.start()):
+                continue
+            line = text.find("\n", end)
+            stop = len(text) if line == -1 else line
+            after = text[end:end + 1]
+            if after in ("|", "#"):
+                if self._answered(page.strip(), True):
+                    continue
+            elif after == "]":
+                if text[end + 1:stop].strip() and not text.startswith(_ELLIPSIS, end + 1):
+                    continue
+            elif after == "[":
+                if not page[-1].isspace() and not text.startswith("[[", end):
+                    continue
+                stop = end
+            if page[0].isspace():
+                code = vault._mask_code_spans(text) if code is None else code
+                if code[match.start()] != "[":
+                    continue  # A shell test that goes on in the next line.
+            yield match.start(), match.start() + len(text[match.start():stop].rstrip())
+
+        # Only the start of the text and an ellipsis can hide the brackets that open a link.
+        opened: int | None = 0
+        depth = 0
+        for match in _BRACKET_OR_CUT.finditer(text):
+            letter = match.group()
+            if letter == "\n":
+                opened, depth = None, 0
+            elif letter == "[":
+                depth += 1
+            elif letter != "]":
+                if not inside(match.start()):
+                    opened, depth = match.end() if opened is None else opened, 0
+            elif depth:
+                depth -= 1
+            elif opened is not None and text.startswith("]]", match.start()):
+                lead = text[opened:match.start()]
+                if lead.strip():
+                    yield opened + len(lead) - len(lead.lstrip()), match.end() + 1
+                opened = None
 
     def _unanswered_names(self, text: str, blocked: list[tuple[int, int]],
                           skipped: list[tuple[int, int]]) -> Iterator[tuple[int, int]]:
@@ -10956,6 +11044,22 @@ class _ArtifactReferenceGate:
         request_budget.checkpoint()
         text, hidden = self._protected_lines(text)
         return [*hidden, *(text[start:end] for start, end in self._blocked_spans(text))]
+
+    def named_paths(self, names: Iterable[str]) -> Iterator[str]:
+        """The path of each page that `names` holds, as a path or as a reference of the product."""
+        if not self.judges_view():
+            return
+        held: dict[str, None] = {}
+        for name in names:
+            encoded = context_refs.encoded_path(name)
+            if encoded is not None:
+                yield _markdown_path(unquote(encoded.split("#", 1)[0]))
+            elif not memory_refs.names_reference(name):
+                yield name
+            elif (memory_id := memory_refs.parse_memory_ref(name.split("#", 1)[0])) is not None:
+                held[memory_id] = None
+        for memory_id in held:
+            yield from self._identity_paths(memory_id) or ()
 
     def read_pages(self, paths: Iterable[str]) -> None:
         """Decide the references of each visible page of `paths` over its whole stored text, for `gate_payload`."""
@@ -11158,6 +11262,20 @@ def page_lines_by_view(vault_root: Path, path: str, lines: list[str]) -> list[st
     gate = _view_gate(vault_root, principal=None, purpose=None)
     gate.read_pages([path])
     return gate.gate_payload(lines, scan_strings=True)
+
+
+def stored_values_by_view(vault_root: Path) -> Callable[[list[Any]], list[Any]] | None:
+    """How a restricted caller reads stored values, for a reader that computes over them before it answers.
+
+    The function takes a batch of values, asks the store once for all of them, and returns each with its unanswered
+    references marked. None means that the caller reads stored values as they are.
+    """
+    if not caller_restricted(vault_root):
+        return None
+    gate = _view_gate(vault_root, principal=None, purpose=None)
+    if not gate.judges_view():
+        return None
+    return functools.partial(gate.gate_payload, scan_strings=True)
 
 
 def redact_withheld_references(
@@ -12489,6 +12607,11 @@ def release_allows_download(
     bounded excerpt, not the file that excerpt was cut from; handing over the
     original would let any ceiling be escaped by asking for the artifact
     instead of the text.
+
+    A call that gives the bytes, as `snapshot` or `artifact_copy`, also decides the references in a text file. A read
+    can mark a reference, and a download cannot, so a file with one that the caller's view does not answer is refused,
+    whether a withheld page answers it or no page does. A call without the bytes decides the level alone; each route
+    that hands out bytes makes a call that gives them.
     """
     if snapshot is not None:
         # `release_level_for` runs `content_permits` itself; a snapshot is the one argument that call cannot see,
@@ -12504,7 +12627,67 @@ def release_allows_download(
         principal=principal,
         purpose=purpose,
         artifact_copy=artifact_copy,
+        refused=_download_names_unanswered(vault_root, rel_path, snapshot, artifact_copy, principal, purpose),
     )
+
+
+#: The most text that a download decides. A longer text is refused to a restricted caller: undecided, it could name a
+#: hidden page.
+_MAX_DECIDED_TEXT = 8 * 1024 * 1024
+#: The part of a file that tells whether it holds text, so that a large picture or archive is not read whole.
+_TEXT_HEAD = 64 * 1024
+
+
+def _download_names_unanswered(
+    vault_root: Path, rel_path: str, snapshot: bytes | None, artifact_copy: reserved_paths.GenericFileCopy | None,
+    principal: RequestPrincipal | None, purpose: str | None,
+) -> bool:
+    """Whether the bytes of a download are text with a reference that no artifact the caller may see answers.
+
+    A picture, a sound, a PDF or an archive holds no text that this can read, so its level alone decides it.
+    """
+    if snapshot is None and artifact_copy is None or not caller_restricted(vault_root, principal=principal):
+        return False
+    gate = _view_gate(vault_root, principal=principal, purpose=purpose)
+    if not gate.judges_view():
+        return False
+    size = len(snapshot) if snapshot is not None else artifact_copy.size
+
+    def read(length: int) -> bytes:
+        if snapshot is not None:
+            return snapshot[:length]
+        if artifact_copy.private_path is None:
+            return reserved_paths.read_held(artifact_copy, 0, length)
+        with artifact_copy.private_path.open("rb") as copied:
+            return copied.read(length)
+
+    from ..adopt import _TEXT_IMPORT_SUFFIXES
+
+    named_text = (Path(rel_path).suffix.lower() in _TEXT_IMPORT_SUFFIXES
+                  or (_FILE_TYPES.guess_type(rel_path)[0] or "").startswith("text/"))
+    head = read(min(size, _TEXT_HEAD))
+    wide = head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    if not named_text and not wide:
+        try:
+            codecs.getincrementaldecoder("utf-8")().decode(head, final=size <= _TEXT_HEAD)
+        except UnicodeDecodeError:
+            return False
+        if b"\0" in head:
+            return False
+    if size > _MAX_DECIDED_TEXT:
+        return True
+    data = read(size)
+    try:
+        text = data.decode("utf-16" if wide else "utf-8")
+    except UnicodeDecodeError:
+        if not named_text:
+            return False
+        text = data.decode("latin-1")  # Every byte decodes, and a name in an older encoding keeps its ASCII letters.
+    text = text.replace("\0", "")
+    # The file as it stands, and its parsed page: YAML can spell a reference so that the raw text shows none.
+    texts = list(dict.fromkeys((text, page_reference_text(text))))
+    gate.prepare_text(texts)
+    return any(gate.unavailable_references(form) for form in texts)
 
 
 def original_download_filter(

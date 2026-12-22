@@ -886,3 +886,69 @@ def test_a_withheld_undecodable_read_leaves_the_same_receipt_as_a_decodable_one(
 
     assert ("withheld", CF_AUDIENCE) in decodable
     assert undecodable == decodable
+
+
+def _notes(vault: Path, **bodies: str) -> dict[str, str]:
+    """Pages, and files that are not pages, each at a path of its own."""
+    paths = {name: f"Knowledge Base/Notes/Insights/{name.replace('_', '.')}" for name in bodies}
+    for name, body in bodies.items():
+        path = vault / paths[name]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\ntype: insight\n---\n# Plan\n\n{body}\n" if path.suffix == ".md" else body, encoding="utf-8")
+    _reset_caches()
+    return paths
+
+
+def test_a_file_that_names_an_unavailable_page_downloads_like_a_missing_file(vault: Path) -> None:
+    """The bytes would give the name that a read marks. A hidden page and a page that is not there get one answer."""
+    named, absent = Path(WITHHELD).stem, "page-that-is-not-there"
+    paths = _notes(vault, hidden_md=f"See [[{named}]].", absent_md=f"See [[{absent}]].", seen_md="See [[Knowledge Base/index]].",
+                   hidden_txt=f"See Notes/Patterns/{named}.md", hidden_html=f'<a href="../Patterns/{named}.md">c</a>',
+                   seen_csv="name,amount\npen,3\n")
+    client = _client()
+
+    def answer(path: str) -> tuple[int, str]:
+        served = _download(client, path, _mint_as(vault, _oauth_principal()))
+        return served.status_code, "bytes" if served.status_code == 200 else served.text.replace(path, "<path>")
+
+    assert {answer(path) for path in paths.values()} == {(200, "bytes")}  # Nothing governs the vault yet.
+    _withhold(vault, audience=ALICE)
+    missing = answer("Knowledge Base/Notes/Insights/missing.md")
+    assert missing[0] == 404
+    for name, path in paths.items():
+        assert answer(path) == ((200, "bytes") if name.startswith("seen") else missing), name
+    owner = _download(client, paths["hidden_md"], SECRET)
+    assert owner.status_code == 200 and named in owner.text
+
+
+def test_a_link_to_an_original_is_minted_and_served_by_the_references_of_its_text(vault: Path) -> None:
+    client = _client()
+    target = _notes(vault, target_md="Text.")["target_md"]
+
+    def filed(name: str, text: str) -> str:
+        reply = client.post("/upload", files={"file": (f"{name}.txt", text.encode(), "text/plain")},
+                            data={"scope": "Archive", "category": "Records"}, headers={"Authorization": f"Bearer {SECRET}"})
+        assert reply.status_code == 201, reply.text
+        return reply.json()["path"]
+
+    def mint(path: str) -> str:
+        """The link, or the refusal with the path that was asked taken out."""
+        try:
+            with principal_module.request_scope(_oauth_principal()):
+                return commands.op_transfer_artifact(vault, operation="download", artifact=path)["deliveries"]["https"]["url"]
+        except Exception as error:  # noqa: BLE001 - the refusal is the answer
+            return f"{type(error).__name__}: {error}".replace(path, "<path>")
+
+    hidden, absent, seen = (filed(name, f"The plan is [[{page}]].") for name, page in (
+        ("hidden", WITHHELD.removesuffix(".md")), ("absent", "page-that-is-not-there"), ("seen", target.removesuffix(".md"))))
+    _withhold(vault, audience=ALICE)
+    missing = mint(str(Path(seen).with_name("missing.txt")))
+    assert not missing.startswith("https")
+    assert mint(hidden) == mint(absent) == missing
+    url = mint(seen)
+    assert client.get(url).text == f"The plan is [[{target.removesuffix('.md')}]]."
+
+    # The page that the file names is gone after the mint.
+    (vault / target).unlink()
+    _reset_caches()
+    assert client.get(url).status_code == 404

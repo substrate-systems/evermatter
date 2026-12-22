@@ -20,13 +20,48 @@ A released excerpt below full release already puts a fixed marker where such a l
 - A line that names a raw-protected original keeps its text when that original is released to the caller. The gate marks the whole line otherwise, as before.
 - When the gate changes the raw `content`, the answer leaves `content` out, because text that is not the file's is not raw. `content_hash` stays.
 - A restricted writer's write that puts the marker over such a reference is refused with `WRITE_REFUSED` and a message that tells it to leave that text as it is. Writing its gated read back would otherwise erase the owner's link. An edit of other text passes, and so does a plain deletion of the reference. A preview refuses what its commit refuses. A marker that the stored page itself holds does not pay for a reference that the write drops. The same check covers the collection writes that reach the store without a page write: a manifest revise, a record update and a bulk upsert.
-- The owner and a caller that the policy releases every page to read every answer as before. An ungoverned vault reads as before. Internal readers, such as an exact unit read, still decide on the stored text.
+- The owner reads every answer as before, and so does every caller of a vault that has neither a policy nor a collection store. In any other vault every caller other than an unrestricted owner reads the markers, also one from whom the policy withholds nothing today. A marker that appeared only once a page is withheld would tell that caller so. Internal readers, such as an exact unit read, still decide on the stored text.
 - An episode of a restricted client takes a page as its input only when the client reads that page exactly. A page with a reference that no visible page answers is refused when the episode is created. Before, creation accepted some of those pages and recovery then refused them.
+- A restricted caller's guess of a path gets one answer, whether a withheld file has that path or none does. `browse_memory` and `overview` answer `NOT_FOUND` for both, `process_media` gives no row for both with `status` and refuses both with `MEDIA_NOT_FOUND` for every other operation, and a folder that is asked for as a file is absent, because a folder can exist only to hold withheld pages. A batch of media paths is refused whole when one of them is not there; the owner still gets one failed row for it.
 - A page of a collection store is named by what the store holds. Its file can be behind the store for a moment, and a visible collection keeps its name then.
 
 ### Where a reference is decided
 
-The readers, the indexes and the parsed-page caches under a command are shared by every caller. Text that one caller's view changed must not enter them, so the first place that holds both a page's text and who reads it is the dispatcher's release boundary. All commands leave through it, results and errors alike. The gate therefore reads the stored text of each page there and decides its references once, before it looks at the parts that the answer printed. The second layer is the same gate over every string of the answer. It decides the text that no such page holds. Writes keep comparing against the stored text.
+The readers, the indexes and the parsed-page caches under a command are shared by every caller. Text that one caller's view changed must not enter them. A command's answer is therefore decided at the first place that holds both a page's text and who reads it: the dispatcher's release boundary. The gate reads there the stored text of each page that the answer prints a part of, and decides the page's references once. The second layer is the same gate over every string of the answer. It decides the text that no such page holds. Writes keep comparing against the stored text.
+
+Stored text also leaves by exits that are no command answer. This is the complete list, taken from the registrations in the source. The spec's requirement "Every exit of stored text names where it is decided" keeps it after this change. `tests/test_release_exits.py` fails when a route, a resource, a prompt or an extension method is registered that the list does not name.
+
+| Exit | What it gives | Where it is decided |
+| --- | --- | --- |
+| MCP tools, `/mcp`, `/api/{exposed_name}` | A command's answer or error. A plugin hook's packet, a saved result, a job's state, a held save and an upload's state are fetched through these. | The dispatcher (`writer_lease.invoke_command`), by the caller's view |
+| Page titles that an MCP reply gets after the dispatcher | Titles read from the stored page | `page_names.read_identity` and its link renderer, by the caller's view |
+| `collections.sql_queries` | Values of an expression over stored text | `query_engine/sql_copy.py`, before a statement runs; then the dispatcher |
+| `/download`, `evermatter://original/{grant}` | A file's exact bytes | `egress.release_allows_download`, when the link is minted and when it is served: the file's level, then each reference in its text |
+| `/download` with a picture box, a frame or an audio range | Pixels or sound of one original | `egress.release_allows_download` and `release_allows_frames`: the file's level. A picture's words are not read. |
+| `skill://{name}/{path*}`, `skills/list`, `skills/get` | A vault skill's files | `skills_extension._offered`: a restricted caller gets none |
+| `evermatter://adoption/runs`, `evermatter://adoption/run/{run_id}`, `continue_adoption` | The state of an adoption run | `egress.owner_only_aggregate`: a restricted caller gets none; another caller's text passes the dispatcher's filter |
+| `/upload`, `/upload/sessions`, `/upload/sessions/{session_id}` | A receipt of the caller's own file | The route: a receipt names only what this caller sent |
+| `/review/confirm` | A page that settles a held save | The route: only the signed-in owner |
+| `/upload/send`, `/upload/sessions/sender`, `/studio`, `/studio/`, `/studio/assets/{asset_path:path}`, `/claude-plugin.zip`, `/favicon.ico`, `/favicon.svg`, `/api/openapi.json` | Files that the package ships | No stored text |
+| `/health`, `/health/ready`, `/metrics.json`, `/control/promote`, `/import-recipient`, `/.well-known/exomem-cell`, `/.well-known/evermatter-cell`, `/.well-known/openid-configuration`, `/.well-known/oauth-protected-resource` | State, counters, keys and identity of the server | No stored text |
+| `/v1/vaults/{vault_id:str}/lease`, `/v1/vaults/{vault_id:str}/lease/{operation:str}`, `/v1/vaults/{vault_id:str}/collection-store-fence`, `/v1/vaults/{vault_id:str}/collection-store-fence/retire`, `/v1/vaults/{vault_id:str}/collection-store-fence/retired`, `/v1/vaults/{vault_id:str}/schema-fence`, `/v1/vaults/{vault_id:str}/schema-fence/admit`, `/v1/state/{namespace:str}/{operation:str}` | The lease and state records of writers | The coordinator's own token: a service of the operator, no caller of the vault |
+| `/internal/v1/restore/permission`, `/internal/v1/export/{step}`, `/internal/v1/import-recipient/register`, `/healthz` | Steps of a hosted export, import or restore | The service's own token: a service of the operator, no caller of the vault |
+
+The dispatcher's marker cannot serve three of these exits, so each has its own rule:
+
+- **A download gives exact bytes.** A marker inside them would make a file that is not the file. A restricted caller gets the answer for a missing file when the text of the file holds a reference that no page it may see answers, whether a withheld page answers it or no page does. The mint of a link takes the same decision, so it tells neither. A page and any other text file take the rule. A picture, a sound, a PDF, an office file and an archive are decided by their level, as before, because the gate reads no words in them. A text above 8 MiB is refused, because the gate would hold the request too long.
+- **SQL computes over the text.** `substr` or `replace` over a stored cell returns a name in pieces that no later gate can know. The copy that a statement reads holds the marked text, so an expression, a filter and a join all see the marker. A restricted caller's copy is not reused by the next statement: a page that is released or withheld later would not change the copy's basis.
+- **An MCP reply gets page titles after the dispatcher.** The title is gated where it is read.
+
+### What a cut text shows
+
+An answer can print a cut piece of a page. Where the answer names that page beside the piece, by path or by reference, the gate compares the piece with the page's whole text. Where nothing names the page, the piece itself must show the cut. For a restricted caller these pieces are marked:
+
+- an unclosed `[[`, to the end of its line, and text before a `]]` that nothing opened, at the start of the piece or after an ellipsis;
+- an unclosed Markdown destination, HTML address or quoted address that holds a `/`;
+- a vault path directly before an ellipsis, whatever its depth, and a memory reference whose id is cut.
+
+Three pieces keep their text, because nothing in them shows a reference: a cut text below 60 characters without an ellipsis, a bracket or a link mark; the end of a literal path or a bare word whose start was cut off; and a piece that is cut at both ends. All three need an answer that names no page for the piece. `[[` in code, such as a shell test that a single `]` closes, also stays.
 
 ### Departures from the operator's choice
 
@@ -37,9 +72,12 @@ The chosen option read: "show a link to a withheld page as its visible text only
 
 ### What the marker still tells
 
-The marker tells a restricted reader that a link answers no page it can open. It does not tell whether such a page exists. The answer equals the answer from a vault without the withheld pages, so a writer that puts a guessed name in its own page and reads it back learns nothing from it. Four costs follow.
+The marker tells a restricted reader that a link answers no page it can open. It does not tell whether such a page exists. The answer equals the answer from a vault without the withheld pages, so a writer that puts a guessed name in its own page and reads it back learns nothing from it. These costs follow.
 
-- A restricted reader no longer sees the text of a link to a page that nobody has written yet, in its own pages too.
+- A restricted reader no longer sees the text of a link to a page that nobody has written yet, in its own pages too, and also when the policy withholds nothing from it.
+- A restricted reader cannot download a page or another text file that holds such a link. An HTML file or a source file with relative addresses is refused for the same reason. The read of the page still answers, with the markers.
+- A restricted caller's SQL statements build their copy each time, and a filter on the text of such a link matches the marker.
+- A cut link to a page that the caller may see reads as the marker too when nothing names its page, and the rest of its line goes with it.
 - A restricted writer can delete a reference that it cannot open. Refusing that only for a withheld page would confirm a guess, and refusing it for both would stop a writer from removing its own unanswered link. The check therefore refuses the accident, the marker written over a link, and allows the deliberate deletion.
 - A bare file name in the prose of a page, such as `plan.md`, keeps its text even when a withheld page has that name. Marking it only when a page answers would confirm a guess, and marking every file name would damage ordinary prose.
 - A path without a suffix whose file name holds spaces is marked to the next punctuation mark or the end of the line, because nothing shows where the name ends. The words after it on that line can go with it.
@@ -53,14 +91,16 @@ The gate needs the census of the vault's files for an answer that holds a refere
 ### What stays open
 
 - A search matches the stored text on the index that every caller shares, so a query for words of a hidden link finds the page that holds the link. The twin vault answers the same. The corpus statistics that rank a search also count withheld pages, which can move the order of results in a very small vault.
-- `browse_memory` on a withheld file path answers another error than on an absent path, and `process_media` with `status` returns no row for a withheld path and one row for an absent path. Both are older than the change.
+- A record filter and a record search outside SQL also match the stored text, and return whole values that the gate then marks. The twin vault answers the same.
+- The words inside a picture, a PDF or an office file that the policy releases reach a restricted caller with its bytes. Their extracted text takes the gate.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `release-gate`: a restricted caller's answers and errors mark every reference that no visible page answers, and a restricted writer cannot write the marker over one.
+- `release-gate`: a restricted caller's answers, errors and SQL copies mark every reference that no visible page answers, a download of a text that holds one is refused, every exit of stored text names where it is decided, and a restricted writer cannot write the marker over one.
+- `governed-sql-queries`: a restricted caller's copy is made for each statement.
 
 ## Impact
 
-`governance/egress.py` (the dispatcher's terminal gate and the reference gate), `governance/shipped_references.py` (the product's own references), `governance/connector_boundary.py` (the write check), `edit.py` and `semantic_writes.py` (the preview), and the collection writes that ask it (`records.py`, `collection_store/`, `query_engine/sql_views.py`). Each restricted answer now takes one reference-gate pass over its strings and over the stored text of the pages it prints. The write check reads the stored text once per restricted write and takes a gate pass only when the write adds a line with the marker; a bulk upsert decides all its replaced rows in one gate. Neither cost has been measured; task 2.2 measures it. The owner's reads and writes do not pay either.
+`governance/egress.py` (the dispatcher's terminal gate and the reference gate), `governance/shipped_references.py` (the product's own references), `governance/connector_boundary.py` (the write check), `query_engine/sql_copy.py` and `governed_sql.py` (the SQL copy), `page_names.py` (titles after the dispatcher), `overview.py`, `vault.py`, `vault_store/targets.py` and `commands.py` (one answer for a guessed path), `working_set_learning.py`, `edit.py` and `semantic_writes.py` (the preview), and the collection writes that ask it (`records.py`, `collection_store/`, `query_engine/sql_views.py`). Each restricted answer now takes one reference-gate pass over its strings and over the stored text of the pages it prints. The write check reads the stored text once per restricted write and takes a gate pass only when the write adds a line with the marker; a bulk upsert decides all its replaced rows in one gate. A restricted download of a text file and each restricted SQL statement take a gate pass too. No cost has been measured; task 2.2 measures it. The owner's reads and writes do not pay either.
