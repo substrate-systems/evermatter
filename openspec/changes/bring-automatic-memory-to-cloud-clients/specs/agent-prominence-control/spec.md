@@ -92,18 +92,26 @@ The `PostToolUse` hook SHALL record each successful Evermatter write and episode
 - **WHEN** the result of an Evermatter write is an error, or a successful call whose text is a refusal
 - **THEN** the hook records no write
 
-### Requirement: Client hooks keep state only where no other account can write
+### Requirement: The hooks that keep the level check who can write to its folder
 
-The hooks SHALL keep state only in a folder that no other account can write to, below folders that no other account can change. On Linux, group write by a private group, whose only member is the owner, SHALL be accepted. A shared group, write access for everyone, an access list that grants more, another owner of the folder and a symlink on the path SHALL be refused. A folder above with the sticky bit, such as `/tmp`, SHALL be accepted. The installer SHALL apply the same rule.
+On Linux and macOS, the prompt, Stop and tool-result hooks SHALL keep the level, save marks and reminder timing only in a state folder that the person owns. Neither it nor a folder above it SHALL give write access to everyone or to a group, except to the person's private group on Linux and for a sticky folder above. The installer SHALL apply the same check to its hook and configuration folders. The compaction checkpoint hook is outside this check and reads only its own state folder's mode.
 
-#### Scenario: Folders that a client created for the owner's private group
-- **WHEN** a client created the plugin's data folder and the folders above it with group write, and the group's only member is the owner
-- **THEN** the tool-result hook stores the level there, in a state folder that only the owner can open
+#### Scenario: Folders that a client created for the person's private group
+- **WHEN** on Linux the person owns the plugin's data folder and the folders above it that have group write, none of them has an access list, and their group is the person's primary group, bears the person's account name and has no other member
+- **THEN** the tool-result hook stores the level there, in a state folder that it creates with mode 0700
 
 #### Scenario: A folder that others can write to
-- **WHEN** the group of such a folder has another member, or everyone can write to it
-- **THEN** the hook stores nothing and reports no error to the client
-- **AND** a hook of a remote account keeps the level unknown
+- **WHEN** such a folder gives write access to everyone, or to a group that has another name or another member
+- **THEN** the hook stores no level and reports no error to the client
+- **AND** a hook of a remote account knows no level, unless `EVERMATTER_PROMINENCE` sets one
+
+#### Scenario: A state folder of another account, or a symlink on the path
+- **WHEN** another account owns the state folder, or a part of its path is a symlink
+- **THEN** the hook stores no level and reports no error to the client
+
+#### Scenario: A sticky folder above the state folder
+- **WHEN** a folder above the state folder, such as `/tmp`, gives write access to everyone and has the sticky bit
+- **THEN** the check accepts it only if root or the person owns it
 
 ## MODIFIED Requirements
 

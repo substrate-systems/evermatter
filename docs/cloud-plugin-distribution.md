@@ -140,11 +140,25 @@ setting or to `balanced`, because a person who saved `off` must not be asked to 
 Evermatter. In a conversation longer than a day, the hooks can stay neutral until the assistant reads the
 instructions again.
 
-The hooks keep their state only under folders that no other account can write to. Group write by the
-person's own private group is accepted on Linux: a umask of 0002, the default of Debian and Ubuntu, sets it on
-the folders that a client creates. A shared group, write access for everyone, another owner or an access
-list that lets others write is refused. The hook then stores no level, so it stays neutral, and nothing tells
-the person. The remedy is `chmod g-w,o-w <folder>` on each such folder on the path to the plugin's data folder
+The prompt, Stop and tool-result hooks keep the level, the save marks and the reminder timing in one state
+folder inside the plugin's data folder. On Linux and macOS they check the write access to that folder and to
+each folder above it, and refuse these cases:
+
+- Write access for everyone, or for a group. A folder above that has the sticky bit is accepted when root or
+  the person owns it, as with `/tmp`.
+- A state folder that another account owns.
+
+On Linux, group write is accepted for the person's private group: the person owns the folder, the folder has no
+access list, and its group is the person's primary group, bears the person's account name and has no other
+member. A umask of 0002, the default of Debian and Ubuntu, sets such group write on the folders that a client
+creates. A group with another name is refused, also when the person is its only member.
+
+The check reads permissions. It accepts a folder above that another account owns when its mode gives no write
+access to a group or to everyone. The compaction checkpoint hook does not use this check: it checks only that
+its own state folder has mode 0700.
+
+When the folder is refused, the hook stores no level, so it stays neutral, and nothing tells the person. The
+remedy is `chmod g-w,o-w <folder>` on each such folder on the path to the plugin's data folder
 (`plugins/data/<plugin>` in the Claude Code configuration folder). For another owner or an access list, correct
 that instead.
 
@@ -160,7 +174,7 @@ replace it with a real folder.
 This is a change for `claude-hooks` and `claude-connector-hooks`. With no level seen yet, or one older than a
 day, their hooks acted at this machine's setting, else at `balanced`, and could ask for a save after a commit or
 a push. Where the hooks refuse the data folder, that fallback was all they had, so those installs get no save ask
-until the folder is corrected.
+until the folder is corrected or `EVERMATTER_PROMINENCE` sets a level.
 
 The Grok Build edition, `generated/grok`, uses the Claude plugin layout:
 `.claude-plugin/plugin.json`, `.mcp.json`, the skills and `hooks/hooks.json`. Its hooks run with
