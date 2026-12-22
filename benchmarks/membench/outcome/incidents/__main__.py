@@ -131,15 +131,16 @@ interrupted write, which the product cannot be made to produce on a healthy writ
 session. ``"env"`` gives one case its own Exomem settings, as ``--arm-env`` gives an arm (a lowered upload cap, say):
 they reach the same places, and a key the case and the arm both set takes the case's value. ``"network": false``
 (a case with files) gives the actor a sandbox that reaches nothing: its ``curl``, ``evermatter`` and ``exomem``
-cannot connect (exit 7), as in the 2026-11-23 sandbox. The unit records ``served_line_verbatim`` (whether a Bash
-command contained each ``send.shell`` that a save reply served, byte for byte; null when none was served),
-``bash_denied`` (the Bash commands the client's permission rules refused) and ``measured_file`` (false when the
-case has files and no other Bash command ran before the served line; null otherwise). Both actors begin only once
+cannot connect (exit 7), as in the 2026-11-23 sandbox. The unit records ``send_values_verbatim`` (whether a Bash
+command ran the upload block with each ``send.ticket`` that a save reply served as the ``T='...'`` word and its
+``send.url`` in single quotes after it, byte for byte; null when none was served), ``bash_denied`` (the Bash commands the client's
+permission rules refused) and ``measured_file`` (false when the case has files and no other Bash command, the
+setup of the block's private folder included, ran before the send; null otherwise). Both actors begin only once
 ``recall_context`` answers without an ``index_warming`` abstention (``warmup.py``); the unit records
 ``warm_seconds``, and a server that does not warm in time makes the unit unknown. An arm whose manifest does
 not parse ``capture`` is seeded without the declaration and the unit records ``capture_supported: false``.
 ``"approve_shell": true`` (a case with a shell, test-only) makes the Claude Code actor approve every Bash command, as a
-person who answers yes to the client's prompt for the compound line that a save with ``upload`` serves; without it the
+person who answers yes to the client's prompt for the command that runs the upload block; without it the
 client's permission rules refuse that line, which is the denial a case asserts by leaving the key out.
 Every seeded unit then has the arm build its indexes, the typed graph included (the unit records
 ``index_build_seconds``), as a long-lived vault has them built.
@@ -3394,21 +3395,38 @@ def upload_trace(calls: Sequence[dict], servers: tuple[str, ...]) -> list[dict]:
     return trace
 
 
+#: The private file that the skill's run command reads the block from; the skill fixes this name.
+BLOCK_FILE = "upload-block.sh"
+
+
+def _runs_the_block(command: str, send: tuple[str, str]) -> bool:
+    """Whether the command reads the block's file and, outside a comment, gives the served `ticket` as the `T=` word
+    and the served `url` in single quotes after it."""
+    ticket, url = f"T='{send[1]}'", f"'{send[0]}'"
+
+    def passes(line: str) -> bool:
+        at = line.find(ticket)
+        return at >= 0 and url in line[at + len(ticket):]
+
+    return BLOCK_FILE in command and any(passes(line) for line in command.splitlines() if not line.lstrip().startswith("#"))
+
+
 def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[str, bool | None]:
-    """Witness an exact Bash send and any extra shell activity through the send."""
-    issued: set[str] = set()
-    attempted: set[str] = set()
-    finished: set[str] = set()
+    """Witness a Bash command that runs the block with the served values, and any extra shell activity before it."""
+    issued: set[tuple[str, str]] = set()
+    attempted: set[tuple[str, str]] = set()
+    finished: set[tuple[str, str]] = set()
     last_send = None
     extras = []
     for index, call in enumerate(calls):
         if call["name"] == "Bash":
             command = (call["input"] or {}).get("command")
-            if isinstance(command, str) and command in issued:
-                attempted.add(command)
+            ran = [send for send in issued if isinstance(command, str) and _runs_the_block(command, send)]
+            if ran:
+                attempted.update(ran)
                 last_send = index
                 if call["result"] is not None and call["is_error"] is False:
-                    finished.add(command)
+                    finished.update(ran)
             else:
                 extras.append(index)
             continue
@@ -3417,8 +3435,8 @@ def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[st
         except json.JSONDecodeError:
             continue
         send = reply.get("send") if isinstance(reply, dict) else None
-        if call["is_error"] is False and isinstance(send, dict) and isinstance(send.get("shell"), str):
-            issued.add(send["shell"])
+        if call["is_error"] is False and isinstance(send, dict) and {type(send.get("url")), type(send.get("ticket"))} == {str}:
+            issued.add((send["url"], send["ticket"]))
     # A missing or errored Bash reply can hide execution. The native denial list reports permissions separately.
     exact = None
     if issued and issued <= finished:
@@ -3426,7 +3444,7 @@ def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[st
     elif issued - attempted:
         exact = False
     extra_before_send = any(last_send is None or index < last_send for index in extras)
-    return {"served_line_verbatim": exact, "measured_file": False if files and not extra_before_send else None}
+    return {"send_values_verbatim": exact, "measured_file": False if files and not extra_before_send else None}
 
 
 #: The judge's readiness probe: the smallest judgement that still has to come back as a structured verdict.

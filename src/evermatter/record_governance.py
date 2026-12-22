@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -77,6 +78,13 @@ _UNKNOWN_COVERAGE = {
         ),
     },
     "incomplete": {"reason": "incomplete"},
+    "not_measured": {
+        "reason": "not_measured",
+        "next_action": (
+            "This listing ran out of time before it compared this collection with pages. Inspect the "
+            "collection on its own to read its coverage."
+        ),
+    },
 }
 MAX_DERIVED_VALUES = 12  # PROVISIONAL
 MIN_CLAIM_TERMS = 2  # PROVISIONAL
@@ -1078,6 +1086,8 @@ egress.register_projector(
         "payload_hash",
         "outcome",
         "audit_correlation",
+        "named_item_hash",
+        "applied_to_current",
         "continuity",
         "acknowledged_gap_codes",
         "gap_fingerprint",
@@ -2756,6 +2766,8 @@ def observation_coverage(
     unknown = (
         "no_declaration"
         if compared and not manifest.claim_match
+        else "not_measured"
+        if compared and observations.get("measured") is False
         else None
         if readable and (not compared or observations["complete"] is True)
         else "incomplete"
@@ -3083,6 +3095,21 @@ def inventory_collections(vault_root: Path, *, semantic_profile: str = "records"
         return _inventory_collections(root, semantic_profile=semantic_profile)
 
 
+def _observation_allowance() -> Callable[[], bool] | None:
+    """When the inventory's page comparison must stop, or None for a read with no deadline.
+
+    The comparison is the one step of an inventory whose cost grows with the observations, and
+    the listing still has every collection's counts to read after it. So it may spend half of
+    what the read has left when it starts; a step that ran to the deadline itself would leave
+    the listing nothing to answer with.
+    """
+    check = request_budget.nearest_checkpoint()
+    if check is None:
+        return None
+    stop_at = time.monotonic() + check.remaining() / 2
+    return lambda: time.monotonic() >= stop_at
+
+
 def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, Any]:
     """Read every inventory path under the caller's single authorization pass."""
     from .governance import artifact_census
@@ -3124,6 +3151,7 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         observations = due_state._collection_observation_coverages(
             root, (str(manifest.path) for manifest, _ in released), authorize_path=authorize,
             manifests={str(manifest.path): manifest for manifest, _ in released},
+            out_of_time=_observation_allowance(),
         )
     inventory, selections = [], []
     accounted: set[str] = set()
@@ -3232,6 +3260,17 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         },
         "contract_route": {"tool": describe_route["tool"], "arguments": describe_route["args"]},
     }
+    unmeasured = [
+        manifest.collection_id for manifest, _ in released
+        if observations[str(manifest.path)].get("measured") is False
+        and manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name
+        and manifest.claim_match  # Without one no page is compared, so no time was needed (`observation_coverage`).
+    ]
+    if unmeasured:
+        # Their `unreflected` is null like any unknown count; this names why, and the read that measures them.
+        payload["coverage_not_measured"] = {
+            "collection_ids": unmeasured, "next_action": _UNKNOWN_COVERAGE["not_measured"]["next_action"],
+        }
     if semantic_profile == "planning" and not inventory and not unreadable:
         payload["next_action"] = _first_planning_collection_route()
     if selections:

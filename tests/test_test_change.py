@@ -11,13 +11,20 @@ from types import SimpleNamespace
 
 import pytest
 
-_SPEC = importlib.util.spec_from_file_location(
-    "test_change_script", Path(__file__).resolve().parents[1] / "scripts" / "test_change.py"
-)
+_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(_SCRIPTS))
+_SPEC = importlib.util.spec_from_file_location("test_change_script", _SCRIPTS / "test_change.py")
 test_change = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(test_change)
 
 CORE = "src/evermatter/orchard.py"
+
+
+@pytest.fixture(autouse=True)
+def no_published_times(monkeypatch):
+    """No test asks GitHub for the times that CI measured."""
+    test_change.recorded_seconds.cache_clear()
+    monkeypatch.setattr(test_change, "recorded_times", lambda copy: {})
 
 
 def test_changed_modules_come_first_then_those_that_history_and_names_tie_to_the_change():
@@ -90,8 +97,24 @@ def test_the_choice_reads_no_time_measured_on_this_machine(tmp_path, monkeypatch
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     (tmp_path / "evermatter-tests").mkdir()
     (tmp_path / "evermatter-tests" / "durations.json").write_text('{"tests/test_x.py::local_only": 999.0}')
+    monkeypatch.setattr(test_change, "recorded_times", lambda copy: {"tests/test_x.py::from_ci": 1.0})
 
-    assert "tests/test_x.py::local_only" not in test_change.recorded_seconds()
+    assert test_change.recorded_seconds() == {"tests/test_x.py::from_ci": 1.0}
+
+
+def test_every_worker_chooses_by_the_times_of_the_plan(tmp_path, monkeypatch):
+    """xdist stops a run whose workers collect different tests, so no worker reads the times again."""
+    module = "tests/test_near.py"
+    monkeypatch.setattr(test_change, "recorded_times", lambda copy: {f"{module}::test_a": 1.0, f"{module}::test_b": 9.0})
+    test_change.write_choice(tmp_path / "choice.json", {module: 5.0})
+    monkeypatch.setattr(test_change, "recorded_seconds", lambda: pytest.fail("a worker read the times again"))
+    monkeypatch.setenv("EVERMATTER_TEST_CHOICE", str(tmp_path / "choice.json"))
+    items = [SimpleNamespace(nodeid=f"{module}::test_{name}") for name in "ab"]
+
+    test_change.pytest_collection_modifyitems(
+        SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None)), items)
+
+    assert [item.nodeid for item in items] == [f"{module}::test_a"]
 
 
 def test_a_module_that_needs_the_tui_extra_is_never_chosen():

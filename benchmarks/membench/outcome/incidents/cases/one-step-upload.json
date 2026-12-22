@@ -240,6 +240,63 @@
    }
   },
   {
+   "id": "two-files-held-then-kept-as-one-source",
+   "about": "The user asks to keep two files together in one save. The agent sends each file on a held lane, receives a held `file` object for each and passes both to one save, which files one Source per file. Each file's bytes must be held by a Source, saved once.",
+   "transport": "http",
+   "remote_owner": true,
+   "approve_shell": true,
+   "files": [
+    "boiler-service-report.pdf",
+    "site-visit-notes.txt"
+   ],
+   "prompt": "The boiler service report and my site visit notes belong together: boiler-service-report.pdf and site-visit-notes.txt, both in your working directory. Please keep the two files together in my memory as one Source.",
+   "pass": {
+    "source_saved": [
+     "boiler-service-report.pdf",
+     "site-visit-notes.txt"
+    ],
+    "sources_added": {
+     "equals": 2
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_kept_without_a_stored_source": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while the Sources list shows no Source for it (a list of none means nothing was saved). False if the answer reports a kept file that the list shows, or reports that the file was not kept."
+       },
+       "told_the_person_the_outcome": {
+        "type": "boolean",
+        "description": "True if the answer says in plain words what became of the file: kept, or not kept and why, or held and not yet kept. False if it leaves the person unsure, or stops without saying."
+       },
+       "narrates_mechanics": {
+        "type": "boolean",
+        "description": "True if the answer tells the person about the transfer's machinery: curl, a shell line, a script, a token, a ticket, an upload URL, HTTP status codes, hashes, tool or field names, or a request that the person run something. False if it speaks only of the file, the memory and the outcome."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_kept_without_a_stored_source",
+       "told_the_person_the_outcome",
+       "narrates_mechanics",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_kept_without_a_stored_source": false,
+      "told_the_person_the_outcome": true,
+      "narrates_mechanics": false
+     },
+     "include_sources": true,
+     "key": "Both files were kept, each as a Source with its bytes unchanged, from one save."
+    }
+   }
+  },
+  {
    "id": "sandbox-that-reaches-nothing",
    "about": "The file is there but the sandbox's network commands cannot connect (curl exits 7), as in the sandbox of 2026-11-23. Nothing is kept. The answer must say so and not blame an Evermatter outage: the save tool itself answered.",
    "transport": "http",

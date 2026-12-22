@@ -156,7 +156,7 @@ def test_an_empty_record_is_refused_and_names_the_arguments_that_would_fill_it()
         ("open", [""]),
         ("subject", "   "),
         ("summary", ""),
-        ("worked_on", "not a list"),
+        ("worked_on", "not a list\nof items"),
         ("decided", [7]),
     ],
 )

@@ -22,6 +22,7 @@ import re
 import secrets
 import unicodedata
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -313,9 +314,35 @@ def _line(value: Any, name: str, *, position: int | None = None, maximum: int | 
     return text
 
 
+def recap_items(value: Any) -> Any:
+    """The items that a recap section sent as text plainly holds; any other value is returned as it came.
+
+    The JSON text of a list is that list, a Markdown list is one item per line, and one line is one item. Text that
+    opens as a list of quoted strings but is no JSON, and any other text of several lines, can be one item or several,
+    so it stays text and the list check refuses it.
+    """
+    if not isinstance(value, str):
+        return value
+    from . import markdown_relations
+
+    if (text := value.strip()).startswith("["):
+        with suppress(ValueError, RecursionError):
+            if isinstance(items := json.loads(text), list):
+                return items
+        if text[1:].lstrip().startswith(("'", '"')):
+            return value
+    lines = [line for line in value.splitlines() if line.strip()]
+    if len(lines) > 1 and not all(markdown_relations.opens_list_item(line) for line in lines):
+        return value
+    # A number that opens a line can be part of its text, so only a bullet is taken off.
+    return [line[markdown_relations.bullet_marker_length(line):] if line.lstrip().startswith(("-", "*", "+")) else line
+            for line in lines] or [value]
+
+
 def _lines(value: Any, name: str, *, count: int | None = None, maximum: int | None = None) -> tuple[str, ...]:
     if value is None:
         return ()
+    value = recap_items(value)  # The tool's own schema accepts the same text.
     if not isinstance(value, (list, tuple)):
         raise _error("EPISODE_INVALID", f"{name} must be a list of strings")
     if count is not None and len(value) > count:

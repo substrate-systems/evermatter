@@ -39,6 +39,7 @@ from evermatter import (
     command_surface,
     commands,
     find,
+    page_ids,
     page_names,
     writer_lease,
 )
@@ -928,3 +929,68 @@ def test_a_queued_save_counts_for_every_file_name_its_title_can_get(
         assert page_names.may_answer_to((title,), name), name
     assert page_names.may_answer_to((title, "chosen-name"), "chosen-name")
     assert not page_names.may_answer_to(("Retry budget",), "Zebra migration ledger")
+
+
+def test_a_note_named_by_its_bare_id_or_its_id_head_is_read_and_observed(build) -> None:
+    """Defect: a note's id passed bare, without its `evermatter://memory/` scheme, or the stable head of its short id
+    passed alone, was taken as a file name, so read_page and add_observation answered NOT_FOUND for a note that
+    exists. A title spelled like an id that no note holds still names its page."""
+    unowned = "0b7e2a9c-3d41-4f6a-8c25-9e1d7f3a6b40"
+
+    async def run() -> None:
+        async with Client(build()) as client:
+            created = await _tool(client, "create_note", _new_note("Retry policy"))
+            ref = (await _tool(client, "read_page", {"page": created["id"]}))["ref"]
+            bare = ref.rsplit("/", 1)[1]
+            for name in (bare, bare.upper(), created["id"].split(".", 1)[0]):
+                read = await _tool(client, "read_page", {"page": name})
+                assert read.get("error") is None and "Keep retries bounded" in read["body"], name
+                saved = await _tool(client, "add_observation", {
+                    "note": name, "category": "rule", "text": f"Review each step before it ships via {name[:7]}",
+                })
+                assert saved.get("error") is None, saved
+
+            titled = await _tool(client, "create_note", _new_note(unowned))
+            read = await _tool(client, "read_page", {"page": unowned})
+            assert read.get("error") is None and read["id"] == titled["id"]
+
+    asyncio.run(run())
+
+
+_SHARED_HEAD = ("0192f0a4-6b7c-4d8e-9f10-a1b2c3d4e5f6", "0192f0a4-6b7c-4d8e-9f10-ffffffffffff")
+
+
+def test_an_id_head_that_two_visible_pages_share_is_ambiguous_and_a_withheld_page_does_not_count(tmp_path) -> None:
+    """Defect: the head of two pages' ids answered NOT_FOUND, as if no page held it."""
+    head = page_ids.id_head(_SHARED_HEAD[0], "")
+    one, two = (
+        _page(title, "Visible.", type="insight", exomem_id=identity)
+        for title, identity in zip(("One plan", "Two plan"), _SHARED_HEAD, strict=True)
+    )
+    both = _materialize(tmp_path / "both" / "vault", {f"{NOTES}/one.md": one, f"{NOTES}/two.md": two}, "external")
+    withheld = _materialize(
+        tmp_path / "withheld" / "vault", {f"{NOTES}/one.md": one, f"{WITHHELD_DIR}/two.md": two}, "external")
+
+    with request_scope(_principal("external")):
+        with pytest.raises(page_names.AmbiguousTitle) as refused:
+            page_names.resolve_page(both, head)
+        assert page_names.resolve_page(withheld, head) == f"{NOTES}/one.md"
+
+    assert refused.value.code == "AMBIGUOUS_REFERENCE"
+    assert refused.value.details["retry_with"] == {"path": page_names.ID_PLACEHOLDER}
+    assert {found["title"] for found in refused.value.details["candidates"]} == {"One plan", "Two plan"}
+
+
+def test_a_title_spelled_like_another_pages_id_names_the_titled_page(tmp_path) -> None:
+    """The resolver tries a title before a bare id or the head of one, so no page loses its title to an id."""
+    held = _SHARED_HEAD[0]
+    head = page_ids.id_head(held, "")
+    root = _materialize(tmp_path / "vault", {
+        f"{NOTES}/held.md": _page("Held plan", "Held.", type="insight", exomem_id=held),
+        f"{NOTES}/bare.md": _page(held, "Titled by an id.", type="insight"),
+        f"{NOTES}/head.md": _page(head, "Titled by a head.", type="insight"),
+    }, "external")
+
+    with request_scope(_principal("external")):
+        assert page_names.resolve_page(root, held) == f"{NOTES}/bare.md"
+        assert page_names.resolve_page(root, head) == f"{NOTES}/head.md"

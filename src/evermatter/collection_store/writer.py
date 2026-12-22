@@ -3770,6 +3770,7 @@ class CollectionWriter:
                     outcome="committed",
                     audit_correlation=txn["transition_id"],
                     timeline=candidate.timeline.receipt(txn),
+                    named_item_hash=candidate.named_version,
                 )
                 self._precommit(manifest)
                 for guard in source_guards:

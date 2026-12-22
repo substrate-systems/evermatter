@@ -3420,6 +3420,32 @@ def test_an_observation_that_names_a_queued_save_by_its_reference_is_refused_as_
     _wait_for_state(vault, note, "applied")
 
 
+@pytest.mark.parametrize(("command", "kwargs"), [
+    ("edit_memory", {"operation": {"kind": "append", "content": "One more step."}, "why": "add a step"}),
+    ("replace_memory", {k: v for k, v in _SUCCESSOR.items() if k != "old_path"}),
+    ("connect_memory", {"operation": "add-relation", "target": _FLAG_PAGE, "requested_relation": "supports"}),
+], ids=["edit", "replace", "connect"])
+def test_an_edit_that_names_a_queued_save_by_its_reference_is_refused_as_not_a_note_and_never_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, kwargs: dict,
+) -> None:
+    """Defect: only an observation's page was checked, so a busy edit, replacement or connection that named a
+    queued save by its reference queued and failed later as a note that does not exist."""
+    _writer, holder = managers
+    _warm_the_corpus(vault)
+    note, paused = _queue_a_note_and_hold_the_replay(vault, holder, monkeypatch, 8)
+    page_argument = {"edit_memory": "path", "replace_memory": "old_path", "connect_memory": "path"}[command]
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command(command), vault, {**kwargs, page_argument: note}, scope="principal:session-b")
+        code, message = _code_and_message(refused.value)
+        assert code == "INVALID_REFERENCE"
+        assert "queued save's reference, not a note" in message
+        assert [item["ref"] for item in _queue_listing(vault)] == [note]
+    finally:
+        paused.set()
+    _wait_for_state(vault, note, "applied")
+
+
 @pytest.mark.parametrize("name", ["queued SAVE 8", "queued-save-8", "queued-save-8.md"],
                          ids=["title", "file-name", "file-name-with-suffix"])
 def test_an_observation_of_a_name_a_queued_note_gives_its_page_is_queued_and_applies(
@@ -3895,8 +3921,12 @@ def test_a_bulk_write_with_malformed_rows_behind_the_queue_is_refused_at_once_an
     rows = [ledger_item(slug="entry-0"), {"item": ledger_item(slug="entry-1")}, {"item": ledger_item(slug="entry-2")}]
     bare = {"action": "bulk_upsert", "collection": collection, "rows": rows, "why": "record a batch of entries",
             "expected_container_hash": snapshot}
-    with pytest.raises(OpError, match=r"3 of 3 rows would be rejected .*INVALID_BULK_ROW: rows 0; SOURCE_REQUIRED: rows 1, 2"):
+    with pytest.raises(OpError, match=r"3 of 3 rows would be rejected .*INVALID_BULK_ROW: rows 0, row 0: ") as refused:
         _send(record, vault, bare, scope="principal:session-b")
+    # A flat row names its own fields to move inside "item", and the missing source is named with it.
+    message = refused.value.message
+    assert 'the row has no "item": put its fields (' in message and "SOURCE_REQUIRED: rows 1, 2, row 1: " in message
+    assert "neither the rows nor the batch name a source" in message
     # Past what any writer takes; a file collection's lower limit is its writer's to refuse.
     with pytest.raises(OpError) as oversized:
         _send(record, vault, {**bare, "rows": rows * 167}, scope="principal:session-b")
@@ -3909,6 +3939,7 @@ def test_a_bulk_write_with_malformed_rows_behind_the_queue_is_refused_at_once_an
     direct = _send(record, vault, bare, scope="principal:session-c")
     assert direct["committed"] is False
     assert [row["code"] for row in direct["rows"]] == ["INVALID_BULK_ROW", "SOURCE_REQUIRED", "SOURCE_REQUIRED"]
+    assert 'the row has no "item": put its fields (' in direct["rows"][0]["message"]
 
 
 def test_a_queued_batch_that_skips_a_refused_row_fails_naming_it_and_keeps_every_row(
@@ -4300,6 +4331,34 @@ def test_a_busy_file_record_edit_by_id_with_an_undeclared_field_is_refused_at_th
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
+
+
+def test_a_busy_file_record_edit_that_deletes_a_field_is_checked_as_its_save_merges_it(
+    vault, managers, drainer, monkeypatch,
+):
+    """The busy check reads the row as the edit leaves it, with the fields it deletes removed, as the edit's own save
+    does: an edit that deletes a required field is refused at the call as the direct one is, and one that deletes an
+    optional field beside a change queues and is saved."""
+    _, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    guards, _item_id = _record_a_draft_entry(vault, collection)
+    call = {"action": "update", "collection": collection, **guards, "changes": {"word_count": 50},
+            "delete_fields": ["exact_text"], "why": "drop the text"}
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError) as direct:
+        commands.op_record_memory(vault, **call)
+    assert (direct.value.code, direct.value.details["field"]) == ("INVALID_RECORD_CHANGES", "exact_text")
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        busy = _refused_before_queueing(vault, "record_memory", call, first=first)
+        assert (busy.code, busy.message) == (direct.value.code, direct.value.message)
+        receipt = _send(_command("record_memory"), vault, {**call, "delete_fields": ["published_at"]},
+                        scope="principal:session-c")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    (row,) = _send(_command("record_memory"), vault, {"action": "query", "collection": collection})["rows"]
+    assert row["word_count"] == 50 and row.get("published_at") is None
 
 
 def test_a_busy_file_record_edit_by_id_with_a_field_a_queued_revision_declares_still_queues_and_is_saved(

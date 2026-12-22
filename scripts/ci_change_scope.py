@@ -55,8 +55,6 @@ DOCS_MARKER = "reads_repository_docs"
 #: `$GITHUB_OUTPUT` or `$GITHUB_ENV`.
 _TEST_MODULE = re.compile(r"tests/(?:[A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+\.py")
 
-#: Recorded test times. They size the changed-test groups; no shard splits by them.
-_DURATIONS = Path(".test_durations.json")
 #: The modules that the harness tier runs; every other changed module is core.
 _HARNESS_MODULES = Path("tests/harness_modules.txt")
 #: The modules that guard a repository-wide invariant, which a change elsewhere can break.
@@ -183,13 +181,15 @@ def job_matrices(
     runtimes: list[str],
     core_shards: int,
     harness_shards: int,
+    durations: dict[str, float],
     root: Path = Path("."),
 ) -> tuple[list[dict], list[dict]]:
     """The core and harness matrix include entries for this run.
 
     `paths` is the pull request's change, or None for any other event and for
     a pull request whose history cannot be compared. `runtimes` is Full's
-    runtime list, floor first.
+    runtime list, floor first. `durations` are the recorded test times that size
+    the changed-test groups; no shard splits by them.
     """
     floor = runtimes[:1]
     if paths is None:
@@ -204,7 +204,6 @@ def job_matrices(
     listed = {line.strip() for line in (root / _HARNESS_MODULES).read_text(encoding="utf-8").splitlines()}
     harness = [module for module in modules if module in listed]
     core = [module for module in modules if module not in listed]
-    durations = json.loads((root / _DURATIONS).read_text(encoding="utf-8"))
     unchanged_guards = frozenset(set(modules) - set(changed_test_modules(paths, root)))
 
     def entries(chosen: list[str], pythons: list[str], shards: int) -> list[dict]:
@@ -237,12 +236,19 @@ def main(omitted: str) -> int:
             # A missing or unexpected value must stop the job: a silent False would drop Full's runtimes.
             full = {"true": True, "false": False}[os.environ["FULL"]]
             runtimes = json.loads(os.environ["FULL_PYTHON_VERSIONS"])
+            durations = {}
+            if modules:
+                # Imported here: the other callers of this module need no times.
+                from test_change import recorded_seconds
+
+                durations = recorded_seconds()
             core, harness = job_matrices(
                 paths,
                 full=full,
                 runtimes=runtimes,
                 core_shards=int(os.environ["CORE_SHARDS"]),
                 harness_shards=int(os.environ["HARNESS_SHARDS"]),
+                durations=durations,
             )
             # The merge queue already ran every shard on this exact tree (scripts/merge_queue.py tested).
             queue_tested = os.environ.get("QUEUE_TESTED") == "true" and not full
