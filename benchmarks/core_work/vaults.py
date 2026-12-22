@@ -17,7 +17,7 @@ from pathlib import Path
 
 from read_conformance import coordinator, environment, fixtures, serve
 
-SMALL, LARGE = 500, 2000
+SAVE_SECONDS = 600.0
 _WORDS = ("harbor tide rope lantern keeper fog bell breakwater mooring pier dock boat sail net crew log chart anchor buoy "
           "winter spring noon dusk dawn north south east west wind rain swell calm ledger roster watch light tower gull cargo "
           "crate").split()
@@ -43,11 +43,14 @@ def write_pages(vault: Path, pages: int) -> None:
 
 async def build(work: Path, pages: int, fixture: str) -> None:
     environment.isolate(work)
-    from evermatter import init
+    from evermatter import init, request_budget, writer_lease
     from evermatter.governance import principal
     from evermatter.vault_store import default_migration
 
     vault = work / "vault"
+    # No client waits for these saves. A busy runner needs more than the usual minute to govern 2,000 pages.
+    os.environ[request_budget.BUDGET_ENV_VAR] = str(SAVE_SECONDS)
+    writer_lease._MUTATION_REQUEST_BUDGET_SECONDS = SAVE_SECONDS
     async with AsyncExitStack() as stack:
         with principal.library_scope():
             init.init_vault(vault)
