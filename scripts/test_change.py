@@ -338,7 +338,9 @@ def main(argv: list[str] | None = None) -> int:
 
     scratch = Path(tempfile.mkdtemp(prefix="evt-"))
     (scratch / "state").mkdir()
-    environment = {**os.environ, "TMPDIR": str(scratch), "XDG_STATE_HOME": str(scratch / "state")}
+    # The product keeps its state under XDG_STATE_HOME, and under LOCALAPPDATA on Windows.
+    state = dict.fromkeys(("XDG_STATE_HOME", "LOCALAPPDATA"), str(scratch / "state"))
+    environment = {**os.environ, "TMPDIR": str(scratch), **state}
     if limits:
         choice = scratch / "choice.json"
         write_choice(choice, limits, edited_tests(base, changed))
