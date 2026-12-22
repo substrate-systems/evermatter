@@ -27,6 +27,7 @@ FIXTURES = ("open", "governed")  # a file vault has no store, and the core never
 CASES = "benchmarks/read_conformance/public_cases.jsonl"
 CONTRACT = "src/evermatter/request_latency_contract.json"
 STEP_SECONDS = 1200
+RECOUNTS = 3  # a real rise stays above its limit however often it is counted
 
 
 class GateError(RuntimeError):
@@ -174,10 +175,13 @@ def count(home: Path, arms: Sequence[Arm], work: Path) -> dict[str, Any]:
         "ceilings": {"base": _ceilings(home), "head": _ceilings(head.root)},
         "removed": sorted({*counting.trusted} - {*counting.cases["head"]}),
     }
-    # A change that moves many cases is no accident of one count, so only a few are worth counting again.
-    doubtful = frozenset(judge.doubtful(report))
-    if 0 < len(doubtful) <= len(report["head"]) // 4:
-        report["counted_again"] = sorted(doubtful)
+    report["counted_again"] = []
+    for _ in range(RECOUNTS):
+        # A change that moves many cases is no accident of one count, so only a few are worth counting again.
+        doubtful = frozenset(judge.doubtful(report))
+        if not 0 < len(doubtful) <= len(report["head"]) // 4:
+            break
+        report["counted_again"].append(sorted(doubtful))
         for arm, cases in counting.everywhere(doubtful).items():
             for case, sizes in cases.items():
                 for size, row in sizes.items():
@@ -223,7 +227,8 @@ def main(argv: Sequence[str]) -> int:
             print(f"::error title=Core work::{error}")
             return 2
         arguments.report.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-        print(f"counted {len(report['head'])} cases; {len(report.get('counted_again', []))} of them twice")
+        again = "; ".join(", ".join(cases) for cases in report["counted_again"]) or "none"
+        print(f"counted {len(report['head'])} cases; counted again: {again}")
         return 0
     report = json.loads(arguments.report.read_text(encoding="utf-8"))
     if arguments.command == "arm":

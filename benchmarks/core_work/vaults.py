@@ -57,10 +57,13 @@ async def build(work: Path, pages: int, fixture: str) -> None:
         with principal.library_scope():
             default_migration.migrate_new_vault(vault, why="a vault to count core work on")
         door = await stack.enter_async_context(serve.Door(vault, initialise=False))
-        await fixtures.build(door.call, fixture)
-        warm = await door.warm()
-        if not all(warm.values()):
-            raise RuntimeError(f"the {pages}-page {fixture} vault did not finish its warm-up: {warm}")
+        # The first passes over the new pages end before a fixture saves. A save that meets them can be refused.
+        for step in ("pages", "fixture"):
+            if step == "fixture":
+                await fixtures.build(door.call, fixture)
+            warm = await door.warm()
+            if not all(warm.values()):
+                raise RuntimeError(f"the {pages}-page {fixture} vault did not finish the warm-up of its {step}: {warm}")
 
 
 def main(argv: Sequence[str]) -> int:

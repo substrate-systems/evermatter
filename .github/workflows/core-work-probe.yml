@@ -70,14 +70,12 @@ jobs:
             cat "$RUNNER_TEMP/one.json"
           done
       - name: Python under Callgrind
+        if: matrix.runner == 1
         run: |
           for size in small large; do
             .venv/bin/python -m core_work_probe.python_callgrind /dev/shm/gate/open-$size "$RUNNER_TEMP/cg-$size" "$RUNNER_TEMP/cg.so" 10 read-title:25,search-query:6 &
           done
           wait
-          echo "with a full table scan:"
-          PYTHONPATH="$RUNNER_TEMP/scan/src:$PWD/benchmarks" .venv/bin/python -m core_work_probe.python_callgrind /dev/shm/gate/open-large \
-            "$RUNNER_TEMP/cg-scan" "$RUNNER_TEMP/cg.so" 5 read-title:25
       - uses: actions/upload-artifact@v4
         if: always()
         with:

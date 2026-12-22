@@ -1117,6 +1117,13 @@ jobs:
           name: core-work-${{ github.run_attempt }}
           path: ${{ runner.temp }}/core-work.json
           retention-days: 14
+      # The product's own error stands in these logs, above the last lines that the failed step prints.
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() && steps.revisions.outputs.counted == 'true' }}
+        with:
+          name: core-work-logs-${{ github.run_attempt }}
+          path: /dev/shm/core-work/*.log
+          retention-days: 14
 
   # Judges the counts by the pull request body as it is now. After an edit of the body, run only this job again.
   core-work:
@@ -1134,9 +1141,8 @@ jobs:
           fetch-depth: 2
       - uses: actions/download-artifact@v4
         with:
-          pattern: core-work-*
-          merge-multiple: true
-          path: ${{ runner.temp }}
+          pattern: core-work-[0-9]*
+          path: ${{ runner.temp }}/counts
       - name: Judge the counts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1152,7 +1158,8 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
             how=(--body-file "$RUNNER_TEMP/body.md")
           fi
-          PYTHONPATH="$RUNNER_TEMP/base/benchmarks" python3 -m core_work.gate judge --report "$RUNNER_TEMP/core-work.json" "${how[@]}"
+          report=$(find "$RUNNER_TEMP/counts" -name core-work.json | sort -V | tail -1)  # of the newest attempt
+          PYTHONPATH="$RUNNER_TEMP/base/benchmarks" python3 -m core_work.gate judge --report "$report" "${how[@]}"
 
   capabilities:
     needs: scope

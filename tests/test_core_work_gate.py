@@ -22,6 +22,10 @@ def _row(count: int | None, scans: dict[str, dict[str, int]] | None = None) -> d
     return {"count": count, "counts": [count] * 5 if count else [100, 140, 190], "scans": scans or {}, "command": "read_memory", "tool": "read_page"}
 
 
+def _case(count: int) -> dict[str, dict[str, Any]]:
+    return {size: _row(count) for size in judge.SIZES}
+
+
 def _report(base: Any = (1000, 1000), head: Any = (1000, 1000), *, limits: dict[str, Any] | None = None,
             head_limits: dict[str, Any] | None = None, scans: dict[str, dict[str, int]] | None = None, **changes: Any) -> dict[str, Any]:
     old = {CASE: limits or {"small": 1100, "large": 1100, "growth": 1.05}}
@@ -89,11 +93,27 @@ def test_a_queue_run_has_no_body_and_holds_only_the_limits_at_its_head() -> None
     assert any("over its ceiling" in failure for failure in _failures({**_report(head=(1200, 1200)), "base": {}}, None))
 
 
-def test_a_doubtful_case_is_counted_again_and_an_accident_does_not_fail_it() -> None:
-    report = _report(head=(1000, 1200))
-    assert judge.doubtful(report) == [CASE]
-    report["head"][CASE]["large"] = judge.lower(report["head"][CASE]["large"], _row(1001))
-    assert _failures(report) == []
+@pytest.mark.parametrize(("later", "rounds", "fails"), [([1200, 1001], 2, False), ([1200, 1190, 1200, 1000], gate.RECOUNTS, True)],
+                         ids=["an accident", "a real rise"])
+def test_a_doubtful_case_is_counted_again_until_it_clears_or_the_recounts_end(
+        later: list[int], rounds: int, fails: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The product's caches move a count between two processes of one revision, so one recount can repeat the accident."""
+    counts = iter([1200, *later])
+
+    class Counting:
+        trusted, cases, unplanned = {CASE: {}}, {"head": {CASE: {}}}, {}
+
+        def __init__(self, *_: Any) -> None: ...
+
+        def everywhere(self, only: frozenset[str] | None = None) -> dict[str, Any]:
+            others = {} if only else {f"other-{number}": _case(1000) for number in range(3)}
+            return {"base": {CASE: _case(1000), **others}, "head": {CASE: _case(next(counts)), **others}}
+
+    monkeypatch.setattr(gate, "Counting", Counting)
+    monkeypatch.setattr(gate, "missing", lambda *_: [])
+    report = gate.count(tmp_path, [gate.Arm(name, tmp_path, tmp_path, None) for name in ("base", "head")], tmp_path)
+    assert report["counted_again"] == [[CASE]] * rounds
+    assert bool(_failures(report)) is fails
 
 
 @pytest.mark.reads_repository_docs

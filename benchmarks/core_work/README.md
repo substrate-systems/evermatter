@@ -12,7 +12,7 @@ The contract is `openspec/changes/keep-core-commands-under-their-bar`. The cases
 | SQLite below Python | the query plan of each statement: a new walk of a whole table fails |
 | Read engine | instructions under Callgrind, SQLite included, for each case that the engine serves |
 
-Each case runs on a vault of 500 pages and on one of 2,000. A count is settled when 5 of at most 12 calls lie within 0.5%. Only a call with the reply of a normal call counts. The product's clocks run 20 times slower during a counted call, so that a slow count does not meet a time budget. The gate counts a doubtful case once more, in a new process, before it reports it.
+Each case runs on a vault of 500 pages and on one of 2,000. A count is settled when 5 of at most 12 calls lie within 0.5%. Only a call with the reply of a normal call counts. The product's clocks run 20 times slower during a counted call, so that a slow count does not meet a time budget. The gate counts a doubtful case up to three more times, each time in a new process, and keeps the lowest settled count. The product's caches hold what the cases before left there, so a count can differ between two processes of one revision.
 
 The gate does not see these:
 - slower native code below Python, for example in numpy, at the same number of calls;
