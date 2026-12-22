@@ -14,7 +14,7 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -434,13 +434,15 @@ def _run(passes: _Passes) -> None:
 
 
 def offered(vault_root: Path, words: Sequence[Word], named: Collection[str] = (), *,
-            uncommon: Collection[str] | None = None, deadline: float | None = None,
+            uncommon: Collection[str] | Callable[[list[str]], Collection[str]] | None = None, deadline: float | None = None,
             store: sqlite3.Connection | None = None) -> Offer:
     """The rows that the rules need to see for these words, and the collections that the index cannot vouch for.
 
     For each stem, for each pair of stems of different words in one value, and for each stem inside each collection of
     `named`, the rows that hold it up to one more than the bound. `uncommon` holds the stems that few pages hold, as
     `record_words.select` takes it: no other stem makes a pair there, so none is looked up here. Without it every pair is.
+    It may be a function that gives them for the stems that some row holds. It is called only when there is such a stem, so
+    a message that no row shares a word with costs no count of pages.
 
     It writes nothing and waits for nobody: a file that is missing, busy, damaged or of another version offers no row
     and leaves every collection behind. `deadline` is a `time.monotonic` value; from then on the lookup stops, and
@@ -459,6 +461,9 @@ def offered(vault_root: Path, words: Sequence[Word], named: Collection[str] = ()
             index.execute("BEGIN")
             if index.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION:
                 held = _held(index)
+                if callable(uncommon):
+                    present = _present(index, dict.fromkeys(stem for word in words for stem in word.stems), deadline)
+                    uncommon = uncommon(present) if present else ()
                 rows, looked_up = _lookup(index, held, words, named, uncommon, deadline)
     except sqlite3.Error:
         log.debug("the word index could not be read", exc_info=True)
@@ -481,6 +486,12 @@ def offered(vault_root: Path, words: Sequence[Word], named: Collection[str] = ()
 
 def _read_only(root: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{sidecar_path(root).as_uri()}?mode=ro", uri=True, timeout=0, isolation_level=None)
+
+
+def _present(index: sqlite3.Connection, stems: Iterable[str], deadline: float | None) -> list[str]:
+    """The stems that some row holds. A stem that the deadline leaves unread counts as held."""
+    return [stem for stem in stems if (deadline is not None and time.monotonic() >= deadline) or index.execute(
+        "SELECT 1 FROM entries WHERE entries MATCH ? LIMIT 1", (f'"{stem}"',)).fetchone()]
 
 
 class _Late(Exception):

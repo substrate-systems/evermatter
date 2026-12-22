@@ -590,6 +590,12 @@ def test_what_the_index_offers_gives_the_rules_the_same_result_as_every_row(crow
         named = crowd.pick.sample(crowd.collections, crowd.pick.randint(0, 2))
         offer = index.offered(crowd.root, asked, named, uncommon=rare)
         assert offer.words == asked and not offer.cut and not offer.behind
+        # Asked for by a function, the counts are of the stems that rows hold, and the offer is the same.
+        counted: list[str] = []
+        lazy = index.offered(crowd.root, asked, named, uncommon=lambda held, seen=counted, few=rare: seen.extend(held) or few & set(held))
+        held = set().union(*(value.stems.union(*value.runs) for row in crowd.rows for value in row.values))
+        assert exact(lazy.rows) == exact(offer.rows) and counted == [
+            stem for stem in dict.fromkeys(stem for word in asked for stem in word.stems) if stem in held]
         assert exact(offer.rows) == narrowed(asked, named, rare) and len(offer.rows) == len(exact(offer.rows))
         want = record_words.select(asked, crowd.rows, uncommon=rare, named=named)
         assert record_words.select(asked, offer.rows, uncommon=rare, named=named) == want

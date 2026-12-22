@@ -1,13 +1,13 @@
 """Before-and-after cost of recall's Records block and of a Records query (invented data, not a gate).
 
-    python benchmarks/records_recall/latency.py build --src SRC --fixture VAULT --root DIR --rows N
+    python benchmarks/records_recall/latency.py build --src SRC --fixture VAULT --root DIR --rows N [--collections C]
     python benchmarks/records_recall/latency.py measure --src SRC --root DIR --label ARM --samples S --out FILE
     python benchmarks/records_recall/latency.py compare --base FILE... --head FILE...
     python benchmarks/records_recall/latency.py leads --src SRC --root DIR --repo CLONE --label ARM --out FILE
     python benchmarks/records_recall/latency.py compare-leads --base FILE --head FILE
 
 `build` copies a fixture vault into DIR and adds one store-held Records collection, "Depot stock", with N rows and a
-declared index on its date. `measure` runs in a fresh process against one built DIR. It times recall for seven turns:
+declared index on its date, and C - 1 further collections of N rows that no turn names. `measure` runs in a fresh process against one built DIR. It times recall for seven turns:
 one that names the collection (a strong route), one that brushes it (a weak route), one that reaches a page of the
 fixture and no collection, one that reaches nothing, one that names a word of a few rows, one with two words that every
 row holds, and one that fills the word bounds. A release that indexes the words of rows builds that index first, and
@@ -70,11 +70,19 @@ def _boot(src: str, root: Path) -> None:
     assert Path(evermatter.__file__).resolve().is_relative_to(Path(src).resolve()), evermatter.__file__
 
 
-def _row(number: int) -> dict:
+def _collection(number: int) -> tuple[str, str, str]:
+    """The id, path and manifest of one collection: "Depot stock", then others with the same fields."""
+    if number == 0:
+        return CID, PATH, MANIFEST
+    cid, title = f"{CID[:-2]}{number:02d}", f"Harbour log {number}"
+    return cid, PATH.replace("Depot Stock", title), MANIFEST.replace(CID, cid).replace(TITLE, title)
+
+
+def _row(number: int, collection: int = 0) -> dict:
     """Fifty assets observed once a day each, so the natural key (day, asset) never repeats."""
     day = date(2020, 1, 1) + timedelta(days=number // ASSETS)
     return {"observed_on": day.isoformat(), "asset": f"sled-{number % ASSETS}",
-            "state": ("in depot", "out", "repair")[number % 3], "note": f"check {number}" + (" zorblex" if number % 4000 == 7 else "")}
+            "state": ("in depot", "out", "repair")[number % 3], "note": f"check {number}" + (" zorblex" if number % 4000 == 7 and not collection else "")}
 
 
 def build(args: argparse.Namespace) -> None:
@@ -98,17 +106,19 @@ def build(args: argparse.Namespace) -> None:
     with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle, \
             request_scope(owner_principal()):
         store = CollectionWriter(vault, handle)
-        store.create_collection(PATH, MANIFEST, why="bench", scaffold=False)
-        guard = store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"]
-        for start in range(0, args.rows, BATCH):
-            rows = [{"item": _row(n)} for n in range(start, min(start + BATCH, args.rows))]
-            result = store.bulk_upsert_records(CID, rows=rows, why="bench", expected_container_hash=guard, source=EVIDENCE)
-            assert result["committed"], result["rows"][:1]
-            guard = result["after_container_hash"]
-        store.backfill_derived(CID, limit=BATCH)
-        while handle.connection.execute(
-                "SELECT 1 FROM item_reference_state WHERE collection_id=? AND ready=0", (CID,)).fetchone():
-            store.backfill_derived(CID, limit=BATCH)
+        for number in range(args.collections):
+            cid, path, manifest = _collection(number)
+            store.create_collection(path, manifest, why="bench", scaffold=False)
+            guard = store.inspect_collection(cid)["lifecycle_guards"]["expected_container_hash"]
+            for start in range(0, args.rows, BATCH):
+                rows = [{"item": _row(n, number)} for n in range(start, min(start + BATCH, args.rows))]
+                result = store.bulk_upsert_records(cid, rows=rows, why="bench", expected_container_hash=guard, source=EVIDENCE)
+                assert result["committed"], result["rows"][:1]
+                guard = result["after_container_hash"]
+            store.backfill_derived(cid, limit=BATCH)
+            while handle.connection.execute(
+                    "SELECT 1 FROM item_reference_state WHERE collection_id=? AND ready=0", (cid,)).fetchone():
+                store.backfill_derived(cid, limit=BATCH)
         # The serving store thread installs the manifest and views in the vault; here it runs to completion.
         for _ in range(1000):
             if not handle.connection.execute("SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone():
@@ -384,6 +394,7 @@ def main() -> None:
     built.add_argument("--fixture", required=True)
     built.add_argument("--root", required=True)
     built.add_argument("--rows", type=int, required=True)
+    built.add_argument("--collections", type=int, default=1)
     timed = commands.add_parser("measure")
     timed.add_argument("--src", required=True)
     timed.add_argument("--root", required=True)

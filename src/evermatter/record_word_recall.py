@@ -57,9 +57,15 @@ def find(root: Path, texts: Sequence[str], *, named: Collection[str], store, sec
     turn = record_words.words_of(texts, activation_conventions.load_conventions(root).conventions.stopwords)
     if not turn.words:
         return Found()
+    uncommon: frozenset[str] | None = frozenset()
+
+    def counted(stems: list[str]) -> frozenset[str]:
+        nonlocal uncommon
+        uncommon = _uncommon(root, stems, until - time.monotonic())
+        return uncommon or frozenset()
+
     try:
-        uncommon = _uncommon(root, turn.words, until - time.monotonic())
-        offer = record_word_index.offered(root, turn.words, named, uncommon=uncommon or (), deadline=until, store=store)
+        offer = record_word_index.offered(root, turn.words, named, uncommon=counted, deadline=until, store=store)
         chosen = record_words.select(offer.words, offer.rows, uncommon=uncommon, named=named)
     except Exception:  # noqa: BLE001 - an optional lookup never breaks an activation
         log.debug("the words of the turn were not looked up in Records", exc_info=True)
@@ -74,13 +80,12 @@ def find(root: Path, texts: Sequence[str], *, named: Collection[str], store, sec
     return Found(chosen.matches, offer.words, chosen.omitted, state)
 
 
-def _uncommon(root: Path, words: Sequence[record_words.Word], seconds: float) -> frozenset[str] | None:
+def _uncommon(root: Path, stems: Sequence[str], seconds: float) -> frozenset[str] | None:
     """The stems that few enough of the caller's pages hold, or None when the pages could not be counted in time."""
     from . import working_set_runtime
 
     if seconds <= 0:
         return None
-    stems = list(dict.fromkeys(stem for word in words for stem in word.stems))
     try:
         with request_budget.bound_to(seconds) as budget, request_budget.checking_budget(budget):
             rare, _pages, state = working_set_runtime.rare_turn_terms(root, stems, cap=record_words.page_cap)

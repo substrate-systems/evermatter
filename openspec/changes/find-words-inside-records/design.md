@@ -86,6 +86,8 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
 
 16. **Where it runs.** With the block's own reads, after the packet's reach is known. A collection that only words reached never gives the next step, so it needs no room reserved. The lookup may use half of the block's time, so that the rows it finds can still be read. How far it came stands in `generation.record_words`. The `anchors` packet mode, which exists for rollback, is unchanged.
 
+17. **Pages are counted last.** Counting the pages that hold a stem costs more than the rest of the lookup, so only the stems that some indexed row holds are counted. A message that no row shares a word with costs no count.
+
 ## Two engines
 
 The Rust engine will serve recall too. Both sides of this change merge together, so that the two never answer differently. The file, the bounds and every tie-break above are engine-neutral. The Rust side only reads. The cases are data (collections, rows, a turn and the expected rows), and both engines run the same files.
