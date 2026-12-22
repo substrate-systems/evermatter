@@ -110,6 +110,10 @@ _ANTIGRAVITY_MOVED_SECTIONS = {
     ),
     "Durable references": "before you cite a page, show its ref or add IDs to older pages",
     "Global stance": "when a `recall_context` reply holds `stance`, and before you save or change a standing line",
+    "Workflow skills": "before you choose one of the sibling workflow skills",
+    "When Evermatter is unreachable": "when an Evermatter tool is missing or its server does not answer",
+    # The last resort: its table names the procedure to read before each kind of save.
+    "Loading the tools": "before you use any Evermatter tool other than `recall_context`, `search_memory` or `read_page`",
 }
 # An edition whose definition says `packaged` ships inside the Python package, because
 # the wheel, the sdist and the container images take only `src/` as input. It is outside

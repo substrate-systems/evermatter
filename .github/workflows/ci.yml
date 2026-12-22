@@ -117,12 +117,6 @@ jobs:
           prune-cache: true
       - name: Verify lockfile is current
         run: uv lock --check
-      # Workers can finish while the headroom check still reads the scheduling baseline.
-      - &prepare-duration-snapshot
-        name: Prepare isolated timing snapshot
-        env:
-          EXOMEM_DURATIONS_PATH: &duration-snapshot-path ${{ runner.temp }}/test-durations.json
-        run: cp .test_durations.json "$EXOMEM_DURATIONS_PATH"
       - name: Run tests (serial timing checks)
         if: steps.scope.outputs.docs_only != 'true'
         env: &core-test-env
@@ -130,7 +124,9 @@ jobs:
           EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           # Pytest workers own CPU parallelism; avoid a native math pool per interpreter.
           OPENBLAS_NUM_THREADS: &native-math-threads "1"
-          EXOMEM_DURATIONS_PATH: *duration-snapshot-path
+          # A Full run writes its measured times here. The file does not exist before that, so every
+          # shard splits by the number of tests: two shards that split by different times would lose tests.
+          EXOMEM_DURATIONS_PATH: &duration-snapshot-path ${{ runner.temp }}/test-durations.json
           # Core shards read bytecode from scripts/ci-prepare-bytecode.sh's cache, outside the checkout.
           # This five-module job does not prepare one; without a cache, Python compiles in memory.
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
@@ -160,15 +156,6 @@ jobs:
           retention-days: 7
           path: test-results/junit-core-${{ matrix.python-version }}-serial.xml
           if-no-files-found: warn
-      # Clean snapshots contain only measured cases, so cached values cannot overwrite another job's evidence.
-      - &drop-unmeasured-durations
-        name: Drop an unmeasured durations snapshot
-        # pytest-split rewrites the snapshot only when the session finishes; a run that never got
-        # there leaves the baseline copy, which must not be uploaded as measured timings.
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
-        env:
-          EXOMEM_DURATIONS_PATH: *duration-snapshot-path
-        run: if cmp -s .test_durations.json "$EXOMEM_DURATIONS_PATH"; then rm -f "$EXOMEM_DURATIONS_PATH"; fi
       - name: Upload refreshed test durations
         # Timings from a shard with a failing test are still timings; uploading only on success
         # leaves every test that a red run measured without a duration.
@@ -268,7 +255,6 @@ jobs:
             "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EVERMATTER_TEST_OLDER_READER_PYTHON
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION" \
             "$RUNNER_TEMP/previous-schema" "$EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256" EVERMATTER_TEST_PREVIOUS_SCHEMA_PYTHON
-      - *prepare-duration-snapshot
       - name: Prepare shared bytecode
         # About a minute on a healthy runner; the cache never decides which tests run.
         timeout-minutes: 5
@@ -287,8 +273,7 @@ jobs:
         run: python3 scripts/test_change.py --base HEAD^1 --ci "$RUNNER_TEMP/test-choice.json" >> "$GITHUB_ENV"
       - name: Run tests (core tier — BM25/keyword, server media extraction off)
         env: *core-test-env
-        # Full runs replace the scratch snapshot with measured cases and upload it.
-        # Refreshing the baseline stays a reviewed change through scripts/refresh_test_durations.py.
+        # Full runs upload the times of their cases, which the test-times job merges.
         # Preserve thread stacks before a worker timeout can discard them, except on 3.11, whose
         # timed dump can crash the worker while it walks live frames (cpython#140815); there
         # pytest-timeout still stops a hung test, with stacks only when the hang releases the GIL.
@@ -346,7 +331,6 @@ jobs:
           retention-days: 7
           path: test-results/junit-core-${{ matrix.python-version }}-shard-${{ matrix.shard }}*.xml
           if-no-files-found: warn
-      - *drop-unmeasured-durations
       - name: Upload refreshed test durations
         # Timings from a shard with a failing test are still timings; uploading only on success
         # leaves every test that a red run measured without a duration.
@@ -448,7 +432,6 @@ jobs:
         run: >-
           uv run --frozen --compile-bytecode --python ${{ matrix.python-version }}
           python -m compileall -q src/evermatter
-      - *prepare-duration-snapshot
       - name: Select the pull request's own test modules
         # As in core-tests: --changed-tests keeps only these modules, and exit 5 means none is harness.
         if: matrix.selection
@@ -465,10 +448,9 @@ jobs:
           EVERMATTER_TEST_TIER: harness
           FASTMCP_MCP_CAMELCASE_COMPAT: "false"
         # Contiguous chunks keep most cached fixture consumers on one runner.
-        # The 22-minute session cap leaves the job's 30-minute limit room for setup and reruns. Chunks are
-        # sized from the committed durations baseline, and cases added after its last refresh get the average
-        # time, so one chunk can outrun its prediction. A 900-second cap failed whole Full runs on main with
-        # every test passing.
+        # The 22-minute session cap leaves the job's 30-minute limit room for setup and reruns. Chunks hold
+        # the same number of tests, so one can take much longer than another. A tight cap fails a run in
+        # which every test passed.
         # Failed tests rerun once as in core-tests.
         run: >-
           uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q
@@ -510,7 +492,6 @@ jobs:
           retention-days: 7
           path: test-results/junit-harness-${{ matrix.python-version }}-shard-${{ matrix.shard }}*.xml
           if-no-files-found: warn
-      - *drop-unmeasured-durations
       - name: Upload refreshed test durations
         # Timings from a shard with a failing test are still timings; uploading only on success
         # leaves every test that a red run measured without a duration.
@@ -1243,6 +1224,30 @@ jobs:
             gh run cancel "$run" && echo "cancelled push run $run at $GITHUB_SHA" ||
               echo "push run $run was not cancelled; it may have finished"
           done
+
+  # Outside the CI gate: a run without new times leaves the last published ones in use.
+  test-times:
+    needs: [scope, timing-tests, core-tests, harness-tests]
+    name: publish the measured test times
+    if: ${{ !cancelled() && needs.scope.outputs.full == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: test-durations-*
+          path: test-times
+      - name: Merge the times of all test jobs
+        run: |
+          python3 scripts/refresh_test_durations.py apply test-times/*/*.json
+          cp .test_durations.json test-times.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-times
+          path: test-times.json
+          if-no-files-found: error
 
   # Engineering-practices quality check (https://github.com/Artexis10/engineering-practices):
   # fails on dead code a pull request adds and posts the Quality report. It informs

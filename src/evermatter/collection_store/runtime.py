@@ -1101,7 +1101,7 @@ class CollectionStoreRuntime:
         holds meanwhile (`StoreServer.publication_turn`). Each resumed step first
         renews the lease with the coordinator, so a host that lost it while copying
         abandons the swap. Returns the published head (possibly older than the live one),
-        or None when the store is busy or a verification-only attempt needs a retry.
+        or None when the store or another publication is busy, or a verification-only attempt needs a retry.
         """
         from ..cli_ops import OpError
         from ..writer_lease import CollectionStoreHead
@@ -1146,7 +1146,8 @@ class CollectionStoreRuntime:
             if error.code == "COLLECTION_STORE_BUSY" and not getattr(error, "gate_held", False):
                 return None
             raise
-        if not stage_new and result.status == "retry_pending":
+        # Another publication in this process ends soon, and a pending create or pack install waits for the next copy.
+        if result.running or not stage_new and result.status == "retry_pending":
             return None
         if result.status == "held":
             raise connection.CollectionStoreError(replica.HELD_CODE, result.reason)

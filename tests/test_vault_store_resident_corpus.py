@@ -392,6 +392,44 @@ def test_the_corpus_after_each_other_kind_of_commit_equals_a_build_from_nothing(
     assert advanced == semantic_contract._corpus_census(warm)
 
 
+def test_a_repeated_read_does_not_walk_the_page_list_of_the_corpus(warm, monkeypatch):  # noqa: F811
+    """Each read borrows the published corpus, so its cost must not grow with the number of pages."""
+    judged = []
+    is_page = semantic_contract._is_page_entry
+    monkeypatch.setattr(semantic_contract, "_is_page_entry", lambda entry: judged.append(entry) or is_page(entry))
+    assert semantic_contract.borrow_link_snapshot(warm)[0] is not None
+    judged.clear()
+    assert semantic_contract.borrow_link_snapshot(warm)[0] is not None
+    assert judged == []
+
+    # The kept answer belongs to that corpus alone: the corpus that a later save publishes is lent in its turn.
+    path = create(warm, "After the first read")
+    assert path in semantic_contract.borrow_published_corpus(warm)._corpus.pages
+
+
+@pytest.mark.parametrize("change", ["recover", "move"])
+def test_a_recovery_or_a_move_derives_only_what_it_changes(warm, monkeypatch, change):  # noqa: F811
+    """Defect that this guards: a writer that asks for the corpus under its own registries misses the warm one, or
+    rebuilds the links of every page for its before and after views, so one page costs as much as the vault."""
+    path = create(warm, "Probe page")
+    if change == "recover":
+        trashed = commands.op_delete(warm, path, confirm=True)["trash_path"]
+    semantic_contract.build_corpus_context(warm)
+    pages = len(semantic_contract.borrow_published_corpus(warm)._corpus.pages)
+    enriched, whole = [], []
+    enrich, derive = semantic_contract.enrich_page_state, semantic_contract._context_from_state_map
+    monkeypatch.setattr(
+        semantic_contract, "enrich_page_state", lambda *a, **k: enriched.append(1) or enrich(*a, **k))
+    monkeypatch.setattr(
+        semantic_contract, "_context_from_state_map", lambda *a, **k: whole.append(1) or derive(*a, **k))
+    if change == "recover":
+        commands.op_recover_from_trash(warm, trashed)
+    else:
+        move(warm, path)
+    assert whole == []
+    assert len(enriched) < pages // 2
+
+
 def test_a_derivation_batch_leaves_the_resident_corpus_current(warm, writer, monkeypatch):  # noqa: F811
     """Defect that this guards: a corpus keyed on the store revision misses after every derivation
     batch, though no page changed, so the next save walks the vault and reconciles every stored page

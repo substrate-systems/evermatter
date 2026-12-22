@@ -152,6 +152,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             f"redeem-save takes a ref of the form {write_intake.REF_PREFIX}<id>",
             "Pass the kept save's ref from the reply that kept it.",
         )
+    write_intake.touched(intake_id)
     # Never `current_principal()`: an unbound call would read as None, which `access` admits as the owner.
     principal = effective_principal()
     principal_scope = getattr(principal, "audience_id", None)

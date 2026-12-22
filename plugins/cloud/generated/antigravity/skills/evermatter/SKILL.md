@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s memory and knowledge (Evermatter). Use it when a turn touches the user''s own life or work: people they know, health, home, equipment, purchases, accounts, money, travel, plans, projects and past decisions, even mid-chat or in general terms. Before you recommend, ask the user for a fact, or write about one of these, load memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. Recall before drafting anything the user will send as themselves, even a one-line text (a message, reply, email or post in their name, any language): their voice and the people involved live in memory. The engagement level a tool reports wins: at off, search memory only when asked. Also for KB, vault, Obsidian or notes (save, log, compile, "interesting, save it", "what did I conclude"), capture as allowed. A general question about nothing of the user''s own needs no recall; a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 0.255.2
+  skill_contract: 0.256.0
   version: "0.32.0"
 ---
 
@@ -102,11 +102,7 @@ If a required reference cannot be read, obtain the portable contract through
 
 ## Workflow skills
 
-Named workflows (continue, capture, ingest, research, reflect, curate, merge,
-review, media) install as sibling skills. Each holds the steps for one kind of task
-and relies on this skill's rules without repeating them. Load the one workflow that
-fits the task, not every sibling. The table above also works when this package is
-the only installed skill.
+Read `references/workflow-skills.md` before you choose one of the sibling workflow skills.
 
 ## Portable operating rules
 
@@ -115,6 +111,8 @@ Ground what you say in memory. Before you recommend a purchase or say what the p
 Before the first operation, load live state as "Loading the tools" says, and honor
 `engagement.envelope` and `available_product_tools`. If the applicable local procedure
 cannot be read, obtain the portable compact contract; do not improvise a write.
+
+A file that shows a row of one of the person's collections is saved with its row, and a standing choice (a decision or rule that holds until replaced) that replaces an earlier one is superseded: the capture workflow and [supersession](references/supersession.md#a-standing-choice) give the steps.
 
 Do not invoke tools absent from `available_product_tools`; use the live capability list even when a bundled workflow mentions a withheld operation.
 
