@@ -11,6 +11,7 @@ every other path.
 from __future__ import annotations
 
 import functools
+import json
 import os
 import sqlite3
 import threading
@@ -491,6 +492,15 @@ class StoreSnapshot:
     def page_paths(self) -> frozenset[str]:
         """The path of every page that the store holds, in one query over the key."""
         return frozenset(path for path, in self.connection.execute(f"SELECT path FROM {self._trusted('store_pages')}"))
+
+    def pages_declaring(self, field: str, value: str) -> frozenset[str]:
+        """The path of every page whose frontmatter holds the text ``value`` in ``field``, from the metadata index."""
+        name = json.dumps(field, ensure_ascii=False)
+        return frozenset(path for path, in self.connection.execute(
+            f"SELECT path FROM {self._trusted('store_pages_meta')} "
+            "WHERE instr(frontmatter_json, ?) AND json_extract(frontmatter_json, ?) = ?",
+            (name, f"$.{name}", value),
+        ))
 
     def projection_paths(self) -> Iterator[tuple[str | None, str | None]]:
         """Each queued page name and vacated disk name, either of which can be absent."""
@@ -1099,8 +1109,6 @@ UNOWNED_SWEEP = "vault_store_unowned_sweep"
 
 def unowned_sweep(conn: Connection) -> dict:
     """The importer's record of its last full sweep of the unowned files, or {} when none is kept."""
-    import json
-
     row = conn.execute("SELECT value FROM store_meta WHERE key = ?", (UNOWNED_SWEEP,)).fetchone()
     try:
         found = json.loads(row[0]) if row is not None else {}
@@ -2191,8 +2199,6 @@ def cut_admitted(
             owned = view.held_pages(rest)
             unowned = rest - owned
             if unit_parents and unowned:
-                import json
-
                 from ..lexstore import lexical_source
 
                 # File admission may parse the whole page. Only indexed unit parents can supply this lane.
