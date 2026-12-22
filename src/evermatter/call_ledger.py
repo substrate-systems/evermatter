@@ -90,8 +90,9 @@ GENESIS_HASH = "0" * 64
 #: Rotate the live file past this size, modelled on `log.md`'s rotation rather
 #: than on the unbounded `queries.jsonl` / `reads.jsonl` / `writes.jsonl`.
 ROTATE_BYTES_DEFAULT = 8_000_000
-#: Rows kept in the live file when rotation fires. The rest move byte-exact
-#: into a content-addressed archive; `sequence` never resets.
+#: Most rows kept in the live file when rotation fires, and only while they fit in half
+#: of the size limit. The rest move byte-exact into a content-addressed archive;
+#: `sequence` never resets.
 ROTATE_KEEP_ROWS_DEFAULT = 2_000
 
 #: Bound on any single recorded string, so one pathological argument name or
@@ -610,9 +611,8 @@ def build_row(
 #: Phases kept in one row. The producer already bounds distinct names per call;
 #: this is the independent bound, because the row is hash-chained and an
 #: unbounded field would let one pathological call dominate the ledger file.
-#: Not raised to the producer's bound: rotation keeps `ROTATE_KEEP_ROWS_DEFAULT`
-#: rows within `ROTATE_BYTES_DEFAULT`, about 4 KB a row, and 32 spans that carry
-#: fields already fill that. A row that drops spans counts them instead.
+#: Not raised to the producer's bound: a larger row leaves fewer rows in the live
+#: file. A row that drops spans counts them instead.
 _MAX_SPANS = 32
 
 #: Declared extensions kept in one row, and the characters kept of each. The client
@@ -835,15 +835,24 @@ def _rotate_if_needed(path: Path, *, rotate_bytes: int, keep_rows: int) -> None:
     `sequence` does not reset and the chain spans the boundary: the archived
     segment's last `row_hash` is still the first retained row's `prev_hash`, so
     a verifier walks archive then live continuously.
+
+    The kept rows fit in half the limit. A row count alone can keep a file that is
+    still over the limit, and then every call rewrites it.
     """
     try:
         if not path.exists() or path.stat().st_size <= rotate_bytes:
             return
         raw = path.read_bytes()
         lines = raw.splitlines(keepends=True)
-        if len(lines) <= keep_rows:
+        # The newest row always stays, because a restart reads the chain head from it.
+        cut, kept_bytes = len(lines) - 1, len(lines[-1])
+        while cut > 0 and len(lines) - cut < keep_rows:
+            kept_bytes += len(lines[cut - 1])
+            if kept_bytes > rotate_bytes // 2:
+                break
+            cut -= 1
+        if cut <= 0:
             return
-        cut = len(lines) - keep_rows
         head, tail = b"".join(lines[:cut]), b"".join(lines[cut:])
         destination = archive_dir()
         destination.mkdir(parents=True, exist_ok=True)
