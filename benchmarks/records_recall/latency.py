@@ -7,9 +7,11 @@
     python benchmarks/records_recall/latency.py compare-leads --base FILE --head FILE
 
 `build` copies a fixture vault into DIR and adds one store-held Records collection, "Depot stock", with N rows and a
-declared index on its date. `measure` runs in a fresh process against one built DIR. It times recall for four turns:
+declared index on its date. `measure` runs in a fresh process against one built DIR. It times recall for seven turns:
 one that names the collection (a strong route), one that brushes it (a weak route), one that reaches a page of the
-fixture and no collection, and one that reaches nothing.
+fixture and no collection, one that reaches nothing, one that names a word of a few rows, one with two words that every
+row holds, and one that fills the word bounds. A release that indexes the words of rows builds that index first, and
+the report holds the seconds of that pass, of a pass that finds nothing new, and the size of the file.
 It also times the query that the block's call repeats. SRC is the `src` folder of the release under test, so one
 script measures both arms, and the caller alternates the arms between rounds. `compare` pools each arm's rounds and
 states each p95 change against the larger of 5% and the arms' own spread between rounds. `leads` runs recall once for
@@ -39,7 +41,9 @@ EVIDENCE = "Knowledge Base/Evidence/depot-import.md"
 TITLE = "Depot stock"
 # A page lead and no collection is the turn most recalls are; the link lookup reads that page for Records links.
 TURNS = {"recall_strong": TITLE, "recall_weak": "check the depot", "recall_page": "percentage-based feature flag rollout",
-         "recall_none": "What are the Cargo Sled constraints?"}
+         "recall_none": "What are the Cargo Sled constraints?", "recall_word_hit": "where did the zorblex end up",
+         "recall_words_common": "please check whether the sled is fine",
+         "recall_words_full": "check the sled " + " ".join(f"w{a}{b}quor" for a in "abcdefgh" for b in "ijklmnop")}
 QUERY = {"version": 1, "order_by": [{"field": "observed_on", "direction": "desc"}]}
 BATCH, ASSETS = 500, 50
 MANIFEST = (
@@ -70,7 +74,7 @@ def _row(number: int) -> dict:
     """Fifty assets observed once a day each, so the natural key (day, asset) never repeats."""
     day = date(2020, 1, 1) + timedelta(days=number // ASSETS)
     return {"observed_on": day.isoformat(), "asset": f"sled-{number % ASSETS}",
-            "state": ("in depot", "out", "repair")[number % 3], "note": f"check {number}"}
+            "state": ("in depot", "out", "repair")[number % 3], "note": f"check {number}" + (" zorblex" if number % 4000 == 7 else "")}
 
 
 def build(args: argparse.Namespace) -> None:
@@ -119,6 +123,24 @@ def build(args: argparse.Namespace) -> None:
     os._exit(0)
 
 
+def _index_words(vault: Path) -> dict | None:
+    """Build the index of the words in rows, where the release under test has one, and say what that cost."""
+    try:
+        from evermatter import record_word_index
+    except ImportError:
+        return None
+    from evermatter.collection_store import runtime
+
+    # This process holds the store by its own writer, not by a service lease.
+    runtime.admitted = lambda _root: True
+    seconds = []
+    for _ in range(2):
+        began = time.perf_counter()
+        assert record_word_index.run_pass(vault), "the word index was not built"
+        seconds.append(round(time.perf_counter() - began, 3))
+    return {"pass_s": seconds[0], "idle_pass_s": seconds[1], "bytes": record_word_index.sidecar_path(vault).stat().st_size}
+
+
 def measure(args: argparse.Namespace) -> None:
     root = Path(args.root).resolve()
     vault = root / "vault"
@@ -140,6 +162,7 @@ def measure(args: argparse.Namespace) -> None:
     # A running service seeds its watcher and publishes the corpus generation before it serves; so does each round.
     freshness.seed(vault, "vault", ((str(found), freshness.stat_signature(found)) for found in walk_vault_md(vault)))
     semantic_contract.build_corpus_context(vault)
+    word_index = _index_words(vault)
     recall = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     spans: dict[str, float] = {}
     inside: list[int] = []
@@ -147,10 +170,10 @@ def measure(args: argparse.Namespace) -> None:
     span, attached = call_spans.span, context_views.count_attached
 
     @contextlib.contextmanager
-    def timed_span(name, fields=None, *, observations=None):
+    def timed_span(name, fields=None, **more):
         began, in_block[0] = time.perf_counter(), in_block[0] or name == records_digest.SPAN
         try:
-            with span(name, fields, observations=observations) as body:
+            with span(name, fields, **more) as body:
                 yield body
         finally:
             spans[name] = spans.get(name, 0.0) + (time.perf_counter() - began) * 1e3
@@ -182,6 +205,7 @@ def measure(args: argparse.Namespace) -> None:
         block_ms, links_ms = spans.get(records_digest.SPAN, 0.0), spans.get("activation.records_links", 0.0)
         # Head finds the collections a lead links to in a span of its own; the block's cost is both spans together.
         return {"ms": elapsed, "records_ms": block_ms, "links_ms": links_ms, "block_ms": block_ms + links_ms,
+                "words": (packet.get("generation") or {}).get("record_words"),
                 "used_chars": used, "charged_chars": used + outside,
                 "records_chars": size,
                 "packet_bytes": len(json.dumps(sent, ensure_ascii=False, separators=(",", ":")).encode("utf-8")),
@@ -209,7 +233,7 @@ def measure(args: argparse.Namespace) -> None:
             for name, run in cases.items():
                 samples[name].append(run())
     report = {"label": args.label, "rows": _rows(vault), "python": platform.python_version(),
-              "sqlite": sqlite3.sqlite_version, "cpu_count": os.cpu_count(), "load": os.getloadavg(), "cases": samples}
+              "sqlite": sqlite3.sqlite_version, "cpu_count": os.cpu_count(), "load": os.getloadavg(), "word_index": word_index, "cases": samples}
     Path(args.out).write_text(json.dumps(report) + "\n")
     os._exit(0)
 
