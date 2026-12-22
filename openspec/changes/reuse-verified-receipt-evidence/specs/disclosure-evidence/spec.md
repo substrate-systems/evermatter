@@ -45,16 +45,25 @@ The read of lifecycle markers' intents MAY, on POSIX, leave a closed file unread
 
 ### Requirement: A reused receipt verification hides no record
 
-A lookup by an event id or causation id SHALL find every record that carries it, whether or not the process reused a verification. A record that a reader returns SHALL be a copy, so that a change by the caller does not alter a later read.
+A lookup by an event id, causation id or manifest digest SHALL find every record that carries it, whether or not the process reused a verification. A record that a reader returns SHALL be its own, so that a change by the caller does not alter a later read.
 
-#### Scenario: A left-out record is still found
+#### Scenario: A record of any type is found
 
 - **WHEN** a disclosure record carries an id that a later lookup asks for
 - **THEN** the lookup finds that record
 
-#### Scenario: A history larger than the memory bound
+### Requirement: What is kept of a verified receipt file is small and bounded
 
-- **WHEN** the verified files of one history exceed the memory bound
+A process SHALL keep no receipt record of a verified file, and SHALL keep at most a fixed amount of memory for verified files. Past that amount a walk SHALL keep the files that fit and parse the others on each use.
+
+#### Scenario: A history whose records would exceed the bound
+
+- **WHEN** the records of a history exceed the memory bound and what is kept of it does not
+- **THEN** a later marker read parses only the part that changed and a later lookup parses no unchanged file
+
+#### Scenario: A history past the bound
+
+- **WHEN** what is kept of one history exceeds the memory bound
 - **THEN** a later read reuses the files that fit and parses the rest
 
 ### Requirement: A serving process verifies the receipt history after it starts

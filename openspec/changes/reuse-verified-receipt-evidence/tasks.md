@@ -7,6 +7,9 @@
 - [x] 1.3 Walk the history once in the background after a process that serves HTTP starts.
   - Proof: `tests/test_governance_receipts.py` shows the first delete that parses no closed file, the damaged file that the later delete still refuses, the delete beside the pass, the stop and the yield outside the writer lock.
 
+- [x] 1.4 Keep no record of a verified file, so that a long history stays within the memory bound.
+  - Proof: `tests/test_governance_receipts.py` shows, under a bound smaller than the history, the marker read that parses only the grown part and the replayed lookup that parses no file.
+
 ## 2. Acceptance
 
 - [ ] 2.1 The acceptance run reports the first governed delete and recovery after a start apart from the second ones, and hides neither.
