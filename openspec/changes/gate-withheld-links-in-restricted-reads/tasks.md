@@ -36,8 +36,10 @@
       Verify: `test_no_filter_of_a_served_index_confirms_a_letter_of_a_hidden_name` passes.
 - [x] 1.18 Offer no title that holds a hidden reference when a page or a collection is not found.
       Verify: `test_no_near_title_confirms_a_letter_of_a_hidden_name` and `test_a_refused_statement_suggests_no_title_that_holds_a_hidden_name` pass.
-- [x] 1.19 Mark an `item_key` whose text names a page that the caller may not open.
-      Verify: `test_an_item_key_spells_no_hidden_name` and `test_a_key_cut_to_its_limit_still_shows_its_hidden_name` pass.
+- [x] 1.19 Mark an `item_key` whose text names a page that the caller may not open, and give no `item_key` of a collection whose natural key has a link field.
+      Verify: `test_an_item_key_spells_no_hidden_name`, `test_no_answer_gives_the_item_key_of_a_link` and `test_a_key_that_was_cut_to_its_limit_tells_that_its_text_is_not_whole` pass.
+- [x] 1.20 Leave a link field out of the label of a row.
+      Verify: `test_the_label_of_a_row_gives_no_link_to_a_hidden_page` passes.
 
 ## 2. Verify the released package
 

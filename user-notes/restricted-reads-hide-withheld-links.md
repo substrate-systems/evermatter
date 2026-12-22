@@ -1,4 +1,4 @@
 ---
 title: Hidden notes stay unnamed for limited agents
 ---
-A limited agent no longer sees names in links to notes it cannot open, or downloads files with such links. A person with restricted access can still find a hidden name by trying many searches.
+Limited agents no longer see names of notes they cannot open in links. PDFs, pictures and other files are not checked inside, and a person with restricted access can still find names by many searches.

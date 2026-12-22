@@ -218,16 +218,18 @@ def unspell(text: str) -> bytes:
 SPELLED = re.compile(r"(?<![0-9A-Za-z])0[4-9ab][0-9a-v]{6,510}(?![0-9A-Za-z])")
 
 
-def spelled_text(token: str) -> str:
-    """The texts that an ordered key's spelling says, one a line, or "" when `token` spells no key.
+def spelled_text(token: str) -> str | None:
+    """The texts that a complete ordered key's spelling says, one a line, or "" when `token` spells no key.
 
-    The bytes do not name the type of a component, so another component reads as characters of no meaning. A key
-    that was cut to its limit ends its text with an ellipsis, as any cut text does.
+    None means a key that was cut to its limit, whose lost end can decide what its text names. The bytes do not
+    name the type of a component, so another component reads as characters of no meaning, and the texts stand
+    twice: split at every control character, which ends such a component, and only where a text ends.
     """
     try:
         key = unspell(token)
     except ValueError:
         return ""
     if len(key) == MAX_KEY_BYTES:
-        key = key[:_KEPT_BYTES] + "\u2026".encode()
-    return re.sub(r"[\x00-\x08]+", "\n", key.replace(b"\x00\xff", b"").decode("utf-8", "replace"))
+        return None
+    whole = re.sub(rb"\x00(?!\xff)", b"\n", key).replace(b"\x00\xff", b"\x00").decode("utf-8", "replace")
+    return re.sub(r"[\x00-\x08]+", "\n", whole) + "\n" + re.sub(r"(?m)^[\x01\x02]+", "", whole)

@@ -216,7 +216,8 @@ def _scope(session, request, store_path):
             continue
         details = tuple(name for name in declaration.details if name in fields)
         candidates = (*manifest.schema.natural_key, declaration.field, *details)
-        if (plan.natural_key_withheld or any(manifest.schema.fields[name].references is not None
+        # A match names its row by the item key.
+        if (plan.natural_key_withheld or plan.item_key_withheld or any(manifest.schema.fields[name].references is not None
                                            for name in manifest.schema.natural_key)
                 or not operation.admits_all_native_summary_rows(manifest, contract, check=session.check,
                                                                 row_metadata=cid in row_metadata)):

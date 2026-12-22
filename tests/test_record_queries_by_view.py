@@ -26,7 +26,9 @@ from test_governance_egress import _external, write_rule, write_scope
 from evermatter import commands, item_keys
 from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.row_labels import RowLabels
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import reference_resolution, runtime
 from evermatter.writer_lease import invoke_command
 
 OWNER = owner_principal(surface="mcp")
@@ -185,19 +187,28 @@ def sql_on(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def keyed(derived, sql_on):  # noqa: F811
-    """A collection of imported rows, whose item keys spell the natural key, here a text that can name a page."""
-    fields = "  natural_key: [note]\n  fields:\n    note: {type: string, required: true}\n    place: {type: integer}\n"
-    text = manifest_text(DERIVED, "Notes seen", fields).replace("lifecycle: active\n", "lifecycle: active\nview_mode: summary\nderived: true\n")
-    document = {"days": [{"day": "2026-11-01", "values": list(TEXTS.values())}]}
-    writer, job = derived("keyed", {"samples/notes.json": document}, text=text, mapping={
-        "rows": "days[].values[]", "fields": {"note": {"from": "$value", "source_type": "string"}, "place": "$index"},
-        "coverage": {source: {"classification": None} for source in ("$value", "$index")}})
-    assert finish(writer, job)["state"] == "complete"
-    _page(writer.root, "lonely.md")
-    write_scope(writer.root, paths="Notes/Withheld/**")
-    write_rule(writer.root, ceiling=0)
-    return writer
+def import_keyed(derived, sql_on):  # noqa: F811
+    """Import rows of one field and their place, whose item keys spell that field."""
+    def build(field, values, kind="string"):
+        fields = (f"  natural_key: [{field}]\n  fields:\n    {field}: {{type: {kind}, required: true}}\n"
+                  "    place: {type: integer}\n")
+        text = manifest_text(DERIVED, "Notes seen", fields).replace(
+            "lifecycle: active\n", "lifecycle: active\nview_mode: summary\nderived: true\n")
+        document = {"days": [{"day": "2026-11-01", "values": list(values)}]}
+        writer, job = derived("keyed", {"samples/notes.json": document}, text=text, mapping={
+            "rows": "days[].values[]", "fields": {field: {"from": "$value", "source_type": "string"}, "place": "$index"},
+            "coverage": {source: {"classification": None} for source in ("$value", "$index")}})
+        assert finish(writer, job)["state"] == "complete"
+        _page(writer.root, "lonely.md")
+        write_scope(writer.root, paths="Notes/Withheld/**")
+        write_rule(writer.root, ceiling=0)
+        return writer
+    return build
+
+
+@pytest.fixture
+def keyed(import_keyed):
+    return import_keyed("note", TEXTS.values())
 
 
 def _spelled(value: Any) -> list[str]:
@@ -232,11 +243,62 @@ def test_an_item_key_spells_no_hidden_name(keyed):
     assert _spelled(keys[2]) == ["\x01A plain text\x00"]
 
 
-def test_a_key_cut_to_its_limit_still_shows_its_hidden_name():
+@pytest.mark.parametrize("value", [
+    "quiet-otter", "Withheld/quiet-otter", "[[quiet-otter]]", "Knowledge Base/Notes/Withheld/quiet-otter.md"])
+def test_no_answer_gives_the_item_key_of_a_link(import_keyed, value):
+    """A link field names a page by its bare name, which nothing in the decoded key shows to be a link."""
+    linked = import_keyed("page", [value, "lonely"], kind="link")
+    asks = {
+        "flat": {"collection": DERIVED},
+        "typed": {"collection": DERIVED, "query": {"version": 1, "select": ["place", "page"]}},
+        "typed-key": {"collection": DERIVED, "query": {"version": 1, "select": ["place", "item_key"]}},
+        "typed-order": {"collection": DERIVED, "query": {"version": 1, "select": ["place"], "order_by": [{"field": "item_key"}]}},
+        "sql": {"collection": None, "query": {"version": 1, "sql": f'SELECT * FROM "ref:{DERIVED}"'}},
+        "sql-key": {"collection": None, "query": {"version": 1, "sql": f'SELECT substr(item_key, 9) FROM "ref:{DERIVED}"'}},
+    }
+
+    def told(who):
+        found = {}
+        for label, ask in asks.items():
+            try:
+                found[label] = _shown(_rows(linked, who, **ask))
+            except OpError as error:
+                found[label] = error.code
+        return found
+
+    absent = told(_external())
+    _page(linked.root, "Withheld/quiet-otter.md")
+    withheld = told(_external())
+    assert withheld == absent
+    assert "quiet" not in str(withheld) + str(_spelled(withheld))
+    assert (withheld["typed-key"], withheld["typed-order"]) == ("QUERY_FIELD_UNAVAILABLE",) * 2
+    assert "quiet" in str(_spelled(told(OWNER)["typed-key"]))
+
+
+def test_the_label_of_a_row_gives_no_link_to_a_hidden_page(store):  # noqa: F811
+    text = manifest(fields={"page": "{type: link, required: true}"}, natural_key="page", summary=False)
+    key = "00000000-0000-4000-8000-0000000000e1"
+    with request_scope(OWNER):
+        store.create_collection(manifest_path(), text, why="create", scaffold=False)
+        store.append_record(CID, item={"page": "quiet-otter"}, item_key=key, why="record")
+    write_scope(store.root, paths="Notes/Withheld/**")
+    write_rule(store.root, ceiling=0)
+
+    def labels(who):
+        with request_scope(who), store.read_collection(CID, facade_profile="records"):
+            flat = RowLabels(store)(("records", CID, key))()
+        with request_scope(who), runtime.read_session(store.root, store.handle.path) as session:
+            return flat, reference_resolution.row_labeller(session)(("records", CID, key))()
+
+    assert labels(OWNER) == ("quiet-otter",) * 2
+    assert labels(_external()) == (key,) * 2
+
+
+def test_a_key_that_was_cut_to_its_limit_tells_that_its_text_is_not_whole():
     long = "See [[Withheld/" + "quiet-otter-" * 40
     key = item_keys.spell(item_keys.ordered_key([("integer", 7), ("string", long)], lambda: long))
     assert item_keys.SPELLED.fullmatch(key)
-    assert re.search(r"^See \[\[Withheld/quiet-otter-.*\u2026$", item_keys.spelled_text(key), re.MULTILINE)
+    assert item_keys.spelled_text(key) is None
     assert item_keys.spelled_text(key[:-1] + "!") == ""
 
 

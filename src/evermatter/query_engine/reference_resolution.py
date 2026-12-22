@@ -198,9 +198,13 @@ def label_fields(lookup) -> tuple[str, ...]:
 
 
 def key_label_fields(manifest, plan) -> tuple[str, ...]:
-    """The natural-key fields of `manifest` that may name a row to a caller under field plan `plan`."""
+    """The natural-key fields of `manifest` that may name a row to a caller under field plan `plan`.
+
+    A label is the stored value, and a link names its page by a bare word too, so only an owner's label has one.
+    """
     return () if plan.natural_key_withheld else tuple(
-        name for name in manifest.schema.natural_key if name in plan.whole_fields)
+        name for name in manifest.schema.natural_key if name in plan.whole_fields
+        and (plan.owner or manifest.schema.fields[name].type != "link"))
 
 
 def label_of(values: Mapping[str, Any], fields: Sequence[str], item_key: str) -> str:

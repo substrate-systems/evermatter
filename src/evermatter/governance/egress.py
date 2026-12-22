@@ -10906,7 +10906,8 @@ class _ArtifactReferenceGate:
         blocked += [(start, end) for start, end in labelled
                     if not self._answered(self._unwrap(text[start:end])[0], True)]
         blocked += [match.span() for match in item_keys.SPELLED.finditer(text)
-                    if (spelled := item_keys.spelled_text(match.group())) and self._unanswered_spans(spelled)]
+                    if (spelled := item_keys.spelled_text(match.group())) is None
+                    or spelled and self._unanswered_spans(spelled)]
         blocked += self._cut_links(text, sorted(whole))
         destinations, kept = self._unanswered_destinations(text)
         blocked += destinations

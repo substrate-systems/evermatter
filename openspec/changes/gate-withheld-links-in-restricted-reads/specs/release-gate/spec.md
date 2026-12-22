@@ -36,9 +36,19 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 - **WHEN** a caller other than an unrestricted owner reads a page that links a page nobody has written, in a governed vault that withholds nothing from that caller
 - **THEN** the body carries `[unavailable]` where the link stood, as it would once a page is withheld
 
+### Requirement: The guarantee and what it does not cover
+
+No answer that the system writes to a restricted caller as text or data, and no text file that it hands over, SHALL contain a reference to a page that the caller may not open, whole or in part, in plain or encoded form. A file of another kind that the caller may open SHALL be handed over as it is, and can hold such a name. A bare file name in a page's prose, and a path not written as a vault path, SHALL keep their text.
+
+#### Scenario: A file that is not text
+
+- **WHEN** a restricted caller may open a picture, a sound, a PDF, an office file or an archive
+- **THEN** it gets the bytes as they are, and nothing checks them for the name of a hidden page
+- **AND** the text that the system extracted from the file carries `[unavailable]` in place of such a reference
+
 ### Requirement: A restricted answer never tells whether a hidden page exists
 
-The reference gate SHALL treat a withheld page and an absent page the same, so that a restricted caller's answer or error equals the one from a vault without the withheld pages. A literal path SHALL count as a reference only when it is written as a vault path, and a bare file name only in an error or an adoption answer. A reference that a visible page or file answers, a web address, an anchor of the same page and other prose SHALL stay as written.
+The reference gate SHALL treat a withheld page and an absent page the same, so that a restricted caller's answer or error equals the one from a vault without the withheld pages. Only the order of full-text results MAY differ, because ranking counts the words of withheld pages. A bare file name SHALL count as a reference only in an error or an adoption answer. A reference that a visible page or file answers, a web address, an anchor of the same page and other prose SHALL stay as written.
 
 #### Scenario: A guessed name
 
@@ -211,11 +221,11 @@ No command takes a regular expression.
 
 - **WHEN** a restricted caller searches for a name or a part of it that a page mentions
 - **THEN** the search can return the page, and its text carries `[unavailable]` in place of the name
-- **AND** the answer is the same whether a withheld page has the name or no page does
+- **AND** the answer is the same whether a withheld page has the name or no page does, except that the order of results can differ
 
-### Requirement: A restricted download gives no hidden reference
+### Requirement: A restricted download of a text file gives no hidden reference
 
-A download, and the mint of its link, SHALL refuse a restricted caller when the file's level releases it and its text holds a reference that no page the caller may see answers. The refusal SHALL say that the file holds a link that the caller cannot open and to read the page instead, and SHALL NOT tell whether a withheld page answers. A withheld file SHALL answer as a missing file. A file that is not text SHALL be decided by its level alone. The owner's downloads SHALL be unchanged.
+A download, and the mint of its link, SHALL refuse a restricted caller when the file's level releases it and its text holds a reference that no page the caller may see answers. The refusal SHALL say to read the page instead, and SHALL NOT tell whether a withheld page answers. A withheld file SHALL answer as a missing file. A file that is not text SHALL be decided by its level alone, whatever it holds. The owner's downloads SHALL be unchanged.
 
 #### Scenario: A text that is too long to decide
 
@@ -225,7 +235,7 @@ A download, and the mint of its link, SHALL refuse a restricted caller when the 
 #### Scenario: A page that links a withheld page
 
 - **WHEN** a restricted caller asks for a link to a page that the policy releases in full and that links a withheld page, or uses a download token on its path
-- **THEN** both answer with that refusal and name no page
+- **THEN** both answer with that refusal, which says that the file holds a link the caller cannot open, and name no page
 - **AND** a page that links an absent page gets the same answers
 
 #### Scenario: A page that links only visible pages
@@ -249,17 +259,27 @@ The copy that a restricted caller's SQL statement reads SHALL hold `[unavailable
 
 ### Requirement: An encoded name is a name
 
-An answer to a restricted caller SHALL contain no name or path of a page that it may not open in the spelling of an `item_key`. An `item_key` whose text holds such a reference SHALL read as `[unavailable]`, in a SQL copy too.
+The `item_key` of an imported row spells its natural key. For a restricted caller, an `item_key` that holds a hidden reference, or that was cut to its limit, SHALL read as `[unavailable]`, in a SQL copy too. A collection whose natural key has a link field SHALL give such a caller no `item_key`, because a link names its page by a bare name. A row's label SHALL leave out such a field.
 
 #### Scenario: The key of an imported row
 
-- **WHEN** a restricted caller reads a row whose natural key holds a reference that no page it may see answers
+- **WHEN** a restricted caller reads a row whose natural key has no link field and holds a reference that no page it may see answers
 - **THEN** the row's `item_key` is `[unavailable]`, and the answer equals the one where no page has that name
 - **AND** the `item_key` of a row without such a reference is unchanged, and the owner reads every key
 
-### Requirement: A cut text shows no part of a hidden reference
+#### Scenario: A natural key with a link field
 
-A restricted caller's answer SHALL carry `[unavailable]` in place of an unclosed `[[`, of a link whose first bracket a cut removed, of the text before an unopened `]]`, of an unclosed Markdown or HTML address that holds a `/`, and of a vault path or a memory reference that an ellipsis cuts. A cut text whose answer names its page by path or by reference SHALL take the decision of that page's whole text.
+- **WHEN** a restricted caller selects, filters or sorts by the `item_key` of an imported collection whose natural key has a link field, in a typed query or in SQL
+- **THEN** the request is refused as for a field that the caller cannot see, whether or not a page has the linked name
+
+#### Scenario: The label of a row
+
+- **WHEN** a restricted caller reads a link to a row whose natural key is a link to a hidden page
+- **THEN** the label is the row's `item_key`, which for a record that was not imported spells nothing
+
+### Requirement: A cut text that shows a hidden reference is marked
+
+A restricted caller's answer SHALL carry `[unavailable]` in place of an unclosed `[[`, the text before an unopened `]]`, an unclosed Markdown or HTML address, and a vault path or a memory reference that an ellipsis cuts. A cut text whose answer names its page SHALL take the decision of that page's whole text. Three pieces with no page beside them SHALL keep their text, because nothing in them shows a reference. This requirement's last scenario names them.
 
 #### Scenario: A cut link beside its page
 
@@ -270,6 +290,11 @@ A restricted caller's answer SHALL carry `[unavailable]` in place of an unclosed
 
 - **WHEN** an answer gives a text that ends inside a link and names no page for it
 - **THEN** the text shows no part of the link's target
+
+#### Scenario: A cut piece that shows no reference
+
+- **WHEN** an answer cuts a text by its own fixed length, names no page for it, and the piece is a text below 60 characters without an ellipsis, a bracket or a link mark, or is the end of a literal path or a bare word whose start was cut off, or is cut at both ends
+- **THEN** the piece keeps its text, which can be a part of a hidden name
 
 ### Requirement: A guessed path tells nothing
 
