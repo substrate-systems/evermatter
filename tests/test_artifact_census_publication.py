@@ -628,6 +628,8 @@ def test_a_cold_gate_obeys_its_deadline_while_indexing_pending_store_pages(
 
 
 MEMO = "See orchid-unpublished-memo.txt for the memo."
+#: The text of a page keeps a bare file name, whether a withheld file has that name or none does. It marks a path.
+MEMO_PATH = f"See {WITHHELD_DIR}/orchid-unpublished-memo.txt for the memo."
 
 
 def _dispatch(vault: Path, name: str, leaf, *, seconds_left: float, as_name: str | None = None, **arguments):
@@ -652,11 +654,11 @@ def test_a_read_whose_cold_census_walk_outlasts_its_deadline_gets_the_fixed_budg
     _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
 
     with pytest.raises(OpError) as refused:
-        _dispatch(vault, "get", lambda *_a, **_k: MEMO, seconds_left=0)
+        _dispatch(vault, "get", lambda *_a, **_k: MEMO_PATH, seconds_left=0)
     assert refused.value.code == "AUDIT_BUDGET_EXHAUSTED"
     assert artifact_census.published_view(vault) is None
 
-    released = _dispatch(vault, "get", lambda *_a, **_k: MEMO, seconds_left=50)
+    released = _dispatch(vault, "get", lambda *_a, **_k: MEMO_PATH, seconds_left=50)
     assert egress.UNAVAILABLE_REFERENCE in released and "orchid-unpublished-memo" not in released
 
 
@@ -697,7 +699,7 @@ def test_a_write_past_its_deadline_still_reports_its_own_outcome_through_a_cold_
     def leaf(*_args, **_kwargs):
         if outcome == "raises":
             raise OpError("NOT_FOUND", "no page named orchid-unpublished-memo.txt")
-        return MEMO
+        return MEMO_PATH
 
     if outcome == "returns":
         reply = _dispatch(vault, "note", leaf, seconds_left=0)
@@ -715,7 +717,7 @@ def test_a_write_outside_the_writer_keeps_the_unbounded_census_walk_past_its_dea
     _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
 
     reply = _dispatch(
-        vault, "get", lambda *_a, **_k: MEMO, seconds_left=0, as_name="transfer_artifact", operation="cancel",
+        vault, "get", lambda *_a, **_k: MEMO_PATH, seconds_left=0, as_name="transfer_artifact", operation="cancel",
     )
     assert egress.UNAVAILABLE_REFERENCE in reply and "orchid-unpublished-memo" not in reply
 

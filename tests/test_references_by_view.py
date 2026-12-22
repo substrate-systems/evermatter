@@ -1,0 +1,388 @@
+"""A restricted caller's answers judge each reference by what that caller may see, whatever door gives the text.
+
+Every test compares twins: the page that a text names is withheld in A, absent in B, and C withholds another page.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from _vault_backend import coordinator_url as coordinator_url
+from _vault_backend import page_bytes
+from _vault_backend import vault_backend as vault_backend
+from test_derived_identifier_egress import (
+    AUDIENCES,
+    NOTES,
+    WITHHELD_DIR,
+    _call,
+    _filler,
+    _page,
+    _principal,
+    _text,
+    _twins,
+    _writer,
+)
+from test_derived_identifier_egress import granted_writer as granted_writer
+
+from evermatter import commands
+from evermatter.cli_ops import OpError
+from evermatter.governance import egress
+from evermatter.governance.principal import request_scope
+from evermatter.source_capture import SourceCaptureError
+
+GONE = egress.UNAVAILABLE_REFERENCE
+PROBE = f"{NOTES}/probe.md"
+_ID = "6f1f3a52-3c55-4d0b-9a53-0c4f6b0f7a11"
+
+#: Each spelling of a reference to one page: `{n}` is its file name, `{s}` a file name with spaces in the same folder.
+FORMS = (
+    "[[{n}]]", "[[{n}|the label]]", "![[{n}]]", "[[{n}#Part]]", "[[{n}|a [x] b]]", "[[Hidden Draft]]",
+    "[[Withheld/{n}]]", "[[../Withheld/{n}]]", "[[/Withheld/{n}]]", "[[Notes/Withheld/{n}.md]]",
+    "Knowledge Base/Notes/Withheld/{n}.md", "Knowledge Base/Notes/Withheld/{n}", "Notes/Withheld/{n}.md",
+    "/Knowledge Base/Notes/Withheld/{n}.md", "./Knowledge Base/Notes/Withheld/{n}.md",
+    "../../Knowledge Base/Notes/Withheld/{n}.md", "~/Knowledge Base/Notes/Withheld/{n}.md",
+    "/srv/vault/Knowledge Base/Notes/Withheld/{n}.md", "./Notes/Withheld/{n}.md", "/Notes/Withheld/{n}",
+    r"Knowledge Base\Notes\Withheld\{n}.md", r"Notes\Withheld\{n}.md",
+    "Knowledge%20Base/Notes/Withheld/{n}.md", "file:///srv/Knowledge%20Base/Notes/Withheld/{n}.md",
+    "Knowledge Base/Notes/Withheld/{s}.md", "Knowledge Base/Notes/Withheld/{s}", "`Notes/Withheld/{s}`",
+    "[c](Notes/Withheld/{n}.md)", "[c](Withheld/{n}.md)", "[c](Withheld/{n})", "[c]({n}.md)", "[c](./Withheld/{n}.md)",
+    "[c](../Notes/Withheld/{n}.md)", "[c](<Withheld/{s}.md>)", "[c](<Withheld/{s}>)", "[c](Withheld/{s}.md)",
+    '[c](Withheld/{n}.md "tip")', "[c](Withheld/{n}.md#part)", "![c](Withheld/{n}.png)", "![c](<Withheld/{s}.png>)",
+    "[r]: Withheld/{n}.md", "[r]: <Withheld/{s}.md>", '<a href="Withheld/{n}.md">c</a>', "<a href='Withheld/{n}'>c</a>",
+    "<img src=Withheld/{n}.png>", "obsidian://open?vault=main&file=Notes%2FWithheld%2F{n}",
+    f"evermatter://memory/{_ID}", "evermatter://vault/Knowledge%20Base/Notes/Withheld/{n}.md",
+)
+NAME, SPACED = "quiet-otter", "quiet plan for spring"
+_TOLD = ("quiet", "otter", "spring", "Hidden Draft", _ID)
+_SECRET = _page("Hidden Draft", "Withheld body text.", type="insight", title="Hidden Draft", exomem_id=_ID)
+WITHHELD = {
+    f"{WITHHELD_DIR}/{NAME}.md": _SECRET, f"{WITHHELD_DIR}/{SPACED}.md": _page("Spaced", "Withheld body text.", type="insight"),
+    f"{WITHHELD_DIR}/{NAME}.png": "picture", f"{WITHHELD_DIR}/{SPACED}.png": "picture",
+}
+
+
+def _forms() -> list[str]:
+    return [form.replace("{n}", NAME).replace("{s}", SPACED) for form in FORMS]
+
+
+def _probe() -> str:
+    """A page that writes every form, one a line, in its prose and in its units."""
+    lines = [f"{form}" for form in _forms()]
+    units = [f"- [decision] probe{index} cites {form}" for index, form in enumerate(_forms()) if not form.startswith("[r]")]
+    return "\n".join([
+        "---", "type: insight", "title: Probe of [[quiet-otter]]", "summary: see [[quiet-otter]]", "related: [[quiet-otter]]",
+        "up: [[quiet-otter]]", 'sources: ["[[quiet-otter]]", "[[Notes/Withheld/quiet-otter]]", "Withheld/quiet-otter.md"]', "---",
+        "# Probe of [[quiet-otter]]", "", "\n\n".join(lines), "", "## See [[quiet-otter]]", "", *units,
+        "", "## Relations", "", "- relates_to [[quiet-otter]]", "- supports [[Notes/Withheld/quiet-otter]]", ""])
+
+
+def _terse_probe() -> str:
+    """A page whose every part is short, so that nothing but the reference itself shows that a part was taken from it."""
+    return "\n".join([
+        "---", "type: insight", "title: Probe", "related: [[quiet-otter]]", "---", "# Probe", "", "Probe cites.", "",
+        "- [decision] cites [[quiet-otter]] #probe", "- [decision] cites [c](Withheld/quiet-otter)", "",
+        "## See [[quiet-otter]]", "", "- [decision] probe cites", "  Notes/Withheld/quiet-otter.md", "",
+        "## Relations", "", "- relates_to [[quiet-otter]]", "- supports [[Notes/Withheld/quiet-otter]]", ""])
+
+
+def _same(answers: dict[str, Any], label: object = "") -> Any:
+    assert _text(answers["A"]) == _text(answers["B"]), label
+    assert _text(answers["C"]) == _text(answers["B"]), label
+    return answers["A"]
+
+
+def _tells_nothing(value: Any, label: object = "", told: tuple[str, ...] = _TOLD) -> None:
+    text = _text(value)
+    found = {word: text[max(0, text.find(word) - 60): text.find(word) + 60] for word in told if word in text}
+    assert found == {}, label
+
+
+def _ask(vaults: dict[str, Path], audience: str, command: str, **kwargs: Any) -> dict[str, Any]:
+    return {variant: _call(vault, _principal(audience), command, **kwargs) for variant, vault in vaults.items()}
+
+
+_READS: dict[str, tuple[str, dict[str, Any]]] = {
+    "read_memory": ("read_memory", {"path": PROBE, "links": True, "units": True, "include_raw": True}),
+    "get": ("get", {"path": PROBE}),
+    "fetch": ("fetch", {"id": PROBE}),
+    "search": ("search", {"query": "probe cites"}),
+    "find": ("find", {"query": "probe cites", "limit": 5}),
+    "find-pack": ("find", {"query": "probe cites", "limit": 5, "pack": True}),
+    "find-units": ("find", {"query": "cites", "limit": 50, "result_level": "unit", "detail": "full"}),
+    "ask_memory": ("ask_memory", {"query": "probe cites", "limit": 5, "detail": "full", "graph_enrich": True}),
+    "ask-deep": ("ask_memory", {"query": "probe cites", "deep": True}),
+    "context": ("connect_memory", {"operation": "context", "path": PROBE}),
+    "context-query": ("connect_memory", {"operation": "context", "query": "probe"}),
+    "graph-context": ("connect_memory", {"operation": "graph-context", "path": PROBE, "depth": 2}),
+    "context-hidden-title": ("connect_memory", {"operation": "context", "query": "hidden draft"}),
+    "context-hidden-name": ("connect_memory", {"operation": "context", "query": "quiet otter"}),
+    "graph-query": ("connect_memory", {"operation": "graph-context", "query": "probe"}),
+    "graph_context": ("graph_context", {"path": PROBE}),
+    "graph-capped": ("graph_context", {"path": PROBE, "depth": 2, "max_nodes": 3, "max_edges": 4}),
+    "graph-units": ("graph_context", {"query": "cites", "categories": ["decision"], "max_nodes": 5}),
+    "suggest-links": ("connect_memory", {"operation": "suggest-links", "path": PROBE}),
+    "suggest-relations": ("connect_memory", {"operation": "suggest-relations", "path": PROBE}),
+    "inbound-links": ("connect_memory", {"operation": "inbound-links", "path": f"{NOTES}/lonely.md"}),
+    "browse_memory": ("browse_memory", {"path": NOTES}),
+    "overview": ("overview", {}),
+    "evolution": ("review_memory", {"mode": "evolution", "query": "probe"}),
+    "activate_context": ("activate_context", {"turn": "What does the probe page cite?"}),
+}
+
+
+@pytest.mark.parametrize("probe", [_probe, _terse_probe])
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_every_form_reads_as_the_marker_through_every_read(tmp_path: Path, audience: str, probe: Callable[[], str]) -> None:
+    vaults = _twins(tmp_path, {**_filler(), PROBE: probe()}, WITHHELD, audience)
+
+    wrong = {}
+    for label, (command, kwargs) in _READS.items():
+        answers = _ask(vaults, audience, command, **kwargs)
+        assert "__error__" not in answers["B"], (label, answers["B"])
+        for answer in answers.values():
+            if isinstance(answer, dict):
+                answer.pop("served_context_id", None)  # A new one for each call.
+                (answer.get("seed") or {}).pop("query", None)  # The caller's own words.
+        try:
+            _tells_nothing(_same(answers, label), label)
+        except AssertionError as error:
+            wrong[label] = str(error)[:600]
+    assert wrong == {}
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_an_excerpt_cut_inside_a_reference_shows_no_part_of_it(tmp_path: Path, audience: str) -> None:
+    """Two searches that cut one reference at its two ends must not give its two halves."""
+    name = "cobalt-heron-ledger-for-the-northern-harbour"
+    pages = {}
+    for index, reference in enumerate((f"[[{name}]]", f"Knowledge Base/Notes/Withheld/{name}.md", f'<a href="Withheld/{name}">c</a>')):
+        for pad in range(40, 121, 16):
+            fill = ("word " * 40)[:pad]
+            pages[f"{NOTES}/cut-{index}-{pad}.md"] = _page(
+                f"Cut {index} {pad}", f"zebrafish {fill} {reference} {fill} marmoset", type="insight")
+    # The corpus statistics that rank a search are of the whole vault, so a vault of a few pages can rank by one more.
+    vaults = _twins(tmp_path, {**_filler(), **pages}, {f"{WITHHELD_DIR}/{name}.md": _page("Hidden", "Withheld.", type="insight")}, audience)
+
+    pieces = tuple(name[at:at + 6] for at in range(len(name) - 5))
+    for command in ("find", "ask_memory"):
+        for query in ("zebrafish", "marmoset"):
+            answer = _same(_ask(vaults, audience, command, query=query, limit=30), (command, query))
+            _tells_nothing(answer, (command, query), pieces)
+            assert query in _text(answer)
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_an_unquoted_frontmatter_link_reads_as_the_marker(tmp_path: Path, audience: str) -> None:
+    text = "---\ntype: insight\nrelated: [[quiet-otter]]\nup: [[[quiet-otter]], [[lonely]]]\n---\n# Probe\n\nText.\n"
+    vaults = _twins(tmp_path, {**_filler(), PROBE: text}, WITHHELD, audience)
+
+    for command in ("read_memory", "get"):
+        frontmatter = _same(_ask(vaults, audience, command, path=PROBE), command)["frontmatter"]
+        assert frontmatter["related"] == [GONE]
+        assert frontmatter["up"] == [GONE, [["lonely"]]] or frontmatter["up"] == [[GONE], [["lonely"]]]
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_an_identity_that_a_withheld_page_shares_still_names_the_visible_page(tmp_path: Path, audience: str) -> None:
+    text = f"The plan is evermatter://memory/{_ID} for now."
+    base = {**_filler(), PROBE: _page("Probe", text, type="insight"),
+            f"{NOTES}/shared.md": _page("Shared", "Open text.", type="insight", exomem_id=_ID)}
+    vaults = _twins(tmp_path, base, WITHHELD, audience)
+
+    for command in ("read_memory", "get"):
+        assert text in _same(_ask(vaults, audience, command, path=PROBE), command)["body"]
+
+
+_ERRORS = {
+    "find-mode-link": ("find", {"query": "probe", "mode": "[[quiet-otter]]"}),
+    "find-mode-path": ("find", {"query": "probe", "mode": f"{WITHHELD_DIR}/quiet-otter.md"}),
+    "find-mode-name": ("find", {"query": "probe", "mode": "quiet-otter.md"}),
+    "ask-mode": ("ask_memory", {"query": "probe", "mode": "[[quiet-otter]]"}),
+    "ask-mode-name": ("ask_memory", {"query": "probe", "mode": "quiet-otter.md"}),
+    "remember-type": ("remember", {"content": "Text.", "title": "New", "note_type": "[[quiet-otter]]"}),
+    "remember-type-name": ("remember", {"content": "Text.", "title": "New", "note_type": "quiet-otter.md"}),
+    "remember-status": ("remember", {"content": "Text.", "title": "New", "note_type": "insight", "status": "[[quiet-otter]]"}),
+    "remember-project": ("remember", {"content": "Text.", "title": "New", "note_type": "insight", "project": "quiet-otter.md"}),
+    "read-path": ("read_memory", {"path": f"{WITHHELD_DIR}/quiet-otter.md"}),
+    "read-name": ("read_memory", {"path": "quiet-otter"}),
+}
+
+
+@pytest.mark.usefixtures("granted_writer")
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_an_error_reads_the_same_whether_the_guess_is_withheld_or_absent(tmp_path: Path, audience: str) -> None:
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "Text.", type="insight")}, WITHHELD, audience)
+
+    for label, (command, kwargs) in _ERRORS.items():
+        answer = _same({variant: _call(vault, _writer(audience), command, **kwargs) for variant, vault in vaults.items()}, label)
+        assert "__error__" in answer or "path" in answer, (label, answer)
+    # The caller's own path argument is echoed, so the error says what was not found.
+    assert "quiet-otter" in _call(vaults["A"], _writer(audience), "read_memory", path=f"{WITHHELD_DIR}/quiet-otter.md")["message"]
+
+
+@pytest.mark.usefixtures("granted_writer")
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_an_edit_answer_names_no_hidden_reference_of_the_stored_page(tmp_path: Path, audience: str) -> None:
+    body = "The plan needle names [[quiet-otter]] and Knowledge Base/Notes/Withheld/quiet-otter.md here.\n\nLast line."
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", body, type="insight")}, WITHHELD, audience)
+
+    def edit(vault: Path, old: str, new: str, **kwargs: Any) -> Any:
+        return _call(vault, _writer(audience), "edit_memory", path=PROBE, why="Edit the probe.",
+                     operation={"kind": "replace_string", "old_string": old, "new_string": new}, **kwargs)
+
+    for old in ("needle", "Notes/"):
+        previews = {variant: edit(vault, old, "pin", validate_only=True) for variant, vault in vaults.items()}
+        for preview in previews.values():
+            # The transition and its hashes bind the time of the call.
+            assert preview["semantic"].pop("transition_token")
+            for name in [name for name in preview["semantic"] if name.endswith("_hash")]:
+                del preview["semantic"][name]
+        preview = _same(previews, old)
+        assert preview["matches"] == ["The plan needle names [unavailable] and [unavailable] here."][:preview["match_count"]]
+        assert preview["match_count"] == 1
+        _tells_nothing(preview)
+    commits = {variant: edit(vault, "Last line.", "Last line, with [[my-own-guess]].") for variant, vault in vaults.items()}
+    for answer in commits.values():
+        assert "__error__" not in answer, answer
+        _tells_nothing(answer)
+    mentions = {variant: (answer.get("capture_sweep") or answer).get("unpaged_mentions") for variant, answer in commits.items()}
+    assert mentions["A"] == mentions["B"] == mentions["C"]
+    assert b"[[quiet-otter]]" in page_bytes(vaults["A"], PROBE)
+
+
+@pytest.mark.usefixtures("granted_writer")
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_preview_refuses_the_overwrite_that_its_commit_refuses(tmp_path: Path, audience: str) -> None:
+    body = f"A literal {GONE} stays.\n\nThe plan names [[quiet-otter]] here."
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", body, type="insight")}, WITHHELD, audience)
+
+    for shown in (f"A literal {GONE} stays.\n\nThe plan names {GONE} here.", f"No literal.\n\nThe plan names {GONE} here."):
+        for preview in (True, False):
+            answers = {}
+            for variant, vault in vaults.items():
+                stored = _call(vault, _writer(audience), "read_memory", path=PROBE)["content_hash"]
+                answers[variant] = _call(
+                    vault, _writer(audience), "edit_memory", path=PROBE, why="Edit the probe.", validate_only=preview,
+                    operation={"kind": "replace_body", "new_body": f"# Probe\n\n{shown}\n", "expected_hash": stored})
+            assert "WRITE_REFUSED" in _same(answers, (shown, preview))["message"], (shown, preview)
+    assert b"[[quiet-otter]]" in page_bytes(vaults["A"], PROBE)
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_hidden_source_entry_reads_as_the_marker(tmp_path: Path, audience: str) -> None:
+    """A list that silently loses an entry reads as complete, so writing it back would erase the owner's link."""
+    page = _page("Probe", "Text.", type="insight", sources=["[[Notes/Withheld/quiet-otter]]", "[[Notes/lonely]]"])
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, audience)
+
+    for command in ("read_memory", "get"):
+        frontmatter = _same(_ask(vaults, audience, command, path=PROBE), command)["frontmatter"]
+        assert frontmatter["sources"] == [GONE, "[[Notes/lonely]]"]
+
+
+#: Each command that takes a path that may not be there, with the guess in its path argument.
+_GUESSED = {
+    "browse_memory": {"path": WITHHELD_DIR},
+    "browse-file": {"path": f"{WITHHELD_DIR}/lonely-guess"},
+    "transfer_artifact": {"operation": "download", "artifacts": [f"{WITHHELD_DIR}/quiet-otter.md", f"{NOTES}/lonely.md"]},
+    "transfer-name": {"operation": "download", "artifacts": ["quiet-otter.md"]},
+    "graph_context": {"path": f"{WITHHELD_DIR}/quiet-otter.md"},
+    "connect_memory": {"operation": "context", "path": f"{WITHHELD_DIR}/quiet-otter.md"},
+    "connect-links": {"operation": "inbound-links", "path": f"{WITHHELD_DIR}/quiet-otter.md"},
+    "connect-suggest": {"operation": "suggest-links", "path": f"{WITHHELD_DIR}/quiet-otter.md"},
+    "find": {"query": "probe", "scope": "Notes/Withheld"},
+    "overview": {"path": WITHHELD_DIR},
+}
+_COMMANDS = {"browse-file": "browse_memory", "transfer-name": "transfer_artifact",
+             "connect-links": "connect_memory", "connect-suggest": "connect_memory"}
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_guessed_path_argument_answers_the_same_whether_the_page_is_withheld_or_absent(tmp_path: Path, audience: str) -> None:
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _probe()}, WITHHELD, audience)
+
+    wrong = {}
+    for label, kwargs in _GUESSED.items():
+        answers = _ask(vaults, audience, _COMMANDS.get(label, label), **kwargs)
+        try:
+            _same(answers, label)
+        except AssertionError as error:
+            wrong[label] = str(error)[:900]
+    assert wrong == {}
+    # The caller knows what it sent, so the refused page is named, not marked.
+    sent = _ask(vaults, audience, "transfer_artifact", **_GUESSED["transfer_artifact"])["B"]
+    assert sent["artifacts"][0]["page"] == f"{WITHHELD_DIR}/quiet-otter.md"
+    assert f"{WITHHELD_DIR}/quiet-otter.md" in sent["outcome"]
+
+
+#: What the product writes in its own answers: a contract's examples, a starter folder and a route to call.
+_SHIPPED = {
+    "bootstrap": {}, "record_memory": {"action": "describe"}, "plan_memory": {"action": "inspect"},
+    "adopt_vault": {"path": NOTES, "mode": "scan-only"},
+}
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The texts are the same for both.
+def test_the_products_own_examples_and_suggestions_stay_as_written(tmp_path: Path) -> None:
+    """A restricted caller fills in these paths. A marker in their place gives it a call that cannot work."""
+    vaults = _twins(tmp_path, {**_filler(), f"{NOTES}/seen.md": _page("Seen", "Text.", type="insight")}, WITHHELD, "external")
+    for command, kwargs in _SHIPPED.items():
+        answers = _ask(vaults, "external", command, **kwargs)
+        assert "__error__" not in answers["B"], (command, answers["B"])
+        assert GONE not in _text(answers["B"]), command
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_bare_file_name_is_a_reference_in_a_text_that_the_operation_wrote(tmp_path: Path, audience: str) -> None:
+    """An error names files of the vault. A page's prose keeps such a word, whether or not a withheld file has it."""
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "See quiet-otter.md today.", type="insight")},
+                    WITHHELD, audience)
+
+    def error(message: str, **request: Any) -> str:
+        given = {}
+        for variant, vault in vaults.items():
+            with request_scope(_principal(audience)):
+                given[variant] = str(egress.postfilter_error("find", OpError("INVALID", message), vault, request_kwargs=request))
+        return _same(given, message)
+
+    assert error("could not read quiet-otter.md or quiet-otter.png") == f"INVALID: could not read {GONE} or {GONE}"
+    assert error("skipped quiet-otter.docx, quiet-otter.yaml") == f"INVALID: skipped {GONE}, {GONE}"
+    # The caller's own word, a visible page and a field of the request stay.
+    kept = "quiet-otter.md, lonely.md, SKILL.md and query.limit are not a mode"
+    assert error(kept, mode="quiet-otter.md") == f"INVALID: {kept}"
+    # A folder names the file, so the text cannot repeat its name.
+    named = f"{WITHHELD_DIR}/{SPACED}.md is open; close {SPACED}.md"
+    assert error(named) == f"INVALID: {GONE} is open; close {GONE}"
+
+    body = _same(_ask(vaults, audience, "read_memory", path=PROBE))["body"]
+    assert "See quiet-otter.md today." in body
+
+
+def _registered() -> list[str]:
+    return sorted({command.name for command in (*commands.COMMANDS, *commands.PRODUCT_COMMANDS)})
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The gate is one code path for both.
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_the_answer_and_the_error_of_every_command_pass_the_gate(tmp_path: Path, audience: str) -> None:
+    """Every registered command, so that a new one cannot give out a text that no view judged."""
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _probe()}, WITHHELD, audience)
+
+    wrong = []
+    for name in _registered():
+        answers, errors = {}, {}
+        for variant, vault in vaults.items():
+            with request_scope(_principal(audience)):
+                try:
+                    answers[variant] = egress.postfilter(
+                        name, {"notes": [f"See:\n\n{form}" for form in _forms()], "rows": [{"text": form} for form in _forms()]}, vault)
+                except SourceCaptureError as error:  # A command that only the owner may call.
+                    answers[variant] = type(error).__name__
+                errors[variant] = str(egress.postfilter_error(name, OpError("INVALID", "\n".join(_forms())), vault))
+        for kind, given in (("answer", answers), ("error", errors)):
+            if not given["A"] == given["B"] == given["C"] or any(word in json.dumps(given["A"]) for word in _TOLD):
+                wrong.append((name, kind, given["A"]))
+    assert wrong == [], wrong[:3]

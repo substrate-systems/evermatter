@@ -178,12 +178,13 @@ def _refs(packet: dict) -> list[str]:
 
 #: Store requests per command, the same at every page count. An activation offers the store's collections. The
 #: skills listing compiles before the turn stages, so its store decision is the first one and later components
-#: reuse it where they decide the same pages. A policy that withholds the store's pages leaves the map's one
-#: batched decision. More requests here mean a new component or a per-page one.
+#: reuse it where they decide the same pages. A policy that withholds the store's pages leaves the body the map's one
+#: batched decision, and the terminal pass one for every store page that the answer links. More requests here mean a
+#: new component or a per-page one.
 STORE_REQUESTS = {
     "owner": {"unresolved turn": 2, "phrase turn": 2, "title turn": 2, "follow-up": 2, "ask_memory": 2},
     "owner_with_policy": {"unresolved turn": 2, "phrase turn": 2, "title turn": 2, "follow-up": 2, "ask_memory": 2},
-    "external": {"unresolved turn": 1, "phrase turn": 1, "title turn": 1, "follow-up": 1, "ask_memory": 1},
+    "external": {"unresolved turn": 1, "phrase turn": 2, "title turn": 2, "follow-up": 2, "ask_memory": 2},
 }
 
 
@@ -228,14 +229,14 @@ def test_a_command_asks_the_store_once_for_all_its_pages(
         # The turn's words title the store's collections, which recall now offers.
         assert _refs(phrase) and set(_refs(phrase)) <= {_store_ref(index) for index in range(count)}
     store_spans = [span for span in spans if span["name"].startswith(("store.call@", "store.read_beside@"))]
-    # The body and the terminal pass each decide every page; policy withholds an external caller's
-    # store pages before the terminal pass, so only its body asks.
-    passes = 1 if caller == "external" else 2
+    # The body and the terminal pass each decide every page. Policy withholds an external caller's store pages
+    # before the terminal pass, which then decides only the pages that the served note links.
     # The diagnostic spans can group several calls from one site.
-    assert sum(span["count"] for span in store_spans) == passes
+    assert sum(span["count"] for span in store_spans) == 2
+    assert sum(span["fields"]["pages"] for span in store_spans) == count + (len(LINKED) if caller == "external" else count)
     for span in store_spans:
         fields = span["fields"]
-        assert (fields["pages"], fields["refused"], fields["wake"]) == (span["count"] * count, 0, 0)
+        assert (fields["refused"], fields["wake"]) == (0, 0)
         # The site names the caller outside the store plumbing.
         assert not span["name"].split("@", 1)[1].startswith(
             ("collection_store.", "published_admission", "functools", "contextlib", "unknown")
@@ -419,9 +420,9 @@ def test_an_mcp_call_asks_the_store_once_for_the_body_and_once_for_the_terminal_
     activation = _mcp(root, who, "activate_context", turn=PHRASE, response_detail="full")
     activated = list(store_requests.kwargs)
 
-    # The policy withholds every store page from the external caller before the terminal pass sees one.
-    assert len(asked) == (1 if caller == "external" else 2), "the body and the terminal pass each ask once"
-    assert len(activated) == (1 if caller == "external" else 2)
+    # The external caller's terminal pass decides the store pages that the served note links, in one request.
+    assert len(asked) == 2, "the body and the terminal pass each ask once"
+    assert len(activated) == 2
     assert all(kwargs in (READ_ONLY_NO_WAKE, BESIDE) for kwargs in asked + activated)
     assert SHARED in found and "collection_store" not in warming
     assert "collection_store" not in activation["diagnostics"]["generation"]

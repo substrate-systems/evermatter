@@ -349,6 +349,9 @@ def edit(
                 if found.shown_ranges is None
                 else _lines_of(found.shown, found.shown_ranges)
             )
+            from .governance import egress
+
+            matches = egress.page_lines_by_view(vault_root, rel_path, matches)
             refusal = match_refusal(found, replace_all, rel_path=rel_path)  # type: ignore[arg-type]
             if refusal is not None:
                 return EditValidation(

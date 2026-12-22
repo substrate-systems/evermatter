@@ -268,4 +268,5 @@ def test_a_reader_who_may_not_see_a_protected_discussion_page_is_not_shown_the_p
     with request_scope(RequestPrincipal("external", surface="mcp", issuer_family="test-issuer")):
         other_sees = commands.op_get(vault, path=source)["frontmatter"]
 
-    assert "discussion" in owner_sees and "discussion" not in other_sees
+    # The field stays with the marker, as a link to no page does, so that writing it back erases nothing unseen.
+    assert owner_sees["discussion"].startswith("[[") and other_sees["discussion"] == "[unavailable]"

@@ -4063,6 +4063,10 @@ def test_upkeep_refs_cross_the_guard(vault: Path) -> None:
     }
     write_scope(vault)
     write_rule(vault, ceiling=0)
+    # A ref that no page answers reads as one to a withheld page does, so the pages of this item stand in the vault.
+    _write_page(vault / "Knowledge Base/Sources/s.md", "# S\n")
+    _write_page(vault / "Knowledge Base/Notes/Insights/entity.md",
+                "---\nexomem_id: 1b7c3a52-0d7e-4f3a-9d61-2a4f5f0c9e11\n---\n\n# T\n")
     packet = {**_packet(), "upkeep": {"items": [item]}}
     with request_scope(_external()):
         crossed = egress.postfilter("activate_context", packet, vault)

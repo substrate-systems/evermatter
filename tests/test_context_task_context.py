@@ -39,7 +39,7 @@ from evermatter import (
     working_set_index,
     working_set_runtime,
 )
-from evermatter.governance import principal
+from evermatter.governance import artifact_census, principal
 from evermatter.vault import WikilinkResolver
 from evermatter.writer_lease import invoke_command
 
@@ -599,6 +599,8 @@ def test_incomplete_restricted_corpus_never_serves_a_prepared_prefix(vault: Path
     _withhold(vault, hidden, ceiling=0)
     _built(vault).close()
     lexstore.ensure_fresh(vault)
+    # A running service has published this. The release of a packet that names pages needs it, and no walk is left to pay.
+    artifact_census.rebuild_published(vault, eager=True)
     budget = request_budget.RequestBudget(seconds=60)
     original = runtime_resources.semantic_preparation
     prepared = []

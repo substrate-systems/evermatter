@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
-### Requirement: A restricted caller's page and search answers name no withheld page
+### Requirement: A restricted caller's answers name no withheld page
 
-For a caller that the policy may withhold a page from, the dispatcher SHALL pass the whole `read_memory`, `get`, `find` and `ask_memory` answer through the reference gate that excerpts use. The gate SHALL put `[unavailable]` in place of each reference that no page the caller may see answers, embed mark included. An answer whose raw `content` the gate changes SHALL omit `content`. The owner SHALL read every answer as released.
+For a caller that the policy may withhold a page from, the dispatcher SHALL pass the whole answer of every command through the reference gate that excerpts use. The gate SHALL put `[unavailable]` in place of each reference that no page the caller may see answers, embed mark included. An answer whose raw `content` the gate changes SHALL omit `content`. The owner SHALL read every answer as released.
 
 #### Scenario: A released page links a withheld page
 
@@ -16,6 +16,16 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 - **WHEN** a restricted reader's `find` returns the released page
 - **THEN** its excerpt carries `[unavailable]` where the link stood and names the withheld page nowhere
 
+#### Scenario: An answer that prints a part of a page
+
+- **WHEN** an answer prints a part of a page: a search excerpt that is cut inside a reference, a unit, a graph node, a title or the lines that an edit preview matched
+- **THEN** the part shows no piece of a reference that the whole page's read marks
+
+#### Scenario: A reference field with a hidden entry
+
+- **WHEN** a restricted reader reads a page whose `sources` list names a withheld page, quoted or as an unquoted YAML link
+- **THEN** the list carries `[unavailable]` in place of that entry and keeps the others
+
 #### Scenario: The owner reads the page
 
 - **WHEN** the owner reads the same page
@@ -23,12 +33,28 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 
 ### Requirement: A restricted answer never tells whether a hidden page exists
 
-The reference gate SHALL treat a withheld page and an absent page the same, so that a restricted caller's page or search answer equals the answer from a vault without the withheld pages. A literal path SHALL count as a reference only when it is written as a vault path. A reference that a visible page or file answers, a web address, an anchor of the same page and other prose SHALL stay as written.
+The reference gate SHALL treat a withheld page and an absent page the same, so that a restricted caller's answer or error equals the one from a vault without the withheld pages. A literal path SHALL count as a reference only when it is written as a vault path, and a bare file name only in an error or an adoption answer. A reference that a visible page or file answers, a web address, an anchor of the same page and other prose SHALL stay as written.
 
 #### Scenario: A guessed name
 
 - **WHEN** a restricted writer puts a guessed name in its own page, in any form of reference, and reads or searches that page
 - **THEN** each answer is the same whether a withheld page answers the name or no page does
+
+#### Scenario: The product's own examples
+
+- **WHEN** a restricted caller asks for a collection contract, the authoring contract or the starter folders
+- **THEN** each example path and suggested folder in the answer stays as written, whether or not a page has that name
+
+#### Scenario: A guess in a request argument that names no path
+
+- **WHEN** a restricted caller sends a guessed reference in an argument such as `mode` or `note_type` and the error repeats it
+- **THEN** the error is the same whether a withheld page answers the guess or no page does
+
+#### Scenario: An error that names a hidden file
+
+- **WHEN** the error of a restricted caller's command, or an adoption answer, names a file by its bare file name
+- **AND** the caller did not send that name, no visible file has it and the product does not define it in every vault
+- **THEN** the text carries `[unavailable]` in its place
 
 #### Scenario: Text that names no hidden page
 
@@ -43,6 +69,16 @@ A write by a caller whose reads the gate restricts SHALL be refused with `WRITE_
 
 - **WHEN** a restricted writer reads its own page, which links a page withheld from it, and writes that body back whole
 - **THEN** the write is refused with `WRITE_REFUSED` and the stored page keeps the link
+
+#### Scenario: A preview of that write
+
+- **WHEN** the writer sends the same body with `validate_only`
+- **THEN** the preview is refused with the same code and message as the commit
+
+#### Scenario: The stored page holds a literal marker
+
+- **WHEN** the stored page holds a literal `[unavailable]` and a link to a withheld page, and the writer drops the literal one and writes the marker over the link
+- **THEN** the write is refused and the stored page keeps the link
 
 #### Scenario: A writer edits other text of that page
 

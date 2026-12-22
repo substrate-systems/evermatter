@@ -1913,7 +1913,7 @@ def test_a_raw_read_never_names_a_page_that_the_read_withheld(vault: Path) -> No
     with request_scope(owner_principal()):
         owner = commands.op_get(vault, path=OPEN_PATH, include_raw=True)
 
-    assert "sources" not in shown["frontmatter"]
+    assert shown["frontmatter"]["sources"] == [egress.UNAVAILABLE_REFERENCE]
     assert RESTRICTED_STEM not in json.dumps(shown, default=str)
     assert owner["content"] == cited
 
@@ -5211,6 +5211,8 @@ def test_an_outbound_link_that_no_visible_page_answers_is_left_out(
             page = commands.op_read_memory(
                 vault, path="Knowledge Base/Notes/Insights/links-out.md", links=True
             )
+            # The dispatcher's terminal filter drops the name.
+            page = egress.postfilter("read_memory", page, vault)
         return page.get("links")
 
     withheld = links()

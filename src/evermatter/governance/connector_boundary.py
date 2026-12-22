@@ -1129,24 +1129,36 @@ def page_overwrites_hidden_references(root: Path, stored: str, proposed: str) ->
 
 def overwrites_hidden_references(root: Path, changes: Sequence[tuple[str, str]]) -> list[bool]:
     """For each `(stored, proposed)` text, whether the caller is restricted and `proposed` puts the marker over a
-    reference that the caller reads as the marker: it holds the reference fewer times than `stored`, and the marker more
-    times. One gate decides every text, so a batch costs one.
+    reference that the caller reads as the marker: it holds the reference fewer times than `stored`, and a line with
+    the marker that `stored` does not hold. A count of the markers would let a stored literal one pay for the reference.
+    One gate decides every text, so a batch costs one.
 
     A plain deletion passes. The caller cannot tell its own link to no page from a link to a withheld page, and neither
     may this answer, so refusing one deletion would refuse both.
     """
     from . import egress
 
-    changed = [index for index, (stored, proposed) in enumerate(changes) if stored != proposed]
+    def marked(text: str) -> Counter[str]:
+        return Counter(line.strip() for line in text.splitlines() if egress.UNAVAILABLE_REFERENCE in line)
+
     overwritten = [False] * len(changes)
+    # Only a text that gains such a line costs a gate, which can build the link index of the whole vault.
+    changed = [index for index, (stored, proposed) in enumerate(changes) if marked(proposed) - marked(stored)]
     if not changed or not egress.caller_restricted(Path(root)):
         return overwritten
     # The gate reads both texts: a search of `proposed` for a dropped path would find it inside a link that stays.
     hidden = egress.unavailable_references(root, [text for index in changed for text in changes[index]])
     for index, before, after in zip(changed, hidden[::2], hidden[1::2], strict=True):
-        stored, proposed = (text.count(egress.UNAVAILABLE_REFERENCE) for text in changes[index])
-        overwritten[index] = proposed > stored and bool(Counter(before) - Counter(after))
+        overwritten[index] = bool(Counter(before) - Counter(after))
     return overwritten
+
+
+def require_preview_keeps_hidden_references(root: Path, path: str, proposed: str) -> None:
+    """Refuse in a preview the page text that the commit would refuse over a reference that the caller cannot open."""
+    from . import egress
+
+    if path.lower().endswith(".md") and egress.caller_restricted(Path(root)):
+        _require_hidden_references_kept(root, path, proposed.encode("utf-8"))
 
 
 def _require_hidden_references_kept(root: Path, path: str, content: bytes) -> None:
