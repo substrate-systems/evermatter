@@ -206,8 +206,9 @@ class Counting:
 
 
 def _unsettled(found: Found) -> list[str]:
+    """The cases without a settled count on each size, such as one that the engine answered on one vault only."""
     return sorted({case for cases in found.values() for case, sizes in cases.items()
-                   if any(row["count"] is None for row in sizes.values())})
+                   if len(sizes) < len(SIZES) or any(row["count"] is None for row in sizes.values())})
 
 
 def release_counts(home: Path, arm: Arm | None, kept: Path, work: Path) -> dict[str, Any]:

@@ -157,6 +157,12 @@ def test_a_doubtful_case_is_counted_again_until_it_clears_or_the_recounts_end(
     assert bool(_failures(report)) is fails
 
 
+def test_a_release_case_that_one_vault_lost_is_counted_again() -> None:
+    """The engine can fail to answer once on a busy machine. The kept counts would then never compare that case."""
+    whole = _case(*ONE)
+    assert gate._unsettled({"release": {CASE: {"small": whole["small"]}, "other": whole}}) == [CASE]
+
+
 def test_the_release_is_counted_once_and_a_release_that_cannot_be_counted_is_said(
         counting: type[_Counting], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Counting it in every run would double the job. A pull request cannot repair a release, and must hear that nothing compared it."""
