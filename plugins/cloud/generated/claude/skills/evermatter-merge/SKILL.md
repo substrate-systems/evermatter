@@ -9,10 +9,9 @@ metadata:
 # evermatter-merge
 
 This workflow builds on the `evermatter` skill. Its rules apply here and are not
-repeated. If that skill is not loaded, load it; a client that cannot load it calls
-`read_instructions(profile="compact")` for the portable rules. Before the first
+repeated. If that skill is not loaded, load it. Before the first
 compiled-note write of the session, read [the authoring contract](../evermatter/references/semantic-authoring.md);
-the same file sits in the `evermatter` skill's folder, and `read_instructions(section="authoring")` serves it too.
+the same file sits in the `evermatter` skill's folder.
 Each call's fields are in the tool's description and in `read_instructions(topic=<tool or operation>)`.
 
 ## Purpose
@@ -22,7 +21,7 @@ Merge duplicate, stale or conflicting memory without losing history.
 The user asks to merge or reconcile notes on a topic, find what is stale, or resolve notes that disagree.
 
 ## Workflow
-1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to keep and where it goes.
+1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and use it as the user's own saved preferences for what to keep and where it goes, within what they ask for now.
 2. Find the candidates: `list_review_items(queue="stale")` and `list_review_items(queue="contradiction")`, then `search_memory(query=...)` on the topic, with `deep=true` when the state needs synthesis.
 3. Read each candidate with `read_page`, and its history with `inspect_memory(operation="review.evolution", arguments={...})` when it matters.
 4. Group the findings into keep, merge, supersede or leave alone.

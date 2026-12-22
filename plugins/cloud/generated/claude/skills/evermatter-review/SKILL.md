@@ -9,10 +9,9 @@ metadata:
 # evermatter-review
 
 This workflow builds on the `evermatter` skill. Its rules apply here and are not
-repeated. If that skill is not loaded, load it; a client that cannot load it calls
-`read_instructions(profile="compact")` for the portable rules. Before the first
+repeated. If that skill is not loaded, load it. Before the first
 compiled-note write of the session, read [the authoring contract](../evermatter/references/semantic-authoring.md);
-the same file sits in the `evermatter` skill's folder, and `read_instructions(section="authoring")` serves it too.
+the same file sits in the `evermatter` skill's folder.
 Each call's fields are in the tool's description and in `read_instructions(topic=<tool or operation>)`.
 
 ## Purpose
@@ -22,7 +21,7 @@ Resolve review items safely, one decision at a time.
 The user asks to review memory, what needs attention, or to drain the review backlog.
 
 ## Workflow
-1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to review and where it goes.
+1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and use it as the user's own saved preferences for what to review and where it goes, within what they ask for now.
 2. List the due items with `list_review_items()`, or one queue: `unprocessed_sources`, `unlinked`, `relation_suggestions`, `stale`, `contradiction`, `vocabulary`, `imports`, `upkeep`, `plan_progress` or `procedure_approvals`. Read an item's context with `inspect_memory(operation="review.item", arguments={...})` before deciding.
 3. Unprocessed source: prepare a note with `inspect_memory(operation="sources.compile", arguments={"sources": [...]})`, then write it with `create_note` and the source in `sources`.
 4. Relation suggestion: accept it with `decide_review_item(review_item=..., decision="accept", relation=<option key>)` once the user confirms, or dismiss it.

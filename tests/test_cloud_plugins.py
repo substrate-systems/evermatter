@@ -68,9 +68,9 @@ def test_claude_directory_links_and_icon_are_complete(tmp_path: Path) -> None:
     definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
     with zipfile.ZipFile(tmp_path / "claude.zip") as archive:
         manifest = json.loads(archive.read(".claude-plugin/plugin.json"))
-        # The directory takes the name, a one-line description, the author and the links; the
+        # The directory takes the names, a one-line description, the author and the links; the
         # readme holds the long text and `.mcp.json` the server address.
-        assert "displayName" not in manifest
+        assert manifest["displayName"] == definition["display_name"]
         assert manifest["name"] == definition["name"]
         assert manifest["description"] == definition["one_liner"]
         for field, key in (
@@ -491,16 +491,17 @@ def test_connector_edition_adds_hooks_to_an_existing_connection_without_a_server
 
 
 def test_claude_directory_edition_ships_only_admitted_files(tmp_path: Path) -> None:
-    # Catch the directory edition regaining command hooks or a script, which the
-    # directory refuses from an unverified publisher.
+    # Catch the directory edition regaining command hooks, which the directory refuses from an
+    # unverified publisher, or a script beside the one uploader.
     cloud_plugins.build_packages(ROOT, tmp_path)
     with zipfile.ZipFile(tmp_path / "claude.zip") as archive:
         names = archive.namelist()
         assert "hooks" not in json.loads(archive.read(".claude-plugin/plugin.json"))
     assert {".claude-plugin/plugin.json", ".mcp.json", "README.md", "LICENSE"} <= set(names)
     assert any(name.startswith("skills/") for name in names)
+    assert [name for name in names if name.endswith(".sh")] == ["skills/evermatter/scripts/upload-block.sh"]
     assert {
-        Path(name).suffix for name in names if name != "LICENSE"
+        Path(name).suffix for name in names if name != "LICENSE" and not name.endswith(".sh")
     } <= cloud_plugins._CLAUDE_DIRECTORY_SUFFIXES
 
 
@@ -1115,7 +1116,15 @@ def test_a_hand_edited_copy_of_the_upload_block_fails_the_check_and_names_the_fi
     block_text = upload_block.block(built)
     (edited / "upload-block.md").write_text(built.replace(block_text, block_text.replace("sleep", "sleep 1;", 1)), encoding="utf-8")
 
+    packaged = tmp_path / "plugins/three/scripts/upload-block.sh"
+    for folder in (packaged.parent, tmp_path / "plugins/three/references"):
+        folder.mkdir(parents=True)
+    (tmp_path / "plugins/three/references/upload-block.md").write_text("Run the script.\n", encoding="utf-8")
+    packaged.write_text(upload_block.script(built), encoding="utf-8")
     assert upload_block.stale_copies(tmp_path / "plugins", built) == ["two/references/upload-block.md"]
+    packaged.write_text(upload_block.script(built) + "sleep 1\n", encoding="utf-8")
+    assert upload_block.stale_copies(tmp_path / "plugins", built) == [
+        "three/scripts/upload-block.sh", "two/references/upload-block.md"]
     committed = upload_block.stale_copies(ROOT / "plugins", built)
     assert committed == []
 

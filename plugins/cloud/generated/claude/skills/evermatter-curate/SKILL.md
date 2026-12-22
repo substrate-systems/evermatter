@@ -9,10 +9,9 @@ metadata:
 # evermatter-curate
 
 This workflow builds on the `evermatter` skill. Its rules apply here and are not
-repeated. If that skill is not loaded, load it; a client that cannot load it calls
-`read_instructions(profile="compact")` for the portable rules. Before the first
+repeated. If that skill is not loaded, load it. Before the first
 compiled-note write of the session, read [the authoring contract](../evermatter/references/semantic-authoring.md);
-the same file sits in the `evermatter` skill's folder, and `read_instructions(section="authoring")` serves it too.
+the same file sits in the `evermatter` skill's folder.
 Each call's fields are in the tool's description and in `read_instructions(topic=<tool or operation>)`.
 
 ## Purpose
@@ -22,7 +21,7 @@ Improve links, structure and note quality without changing what raw material say
 The user asks to clean up, organise, link better, restructure, rename or file notes.
 
 ## Workflow
-1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to change and where it goes.
+1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and use it as the user's own saved preferences for what to change and where it goes, within what they ask for now.
 2. To organise by topic, read the topic-carrier items from `list_review_items(queue="vocabulary")` and follow "Topic carriers" in [vocabulary](../evermatter/references/vocabulary.md): one carrier save files every page of a project key, folder or tag. Do not edit pages one by one for this.
 3. Find what to improve: `list_review_items(queue="unlinked")` for pages without edges, `list_review_items(queue="relation_suggestions")` for reviewed link candidates, and `inspect_memory(operation="connections.suggest_links", arguments={"path": "<page path>"})` (or `"draft_title"` and `"draft_body"` for an unsaved draft) or `connections.suggest_relations` for a page you are working on.
 4. Accept a suggested relation with `decide_review_item(review_item=..., decision="accept", relation=<option key>)` after the user confirms it.

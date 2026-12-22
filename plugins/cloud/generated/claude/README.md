@@ -20,7 +20,18 @@ Give the assistant the information to save or name the project you mean. Evermat
 
 ## Data handling
 
-MCP tool arguments, including user turns sent to `recall_context`, reach the authenticated Evermatter service. Reads return authorized account content; successful writes persist governed memory in that account. OAuth selects the account, and this package reaches Evermatter only through that admitted MCP connection. It does not import a local vault or share authorization between accounts. Your AI provider also processes the conversation and tool results under its policies.
+MCP tool arguments, including user turns sent to `recall_context`, reach the authenticated Evermatter service. Reads return authorized account content; successful writes persist governed memory in that account. OAuth selects the account. This package reaches Evermatter through that admitted MCP connection and, for a file that you save, through an upload that the connection opens. It does not import a local vault or share authorization between accounts. Your AI provider also processes the conversation and tool results under its policies.
+
+## What runs, reads and sends
+
+- **Runs:** one script, `skills/evermatter/scripts/upload-block.sh`, and only when you ask the assistant to keep a file
+  and the client allows the command. It needs `sh` and `curl`. The plugin has no hooks, installs nothing and downloads
+  no code.
+- **Reads:** the file that you name. The script reads no password, key or token from your machine.
+- **Sends:** that file, over HTTPS, to the Evermatter address that your signed-in connection gave for it, with a ticket
+  that works for that upload only. Everything else goes through the MCP connection.
+- **Writes:** a private folder in your system's temporary folder, so that a cut upload can resume. The script removes
+  its record there when the upload settles.
 
 ## What the tools do
 
@@ -53,11 +64,9 @@ Evermatter starts no recording. It transcribes the audio that a person saves, an
 
 Skills and the remote MCP connector carry the portable operating contract. This public directory package contains skills and a remote MCP connection, without lifecycle hooks.
 
-Lifecycle hooks are available in the full Evermatter plugin. They add automatic recall, capture checks and continuation on Claude Code and Cowork. To use it in Claude Code, run `/plugin marketplace add substrate-systems/evermatter-plugins`, then `/plugin install evermatter@evermatter` instead of installing this edition.
-
 ## Release notes
 
-Ships skills and the remote MCP connection for Claude Chat, Cowork and Claude Code, without command hooks or local scripts. Connect an existing Evermatter account through OAuth. The full Evermatter plugin adds lifecycle hooks.
+Ships skills, the remote MCP connection and one upload script for Claude Chat, Cowork and Claude Code, without hooks. The skills hold their own rules, and nothing installs a package. Connect an existing Evermatter account through OAuth.
 
 Publisher: Substrate Systems OÜ.
 

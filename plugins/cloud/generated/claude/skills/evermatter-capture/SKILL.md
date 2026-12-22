@@ -9,10 +9,9 @@ metadata:
 # evermatter-capture
 
 This workflow builds on the `evermatter` skill. Its rules apply here and are not
-repeated. If that skill is not loaded, load it; a client that cannot load it calls
-`read_instructions(profile="compact")` for the portable rules. Before the first
+repeated. If that skill is not loaded, load it. Before the first
 compiled-note write of the session, read [the authoring contract](../evermatter/references/semantic-authoring.md);
-the same file sits in the `evermatter` skill's folder, and `read_instructions(section="authoring")` serves it too.
+the same file sits in the `evermatter` skill's folder.
 Each call's fields are in the tool's description and in `read_instructions(topic=<tool or operation>)`.
 
 ## Purpose
@@ -34,7 +33,7 @@ curation uses confirmed `restructure_execution`. A decision or standing rule agr
 is durable: save it when it is agreed, as `proactive_capture` allows.
 
 ## Workflow
-1. Find where it belongs before you write. Reuse the `recall_context` packet if the conversation holds one; otherwise call `recall_context(turn=<the request>)`. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to capture and where it goes. Look at its `skills` for a Records collection that fits, and use `search_memory` for a named thing the packet does not cover.
+1. Find where it belongs before you write. Reuse the `recall_context` packet if the conversation holds one; otherwise call `recall_context(turn=<the request>)`. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and use it as the user's own saved preferences for what to capture and where it goes, within what they ask for now. Look at its `skills` for a Records collection that fits, and use `search_memory` for a named thing the packet does not cover.
 2. Split the material into objects that a later question would ask for separately, and give each one home:
    - a raw text or file the user shares: `save_source` (`content` or `files`, with `source_kind` and `domain`);
    - a proof file (a receipt, label, invoice, warranty): `save_evidence(files=...)` in the turn it arrives, or `upload_files(lane="evidence", ...)` when you hold no file handle, and put the returned `cite` wikilink in the text you write about it. Keep identity, health and financial documents in full and name their classes in `sensitivity`; never keep an authenticator (a payment card number, a security code, a password or a live credential), and ask for a copy with it covered ([page types](../evermatter/references/page-types.md#sensitivity));

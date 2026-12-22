@@ -9,10 +9,9 @@ metadata:
 # evermatter-media
 
 This workflow builds on the `evermatter` skill. Its rules apply here and are not
-repeated. If that skill is not loaded, load it; a client that cannot load it calls
-`read_instructions(profile="compact")` for the portable rules. Before the first
+repeated. If that skill is not loaded, load it. Before the first
 compiled-note write of the session, read [the authoring contract](../evermatter/references/semantic-authoring.md);
-the same file sits in the `evermatter` skill's folder, and `read_instructions(section="authoring")` serves it too.
+the same file sits in the `evermatter` skill's folder.
 Each call's fields are in the tool's description and in `read_instructions(topic=<tool or operation>)`.
 
 ## Purpose
@@ -22,7 +21,7 @@ Work from what media actually shows or says, and cite it precisely.
 The user asks about, views or shares a PDF, image, audio recording or video.
 
 ## Workflow
-1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to look for and where it goes.
+1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and use it as the user's own saved preferences for what to look for and where it goes, within what they ask for now.
 2. Find media with `search_memory(query=..., file_types=["image", "video"])` or the artifact's terms. When the user gives a reference instead of a file, such as a title, a screenshot or an earlier mention, search Evermatter first with `search_memory`: an earlier private upload has no link. Only when the item is not there, resolve it to its link with your own search and vision, then check `inspect_memory(operation="sources.by_url", arguments={"url": ...})` before you save it.
 3. Look inside: `inspect_memory(operation="media.image", arguments={...})` for an image, `media.video` for frames of a video, `media.audio` to measure a passage of a recording, `media.preview` for a page or excerpt, and `read_page` for the extracted text, OCR or transcript. Check processing with `media.status`; `manage_memory(operation="media.retry", ...)` or `media.reprocess` fixes a failed or faulty run.
 4. Get the original bytes with `download_files` when the user needs the file itself. To let the person hear a passage, pass on the audio read's excerpt link instead.

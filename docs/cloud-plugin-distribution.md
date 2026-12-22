@@ -33,7 +33,12 @@ Claude has three editions. The directory edition, `generated/claude`, contains
 skills, the remote MCP connection, the icon, README and LICENSE. The Claude
 directory refuses command hooks and non-text files from publishers that are not
 Verified organizations, so the build fails if a hook or another file type enters
-this edition. Its README names the Claude Code install commands for the hooked edition.
+this edition. The directory also refuses code or instructions from outside the plugin, and holds
+even a pinned package launcher. So `directory_edition.py` gives this edition its own text: the
+uploader ships as `skills/evermatter/scripts/upload-block.sh` and runs in place, imports go through
+the person's Home page, and no skill reads its rules from the server. The build fails when a
+package or plugin install enters it, or when a scaffold edit moves a passage that it rewrites.
+Its readme says what the plugin runs, reads, sends and writes: keep that section true when the uploader changes.
 
 The hooked edition, `generated/claude-hooks`, is named `evermatter` like the
 directory edition. Claude Code installs it from the separate marketplace
@@ -188,7 +193,8 @@ installs the edition pinned to a release with
 The repository holds no Grok marketplace file, because an install from one is not pinned. Grok Build also
 reads `.claude-plugin/marketplace.json`, so a person who adds this repository as a Grok marketplace sees the
 Claude plugins, not this edition. The hook payloads follow Grok Build's public source
-(`xai-org/grok-build`); the real-client proof still has to confirm them.
+(`xai-org/grok-build`) and payloads recorded from version 1.0.116. No setup guide
+names this edition until its proof on the real client is complete.
 
 The hooked and connector editions name themselves in `plugins/cloud/definition.json`
 under `edition_identities`. The hooked edition shows as "Evermatter" and the
@@ -365,7 +371,7 @@ Keep the finding and the execution evidence available to the directory reviewer.
 Directory-only manifest fields are supported metadata, not a reason to remove policy links or the icon.
 Older Claude validators can report those fields as warnings; record the validator version and its actual result.
 `claude plugin validate --profile directory` on Claude Code 2.1.316 reports no unrecognized-field warning for `documentationUrl`, `privacyPolicyUrl`, `supportUrl`, `termsOfServiceUrl` and `icon`, so they stay.
-The directory's automated review of the `claude` edition reported an unknown `plugin.json` field and an icon in two places. The three editions that carry a Claude manifest now hold the icon only at `.claude-plugin/icon.png`, with no `assets/` folder, and the directory edition's manifest holds no `displayName`, only the name, a one-line description, the author, the links and the version. The readme holds the long description and `.mcp.json` the server address. The reviewer's text names no field, so check the next review's warning against this manifest.
+The directory's automated review of the `claude` edition reported an unknown `plugin.json` field and an icon in two places. The three editions that carry a Claude manifest now hold the icon only at `.claude-plugin/icon.png`, with no `assets/` folder, and the directory edition's manifest holds the two names, a one-line description, the author, the links and the version. Its fields are all documented ones. The readme holds the long description and `.mcp.json` the server address. The reviewer's text names no field, so check the next review's warning against this manifest.
 
 ### Updating an existing listing
 
@@ -396,7 +402,7 @@ After operator approval, use the existing Claude listing:
 
 1. Confirm the tracked repository, branch and plugin folder `plugins/cloud/generated/claude`; the existing submission remains identified.
 2. Release the reviewed change through that tracked branch; the portal observes the intended new version.
-3. Inspect its validation, security findings and icon previews; the package contains no hooks or scripts.
+3. Inspect its validation, security findings and icon previews; the package contains no hooks, one script (the uploader) and no package install.
 4. If the listing still shows an older icon, change the listing icon in the portal where it allows that; the package icon cannot change it.
 5. Update the connector tagline where supported; the connector keeps its existing MCP resource and OAuth configuration.
 6. Select the approved review or publication action; the portal records the actual outcome without an automatic withdrawal.

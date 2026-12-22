@@ -1,0 +1,129 @@
+"""The Claude directory edition: it ships its uploader as a file, installs nothing and holds its own rules."""
+
+from __future__ import annotations
+
+import re
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from _upload_block import FILE_WORD, TICKET_WORD, URL_WORD, run_command
+
+from evermatter import cloud_plugins, directory_edition, package_skills, upload_block
+
+ROOT = Path(__file__).resolve().parents[1]
+EDITION = ROOT / "plugins/cloud/generated/claude"
+SKILL = EDITION / "skills/evermatter"
+SCRIPT_WORD = "'/absolute/path/of/this/skill/scripts/upload-block.sh'"
+
+
+def test_the_packaged_script_is_the_block_and_no_text_holds_a_second_copy() -> None:
+    built = package_skills.render_shipped_markdown(
+        (package_skills._SKILL_SRC / "references/upload-block.md").read_text(encoding="utf-8"))
+    script = (SKILL / upload_block.SCRIPT_NAME).read_text(encoding="utf-8")
+
+    def code(text: str) -> list[str]:
+        return [line for line in text.splitlines() if not line.startswith("#")]
+
+    assert code(script) == code(upload_block.block(built))
+    assert "copies this text" not in script
+    assert not any(upload_block.holds_block(path.read_text(encoding="utf-8")) for path in EDITION.rglob("*.md"))
+    text = (SKILL / "references/upload-block.md").read_text(encoding="utf-8")
+    for gone in (".evermatter/", "mismatch", "sha256sum", "Set up once"):
+        assert gone not in text
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="the uploader is POSIX sh")
+def test_the_run_command_of_the_edition_runs_the_script_in_place(tmp_path: Path) -> None:
+    # A folder with a space and a file with a quote are what a person's machine really has.
+    skill = tmp_path / "plugin cache" / "evermatter"
+    shutil.copytree(SKILL, skill)
+    file = tmp_path / "it's a note.txt"
+    file.write_text("hello\n")
+    seen = tmp_path / "seen"
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    client = tools / "curl"
+    client.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >>{shlex.quote(str(seen))}\nexit 7\n")
+    client.chmod(0o755)
+    constants = upload_block.constants()
+    ticket = constants["TICKET_PERSONAL"] + "a" * int(constants["NONCE_CHARS"])
+    address = "https://memory.example/upload"
+    command = run_command((skill / "references/upload-block.md").read_text(encoding="utf-8"))
+    for word, value in ((SCRIPT_WORD, str(skill / upload_block.SCRIPT_NAME)), (URL_WORD, address),
+                        (TICKET_WORD, ticket), (FILE_WORD, str(file))):
+        assert word in command
+        command = command.replace(word, shlex.quote(value))
+    home = tmp_path / "home"
+    home.mkdir()
+    done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=60, env={
+        "PATH": f"{tools}:/usr/bin:/bin", "HOME": str(home), "TMPDIR": str(tmp_path)})
+
+    assert (done.returncode, done.stdout) == (3, "Could not reach Evermatter.\n"), done.stderr
+    arguments = seen.read_text()
+    assert address in arguments and ticket not in arguments
+    assert list(home.iterdir()) == []
+
+
+@pytest.mark.parametrize("line", [
+    "Run `uvx evermatter@1.2.3 cloud import <folder>`.", "`pip install evermatter==1.2.3`", "npx -y a-package@1.0.0",
+    "`uv tool install evermatter==1.2.3`", "`brew install age`", "Run `/plugin marketplace add owner/plugins`.",
+])
+def test_the_edition_refuses_an_install_line_even_when_it_is_pinned(tmp_path: Path, line: str) -> None:
+    (tmp_path / "notes.md").write_text(f"Text.\n\n{line}\n")
+    with pytest.raises(ValueError, match="must install nothing: notes.md"):
+        directory_edition.refuse_installs(tmp_path)
+
+
+def test_the_edition_sends_imports_home_and_reads_no_rules_from_the_server() -> None:
+    directory_edition.refuse_installs(EDITION)
+    importing = (SKILL / "references/importing.md").read_text(encoding="utf-8")
+    assert "open_import" in importing and "Add files" in importing
+    assert not re.search(r"evermatter (?:cloud )?import\b", importing)
+    for path in EDITION.glob("skills/*/SKILL.md"):
+        text = path.read_text(encoding="utf-8")
+        assert "portable rules" not in text and "portable contract" not in text
+        assert 'read_instructions(section="authoring")' not in text
+
+
+def test_the_readme_tells_what_the_plugin_runs_reads_and_sends() -> None:
+    # The directory refused a version whose readme did not match what the skill ran.
+    readme = (EDITION / "README.md").read_text(encoding="utf-8")
+    scripts = [path for path in EDITION.rglob("*") if path.suffix in (".sh", ".py", ".js")]
+    assert [path.relative_to(EDITION).as_posix() for path in scripts] == [f"skills/evermatter/{upload_block.SCRIPT_NAME}"]
+    assert f"`skills/evermatter/{upload_block.SCRIPT_NAME}`" in readme
+    for gone in ("only through that admitted MCP connection", "without command hooks or local scripts", "/plugin "):
+        assert gone not in readme
+    script = scripts[0].read_text(encoding="utf-8")
+    assert "folder=${tmp%/}/evermatter-send-" in script and "$HOME" not in script
+
+
+def test_a_saved_method_is_the_persons_own_preference() -> None:
+    for path in EDITION.glob("skills/*/SKILL.md"):
+        text = path.read_text(encoding="utf-8")
+        assert "skill\nwins" not in text and "without an approval step" not in text
+        assert "follow its method through" not in text
+
+
+def test_a_scaffold_edit_under_a_rewrite_stops_the_build(tmp_path: Path) -> None:
+    skills = tmp_path / "skills"
+    cloud_plugins._write_skills(skills, None, shared_references=True)
+    tools = skills / "evermatter/references/tools.md"
+    tools.write_text(tools.read_text(encoding="utf-8").replace("## Save the media behind a link", "## Links"))
+    with pytest.raises(ValueError, match=r"tools\.md and found 0"):
+        directory_edition.shape_skills(skills, "evermatter")
+
+
+def test_every_link_of_the_edition_leads_to_a_file_and_a_heading() -> None:
+    for path in EDITION.glob("skills/**/*.md"):
+        prose = re.sub(r"(?ms)^\s*```.*?^\s*```|`[^`\n]*`", "", path.read_text(encoding="utf-8"))  # Examples link nothing.
+        for target in re.findall(r"\]\((?!https?:)([^)\s]+)\)", prose):
+            name, _, anchor = target.partition("#")
+            linked = (path.parent / name).resolve() if name else path
+            assert linked.is_file(), f"{path.name} links {target}"
+            if anchor and linked.suffix == ".md":
+                headings = re.findall(r"(?m)^#+ (.+)$", linked.read_text(encoding="utf-8"))
+                slugs = {re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-") for heading in headings}
+                assert anchor in slugs, f"{path.name} links {target}"

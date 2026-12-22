@@ -33,7 +33,7 @@ Check every value that you copy from the reply before you run anything. Do not r
 `-._:/[]`. Ask for a new reply instead.
 
 ```sh
-( f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 20d9a6a67225ba7082df14853123767ad6a3631a5a762bc26ca2958ce405f634*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; b41c3f15281d0d9ca83c22944b67f02f849c6aa69e0fb532e09aa69bf8419115*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are the reply's `send.url` and `send.ticket`. The ticket sits in the `T=` word, so the
@@ -107,7 +107,7 @@ unset T
 ONE=104857600
 PART=33554432
 TUS='1.0.0'
-SECRET='Exomem-Upload-Secret'
+SESSION_HEADER='Exomem-Upload-Secret'
 STATE='Exomem-Upload-State'
 SAVED='saved'
 ALREADY='already_stored'
@@ -253,7 +253,7 @@ create() {
   esac
   loc=$(header location t.o)
   case $loc in /*) loc=${u%/upload}$loc ;; esac
-  sec=$(header "$SECRET" t.o)
+  sec=$(header "$SESSION_HEADER" t.o)
   record_ok || stop 'Not kept this time: the upload could not start.' 1
   printf '%s\n%s\n%s\n%s\n' "$loc" "$sec" "$s" "$h" >t.state && mv -f t.state state
 }
@@ -268,7 +268,7 @@ parts() {
   else
     create
   fi
-  printf '%s: %s\n' "$SECRET" "$sec" >t.sec
+  printf '%s: %s\n' "$SESSION_HEADER" "$sec" >t.sec
   head_offset || reach
   bytes=
   fails=0

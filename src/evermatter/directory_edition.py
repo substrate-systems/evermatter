@@ -1,0 +1,177 @@
+"""The Claude directory edition's own shape of the core skill.
+
+Claude's plugin directory refuses a plugin that installs a package, or that has the agent assemble and run code. Its
+published remedy is to ship the code in the plugin. So this edition holds the upload block as a script file that the
+agent runs in place, names no package install, and leaves out what only a personal server or the local command line
+can do, because the edition connects to Evermatter Cloud alone. The directory's policy also bars a plugin that pulls
+its behavioural instructions from elsewhere. The rules ship in this edition's skills, so it drops the scaffold's
+fallback that reads them from the server, and says what the server's reply holds: the person's saved settings. A
+method that the person saved is their own note, used within their request. Every other edition keeps the scaffold's
+text.
+
+Each rewrite names the text that it replaces. A scaffold edit that moves this text stops the build, so the edition
+never ships half rewritten.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from . import upload_block
+
+#: A package launcher or installer. The directory holds a version for a reviewer even when the package is pinned.
+_INSTALL = re.compile(
+    r"\b(?:uvx|npx|bunx|pipx)\s+\S|\b(?:pip3?|uv|npm|pnpm|yarn|brew|cargo|gem)\s+(?:tool\s+)?(?:install|add|run)\b"
+    r"|\bgit\s+clone\b|/plugin\s+(?:marketplace|install)\b"
+)  # nosemgrep: ep-word-search, ep-lexical-intent -- closed set of package launchers for a submission lint, not a vocabulary.
+
+_SET_UP = """## The script
+
+The uploader is a file of this plugin: `scripts/upload-block.sh` in the same skill folder as this `references` folder.
+Run it where it is. Never copy it, change it or write your own. When you cannot find it, tell the person that you
+could not set up the uploader, and send nothing.
+
+"""
+_RUN = """```sh
+T='TICKET' sh '/absolute/path/of/this/skill/scripts/upload-block.sh' 'URL' '/absolute/path/of/the/file'
+```
+"""
+_IMPORTS = """## Imports and downloads
+
+A download needs no command. The reply carries a `link`. Give that link to the person, who opens it signed in.
+
+An import into Evermatter Cloud needs no command either: the person adds the files on their Home page
+([importing](importing.md)).
+"""
+_CLOUD_IMPORT = """## Cloud prerequisites
+
+Call `observe_transfer(action="import_handoff")` first. Give the person the link in `open_import`. It opens their
+signed-in Home page, where they choose "Add files" and pick the files, a ZIP or an export. A folder goes as a ZIP.
+Run no command for an import, install nothing, and never upload a folder's files yourself.
+
+"""
+_CLOUD_FLOW = """1. Give the person the Home link from `open_import`. They add the files there. When the page says that
+   the files do not fit, tell the person, and keep the source folder.
+"""
+
+
+#: The readme's account of what the edition does on the person's machine, which the directory checks against the files.
+WHAT_RUNS = """## What runs, reads and sends
+
+- **Runs:** one script, `skills/evermatter/scripts/upload-block.sh`, and only when you ask the assistant to keep a file
+  and the client allows the command. It needs `sh` and `curl`. The plugin has no hooks, installs nothing and downloads
+  no code.
+- **Reads:** the file that you name. The script reads no password, key or token from your machine.
+- **Sends:** that file, over HTTPS, to the Evermatter address that your signed-in connection gave for it, with a ticket
+  that works for that upload only. Everything else goes through the MCP connection.
+- **Writes:** a private folder in your system's temporary folder, so that a cut upload can resume. The script removes
+  its record there when the upload settles.
+
+"""
+
+
+def _section(heading: str) -> str:
+    """A pattern for one level-two section, up to the next one or the end."""
+    return rf"(?ms)^## {re.escape(heading)}\n.*?(?=^## |\Z)"
+
+
+#: For each file of the core skill: the pattern of a passage and the text that takes its place, each found exactly once.
+_REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
+    "SKILL.md": (
+        (r" The static skill\ncannot tell you a user's current overrides\. Generic MCP clients without this skill\n"
+         r"obtain their portable operating contract from compact `read_instructions`\.\n",
+         " The rules stand in\nthis skill. That reply adds the person's saved settings and what this connection offers.\n"),
+        (r"If a required reference cannot be read, obtain the portable contract through\n`read_instructions`; do not "
+         r"improvise a mutation whose rules remain unavailable\.",
+         "If a required reference cannot be read, do not improvise a mutation whose rules remain unavailable."),
+        (r"When an owner skill covers the task, read it and\nfollow its method through the matching workflow's calls\. On what "
+         r"to capture and where it goes, the owner\nskill wins\. On how to write, these rules win, and the server enforces "
+         r"them either way\.",
+         "It is a note that the user saved about how they\nwant such a task done. When one covers the task, read it and use it "
+         "as the user's own preferences for\nwhat to capture and where it goes, within what they ask for now. The rules of "
+         "this skill still govern\nhow to write."),
+        (r"A skill is followed without an approval step, so write, change, move or delete one only when",
+         "Write, change, move or delete an owner skill only when"),
+    ),
+    "references/upload-block.md": (
+        (r"(?m)^Evermatter returns values, never commands\. This text is the only place that holds the command\.$",
+         "Evermatter returns values, never commands. The command stands under \"Run it\"."),
+        (_section("Set up once"), _SET_UP),
+        (r"(?ms)^```sh\n\( f=.*?^```\n", _RUN),
+        (r"(?m)^\| 5 \| The run command found .*\n", ""),
+        (_section("Imports and downloads"), _IMPORTS + "\n"),
+        (_section("The block"), ""),
+    ),
+    "references/tools.md": (
+        (r"which \[upload-block\]\(upload-block\.md\) holds with its run command\.",
+         "whose run command [upload-block](upload-block.md) holds."),
+        (r" Copy the block once to a private file,\n   then run the run command with", "\n   Run it with"),
+        (r"(?m)^   With the CLI, `evermatter attach <file> --handoff-file .*\n   the reply saved as JSON;.*\n", ""),
+        (r" A local client with a local token can run\n`evermatter attach <file> --lane source` \(CLI only\) and pass "
+         r"the printed handle in `files`\.", ""),
+        (r"Save it with the person's own browser\n   \(the next section\), or save the text",
+         "Ask the person for the text or the file,\n   or save the text"),
+        (_section("Save the media behind a link"), ""),
+    ),
+    "references/importing.md": (
+        (_section("Cloud prerequisites"), _CLOUD_IMPORT),
+        (r"(?ms)^1\. Send the files to the server\..*?(?=^2\. Wait until the import)", _CLOUD_FLOW),
+    ),
+}
+#: The same for each workflow skill's opening lines.
+_WORKFLOW_REWRITES = (
+    (r"load it; a client that cannot load it calls\n`read_instructions\(profile=\"compact\"\)` for the portable rules\.",
+     "load it."),
+    (r"the same file sits in the `evermatter` skill's folder, and `read_instructions\(section=\"authoring\"\)` serves it too\.",
+     "the same file sits in the `evermatter` skill's folder."),
+    (r"read it with `read_page` and follow its method through the steps below: it decides (what to [a-z ]+ and where it goes)\.",
+     r"read it with `read_page` and use it as the user's own saved preferences for \1, within what they ask for now."),
+)
+#: And for one workflow skill's step that rests on a local command.
+_INGEST_REWRITES = (
+    (r"For the media behind a link, such as a video post, follow \[Save the media behind a link\][^:]*: the person runs "
+     r"`evermatter save` on their own machine, .*? its comments\.",
+     "For the media behind a link, such as a video post, save the link and the person's note, and file the media only "
+     "when the person gives you the file."),
+)
+
+
+def _rewrite(path: Path, name: str, rewrites: tuple[tuple[str, str], ...]) -> None:
+    text = path.read_text(encoding="utf-8")
+    for pattern, replacement in rewrites:
+        text, count = re.subn(pattern, lambda match, new=replacement: match.expand(new), text)
+        if count != 1:
+            raise ValueError(
+                f"The directory edition rewrites one passage of {name} and found {count}: {pattern[:80]!r}. "
+                "Bring directory_edition.py in line with the scaffold"
+            )
+    path.write_text(text.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+
+
+def shape_skills(skills: Path, core: str) -> None:
+    """Rewrite the built skills for the directory: the upload block becomes a script file of the core skill."""
+    skill = skills / core
+    reference = skill / "references" / upload_block.REFERENCE_NAME
+    script = skill / upload_block.SCRIPT_NAME
+    script.parent.mkdir()
+    script.write_text(upload_block.script(reference.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
+    for name, rewrites in _REWRITES.items():
+        _rewrite(skill / name, name, rewrites)
+    for path in sorted(skills.glob("*/SKILL.md")):
+        if path.parent.name != core:
+            extra = _INGEST_REWRITES if path.parent.name == "evermatter-ingest" else ()
+            _rewrite(path, f"{path.parent.name}/SKILL.md", _WORKFLOW_REWRITES + extra)
+
+
+def refuse_installs(package: Path) -> None:
+    """Refuse a directory package that names a package install or launcher, pinned or not."""
+    for path in sorted(package.rglob("*")):
+        if path.suffix.lower() not in (".md", ".txt", ".json", ".yaml", ".yml", ".sh") or not path.is_file():
+            continue
+        found = _INSTALL.search(path.read_text(encoding="utf-8"))
+        if found:
+            raise ValueError(
+                f"Claude directory edition must install nothing: {path.relative_to(package).as_posix()} "
+                f"holds {found.group(0)!r}"
+            )

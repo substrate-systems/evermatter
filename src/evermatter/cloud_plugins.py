@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import jsonschema
 import yaml
 
-from . import client_config, package_skills, upload_block, workflow_skills
+from . import client_config, directory_edition, package_skills, upload_block, workflow_skills
 from .vault_skills import DESCRIPTION_MAX_CHARS
 
 _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
@@ -129,8 +129,8 @@ _PACKAGED_SOURCE = Path("src/evermatter/_plugins")
 # adds no instructions, commands or hooks beyond the server.
 GEMINI_MANIFEST = "gemini-extension.json"
 PACKAGED_EDITION_DIR = Path(__file__).parent / "_plugins"
-# Claude's directory policy fixes this closed set of admitted file types; a licence,
-# readme and .gitignore are admitted by name. ICO is omitted: the published checklist
+# The directory admits any text file (its pre-submission checklist, read 2026-12-22). This edition keeps to a closed
+# set, so a new kind of file is a decision, and ships one script; a licence, readme and .gitignore are admitted by name. ICO is omitted: the published checklist
 # holds it for a reviewer although the portal admits it.
 _CLAUDE_IMAGE_SUFFIXES = frozenset((".png", ".jpg", ".jpeg", ".gif", ".webp"))
 _CLAUDE_DIRECTORY_SUFFIXES = (
@@ -242,6 +242,8 @@ def _refuse_former_name(package: Path) -> None:
         if path.suffix == ".md":
             # The upload block's wire tokens keep their original spelling (see upload_block.prose).
             text = upload_block.prose(text)
+        elif name.endswith(upload_block.SCRIPT_NAME):
+            text = ""  # The same block as a file, with the same wire tokens.
         text = (name + "\n" + text).lower()
         for former in ("exomem", "substratesystems.io"):
             if former in text:
@@ -344,6 +346,9 @@ def _validate_claude_directory(package: Path, max_text_bytes: int | None = None)
         if not path.is_file():
             continue
         name = path.relative_to(package).as_posix()
+        if name.endswith(f"/{upload_block.SCRIPT_NAME}"):
+            text_bytes += path.stat().st_size
+            continue  # The one script that this edition ships (see directory_edition).
         if name.startswith("hooks/") or name == "hooks.json":
             raise ValueError(f"Claude directory edition must not ship hooks: {name}")
         if path.suffix.lower() not in _CLAUDE_DIRECTORY_SUFFIXES and (
@@ -764,6 +769,8 @@ def build_packages(
                 target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
             )
             _validate_skill_descriptions(target / "skills")
+            if provider == "claude" and not hooked:
+                directory_edition.shape_skills(target / "skills", workflow_skills.CORE_SKILL_NAME)
             if provider == "antigravity":
                 _fit_antigravity_core_skill(target / "skills" / workflow_skills.CORE_SKILL_NAME / "SKILL.md")
                 _validate_antigravity_skill_bodies(target / "skills")
@@ -826,15 +833,17 @@ def build_packages(
             "the authenticated Evermatter service. Reads return authorized account "
             "content; successful writes persist governed memory in that account. "
             + (
-                "OAuth selects the account, and this package reaches Evermatter only through "
-                "that admitted MCP connection. "
+                "OAuth selects the account. This package reaches Evermatter through that admitted MCP "
+                "connection and, for a file that you save, through an upload that the connection opens. "
                 if bundles_server
-                else "The connection you added selects the account, and this package reaches "
-                "Evermatter only through that admitted MCP connection. "
+                else "The connection you added selects the account. This package reaches Evermatter "
+                "through that admitted MCP connection and, for a file that you save, through an upload "
+                "that the connection opens. "
             )
             + "It does not import a local vault or share "
             "authorization between accounts. Your AI provider also processes the "
             "conversation and tool results under its policies.\n\n"
+            + (directory_edition.WHAT_RUNS if provider == "claude" and not hooked else "")
             + _disclosures(definition)
             + "## Surface support\n\n"
             "Skills and the remote MCP connector carry the portable operating contract. "
@@ -861,14 +870,6 @@ def build_packages(
                 "does not admit. Without them, recall and capture rest on the Skills and the server's "
                 "instructions.\n\n"
                 if provider == "openai"
-                else ""
-            )
-            + (
-                "Lifecycle hooks are available in the full Evermatter plugin. They add "
-                "automatic recall, capture checks and continuation on Claude Code and "
-                f"Cowork. To use it in Claude Code, {claude_code_install} instead of "
-                "installing this edition.\n\n"
-                if provider == "claude" and not hooked
                 else ""
             )
             + f"## Release notes\n\n{definition['release_notes'][edition]}\n\n"
@@ -1044,12 +1045,10 @@ def build_packages(
         elif provider in ("claude", _GROK_EDITION):
             # The directory reads a plugin's name, one-line description, author and links from
             # `plugin.json`, its description from the readme and its server address from `.mcp.json`.
-            # `displayName` is a field of its own, so the directory edition leaves it out and lets the
-            # name, which is the slug, stand.
             directory = provider == "claude" and not hooked
             manifest = {
                 "name": identity_override.get("name", definition["name"]),
-                **({} if directory else {"displayName": display_name}),
+                "displayName": display_name,
                 "description": definition["one_liner"] if directory or provider == _GROK_EDITION else description,
                 "version": release or identity["version"],
                 "author": definition["author"],
@@ -1082,6 +1081,7 @@ def build_packages(
             _refuse_mutable_install(target, "Claude edition")
             if not hooked:
                 _validate_claude_directory(target, identity_override.get("max_text_bytes"))
+                directory_edition.refuse_installs(target)
         else:
             from .cloud_plugin_evals import directory_cases
 

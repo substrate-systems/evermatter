@@ -77,7 +77,7 @@ An upload reply SHALL carry `send` with `url` and `ticket` and nothing else. It 
 
 ### Requirement: One packaged block sends every upload
 
-The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenced code block of a reference `.md`. On first use the skill SHALL tell the agent to copy the block from the plugin's own text into a private file and run it with arguments. The block SHALL send a file in one request or in tus 1.0.0 parts. It SHALL have no length cap. "The ticket picks the route" gives the order of the two.
+The skill package SHALL hold one fixed block in POSIX `sh` and `curl`, in a fenced code block of a reference `.md`. The listed Claude edition ships that block as a script file and runs it in place. In every other edition, on first use, the skill SHALL tell the agent to copy the block from the plugin's own text into a private file and run it with arguments. The block SHALL send a file in one request or in tus 1.0.0 parts. It SHALL have no length cap. "The ticket picks the route" gives the order of the two.
 
 #### Scenario: A small file goes in one request
 
@@ -414,7 +414,7 @@ A Cloud download reply SHALL drop `next_step` and keep `link`, which a Cloud cel
 
 ### Requirement: Cloud imports name a pinned command in skill text
 
-The skill SHALL write the full `uvx evermatter@<exomem-release>` command for `cloud import`, with the folder that the person names. Packaging SHALL fill `<exomem-release>` with the package's own release. No server reply SHALL return the command.
+The skill SHALL write the full `uvx evermatter@<exomem-release>` command for `cloud import`, with the folder that the person names, in every edition except the listed Claude edition, which installs nothing. Packaging SHALL fill `<exomem-release>` with the package's own release. No server reply SHALL return the command.
 
 #### Scenario: The skill names an import
 

@@ -107,7 +107,7 @@ unset T
 ONE=@@ONE_REQUEST_BYTES@@
 PART=@@PART_BYTES@@
 TUS='@@TUS_VERSION@@'
-SECRET='@@SECRET_HEADER@@'
+SESSION_HEADER='@@SECRET_HEADER@@'
 STATE='@@STATE_HEADER@@'
 SAVED='@@STATE_SAVED@@'
 ALREADY='@@STATE_ALREADY_SAVED@@'
@@ -253,7 +253,7 @@ create() {
   esac
   loc=$(header location t.o)
   case $loc in /*) loc=${u%/upload}$loc ;; esac
-  sec=$(header "$SECRET" t.o)
+  sec=$(header "$SESSION_HEADER" t.o)
   record_ok || stop 'Not kept this time: the upload could not start.' 1
   printf '%s\n%s\n%s\n%s\n' "$loc" "$sec" "$s" "$h" >t.state && mv -f t.state state
 }
@@ -268,7 +268,7 @@ parts() {
   else
     create
   fi
-  printf '%s: %s\n' "$SECRET" "$sec" >t.sec
+  printf '%s: %s\n' "$SESSION_HEADER" "$sec" >t.sec
   head_offset || reach
   bytes=
   fails=0
