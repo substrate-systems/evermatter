@@ -1328,6 +1328,10 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     delete this env var via their own monkeypatch.
     """
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    # The query, read and activation journals keep the suite out of the operator's log directory. They once
+    # followed the embeddings switch for this, which also silenced every lexical-only install; a test that
+    # reads a journal deletes this variable itself.
+    monkeypatch.setenv("EVERMATTER_DISABLE_QUERY_LOG", "1")
     # Isolate compute-mode resolution from the developer's real ~/.exomem/config.json
     # and any ambient EVERMATTER_MODE/EVERMATTER_DEVICE — the suite must resolve to the
     # `normal` default deterministically (device selection now consults mode.py).

@@ -1,0 +1,79 @@
+"""Builds one vault to count on: generated pages in the store, then one of the scoreboard's fixtures.
+
+The pages give the vault its size and the fixture gives the cases what they ask for. Everything follows from
+this file and a fixed seed, so two builds hold the same pages.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import random
+import sys
+from collections.abc import Sequence
+from contextlib import AsyncExitStack
+from pathlib import Path
+
+from read_conformance import coordinator, environment, fixtures, serve
+
+SMALL, LARGE = 500, 2000
+_WORDS = ("harbor tide rope lantern keeper fog bell breakwater mooring pier dock boat sail net crew log chart anchor buoy "
+          "winter spring noon dusk dawn north south east west wind rain swell calm ledger roster watch light tower gull cargo "
+          "crate").split()
+
+
+def write_pages(vault: Path, pages: int) -> None:
+    """Write linked, tagged pages of one shape: four paragraphs, one observation and six links each."""
+    draw = random.Random(7)
+    names = [f"Filler page {number:05d}" for number in range(pages)]
+    folder = vault / "Insights"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def words(count: int) -> str:
+        return " ".join(draw.choice(_WORDS) for _ in range(count))
+
+    for number, name in enumerate(names):
+        body = "\n\n".join(f"{words(40)}." for _ in range(4))
+        links = "\n".join(f"- see [[{draw.choice(names)}]]" for _ in range(6))
+        (folder / f"{name}.md").write_text(
+            f"---\ntype: insight\ntitle: {name}\ntags: [filler, t{number % 17}]\nupdated: 2026-02-{number % 28 + 1:02d}\n---\n\n"
+            f"# {name}\n\n{body}\n\n## Observations\n- [finding] {words(9)} #filler\n\n## Links\n{links}\n", encoding="utf-8")
+
+
+async def build(work: Path, pages: int, fixture: str) -> None:
+    environment.isolate(work)
+    from evermatter import init
+    from evermatter.governance import principal
+    from evermatter.vault_store import default_migration
+
+    vault = work / "vault"
+    async with AsyncExitStack() as stack:
+        with principal.library_scope():
+            init.init_vault(vault)
+        write_pages(vault, pages)
+        # The pages go in as files, before the store exists: a save for each page would take minutes.
+        stack.enter_context(coordinator.store_mode(work))
+        with principal.library_scope():
+            default_migration.migrate_new_vault(vault, why="a vault to count core work on")
+        door = await stack.enter_async_context(serve.Door(vault, initialise=False))
+        await fixtures.build(door.call, fixture)
+        warm = await door.warm()
+        if not all(warm.values()):
+            raise RuntimeError(f"the {pages}-page {fixture} vault did not finish its warm-up: {warm}")
+
+
+def main(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="core_work.vaults")
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--pages", type=int, required=True)
+    parser.add_argument("--fixture", choices=sorted(fixtures.FIXTURES), required=True)
+    arguments = parser.parse_args(argv)
+    asyncio.run(build(arguments.work.resolve(), arguments.pages, arguments.fixture))
+    return 0
+
+
+if __name__ == "__main__":
+    code = main(sys.argv[1:])
+    sys.stdout.flush()
+    os._exit(code)  # the product's service threads do not end with the door

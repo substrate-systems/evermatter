@@ -927,6 +927,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     for name in (
         "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_QUERY_LOG",
         "EVERMATTER_DISABLE_CLIP",
         "EVERMATTER_DISABLE_MEDIA_EXTRACTION",
         "EVERMATTER_DISABLE_RANKING",

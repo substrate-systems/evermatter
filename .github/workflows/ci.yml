@@ -52,6 +52,8 @@ jobs:
       python_versions: ${{ steps.docs-scope.outputs.python_versions }}
       core_matrix: ${{ steps.docs-scope.outputs.core_matrix }}
       harness_matrix: ${{ steps.docs-scope.outputs.harness_matrix }}
+      native: ${{ steps.docs-scope.outputs.native }}
+      core_work: ${{ steps.docs-scope.outputs.core_work }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1021,6 +1023,136 @@ jobs:
         run: uv run --frozen python scripts/cloud-plugin.py check
       - name: Validate unpacked build artifacts
         run: python scripts/validate-public-artifacts.py dist
+      # The full run at the release PR's base already built the engine at that tree.
+      - name: Build and verify the optional read engine
+        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/native-target
+        run: |
+          cargo test --locked --manifest-path native/read-engine/Cargo.toml
+          bash native/notices.sh native/read-engine
+          uv build --wheel native/read-engine --out-dir "$RUNNER_TEMP/wheels"
+          wheel=$(echo "$RUNNER_TEMP"/wheels/evermatter_read_engine-*.whl)
+          uv run --no-project --script native/check_wheel.py native/read-engine "$wheel"
+          uv sync --frozen
+          uv pip install --no-deps "$wheel"
+          EVERMATTER_READ_ENGINE=on EVERMATTER_READ_ENGINE_MEMORY_MB=64 .venv/bin/python -c \
+            'from evermatter import read_engine_client as c; a = c.availability(); assert a.state is None, a'
+          EVERMATTER_READ_ENGINE_BINARY="$PWD/.venv/bin/evermatter-read" .venv/bin/python -m pytest -q native/test_read_engine.py
+          # The page-read comparison builds its vault with the service tests' fixtures.
+          EVERMATTER_READ_ENGINE_BINARY="$PWD/.venv/bin/evermatter-read" PYTHONPATH=tests \
+            .venv/bin/python -m pytest -q -p conftest native/test_read_page_parity.py
+          # The conformance scoreboard's public half: fails if a matched case regresses or a governance diff appears.
+          EVERMATTER_READ_ENGINE_BINARY="$PWD/.venv/bin/evermatter-read" PYTHONPATH=benchmarks .venv/bin/python -m read_conformance --compare benchmarks/read_conformance/baseline.json
+
+  # Counts what each core case does at the base and at the head (benchmarks/core_work/README.md). Neither this job nor
+  # `core-work` is in the required gate yet: the pull request that adds the rule to AGENTS.md puts both there.
+  core-work-count:
+    needs: scope
+    name: core work count
+    if: needs.scope.outputs.core_work == 'true' || inputs.queue != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      counted: ${{ steps.revisions.outputs.counted }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
+      # The checker, the cases and the ceilings come from the base, so a pull request cannot change what judges it.
+      - name: Prepare the base revision
+        id: revisions
+        env:
+          QUEUE: ${{ inputs.queue }}
+        run: |
+          base=HEAD^1
+          if test -n "$QUEUE"; then git fetch --quiet --depth=1 origin main; base=FETCH_HEAD; fi
+          git worktree add --quiet --detach "$RUNNER_TEMP/base" "$base"
+          if ! test -f "$RUNNER_TEMP/base/benchmarks/core_work/ceilings.json"; then
+            echo "::notice::The base revision does not count core work yet, so this pull request, which introduces the check, is not counted."
+            exit 0
+          fi
+          uv sync --frozen --python 3.13 --project "$RUNNER_TEMP/base"
+          python="$RUNNER_TEMP/base/.venv/bin/python"
+          if ! cmp -s uv.lock "$RUNNER_TEMP/base/uv.lock" || ! cmp -s pyproject.toml "$RUNNER_TEMP/base/pyproject.toml"; then
+            uv sync --frozen --python 3.13
+            python="$PWD/.venv/bin/python"
+          fi
+          echo "head_python=$python" >> "$GITHUB_OUTPUT"
+          echo "counted=true" >> "$GITHUB_OUTPUT"
+      - name: Build the engine of both revisions
+        id: engines
+        if: steps.revisions.outputs.counted == 'true' && needs.scope.outputs.native == 'true'
+        timeout-minutes: 12
+        run: |
+          bash scripts/ci-apt-install.sh valgrind
+          options=""
+          for arm in base head; do
+            root=$PWD
+            if test "$arm" = base; then root="$RUNNER_TEMP/base"; fi
+            test -f "$root/native/read-engine/Cargo.toml" || continue
+            cargo build --release --locked --manifest-path "$root/native/read-engine/Cargo.toml" --target-dir "$RUNNER_TEMP/target-$arm"
+            options="$options --$arm-engine $RUNNER_TEMP/target-$arm/release/evermatter-read"
+          done
+          echo "options=$options" >> "$GITHUB_OUTPUT"
+      - name: Count the work of each core case
+        if: steps.revisions.outputs.counted == 'true'
+        env:
+          PYTHONPATH: ${{ runner.temp }}/base/benchmarks
+          BASE_OPTION: ${{ inputs.queue == '' && format('--base {0}/base', runner.temp) || '' }}
+          ENGINES: ${{ steps.engines.outputs.options }}
+          HEAD_PYTHON: ${{ steps.revisions.outputs.head_python }}
+        run: |
+          # The vault builds wait on synced writes, so they run in memory.
+          # shellcheck disable=SC2086 # both options are lists of words
+          "$RUNNER_TEMP/base/.venv/bin/python" -m core_work.gate count $BASE_OPTION --head "$PWD" --head-python "$HEAD_PYTHON" \
+            $ENGINES --work /dev/shm/core-work --report "$RUNNER_TEMP/core-work.json"
+      - uses: actions/upload-artifact@v4
+        if: steps.revisions.outputs.counted == 'true'
+        with:
+          name: core-work-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/core-work.json
+          retention-days: 14
+
+  # Judges the counts by the pull request body as it is now. After an edit of the body, run only this job again.
+  core-work:
+    needs: core-work-count
+    name: core work
+    if: needs.core-work-count.outputs.counted == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: core-work-*
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Judge the counts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUEUE: ${{ inputs.queue }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: |
+          if test -n "$QUEUE"; then
+            git fetch --quiet --depth=1 origin main
+            git worktree add --quiet --detach "$RUNNER_TEMP/base" FETCH_HEAD
+            how=(--queue)
+          else
+            git worktree add --quiet --detach "$RUNNER_TEMP/base" HEAD^1
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
+            how=(--body-file "$RUNNER_TEMP/body.md")
+          fi
+          PYTHONPATH="$RUNNER_TEMP/base/benchmarks" python3 -m core_work.gate judge --report "$RUNNER_TEMP/core-work.json" "${how[@]}"
 
   capabilities:
     needs: scope

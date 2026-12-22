@@ -865,7 +865,10 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
         "tests/test_guard_a.py",
         "tests/test_guard_c.py",
         "tests/test_other.py",
+        "native/crate/src/lib.rs",
+        "benchmarks/read_conformance/cli.py",
         "src/runtime.py",
+        "src/evermatter/find.py",
         "docs/guide.md",
     ):
         (repository / relative).parent.mkdir(parents=True, exist_ok=True)
@@ -888,6 +891,22 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
         {"FULL": "false", "FULL_PYTHON_VERSIONS": '["3.11", "3.13"]', "CORE_SHARDS": "24", "HARNESS_SHARDS": "6"},
     )
     return decision
+
+
+@pytest.mark.parametrize(
+    ("path", "native"),
+    [("native/crate/src/lib.rs", "true"), ("benchmarks/read_conformance/cli.py", "true"), ("src/runtime.py", "false")],
+)
+def test_only_crate_and_scoreboard_changes_add_a_rust_build_to_pull_requests(tmp_path: Path, path: str, native: str) -> None:
+    assert _guard_scope_decision(tmp_path, path)["native"] == native
+
+
+@pytest.mark.parametrize(
+    ("path", "counted"),
+    [("src/evermatter/find.py", "true"), ("native/crate/src/lib.rs", "true"), ("tests/test_other.py", "false"), ("docs/guide.md", "false")],
+)
+def test_only_a_change_that_can_move_a_count_pays_for_the_work_counts(tmp_path: Path, path: str, counted: str) -> None:
+    assert _guard_scope_decision(tmp_path, path)["core_work"] == counted
 
 
 def test_a_pull_request_that_changes_no_test_still_runs_the_guard_modules(tmp_path: Path) -> None:
@@ -1134,7 +1153,8 @@ def test_superseded_feedback_runs_cancel_and_one_stable_gate_covers_both_tiers()
     # quality is the shared engineering-practices check, kept out of the required gate so the
     # required checks stay unchanged; the merge guard reads it. The push-run
     # cancel is a best-effort saving that must not decide evidence, and the tracking
-    # issue and the merge queue verdict only report the gate's result.
+    # issue and the merge queue verdict only report the gate's result. The work counts of the core
+    # commands join the gate with the rule in AGENTS.md (keep-core-commands-under-their-bar, task 1.4).
     assert set(gate["needs"]) == set(workflow["jobs"]) - {
         "gate",
         "release-evidence-landed",
@@ -1142,6 +1162,8 @@ def test_superseded_feedback_runs_cancel_and_one_stable_gate_covers_both_tiers()
         "main-failing-issue",
         "merge-queue-verdict",
         "quality",
+        "core-work-count",
+        "core-work",
     }
     assert {"core-tests", "harness-tests"} <= set(gate["needs"])
     assert "test" not in gate["needs"]

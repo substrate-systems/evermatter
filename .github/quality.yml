@@ -17,6 +17,7 @@ classes:
   tests:
     - "tests/*"
     - "infra/*/tests/*"
+    - "native/test_*.py"
     - ".test_durations.json"
     - "scripts/e2e_http_server.py"
     - "scripts/e2e_product_loop.py"

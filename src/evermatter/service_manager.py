@@ -24,7 +24,7 @@ from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
 from pathlib import Path
 from typing import Any
 
-from . import managed_runtime, managed_stop
+from . import managed_runtime, managed_stop, runtime_state
 
 log = logging.getLogger(__name__)
 _LEGACY_WORKER_BOOTSTRAP = Path(__file__).with_name("_legacy_worker_bootstrap.py")
@@ -165,15 +165,51 @@ class Deadline:
         return remaining
 
 
+class OutsideWorker:
+    """The processes the manager runs beside the worker, as the union of the providers that registered them.
+
+    They are the manager's children but not the worker's tree, so the worker's exit proof neither waits for nor
+    signals them: the read engine registers as one, and a sibling that the process split spawns registers as
+    another. A provider has two methods. ``outside_worker()`` returns its processes' pids. ``hold_outside_worker()``
+    is a context manager that returns the same set while none of those processes can be reaped or replaced, so
+    that a scan of the process table taken inside it names exactly these pids and no process that inherited one.
+    """
+
+    def __init__(self) -> None:
+        self._providers: list[Any] = []
+
+    def register(self, provider: Any) -> None:
+        if provider not in self._providers:
+            self._providers.append(provider)
+
+    def __call__(self) -> frozenset[int]:
+        return frozenset().union(*(provider.outside_worker() for provider in self._providers))
+
+    @contextmanager
+    def held(self) -> Iterator[frozenset[int]]:
+        """Every provider's pids, with every provider's processes held still until the block ends."""
+        with ExitStack() as stack:
+            yield frozenset().union(*(stack.enter_context(p.hold_outside_worker()) for p in self._providers))
+
+
 def _descendants(
-    *, ignore_sessions: frozenset[int] = frozenset()
+    *, ignore_sessions: frozenset[int] = frozenset(), outside: OutsideWorker | None = None
 ) -> dict[int, tuple[int, str]]:
     """Read the current descendant tree, including subreaper-adopted children.
 
     ``ignore_sessions`` excludes only a known childless standby. Serving
     descendants may start their own sessions or become adopted children;
     both remain in the exhaustive exit proof before migration and promotion.
+    ``outside`` leaves out the processes its providers run beside the worker. The table is read while their
+    reapers are held, so a provider never names a pid that the scan sees as another process, or the reverse.
     """
+    if outside is None:
+        return _scan_descendants(ignore_sessions)
+    with outside.held() as beside:
+        return _scan_descendants(ignore_sessions | beside)
+
+
+def _scan_descendants(ignore_sessions: frozenset[int]) -> dict[int, tuple[int, str]]:
     processes: dict[int, tuple[int, str]] = {}
     for path in Path("/proc").iterdir():
         if not path.name.isdigit():
@@ -210,6 +246,7 @@ async def stop_owned_process(
     include_adopted: bool = False,
     ignore_sessions: frozenset[int] = frozenset(),
     kill_after: float | None = None,
+    outside: OutsideWorker | None = None,
 ) -> None:
     """Stop an owned process tree and require observed exit before returning.
 
@@ -244,7 +281,7 @@ async def stop_owned_process(
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        owned = _descendants(ignore_sessions=ignore_sessions) if include_adopted else {}
+        owned = _descendants(ignore_sessions=ignore_sessions, outside=outside) if include_adopted else {}
         for pid, (_, state) in owned.items():
             if pid == child.pid:
                 continue  # asyncio owns reaping this direct child
@@ -275,16 +312,16 @@ async def stop_owned_process(
         if (
             child.returncode is not None
             and not group_alive
-            and not _live_descendants(include_adopted, ignore_sessions)
+            and not _live_descendants(include_adopted, ignore_sessions, outside)
         ):
             return
         await asyncio.sleep(min(0.025, deadline.remaining(0.025)))
 
 
 def _live_descendants(
-    include_adopted: bool, ignore_sessions: frozenset[int] = frozenset()
+    include_adopted: bool, ignore_sessions: frozenset[int] = frozenset(), outside: OutsideWorker | None = None
 ) -> bool:
-    return bool(_descendants(ignore_sessions=ignore_sessions)) if include_adopted else False
+    return bool(_descendants(ignore_sessions=ignore_sessions, outside=outside)) if include_adopted else False
 
 
 #: A standby warms while the previous worker still serves, so its budget is
@@ -558,6 +595,8 @@ class Supervisor:
         #: went away can still read what happened.
         self.transition_id: str | None = None
         self.last_transition: dict[str, Any] | None = None
+        #: The read engine's supervisor (``read_engine_supervisor``), when this service runs one.
+        self.read_engine: Any = None
         #: The loopback listener's port once it serves; None while it is closed.
         self.local_port: int | None = None
         self.restart_limit = restart_limit
@@ -754,7 +793,20 @@ class Supervisor:
                 "window_seconds": self.restart_window,
                 "last_exit_code": self.last_exit_code,
             },
+            "read_engine": self._read_engine_status(),
         }
+
+    def _read_engine_status(self) -> dict[str, Any]:
+        from . import read_engine_supervisor
+
+        if self.read_engine is not None:
+            return self.read_engine.status()
+        return read_engine_supervisor.unsupervised_status(self.serving_python())
+
+    def serving_python(self) -> str | None:
+        """The serving release's interpreter, which also locates that release's read engine."""
+        python = (self.records.active() or self.initial_target).get("python")
+        return str(python) if python else None
 
     def _recent_restarts(self) -> deque[float]:
         now = self.clock()
@@ -2181,6 +2233,11 @@ class WorkerRuntime:
         self._transition_environment: dict[str, str] | None = None
         #: Whether this transition's verified target must leave first-start store migration to the supervisor.
         self.store_migration_owner = False
+        #: The read engine's socket, which children learn only while the manager supervises an engine.
+        self.read_engine_socket: Path | None = None
+        #: Processes the manager runs beside the worker (the read engine). They are the manager's children
+        #: but not the worker's tree, so the worker's exit proof neither waits for nor signals them.
+        self.outside_worker = OutsideWorker()
         self._legacy_standby_placement: tuple[asyncio.subprocess.Process, str, str, str] | None = None
 
     @property
@@ -2209,7 +2266,7 @@ class WorkerRuntime:
             self.replacement_waiting = reason
 
     def _standby_session(self) -> frozenset[int]:
-        """Exclude only the live standby, which cannot own descendants."""
+        """Exclude only the live standby, which cannot own descendants. The exit proofs also pass ``outside_worker``."""
         candidate = self.standby
         return (
             frozenset({candidate.pid})
@@ -2351,6 +2408,13 @@ class WorkerRuntime:
             environment[STORE_MIGRATION_OWNER_ENV] = "supervisor"
         else:
             environment.pop(STORE_MIGRATION_OWNER_ENV, None)
+        from .read_engine_client import SOCKET_ENV
+
+        # Only this manager names the engine socket, so a value inherited from elsewhere never reaches a child.
+        if self.read_engine_socket is not None:
+            environment[SOCKET_ENV] = os.fspath(self.read_engine_socket)
+        else:
+            environment.pop(SOCKET_ENV, None)
         return environment
 
     @contextmanager
@@ -2630,7 +2694,7 @@ class WorkerRuntime:
             # The childless candidate warms while the serving tree remains live.
             if not self.pid:
                 raise RuntimeError("standby requires a live serving worker")
-        elif _descendants(ignore_sessions=self._standby_session()):
+        elif _descendants(ignore_sessions=self._standby_session(), outside=self.outside_worker):
             raise RuntimeError("previous owned process exit has not been proven")
         inherited = self._owned_child_environment(environment)
         pending = asyncio.create_task(
@@ -2663,11 +2727,11 @@ class WorkerRuntime:
         if self.child is not None:
             await stop_owned_process(
                 self.child, timeout=timeout, include_adopted=True, ignore_sessions=ignore,
-                kill_after=kill_after,
+                kill_after=kill_after, outside=self.outside_worker,
             )
             self.child = None
             self._release_migrator_output()
-        elif _descendants(ignore_sessions=ignore):
+        elif _descendants(ignore_sessions=ignore, outside=self.outside_worker):
             raise RuntimeError("untracked owned children require a service-manager cleanup")
         if self.client is not None:
             await self.client.aclose()
@@ -3282,7 +3346,7 @@ class WorkerRuntime:
         if self.standby is None or self.standby_client is None:
             raise RuntimeError("no standby worker to promote")
         if self.child is not None or _descendants(
-            ignore_sessions=self._standby_session()
+            ignore_sessions=self._standby_session(), outside=self.outside_worker
         ):
             raise RuntimeError("previous owned process exit has not been proven")
         # A promotion request can activate before its reply; cleanup must own the tree.
@@ -3526,6 +3590,9 @@ async def serve(
                     return
 
         monitoring = asyncio.create_task(monitor())
+        read_engine = getattr(supervisor, "read_engine", None)
+        if read_engine is not None:
+            read_engine.start()
         local_serving = None
         if local_server is not None:
             local_serving = asyncio.create_task(local_server.serve(sockets=[local_socket]))
@@ -3565,6 +3632,9 @@ async def serve(
                     managed_stop.confirm_unit_requests_drained(supervisor.records.directory, supervisor.runtime.pid)
                 except (OSError, ValueError):
                     log.warning("could not prove request drain for the managed stop", exc_info=True)
+            if read_engine is not None:
+                # After the ingress drained, so no request still needs it; its stop never raises.
+                await read_engine.stop()
             discard = getattr(supervisor.runtime, "discard_standby", None)
             if discard is not None:
                 try:
@@ -3654,6 +3724,8 @@ def main(argv: list[str] | None = None) -> int:
         with deployment_lock(directory):
             identity = verify_systemd_identity(args.unit_name)
             enable_subreaper()
+            # A new service forgets what its conversations were told; a worker that restarts under this one keeps it.
+            runtime_state.clear_emission(directory)
             import secrets
 
             from .service_ingress import ServiceIngress
@@ -3693,6 +3765,12 @@ def main(argv: list[str] | None = None) -> int:
                 runtime=runtime,
                 identity=identity,
             )
+            from .read_engine_supervisor import ReadEngineSupervisor
+
+            supervisor.read_engine = ReadEngineSupervisor.for_service(directory, python=supervisor.serving_python)
+            if supervisor.read_engine is not None:
+                runtime.read_engine_socket = supervisor.read_engine.socket_path
+                runtime.outside_worker.register(supervisor.read_engine)
             asyncio.run(
                 serve(supervisor, host=host, port=args.port, local_socket=local_socket)
             )

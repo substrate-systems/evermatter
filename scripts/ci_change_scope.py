@@ -70,6 +70,10 @@ _GROUP_SECONDS = 1000
 #: Repository layout, not vocabulary: these trees hold prose and specifications,
 #: and the package build never includes them (pyproject wheel and sdist inputs).
 _DOCS_TREES = ("docs", "openspec")
+# A change here can alter what the native read engine is scored against, so it builds the engine.
+NATIVE_PATHS = ("native/", "benchmarks/read_conformance/")
+# A change here can alter how much work a core command does, so its work is counted against the base.
+CORE_WORK_PATHS = ("src/evermatter/", "pyproject.toml", "uv.lock", "benchmarks/core_work/", *NATIVE_PATHS)
 #: The one root Markdown file that is a package input (the sdist readme).
 _PACKAGED_MARKDOWN = "README.md"
 
@@ -231,6 +235,16 @@ def main(omitted: str) -> int:
             # release_evidence.py scope owns the Full decision; the workflow passes it here.
             # A missing or unexpected value must stop the job: a silent False would drop Full's runtimes.
             full = {"true": True, "false": False}[os.environ["FULL"]]
+            # Rust builds run on Full and on pull requests that change a native crate or the scoreboard that
+            # runs that crate's engine, never on other pushes.
+            native = full or (event == "pull_request" and (
+                paths is None or any(path.startswith(NATIVE_PATHS) for path in paths)
+            ))
+            output.write(f"native={str(native).lower()}\n")
+            core_work = event == "pull_request" and (
+                paths is None or any(path.startswith(CORE_WORK_PATHS) for path in paths)
+            )
+            output.write(f"core_work={str(core_work).lower()}\n")
             runtimes = json.loads(os.environ["FULL_PYTHON_VERSIONS"])
             core, harness = job_matrices(
                 paths,

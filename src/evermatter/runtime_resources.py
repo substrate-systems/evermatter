@@ -25,6 +25,8 @@ CPU_THREADS_ENV = "EVERMATTER_CPU_THREADS"
 SYNC_WORKERS_ENV = "EVERMATTER_SYNC_WORKERS"
 ALLOW_NATIVE_OVERRIDES_ENV = "EVERMATTER_ALLOW_NATIVE_THREAD_OVERRIDES"
 ONNX_SHARE_WEIGHTS_ENV = "EVERMATTER_ONNX_SHARE_WEIGHTS"
+#: The memory the read engine may use, in MiB. Absent, the policy grants none and no engine runs.
+READ_ENGINE_MEMORY_ENV = "EVERMATTER_READ_ENGINE_MEMORY_MB"
 SYSTEMD_CPU_WEIGHT = 20
 _NATIVE_ENV = {
     "OMP_NUM_THREADS": None,
@@ -70,6 +72,28 @@ class ComputePolicy:
     #: which the cell profile bounds.
     store_read_slots: int
     store_read_reserve: int
+    #: The resident memory the read engine (``read_engine_supervisor``) may hold, or None: no grant, no engine.
+    #: The supervisor restarts an engine that holds more.
+    read_engine_memory_bytes: int | None = None
+    read_engine_memory_source: str = "default"
+
+
+def _read_engine_grant() -> tuple[int | None, str]:
+    """The engine's memory grant. A value that is not a positive whole number grants nothing.
+
+    The engine is optional and Python serves without it, so a mistyped grant turns the engine off and status
+    shows the source as invalid; it never stops the service the way a bad worker count does.
+    """
+    raw = os.environ.get(READ_ENGINE_MEMORY_ENV)
+    if raw is None or not raw.strip():
+        return None, "default"
+    try:
+        megabytes = int(raw)
+    except ValueError:
+        return None, "invalid"
+    if megabytes < 1:
+        return None, "invalid"
+    return megabytes * 1024 * 1024, "env"
 
 
 def _positive_env(name: str, default: int, *, minimum: int) -> tuple[int, str]:
@@ -93,6 +117,7 @@ def resolve_policy() -> ComputePolicy:
     cpu_threads, cpu_source = _positive_env(CPU_THREADS_ENV, 1, minimum=1)
     sync_workers, sync_source = _positive_env(SYNC_WORKERS_ENV, 8, minimum=2)
     store_read_reserve = max(1, sync_workers // 8)
+    read_engine_memory_bytes, read_engine_memory_source = _read_engine_grant()
     return ComputePolicy(
         cpu_threads=cpu_threads,
         cpu_source=cpu_source,
@@ -105,6 +130,8 @@ def resolve_policy() -> ComputePolicy:
         # below the workers, so the reads that run never take every worker.
         store_read_slots=max(1, sync_workers - store_read_reserve - 1),
         store_read_reserve=store_read_reserve,
+        read_engine_memory_bytes=read_engine_memory_bytes,
+        read_engine_memory_source=read_engine_memory_source,
     )
 
 
