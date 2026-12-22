@@ -196,7 +196,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # the measured-number rule names `{value, unit}`, and `records.save_view` joins the write door (make-collections-
 # relational, 2026-12-21): a link or a unit an agent cannot see in the schema is one it never declares. Round the
 # three ceilings and the total up to the next 10 bytes.
-TOTAL_BUDGET = 43_110
+# An upload reply carries `send` values and no command (return-upload-values-not-commands): `upload_files` says to send each
+# file with the skill's upload block and that a skill expecting a command in the reply is out of date, about 110 B; the save
+# tools' `upload` field and `download_files` changed by a few bytes. Rebased onto main of 2026-12-22, the merged wire is
+# 43,254 bytes. Round the total and the upload_files ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 43_260
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -255,7 +259,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 2460,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
+    "upload_files": 2590,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only

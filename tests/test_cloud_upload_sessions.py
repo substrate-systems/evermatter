@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import collections
-import errno
 import hashlib
 import json
 import os
@@ -29,6 +28,7 @@ from pathlib import Path
 import httpx
 import jwt
 import pytest
+from _earlier_line import earlier_line
 from test_cloud_upload_bridge import (
     LOGIN_A,
     LOGIN_B,
@@ -569,7 +569,7 @@ def test_a_source_ticket_that_names_no_file_is_issued(session_cell, monkeypatch)
     arguments = {"lane": "source", "size_bytes": len(DATA), "expected_sha256": hashlib.sha256(DATA).hexdigest()}
     descriptor = _run(app, lambda client: _tool(client, "upload_files", arguments, _mcp(key)))
     assert "token" in descriptor, descriptor
-    assert any(step["step"] == "open" for step in descriptor["next"]), descriptor
+    assert any(step["step"] == "send" for step in descriptor["next"]), descriptor
 
 
 def test_a_nameless_source_ticket_on_a_cell_without_shared_originals_needs_twice_its_size(session_cell, monkeypatch):
@@ -662,7 +662,7 @@ def test_another_login_opening_a_save_bound_ticket_gets_the_refusal_the_send_rou
     reply = _run(app, lambda client: _tool(
         client, "save_source", {"title": "Board pack", "source_kind": "session", "upload": {"path": str(file)}},
         _mcp(key)))
-    envelope = re.search(r"T='([^']+)'", reply["send"]["shell"])[1]
+    envelope = reply["send"]["ticket"]
     ticket = upload_handoff.TOKEN_PREFIX + cloud_origin.envelope_nonce(envelope)
     request = _open_request(envelope, filename=file.name)
     tus = {name: request[name] for name in ("Tus-Resumable", "Upload-Length", "Upload-Metadata")}
@@ -724,66 +724,6 @@ def _serving(gateway):
     finally:
         server_.shutdown()
         server_.server_close()
-
-
-@pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None or shutil.which("curl") is None,
-                    reason="the reply's steps are POSIX shell lines that run curl")
-def test_the_served_lines_carry_the_composite_secret_through_the_gateway_to_committed(
-        session_cell, tmp_path, monkeypatch):
-    """Catches a transient gateway refusal losing the only copy of the session secret."""
-    key, app, _ = session_cell
-    original = tmp_path / "recording.bin"
-    original.write_bytes(DATA)
-    shell = tmp_path / "shell"
-    shell.mkdir()
-    monkeypatch.chdir(shell)
-    descriptor = _run(app, lambda client: _prepare(client, key, len(DATA)))
-    steps = {step["step"]: step for step in descriptor["next"]}
-    gateway = _SessionGateway(key, app, spellings=("legacy", "renamed"))
-    forward = gateway.handle_request
-    head_refusal = None
-
-    def handle(request):
-        if head_refusal is not None and request.method == "HEAD":
-            status, headers = head_refusal
-            return httpx.Response(status, headers=headers)
-        return forward(request)
-
-    monkeypatch.setattr(gateway, "handle_request", handle)
-    with _serving(gateway) as base:
-
-        def run(line, *, exit_code=0, **values):
-            line = line.replace(UPLOAD_URL.removesuffix("/upload"), base)
-            for name, value in values.items():
-                line = line.replace(f"<{name}>", value)
-            result = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=120)
-            assert result.returncode == exit_code, (result.stdout, result.stderr)
-            return result.stdout
-
-        opened = run(steps["open"]["shell"], token=descriptor["token"])
-        assert opened.split(None, 2)[1] == "201", opened
-        [header] = (shell / ".evermatter-upload").glob("*.h")
-        # The composite secret: the session capsule as hex, a colon, then the cell secret.
-        assert len(header.read_text().split(": ", 1)[1].strip()) > 1000
-        location = header.with_suffix("")
-        kept = (location.read_bytes(), header.read_bytes())
-        for head_refusal in (
-            (401, {}),
-            (404, {}),
-            (401, {"Exomem-Upload-Refusal": "UPLOAD_SESSION_AUTHORITY_ENDED",
-                   "Evermatter-Upload-Refusal": "conflicting-value"}),
-        ):
-            run(steps["open"]["shell"], token=descriptor["token"], exit_code=1)
-            assert (location.read_bytes(), header.read_bytes()) == kept, head_refusal
-            assert len(gateway.cell_tickets) == 1, head_refusal
-        head_refusal = None
-        sent = run(steps["send"]["shell"], file=str(original))
-        assert sent.strip() == f"sent {len(DATA)} of {len(DATA)} bytes"
-        deadline = time.monotonic() + 60
-        while (state := json.loads(run(steps["check"]["shell"])))["state"] != upload_sessions.COMMITTED:
-            assert state["state"] != upload_sessions.FAILED and time.monotonic() < deadline, state
-            time.sleep(0.05)
-    assert [kept.name for kept in (shell / ".evermatter-upload").iterdir()] == [".gitignore"]
 
 
 def test_a_session_that_fits_alone_is_refused_beside_an_open_sessions_unsent_bytes(session_cell, monkeypatch):
@@ -1000,17 +940,17 @@ class _ContractGateway(_SessionGateway):
 
 
 class _Sandbox:
-    """A session cell behind the contract gateway, and an agent's sandbox that runs the cell's lines."""
+    """A session cell behind the contract gateway, and a sandbox that runs the earlier release's line against it."""
 
     def __init__(self, key, app, vault, gateway, folder):
         self.key, self.app, self.vault, self.gateway, self.folder = key, app, vault, gateway, folder
 
     def save(self, path: Path) -> str:
-        """The line a save's `upload` reply serves for `path`."""
+        """The line that the earlier release served for a save's `upload` reply: the sender stays one more release."""
         reply = _run(self.app, lambda client: _tool(
             client, "save_source", {"title": "Held recording", "source_kind": "session", "upload": {"path": str(path)}},
             _mcp(self.key)))
-        return reply["send"]["shell"]
+        return earlier_line(reply["send"], str(path), cloud=True)
 
     def run(self, line: str) -> tuple[int, list[str]]:
         try:
@@ -1086,202 +1026,15 @@ def test_a_cut_cloud_send_resumes_from_the_kept_sender_after_a_new_fetch_is_refu
     assert not folder.exists()
 
 
-@needs_shell
-def test_a_lost_cloud_open_reply_resumes_the_session_the_spent_ticket_opened(sandbox, tmp_path):
-    file = tmp_path / "recording.bin"
-    file.write_bytes(DATA)
-    line = sandbox.save(file)
-    sandbox.gateway.lose_open = True
-    first, lost = sandbox.run(line)
-
-    rc, output = sandbox.run(line)
-
-    assert first == 1 and lost[0] == upload_handoff._SENT_OPEN, lost
-    # The ticket was spent on the cell, so only the session it opened can take the file.
-    assert rc == 0 and output[0] == upload_handoff._CLOUD_SAVED, output
-    assert sandbox.gateway.requests[("POST", CONTRACT["paths"]["create"])] == 2
-    assert len(sandbox.stored(DATA)) == 1
-
-
-@needs_shell
-def test_a_changed_kept_sender_is_not_run_and_a_refused_fetch_keeps_the_upload(sandbox, tmp_path):
-    file = tmp_path / "recording.bin"
-    file.write_bytes(DATA)
-    line, folder, state = sandbox.cut_send(file)
-    ran = tmp_path / "changed-sender-ran"
-    kept = folder / upload_handoff.KEPT_SENDER
-    kept.write_text(f': > "{ran}"\n' + kept.read_text())
-    sandbox.gateway.refuse_sender = True
-
-    rc, output = sandbox.run(line)
-
-    assert rc == 1 and output[0] == upload_handoff._SENT_REFUSED, output
-    assert not ran.exists()
-    assert sandbox.gateway.requests[("GET", CONTRACT["paths"]["sender"])] == 2
-    assert (folder / "state").read_bytes() == state
-    # Once a fetch succeeds, the same line resumes the session that the refusal left open.
-    sandbox.gateway.refuse_sender = False
-    rc, output = sandbox.run(line)
-    assert rc == 0 and output[0] == upload_handoff._CLOUD_SAVED, output
-    assert not ran.exists() and sandbox.gateway.requests[("POST", CONTRACT["paths"]["create"])] == 1
-
-
-@needs_shell
-def test_a_busy_gateway_on_the_sender_fetch_reads_as_busy_and_the_same_line_then_saves(sandbox, tmp_path):
-    """Catches a busy gateway read as a refusal, which tells the agent the send failed for good."""
-    file = tmp_path / "recording.bin"
-    file.write_bytes(DATA)
-    line = sandbox.save(file)
-    sandbox.gateway.answers[("GET", CONTRACT["paths"]["sender"])] = (429, {"Retry-After": "30"})
-
-    rc, output = sandbox.run(line)
-
-    assert rc == 1 and output[0] == upload_handoff._NOT_KEPT % upload_handoff._CLOUD_BUSY.rstrip("."), output
-    del sandbox.gateway.answers[("GET", CONTRACT["paths"]["sender"])]
-    rc, output = sandbox.run(line)
-    assert rc == 0 and output[0] == upload_handoff._CLOUD_SAVED, output
-    assert sandbox.stored(DATA), output
-
-
-@needs_shell
-def test_a_refusal_of_the_check_keeps_the_kept_upload_and_says_run_again_only_when_that_can_help(sandbox, tmp_path):
-    """Catches a refusal that every rerun repeats, such as a 403, sold as one that running the line again fixes."""
-    file = tmp_path / "recording.bin"
-    file.write_bytes(DATA)
-    line, folder, state = sandbox.cut_send(file)
-    sender = (folder / upload_handoff.KEPT_SENDER).read_bytes()
-
-    passing = [(401, {}), (404, {}), (410, {}), (401, {
-        "Exomem-Upload-Refusal": upload_handoff.SESSION_AUTHORITY_ENDED,
-        "Evermatter-Upload-Refusal": upload_sessions.SESSION_GONE})]
-    # A 403 repeats on every rerun, so the line names a new upload instead of a rerun that cannot help.
-    for refusal, step in [*((answer, upload_handoff._RETRY_OPEN) for answer in passing),
-                          ((403, {}), upload_handoff._NO_RERUN)]:
-        sandbox.gateway.answers[("HEAD", SESSION_ROUTE)] = refusal
-        rc, output = sandbox.run(line)
-        assert rc == 1 and output == [upload_handoff.SENT_UNKNOWN, upload_handoff._READ_STATUS, step], (refusal, output)
-        assert ((folder / "state").read_bytes(), (folder / upload_handoff.KEPT_SENDER).read_bytes()) == (
-            state, sender), refusal
-
-    del sandbox.gateway.answers[("HEAD", SESSION_ROUTE)]
-    rc, output = sandbox.run(line)
-    assert rc == 0 and output[0] == upload_handoff._CLOUD_SAVED, output
-    assert sandbox.gateway.requests[("POST", CONTRACT["paths"]["create"])] == 1
-
-
-@needs_shell
-def test_the_gateways_terminal_refusal_ends_the_kept_upload(sandbox, tmp_path):
-    file = tmp_path / "recording.bin"
-    file.write_bytes(DATA)
-    line, folder, _ = sandbox.cut_send(file)
-    sandbox.gateway.answers[("HEAD", SESSION_ROUTE)] = (401, {
-        "Exomem-Upload-Refusal": upload_handoff.SESSION_AUTHORITY_ENDED})
-
-    rc, output = sandbox.run(line)
-
-    assert rc == 1 and output == [upload_handoff._CLOUD_ENDED, upload_handoff._READ_STATUS], output
-    assert not folder.exists()
-    assert sandbox.gateway.requests[("POST", CONTRACT["paths"]["create"])] == 1
-
-
-@needs_shell
-def test_a_session_the_cell_expired_ends_the_kept_upload_through_the_gateway(sandbox, tmp_path, monkeypatch):
-    """Catches a cell answer the gateway cannot tell from its own passing 404 or 410, so the upload never ends."""
-    file = tmp_path / "recording.bin"
-    file.write_bytes(DATA)
-    line, folder, _ = sandbox.cut_send(file)
-    later = time.time() + 2 * 24 * 3600
-    monkeypatch.setattr(upload_sessions, "_now", lambda: later)
-
-    rc, output = sandbox.run(line)
-
-    assert rc == 1 and output == [upload_handoff._CLOUD_ENDED, upload_handoff._READ_STATUS], output
-    assert not folder.exists()
-
-
-@needs_shell
-def test_an_unreadable_session_record_answers_busy_and_the_client_keeps_its_upload(sandbox, tmp_path, monkeypatch):
-    """Catches an `EIO` on a busy cell read as a session that is gone, which would end a live upload."""
-    file = tmp_path / "recording.bin"
-    file.write_bytes(DATA)
-    line, folder, state = sandbox.cut_send(file)
-    record = state.decode().splitlines()[0].rsplit("/", 1)[1] + ".json"
-    read_text = Path.read_text
-
-    def failing(path, *args, **kwargs):
-        if path.name == record:
-            raise OSError(errno.EIO, "Input/output error")
-        return read_text(path, *args, **kwargs)
-
-    with monkeypatch.context() as patched:
-        patched.setattr(Path, "read_text", failing)
-        rc, output = sandbox.run(line)
-
-    assert rc == 1 and output == [upload_handoff._CLOUD_BUSY, upload_handoff._READ_STATUS], output
-    assert (folder / "state").read_bytes() == state
-    rc, output = sandbox.run(line)
-    assert rc == 0 and output[0] == upload_handoff._CLOUD_SAVED, output
-
-
-@needs_shell
-@pytest.mark.parametrize("status", [429, 503])
-def test_the_gateway_answering_for_itself_prints_unavailable_with_the_status_read(sandbox, tmp_path, status):
-    file = tmp_path / "recording.bin"
-    file.write_bytes(b"a short recording\n")
-    sandbox.gateway.answers[("POST", "/upload")] = (status, {"Retry-After": "60"})
-
-    rc, output = sandbox.run(sandbox.save(file))
-
-    assert rc == 1 and output[:2] == [upload_handoff._CLOUD_BUSY, upload_handoff._READ_STATUS], output
-
-
-@needs_shell
-@pytest.mark.parametrize(("status", "rerun"), [(403, False), (507, True)], ids=["refused", "try-later"])
-def test_a_refused_open_says_to_run_again_only_when_waiting_can_change_the_answer(sandbox, tmp_path, status, rerun):
-    """Catches a cell's refusal that every rerun repeats, such as an owner-only 403, sold as one a rerun fixes."""
-    file = tmp_path / "recording.bin"
-    file.write_bytes(DATA)
-    # The gateway relays a cell's refusal of the open with its JSON body, and with no state or outcome header.
-    sandbox.gateway.answers[("POST", CONTRACT["paths"]["create"])] = (status, {})
-
-    rc, output = sandbox.run(sandbox.save(file))
-
-    assert rc == 1 and output[0] == upload_handoff._SENT_OPEN, output
-    assert (upload_handoff._RETRY_OPEN in output) is rerun, output
-
-
-def test_a_session_cells_reply_names_its_largest_file_and_where_a_refusal_gives_its_reason(session_cell):
-    """Catches a reply that caps a file at one request's size, or that hides the cell's reason in diagnostics."""
+def test_a_session_cells_reply_names_its_largest_file_in_diagnostics(session_cell):
+    """Catches a reply that caps a file at one request's size, or leaves the send values out of a session cell's reply."""
     key, app, _ = session_cell
     reply = _run(app, lambda client: _tool(
         client, "save_source", {"title": "Held recording", "source_kind": "session",
                                 "upload": {"path": "/data/recording.wav"}}, _mcp(key)))
 
     assert reply["diagnostics"]["max_bytes"] == upload_sessions.max_bytes_from_env(), reply
-    assert upload_handoff._REASON_IN_DIAGNOSTICS in reply["send"]["run"]
-
-
-@needs_shell
-def test_the_three_step_open_drops_its_kept_secret_on_a_terminal_refusal(session_cell, tmp_path, monkeypatch):
-    key, app, _ = session_cell
-    shell = tmp_path / "shell"
-    shell.mkdir()
-    monkeypatch.chdir(shell)
-    descriptor = _run(app, lambda client: _prepare(client, key, len(DATA)))
-    open_line = {step["step"]: step for step in descriptor["next"]}["open"]["shell"].replace(
-        "<token>", descriptor["token"])
-    gateway = _ContractGateway(key, app)
-
-    with _serving(gateway) as base:
-        open_line = open_line.replace(UPLOAD_URL.removesuffix("/upload"), base)
-        opened = subprocess.run(["sh", "-c", open_line], capture_output=True, text=True, timeout=120)
-        assert opened.returncode == 0 and opened.stdout.split(None, 2)[1] == "201", opened
-        gateway.answers[("HEAD", SESSION_ROUTE)] = (410, {"Evermatter-Upload-Refusal": upload_sessions.SESSION_GONE})
-        ended = subprocess.run(["sh", "-c", open_line], capture_output=True, text=True, timeout=120)
-
-    assert ended.returncode == 1 and upload_handoff.SESSION_ENDED in ended.stderr, ended
-    assert [kept.name for kept in (shell / ".evermatter-upload").iterdir()] == [".gitignore"]
-    assert gateway.requests[("POST", CONTRACT["paths"]["create"])] == 1
+    assert set(reply["send"]) == {"url", "ticket"}
 
 
 def test_the_sender_route_answers_only_the_upload_sender_proof(session_cell):

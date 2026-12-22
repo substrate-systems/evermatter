@@ -125,11 +125,6 @@ LANE = "evidence"
 #: `archive` are optional.
 # nosemgrep: ep-word-set -- the creation route fixes these metadata keys.
 REQUIRED_METADATA = ("filename", "sha256", "scope", "category")
-#: The shell recipe an upload handoff links to rather than carries.
-RECIPE_URL = (
-    "https://github.com/substrate-systems/evermatter/blob/main/docs/deployment.md"
-    "#resumable-uploads-from-a-shell"
-)
 
 RECEIVING = "receiving"
 VERIFYING = "verifying"
@@ -258,8 +253,8 @@ def required_metadata(lane: str) -> tuple[str, ...]:
 def handoff(base_url: str, *, lane: str = LANE, ticket: bool = False) -> dict[str, Any]:
     """What an upload handoff tells a client about sessions under `base_url`.
 
-    Only what a client needs to open and fill a session; the recipe stays in
-    the docs, because every field here costs every caller's result. A session
+    Only what a client needs to open and fill a session: values, no command, because
+    every field here costs every caller's result. A session
     that an upload ticket opens takes only `TICKET_METADATA`.
     """
     return {
@@ -270,7 +265,6 @@ def handoff(base_url: str, *, lane: str = LANE, ticket: bool = False) -> dict[st
         "part_bytes": PART_BYTES,
         "max_bytes": max_bytes_from_env(),
         "metadata": list(TICKET_METADATA if ticket else required_metadata(lane)),
-        "recipe": RECIPE_URL,
     }
 
 
@@ -905,7 +899,7 @@ def _create_locked(
             "UPLOAD_SESSION_QUOTA",
             f"at most {MAX_LIVE_PER_BINDING} upload sessions may be open at once. An open upload of this vault "
             f"expires {TTL_SECONDS // 3600} hours after its last part, or after it opened if no part arrived; "
-            "finish an open one with its send line, or wait for it to expire",
+            "finish an open one by sending its file again, or wait for it to expire",
             429,
         )
     with _vault_upload_room(vault_root) as room:
