@@ -1625,6 +1625,9 @@ class Rehearsal:
             "--apply",
             "--export-to",
             str(layout.export),
+            # An owner's vault can hold edits that wait for a person. The rollback exports them and
+            # projects the store's version, so every file must still equal its stored page.
+            "--export-held",
             "--why",
             "derive the file-mode baseline of a vault copy",
             operator=True,
