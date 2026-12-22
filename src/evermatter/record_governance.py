@@ -3264,6 +3264,7 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         manifest.collection_id for manifest, _ in released
         if observations[str(manifest.path)].get("measured") is False
         and manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name
+        and manifest.claim_match  # Without one no page is compared, so no time was needed (`observation_coverage`).
     ]
     if unmeasured:
         # Their `unreflected` is null like any unknown count; this names why, and the read that measures them.

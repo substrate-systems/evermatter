@@ -1841,6 +1841,16 @@ def test_a_listing_whose_page_comparison_runs_out_of_time_answers_and_names_what
         encoding="utf-8",
     )
     (second.parent / "Entries").mkdir()
+    # A collection that declares no `claims.match` is never compared, so running out of time says nothing of it.
+    undeclared = tmp_path / "Knowledge Base/Records/Visits/_collection.md"
+    undeclared.parent.mkdir(parents=True)
+    undeclared.write_text(
+        _manifest()
+        .replace("11111111-1111-4111-8111-111111111111", "33333333-3333-4333-8333-333333333333")
+        .replace("Account status ledger", "Visit ledger"),
+        encoding="utf-8",
+    )
+    (undeclared.parent / "Entries").mkdir()
     _write_observation(tmp_path)
     due_state.reconcile(tmp_path, now=dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC))
     real = due_state._observation_coverage
@@ -1858,8 +1868,9 @@ def test_a_listing_whose_page_comparison_runs_out_of_time_answers_and_names_what
         request_budget.reset_current(token)
 
     assert time.monotonic() - started < 2.0
-    unmeasured = [row["collection_id"] for row in inventory["collections"] if row["unreflected"] is None]
-    assert len(unmeasured) == 1 and len(inventory["collections"]) == 2
+    unknown = [row["collection_id"] for row in inventory["collections"] if row["unreflected"] is None]
+    unmeasured = [identity for identity in unknown if identity != "33333333-3333-4333-8333-333333333333"]
+    assert (len(unmeasured), len(unknown), len(inventory["collections"])) == (1, 2, 3)
     assert inventory["coverage_not_measured"]["collection_ids"] == unmeasured
     assert "ran out of time" in inventory["coverage_not_measured"]["next_action"]
 
