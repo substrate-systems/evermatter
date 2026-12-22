@@ -10766,6 +10766,20 @@ def _refuse_upload_extras(sent: Mapping[str, Any], *inputs: str) -> None:
             raise ValueError(f"INVALID_UPLOAD: `upload` keeps one file on your disk and takes no `{field}`; remove it")
 
 
+def _bind_source_correction(vault_root: Path, _source_schema: object, **arguments: Any) -> dict[str, Any]:
+    """Name the corrected Source by its path before the save holds the boundary, and refuse a bad correction there.
+
+    A ref or a title resolves by a walk of the vault, which no other save should wait for. The leaf prepares the
+    correction again under the boundary, so `expected_hash` still binds it to the page as it is at the commit. A file
+    capture prepares its correction before its own guard, and a signed upload prepares it when the bytes arrive.
+    """
+    correction = arguments.get("correction")
+    if correction is None or arguments.get("files") or arguments.get("upload") is not None:
+        return arguments
+    plan = source_corrections.prepare_correction(vault_root, correction)
+    return {**arguments, "correction": {**plan.correction, "supersedes": plan.old_path}}
+
+
 def op_capture_source(
     vault_root: Path,
     source_schema: object,
@@ -20089,6 +20103,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "mcp_meta": {"openai/fileParams": ("files",),
                          capabilities_module.SERVICE_CAPABILITIES_META_KEY: ("declared_passages", "capture_attempt_commit")},
             "takes_upload": True,
+            "prepare_arguments": _bind_source_correction,
         },
     ),
     (
