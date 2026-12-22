@@ -607,7 +607,7 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
                 "descending": bool(descending), "limit": limit}
     offset = record_formats._continuation_offset(continuation, readable, snapshot, identity)
     links, linked = _links(writer, readable, request.field, filters, columns)
-    by_view = egress.stored_values_by_view(writer.root)
+    by_view = egress.stored_values_by_view(writer.root, policy=operation.policy)
     shown = _Shown(request.field, links if kind == "link" else None, deadline, by_view)
     rows, every = _selection(writer, readable, filters, released, snapshot, links, deadline, by_view)
     decide = _decider(request, readable, shown)

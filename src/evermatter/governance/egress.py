@@ -7742,9 +7742,14 @@ def _gate_whole_answer(
     evidence = canonical_governance._metadata_evidence(result)
     sealed = (frozenset() if evidence is None
               else _reference_keys(frozenset(path for _location, path in evidence.references)))
+    if command_name in {"record_memory", "plan_memory"} and isinstance(result, Mapping):
+        # The cross-check decided each notice of a collection that no service serves. The gate would ask its store.
+        sealed |= _reference_keys(frozenset(
+            path for entry in result.get("unreadable_manifests") or () if (path := unserved_notice_path(entry))))
     gate = _view_gate(vault_root, principal=None, purpose=purpose, exempt=sealed, operation_text=operation_text)
     if hasattr(result, "content") and hasattr(result, "structured_content"):
         return _gate_tool_result(result, gate)
+    gate.name_owners(result)
     links = [f"[[{name}]]" for names in _name_lists(result) for name in names if isinstance(name, str)]
     # One probe for every text of the answer, so its parts cost one store batch together.
     gate.prepare_text([*_artifact_texts(result, True), *links, *_entry_paths(result)])
@@ -9999,6 +10004,8 @@ _ELLIPSIS = ("\u2026", "...")
 #: A wikilink's opening and the page after it, up to a character that no page name holds.
 _OPENED_LINK = re.compile(r"\[\[([^\[\]|#\n]*)")
 _BRACKET_OR_CUT = re.compile(r"[\[\]\n\u2026]|\.\.\.")
+#: A character that every reference outside an ordered item key holds, whatever form it is written in.
+_REFERENCE_MARK = re.compile(r"[\[\]/\\=]")
 #: The start of a memory id, which a cut memory reference ends in.
 _CUT_MEMORY_ID = re.compile(r"[0-9a-f][0-9a-f-]{3,35}", re.IGNORECASE)
 #: What stands before a path without changing the page it names.
@@ -10070,11 +10077,12 @@ class _ArtifactReferenceGate:
         release: Callable[[str], bool] | None = None,
         by_view: bool = False,
         operation_text: bool = False,
+        policy: policy_module.Policy | None = None,
     ) -> None:
         self.vault_root = Path(vault_root)
         # The caller's release filter, when one decides each path in `_decide_path`'s place (`cut_release_filter`).
         self.release = release
-        self.policy = policy_module.load(self.vault_root)
+        self.policy = policy_module.load(self.vault_root) if policy is None else policy
         self.who = principal if principal is not None else effective_principal()
         # Canonical keys the caller themselves supplied. Substituting a marker
         # for one of these would answer a question the caller already knew the
@@ -10115,6 +10123,8 @@ class _ArtifactReferenceGate:
         self._checked_retired: set[str] = set()
         # The pages that the answer under the gate was taken from; None for one that hides nothing.
         self._pages: dict[str, _PageView | None] = {}
+        # The path that the answer prints beside each memory reference (`name_owners`).
+        self._owners: dict[str, set[str]] = {}
 
     def judges_view(self) -> bool:
         """Whether this gate blocks each reference that no visible artifact answers. An ungoverned vault never does."""
@@ -10209,7 +10219,7 @@ class _ArtifactReferenceGate:
 
         texts = list(texts)
         if self._by_view:
-            self._unasked += texts
+            self._unasked += filter(self._may_name, texts)
         if read.request_memo(self.vault_root) is None:
             return  # Only the release request's own snapshot can establish store absence.
         tokens: set[str] = set()
@@ -10650,7 +10660,8 @@ class _ArtifactReferenceGate:
             # A page that the caller may see answers, although a withheld page holds the same identity.
             if memory_id is None:
                 return _CUT_MEMORY_ID.fullmatch(page.rsplit("/", 1)[-1].rstrip("\u2026")) is None
-            return self._seen(self._identity_paths(memory_id))
+            paths = self._identity_paths(memory_id)
+            return self._holds_identity(memory_id) if paths is None else self._seen(paths)
         if "://" in page and context_refs.encoded_path(page) is None:
             return True  # An address, or a product reference in a namespace that names no artifact.
         name = _context_path(page)
@@ -10665,6 +10676,33 @@ class _ArtifactReferenceGate:
         link = f"[[{page}]]"
         return (self._seen(self.resolve(link)) or self._seen(self.resolve(link, legacy_wikilink=True))
                 or self._visible_name(name) or self._visible_title(name))
+
+    def name_owners(self, value: Any) -> None:
+        """Keep each path that an entry of the answer prints beside a memory reference, for `_holds_identity`."""
+        if isinstance(value, Mapping):
+            path = value.get("path")
+            for item in value.values():
+                if isinstance(item, str) and isinstance(path, str) and memory_refs.names_reference(item):
+                    memory_id = memory_refs.parse_memory_ref(item.split("#", 1)[0])
+                    if memory_id is not None and path not in (owners := self._owners.setdefault(memory_id, set())):
+                        owners.add(path)
+                        self._answers = {key: seen for key, seen in self._answers.items()
+                                         if seen or memory_refs.parse_memory_ref(key[0]) != memory_id}
+                self.name_owners(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                self.name_owners(item)
+
+    def _holds_identity(self, memory_id: str) -> bool:
+        """Whether a page that the answer names beside `memory_id` holds it, while a pending page can hold it too.
+
+        That page's own text settles its identity. No other owner is known then, so any other reference stays unanswered.
+        """
+        for path in self._owners.get(memory_id, ()):
+            page = find_corpus.CACHE.get(self.vault_root / path, self.vault_root) if self._seen((path,)) else None
+            if page is not None and memory_refs.read_identity(page.frontmatter).id == memory_id:
+                return True
+        return False
 
     def _visible_path(self, path: str) -> bool:
         """Whether `path` is a visible artifact's own path, with or without the managed root, its suffix and encoding."""
@@ -10890,11 +10928,18 @@ class _ArtifactReferenceGate:
             rest = _NAME_REST.match(text, end)
         return end + len(rest.group().rstrip())
 
+    def _may_name(self, text: str) -> bool:
+        """Whether `text` holds a mark that a form of reference needs. Most stored values are short and hold none."""
+        return (self._operation_text or _REFERENCE_MARK.search(text) is not None
+                or item_keys.SPELLED.search(text) is not None)
+
     def _unanswered_spans(self, text: str) -> list[tuple[int, int]]:
         """The spans of `text` that name no artifact the caller may see (`_answered`).
 
         Only a text with a possible reference needs the index, so an answer without one costs no census walk.
         """
+        if not self._may_name(text):
+            return []
         blocked: list[tuple[int, int]] = []
         skipped = [address.span() for address in _ADDRESS.finditer(text)]
         labelled = [match.span() for match in _BRACKETED_LABEL.finditer(text)]
@@ -10944,7 +10989,7 @@ class _ArtifactReferenceGate:
         code: str | None = None
         for match in _OPENED_LINK.finditer(text):
             page, end = match.group(1), match.end()
-            if not page.strip() or page.startswith("`") or inside(match.start()):
+            if not page.strip() or page.startswith("`") or inside(match.start()) or self._in_visible_path(text, match.start()):
                 continue
             line = text.find("\n", end)
             stop = len(text) if line == -1 else line
@@ -10995,6 +11040,14 @@ class _ArtifactReferenceGate:
                 opened, cut, half = None, -1, None
         if half is not None and text[half + 1:].strip():
             yield half, len(text)
+
+    def _in_visible_path(self, text: str, at: int) -> bool:
+        """Whether the code span at `at`, or its whole line, is the path of a visible artifact. A folder's own name can
+        hold a link's brackets."""
+        start = max(text.rfind("\n", 0, at), text.rfind("`", 0, at)) + 1
+        stops = [stop for mark in "\n`" if (stop := text.find(mark, at)) != -1]
+        written = text[start:min(stops, default=len(text))].strip()
+        return "/" in written and self._visible_path(written)
 
     def _unanswered_names(self, text: str, blocked: list[tuple[int, int]],
                           skipped: list[tuple[int, int]]) -> Iterator[tuple[int, int]]:
@@ -11200,6 +11253,16 @@ class _ArtifactReferenceGate:
         text, _ = self._protected_lines(text)
         return _marked(text, self._blocked_spans(text))
 
+    def reads_as_stored(self, value: Any) -> bool:
+        """Whether no text in `value` holds a mark that this gate reads, so that the value needs no walk that copies it."""
+        if isinstance(value, str):
+            return not self._may_name(value) and raw_protection.PREFIX not in value.casefold()
+        if isinstance(value, Mapping):
+            return all(map(self.reads_as_stored, value)) and all(map(self.reads_as_stored, value.values()))
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return _unquoted_link(value) is None and all(map(self.reads_as_stored, value))
+        return True
+
     def gate_payload(self, value: Any, *, scan_strings: bool = False) -> Any:
         self.prepare_text(_artifact_texts(value, scan_strings))
         return self._gate_payload(value, scan_strings=scan_strings)
@@ -11309,16 +11372,18 @@ def _artifact_texts(value: Any, scan_strings: bool) -> Iterator[str]:
 
 
 def _view_gate(vault_root: Path, *, principal: RequestPrincipal | None, purpose: str | None,
-               exempt: frozenset[str] = frozenset(), operation_text: bool = False) -> _ArtifactReferenceGate:
+               exempt: frozenset[str] = frozenset(), operation_text: bool = False,
+               policy: policy_module.Policy | None = None) -> _ArtifactReferenceGate:
     """The `by_view` gate of one request. The passes that build one answer share its probes and verdicts, so the store
-    is asked once. Outside a pinned store request each call builds its own."""
+    is asked once. Outside a pinned store request each call builds its own, under the `policy` that its operation reads.
+    """
     from ..vault_store import read
 
     root = Path(vault_root)
     memo = read.request_memo(root)
     if memo is None:
         return _ArtifactReferenceGate(root, principal=principal, purpose=purpose, exempt=exempt, by_view=True,
-                                      operation_text=operation_text)
+                                      operation_text=operation_text, policy=policy)
     who = principal if principal is not None else effective_principal()
     key = (_view_gate, _declared_purpose(root, who, purpose), exempt, operation_text)
     held = memo.setdefault(key, [])
@@ -11326,7 +11391,7 @@ def _view_gate(vault_root: Path, *, principal: RequestPrincipal | None, purpose:
         if holder == who:
             return gate
     gate = _ArtifactReferenceGate(root, principal=principal, purpose=purpose, exempt=exempt, by_view=True,
-                                  operation_text=operation_text)
+                                  operation_text=operation_text, policy=policy)
     held.append((who, gate))
     return gate
 
@@ -11344,18 +11409,29 @@ def page_lines_by_view(vault_root: Path, path: str, lines: list[str]) -> list[st
     return gate.gate_payload(lines, scan_strings=True)
 
 
-def stored_values_by_view(vault_root: Path) -> Callable[[list[Any]], list[Any]] | None:
+def stored_values_by_view(
+    vault_root: Path, *, policy: policy_module.Policy | None = None,
+) -> Callable[[list[Any]], list[Any]] | None:
     """How a restricted caller reads stored values, for a reader that computes over them before it answers.
 
     The function takes a batch of values, asks the store once for all of them, and returns each with its unanswered
-    references marked. None means that the caller reads stored values as they are.
+    references marked. None means that the caller reads stored values as they are. A reader that decides its rows under
+    one `policy` passes it, so that the texts in the rows are decided under the same one.
     """
     if not caller_restricted(vault_root):
         return None
-    gate = _view_gate(vault_root, principal=None, purpose=None)
+    gate = _view_gate(vault_root, principal=None, purpose=None, policy=policy)
     if not gate.judges_view():
         return None
-    return functools.partial(gate.gate_payload, scan_strings=True)
+
+    def read(values: list[Any]) -> list[Any]:
+        request_budget.checkpoint()
+        # Most rows hold no reference, and a query reads each row of a collection.
+        if not gate._pages and all(map(gate.reads_as_stored, values)):
+            return list(values)
+        return gate.gate_payload(values, scan_strings=True)
+
+    return read
 
 
 def text_by_view(vault_root: Path, text: str) -> str:

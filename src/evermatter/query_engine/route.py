@@ -183,11 +183,28 @@ def _text_fields(manifest, by_view) -> frozenset[str]:
         if spec.type not in _TEXTLESS and not (spec.enum and by_view([list(spec.enum)])[0] == list(spec.enum)))
 
 
-def _selects_by(query, names: frozenset[str]) -> bool:
-    """Whether a row query filters or sorts on one of `names`."""
-    keys = tuple(key for key in query.order_by.keys if not key.implicit)
-    selecting = replace(query, select=replace(query.select, fields=()), order_by=replace(query.order_by, keys=keys))
-    return any(field.alias is None and field.path in names for field in ir.fields(selecting))
+def _selects_by(query, names: frozenset[str], by_view) -> bool:
+    """Whether a row query filters or sorts on one of `names` in a way that the marked text can answer differently.
+
+    An equality to a text that the caller reads as it is written selects the same rows on either text: a stored text
+    that differs from it reads as it only when the marker stands in it. So an index still answers that test.
+    """
+    if any(not key.implicit and key.field.alias is None and key.field.path in names for key in query.order_by.keys):
+        return True
+
+    def differs(node) -> bool:
+        if node is None:
+            return False
+        if node.children:
+            return any(differs(child) for child in node.children)
+        if node.field.alias is not None or node.field.path not in names or node.op in ir.PRESENCE_OPS | ir.NULL_STATE_OPS:
+            return False
+        if node.op not in ("eq", "ne", "in", "nin"):
+            return True
+        values = [node.value] if node.op in ("eq", "ne") else list(node.value)
+        return any(egress.UNAVAILABLE_REFERENCE in str(value) for value in values) or by_view(values) != values
+
+    return differs(query.where)
 
 
 def run(writer, selector: str, raw, *, facade_profile: str,
@@ -202,7 +219,7 @@ def run(writer, selector: str, raw, *, facade_profile: str,
     filter, sort or join, which would evaluate the stored ones.
 
     A restricted caller's filters, sorts and groups read each text with its unanswered references marked. An
-    index holds the stored text, so such a query scans the rows instead.
+    index holds the stored text, so a query that the two can answer differently scans the rows instead.
     """
     from ..collection_store import connection
     from ..record_governance import LinkText, _LinkProjector, links_without_page, marked_by_view
@@ -222,7 +239,7 @@ def run(writer, selector: str, raw, *, facade_profile: str,
             ref_fields = reference_fields(manifest)
             withheld = session._field_plans[collection_id].item_key_withheld
             declaration = typed_rows.declaration(manifest, basis, projected=links, item_key_withheld=withheld)
-        by_view = session.by_view = egress.stored_values_by_view(writer.root)
+        by_view = session.by_view = egress.stored_values_by_view(writer.root, policy=operation.policy)
         texts = frozenset() if by_view is None else _text_fields(manifest, by_view)
         project = None
         if links or ref_fields:
@@ -289,7 +306,7 @@ def run(writer, selector: str, raw, *, facade_profile: str,
         query = _either_scheme_query(result.query, ref_fields)
         view_meta = {"view": {"name": view, "identity": view_identity}} if view is not None else {}
         named = _names_reference(query)
-        by_text = by_view is not None and query.aggregate is None and _selects_by(query, texts | {"item_key"})
+        by_text = by_view is not None and query.aggregate is None and _selects_by(query, texts | {"item_key"}, by_view)
         filtered_reduction = query.aggregate is not None and (
             named or query.where is not None
             or any(value.where is not None for value in query.aggregate.values))

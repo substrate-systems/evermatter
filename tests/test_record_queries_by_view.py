@@ -28,7 +28,7 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.collection_store.row_labels import RowLabels
 from evermatter.governance.principal import owner_principal, request_scope
-from evermatter.query_engine import reference_resolution, runtime
+from evermatter.query_engine import reference_resolution, reference_rows, runtime, sql_policy
 from evermatter.writer_lease import invoke_command
 
 OWNER = owner_principal(surface="mcp")
@@ -107,6 +107,31 @@ def test_a_typed_filter_confirms_no_letter_of_a_hidden_name(noted):
     plain = _typed(noted, guest, {"field": "note", "op": "contains", "value": "plain"}, select=["id"])
     assert set(plain) == set(_typed(noted, OWNER, {"field": "note", "op": "contains", "value": "plain"}, select=["id"]))
     assert [row["id"] for row in plain["rows"]] == ["r3"]
+
+
+def test_an_equality_keeps_its_index_where_the_marked_text_cannot_change_it(noted, monkeypatch):
+    """A scan of every row for each equality made a query on a larger collection run out of its time."""
+    guest = _external()
+
+    def test(op, value):
+        return {"field": "note", "op": op, "value": value}
+
+    def kept(who, where):
+        return [row["id"] for row in _typed(noted, who, where, select=["id"])["rows"]]
+
+    hidden, plain, read = TEXTS["r1"], TEXTS["r3"], "See [unavailable] today"
+    for _ in range(2):  # The page is absent, then withheld.
+        assert kept(guest, test("eq", plain)) == kept(guest, test("in", [plain, "none"])) == ["r3"]
+        assert kept(guest, test("ne", plain)) == ["r1", "r2"]
+        assert kept(guest, test("eq", hidden)) == kept(guest, test("in", [hidden])) == []
+        assert kept(guest, test("ne", hidden)) == kept(guest, {"field": "note", "op": "exists"}) == ["r1", "r2", "r3"]
+        assert kept(guest, test("eq", read)) == kept(guest, test("in", [plain, read]))[:1] == ["r1"]
+        _page(noted.root, "Withheld/quiet-otter.md")
+    scans = []
+    scan = reference_rows.run
+    monkeypatch.setattr(reference_rows, "run", lambda *args, **kwargs: scans.append(1) or scan(*args, **kwargs))
+    assert (kept(guest, test("eq", plain)), scans) == (["r3"], [])
+    assert (kept(guest, test("eq", read)), scans) == (["r1"], [1])
 
 
 def test_a_typed_sort_and_a_typed_group_read_the_marked_text(noted):
@@ -220,6 +245,7 @@ def _spelled(value: Any) -> list[str]:
     return found
 
 
+@pytest.mark.skipif(not sql_policy.STRICT_NAMES, reason="the SQL mode needs Python 3.12 or later")
 def test_an_item_key_spells_no_hidden_name(keyed):
     """An ordered item key is its natural key in another alphabet, so a caller can read it back."""
     guest = _external()
@@ -302,6 +328,7 @@ def test_a_key_that_was_cut_to_its_limit_tells_that_its_text_is_not_whole():
     assert item_keys.spelled_text(key[:-1] + "!") == ""
 
 
+@pytest.mark.skipif(not sql_policy.STRICT_NAMES, reason="the SQL mode needs Python 3.12 or later")
 def test_a_refused_statement_suggests_no_title_that_holds_a_hidden_name(store, sql_on):  # noqa: F811
     text = manifest(fields={"id": "{type: string, required: true}"}, title='"[[Withheld/quiet-otter-by-the-lake]]"', summary=False)
     with request_scope(OWNER):
