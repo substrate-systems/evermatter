@@ -1752,8 +1752,10 @@ def value_refusal(
     plain = all(arguments.get(name) is None for name in ("held", "new_fields", "new_collection"))
     has_values = plain and isinstance(values, Mapping) and bool(values)
     # nosemgrep: ep-word-set -- closed facade fields that `new_fields` is not checked beside here.
-    declares = action in ("append", "update") and arguments.get("new_fields") is not None and all(
-        arguments.get(name) is None for name in ("held", "new_collection", "references"))
+    beside = ("held", "new_collection", "references")
+    # nosemgrep: ep-word-membership -- the two facade actions that take `new_fields`.
+    declares = action in {"append", "update"} and arguments.get("new_fields") is not None and all(
+        arguments.get(name) is None for name in beside)
     if not (has_values or plain and named or declares) and (action != "update" or arguments.get("item_id") is None):
         return None  # The other facade modes prepare a different writer call; of one, only a stale id is checked here.
     # Off on a Cloud cell until its gateway confirms the person's decision: a refusal keeps its input, and only that decision closes the kept row.
