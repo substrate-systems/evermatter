@@ -294,6 +294,21 @@ def test_a_reply_that_cut_the_rows_does_not_say_it_holds_every_row(vault: Path, 
     assert "holds every row" not in " ".join(reply["limits"])
 
 
+def test_rows_shorten_by_whole_collections_and_the_block_counts_them(vault: Path, reply_text) -> None:
+    """A sum beside part of its rows misleads, and a count of 0 left out beside a dropped collection is wrong."""
+    packet = _packet()
+    small = packet["records"]["entries"][0]
+    large = copy.deepcopy(small)
+    large["collection"] = {"title": "Clay deliveries", "ref": "evermatter://memory/clay"}
+    large["rows"] *= 20
+    packet["records"]["entries"].append(large)
+
+    reply = json.loads(reply_text(packet))
+
+    assert reply["records"]["entries"] == [small] and reply["records"]["omitted"] == 1
+    assert "records" in reply["omitted"]
+
+
 @pytest.mark.parametrize("state, name", (("skill_check", "skills"), ("task_read", "task_context"), ("review_due", "stance")))
 def test_the_next_step_never_points_at_a_block_that_was_cut(vault: Path, reply_text, state: str, name: str) -> None:
     """The reply told the agent to open an item of a list that it no longer held."""

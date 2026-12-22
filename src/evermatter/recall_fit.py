@@ -224,13 +224,17 @@ class _Cutting:
         """`block` with its first `level` items."""
         if name == "skills":
             return _own_block(block, self.own[:level])
-        kept = _items(block, name)[:level]
+        items = _items(block, name)
+        kept = items[:level]
         if isinstance(block, list):
             return [block[index] for _, index in kept]
         short = {key: value for key, value in block.items() if key != "generation"}
         for key in _LISTS.get(name, ()):
             if isinstance(block.get(key), list):
                 short[key] = [block[key][index] for held, index in kept if held == key]
+        if type(block.get("omitted")) is int:
+            # The block's own count of what it lacks; `domain_profiles` holds names there, which the reply's list covers.
+            short["omitted"] = block["omitted"] + len(items) - len(kept)
         return short
 
     def _say(self, trimmed: dict[str, Any], cut: list[str], form: int) -> None:
