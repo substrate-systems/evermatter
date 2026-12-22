@@ -33,7 +33,7 @@ from evermatter import commands, curation, episode_workflow, records, writer_lea
 from evermatter import schema as schema_module
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import chain, connection, curation_step, runtime
+from evermatter.collection_store import chain, connection, curation_step, preview, runtime
 from evermatter.collection_store.preview import bound_writer
 from evermatter.governance.principal import RequestPrincipal, request_scope
 
@@ -852,17 +852,26 @@ def test_a_prepared_store_leaf_advances_the_commit_generation_once_like_a_page_l
     service = migrated(root, capsys)
     try:
         record_an_episode(root)
-        bumps = []
-        advance = writer_lease._bump_commit_generation
+        bumps, background = [], threading.local()
+        advance, mutate = writer_lease._bump_commit_generation, preview._mutate
 
         def counted(*a, **k):
-            bumps.append((threading.get_ident(), k.get("operation")))
+            if not getattr(background, "step", False):
+                bumps.append((threading.get_ident(), k.get("operation")))
             return advance(*a, **k)
 
+        def marked(*a, **k):
+            background.step = k.get("_holder_kind") == "background"
+            try:
+                return mutate(*a, **k)
+            finally:
+                background.step = False
+
         monkeypatch.setattr(writer_lease, "_bump_commit_generation", counted)
+        monkeypatch.setattr(preview, "_mutate", marked)
         episode(root, action="prepare", candidate="work", proposal=leaf_into_work(container_of(root)))
-        # The running service also commits on its own threads; a nested boundary inside the
-        # command runs on the command's thread, whatever operation it names.
+        # The running service also commits its own background steps, between commands on the
+        # command's thread too; a nested boundary inside the command is none of them.
         command_threads = {ident for ident, operation in bumps if operation == "episode_memory"}
         assert len(command_threads) == 1
         assert [operation for ident, operation in bumps if ident in command_threads] == ["episode_memory"]
