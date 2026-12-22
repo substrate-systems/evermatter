@@ -849,26 +849,29 @@ def test_a_prepared_store_leaf_advances_the_commit_generation_once_like_a_page_l
     stale."""
     monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
+    background, mutate = threading.local(), preview._mutate
+
+    def marked(*a, **k):
+        background.step = k.get("_holder_kind") == "background"
+        try:
+            return mutate(*a, **k)
+        finally:
+            background.step = False
+
+    # Before the service starts: a background step takes this function when it begins, and may still run below.
+    monkeypatch.setattr(preview, "_mutate", marked)
     service = migrated(root, capsys)
     try:
         record_an_episode(root)
-        bumps, background = [], threading.local()
-        advance, mutate = writer_lease._bump_commit_generation, preview._mutate
+        bumps = []
+        advance = writer_lease._bump_commit_generation
 
         def counted(*a, **k):
             if not getattr(background, "step", False):
                 bumps.append((threading.get_ident(), k.get("operation")))
             return advance(*a, **k)
 
-        def marked(*a, **k):
-            background.step = k.get("_holder_kind") == "background"
-            try:
-                return mutate(*a, **k)
-            finally:
-                background.step = False
-
         monkeypatch.setattr(writer_lease, "_bump_commit_generation", counted)
-        monkeypatch.setattr(preview, "_mutate", marked)
         episode(root, action="prepare", candidate="work", proposal=leaf_into_work(container_of(root)))
         # The running service also commits its own background steps, between commands on the
         # command's thread too; a nested boundary inside the command is none of them.
