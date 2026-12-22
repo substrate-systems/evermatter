@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -60,6 +61,12 @@ TUI_TESTS = "tests/tui/"
 TUI_COMMAND = f"uv run --extra tui --group tui-dev python -m pytest {TUI_TESTS}"
 #: Recorded test seconds that the likely-tests job of a pull request may take, over its four workers.
 CI_BUDGET_SECONDS = 1200
+#: What that job charges for a test without a recorded time. Such a test is new, and a new test is often a slow one.
+CI_UNRECORDED_SECONDS = 3.0
+#: That job starts no test later than this after its worker started, so slow tests cannot fail it at the
+#: session timeout in `ci.yml`. The merge queue runs what it leaves out.
+CI_LIMIT_SECONDS = 900
+_WORKER_STARTED = time.monotonic()
 #: Preloaded so that a run does not wait for the disk. A killed process still leaves its written
 #: data to the kernel, so only a power cut would differ.
 NOSYNC_SOURCE = """
@@ -68,6 +75,7 @@ int fsync(int fd) { return fcntl(fd, F_GETFD) < 0 ? -1 : 0; }
 int fdatasync(int fd) { return fcntl(fd, F_GETFD) < 0 ? -1 : 0; }
 """
 _CHOICE_ENV = "EVERMATTER_TEST_CHOICE"
+_LIMIT_ENV = "EVERMATTER_TEST_CHOICE_LIMIT"
 _TEST_MODULE = re.compile(r"tests/(?:\w+/)*test_\w+\.py")
 _WORD = re.compile(r"[A-Za-z_]\w{3,}")
 
@@ -121,11 +129,13 @@ def rank(
     return [module for module, value in sorted(score.items(), key=lambda item: (-item[1], item[0])) if value > 0]
 
 
-def cheapest_first(items: Iterable[str], seconds: dict[str, float], limit: float) -> tuple[set[str], float]:
+def cheapest_first(
+    items: Iterable[str], seconds: dict[str, float], limit: float, unrecorded: float = UNRECORDED_SECONDS
+) -> tuple[set[str], float]:
     """The ids of one module that fit the limit, one case per function before any second case."""
     functions: dict[str, list[tuple[float, str]]] = defaultdict(list)
     for item in items:
-        functions[item.split("[")[0]].append((seconds.get(item, UNRECORDED_SECONDS), item))
+        functions[item.split("[")[0]].append((seconds.get(item, unrecorded), item))
     cases = [(turn, *case) for group in functions.values() for turn, case in enumerate(sorted(group))]
     chosen: set[str] = set()
     spent = 0.0
@@ -137,9 +147,12 @@ def cheapest_first(items: Iterable[str], seconds: dict[str, float], limit: float
 
 
 def plan(
-    order: list[str], changed: Iterable[str], guards: Iterable[str], seconds: dict[str, float], budget: float
+    order: list[str], changed: Iterable[str], guards: Iterable[str], seconds: dict[str, float], budget: float,
+    unrecorded_module: float = UNRECORDED_MODULE_SECONDS,
 ) -> dict[str, float]:
     """The seconds each module may take, changed modules first.
+
+    A module without a recorded time is charged `unrecorded_module`, at most its limit.
 
     A guard module may have no seconds of its own: its short tests run in any case (`choose`).
     """
@@ -154,7 +167,7 @@ def plan(
         if left <= 0 and module not in own:
             break
         limit = limits[module] = changed_limit if module in own else budget * MODULE_SHARE
-        left -= cheapest_first(recorded[module], seconds, limit)[1] or UNRECORDED_MODULE_SECONDS
+        left -= cheapest_first(recorded[module], seconds, limit)[1] or min(limit, unrecorded_module)
     return limits
 
 
@@ -193,14 +206,14 @@ def edited_tests(base: str, changed: Iterable[str], root: Path = ROOT) -> set[st
 
 def choose(
     ids: Iterable[str], limits: dict[str, float], guards: Iterable[str], seconds: dict[str, float],
-    edited: Iterable[str] = (),
+    edited: Iterable[str] = (), unrecorded: float = UNRECORDED_SECONDS,
 ) -> set[str]:
     """The chosen ids: what fits each module's seconds, and whatever its cost, one case of each
     edited test and every short test of a guard module."""
     modules: dict[str, list[str]] = defaultdict(list)
     for item in ids:
         modules[item.split("::")[0]].append(item)
-    chosen = {item for module, own in modules.items() for item in cheapest_first(own, seconds, limits.get(module, 0))[0]}
+    chosen = {item for module, own in modules.items() for item in cheapest_first(own, seconds, limits.get(module, 0), unrecorded)[0]}
     short = {item for guard in guards for item in modules[guard] if seconds.get(item, UNRECORDED_SECONDS) <= GUARD_SECONDS}
     cases: dict[str, list[str]] = defaultdict(list)
     inherited: dict[str, list[str]] = defaultdict(list)
@@ -222,10 +235,20 @@ def pytest_collection_modifyitems(config, items) -> None:  # noqa: ANN001
     if not (raw := os.environ.get(_CHOICE_ENV)):
         return
     choice = json.loads(Path(raw).read_text(encoding="utf-8"))
-    chosen = choose([item.nodeid for item in items], choice["limits"], guard_modules(), recorded_seconds(), choice["edited"])
+    chosen = choose([item.nodeid for item in items], choice["limits"], guard_modules(), recorded_seconds(),
+                    choice["edited"], choice["unrecorded"])
     dropped = [item for item in items if item.nodeid not in chosen]
     config.hook.pytest_deselected(items=dropped)
     items[:] = [item for item in items if item.nodeid in chosen]
+
+
+def pytest_runtest_setup(item) -> None:  # noqa: ANN001
+    """Skip the tests that the likely-tests job has no time left for."""
+    limit = float(os.environ.get(_LIMIT_ENV) or math.inf)
+    if time.monotonic() - _WORKER_STARTED > limit:
+        import pytest
+
+        pytest.skip("left to the merge queue: the likely-tests job is out of time")
 
 
 def cache() -> Path:
@@ -270,12 +293,14 @@ def ci_choice(base: str, changed: list[str], guards: Iterable[str]) -> dict[str,
     # The serial jobs own these modules; core-tests names them in its environment.
     elsewhere |= {value for name, value in os.environ.items() if re.fullmatch(r"EXOMEM_SERIAL_\w+_MODULE", name)}
     order = [module for module in likely_modules(base, changed) if module not in elsewhere]
-    return plan(order, (), (), recorded_seconds(), CI_BUDGET_SECONDS)
+    return plan(order, (), (), recorded_seconds(), CI_BUDGET_SECONDS, unrecorded_module=math.inf)
 
 
-def write_choice(path: Path, limits: dict[str, float], edited: Iterable[str] = ()) -> None:
+def write_choice(
+    path: Path, limits: dict[str, float], edited: Iterable[str] = (), unrecorded: float = UNRECORDED_SECONDS
+) -> None:
     """The file that `pytest_collection_modifyitems` reads."""
-    path.write_text(json.dumps({"limits": limits, "edited": sorted(edited)}), encoding="utf-8")
+    path.write_text(json.dumps({"limits": limits, "edited": sorted(edited), "unrecorded": unrecorded}), encoding="utf-8")
 
 
 def workers(wanted: int) -> int:
@@ -327,10 +352,10 @@ def main(argv: list[str] | None = None) -> int:
         budget = args.minutes * 60 * wanted * CI_SECONDS_PER_SECOND
         if args.ci:
             limits = ci_choice(base, changed, guard_modules())
-            write_choice(args.ci, limits)
+            write_choice(args.ci, limits, unrecorded=CI_UNRECORDED_SECONDS)
             # An empty list would collect the whole tier; a name that no module has collects nothing.
             modules = " ".join(limits) or "none"
-            print(f"{_CHOICE_ENV}={args.ci}\nEXOMEM_CHANGED_TESTS={modules}\nPYTHONPATH={ROOT / 'scripts'}")
+            print(f"{_CHOICE_ENV}={args.ci}\n{_LIMIT_ENV}={CI_LIMIT_SECONDS}\nEXOMEM_CHANGED_TESTS={modules}\nPYTHONPATH={ROOT / 'scripts'}")
             return 0
         limits = plan(likely_modules(base, changed), changed, guard_modules(), recorded_seconds(), budget)
         if any(path.startswith((TUI_TESTS, "src/evermatter/tui/")) for path in changed):

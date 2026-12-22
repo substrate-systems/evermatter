@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -233,6 +235,39 @@ def test_the_ci_job_leaves_out_what_other_jobs_run(monkeypatch):
     monkeypatch.setenv("EXOMEM_SERIAL_EXAMPLE_MODULE", "tests/test_timed.py")
 
     assert list(test_change.ci_choice("base", ["tests/test_own.py"], ["tests/test_guard.py"])) == ["tests/test_free.py"]
+
+
+def test_the_ci_job_charges_a_test_without_a_time_more_than_a_local_run_does(tmp_path, monkeypatch):
+    order = [f"tests/test_new_{number}.py" for number in range(500)]
+    monkeypatch.setattr(test_change, "likely_modules", lambda base, changed: order)
+    monkeypatch.setattr(test_change, "recorded_seconds", dict)
+    limits = test_change.ci_choice("base", [], [])
+    assert sum(limits.values()) <= test_change.CI_BUDGET_SECONDS + max(limits.values())
+
+    test_change.write_choice(tmp_path / "choice.json", limits, unrecorded=test_change.CI_UNRECORDED_SECONDS)
+    monkeypatch.setenv("EVERMATTER_TEST_CHOICE", str(tmp_path / "choice.json"))
+    items = [SimpleNamespace(nodeid=f"{order[0]}::test_{number}") for number in range(100)]
+    test_change.pytest_collection_modifyitems(SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None)), items)
+    assert 0 < len(items) * test_change.CI_UNRECORDED_SECONDS <= limits[order[0]]
+
+
+def test_the_ci_job_skips_what_it_has_no_time_for(tmp_path):
+    (tmp_path / "test_late.py").write_text("def test_late():\n    assert False\n")
+    scripts = str(test_change.ROOT / "scripts")
+    for limit, outcome in (("0", "1 skipped"), ("600", "1 failed")):
+        environment = {**os.environ, "PYTHONPATH": scripts, "EVERMATTER_TEST_CHOICE_LIMIT": limit}
+        environment.pop("EVERMATTER_TEST_CHOICE", None)
+        command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "test_change", "--rootdir", str(tmp_path), str(tmp_path)]
+        run = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True)
+        assert outcome in run.stdout, run.stdout + run.stderr
+
+
+def test_the_ci_limit_ends_the_tests_before_the_session_timeout():
+    workflow = (test_change.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    core = workflow.split("\n  core-tests:", 1)[1].split("\n  harness-tests:", 1)[0]
+    session = int(core.split("--session-timeout=", 1)[1].split()[0])
+    # The last test may run into its own timeout, and once more on its rerun.
+    assert test_change.CI_LIMIT_SECONDS + 2 * 180 < session
 
 
 def test_an_empty_ci_choice_never_opens_the_whole_tier(tmp_path, monkeypatch, capsys):
