@@ -1,0 +1,124 @@
+{
+  "about": "Invented collections, rows and turns for recall's word lookup inside Records rows. Engine-neutral: any engine that serves the records block must give the expected entries. `reached` lists the collections the packet already reached, with the route; every other collection must be reached by words or not at all.",
+  "collections": {
+    "gear": {
+      "title": "Workshop gear",
+      "key": ["item"],
+      "fields": {"item": "string", "model": "string", "quantity": "integer", "notes": "string"},
+      "filler": {"count": 240, "item": "Bracket {n}", "model": "Plain steel {n}", "quantity": 1},
+      "rows": [
+        {"item": "Zorblex USB cable", "model": "Zorblex 3.2 blue", "quantity": 1, "notes": "Lent to the van on a trip."},
+        {"item": "Interconnect for the van", "model": "Zorblex, length not known", "quantity": 1},
+        {"item": "Bench lamp", "model": "Halvard L2", "quantity": 2, "notes": "The switch sticks. Ask Quillon about a spare."},
+        {"item": "Puurvasar", "model": "Tarmo 18V", "quantity": 1, "notes": "Hoitakse kuuris."},
+        {"item": "空調機", "model": "Kitakaze", "quantity": 1},
+        {"item": "Café grinder", "model": "Molina", "quantity": 1}
+      ]
+    },
+    "loans": {
+      "title": "Tool loans",
+      "key": ["borrowed_on", "tool"],
+      "fields": {"borrowed_on": "date", "tool": "string", "person": "string", "state": "enum:out,back"},
+      "order": "borrowed_on",
+      "rows": [
+        {"borrowed_on": "2026-01-04", "tool": "Tile cutter", "person": "Quillon", "state": "out"},
+        {"borrowed_on": "2026-03-01", "tool": "Ladder", "person": "Maud", "state": "back"},
+        {"borrowed_on": "2026-03-02", "tool": "Ladder", "person": "Maud", "state": "back"},
+        {"borrowed_on": "2026-03-03", "tool": "Ladder", "person": "Maud", "state": "back"},
+        {"borrowed_on": "2026-03-04", "tool": "Ladder", "person": "Maud", "state": "back"},
+        {"borrowed_on": "2026-03-05", "tool": "Ladder", "person": "Maud", "state": "back"},
+        {"borrowed_on": "2026-03-06", "tool": "Ladder", "person": "Maud", "state": "back"}
+      ]
+    },
+    "books": {
+      "title": "Books",
+      "key": ["title"],
+      "fields": {"title": "string", "author": "string", "remarks": "string"},
+      "rows": [
+        {"title": "The Glass Harbor", "author": "Ines Varga", "remarks": "A slow start, but the harbor chapters are the best of the year."},
+        {"title": "Bridges of Tarn", "author": "Oskar Lind", "remarks": "Read on the train between two long meetings in the spring, then again at home."}
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "brand-in-row-name",
+      "why": "The commonest miss: only a row holds the name.",
+      "turn": "do i already own a zorblex cable?",
+      "expect": {"gear": {"first": ["Zorblex USB cable"], "only_matching": true}},
+      "absent": ["loans", "books"]
+    },
+    {
+      "id": "both-rows-of-a-brand",
+      "why": "The brand stands in a name in one row and in the model field of another. Both answer the question.",
+      "turn": "which Zorblex things do I have?",
+      "expect": {"gear": {"all": ["Zorblex USB cable", "Interconnect for the van"], "only_matching": true}},
+      "absent": ["loans", "books"]
+    },
+    {
+      "id": "plural-and-lower-case",
+      "why": "People type plurals. Stems must meet.",
+      "turn": "where are my zorblex cables",
+      "expect": {"gear": {"first": ["Zorblex USB cable"], "only_matching": true}}
+    },
+    {
+      "id": "model-only-name",
+      "why": "The name stands only in a field that is not the key. One distinctive word in a short field that is no free note must be enough.",
+      "turn": "what did I pay for the Halvard?",
+      "expect": {"gear": {"first": ["Bench lamp"], "only_matching": true}}
+    },
+    {
+      "id": "named-large-list-without-a-date",
+      "why": "The list is reached by its title, holds more rows than the scan bound and has no date.",
+      "turn": "Is there a Zorblex in the Workshop gear?",
+      "reached": {"gear": "exact_alias"},
+      "expect": {"gear": {"first": ["Zorblex USB cable"]}}
+    },
+    {
+      "id": "oldest-row-first",
+      "why": "The person's name stands only in the oldest row of a dated list.",
+      "turn": "Tool loans: did Quillon bring it back?",
+      "reached": {"loans": "exact_alias"},
+      "expect": {"loans": {"first": ["2026-01-04 · Tile cutter"], "then_newest": true}}
+    },
+    {
+      "id": "estonian",
+      "why": "A name in another language, typed with a case ending that the stemmer does not remove, together with the exact brand.",
+      "turn": "kus mu Tarmo puurvasar on?",
+      "expect": {"gear": {"first": ["Puurvasar"], "only_matching": true}}
+    },
+    {
+      "id": "unspaced-script",
+      "why": "Japanese has no spaces between words.",
+      "turn": "空調機はどこ？",
+      "expect": {"gear": {"first": ["空調機"], "only_matching": true}}
+    },
+    {
+      "id": "accents-left-out",
+      "why": "People type without accents.",
+      "turn": "is the cafe grinder still fine?",
+      "expect": {"gear": {"first": ["Café grinder"], "only_matching": true}}
+    },
+    {
+      "id": "word-in-many-rows",
+      "why": "A word that most rows hold says nothing about which row is meant.",
+      "turn": "I need a bracket",
+      "expect": {},
+      "absent": ["gear", "loans", "books"]
+    },
+    {
+      "id": "chance-word-in-a-note",
+      "why": "One rare word that stands only in a long remark does not make the row the subject.",
+      "turn": "the train was late again today",
+      "expect": {},
+      "absent": ["gear", "loans", "books"]
+    },
+    {
+      "id": "ordinary-turn",
+      "why": "A turn that names nothing in Records reaches no collection.",
+      "turn": "can you make that paragraph shorter and a bit friendlier?",
+      "expect": {},
+      "absent": ["gear", "loans", "books"]
+    }
+  ]
+}
