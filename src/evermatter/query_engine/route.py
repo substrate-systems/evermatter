@@ -199,6 +199,7 @@ def _selects_by(query, names: frozenset[str], by_view) -> bool:
             return any(differs(child) for child in node.children)
         if node.field.alias is not None or node.field.path not in names or node.op in ir.PRESENCE_OPS | ir.NULL_STATE_OPS:
             return False
+        # nosemgrep: ep-word-membership -- The query IR fixes its equality and membership operators.
         if node.op not in ("eq", "ne", "in", "nin"):
             return True
         values = [node.value] if node.op in ("eq", "ne") else list(node.value)

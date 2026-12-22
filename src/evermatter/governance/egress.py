@@ -33,10 +33,12 @@ import copy
 import enum
 import functools
 import hashlib
+import html
 import inspect
 import json
 import logging
 import mimetypes
+import operator
 import os
 import re
 import sqlite3
@@ -6836,6 +6838,49 @@ def _frontmatter_reference_fields() -> tuple[str, ...]:
     return _FRONTMATTER_PROVENANCE_FIELDS + tuple(name for name in linked if name not in _FRONTMATTER_PROVENANCE_FIELDS)
 
 
+#: The page fields that a replacement and a duplicate fold write by themselves, each to name the other page. The write
+#: protocol fixes them, so no registry entry declares them.
+# nosemgrep: ep-word-set -- closed protocol keys, not vocabulary.
+_LIFECYCLE_LINK_FIELDS = frozenset({"superseded_by", "supersedes", "duplicate_of"})
+
+
+@functools.cache
+def server_link_fields() -> frozenset[str]:
+    """The frontmatter fields that only Evermatter fills, and only because the page or file that they name exists."""
+    from .. import page_fields, transcript_links
+
+    # nosemgrep: ep-word-set -- closed attribute values that the page-fields schema fixes, not vocabulary.
+    linking = {page_fields.WRITER_CLOSURE, page_fields.WRITER_RELAYOUT, page_fields.WRITER_CUSTODY}
+    declared = {name for name, writer in page_fields.writers(None).items() if writer in linking}
+    return _LIFECYCLE_LINK_FIELDS | declared | frozenset(transcript_links.WRITTEN)
+
+
+def server_links_by_view(frontmatter: Mapping[str, Any], hides: Callable[[Any], bool]) -> dict[str, Any]:
+    """`frontmatter` with each field of `server_link_fields` as it reads where the pages that the caller may not see
+    do not exist: without the entries that `hides` them, and without the field when none is left.
+
+    The marker would say that such a page exists, because nobody else writes these fields.
+    """
+    from .. import page_fields, transcript_links
+
+    clean = dict(frontmatter)
+    for name in clean.keys() & server_link_fields():
+        value = clean[name]
+        if not isinstance(value, list) or _unquoted_link(value) is not None:
+            if hides(value):
+                del clean[name]
+            continue
+        kept = [item for item in value if not hides(item)]
+        # Each Source is written with an empty back-reference list, so that list is what a Source that nothing cites shows.
+        if kept or not value or page_fields.writers(None).get(name) == page_fields.WRITER_CLOSURE:
+            clean[name] = kept
+        else:
+            del clean[name]
+    if transcript_links.MATCHED in frontmatter and transcript_links.MATCHED not in clean:
+        clean.pop(transcript_links.MATCHED_AT, None)
+    return clean
+
+
 def _iter_path_strings(value: Any) -> Iterable[str]:
     if isinstance(value, str):
         if value.endswith(".md"):
@@ -7583,7 +7628,7 @@ def _strip_unanswered_provenance(page: dict[str, Any], gate: _ArtifactReferenceG
     """`_strip_page_provenance` for a restricted caller, which cannot tell a withheld page from an absent one.
 
     Each reference in the page that no page the caller may see answers is marked, and goes from the lists that the read
-    derives. A path in a reference field is a reference wherever it starts.
+    derives and from the fields that only Evermatter writes (`server_links_by_view`). A path in a reference field is a reference wherever it starts.
     """
     # The whole page, so that the later passes over it probe nothing more.
     gate.prepare_text(_artifact_texts(page, True))
@@ -7599,7 +7644,8 @@ def _strip_unanswered_provenance(page: dict[str, Any], gate: _ArtifactReferenceG
 
     frontmatter = page.get("frontmatter")
     if isinstance(frontmatter, Mapping):
-        clean = dict(frontmatter)
+        clean = server_links_by_view(
+            frontmatter, lambda item: gone(item) or gate.gate_payload([item], scan_strings=True) != [item])
         for name in _frontmatter_reference_fields():
             # The marker stands for each entry, so a caller that writes the list back does not erase one unseen.
             value = clean.get(name)
@@ -9976,6 +10022,16 @@ UNAVAILABLE_REFERENCE = "[unavailable]"
 _PATH_TEXT = re.compile(r"[\w./%-]+")
 #: What separates two folders in text, as written or encoded.
 _FOLDER_END = re.compile(r"/|%2F", re.IGNORECASE)
+#: What a path in prose can end or break at: a folder, a line, and a file ending that no further letter follows. The
+#: group is the ending.
+_PATH_STEP = re.compile(r"/|%2F|\n|\.([A-Za-z][A-Za-z0-9]{1,4})(?![/%_.-]{0,2}[A-Za-z0-9])", re.IGNORECASE)
+#: What follows a folder's own closing slash when the path ends there.
+_FOLDER_ONLY = re.compile(r"[\s,;:.)\]}`]|$")
+#: The most characters that a file system lets one folder or file name hold.
+_LONGEST_NAME = 255
+#: A character written in percent or HTML form, or with Markdown's backslash before it.
+_ENCODED = re.compile(
+    r"\\[!-/:-@\[-`{-~]|%[0-7][0-9A-F]|(?:%[89A-F][0-9A-F])+|&(?:#[0-9]{1,7}|#x[0-9A-F]{1,6}|[A-Z][A-Z0-9]{1,31});", re.IGNORECASE)
 #: A word that can be a file name, with no folder before it.
 _BARE_FILE_NAME = re.compile(r"(?<![\w./%-])[\w%-][\w.%-]*\.[A-Za-z0-9]{1,8}(?![\w/%-])")
 #: The file types that Python itself knows, beside the product's own. The host's tables are left out, so that every
@@ -10007,7 +10063,7 @@ _ELLIPSIS = ("\u2026", "...")
 _OPENED_LINK = re.compile(r"\[\[([^\[\]|#\n]*)")
 _BRACKET_OR_CUT = re.compile(r"[\[\]\n\u2026]|\.\.\.")
 #: A character that every reference outside an ordered item key holds, whatever form it is written in.
-_REFERENCE_MARK = re.compile(r"[\[\]/\\=]|%2F", re.IGNORECASE)
+_REFERENCE_MARK = re.compile(rf"[\[\]/\\=]|{_ENCODED.pattern}", re.IGNORECASE)
 #: The start of a memory id, which a cut memory reference ends in.
 _CUT_MEMORY_ID = re.compile(r"[0-9a-f][0-9a-f-]{3,35}", re.IGNORECASE)
 #: What stands before a path without changing the page it names.
@@ -10028,6 +10084,42 @@ def _is_file_name(name: str) -> bool:
 
 def _has_file_suffix(path: str) -> bool:
     return path.lower().endswith(obsidian_links.MARKDOWN_SUFFIX) or obsidian_links.names_attachment(path)
+
+
+def _decoded(text: str, addresses: Iterable[tuple[int, int]]) -> tuple[str, list[tuple[int, int, int, int]]]:
+    """`text` with each encoded character outside `addresses` decoded once, and the decoded and written span of each."""
+    skipped = iter(sorted(addresses))
+    address = next(skipped, None)
+    parts: list[str] = []
+    places: list[tuple[int, int, int, int]] = []
+    cursor = length = 0
+    for match in _ENCODED.finditer(text):
+        while address is not None and address[1] <= match.start():
+            address = next(skipped, None)
+        written = match.group()
+        shown = (written[1:] if written.startswith("\\") else
+                 html.unescape(written) if written.startswith("&") else unquote(written))
+        if shown == written or not shown.isprintable() or (address is not None and address[0] <= match.start()):
+            continue
+        length += match.start() - cursor
+        places.append((length, length + len(shown), *match.span()))
+        length += len(shown)
+        parts += (text[cursor:match.start()], shown)
+        cursor = match.end()
+    return "".join((*parts, text[cursor:])), places
+
+
+def _written_span(places: Sequence[tuple[int, int, int, int]], start: int, end: int) -> tuple[int, int]:
+    """The written span that `start` to `end` of a decoded text comes from."""
+    first = bisect.bisect_right(places, start, key=lambda place: place[0]) - 1
+    if first >= 0:
+        _, stop, written, after = places[first]
+        start = written if start < stop else after + start - stop
+    last = bisect.bisect_left(places, end, key=lambda place: place[0]) - 1
+    if last >= 0:
+        _, stop, _, after = places[last]
+        end = after + max(0, end - stop)
+    return start, end
 
 
 def _literal_path(token: str) -> str:
@@ -10115,6 +10207,8 @@ class _ArtifactReferenceGate:
         self._by_view = by_view and caller_restricted(self.vault_root, principal=principal)
         self._answers: dict[tuple[str, bool], bool] = {}
         self._folders: dict[str, bool] = {}
+        self._tree: tuple[list[tuple[str, list[str]]], ...] = ()
+        self._spaced_tops: dict[str, set[str]] | None = None
         self._titles: Any = None
         self._titles_read = False
         self._page_paths: Collection[str] | None = None
@@ -10782,20 +10876,35 @@ class _ArtifactReferenceGate:
         if self._asking is not None:
             return self._folders.get(key, True)  # A folder can lead to any number of pages, so it names none.
         if key not in self._folders:
-            census = self.census
-            added = () if census.overlay is None else (rel for rels in census.overlay.by_path.values() for rel in rels)
-            below = tuple(f"{held_fs.vault_name_key(form)}/" for form in dict.fromkeys((key, managed_form(key))))
-            listed = (f"{directory}/{name}" for directory, listing in census.base.listings.items()
-                      if directory and f"{held_fs.vault_name_key(directory)}/".startswith(below) for name in listing.files)
-            loose = (rel for rels in (census.base.unprojected, added) for rel in rels
-                     if held_fs.vault_name_key(rel).startswith(below))
-            self._folders[key] = bool(key) and (self._seen(listed) or self._seen(loose) or self._stored_folder(below))
+            self._folders[key] = bool(key) and any(
+                self._seen(self._below(form)) for form in dict.fromkeys((key, managed_form(key))))
         return self._folders[key]
 
-    def _stored_folder(self, below: tuple[str, ...]) -> bool:
-        """Whether a visible page of the store lies below. The census lists files, and a stored page's can be gone."""
-        return self._seen(f"{path}{obsidian_links.MARKDOWN_SUFFIX}" for path in self._stored_pages()
-                          if held_fs.vault_name_key(path).startswith(below))
+    def _folder_tree(self) -> tuple[list[tuple[str, list[str]]], ...]:
+        """The files of the vault, by folder and alone, then the pages of the store, each sorted by name key.
+
+        The census lists files, and a stored page's can be gone. The lists are built once, so that a folder that does
+        not exist costs a search and no walk.
+        """
+        if not self._tree:
+            census = self.census
+            added = () if census.overlay is None else (rel for rels in census.overlay.by_path.values() for rel in rels)
+            listed = [(f"{held_fs.vault_name_key(directory)}/", [f"{directory}/{name}" for name in listing.files])
+                      for directory, listing in census.base.listings.items() if directory]
+            loose = [(held_fs.vault_name_key(rel), [rel]) for rels in (census.base.unprojected, added) for rel in rels]
+            stored = [(held_fs.vault_name_key(path), [f"{path}{obsidian_links.MARKDOWN_SUFFIX}"])
+                      for path in self._stored_pages()]
+            self._tree = tuple(sorted(entries, key=operator.itemgetter(0)) for entries in (listed, loose, stored))
+        return self._tree
+
+    def _below(self, folder: str) -> Iterator[str]:
+        """The files and stored pages below `folder`."""
+        prefix = f"{held_fs.vault_name_key(folder)}/"
+        for entries in self._folder_tree():
+            for index in range(bisect.bisect_left(entries, prefix, key=operator.itemgetter(0)), len(entries)):
+                if not entries[index][0].startswith(prefix):
+                    break
+                yield from entries[index][1]
 
     def _names_vault_path(self, run: str, cut: bool) -> bool:
         """Whether a run of path characters is written as a path from the vault's or the managed root's top.
@@ -10818,6 +10927,7 @@ class _ArtifactReferenceGate:
         blocked: list[tuple[int, int]] = []
         kept: list[tuple[int, int]] = []
         code: str | None = None
+        # nosemgrep: ep-lexical-intent -- The pattern reads the fixed syntax of Markdown and HTML, not what a person meant.
         for match in _DESTINATION.finditer(text):
             request_budget.checkpoint()
             start, end = match.span(match.lastindex or 0)
@@ -10857,6 +10967,10 @@ class _ArtifactReferenceGate:
     def _unanswered_paths(self, text: str, skipped: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
         """The spans of `text` outside `skipped` that are written as a vault path and name no visible artifact.
 
+        A folder or a file name can hold any character, so only a file ending shows where a path ends. A path from the
+        managed root or from a visible top folder goes on to the next one in its line. It stays where a visible file
+        answers it, and it ends before a later path that a visible file answers. So the marker can cover other words
+        too, whether or not a page is hidden. A path without a file ending ends as `_named_end` says.
         A bare file name is ordinary prose and is kept: marking one only where a page answers it would confirm the name.
         """
         text = text.replace("\\", "/")  # Either slash separates folders. The length stays, so the spans hold.
@@ -10864,29 +10978,94 @@ class _ArtifactReferenceGate:
         rooted = set()
         for root in self._root_spellings(text):
             run = _PATH_TEXT.match(text, root.end())
-            if run is not None:
-                runs[root.start()] = run.end()
-                rooted.add(root.start())
+            runs[root.start()] = root.end() if run is None else run.end()
+            rooted.add(root.start())
+        if not runs:
+            return []
+        starts = sorted(runs)
+        endings = _PathEndings(text)
+        longest = self._longest_path()
+        visible_at: dict[int, list[int]] = {}
         blocked: list[tuple[int, int]] = []
         resume = 0
-        covers = iter(sorted(skipped))
-        cover = next(covers, None)
-        for start in sorted(runs):
+        covers = sorted(skipped)
+        for at, start in enumerate(starts):
             request_budget.checkpoint()
-            end = start + len(text[start:runs[start]].rstrip("."))
-            while cover is not None and cover[1] <= start:
-                cover = next(covers, None)
-            if start < resume or (cover is not None and cover[0] <= start and end <= cover[1]):
+            if start < resume:
                 continue
+            end = start + len(text[start:runs[start]].rstrip("."))
+            later_cover = bisect.bisect_right(covers, start, key=operator.itemgetter(0))
+            if any(end <= cover[1] for cover in covers[max(0, later_cover - 1):later_cover]):
+                continue
+            # A link or an address that starts later is no part of the path.
+            limit = covers[later_cover][0] if later_cover < len(covers) else len(text)
             opened = start + len(text[start:end]) - len(text[start:end].lstrip("./"))
-            run = text[opened:end]
-            if start not in rooted and not self._names_vault_path(run, text.startswith(_ELLIPSIS, end)):
+            top = opened if start in rooted else self._top_folder(text, opened, end)
+            shown = end
+            if top is not None:
+                opened = max(top, resume)
+                if opened and text[opened - 1] == "`" and (close := text.find("`", opened, limit)) != -1:
+                    limit = close
+                    if "\n" not in text[opened:close]:
+                        shown = max(end, close)  # A code span shows where a path without a file ending ends.
+                stop = None
+                if text[end - 1:end] != "/" or _FOLDER_ONLY.match(text, end) is None:
+                    stop = endings.after(opened, limit)
+                if stop is not None:
+                    if stop not in visible_at:
+                        visible_at[stop] = [
+                            begin for begin in starts[at + 1:bisect.bisect_left(starts, stop)]
+                            if stop - begin <= longest and self._visible_path(text[begin:stop])]
+                    limit = next((begin for begin in visible_at[stop] if begin > opened), limit)
+                    if limit >= stop:
+                        line = text.find("\n", stop, limit)
+                        furthest = min(limit if line == -1 else line, max(stop, opened + longest))
+                        inside = slice(bisect.bisect_right(endings.files, opened), bisect.bisect_right(endings.files, furthest))
+                        # An address that stands later in the line would answer for the whole stretch.
+                        answered = next((found for found in reversed(endings.files[inside])
+                                         if "://" not in text[opened:found] and self._answered(text[opened:found], False)), None)
+                        if answered is None:
+                            blocked.append((opened, stop))
+                        resume = stop if answered is None else answered
+                        continue
+            if start not in rooted and not self._names_vault_path(text[opened:shown], text.startswith(_ELLIPSIS, end)):
                 continue
             answered = self._answered_end(text, opened, end)
-            resume = answered if answered is not None else self._named_end(text, opened, end)
+            resume = answered if answered is not None else max(end, min(limit, self._named_end(text, opened, end)))
             if answered is None:
-                blocked.append((opened, resume))
+                blocked.append((opened, opened + len(text[opened:resume].rstrip())))
         return blocked
+
+    def _top_folder(self, text: str, opened: int, end: int) -> int | None:
+        """Where the visible top folder starts that the path of the run `text[opened:end]` is written from, or None.
+
+        The words of the folder's name before its last space stand before the run.
+        """
+        first = _FOLDER_END.split(text[opened:end], maxsplit=1)[0]
+        bare = first.lstrip("_%-")  # Emphasis and a list's dash stand right before a path.
+        for name in dict.fromkeys((first, bare)):
+            if name and self._visible_folder(name):
+                return opened + len(first) - len(name)
+        slash = opened + len(first)
+        for name in self._tops_with_spaces().get(held_fs.vault_name_key(bare), ()):
+            begin = slash - len(name)
+            if (begin >= 0 and held_fs.vault_name_key(text[begin:slash]) == name
+                    and not text[begin - 1:begin].isalnum() and self._visible_folder(name)):
+                return begin
+        return None
+
+    def _tops_with_spaces(self) -> Mapping[str, set[str]]:
+        """The name key of each top folder whose name is more than one run of path characters, by its last run."""
+        if self._spaced_tops is None:
+            self._spaced_tops = {}
+            root = held_fs.vault_name_key(managed_join(""))
+            for entries in self._folder_tree():
+                for path, _ in entries:
+                    for below in dict.fromkeys((path, path.removeprefix(root))):
+                        name, slash, _ = below.partition("/")
+                        if slash and _PATH_TEXT.fullmatch(name) is None:
+                            self._spaced_tops.setdefault(re.split(r"[^\w.%-]", name)[-1], set()).add(name)
+        return self._spaced_tops
 
     @staticmethod
     def _root_spellings(text: str) -> Iterator[re.Match[str]]:
@@ -10904,7 +11083,7 @@ class _ArtifactReferenceGate:
         else:
             found = None
         line = text.find("\n", start)
-        longest = max((literals.longest for literals in self.census.literals), default=0)
+        longest = self._longest_path()
         limit = min(len(text) if line == -1 else line, start + longest)
         stops = {run.start() + len(run.group().rstrip(".")) for run in _PATH_TEXT.finditer(text, end, max(end, limit))}
         if (close := text.find("`", end, limit)) != -1:
@@ -10942,6 +11121,16 @@ class _ArtifactReferenceGate:
         """
         if not self._may_name(text):
             return []
+        blocked = self._written_spans(text)
+        if _ENCODED.search(text) is not None:
+            addresses = [match.span() for mark in (_ADDRESS, _EDITOR_ADDRESS) for match in mark.finditer(text)]
+            decoded, places = _decoded(text, addresses)
+            if places:
+                blocked += [_written_span(places, start, end) for start, end in self._written_spans(decoded)]
+        return blocked
+
+    def _written_spans(self, text: str) -> list[tuple[int, int]]:
+        """`_unanswered_spans` of a text as it stands, with nothing decoded."""
         blocked: list[tuple[int, int]] = []
         skipped = [address.span() for address in _ADDRESS.finditer(text)]
         labelled = [match.span() for match in _BRACKETED_LABEL.finditer(text)]
@@ -11049,7 +11238,13 @@ class _ArtifactReferenceGate:
         start = max(text.rfind("\n", 0, at), text.rfind("`", 0, at)) + 1
         stops = [stop for mark in "\n`" if (stop := text.find(mark, at)) != -1]
         written = text[start:min(stops, default=len(text))].strip()
-        return "/" in written and self._visible_path(written)
+        return "/" in written and len(written) <= self._longest_path() and self._visible_path(written)
+
+    def _longest_path(self) -> int:
+        """The length of the longest path of the vault with each character encoded, so that a long line is not looked
+        up whole."""
+        self._ensure_index()
+        return 3 * max((literals.longest for literals in self.census.literals), default=0)
 
     def _unanswered_names(self, text: str, blocked: list[tuple[int, int]],
                           skipped: list[tuple[int, int]]) -> Iterator[tuple[int, int]]:
@@ -11327,6 +11522,43 @@ def _flat(text: str) -> tuple[str, list[int]]:
 _CUT_PIECE = re.compile(r"(?:(?!…|\.\.\.)[\s\S])+")
 #: The shortest piece that is looked up in its page: a shorter one stands anywhere.
 _MIN_CUT_PIECE = 4
+
+
+class _PathEndings:
+    """Where a path that is written in `text` can end, found in one pass over it.
+
+    A page's ending goes before another file's, because a page's name can hold one: `Node.js upgrade.md`.
+    """
+
+    def __init__(self, text: str) -> None:
+        self._pages: list[int] = []
+        self.files: list[int] = []
+        self._breaks: list[int] = []  # No path goes on past a line's end or past the longest name.
+        named: dict[str, bool] = {}
+        folder = 0
+        for step in _PATH_STEP.finditer(text):
+            suffix = step.group(1)
+            if suffix is None:
+                if step.start() - folder > _LONGEST_NAME:
+                    self._breaks.append(folder + _LONGEST_NAME)
+                if step.group() == "\n":
+                    self._breaks.append(step.start())
+                folder = step.end()
+            elif named.setdefault(suffix, _is_file_name(f"name.{suffix}")):
+                self.files.append(step.end())
+                if suffix.lower() == obsidian_links.MARKDOWN_SUFFIX[1:]:
+                    self._pages.append(step.end())
+        self._breaks.append(folder + _LONGEST_NAME)
+
+    def after(self, start: int, limit: int) -> int | None:
+        """Where a path that starts at `start` and names its file ends, at `limit` or before, or None."""
+        at = bisect.bisect_right(self._breaks, start)
+        limit = min(limit, *self._breaks[at:at + 1])
+        for endings in (self._pages, self.files):
+            at = bisect.bisect_right(endings, start)
+            if at < len(endings) and endings[at] <= limit:
+                return endings[at]
+        return None
 
 
 class _PageView:

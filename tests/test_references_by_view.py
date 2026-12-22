@@ -59,6 +59,9 @@ FORMS = (
     "[r]: Withheld/{n}.md", "[r]: <Withheld/{s}.md>", '<a href="Withheld/{n}.md">c</a>', "<a href='Withheld/{n}'>c</a>",
     "<img src=Withheld/{n}.png>", "obsidian://open?vault=main&file=Notes%2FWithheld%2F{n}",
     f"evermatter://memory/{_ID}", "evermatter://vault/Knowledge%20Base/Notes/Withheld/{n}.md",
+    "Notes/Withheld/quiet work/{n}.md", "Knowledge Base/Notes/Withheld/north, {n}.md", "Notes/Withheld/north's {n}.md",
+    "Notes/Withheld & {n}/(draft) {s}.md", "Notes%5CWithheld%5C{n}.md", "Notes&#47;Withheld&#x2F;{n}.md",
+    "%5B%5B{n}%5D%5D", "&#91;&#91;{n}&#93;&#93;", r"\[\[{n}\]\]", r"\[c\](Withheld/{n}.md)",
 )
 NAME, SPACED = "quiet-otter", "quiet plan for spring"
 _TOLD = ("quiet", "otter", "spring", "Hidden Draft", _ID)
@@ -290,6 +293,49 @@ def test_a_hidden_source_entry_reads_as_the_marker(tmp_path: Path, audience: str
         assert frontmatter["sources"] == [GONE, "[[Notes/lonely]]"]
 
 
+_HIDDEN_PAGE, _HIDDEN_FILE = "[[Notes/Withheld/quiet-otter]]", "Knowledge Base/Notes/Withheld/quiet-otter.png"
+#: What Evermatter alone writes on a page, and only because the page or the file that each names exists.
+_SERVER_LINKS: dict[str, Any] = {
+    "transcripts": [_HIDDEN_PAGE], "transcripts_matched": [_HIDDEN_PAGE], "transcripts_matched_at": "2026-01-02T03:04:05Z",
+    "text_from": _HIDDEN_PAGE, "superseded_by": [_HIDDEN_PAGE], "supersedes": _HIDDEN_PAGE, "duplicate_of": _HIDDEN_PAGE,
+    "ingested_into": [_HIDDEN_PAGE], "parent_media": _HIDDEN_FILE, "evidence_file": _HIDDEN_FILE,
+    "part_of": "../Withheld/quiet-otter.md", "next_part": "../Withheld/quiet-otter.md",
+}
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_link_that_only_the_server_writes_goes_without_a_trace(tmp_path: Path, audience: str) -> None:
+    """Nobody else writes these fields, so the marker in one would say that the page it names exists."""
+    shown = {"type": "source", "title": "Probe", "ingested_into": []}
+    linked = _twins(tmp_path / "linked", {**_filler(), PROBE: _page("Probe", "Text.", **{**shown, **_SERVER_LINKS})}, WITHHELD, audience)
+    plain = _twins(tmp_path / "plain", {**_filler(), PROBE: _page("Probe", "Text.", **shown)}, WITHHELD, audience)
+
+    for command in ("read_memory", "get"):
+        assert _call(plain["B"], _principal(audience), command, path=PROBE)["frontmatter"]["ingested_into"] == []
+        for vault in linked.values():
+            answer = _call(vault, _principal(audience), command, path=PROBE)
+            assert answer["frontmatter"] == _call(plain["B"], _principal(audience), command, path=PROBE)["frontmatter"]
+            _tells_nothing(answer, command)
+    for name in _SERVER_LINKS.keys() - shown.keys():
+        for wanted in (True, False):
+            asked = {"query": "probe", "filters": {f"page.frontmatter:/{name}": {"$exists": wanted}}}
+            found = [PROBE in _text(_call(vault, _principal(audience), "find", **asked))
+                     for vault in (linked["A"], plain["B"])]
+            assert found == [not wanted] * 2, (name, wanted)
+
+
+def test_a_server_link_list_keeps_the_entries_that_the_caller_may_see(tmp_path: Path) -> None:
+    kept = "[[Notes/lonely]]"
+    fields = {**_SERVER_LINKS, "transcripts": [_HIDDEN_PAGE, kept], "transcripts_matched": [kept], "ingested_into": [kept, _HIDDEN_PAGE]}
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "Text.", type="source", **fields)}, WITHHELD, AUDIENCES[0])
+
+    frontmatter = _same(_ask(vaults, AUDIENCES[0], "get", path=PROBE))["frontmatter"]
+    assert {name: frontmatter.get(name) for name in ("transcripts", "transcripts_matched", "ingested_into")} == {
+        "transcripts": [kept], "transcripts_matched": [kept], "ingested_into": [kept]}
+    assert "transcripts_matched_at" in frontmatter
+    assert "text_from" not in frontmatter
+
+
 #: Each command that takes a path that may not be there, with the guess in its path argument.
 _GUESSED = {
     "browse_memory": {"path": WITHHELD_DIR},
@@ -507,10 +553,76 @@ def test_a_text_that_the_gate_does_not_walk_holds_no_reference(tmp_path: Path, m
 def test_an_encoded_path_of_a_visible_page_stays(tmp_path: Path) -> None:
     vault = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "Body.", type="insight")}, WITHHELD, "external")["A"]
     kept = [f"It cites {spelling} here." for spelling in (
-        quote(PROBE, safe=""), quote(PROBE), PROBE.replace("/", "%2F"), "either%2For", "a 50%2Foff-peak rate")]
+        quote(PROBE, safe=""), quote(PROBE), PROBE.replace("/", "%2F"), "either%2For", "a 50%2Foff-peak rate",
+        PROBE.replace("/", "%5C"), PROBE.replace("/", "&#47;"), "%5B%5Bprobe%5D%5D", "&#91;&#91;probe&#93;&#93;",
+        r"\[\[probe\]\]", r"a \[list\] of 5 \* 3 &amp; 4")]
 
     with request_scope(_principal("external")):
         assert [egress.text_by_view(vault, text) for text in kept] == kept
+
+
+#: A text with paths, and how a restricted caller reads it.
+_PATHS = {
+    "It cites Notes/Old Work/plan.md now.": f"It cites {GONE} now.",
+    "It cites Knowledge Base/Notes/Withheld/north, south.md now.": f"It cites {GONE} now.",
+    "It cites Notes/Withheld/what's next.md, and more.": f"It cites {GONE}, and more.",
+    "It cites Knowledge Base/(draft) north & south.md now.": f"It cites {GONE} now.",
+    "It cites **Notes/Withheld/a+b (c).md** now.": f"It cites **{GONE}** now.",
+    "It cites `Notes/Withheld/a, b.md` and plan.md.": f"It cites `{GONE}` and plan.md.",
+    "It cites Harbour Log/a, b.md now.": f"It cites {GONE} now.",
+    "It cites Notes/gone.md and Notes/lonely.md here.": f"It cites {GONE} and Notes/lonely.md here.",
+    "It cites Notes/lonely.md and Notes/gone, too.md here.": f"It cites Notes/lonely.md and {GONE} here.",
+    "It cites Notes/north, south's plan.md and plan.md.": "It cites Notes/north, south's plan.md and plan.md.",
+    "It cites Harbour Log/day 1, north.md now.": "It cites Harbour Log/day 1, north.md now.",
+    "It cites Notes/gone.md, see file:///tmp/a.txt for it.": f"It cites {GONE}, see file:///tmp/a.txt for it.",
+    "It cites Notes/gone.md and\nfile:///tmp/a.txt too.": f"It cites {GONE} and\nfile:///tmp/a.txt too.",
+    "It cites Elsewhere/Old Work/plan.md now.": "It cites Elsewhere/Old Work/plan.md now.",
+    "It cites Notes/Withheld/gone, and more words.": f"It cites {GONE}, and more words.",
+    "It cites `Notes/Old Work/plan` and `Notes/north, south's plan`.": f"It cites `{GONE}` and `Notes/north, south's plan`.",
+    "It cites Notes/Old Work/plan now.": "It cites Notes/Old Work/plan now.",
+    "It cites %255B%255Bgone%255D%255D now.": "It cites %255B%255Bgone%255D%255D now.",
+    "It files them in Notes/ and plan.md is done.": "It files them in Notes/ and plan.md is done.",
+    "It is either/or, and plan.md says so.": "It is either/or, and plan.md says so.",
+}
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The gate is one code path for both.
+def test_a_path_in_prose_goes_whole_up_to_its_file_ending(tmp_path: Path) -> None:
+    pages = {f"{NOTES}/north, south's plan.md": _page("Plan", "Body."), "Harbour Log/day 1, north.md": _page("Day", "Body.")}
+    vaults = _twins(tmp_path, {**_filler(), **pages}, {
+        f"{NOTES}/Old Work/plan.md": _SECRET, f"{WITHHELD_DIR}/north, south.md": _SECRET}, "external", "Notes/Withheld/**,Notes/Old Work/**")
+
+    for vault in vaults.values():
+        with request_scope(_principal("external")):
+            assert {text: egress.text_by_view(vault, text) for text in _PATHS} == _PATHS
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)
+def test_a_folder_that_does_not_exist_costs_no_walk_of_the_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = _twins(tmp_path, _filler(), WITHHELD, "external")["A"]
+    built, asked = [], []
+    tree, below = egress._ArtifactReferenceGate._folder_tree, egress._ArtifactReferenceGate._below
+    monkeypatch.setattr(egress._ArtifactReferenceGate, "_folder_tree", lambda self: (built.append(id(self._tree)), tree(self))[1])
+    monkeypatch.setattr(egress._ArtifactReferenceGate, "_below", lambda self, folder: iter(asked.extend(found := list(below(self, folder))) or found))
+
+    with request_scope(_principal("external")):
+        egress.text_by_view(vault, " ".join(f"gone{index}/other/plan.md" for index in range(200)))
+
+    assert asked == []
+    assert len(set(built)) == 2  # Empty before the first folder, and the same lists for all others.
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_graph_answer_counts_a_withheld_target_as_an_absent_one(tmp_path: Path, audience: str) -> None:
+    link = "[[Notes/Withheld/quiet-otter.md|x]]"
+    probe = _page("Probe", f"- [decision] a {link}\n- [decision] b [[Notes/lonely]]\n\n## Relations\n\n"
+                           f"- relates_to {link}\n- no_such_relation {link}\n- supports [[quiet-otter]]", type="insight")
+    vaults = _twins(tmp_path, {**_filler(), PROBE: probe}, WITHHELD, audience)
+
+    for asked in ({}, {"depth": 2}, {"max_nodes": 4}, {"max_nodes": 5}, {"max_edges": 2}, {"max_edges": 3}):
+        given = _same(_ask(vaults, audience, "graph_context", path=PROBE, **asked), asked)
+        assert len(given["seeds"]) == 3, asked  # The page and its two units.
+        _tells_nothing(given, asked)
 
 
 _TALK = "Knowledge Base/Sources/Talks/talk.md"

@@ -26,6 +26,11 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 - **WHEN** a restricted reader reads a page whose `sources` list names a withheld page, quoted or as an unquoted YAML link
 - **THEN** the list carries `[unavailable]` in place of that entry and keeps the others
 
+#### Scenario: A field that only the server writes
+
+- **WHEN** a restricted reader reads or filters on a page whose `transcripts`, `text_from`, `superseded_by` or other field that only the server writes holds an entry that no visible page answers
+- **THEN** the entry is left out without a marker, and the field too when no entry is left, so that the page reads as one that never had the entry
+
 #### Scenario: The owner reads the page
 
 - **WHEN** the owner reads the same page
@@ -38,7 +43,17 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 
 ### Requirement: The guarantee and what it does not cover
 
-No answer that the system writes to a restricted caller as text or data, and no text file that it hands over, SHALL contain a reference to a page that the caller may not open, whole or in part, in plain or encoded form. A file of another kind that the caller may open SHALL be handed over as it is, and can hold such a name. A bare file name in a page's prose, and a path not written as a vault path, SHALL keep their text.
+No answer that the system writes to a restricted caller as text or data, and no text file that it hands over, SHALL contain a reference to a page that the caller may not open, whole or in part, in plain form or in one layer of percent, HTML or backslash encoding. A file of another kind that the caller may open SHALL be handed over as it is, and can hold such a name. A bare file name in a page's prose, and a path not written as a vault path, SHALL keep their text.
+
+#### Scenario: A path whose names hold spaces or punctuation
+
+- **WHEN** a text holds a path from the managed root or from a top folder that the caller can see, and no visible file answers it
+- **THEN** `[unavailable]` stands in place of everything up to the next file ending in that line, or up to a later path that a visible file answers
+
+#### Scenario: What a text can still show
+
+- **WHEN** a path starts at a top folder that holds nothing the caller can see, or a path outside backticks has no file ending and holds a punctuation mark or a space before its second separator, or a name is encoded twice
+- **THEN** the path, the words after the punctuation mark or the encoded name keep their text, whether or not such a page exists
 
 #### Scenario: A file that is not text
 
@@ -315,6 +330,11 @@ For a reader other than the owner, a derived answer that depends on how a visibl
 
 - **WHEN** a withheld page's stem or title collides with a visible link's target
 - **THEN** a restricted reader's graph context, context pack, links and inbound counts are those of the twin without the withheld page
+
+#### Scenario: A graph around a link to a hidden page
+
+- **WHEN** a restricted reader asks for the graph around a page whose units and relations link a page that no page it may see answers
+- **THEN** the seeds, nodes, edges, counts and caps are the same whether the linked page is withheld or absent
 
 #### Scenario: A bare link only a withheld page answers
 
