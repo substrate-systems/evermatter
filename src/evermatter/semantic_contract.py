@@ -2201,6 +2201,8 @@ def _drop_corpus_caption_locked(cache_key: tuple[str, str]) -> None:
 
 def _forget_corpus_entry_locked(cache_key: tuple[str, str]) -> bool:
     """Withdraw one vault's cached context and everything derived from it."""
+    global _FILTERED_CENSUS
+    _FILTERED_CENSUS = None
     removed = _CORPUS_CONTEXT_CACHE.pop(cache_key, None) is not None
     _drop_corpus_caption_locked(cache_key)
     _CORPUS_CONTEXT_LANGUAGE_HASHES.pop(cache_key, None)
@@ -2227,6 +2229,7 @@ def corpus_context_cache_enabled() -> bool:
 
 def reset_corpus_context_cache() -> None:
     """Drop every cached corpus context; intentionally public for tests."""
+    global _FILTERED_CENSUS
     with _CORPUS_POPULATE_LOCK:
         _CORPUS_POPULATE_MEMO.clear()
     with _CORPUS_CONTEXT_CACHE_LOCK:
@@ -2236,6 +2239,7 @@ def reset_corpus_context_cache() -> None:
         _CORPUS_CONTEXT_LANGUAGE_HASHES.clear()
         _ENRICHED_CONTEXT_MEMO.clear()
         _PREPARED_ENRICHMENT.clear()
+        _FILTERED_CENSUS = None
 
 
 def evict_corpus_context(vault_root: Path) -> bool:
@@ -3884,8 +3888,24 @@ def _config_kind(root: Path, extra: Path) -> str:
     return "cfg"
 
 
+#: The last census that ``_stored_config_census`` filtered, with its result. One slot replaced as one
+#: tuple, so a reader on another thread sees a whole pair. It is dropped with the cached corpora.
+_FILTERED_CENSUS: tuple[tuple, tuple] | None = None
+
+
 def _stored_config_census(census: tuple) -> tuple:
-    return tuple(entry for entry in census if not _is_page_entry(entry))
+    """The entries of ``census`` that are not pages.
+
+    A census holds one entry for each page, and every read that borrows the published corpus asks for
+    this. A census is immutable, so the answer for the same object is kept instead of filtered again.
+    """
+    global _FILTERED_CENSUS
+    kept = _FILTERED_CENSUS
+    if kept is not None and kept[0] is census:
+        return kept[1]
+    config = tuple(entry for entry in census if not _is_page_entry(entry))
+    _FILTERED_CENSUS = (census, config)
+    return config
 
 
 @dataclass(frozen=True, slots=True)
