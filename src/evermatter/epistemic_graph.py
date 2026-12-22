@@ -13994,10 +13994,12 @@ def graph_context(
             check=check_deadline if budget is not None else None,
             governed=governed,
         )
-        # A restricted caller's edges end on pages that it may see. A link to a withheld page and one to an absent page
-        # are both left out before any cap or count.
+        # A restricted caller's edges end on pages that it may see. A link to a withheld page and
+        # one to an absent page are both left out before any cap or count.
         held_ends = (
-            (lambda edge: _edge_recall_allowed(conn, vault_root, edge, keep=keep, placeholders=False))
+            (lambda edge: _edge_recall_allowed(
+                conn, vault_root, edge, keep=keep, placeholders=False
+            ))
             if keep is not None and egress.caller_restricted(vault_root) else None
         )
         query_instance, query_definitions = _query_meaning(
@@ -14278,7 +14280,9 @@ def graph_context(
             for edge in rows:
                 if not _current_record(
                     edge, parent_path=str(edge.get("source_path") or "")
-                ) or held_ends is None and not _edge_recall_allowed(conn, vault_root, edge, keep=keep):
+                ) or held_ends is None and not _edge_recall_allowed(
+                    conn, vault_root, edge, keep=keep
+                ):
                     continue
                 status = edge.get("registry_status")
                 if status == "unregistered":
@@ -19615,7 +19619,9 @@ def _edge_recall_allowed(
                 continue
             if not _placeholder_path_allowed(vault_root, path):
                 return False
-            if not placeholders and not (store_read.holds_file(vault_root, path) and _allowed(path)):
+            if not placeholders and not (
+                store_read.holds_file(vault_root, path) and _allowed(path)
+            ):
                 return False
     return True
 
