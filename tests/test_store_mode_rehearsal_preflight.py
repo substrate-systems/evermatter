@@ -604,6 +604,9 @@ def test_a_resume_refuses_pairs_out_of_sequence(tmp_path, numbers):
     [
         ({}, "1 finished read pairs, which this run would overwrite"),
         ({"trial_pairs": 24}, "fewer than 24"),
+        ({"pages": 7}, "--pages 7 can never pass the read rule: pass at least 8"),
+        # A trial never passes, so it may read fewer pages: the next refusal is the one that stops it.
+        ({"pages": 7, "trial_pairs": 4}, "1 finished read pairs"),
     ],
 )
 def test_accept_refuses_what_would_break_the_read_pairs(layout, live, tmp_path, changes, refusal):
@@ -625,9 +628,11 @@ def test_accept_refuses_what_would_break_the_read_pairs(layout, live, tmp_path, 
 
 _CAUGHT_UP = {"caught_up": True, "parked": 0}
 _INDEXED = {"scanned": 8, "files_to_embed": 0, "unit_parents_to_embed": 0}
+_HELD = {"chunks": {"a.md": [1, 1.0]}, "units": {"a.md": [1, 1.0]}}
+_SERVING = ".embeddings.sqlite"
 
 
-def _paired(layout, store, files, **changes):
+def _paired(layout, store, files, *, held=None, **changes):
     """An acceptance run whose copies answer as given, and the labels of the starts it makes."""
     run = _acceptance(layout, _accept_args(**changes))
     run.read_cases = PAGES
@@ -653,6 +658,8 @@ def _paired(layout, store, files, **changes):
 
     run.catch_up_vectors, run.file_copy, run.read_start = catch_up, file_copy, read_start
     run.vectors_now = lambda: store
+    held = held or {"store": _HELD, "file": _HELD}
+    run.vector_paths = lambda used: held["store" if used is run.rig else "file"]
     return run, served, closed
 
 
@@ -674,15 +681,221 @@ def test_no_pair_starts_unless_both_copies_hold_complete_vectors(layout, store, 
     assert served == ["settle-store", "settle-file"] and run.report["reads_paired"]["pairs"] == [] and closed
 
 
+def test_no_pair_starts_while_the_drain_is_behind(layout):
+    run, served, _ = _paired(layout, _CAUGHT_UP, _INDEXED)
+
+    async def behind(label):
+        return {"caught_up": False}
+
+    run.catch_up_vectors = behind
+    with pytest.raises(RuntimeError, match="the vector drain did not catch up"):
+        asyncio.run(run.paired_reads())
+    assert served == []
+
+
 def test_complete_copies_run_their_pairs_and_the_report_holds_them(layout):
     layout.out.mkdir()
     run, served, closed = _paired(layout, _CAUGHT_UP, _INDEXED)
+    run.report["store_job"] = {
+        "job": {"ended": "current"}, "files_encoded": 2,
+        "sidecars_before": [_SERVING], "sidecars_after": [_SERVING],
+    }
     asyncio.run(run.paired_reads())
 
     assert served[:4] == ["settle-store", "settle-file", "pair-01-store", "pair-01-file"]
     assert len(served) == 50 and closed
     written = json.loads((layout.out / "report.json").read_text())
     assert len(written["reads_paired"]["pairs"]) == 24 and written["reads_compared"]["later_read"]["verdict"] == "pass"
+    summary = "\n".join(rehearsal.reads_summary(written))
+    assert "ended current, encoded 2 files outside the store" in summary
+    assert "'store': {'chunks': 1, 'units': 1}, 'file': {'chunks': 1, 'units': 1}" in summary
+
+
+def test_a_path_with_vectors_in_one_copy_alone_stops_the_pairs_and_the_counts_are_reported(layout):
+    extra = {f"n{number}.md": [1, 1.0] for number in range(7)}
+    held = {"store": _HELD, "file": {"chunks": {**_HELD["chunks"], **extra}, "units": {}}}
+    run, _, _ = _paired(layout, _CAUGHT_UP, _INDEXED, held=held)
+
+    with pytest.raises(RuntimeError) as stopped:
+        asyncio.run(run.paired_reads())
+
+    message = str(stopped.value)
+    assert "7 paths hold chunks in the file-mode copy alone, such as n0.md, n1.md, n2.md, n3.md, n4.md" in message
+    assert "n5.md" not in message
+    assert "1 paths hold unit vectors in the store-mode copy alone, such as a.md" in message
+    record = run.report["reads_paired"]
+    assert record["preparation"]["vectors"]["paths_with_vectors"] == {
+        "store": {"chunks": 1, "units": 1}, "file": {"chunks": 8, "units": 0},
+    }
+    assert record["pairs"] == []
+
+
+def _job_start(
+    layout, monkeypatch, *, ends, caught_up=(False, True), alive=True, stale=None, embed_bound=30.0,
+    sidecars=([_SERVING], [_SERVING]),
+):
+    """`embed_outside_store` against a served start that answers ``ends`` a moment after its warm-up."""
+    run = _acceptance(layout, _accept_args(embed_bound=embed_bound))
+    run.rig.env = {"HOME": "h", rehearsal.REEMBED_ENV: "off"}
+    layout.work.mkdir(parents=True)
+    answer = layout.work / "start-job.json"
+    if stale:
+        answer.write_text(json.dumps({"ended": stale}))
+    seen = SimpleNamespace(starts=[], stopped=0, drains=0)
+
+    class Start:
+        def __init__(self, rig, label, *, env, program):
+            seen.starts.append((env, tuple(program)))
+            self.client = None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        def alive(self):
+            return alive
+
+        async def stop(self):
+            seen.stopped += 1
+            return {"clean_exit": True}
+
+    async def warm(client):
+        if ends:
+            asyncio.get_running_loop().call_later(0.05, answer.write_text, json.dumps({"ended": ends}))
+
+    def vectors_now():
+        seen.drains += 1
+        return {"caught_up": caught_up[min(seen.drains, len(caught_up)) - 1]}
+
+    old = {"chunks": {"old.md": [1, 1.0]}, "units": {}, "outside": ["old.md"]}
+    new = {
+        "chunks": {**old["chunks"], "Records/_collection.md": [1, 2.0], "owned.md": [1, 2.0]},
+        "units": {".d/note.md": [2, 2.0]},
+        "outside": [".d/note.md", "Records/_collection.md", "old.md"],
+    }
+    readings = iter(zip(sidecars, (old, new), strict=True))
+
+    def vector_paths(rig):
+        names, held = next(readings)
+        return {"serving": _SERVING, "sidecars": names, **held}
+
+    run.vector_paths = vector_paths
+    run.warm, run.vectors_now = warm, vectors_now
+    monkeypatch.setattr(rehearsal, "Served", Start)
+    monkeypatch.setattr(rehearsal, "JOB_POLL_SECONDS", 0.01)
+    return run, seen, answer
+
+
+def test_one_start_runs_the_recall_job_until_it_is_current_and_the_drain_has_caught_up(layout, monkeypatch):
+    run, seen, answer = _job_start(layout, monkeypatch, ends="current")
+
+    found = asyncio.run(run.embed_outside_store("start"))
+
+    (env, program), = seen.starts
+    assert env == {"HOME": "h"}, "the job is on in this start"
+    assert run.rig.env[rehearsal.REEMBED_ENV] == "off", "and stays off in every other"
+    assert program == ("-c", rehearsal._SERVE_KEEPING_THE_JOB, str(answer))
+    assert seen.drains == 2 and seen.stopped == 1
+    assert found["job"] == {"ended": "current"} and found["files_encoded"] == 2
+    assert found["sidecars_before"] == found["sidecars_after"] == [_SERVING]
+
+
+@pytest.mark.parametrize(
+    ("start", "why"),
+    [
+        ({"ends": "failed"}, "the recall job ended failed, not current"),
+        ({"ends": "disabled"}, "the recall job ended disabled, not current"),
+        # The answer of an earlier start is not this one's.
+        ({"ends": None, "stale": "current", "embed_bound": 0.05}, "the recall job did not end within"),
+        ({"ends": "current", "caught_up": (False,), "embed_bound": 0.2}, "the vector drain did not catch up within"),
+        ({"ends": None, "alive": False}, "left before the recall job was done"),
+    ],
+)
+def test_the_job_start_refuses_to_go_on_without_a_current_job_and_a_drained_store(layout, monkeypatch, start, why):
+    run, _, _ = _job_start(layout, monkeypatch, **start)
+    with pytest.raises(RuntimeError, match=why):
+        asyncio.run(run.embed_outside_store("start"))
+
+
+def test_a_second_sidecar_from_the_job_start_stops_the_run(layout, monkeypatch):
+    second = ".embeddings.0123456789abcdef.sqlite"
+    run, _, _ = _job_start(layout, monkeypatch, ends="current", sidecars=([_SERVING], [second, _SERVING]))
+    with pytest.raises(RuntimeError, match=f"built a second vector sidecar: {second}$"):
+        asyncio.run(run.embed_outside_store("start"))
+
+
+def test_the_serving_sidecar_of_a_copy_that_had_no_file_yet_is_not_a_second_one(layout, monkeypatch):
+    run, _, _ = _job_start(layout, monkeypatch, ends="current", sidecars=([], [_SERVING]))
+    assert asyncio.run(run.embed_outside_store("start"))["sidecars_after"] == [_SERVING]
+
+
+def test_the_job_start_comes_before_every_served_session_but_the_drains(layout):
+    """A door reconcile embeds the same files, and the job's count would then say nothing."""
+    run = _acceptance(layout, _accept_args(embeddings=True, plant_relationships=True))
+    layout.out.mkdir()
+    layout.vault.mkdir(parents=True, exist_ok=True)
+
+    async def adopt():
+        return {}
+
+    async def catch_up(label):
+        return {"caught_up": True}
+
+    async def job(label):
+        return {"files_encoded": 2}
+
+    def child(program, *args, **kwargs):
+        if program == rehearsal._RELATIONSHIPS_CHILD:
+            raise RuntimeError("the run is stopped here")
+        if program == rehearsal._SAMPLE_CHILD:
+            return {"chosen": [{}] * 9, "pages": 9, "eligible": 9}
+        return {"after": []}
+
+    run.rig.start_coordinator = lambda: None
+    run.rig.store_json = lambda name: {"mode": "store", "registry": "current"}
+    run.rig.child = child
+    run.install_stage, run.adopt_store = dict, adopt
+    run.same_sequence, run.vectors_now = lambda: None, lambda: {"embeddable_pages": 9}
+    run.catch_up_vectors, run.embed_outside_store = catch_up, job
+
+    with pytest.raises(rehearsal.Abort):
+        asyncio.run(run.run())
+
+    assert [step["step"] for step in run.steps][-3:] == [
+        "store mode: the vector drain catches up",
+        "store mode: the recall job embeds the files outside the store",
+        "stored relationships before the rollback",
+    ]
+    assert run.report["store_job"] == {"files_encoded": 2}
+
+
+@pytest.mark.parametrize("ends", ["current", "failed"])
+def test_the_served_start_keeps_the_recall_jobs_own_answer(tmp_path, monkeypatch, ends):
+    from evermatter import __main__ as entry
+    from evermatter import recall_migration
+
+    def job(root, stop):
+        if ends == "failed":
+            raise OSError("the job stopped")
+        return ends
+
+    def serve():
+        assert sys.argv == ["-c", "--transport", "stdio"], "the server reads its own arguments alone"
+        assert recall_migration.run(tmp_path, None) == ends
+        return 0
+
+    answer = tmp_path / "job.json"
+    monkeypatch.setattr(recall_migration, "run", job)
+    monkeypatch.setattr(recall_migration, "status", lambda root: {"paths_done": 3})
+    monkeypatch.setattr(entry, "main", serve)
+    monkeypatch.setattr(sys, "argv", ["-c", str(answer), "--transport", "stdio"])
+
+    with pytest.raises(OSError if ends == "failed" else SystemExit):
+        exec(rehearsal._SERVE_KEEPING_THE_JOB, {})
+
+    assert json.loads(answer.read_text()) == {"ended": ends, "status": {"paths_done": 3}}
 
 
 def test_the_read_pairs_refuse_a_run_without_vectors(layout):
@@ -1067,3 +1280,38 @@ def test_a_run_over_fewer_pages_than_the_read_rule_needs_never_passes():
             start["calls"] = [call for call in start["calls"] if call["path"] != PAGES[0]["path"]]
     verdict, reason = _judged(record)
     assert verdict == "incomplete" and "later_search" in reason
+
+
+def test_a_served_start_takes_the_environment_and_program_it_is_given(layout, monkeypatch):
+    """The job start differs from every other start in these two alone."""
+    import fastmcp
+    from fastmcp.client import transports
+
+    seen = {}
+
+    class Transport:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+    class Client:
+        def __init__(self, transport, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+    monkeypatch.setattr(transports, "StdioTransport", Transport)
+    monkeypatch.setattr(fastmcp, "Client", Client)
+    # No process is started, so the start stops at its own count of served processes.
+    monkeypatch.setattr(rehearsal, "descendants", lambda pid: [])
+    rig = SimpleNamespace(env={"A": "1"}, serves=0, python="python", layout=layout)
+
+    def started(**how):
+        with pytest.raises(RuntimeError, match="found 0"):
+            asyncio.run(rehearsal.Served(rig, "start", **how).__aenter__())
+        return seen["args"], seen["env"]
+
+    assert started() == (["-m", "evermatter", "--transport", "stdio"], {"A": "1"})
+    assert started(env={"B": "2"}, program=("-c", "code", "answer")) == (
+        ["-c", "code", "answer", "--transport", "stdio"], {"B": "2"},
+    )

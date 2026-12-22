@@ -38,7 +38,11 @@ follows the verdicts. ``--release-candidate`` names the version that the install
 ``prepare`` puts a generated vault in store mode and stages its state as
 the product backup does, so the same ``accept`` command runs on it.
 
-The read rule needs ``--embeddings``: both copies hold complete vectors before the first pair. The
+The read rule needs ``--embeddings``: both copies hold complete vectors before the first pair. In
+store mode the drain embeds only the pages that the store owns, so the second served start has the
+recall job on and embeds the files outside the store; the job is off in every other. The run compares
+the paths that hold vectors in the two sidecars, and no pair starts when they differ. ``--pages``
+below 8 can never pass the rule and is refused without ``--trial-pairs``. The
 report is written after every start, so a stopped run keeps its finished pairs, and
 ``--resume-from`` continues their sequence on a fresh scratch root. ``--trial-pairs`` runs fewer
 pairs as a trial, which never passes the reads.
@@ -286,6 +290,10 @@ class Vectors:
     model: str | None = None
 
 
+#: Turns the product's recall job off. The job encodes beside whatever is being timed.
+REEMBED_ENV = "EVERMATTER_RECALL_REEMBED"
+
+
 def child_env(
     layout: Layout,
     settings: Settings,
@@ -339,9 +347,10 @@ def child_env(
         del env["EVERMATTER_DISABLE_EMBEDDINGS"]
         env["HF_HOME"] = str(vectors.model_cache)
         env["HF_HUB_OFFLINE"] = "1"
-        # The store's drain is the only builder, as on a vault whose vectors have settled. The model
-        # migration would build a second sidecar beside it and take the processor from every timing.
-        env["EVERMATTER_RECALL_REEMBED"] = "off"
+        # The recall job stays off while anything is timed: it would take the processor from the timings.
+        # In store mode it embeds the files outside the store, which the drain does not, so one start
+        # before the read pairs runs it (`Acceptance.embed_outside_store`).
+        env[REEMBED_ENV] = "off"
         if vectors.cpu_threads is not None:
             env["EVERMATTER_CPU_THREADS"] = str(vectors.cpu_threads)
         if vectors.model is not None:
@@ -716,8 +725,17 @@ class Served:
     same server and lifecycle code with the owner as caller, and it listens on no port at all.
     """
 
-    def __init__(self, rig: Rig, label: str) -> None:
+    def __init__(
+        self,
+        rig: Rig,
+        label: str,
+        *,
+        env: Mapping[str, str] | None = None,
+        program: Sequence[str] = ("-m", "evermatter"),
+    ) -> None:
         self.rig = rig
+        self.env = dict(rig.env if env is None else env)
+        self.program = list(program)
         rig.serves += 1
         self.label = f"{rig.serves:03d}-{label}"
         self.client: Any = None
@@ -731,8 +749,8 @@ class Served:
 
         transport = StdioTransport(
             command=self.rig.python,
-            args=["-m", "evermatter", "--transport", "stdio"],
-            env=self.rig.env,
+            args=[*self.program, "--transport", "stdio"],
+            env=self.env,
             cwd=str(self.rig.layout.work),
             keep_alive=False,
             log_file=self.rig.layout.logs / f"served-{self.label}.log",
@@ -2474,6 +2492,54 @@ found["caught_up"] = found["cursor_seq"] == head and found["owed"] == 0
 print(json.dumps(found))
 """
 
+#: The paths that a copy's serving sidecar holds vectors for, those of files that the store does not
+#: own, and the sidecar files beside it.
+_VECTOR_PATHS_CHILD = _BOUND_COPY + """
+import json, sqlite3
+from contextlib import closing
+from evermatter import index_paths
+from evermatter.vault_store import vectors
+sidecar = index_paths.sidecar_path(Path(sys.argv[1]), nonblocking=True)
+held = {"chunks": {}, "units": {}}
+if sidecar.exists():
+    with closing(sqlite3.connect(sidecar.as_uri() + "?mode=ro", uri=True, timeout=30)) as side:
+        tables = {name for (name,) in side.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for kind, table, column in (
+            ("chunks", "chunks", "file_path"), ("units", "semantic_unit_vectors", "parent_path"),
+        ):
+            if table in tables:
+                held[kind] = {path: [rows, mtime] for path, rows, mtime in side.execute(
+                    f"SELECT {column}, COUNT(*), MAX(file_mtime) FROM {table} GROUP BY 1")}
+names = sorted(p.name for p in sidecar.parent.iterdir()
+               if p.name == index_paths.EMBEDDINGS_SIDECAR or index_paths.SPACE_SIDECAR_RE.fullmatch(p.name))
+outside = sorted(path for path in {*held["chunks"], *held["units"]} if not vectors.owned(path))
+print(json.dumps({"serving": sidecar.name, "sidecars": names, "outside": outside, **held}))
+"""
+
+#: Serve as ``python -m evermatter`` does, and keep the recall job's own answer when it ends. The job
+#: runs on a thread of the served process, and no door reports its state.
+_SERVE_KEEPING_THE_JOB = """
+import json, sys
+from pathlib import Path
+from evermatter import recall_migration
+from evermatter.__main__ import main
+answer, job = Path(sys.argv.pop(1)), recall_migration.run
+def run(vault_root, stop):
+    ended = "failed"
+    try:
+        ended = job(vault_root, stop)
+    finally:
+        part = answer.with_suffix(".part")
+        part.write_text(json.dumps({"ended": ended, "status": recall_migration.status(vault_root)}))
+        part.replace(answer)
+    return ended
+recall_migration.run = run
+sys.exit(main())
+"""
+
+#: How often the start that runs the recall job asks whether the job and the drain are done.
+JOB_POLL_SECONDS = 5.0
+
 
 #: Which of the candidate pages a policy restricts, judged by the product's own rule for a
 #: governed lifecycle write (`lifecycle._restricting_scope_ids`), from the files of a file-mode vault.
@@ -2618,6 +2684,8 @@ EXTRA_PAIRS = 24
 LATER_ROUNDS = 1
 #: The samples of each later cell that a mode needs: eight pages in each of the first pairs.
 LATER_SAMPLES = 192
+#: Fewer pages than this cannot give those samples, so such a run can never pass.
+MIN_READ_PAGES = LATER_SAMPLES // (FIRST_PAIRS * LATER_ROUNDS)
 FIRST_CELLS = ("first_request", "first_search", "first_read")
 #: How much slower store mode may be in a first cell, in milliseconds.
 FIRST_MARGINS_MS = {"first_request": 100.0, "first_search": 100.0, "first_read": 25.0}
@@ -2813,11 +2881,15 @@ async def run_pairs(
             raise RuntimeError(f"pair {number}: no search found its page in {' and '.join(blind)} mode")
 
 
-def incomplete_vectors(store: Mapping[str, Any], files: Mapping[str, Any]) -> list[str]:
+def incomplete_vectors(
+    store: Mapping[str, Any], files: Mapping[str, Any], held: Mapping[str, Mapping[str, Any]]
+) -> list[str]:
     """Why a copy lacks complete vectors; empty when neither does.
 
-    ``store`` is `_VECTORS_CHILD`'s answer on the store-mode copy, and ``files`` is what
-    ``exomem index --dry-run`` answers on the file-mode copy.
+    ``store`` is `_VECTORS_CHILD`'s answer on the store-mode copy, ``files`` is what
+    ``exomem index --dry-run`` answers on the file-mode copy, and ``held`` is
+    `_VECTOR_PATHS_CHILD`'s answer on each. Neither mode's own count sees a file that only the
+    other one embedded, so the two sidecars are compared path by path.
     """
     why = []
     if not store.get("caught_up"):
@@ -2829,7 +2901,24 @@ def incomplete_vectors(store: Mapping[str, Any], files: Mapping[str, Any]) -> li
         why.append(f"the file-mode copy still has to embed: {owed}")
     if not files.get("scanned"):
         why.append("the file-mode index walked no page")
+    for kind, what in (("chunks", "chunks"), ("units", "unit vectors")):
+        for mode, other in (MODES, MODES[::-1]):
+            if only := sorted(set(held[mode][kind]) - set(held[other][kind])):
+                why.append(
+                    f"{len(only)} paths hold {what} in the {mode}-mode copy alone, such as {', '.join(only[:5])}"
+                )
     return why
+
+
+def encoded_by_job(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+    """The files outside the store whose vectors appeared or changed between two readings.
+
+    The drain writes no row of such a file, so during one start these rows are the recall job's.
+    """
+    return [
+        path for path in after["outside"]
+        if any(after[kind].get(path) != before[kind].get(path) for kind in ("chunks", "units"))
+    ]
 
 
 def refuse_outward_links(vault: Path) -> None:
@@ -3786,6 +3875,50 @@ class Acceptance(Rehearsal):
             caught["pages_per_second"] = round(delta / caught["served_seconds"], 2)
         return caught
 
+    def vector_paths(self, rig: Rig) -> dict[str, Any]:
+        return rig.child(_VECTOR_PATHS_CHILD, timeout=self.args.long_step_seconds)
+
+    async def embed_outside_store(self, label: str) -> dict[str, Any]:
+        """Give the store-mode copy the vectors of its files outside the store, as the product makes them.
+
+        The drain embeds only the pages that the store owns; the recall job embeds the rest. This is one
+        served start with that job on, ended when the job reports `current` and the drain has caught up.
+        """
+        answer = self.layout.work / f"{label}-job.json"
+        answer.unlink(missing_ok=True)
+        before = await asyncio.to_thread(self.vector_paths, self.rig)
+        env = {name: value for name, value in self.rig.env.items() if name != REEMBED_ENV}
+        program = ("-c", _SERVE_KEEPING_THE_JOB, str(answer))
+        async with Served(self.rig, label, env=env, program=program) as served:
+            started = time.monotonic()
+            await self.warm(served.client)
+            while True:
+                job = json.loads(answer.read_text(encoding="utf-8")) if answer.is_file() else None
+                if job and job["ended"] != "current":
+                    raise RuntimeError(f"the recall job ended {job['ended']}, not current")
+                # The job's report first: asking the drain costs a process, beside an encoding job.
+                if job and (await asyncio.to_thread(self.vectors_now))["caught_up"]:
+                    break
+                if not served.alive():
+                    raise RuntimeError("the served process left before the recall job was done")
+                if time.monotonic() - started > self.args.embed_bound:
+                    late = "the vector drain did not catch up" if job else "the recall job did not end"
+                    raise RuntimeError(f"{late} within --embed-bound")
+                await asyncio.sleep(JOB_POLL_SECONDS)
+            seconds = round(time.monotonic() - started, 1)
+            stop = await served.stop()
+        after = await asyncio.to_thread(self.vector_paths, self.rig)
+        if second := sorted({*after["sidecars"]} - {*before["sidecars"], before["serving"]}):
+            raise RuntimeError(f"the recall job built a second vector sidecar: {', '.join(second)}")
+        return {
+            "job": job,
+            "files_encoded": len(encoded_by_job(before, after)),
+            "sidecars_before": before["sidecars"],
+            "sidecars_after": after["sidecars"],
+            "seconds": seconds,
+            "stop": stop,
+        }
+
     # -- Reads (task 7.6) ------------------------------------------------------------------------
 
     async def read_start(
@@ -3919,18 +4052,21 @@ class Acceptance(Rehearsal):
         }
         return copy
 
-    def require_complete_vectors(self, files: Rig) -> dict[str, Any]:
-        """Both copies' vector state, or a refusal when either lacks vectors."""
-        found = {
+    def require_complete_vectors(self, files: Rig, into: dict[str, Any]) -> None:
+        """Record both copies' vector state ``into`` the report; refuse when either lacks vectors."""
+        found = into["vectors"] = {
             "store": self.vectors_now(),
             "file": files.cli_json(
                 "index --dry-run", "index", "--vault", str(files.layout.vault), "--dry-run",
                 timeout=self.args.long_step_seconds,
             ),
         }
-        if why := incomplete_vectors(found["store"], found["file"]):
+        held = {"store": self.vector_paths(self.rig), "file": self.vector_paths(files)}
+        found["paths_with_vectors"] = {
+            mode: {kind: len(held[mode][kind]) for kind in ("chunks", "units")} for mode in MODES
+        }
+        if why := incomplete_vectors(found["store"], found["file"], held):
             raise RuntimeError(f"the read pairs need complete vectors in both copies: {'; '.join(why)}")
-        return found
 
     async def paired_reads(self) -> None:
         """Task 7.6's reads: two copies of this snapshot, served in alternating pairs of cold starts."""
@@ -3953,7 +4089,7 @@ class Acceptance(Rehearsal):
             # One uncounted start of each copy, so that neither builds anything inside a pair.
             for mode, rig in rigs.items():
                 preparation[f"{mode}_settle"] = await self.read_start(rig, f"settle-{mode}", self.read_cases, 0)
-            preparation["vectors"] = self.require_complete_vectors(files.rig)
+            self.require_complete_vectors(files.rig, preparation)
             first_state, second_state = (
                 Path(run.report["isolation"]["interpreter"]["vault_state_dir"]) for run in (self, files)
             )
@@ -4245,6 +4381,10 @@ class Acceptance(Rehearsal):
                 entry["detail"] = {k: v for k, v in caught.items() if k != "samples"}
                 if not caught["caught_up"]:
                     raise RuntimeError("the vector drain did not catch up within --embed-bound")
+            # Ahead of every other served session too: a door reconcile embeds these files itself,
+            # and the count of the files that the job encoded would then say nothing.
+            with self.step("store mode: the recall job embeds the files outside the store", fatal=True) as entry:
+                entry["detail"] = self.report["store_job"] = await self.embed_outside_store("store-job")
         with self.step("stored relationships before the rollback", fatal=True) as entry:
             before = rig.child(_RELATIONSHIPS_CHILD, None, args.long_step_seconds)
             if args.plant_relationships and not (before["relationships"] and before["orphans"]):
@@ -4395,6 +4535,15 @@ def reads_summary(report: Mapping[str, Any]) -> list[str]:
     lines = [f"- Read pairs finished — {len(pairs)} of {record.get('target_pairs', FIRST_PAIRS)}{trial}"]
     if record.get("disk_bytes"):
         lines.append(f"- Disk bytes of the two copies — {record['disk_bytes']}")
+    preparation = record.get("preparation") or {}
+    if job := report.get("store_job"):
+        lines.append(
+            f"- Recall job on the store-mode copy — ended {job['job']['ended']}, encoded {job['files_encoded']} "
+            f"files outside the store; vector sidecars {job['sidecars_before']} before and "
+            f"{job['sidecars_after']} after"
+        )
+    if held := (preparation.get("vectors") or {}).get("paths_with_vectors"):
+        lines.append(f"- Paths with vectors — {held}")
     lines += [
         "",
         *_table(
@@ -4620,6 +4769,10 @@ def _words(rng: random.Random, count: int) -> list[str]:
     ]
 
 
+#: The note of a generated vault that sits in a dot-folder of the Knowledge Base.
+DOT_NOTE = "Knowledge Base/.drafts/Trial draft.md"
+
+
 def synthesise(args: argparse.Namespace) -> int:
     """Write a vault of invented pages and the two case files that fit it."""
     layout = Layout(
@@ -4675,6 +4828,13 @@ def synthesise(args: argparse.Namespace) -> int:
             text[: len(text) - len(body)] + "\n".join(body_lines) + "\n", encoding="utf-8"
         )
         facts.append((rel, front["title"], memory_refs.read_identity(front).id))
+    # A file that the store does not own, as an owner's vault holds, so that a trial covers the recall
+    # job that embeds it. `prepare`'s enrolment adds the other kind: a collection's manifest.
+    draft = layout.vault / DOT_NOTE
+    draft.parent.mkdir()
+    draft.write_text(
+        f"---\ntitle: Trial draft\n---\n# Trial draft\n\n{' '.join(rng.sample(shared, 12))}.\n", encoding="utf-8"
+    )
     cases = []
     for number, (rel, title, ident) in enumerate(rng.sample(facts, 8), start=1):
         cases.append(
@@ -4791,6 +4951,11 @@ def accept_command(args: argparse.Namespace) -> int:
     for directory, folders, names in os.walk(read["state stage"]):
         if any(Path(directory, name).is_symlink() for name in (*folders, *names)):
             raise Refusal("The restored state stage contains a link. Use a self-contained backup.")
+    if args.pages < MIN_READ_PAGES and not args.trial_pairs:
+        raise Refusal(
+            f"--pages {args.pages} can never pass the read rule: pass at least {MIN_READ_PAGES}, "
+            "or --trial-pairs for a trial."
+        )
     if args.trial_pairs and args.trial_pairs >= FIRST_PAIRS:
         raise Refusal(f"--trial-pairs lowers the pairs of a trial: pass fewer than {FIRST_PAIRS}.")
     resume = _resolved(args.resume_from) if args.resume_from else None
@@ -5025,7 +5190,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="embed with this cached model through torch instead of the product's default",
     )
     accept.add_argument(
-        "--pages", type=at_least(1), default=8, help="pages read (default 8)"
+        "--pages", type=at_least(1), default=MIN_READ_PAGES,
+        help=f"pages read (default {MIN_READ_PAGES}; fewer only with --trial-pairs)",
     )
     accept.add_argument(
         "--trial-pairs",

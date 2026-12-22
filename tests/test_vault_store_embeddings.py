@@ -10,10 +10,13 @@ that dies in the resume case is a real child process, killed by the operating sy
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import multiprocessing
 import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import zlib
@@ -301,6 +304,81 @@ def test_a_failed_recall_job_keeps_the_mark_and_a_switched_off_one_does_not(stor
 
     assert recall_migration.status(stored)["state"] == ends
     assert recall_migration.coverage_unchecked(stored) is marked
+
+
+def vector_paths(root):
+    """The acceptance run's reading of the sidecar, made by its own child program."""
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    done = subprocess.run(
+        [sys.executable, "-c", rehearsal._VECTOR_PATHS_CHILD, str(root)],
+        capture_output=True, text=True, check=True, timeout=60,
+    )
+    return json.loads(done.stdout)
+
+
+def test_the_acceptance_start_embeds_the_files_outside_the_store_and_adds_no_sidecar(
+    stored, encoder, monkeypatch, tmp_path
+):
+    """The preparation of the read pairs: the drain alone leaves these files out, so the file mode
+    would search more vectors than the store mode."""
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    from evermatter import __main__ as entry
+
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    draft = stored / rehearsal.DOT_NOTE
+    draft.parent.mkdir()
+    draft.write_text("---\ntitle: Draft\n---\n# Draft\n\nA lantern in a dot-folder.\n", encoding="utf-8")
+    catch_up(stored)
+    before = vector_paths(stored)
+    answer = tmp_path / "job.json"
+    # Set to itself, so that the teardown puts the job back after the start's program has replaced it.
+    monkeypatch.setattr(recall_migration, "run", recall_migration.run)
+    monkeypatch.setattr(entry, "main", lambda: recall_migration.run(stored, threading.Event()) != "current")
+    monkeypatch.setattr(sys, "argv", ["-c", str(answer)])
+
+    with pytest.raises(SystemExit) as left:
+        exec(rehearsal._SERVE_KEEPING_THE_JOB, {})
+
+    after = vector_paths(stored)
+    assert not left.value.code and json.loads(answer.read_text())["ended"] == "current"
+    encoded = rehearsal.encoded_by_job(before, after)
+    assert rehearsal.DOT_NOTE in encoded and any(rel.endswith("/_collection.md") for rel in encoded)
+    assert not any(vectors.owned(rel) for rel in encoded)
+    assert set(encoded) == set(after["outside"]) - set(before["outside"])
+    assert after["sidecars"] == before["sidecars"] == [index_paths.EMBEDDINGS_SIDECAR]
+    assert set(before["chunks"]) == set(after["chunks"]) - set(encoded), "the drain's rows stand"
+
+
+def test_a_generated_trial_vault_holds_a_collection_manifest_and_a_note_in_a_dot_folder(tmp_path):
+    """A trial on a generated vault must cover the files that only the recall job embeds."""
+    from test_store_mode_rehearsal_preflight import SCRIPT, rehearsal
+
+    if sys.platform != "linux":
+        pytest.skip("the driver runs on Linux only: it reads /proc")
+    generated, never = tmp_path / "vault", tmp_path / "live"
+    never.mkdir()
+
+    def drive(command, *extra):
+        done = subprocess.run(
+            [
+                sys.executable, str(SCRIPT), command, "--vault", str(generated), "--never", str(never),
+                "--scratch", str(tmp_path / f"{command}-scratch"), "--out", str(tmp_path / f"{command}-out"), *extra,
+            ],
+            capture_output=True, text=True, timeout=90,
+        )
+        assert done.returncode == 0, done.stdout[-600:] + done.stderr[-1500:]
+
+    drive("synth", "--pages", str(rehearsal.MIN_PAGES))
+    drive("prepare", "--stage-to", str(tmp_path / "stage"))
+
+    walked = {path.relative_to(generated).as_posix() for path in index_paths.iter_index_markdown(generated)}
+    outside = {rel for rel in walked if not vectors.owned(rel)}
+    assert rehearsal.DOT_NOTE in outside and any(rel.endswith("/_collection.md") for rel in outside)
 
 
 def test_recall_stays_marked_while_the_drain_owes_a_backlog_but_not_for_a_few_failing_pages(stored, writer, encoder):
