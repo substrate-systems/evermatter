@@ -701,8 +701,9 @@ def build_posthoc_corpus(
     root = Path(vault_root)
     registry = relation_registry.load_registry(root)
     language = semantic_language_registry.load_registry(root)
+    corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(root, registry, language)
     corpus = semantic_contract.build_corpus_context(
-        root, registry=registry, language_registry=language, status_basis=status_basis
+        root, registry=corpus_registry, language_registry=corpus_language, status_basis=status_basis
     )
     return corpus, language
 
@@ -4773,8 +4774,9 @@ def preflight_move(
     registry = relation_registry.load_registry(root)
     language = semantic_language_registry.load_registry(root)
     loaded_contracts = memory_schema.load_saved_contracts(root)
+    corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(root, registry, language)
     before_corpus = semantic_contract.build_corpus_context(
-        root, registry=registry, language_registry=language, status_basis=status_basis
+        root, registry=corpus_registry, language_registry=corpus_language, status_basis=status_basis
     )
     if adopt:
         before_corpus = _corpus_before_rename(
@@ -4993,10 +4995,13 @@ class ProjectedMoves:
         self._status_basis = lifecycle_statuses.Basis(root)
         self._registry = relation_registry.load_registry(root)
         self._language = semantic_language_registry.load_registry(root)
+        corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(
+            root, self._registry, self._language
+        )
         self._disk = semantic_contract.build_corpus_context(
             root,
-            registry=self._registry,
-            language_registry=self._language,
+            registry=corpus_registry,
+            language_registry=corpus_language,
             status_basis=self._status_basis,
         )
         self._disk_claims = prior_claims.current(root)
@@ -5146,8 +5151,9 @@ def preflight_rewrites(
     status_basis = lifecycle_statuses.Basis(root)
     registry = relation_registry.load_registry(root)
     language = semantic_language_registry.load_registry(root)
+    corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(root, registry, language)
     before_corpus = semantic_contract.build_corpus_context(
-        root, registry=registry, language_registry=language, status_basis=status_basis
+        root, registry=corpus_registry, language_registry=corpus_language, status_basis=status_basis
     )
     vouched = set(_bound_rewrite_sources(root, before_corpus, rewrite_tuple))
     after_corpus, changed = _move_state_map(
@@ -5360,29 +5366,19 @@ def plan_anchor_lifecycle(
     return plan.writes, (*guards, *plan.required_guards), require_bindings
 
 
-def _corpus_with_recovery_states(
-    root: Path,
+def _corpus_with_states(
     base: semantic_contract.SemanticCorpusContext,
     states: list[semantic_contract.SemanticPageState],
     *,
-    registry: relation_registry.RelationRegistry,
     removed_paths: frozenset[str] = frozenset(),
 ) -> semantic_contract.SemanticCorpusContext:
-    pages = dict(base.pages)
-    identity_census = semantic_contract.StableIdentityCensus(
-        tuple(entry for entry in base.identity_census.entries if entry.path not in removed_paths),
-        base.identity_census.reference_only_entries,
-    )
-    recovered = {state.path: state for state in states}
-    pages.update(recovered)
-    identity_census = identity_census.with_pages(
-        recovered, casefold_paths=vault.vault_casefolds(root)
-    )
-    return semantic_contract.SemanticCorpusContext.from_states(
-        root,
-        pages.values(),
-        registry=registry,
-        identity_census=identity_census,
+    """`base` with these pages added or replaced, and `removed_paths` (a recovery's Trash entries) gone.
+
+    It re-derives only what those pages reach, so the cost follows the change and not the vault.
+    """
+    return base.with_pages(
+        {**dict.fromkeys(removed_paths), **{state.path: state for state in states}},
+        prior_claims=base.prior_claims,
     )
 
 
@@ -5449,8 +5445,9 @@ def preflight_recovery(
     registry = relation_registry.load_registry(root)
     language = semantic_language_registry.load_registry(root)
     loaded_contracts = memory_schema.load_saved_contracts(root)
+    corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(root, registry, language)
     before_corpus = semantic_contract.build_corpus_context(
-        root, registry=registry, language_registry=language, status_basis=status_basis
+        root, registry=corpus_registry, language_registry=corpus_language, status_basis=status_basis
     )
     prior_states: list[semantic_contract.SemanticPageState] = []
     after_states: list[semantic_contract.SemanticPageState] = []
@@ -5475,18 +5472,15 @@ def preflight_recovery(
                 status_basis=status_basis,
             )
         )
-    prior_corpus = _corpus_with_recovery_states(
-        root,
+    prior_corpus = _corpus_with_states(
         before_corpus,
         prior_states,
-        registry=registry,
         removed_paths=frozenset(item.trash_path for item in bound_entries),
     )
-    after_corpus = _corpus_with_recovery_states(
-        root,
+    in_place = all(item.original_path == item.restore_path for item in bound_entries)
+    after_corpus = prior_corpus if in_place else _corpus_with_states(
         before_corpus,
         after_states,
-        registry=registry,
         removed_paths=frozenset(item.trash_path for item in bound_entries),
     )
     manifest = activation_manifest.load_manifest(root)
@@ -6844,7 +6838,7 @@ def _judge_batch(
 
     A verdict that blocks refuses the batch, so two creations that conflict commit alone.
     """
-    combined = _corpus_with_recovery_states(root, before, list(states.values()), registry=before.registry)
+    combined = _corpus_with_states(before, list(states.values()))
     contracts = memory_schema.load_saved_contracts(root)
     results = [
         _structural_result(
