@@ -90,6 +90,27 @@ _CODEX_EDITION = "codex-hooks"
 _GROK_EDITION = "grok"
 # Antigravity needs `rootConversationId` in the hook payload, which CLI 1.5.22 and App 2.38 introduced.
 _ANTIGRAVITY_SCHEMA = "https://antigravity.google/schemas/v1/plugin.json"
+# Antigravity cuts the body of a preloaded skill after this many bytes and keeps the top, and `agy plugin validate`
+# warns about a longer body: "Preloaded body limit" in https://antigravity.google/docs/skills.
+_ANTIGRAVITY_SKILL_BODY_MAX_BYTES = 24_000
+# The core skill passes that limit. Its Antigravity copy therefore moves whole sections into files under
+# `references/`, in this order and only until the body fits, and says in their place when to read each file. The
+# sections that one kind of task needs come first; the last one is a reserve for a longer skill.
+_ANTIGRAVITY_MOVED_SECTIONS = {
+    "Owner skills": (
+        "when an entry in the `skills` of a `recall_context` reply covers the task, and before you follow, save or "
+        "change an owner skill"
+    ),
+    "What Evermatter does on its own": (
+        "before you save, link or restructure without being asked, and before an action that needs a confirmation"
+    ),
+    "Memory connectors": (
+        "when several Evermatter connections exist, the user names another one, or a save is refused as read-only"
+    ),
+    "Durable references": "before you cite a page, show its ref or add IDs to older pages",
+    "Global stance": "when a `recall_context` reply holds `stance`, and before you save or change a standing line",
+    "Proactive engagement": "before you save without being asked, and when you interpret the level",
+}
 # An edition whose definition says `packaged` ships inside the Python package, because
 # the wheel, the sdist and the container images take only `src/` as input. It is outside
 # the marketplace, and it keeps the release placeholder in its skills and manifest so a
@@ -599,6 +620,41 @@ def _write_skills(skills: Path, release: str | None, *, shared_references: bool 
         path.write_text(content, encoding="utf-8", newline="\n")
 
 
+def _antigravity_body_bytes(text: str, source: Path) -> int:
+    """The size of a skill's body as `agy plugin validate` reports it: without the blank lines around it."""
+    body = workflow_skills._frontmatter_parts(text, source)[2]  # noqa: SLF001 - the one front-matter splitter
+    return len(body.removeprefix("\n---\n").strip().encode("utf-8"))
+
+
+def _fit_antigravity_core_skill(skill: Path) -> None:
+    """Move sections of the core skill into its `references/` until the body fits Antigravity's limit."""
+    text = skill.read_text(encoding="utf-8")
+    for heading, when in _ANTIGRAVITY_MOVED_SECTIONS.items():
+        if _antigravity_body_bytes(text, skill) <= _ANTIGRAVITY_SKILL_BODY_MAX_BYTES:
+            break
+        section = re.search(rf"(?ms)^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text)
+        if section is None:
+            raise ValueError(f"The core skill has no section {heading!r} to move for the Antigravity edition")
+        name = heading.lower().replace(" ", "-") + ".md"
+        # The moved text sits beside the files that it links to.
+        moved = section[1].strip().replace("](references/", "](")
+        with (skill.parent / "references" / name).open("x", encoding="utf-8", newline="\n") as file:
+            file.write(f"# {heading}\n\n{moved}\n")
+        pointer = f"## {heading}\n\nRead `references/{name}` {when}.\n\n"
+        text = text[: section.start()] + pointer + text[section.end() :]
+    skill.write_text(text.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+
+
+def _validate_antigravity_skill_bodies(skills: Path) -> None:
+    for path in sorted(skills.glob("*/SKILL.md")):
+        size = _antigravity_body_bytes(path.read_text(encoding="utf-8"), path)
+        if size > _ANTIGRAVITY_SKILL_BODY_MAX_BYTES:
+            raise ValueError(
+                f"Skill {path.parent.name} has a body of {size} bytes; Antigravity loads at most "
+                f"{_ANTIGRAVITY_SKILL_BODY_MAX_BYTES}. Move a whole section into its references"
+            )
+
+
 def _build_gemini_edition(definition: dict, version: str, target: Path) -> None:
     """Write the Gemini CLI extension archive's contents: the Cloud server and every skill."""
     target.mkdir()
@@ -685,6 +741,9 @@ def build_packages(
                 target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
             )
             _validate_skill_descriptions(target / "skills")
+            if provider == "antigravity":
+                _fit_antigravity_core_skill(target / "skills" / workflow_skills.CORE_SKILL_NAME / "SKILL.md")
+                _validate_antigravity_skill_bodies(target / "skills")
         # The Claude format holds one copy of the icon, at `.claude-plugin/icon.png`, where the
         # Claude directory reads it; a second copy in `assets/` is what its review reported. Grok Build
         # reads that format too.

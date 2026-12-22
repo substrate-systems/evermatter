@@ -54,6 +54,7 @@
 - [x] 5.11 One folder rule in the hook script, which the installer imports: group write by the owner's private group is accepted; the limit and the `chmod` remedy in the distribution guide
 - [ ] 5.12 A test that runs the generated `claude-hooks` tool-result hook under a 0775 folder: a private group stores the level; a shared group or 0777 stores nothing
 - [x] 5.13 Installs whose state folder the hooks refuse: named in the proposal, the migration plan and the readmes of the two existing Claude editions; the symlink case with its own remedy in the distribution guide; one requirement for the folders that the hooks accept
+- [x] 5.14 Antigravity's 24,000-byte limit for a preloaded skill body: the build moves whole sections of the core skill into its references for that edition only, and refuses a longer body
 
 ## 6. Delivery
 

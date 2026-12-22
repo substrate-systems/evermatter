@@ -299,6 +299,52 @@ def test_antigravity_edition_carries_the_server_the_rule_and_the_two_hooks(
         assert archive.read("rules/AGENTS.md") == (package / "rules/AGENTS.md").read_bytes()
 
 
+def _sections(markdown: str) -> dict[str, str]:
+    """The text of each `## ` section by its heading."""
+    return {m[1]: m[2].strip() for m in re.finditer(r"(?ms)^## (.*?)\n(.*?)(?=^## |\Z)", markdown)}
+
+
+def test_antigravity_core_skill_fits_the_client_and_loses_no_text(codex_build: Path) -> None:
+    # Antigravity cuts a preloaded skill body at 24,000 bytes, so an agent would miss the rules past that point.
+    # A section that leaves the body has to arrive whole in the file that the body names in its place.
+    core = codex_build / "antigravity/skills/evermatter"
+    shipped = codex_build / "grok/skills/evermatter"
+    text = (core / "SKILL.md").read_text()
+    assert len(text.split("\n---\n", 1)[1].strip().encode()) <= 24_000
+    whole, body = _sections((shipped / "SKILL.md").read_text()), _sections(text)
+    assert list(body) == list(whole)
+    moved = {}
+    for heading, section in whole.items():
+        if body[heading] == section:
+            continue
+        name = re.match(r"Read `references/([\w-]+\.md)` (?:when|before) ", body[heading])[1]
+        moved[name] = (core / "references" / name).read_text()
+        assert moved[name] == f"# {heading}\n\n{section.replace('](references/', '](')}\n"
+    assert moved.keys().isdisjoint(path.name for path in (shipped / "references").iterdir())
+    # What every turn needs stays in the body.
+    assert {"Loading the tools", "Portable operating rules", "Recall loop"} <= {
+        heading for heading, section in whole.items() if body[heading] == section
+    }
+    for folder, page in ((core, text), *((core / "references", page) for page in moved.values())):
+        for link in re.findall(r"\]\(([\w./-]+\.md)", page):
+            assert (folder / link).is_file(), link
+    # Nothing else in the edition's skills differs from the other editions.
+    files = {path.relative_to(core.parent) for path in core.parent.rglob("*") if path.is_file()}
+    for relative in files - {Path("evermatter/SKILL.md"), *(Path("evermatter/references", name) for name in moved)}:
+        assert (core.parent / relative).read_bytes() == (shipped.parent / relative).read_bytes(), relative
+
+
+def test_antigravity_build_refuses_a_skill_body_past_the_client_limit(tmp_path: Path) -> None:
+    skill = tmp_path / "long/SKILL.md"
+    skill.parent.mkdir()
+    # Counted as `agy plugin validate` counts: bytes, without the front matter and the blank lines around the body.
+    skill.write_text("---\nname: long\n---\n\n" + "\u00e9" * 12_000 + "\n", encoding="utf-8")
+    cloud_plugins._validate_antigravity_skill_bodies(tmp_path)
+    skill.write_text("---\nname: long\n---\n\n" + "\u00e9" * 12_000 + "x\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="long has a body of 24001 bytes"):
+        cloud_plugins._validate_antigravity_skill_bodies(tmp_path)
+
+
 def test_antigravity_readme_names_versions_and_what_to_remove_first(codex_build: Path) -> None:
     readme = (codex_build / "antigravity/README.md").read_text()
     version = json.loads((codex_build / "antigravity/plugin.json").read_text())["version"]
