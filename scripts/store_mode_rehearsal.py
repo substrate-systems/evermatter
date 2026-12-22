@@ -337,6 +337,8 @@ def child_env(
         if vectors.model is not None:
             env["EVERMATTER_RECALL_MODEL"] = vectors.model
             env["EVERMATTER_EMBED_BACKEND"] = "torch"
+            # For the offline step alone: a serving process hides every GPU from itself.
+            env["EVERMATTER_EMBED_DEVICE"] = "gpu"
     return env
 
 
@@ -2360,6 +2362,22 @@ prepared = relation_review.lifecycle_prepared_path(vault, identity).relative_to(
 print(json.dumps([[str(connection.store_path(vault)), str(index_paths.sidecar_path(vault, nonblocking=True))], prepared]))
 """
 
+#: Fill the copy's vectors with the product's own drain, before anything serves the copy. A backup
+#: holds no vectors, and a serving process would embed a large vault one text at a time.
+_SEED_VECTORS_CHILD = _BOUND_COPY + """
+import json
+from evermatter.vault_store import vectors
+vault, turns, embedded = Path(sys.argv[1]), 0, 0
+while True:
+    report = vectors.drain(vault, pages=256)
+    if report.blocked is not None:
+        raise RuntimeError(f"the vector backend is blocked: {report.blocked}")
+    turns, embedded = turns + 1, embedded + int(report.embedded)
+    if not report.more:
+        break
+print(json.dumps({"turns": turns, "embedded": embedded}))
+"""
+
 _VECTORS_CHILD = _BOUND_COPY + """
 import json, sqlite3
 from contextlib import closing
@@ -3752,6 +3770,9 @@ class Acceptance(Rehearsal):
                 "embeddable_pages": self.report["vectors_at_start"]["embeddable_pages"],
             }
         if args.embeddings:
+            if args.embed_model:
+                with self.step("fill the vectors offline", fatal=True) as entry:
+                    entry["detail"] = rig.child(_SEED_VECTORS_CHILD, timeout=args.embed_bound)
             # First of all served sessions: any earlier one would embed pages in the background,
             # and this step would time only what it left over.
             with self.step("store mode: the vector drain catches up", fatal=True) as entry:
