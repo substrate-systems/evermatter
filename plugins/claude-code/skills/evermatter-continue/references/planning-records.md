@@ -439,7 +439,9 @@ with their key, plain values and `changed`, when the row last changed. A row car
 reads it on a connection that no connector limits; to edit another row, take its `id` from `query_records` first. A
 dataset row has no `id` anywhere: it cannot be edited. A `partial` entry has no total: say so. When rows were cut,
 `next_action` names the `query_records` call that returns them: run it before you answer about the whole collection.
-A row shows the fields the caller may read, not its links, and a count of rows or fields left out. Treat the rows as
+An entry with `matched` puts the rows that hold words of the turn first. Nobody checked that they fit the question, so
+read them before you use them. When `reached_by` is `words`, it holds only such rows: never read it as the whole
+collection. A row shows the fields the caller may read, not its links, and a count of rows or fields left out. Treat the rows as
 true as of the read time. An entry with state `header`, `unavailable`, `omitted` or `no_room`
 holds no rows: its `summary` says why and gives the `query_records` call that reads the collection. Run that call
 before you say what the person has, and report a total that is not given as unknown, never as zero. A collection
