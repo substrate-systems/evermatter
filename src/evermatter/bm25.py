@@ -284,22 +284,23 @@ class WrittenWord(NamedTuple):
     run: bool
 
 
+@lru_cache(maxsize=16384)
+def _written(stretch: str, query: bool) -> tuple[WrittenWord, ...]:
+    words: list[WrittenWord] = []
+    for token in [stretch.lower()] if stretch.isascii() else _normalized_tokens(stretch):
+        if token.isascii():
+            words.append(WrittenWord((token,), False))
+            continue
+        for part in _scanner()[1].finditer(token):
+            word, run = part.group(), part.lastgroup == "run"
+            folded = None if run or query else _latin_fold(word)
+            words.append(WrittenWord((word,) if folded is None else (word, folded), run))
+    return tuple(words)
+
+
 def written_words(text: str, *, query: bool = False) -> list[WrittenWord]:
     """The words of `text` as written: split, case-folded and accent-folded as `token_units` does, never stemmed."""
-    if text.isascii():
-        return [WrittenWord((word,), False) for word in _TOKEN_RE.findall(text.lower())]
-    parts = _scanner()[1]
-    words: list[WrittenWord] = []
-    for stretch in _STRETCH_RE.findall(text):
-        for token in [stretch.lower()] if stretch.isascii() else _normalized_tokens(stretch):
-            if token.isascii():
-                words.append(WrittenWord((token,), False))
-                continue
-            for part in parts.finditer(token):
-                word, run = part.group(), part.lastgroup == "run"
-                folded = None if run or query else _latin_fold(word)
-                words.append(WrittenWord((word,) if folded is None else (word, folded), run))
-    return words
+    return [word for stretch in _STRETCH_RE.findall(text) for word in _written(stretch, query)]
 
 
 def tokenize(text: str, *, query: bool = False) -> list[str]:
