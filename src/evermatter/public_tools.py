@@ -24,7 +24,7 @@ from pydantic_core import PydanticCustomError
 
 from . import prominence, sensitivity_classes, serving_vault, vault_skills
 from .context_refs import parse_ref
-from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS
+from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS, recap_items
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
 from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
@@ -1006,13 +1006,8 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
     return "preserve_evidence", _leaf_call(wire, "options", ctx, "preserve_evidence", "save_evidence", leaf)
 
 
-def _one_line_as_list(value: Any) -> Any:
-    """One recap line sent bare is the one-item list it plainly means; anything else is left to the list check."""
-    return [value] if isinstance(value, str) else value
-
-
-#: A recap section: one line per item, and a lone line sent as text is that one line.
-RecapLines = Annotated[list[str], BeforeValidator(_one_line_as_list)]
+#: A recap section: one line per item. Text that plainly holds its items is taken as them.
+RecapLines = Annotated[list[str], BeforeValidator(recap_items)]
 
 
 class SaveEpisode(Wire):

@@ -560,3 +560,26 @@ def test_a_recap_sent_one_line_as_text_instead_of_a_list_is_saved_as_that_line(t
     recap = "\n".join(path.read_text(encoding="utf-8") for path in (vault / "Knowledge Base").rglob("*.md"))
     for line in ("- Raise the north bed first.", "- Which soil mix to buy.", "- The north bed floods."):
         assert line in recap
+
+
+def test_a_recap_section_sent_as_the_text_of_a_list_is_saved_as_its_items(tmp_path: Path, monkeypatch) -> None:
+    """Defect: a section sent as the JSON text or the Markdown text of a list was saved as one garbled line. Its items
+    are saved; text of several lines that is no list, or of a list that is no JSON, can mean one item or several, so it
+    is refused."""
+    vault, call = _serve(tmp_path, monkeypatch)
+
+    saved = call("save_episode", {
+        "summary": "Planned the garden beds.", "subject": "garden beds",
+        "worked_on": "- Measured the plot.\n- Drew the beds.", "decided": '["Raise the north bed.", "Buy soil."]',
+        "open": "- Which soil mix to buy.", "said": "2026. was a dry year.",
+    })
+    unclear = [call("save_episode", {"summary": "Planned the paths.", "subject": "garden paths", "decided": decided})
+               for decided in ("Lay the gravel\nUse the old stones", "['Lay the gravel', 'Use the old stones']")]
+
+    assert "error" not in saved, saved
+    recap = "\n".join(path.read_text(encoding="utf-8") for path in (vault / "Knowledge Base").rglob("*.md"))
+    lines = recap.splitlines()
+    for item in ("Measured the plot.", "Drew the beds.", "Raise the north bed.", "Buy soil.",
+                 "Which soil mix to buy.", "2026. was a dry year."):
+        assert f"- {item}" in lines, item
+    assert all("error" in reply for reply in unclear) and "Lay the gravel" not in recap
