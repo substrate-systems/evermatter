@@ -683,6 +683,10 @@ class ReferrerProof:
     #: returns the text to rewrite from: an undo puts a link's recorded form back there, so an
     #: append-only page's write and its proof cover the restored form.
     restore_link_forms: Callable[[str, str], str] | None = None
+    #: Called first with a page outside the append-only trees and its read text; returns the exact
+    #: bytes to write as they are, with no link or mention rewrite, or None. An undo puts a page
+    #: back to the full previous bytes its move recorded while the page holds what the move wrote.
+    exact_text: Callable[[str, str], str | None] | None = None
 
 
 #: The outcome a move preview gives each referrer; the command-surface specification fixes the set.
@@ -727,12 +731,13 @@ def plan_inbound_rewrites(
     read_text: Callable[[Path, Path], tuple[str, PathGuard]] | None = None,
     restore_link_forms: Callable[[str, str], str] | None = None,
     pointer_record_revert: bool = True,
+    exact_text: Callable[[str, str], str | None] | None = None,
 ) -> list[InboundRewrite]:
     return list(iter_inbound_rewrites(
         vault_root, old_rel, new_rel, inbound, moved_text=moved_text, named_in=named_in,
         paired=paired, undo=undo, check=check, resolver_factory=resolver_factory,
         read_text=read_text, restore_link_forms=restore_link_forms,
-        pointer_record_revert=pointer_record_revert,
+        pointer_record_revert=pointer_record_revert, exact_text=exact_text,
     ))
 
 
@@ -751,6 +756,7 @@ def iter_inbound_rewrites(
     read_text: Callable[[Path, Path], tuple[str, PathGuard]] | None = None,
     restore_link_forms: Callable[[str, str], str] | None = None,
     pointer_record_revert: bool = True,
+    exact_text: Callable[[str, str], str | None] | None = None,
 ) -> Iterator[InboundRewrite]:
     """Rewrite each page `inbound` or `named_in` names, in path order, without writing it.
 
@@ -826,6 +832,11 @@ def iter_inbound_rewrites(
         if len(withheld) == len(targets):
             yield InboundRewrite(rel, abs_file, in_append_only_tree(rel), 0, text, guard, kept=True)
             continue
+        if exact_text is not None and in_append_only_tree(rel) is None:
+            exact = exact_text(rel, text)
+            if exact is not None:
+                yield InboundRewrite(rel, abs_file, None, int(exact != text), exact, guard)
+                continue
         new_text, n_changed = text, 0
         if restore_link_forms is not None:
             new_text = restore_link_forms(rel, text)
@@ -1898,6 +1909,7 @@ def _move_file_local(
             restore_link_forms=(
                 _referrer_proof.restore_link_forms if _referrer_proof is not None else None
             ),
+            exact_text=_referrer_proof.exact_text if _referrer_proof is not None else None,
             pointer_record_revert=pointer_record_revert,
         ) if inbound or named_in else []
         if _referrer_proof is not None:

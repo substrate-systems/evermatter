@@ -77,7 +77,7 @@ PREVIEW_ACTIONS: Final[frozenset[str]] = frozenset({"preview"})
 #: The actions whose caller repeats the identical call until the answer stops asking for it. A
 #: repeat of one runs the next steps, so the writer lease must not replay the last reply for it.
 # nosemgrep: ep-word-set -- members of the closed curation action enum above, decided per action's code.
-CONTINUING_ACTIONS: Final[frozenset[str]] = frozenset({"resume", "relocate"})
+CONTINUING_ACTIONS: Final[frozenset[str]] = frozenset({"resume", "relocate", "propose-compensation"})
 #: What a caller is told when the outcome of such a call is not confirmed
 #: (`MUTATION_ACKNOWLEDGEMENT_PENDING`). The caller cannot present a replay identity, because each
 #: call carries its own request id, and the same call made again is what goes on from what the
@@ -574,21 +574,79 @@ def _step_boundary(vault_root: Path, operation: str) -> Iterator[None]:
     """Hold the vault mutation boundary for one canonical seam, or join this thread's hold.
 
     A nested guard re-enters the lock but advances the commit generation again, so a seam
-    reached under an outer hold takes none.
+    reached under an outer hold takes none. Under a call that answers by its caller's deadline
+    (`_answering_by`), the wait for the boundary ends there, refused as busy.
     """
+    import time
+
     from . import writer_lease
 
     manager = writer_lease.active_manager()
     if manager.holds_mutation_boundary(vault_root):
         yield
         return
+    answer_by = _ANSWER_BY.get()
     with manager.mutation_guard(
         vault_root,
         request_id=writer_lease.active_mutation_request_id(),
         operation=operation,
         holder_kind="command",
+        **(
+            {}
+            if answer_by is None
+            else {"acquire_seconds": max(0.0, answer_by - time.monotonic())}
+        ),
     ):
         yield
+
+
+#: When the caller of the curation call under way stops waiting for its answer, on the monotonic
+#: clock (`_answering_by`); None outside such a call.
+_ANSWER_BY: ContextVar[float | None] = ContextVar("curation_answer_by", default=None)
+
+
+@contextmanager
+def _answering_by(root: Path, entry: float) -> Iterator[float]:
+    """Bound a curation call that started at `entry` by the deadline its caller waits on.
+
+    The deadline is the collection store's acknowledgement deadline
+    (`writer_lease.acknowledgement_budget_deadline`), from the call's entry and its request's
+    budget (`_call_budget`), as `relocate` stops against it (D8). For a caller that stops
+    waiting there (`_caller_stops_waiting`), the call starts no step that it cannot finish by
+    then, and each of its waits for the boundary ends there (`_step_boundary`), so it never runs
+    on after its caller stopped waiting. A direct caller receives its answer however late: its
+    call runs its first step and waits as long as the boundary asks, and stops starting further
+    steps by the same deadline, as the budget rule before it did, so even a budget shorter than
+    the delivery reserve moves a run on by one step per call.
+    """
+    from . import writer_lease
+
+    deadline = writer_lease.acknowledgement_budget_deadline(entry, _call_budget())
+    outer = _ANSWER_BY.get()
+    if outer is None and not _caller_stops_waiting(root):
+        yield deadline
+        return
+    token = _ANSWER_BY.set(deadline if outer is None else min(outer, deadline))
+    try:
+        yield _ANSWER_BY.get() or deadline
+    finally:
+        _ANSWER_BY.reset(token)
+
+
+def _late_busy(error: Exception, answer_by: float) -> bool:
+    """Whether a busy refusal came from a wait that ran to the call's deadline (`_step_boundary`)."""
+    import time
+
+    return getattr(error, "code", None) in _BUSY_CODES and time.monotonic() >= answer_by
+
+
+def _retry_seconds(error: Exception | None) -> int:
+    """The seconds a busy refusal asks its caller to wait, else none."""
+    details = getattr(error, "details", None)
+    wait = details.get("retry_after_ms") if isinstance(details, Mapping) else None
+    if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0:
+        return max(1, -(-int(wait) // 1000))
+    return 0
 
 
 def continues_when_repeated(command_name: str, arguments: Mapping[str, Any]) -> bool:
@@ -608,10 +666,12 @@ def progress_is_kept(vault_root: Path, command_name: str, arguments: Mapping[str
     `resume` goes on from the steps a run has committed. `relocate` keeps a preparation and a
     result for a caller whose ceiling can be read (`relocate.reader_key`) and nothing for another,
     which prepares to the seal in one call; that caller is not promised progress.
+    `propose-compensation` keeps what it derived and prepared under the same key (`_KEPT_UNDO`),
+    and the same call made after its seal finds the plan it sealed (`_sealed_run`).
     """
     if not continues_when_repeated(command_name, arguments):
         return False
-    if arguments["curation_action"] != "relocate":
+    if arguments["curation_action"] == "resume":
         return True
     from . import relocate
 
@@ -2290,15 +2350,17 @@ def _takes_pointer_route(vault_root: Path, args: Mapping[str, Any]) -> bool:
 
 
 def _referrer_visibility(vault_root: Path) -> Callable[[str], bool]:
-    """The linking pages a move step sees: those the caller's connector ceiling shows it.
+    """The linking pages a move step sees: those the caller's view shows it.
 
-    A page the ceiling withholds is neither counted nor rewritten, as the move leaf treats it for a
-    limited mover, so a limited caller never learns of it.
+    It filters every restricted caller, as the closing link rewrite did (`MoverView.scope`): a
+    plan lists each page it rewrites and its approval names them, so a page outside the caller's
+    view is never read, counted, rewritten or named, and its old link resolves through the moved
+    page's lineage. A caller never learns of such a page, and is never refused because of it.
     """
     from . import move_file as move_module
 
-    view = move_module.mover_view(vault_root)
-    return view.visible if view.limited else (lambda _path: True)
+    scope = move_module.mover_view(vault_root).scope
+    return scope if scope is not None else (lambda _path: True)
 
 
 def _prepare_links_move(
@@ -3139,6 +3201,10 @@ class Preparation:
     the exact bytes it leaves, which later steps of the plan read. `steps` and `registry_ids`
     are plain JSON, so a caller can keep them between calls. `this_call` and `slowest` count only
     the steps this object prepared itself.
+
+    `live` is what `_prepare_manifest` built from those steps, held in this process only: a caller
+    that keeps this object itself between calls goes on from it, so it keeps the steps whose
+    preparation leaves state outside their item too (`_UNKEPT_STEP_KINDS`).
     """
 
     steps: list[dict[str, Any]] = field(default_factory=list)
@@ -3146,6 +3212,7 @@ class Preparation:
     registry_ids: dict[str, str] = field(default_factory=dict)
     this_call: int = 0
     slowest: float = 0.0
+    live: _ManifestState | None = None
 
     def keep_opening(
         self, steps: Sequence[Mapping[str, Any]], registry_ids: Mapping[str, str]
@@ -3161,11 +3228,37 @@ class Preparation:
         kept = 0
         # The kept steps may outnumber the new plan's, or fall short of it.
         for step, done in zip(steps, self.steps, strict=False):
-            if done["digest"] != _step_digest(step) or step["kind"] in _UNKEPT_STEP_KINDS:
+            if done["digest"] != _step_digest(step):
                 break
             kept += 1
+        if self.live is None or self.live.count != kept or kept != len(self.steps):
+            # Without the state built from exactly these steps, a step that leaves state outside
+            # its item is prepared again, and every step after it.
+            self.live = None
+            kept = next(
+                (
+                    ordinal
+                    for ordinal, step in enumerate(steps[:kept])
+                    if step["kind"] in _UNKEPT_STEP_KINDS
+                ),
+                kept,
+            )
         del self.steps[kept:]
         self.registry_ids = dict(registry_ids)
+
+
+@dataclass
+class _ManifestState:
+    """What `_prepare_manifest` built from the first `count` steps of a plan (`Preparation.live`)."""
+
+    count: int
+    manifest: list[dict[str, Any]]
+    created: list[tuple[str, str | None]]
+    superseded: list[tuple[str, str | None]]
+    written: set[str]
+    chained: set[str]
+    projection: Any
+    chain: _Chain
 
 
 class PreparationPaused(Exception):
@@ -3210,15 +3303,18 @@ def _prepare_manifest(
     from . import duplicate_fold
     from . import find as find_module
 
-    manifest: list[dict[str, Any]] = []
-    created: list[tuple[str, str | None]] = []
-    superseded: list[tuple[str, str | None]] = []
-    written: set[str] = set()
+    done = list(preparation.steps) if preparation is not None else []
+    live = preparation.live if preparation is not None else None
+    resumed = live is not None and live.count == len(done) > 0
+    manifest: list[dict[str, Any]] = live.manifest if resumed else []
+    created: list[tuple[str, str | None]] = live.created if resumed else []
+    superseded: list[tuple[str, str | None]] = live.superseded if resumed else []
+    written: set[str] = live.written if resumed else set()
     # The pages that earlier duplicate folds of this plan rewrite: a later fold of the same canonical
     # page reads them through `projection`, which proves each one's whole chain of hashes.
-    chained: set[str] = set()
-    projection = duplicate_fold.Projection()
-    chain = _Chain()
+    chained: set[str] = live.chained if resumed else set()
+    projection = live.projection if resumed else duplicate_fold.Projection()
+    chain = live.chain if resumed else _Chain()
 
     def record(step: Mapping[str, Any], item: dict[str, Any], exact: Mapping[str, str]) -> None:
         """Add a prepared step to the manifest and to what the later steps read."""
@@ -3255,9 +3351,9 @@ def _prepare_manifest(
                 (str(item["path"]), resolve_display_title(fields, body, str(item["path"])))
             )
 
-    done = list(preparation.steps) if preparation is not None else []
-    for step, kept in zip(steps, done, strict=False):  # `done` holds a prefix of `steps`
-        record(step, kept["item"], kept["exact"])
+    if not resumed:
+        for step, kept in zip(steps, done, strict=False):  # `done` holds a prefix of `steps`
+            record(step, kept["item"], kept["exact"])
     for ordinal, step in enumerate(steps):
         if ordinal < len(done):
             continue
@@ -3268,6 +3364,9 @@ def _prepare_manifest(
             and stop(preparation.slowest)
         ):
             raise PreparationPaused
+        if preparation is not None:
+            # A step that refuses can leave the state half changed: a later call builds it again.
+            preparation.live = None
         args = step["args"]
         retired = _planned_link_targets(vault_root, args, superseded)
         if retired:
@@ -3331,6 +3430,10 @@ def _prepare_manifest(
             preparation.this_call += 1
             elapsed = _phase_seconds("relocate_step", started, ordinal=ordinal)
             preparation.slowest = max(preparation.slowest, elapsed)
+            preparation.live = _ManifestState(
+                len(preparation.steps), manifest, created, superseded, written, chained,
+                projection, chain,
+            )
     duplicate_fold.seal_chains(manifest, projection)
     if duplicate_fold.sealed_size(manifest) > duplicate_fold.MANIFEST_BUDGET:
         raise _error(
@@ -6075,7 +6178,9 @@ def _finish_links(
     hashes: dict[str, str] = {}
     left: list[str] = []
     rows = {str(row["path"]): row for row in intent["pages"]}
-    found = relocation_step.inbound_paths(root, old) or set()
+    # A page the caller cannot see is not one its move rewrites, as the leaf left it out.
+    visible = _referrer_visibility(root)
+    found = {path for path in relocation_step.inbound_paths(root, old) or () if visible(path)}
     for path in sorted((set(rows) | found) - {old, new}):
         row = rows.get(path)
         if row is None and in_append_only_tree(path) is not None:
@@ -6470,74 +6575,37 @@ def _pending_since(state: Mapping[str, Any], step_id: str) -> tuple[float, Mappi
     return (dt.datetime.now(dt.UTC) - first).total_seconds(), latest
 
 
-def _census_stop(
-    root: Path, binding: Mapping[str, Any], planned: Any, error: Any
-) -> tuple[str, str, str, Sequence[str], str | None]:
+def _census_stop(root: Path, error: Any) -> tuple[str, str, str, Sequence[str], str | None]:
     """How a step stops when the leaf's vault-wide census refuses (`finish`'s arguments).
 
     The leaf reads every page of the vault before it writes, and refuses every write while one
-    of them cannot be read safely. A page that this step writes refuses the step, as the step's own
-    read of it would. Any other page, or a refusal that names none, pauses the step: it is
-    `pending` with `repair` until someone repairs that page, and never counts toward the limit.
-    Its reason says what to repair; it names the page, and the census's own words, only to a
-    caller that can see that page.
+    of them cannot be read safely, so refusing the step would buy nothing: the next step meets the
+    same refusal. The step pauses instead, whichever page it is, the moved page and its linking
+    pages included: it is `pending` with `repair` until someone repairs that page, and the pause
+    never counts toward the limit. Its reason says what to repair. It names the page, and the
+    census's own words, only to a caller that can see that page.
     """
     from . import move_file as move_module
     from . import relocation_step
 
     named = error.page
-    visible = _referrer_visibility(root)
-    own = str(binding["path"])
-    touched = {own}
-    if _links_move(binding):
-        # A linking page that the caller cannot see is not one its move writes (`MoverView`).
-        old, new = _links_move_ends(binding)
-        own = old
-        # The sealed linking pages too: the inbound read skips a page that it cannot read.
-        sealed = {str(row["path"]) for row in binding["prepared"].get("linking") or ()}
-        linking = sealed | (relocation_step.inbound_paths(root, old) or set())
-        touched |= {old, new, *planned.pages, *planned.linking, *filter(visible, linking)}
+    code = str(error.code)
+    hidden = (relocation_step.PENDING, code, relocation_step.HIDDEN_REPAIR, (), "")
+    if named is None:
+        # A refusal that names no page may still name one in its reason, so only a caller that
+        # sees the whole vault reads it.
+        if move_module.mover_view(root).restricted:
+            return hidden
+        return relocation_step.PENDING, code, f"Repair the vault: {error.reason}", (), ""
+    if not _referrer_visibility(root)(named):
+        return hidden
     if isinstance(error.__cause__, UnicodeDecodeError):
-        cause = "it is not UTF-8 text"
+        cause = relocation_step.NOT_TEXT
     elif error.code == "IDENTITY_CENSUS_UNSAFE_ENTRY":
         cause = "it is a filesystem link, not a plain file or folder"
     else:
         cause = f"the vault cannot read it safely ({error.reason})"
-    code = str(error.code)
-    hidden = (
-        relocation_step.PENDING,
-        code,
-        "Repair a page that this connection cannot see, which the vault cannot read safely; "
-        "a connection that can see the whole vault names it",
-        (),
-        "",
-    )
-    if named is None:
-        # A refusal that names no page may still name one in its reason, so only a caller that
-        # sees the whole vault reads it.
-        if move_module.mover_view(root).limited:
-            return hidden
-        return relocation_step.PENDING, code, f"Repair the vault: {error.reason}", (), ""
-    if named in touched:
-        if named == own:
-            return (
-                relocation_step.REFUSED_KEPT,
-                "RELOCATE_PAGE_UNREADABLE",
-                f"{named} cannot be read safely: {cause}; repair it, then relocate it again",
-                (),
-                None,
-            )
-        return (
-            relocation_step.REFUSED_KEPT,
-            "RELOCATE_LINKER_UNREADABLE",
-            f"the linking page {named} cannot be read safely: {cause}; repair or move that page, "
-            "then relocate this page again",
-            (),
-            None,
-        )
-    if not visible(named):
-        return hidden
-    return relocation_step.PENDING, code, f"Repair {named}: {cause}", (), named
+    return relocation_step.PENDING, code, relocation_step.repair_reason(named, cause), (), named
 
 
 def _field_bound_binding(
@@ -6564,11 +6632,9 @@ def _field_bound_binding(
             "RELOCATE_FIELD_CHANGED", f"{path} is gone, so its field {bound['field']} is left as it is"
         ) from None
     except (UnicodeDecodeError, PathGuardError):
-        raise relocation_step.StepRefused(
-            "RELOCATE_LINKER_UNREADABLE",
-            f"{path} cannot be read as text or fails its path guard; repair it, then correct its "
-            f"field {bound['field']} by hand",
-        ) from None
+        # Repairable, so the step pauses until the repair rather than giving up its correction.
+        relocation_step.unreadable(reads, [path])
+        raise
     current = relocation_step.field_states(text, [bound["field"]])[bound["field"]]
     if current != {"present": bound["present"], "value": bound["value"]}:
         raise relocation_step.StepRefused(
@@ -6615,6 +6681,12 @@ def _links_move_call(
     recorded: dict[str, list[Mapping[str, Any]]] = {
         str(row["path"]): list(row["regions"]) for row in (material or {}).get("pages") or ()
     }
+    # The pages whose regions do not rebuild their previous bytes: the record keeps those bytes.
+    exact: dict[str, Mapping[str, Any]] = {
+        str(row["path"]): row
+        for row in (material or {}).get("pages") or ()
+        if isinstance(row.get("before_text"), str) and not row.get("append_only")
+    }
     call = (
         _unmove_links_call(vault_root, material)
         if material is not None
@@ -6649,7 +6721,19 @@ def _links_move_call(
     def stage(name: str) -> None:
         _fault_barrier(f"move-{name}")
 
+    def exact_text(rel: str, text: str) -> str | None:
+        # A page that still holds what the move wrote gets its previous bytes back exactly.
+        row = exact.get(rel)
+        if row is None or text_content_hash(text) != row.get("after_hash"):
+            return None
+        return str(row["before_text"])
+
     def restore_link_forms(rel: str, text: str) -> str:
+        if rel in exact:
+            # Someone changed the page since the move, and its regions would put a link form back
+            # in the wrong place: only the backward link rewrite runs, and the page is reported.
+            planned.unrestored.append(rel)
+            return text
         restored, _done, missed = relocation_step.restore(text, recorded.get(rel, ()))
         if missed:
             planned.unrestored.append(rel)
@@ -6664,6 +6748,7 @@ def _links_move_call(
         read_text=reads.read,
         before_commit=before_commit,
         restore_link_forms=restore_link_forms if undo else None,
+        exact_text=exact_text if undo else None,
     )
     result = move_module.move_file(vault_root, **call, _referrer_proof=proof, _stage=stage)
     return result.as_dict()
@@ -6816,6 +6901,7 @@ def _execute_checked_step(
         parent_compensation_plan_id=plan_identity if compensation else None,
     )
     reads = relocation_step.Reads(root)
+    visible = _referrer_visibility(root)
     guard_failures = 0
     while True:
         planned = relocation_step.Planned()
@@ -6860,7 +6946,7 @@ def _execute_checked_step(
         except relocation_step.StepPending as hold:
             if links:
                 _void_links_intent(vault_root, store, run_identity, operation_identity)
-            return finish(relocation_step.PENDING, hold.code, hold.reason)
+            return finish(relocation_step.PENDING, hold.code, hold.reason, repair=hold.repair)
         except Exception as error:
             if (pending is not None and pending.consumed) or evidence_path.exists():
                 # The batch committed the witness: the step committed, whatever raised after it.
@@ -6896,18 +6982,34 @@ def _execute_checked_step(
                         "path; resume decides where it stands",
                     ) from error
             code = getattr(error, "code", None)
+            # A census refusal, a busy vault and a retryable fault are what they are whatever else
+            # the step saw, so they are decided first; none of them is a guard failure.
+            if isinstance(error, activation_manifest.ActivationManifestError):
+                return finish(*_census_stop(root, error))
+            busy = code in _BUSY_CODES
+            if not busy and _retryable_failure(error):
+                return finish(
+                    relocation_step.PENDING,
+                    str(code or "CURATION_RETRYABLE_FAILURE"),
+                    str(getattr(error, "reason", None) or error),
+                )
             stale = set(reads.failed())
             if isinstance(error, relocation_step.GuardFailed) and error.args:
                 stale.add(str(error.args[0]))
-            if links and not stale and planned.linking:
+            # The move's commit refuses when its page changed or a page started linking it (a
+            # store-mode commit binds its linking set and names no page). The pages that link it
+            # now, as the caller sees them, say which page to read again.
+            relinked = links and not busy and code == "SOURCE_CHANGED"
+            if relinked and not stale:
                 now_linking = relocation_step.inbound_paths(root, _links_move_ends(binding)[0])
-                if now_linking is not None:
-                    stale |= now_linking - planned.linking - set(planned.pages)
+                stale |= {
+                    path for path in now_linking or () if visible(path)
+                } - planned.linking - set(planned.pages)
             if not links and not stale and code in _FIELD_EDIT_STALE_CODES:
                 stale.add(str(binding["path"]))
-            if stale:
+            if not busy and (stale or relinked):
                 guard_failures += 1
-                if guard_failures > relocation_step.GUARD_RETRIES:
+                if guard_failures > relocation_step.GUARD_RETRIES and stale:
                     return finish(
                         relocation_step.REFUSED_KEPT,
                         "RELOCATE_GUARD_FAILED",
@@ -6916,8 +7018,18 @@ def _execute_checked_step(
                         "and the page stays as it is; relocate it again later",
                         pages=sorted(stale),
                     )
-                reads.forget(stale)
-                continue
+                if guard_failures <= relocation_step.GUARD_RETRIES:
+                    reads.forget(stale)
+                    continue
+                # Only pages this caller cannot see kept starting to link the page: that is other
+                # writers at work, as a busy vault is, so it never counts and never refuses.
+                busy = True
+                error = OpError(
+                    "MUTATION_BUSY",
+                    "other writers kept changing the pages that link this page while the step "
+                    "ran; resume goes on",
+                    details={"status": "retryable", "committed": False},
+                )
             if links and isinstance(error, move_module.MoveFileError) and code in _MOVE_CHECK_CODES:
                 old, new = _links_move_ends(binding)
                 return finish(
@@ -6927,15 +7039,6 @@ def _execute_checked_step(
                     if code == "NOT_FOUND"
                     else f"{new} exists now, so the page stays at {old}; relocate it again to "
                     "choose another name",
-                )
-            if isinstance(error, activation_manifest.ActivationManifestError):
-                return finish(*_census_stop(root, binding, planned, error))
-            busy = code in _BUSY_CODES
-            if not busy and _retryable_failure(error):
-                return finish(
-                    relocation_step.PENDING,
-                    str(code or "CURATION_RETRYABLE_FAILURE"),
-                    str(getattr(error, "reason", None) or error),
                 )
             if isinstance(error, CurationRunBusy):
                 raise
@@ -7587,66 +7690,83 @@ def _advance(
     *,
     store: CurationStore,
     compensation: bool,
+    entry: float | None = None,
 ) -> dict[str, Any]:
-    """Run a run's steps until it ends or this call's budget is spent, under the caller's run claim.
+    """Run a run's steps until it ends or this call's deadline nears, under the caller's run claim.
 
     Each step is one `_execute_next`, which takes the vault boundary at that step's own seams, so
     per-step crash safety, witnesses and receipts are those of a single step. Each step's derived
     fan-out runs when the step ends, as it would at the end of a call, unless the caller already
     holds the boundary (the episode workflow, a revert): there every step joins that one hold, and
     the fan-out runs once at its end, so draining it per step would only lengthen the hold.
-    Between steps the call yields to waiting writers. It stops starting steps once what is left
-    of its budget would not cover its slowest step so far and the delivery reserve, and answers
-    `executing` with its progress; the next `resume` continues. A refusal of the call's first step
-    raises as before. After this call committed steps, every refusal stops the call and is
+    Between steps the call yields to waiting writers. The call answers by the deadline its caller
+    waits on (`_answering_by`): it starts no further step once the time left would not cover its
+    slowest step so far. For a caller that stops waiting there it starts none at all once the
+    deadline has passed, and a wait for the boundary that runs to the deadline answers as a
+    pause, not a refusal. Each such stop answers with the run's
+    progress and `retry_after`; the next `resume` continues. Any other refusal of the call's first
+    step raises as before. After this call committed steps, every refusal stops the call and is
     reported beside them (`_stopped`), because those steps are durable; it never raises
     (`_stopped_phase`).
     """
     import time
 
-    from . import request_budget, writer_lease
+    from . import writer_lease
     from .cli_ops import OpError
 
-    budget = _call_budget()
     manager = writer_lease.active_manager()
     outer_hold = manager.holds_mutation_boundary(vault_root)
     ran = 0
     slowest = 0.0
     stop: Exception | None = None
-    while True:
-        started = time.monotonic()
-        try:
-            # The next step reads the corpus that this step's fan-out tells the registries about.
-            with nullcontext() if outer_hold else writer_lease.fanout_per_commit():
-                result = _execute_next(
-                    vault_root, run_identity, plan_identity, store=store, compensation=compensation
-                )
-        except (CurationError, OpError) as error:
-            # A refusal, or a busy vault at a self-guarded leaf's own guard or a step's settle hold.
-            _phase_seconds("curation_step_stopped", started)
-            if ran == 0:
-                raise
-            stop = error
-            break
-        if not result.get("mutated"):
-            # Resuming a completed run only reads its result. A step held `pending` wrote nothing,
-            # and the steps this call ran before it stay committed.
-            if ran and result.get("retry_after") is not None:
-                result = {**result, "mutated": True}
-            break
-        slowest = max(slowest, _phase_seconds("curation_step", started))
-        ran += 1
-        if result.get("phase") not in _OPEN_RUN_PHASES:
-            break
-        reserve = slowest + request_budget.DELIVERY_RESERVE_SECONDS
-        if not budget.can_afford(reserve):
-            break
-        manager.yield_to_waiting_writes(
-            vault_root, max_wait=max(0.0, min(30.0, budget.remaining() - reserve))
-        )
-        if not budget.can_afford(reserve):
-            break
+    #: The call stopped for its caller's deadline, before a step or in a wait for the boundary.
+    late = False
+    result: dict[str, Any] | None = None
+    with _answering_by(vault_root, time.monotonic() if entry is None else entry) as answer_by:
+        # A caller that stops waiting at the deadline (`_answering_by`); a direct caller's call
+        # runs its first step whatever the time.
+        stops = _ANSWER_BY.get() is not None
+        while True:
+            if (ran or stops) and time.monotonic() + slowest >= answer_by:
+                # Its caller stops waiting before this step could end: the step waits for the next call.
+                late = True
+                break
+            started = time.monotonic()
+            try:
+                # The next step reads the corpus that this step's fan-out tells the registries about.
+                with nullcontext() if outer_hold else writer_lease.fanout_per_commit():
+                    result = _execute_next(
+                        vault_root, run_identity, plan_identity, store=store, compensation=compensation
+                    )
+            except (CurationError, OpError) as error:
+                # A refusal, or a busy vault at a self-guarded leaf's own guard or a step's settle hold.
+                _phase_seconds("curation_step_stopped", started)
+                late = stops and _late_busy(error, answer_by)
+                if ran == 0 and not late:
+                    raise
+                stop = error
+                break
+            if not result.get("mutated"):
+                # Resuming a completed run only reads its result. A step held `pending` wrote nothing,
+                # and the steps this call ran before it stay committed.
+                if ran and result.get("retry_after") is not None:
+                    result = {**result, "mutated": True}
+                break
+            slowest = max(slowest, _phase_seconds("curation_step", started))
+            ran += 1
+            if result.get("phase") not in _OPEN_RUN_PHASES:
+                break
+            manager.yield_to_waiting_writes(
+                vault_root,
+                max_wait=max(0.0, min(30.0, answer_by - time.monotonic() - slowest)),
+            )
     plan = store.load_plan(run_identity)
+    if result is None:
+        # Stopped before its first step: the run as it stands, which the next call goes on from.
+        result = {
+            **_compensation_phase(store.reconstruct(run_identity), compensation=compensation),
+            "mutated": False,
+        }
     if ran and result.get("phase") not in _OPEN_RUN_PHASES and any(
         step.get("kind") in _RENAME_STEP_KINDS for step in plan["steps"]
     ):
@@ -7660,9 +7780,12 @@ def _advance(
         run = store.reconstruct(run_identity)
         result = {
             **_compensation_phase(_stopped_phase(stop, run), compensation=compensation),
-            "mutated": True,
+            "mutated": bool(ran),
             "stopped": _stopped(stop, result, run, plan),
         }
+    if late and result.get("next_action") == "resume":
+        # Its caller's deadline stopped the call, and `resume` goes on from where it stopped.
+        result = {**result, "retry_after": _retry_seconds(stop)}
     progress = {
         "steps": len(plan["steps"]),
         "committed": len(result.get("committed_steps") or ()),
@@ -7719,6 +7842,9 @@ def _relocation_outcome(
     answer = dict(result)
     phase = answer.get("phase")
     stopped = answer.get("step")
+    if phase == "approved" and answer.get("next_action") == "resume":
+        # Approved, and its call ended before its first step (`_advance`): the run goes on as one under way.
+        phase = "executing"
     if (
         phase in _OPEN_RUN_PHASES
         and isinstance(stopped, Mapping)
@@ -7821,8 +7947,11 @@ def apply(
     expected_plan_fingerprint: str,
     why: str,
 ) -> dict[str, Any]:
+    import time
+
     root = Path(vault_root)
-    with _run_claim(root, run_id):
+    entry = time.monotonic()
+    with _run_claim(root, run_id), _answering_by(root, entry):
         store = CurationStore(root)
         # The approval lands only on the exact plan whose bindings still hold, decided under one hold.
         with _step_boundary(root, "curation_approve"):
@@ -7843,11 +7972,14 @@ def apply(
                 fingerprint=expected_plan_fingerprint,
                 why=why,
             )
-        return _advance(root, run_id, plan_id, store=store, compensation=False)
+        return _advance(root, run_id, plan_id, store=store, compensation=False, entry=entry)
 
 
 def resume(vault_root: Path, *, run_id: str, plan_id: str) -> dict[str, Any]:
+    import time
+
     root = Path(vault_root)
+    entry = time.monotonic()
     with _run_claim(root, run_id):
         store = CurationStore(root)
         forward_identity, _ = store.identities(run_id)
@@ -7863,7 +7995,9 @@ def resume(vault_root: Path, *, run_id: str, plan_id: str) -> dict[str, Any]:
         if approval.get("plan_id") != plan_id:
             raise _error("CURATION_PLAN_IDENTITY_MISMATCH", "resume cannot switch plans")
         _require_ceiling(root, active_store.load_plan(run_id))
-        return _advance(root, run_id, plan_id, store=active_store, compensation=compensation)
+        return _advance(
+            root, run_id, plan_id, store=active_store, compensation=compensation, entry=entry
+        )
 
 
 def status(vault_root: Path, *, run_id: str) -> dict[str, Any]:
@@ -9042,6 +9176,13 @@ def _compensation_args(
                         "path": str(row["path"]),
                         "append_only": bool(row["append_only"]),
                         "regions": list(row["regions"]),
+                        # The page's full previous bytes, where its regions do not rebuild them
+                        # (`relocation_step.intent_pages`), and the bytes the move left.
+                        **(
+                            {"before_text": row["before_text"], "after_hash": row.get("after_hash")}
+                            if isinstance(row.get("before_text"), str)
+                            else {}
+                        ),
                     }
                     for row in record["pages"]
                 ],
@@ -9161,12 +9302,85 @@ def propose_compensation(vault_root: Path, *, run_id: str) -> dict[str, Any]:
 
     It holds the run's claim throughout: a forward step that is between its leaf's commit and its
     receipt would otherwise be missing from the undo.
+
+    A call whose caller stops waiting at a deadline (`_caller_stops_waiting`) answers by it, as
+    `_advance` does: it starts no forward step's derivation and no step's preparation that it
+    cannot finish by then, and does not seal once the deadline has passed, and its wait for the
+    boundary ends there. It then answers with its progress, `retry_after` and the next action
+    `propose-compensation`, and keeps what it derived and prepared in this process
+    (`_KEPT_UNDO`), so the same call made again goes on from it.
     """
+    import time
+
     with _run_claim(Path(vault_root), run_id):
-        return _propose_compensation(Path(vault_root), run_id=run_id)
+        return _propose_compensation(Path(vault_root), run_id=run_id, entry=time.monotonic())
 
 
-def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
+#: What an undo's proposal derived and prepared before its caller's deadline stopped it, by vault,
+#: run and who asks (`relocate.reader_key`, as a kept relocation preparation is keyed, because the
+#: caller's view decides what a step prepares), so that the same call made again by the same caller
+#: goes on from it (`_propose_compensation`). It lives in this process, which serves every call of
+#: a store-mode vault, and holds the prepared pages' bytes, so it is dropped at the seal, at a
+#: refusal and after `_KEPT_UNDO_SECONDS`.
+_KEPT_UNDO: dict[tuple[str, str, str], dict[str, Any]] = {}
+_KEPT_UNDO_LOCK = threading.Lock()
+_KEPT_UNDO_SECONDS: Final[float] = 900.0
+
+
+def _caller_stops_waiting(root: Path) -> bool:
+    """Whether this call's caller stops waiting for it at a deadline.
+
+    An MCP request's connector binds a budget (`request_budget`) and stops listening when it runs
+    out, and a call on the store thread has a caller that waits for its acknowledgement until the
+    store's deadline. A direct call (the CLI, REST, in process) receives its answer however late,
+    as `relocate._ended_late` reads it.
+    """
+    from . import request_budget
+    from .collection_store import runtime as store_runtime
+
+    return request_budget.current() is not None or store_runtime.on_store_thread(root)
+
+
+def _undo_pending(
+    run_id: str,
+    state: Mapping[str, Any],
+    *,
+    committed: int,
+    derived: int,
+    preparation: Preparation,
+    planned: int | None,
+    error: Exception | None,
+) -> dict[str, Any]:
+    """The answer of an undo's proposal that its caller's deadline stopped, led by its progress."""
+    from . import serving_vault
+
+    if planned is None:
+        so_far = f"the undo of {derived} of {committed} committed steps is worked out so far"
+    else:
+        so_far = f"{len(preparation.steps)} of its {planned} steps are prepared so far"
+    lead = f"The undo is still being prepared: {so_far}. Make the same call again to go on"
+    return {
+        "run_id": run_id,
+        "phase": state.get("phase"),
+        "next_action": "propose-compensation",
+        "retry_after": _retry_seconds(error),
+        "mutated": False,
+        "progress": {
+            "committed_steps": committed,
+            "worked_out": derived,
+            "prepared": len(preparation.steps),
+            "this_call": preparation.this_call,
+        },
+        "lead": lead,
+        "user_summary": f"{lead}. {serving_vault.summary_suffix()}",
+    }
+
+
+def _propose_compensation(root: Path, *, run_id: str, entry: float) -> dict[str, Any]:
+    import time
+
+    from .cli_ops import OpError
+
     forward_store = CurationStore(root)
     forward_plan = forward_store.load_plan(run_id)
     forward_identity, _forward_fingerprint = forward_store.identities(run_id)
@@ -9181,129 +9395,225 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
         for receipt in state.get("receipts", [])
         if receipt.get("outcome") in COMMITTED_OUTCOMES
     }
-    steps: list[dict[str, Any]] = []
-    for ordinal in reversed(range(len(forward_plan["steps"]))):
-        forward_step = forward_plan["steps"][ordinal]
-        if forward_step["step_id"] not in committed:
-            continue
-        binding = forward_plan["binding_manifest"][ordinal]
-        receipt = receipts.get(forward_step["step_id"])
-        if receipt is None:
-            raise _error("CURATION_OUTCOME_UNCERTAIN", "committed step receipt is missing")
-        operation_identity = operation_id(
-            forward_identity, ordinal, forward_step["step_id"]
-        )
-        witness = _validate_witness(
-            forward_store._read_json(
-                forward_store.evidence_dir(run_id) / f"{operation_identity}.json"
-            ),
-            run_identity=run_id,
-            plan_identity=forward_identity,
-            ordinal=ordinal,
-            step=forward_step,
-            operation_identity=operation_identity,
-            binding=binding,
-        )
-        if receipt.get("result_digest") != witness["result_digest"]:
-            raise _error(
-                "CURATION_OUTCOME_UNCERTAIN", "forward receipt no longer matches its witness"
-            )
-        intent = None
-        if _checks_at_step_time(binding):
-            # Such a step's undo checks its pages when it runs, so an ordinary save since the step
-            # never refuses the undo (D9). A move's undo reads its intent record.
-            if _links_move(binding):
-                with suppress(CurationError):
-                    intent = forward_store.rename_intent(run_id, operation_identity)
-        else:
-            _verify_live_postcondition(
-                root,
-                witness,
-                accepted={
-                    **_later_states(forward_plan, committed, ordinal),
-                    **(_chained_states(forward_step, binding) or {}),
-                },
-                drift="CURATION_BINDING_STALE",
-            )
-        derived = _compensation_args(
-            root, forward_step, binding, receipt, operation_identity, intent=intent
-        )
-        if derived is None:
-            continue
-        inverse, args = derived
-        steps.append(
-            {
-                "step_id": f"comp-{len(steps):03d}-{forward_step['step_id']}",
-                "kind": inverse,
-                "args": args,
-            }
-        )
-    derived_by = forward_plan.get("derived_by")
-    plan = validate_forward_plan(
-        {
-            "version": 1,
-            "title": f"Compensation for {run_id}",
-            "steps": steps,
-        },
-        # Only this derivation may carry the private inverse of a fold.
-        allow_fold_inverse=True,
-        # The undo of a derived plan has one inverse step per committed forward step.
-        derived=derived_by is not None,
-    )
-    manifest = _prepare_manifest(root, plan["steps"])
-    _require_plan_relocation_history(root, plan)
-    registries = registry_identities(root)
-    from . import relocation_step
+    from . import relocate
 
-    sealed = {
-        **plan,
-        "plan_type": "compensation",
-        "forward_plan_id": forward_identity,
-        "binding_manifest": manifest,
-        "registry_ids": registries,
-        **({"derived_by": derived_by} if derived_by is not None else {}),
-        # The undo checks what its own proposer may write, step by step.
-        **(
-            {"ceiling": relocation_step.ceiling_key(root)}
-            if derived_by == relocation_step.SHAPE
-            else {}
-        ),
-    }
-    identity = plan_id(sealed)
-    store = CompensationStore(root, run_id, identity)
-    fingerprint = plan_fingerprint(
-        {
-            key: value
-            for key, value in sealed.items()
-            if key not in {"binding_manifest", "registry_ids"}
-        },
-        manifest,
-        registries,
-    )
-    projection = {
-        "version": 1,
-        "run_id": run_id,
-        "plan_id": identity,
-        "plan_fingerprint": fingerprint,
-        "forward_plan_id": forward_identity,
-        "phase": "proposed",
-        "active_step": None,
-    }
-    with _step_boundary(root, "curation_compensation_propose_commit"):
-        if _committed_step_ids(forward_store.reconstruct(run_id)) != committed:
-            raise _error(
-                "CURATION_BINDING_STALE",
-                "the forward run committed another step while its undo was prepared; propose again",
+    reader = relocate.reader_key(root)
+    key = (str(root.resolve()), run_id, reader or "")
+    marker = (forward_identity, tuple(sorted(committed)))
+    with _KEPT_UNDO_LOCK:
+        kept = _KEPT_UNDO.pop(key, None) if reader is not None else None
+        for other in [
+            other
+            for other, held in _KEPT_UNDO.items()
+            if time.monotonic() - held["at"] > _KEPT_UNDO_SECONDS
+        ]:
+            del _KEPT_UNDO[other]
+    if kept is not None and (
+        kept["marker"] != marker or time.monotonic() - kept["at"] > _KEPT_UNDO_SECONDS
+    ):
+        # The forward run committed another step since, or it is old: derive afresh.
+        kept = None
+    #: Each committed forward step's inverse kind and arguments, or None where it needs none.
+    derived: dict[str, tuple[str, dict[str, Any]] | None] = dict(kept["derived"]) if kept else {}
+    preparation: Preparation = kept["preparation"] if kept else Preparation()
+    preparation.this_call, preparation.slowest = 0, 0.0
+    planned: int | None = None
+    # A caller whose view cannot be keyed keeps nothing, so it works out the whole undo in one call,
+    # as such a caller's relocation does.
+    stops = reader is not None and _caller_stops_waiting(root)
+    with _answering_by(root, entry) if stops else nullcontext(None) as answer_by:
+
+        def late(cost: float = 0.0) -> bool:
+            return answer_by is not None and time.monotonic() + cost >= answer_by
+
+        def pause(error: Exception | None = None) -> dict[str, Any]:
+            with _KEPT_UNDO_LOCK:
+                _KEPT_UNDO[key] = {
+                    "marker": marker,
+                    "at": time.monotonic(),
+                    "derived": derived,
+                    "preparation": preparation,
+                }
+            return _undo_pending(
+                run_id,
+                state,
+                committed=len(committed),
+                derived=len(derived),
+                preparation=preparation,
+                planned=planned,
+                error=error,
             )
-        blockers = _binding_blockers(root, sealed, plan_registry_identities(root, sealed))
-        if blockers:
-            raise _error(blockers[0]["code"], blockers[0]["reason"])
-        store._create_plan_at(store.plan_path(run_id), sealed)
-        run = _sealed_run(store, run_id, projection)
+
+        slowest = 0.0
+        for ordinal in reversed(range(len(forward_plan["steps"]))):
+            forward_step = forward_plan["steps"][ordinal]
+            if forward_step["step_id"] not in committed or forward_step["step_id"] in derived:
+                continue
+            if late(slowest):
+                return pause()
+            started = time.monotonic()
+            derived[forward_step["step_id"]] = _derived_inverse(
+                root,
+                run_id,
+                forward_store,
+                forward_plan,
+                forward_identity,
+                ordinal,
+                committed,
+                receipts,
+            )
+            slowest = max(slowest, time.monotonic() - started)
+        steps: list[dict[str, Any]] = []
+        for forward_step in reversed(forward_plan["steps"]):
+            found = derived.get(forward_step["step_id"])
+            if found is None:
+                continue
+            inverse, args = found
+            steps.append(
+                {
+                    "step_id": f"comp-{len(steps):03d}-{forward_step['step_id']}",
+                    "kind": inverse,
+                    "args": args,
+                }
+            )
+        derived_by = forward_plan.get("derived_by")
+        plan = validate_forward_plan(
+            {
+                "version": 1,
+                "title": f"Compensation for {run_id}",
+                "steps": steps,
+            },
+            # Only this derivation may carry the private inverse of a fold.
+            allow_fold_inverse=True,
+            # The undo of a derived plan has one inverse step per committed forward step.
+            derived=derived_by is not None,
+        )
+        planned = len(plan["steps"])
+        if late():
+            return pause()
+        if derived_by is not None:
+            # A derived undo prepares in parts, as a derived proposal does (`prepare_proposal`).
+            preparation.keep_opening(plan["steps"], registry_identities(root))
+            try:
+                manifest = _prepare_manifest(
+                    root, plan["steps"], preparation=preparation, stop=late
+                )
+            except PreparationPaused:
+                return pause()
+        else:
+            # A caller-given plan is small, and its undo prepares in one part.
+            manifest = _prepare_manifest(root, plan["steps"])
+        _require_plan_relocation_history(root, plan)
+        registries = registry_identities(root)
+        from . import relocation_step
+
+        sealed = {
+            **plan,
+            "plan_type": "compensation",
+            "forward_plan_id": forward_identity,
+            "binding_manifest": manifest,
+            "registry_ids": registries,
+            **({"derived_by": derived_by} if derived_by is not None else {}),
+            # The undo checks what its own proposer may write, step by step.
+            **(
+                {"ceiling": relocation_step.ceiling_key(root)}
+                if derived_by == relocation_step.SHAPE
+                else {}
+            ),
+        }
+        identity = plan_id(sealed)
+        store = CompensationStore(root, run_id, identity)
+        fingerprint = plan_fingerprint(
+            {
+                key: value
+                for key, value in sealed.items()
+                if key not in {"binding_manifest", "registry_ids"}
+            },
+            manifest,
+            registries,
+        )
+        projection = {
+            "version": 1,
+            "run_id": run_id,
+            "plan_id": identity,
+            "plan_fingerprint": fingerprint,
+            "forward_plan_id": forward_identity,
+            "phase": "proposed",
+            "active_step": None,
+        }
+        if late():
+            return pause()
+        try:
+            with _step_boundary(root, "curation_compensation_propose_commit"):
+                if _committed_step_ids(forward_store.reconstruct(run_id)) != committed:
+                    raise _error(
+                        "CURATION_BINDING_STALE",
+                        "the forward run committed another step while its undo was prepared; "
+                        "propose again",
+                    )
+                blockers = _binding_blockers(root, sealed, plan_registry_identities(root, sealed))
+                if blockers:
+                    raise _error(blockers[0]["code"], blockers[0]["reason"])
+                store._create_plan_at(store.plan_path(run_id), sealed)
+                run = _sealed_run(store, run_id, projection)
+        except (CurationError, OpError) as error:
+            if answer_by is not None and _late_busy(error, answer_by):
+                # The wait for the boundary ran to the deadline: nothing was sealed, and the
+                # prepared plan is kept for the same call made again.
+                return pause(error)
+            raise
     if derived_by is not None:
         # The undo of a derived run is as large as the run: the person approves its summary.
         return {**run, "summary": derived_summary(sealed)}
     return {**run, "plan": sealed}
+
+
+def _derived_inverse(
+    root: Path,
+    run_id: str,
+    forward_store: CurationStore,
+    forward_plan: Mapping[str, Any],
+    forward_identity: str,
+    ordinal: int,
+    committed: set[str],
+    receipts: Mapping[str, Mapping[str, Any]],
+) -> tuple[str, dict[str, Any]] | None:
+    """The inverse kind and arguments of one committed forward step, or None when it needs none."""
+    forward_step = forward_plan["steps"][ordinal]
+    binding = forward_plan["binding_manifest"][ordinal]
+    receipt = receipts.get(forward_step["step_id"])
+    if receipt is None:
+        raise _error("CURATION_OUTCOME_UNCERTAIN", "committed step receipt is missing")
+    operation_identity = operation_id(forward_identity, ordinal, forward_step["step_id"])
+    witness = _validate_witness(
+        forward_store._read_json(forward_store.evidence_dir(run_id) / f"{operation_identity}.json"),
+        run_identity=run_id,
+        plan_identity=forward_identity,
+        ordinal=ordinal,
+        step=forward_step,
+        operation_identity=operation_identity,
+        binding=binding,
+    )
+    if receipt.get("result_digest") != witness["result_digest"]:
+        raise _error("CURATION_OUTCOME_UNCERTAIN", "forward receipt no longer matches its witness")
+    intent = None
+    if _checks_at_step_time(binding):
+        # Such a step's undo checks its pages when it runs, so an ordinary save since the step
+        # never refuses the undo (D9). A move's undo reads its intent record.
+        if _links_move(binding):
+            with suppress(CurationError):
+                intent = forward_store.rename_intent(run_id, operation_identity)
+    else:
+        _verify_live_postcondition(
+            root,
+            witness,
+            accepted={
+                **_later_states(forward_plan, committed, ordinal),
+                **(_chained_states(forward_step, binding) or {}),
+            },
+            drift="CURATION_BINDING_STALE",
+        )
+    return _compensation_args(root, forward_step, binding, receipt, operation_identity, intent=intent)
 
 
 def apply_compensation(
@@ -9314,8 +9624,11 @@ def apply_compensation(
     expected_plan_fingerprint: str,
     why: str,
 ) -> dict[str, Any]:
+    import time
+
     root = Path(vault_root)
-    with _run_claim(root, run_id):
+    entry = time.monotonic()
+    with _run_claim(root, run_id), _answering_by(root, entry):
         store = CompensationStore(root, run_id, plan_id)
         # As in `apply`: the approval lands only on the exact plan whose bindings hold, under one hold.
         with _step_boundary(root, "curation_approve"):
@@ -9336,7 +9649,7 @@ def apply_compensation(
                 why=why,
                 compensation_plan_id=plan_id,
             )
-        return _advance(root, run_id, plan_id, store=store, compensation=True)
+        return _advance(root, run_id, plan_id, store=store, compensation=True, entry=entry)
 
 
 __all__ = [

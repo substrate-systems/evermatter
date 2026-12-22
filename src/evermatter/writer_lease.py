@@ -7536,11 +7536,14 @@ class LeaseManager:
         session_open_admission: bool = False,
         activation_admission: bool = False,
         reuse_operation_grant: bool = False,
+        acquire_seconds: float | None = None,
     ) -> Iterator[VaultMutationCoordinator]:
         """Hold the shared vault mutation boundary and revalidate writer authority.
 
         `reuse_operation_grant` lets a collection-store write keep the grant that its operation's
-        outer guard holds. Every other guard acquires.
+        outer guard holds. Every other guard acquires. `acquire_seconds` caps the wait for the
+        boundary, for a call that stops when its caller stops waiting for it; a save under the
+        answer budget is capped by that budget too, and the shorter cap holds.
 
         A save the write intake can queue refuses at its call's first write guard once the call's
         deadline has passed, with nothing saved, and the intake queues it so its client hears back.
@@ -7564,7 +7567,10 @@ class LeaseManager:
             reuse_operation_grant=reuse_operation_grant,
             advance_generation=True,
             # A save under the answer budget waits for its first take of the boundary no longer than W.
-            acquire_seconds=save_answer.acquire_seconds(),
+            acquire_seconds=min(
+                (cap for cap in (acquire_seconds, save_answer.acquire_seconds()) if cap is not None),
+                default=None,
+            ),
         ) as mutation:
             request_budget.note_commit_started()
             save_answer.note_started()

@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -885,15 +886,16 @@ def test_a_page_elsewhere_that_the_census_cannot_read_pauses_the_run_until_it_is
     assert _broken(vault, pages) == set()
 
 
-def test_an_unreadable_page_that_links_a_moved_page_refuses_that_move_and_the_next_waits(
-    vault: Path,
+def test_an_unreadable_page_that_links_a_moved_page_pauses_the_run_until_it_is_repaired(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A page that links the first moved page is saved as bytes that are not UTF-8 text.
 
-    The first move would write that page, so the move is refused and nothing of it is written.
-    The next move never touches that page, yet the vault refuses every write while it stays as it
-    is, so the run waits for its repair. It catches a move that commits beside a linking page it
-    could not rewrite, and a run that refuses the second move for a page it never touches.
+    The first move would write that page, so it writes nothing yet; the vault refuses every write
+    while that page stays as it is, so refusing the move would buy nothing, and the run pauses
+    for the repair instead. It catches a move that commits beside a linking page it could not
+    rewrite, a move refused for a page that a repair makes readable again, and a pause counted
+    toward the limit that refuses a held step.
     """
     built = _buoy_vault(vault, notes=2)
     pages: list[str] = built["pages"]  # type: ignore[assignment]
@@ -905,18 +907,30 @@ def test_an_unreadable_page_that_links_a_moved_page_refuses_that_move_and_the_ne
     paused = _apply(vault, proposed)
 
     assert paused["phase"] == "executing", paused
-    [row] = paused["refused_steps"]["shown"]
-    assert (row["path"], row["code"]) == (pages[0], "RELOCATE_LINKER_UNREADABLE")
-    assert linking in row["reason"] and "not UTF-8 text" in row["reason"]
-    assert str(paused["user_summary"]).startswith(f"Repair {linking}: it is not UTF-8 text.")
+    assert "refused_steps" not in paused
+    summary = str(paused["user_summary"])
+    assert summary.startswith(f"Repair {linking}: it is not UTF-8 text."), summary
+    assert "resume goes on after the repair; 0 of 2 pages moved so far" in summary
     assert (vault / pages[0]).exists() and (vault / pages[1]).exists()
+
+    since = curation._pending_since
+    monkeypatch.setattr(
+        curation,
+        "_pending_since",
+        lambda state, step_id: None
+        if (found := since(state, step_id)) is None
+        else (found[0] + relocation_step.PENDING_LIMIT_SECONDS, found[1]),
+    )
+    still = _maintain(vault, "resume", run_id=proposed["run_id"], plan_id=proposed["plan_id"])
+    assert still["phase"] == "executing" and "refused_steps" not in still, still
 
     (vault / linking).write_bytes(repaired)
     result = _resume_to_the_end(vault, proposed)
 
     assert result["phase"] == "completed", result
-    assert result["user_summary"].startswith("1 of 2 pages moved, 1 refused.")
-    assert (vault / pages[0]).exists() and not (vault / pages[1]).exists()
+    assert result["user_summary"].startswith("2 of 2 pages moved."), result["user_summary"]
+    assert "refused_steps" not in result
+    assert not (vault / pages[0]).exists() and not (vault / pages[1]).exists()
     assert _broken(vault, pages) == set()
 
 
@@ -1017,7 +1031,10 @@ def test_a_pause_for_a_page_the_caller_cannot_see_never_names_it(
         paused = _approve(vault, proposed)
 
     assert paused["phase"] == "executing", paused
-    assert str(paused["user_summary"]).startswith("Repair a page that this connection cannot see")
+    assert str(paused["user_summary"]).startswith(
+        "A page this connection cannot see needs repair; the vault owner's audit names it. "
+        "The run waits"
+    )
     assert "Tide chart" not in json.dumps(paused, default=str)
     assert (vault / page).exists()
 
@@ -1028,3 +1045,513 @@ def test_a_pause_for_a_page_the_caller_cannot_see_never_names_it(
             result = curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"])
     assert result["phase"] == "completed", result
     assert not (vault / page).exists()
+
+
+def _withheld_linker(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[object, dict[str, str], dict[str, object], bytes]:
+    """A client whose connector withholds one insight relocates an inbox note that the withheld
+    insight and one note it can see both link; it can also see a note elsewhere in the project."""
+    inbox = f"{RESEARCH}/Harbor/Inbox"
+    page = _write(vault, f"{inbox}/harbor-plan.md", _observed_note("Harbor Plan", "The plan."))
+    hidden = _write(
+        vault,
+        f"{INSIGHTS}/Tide chart.md",
+        f"---\nexomem_id: {uuid.uuid4()}\ntype: insight\nstatus: active\ncreated: 2026-04-03\n"
+        f"sources: []\n---\n\n# Tide chart\n\nSee {_link(page)}.\n",
+    )
+    seen = _write(
+        vault, f"{RESEARCH}/Harbor/seen-linker.md", _observed_note("Seen linker", f"See {_link(page)}.")
+    )
+    elsewhere = _write(vault, f"{RESEARCH}/Harbor/other.md", _observed_note("Other", "High water."))
+    withheld_scope = "01ARZ3NDEKTSV4RRFFQ69G5GW8"
+    _write(
+        vault,
+        "Knowledge Base/_Governance/scopes/withheld.yaml",
+        f"governance_version: 1\nid: {withheld_scope}\nname: Withheld\n"
+        'paths: ["Notes/Insights/Tide chart.md"]\n',
+    )
+    client = grant_writer(
+        vault,
+        tmp_path,
+        monkeypatch,
+        writable_paths=["Notes/Research/Harbor/**"],
+        capture_paths=[inbox],
+        protected=[withheld_scope],
+    )("owner")
+    with request_scope(client):
+        proposed = propose_relocation(vault, pages=[page])
+    assert proposed["sealed"] is True, proposed
+    paths = {"page": page, "hidden": hidden, "seen": seen, "elsewhere": elsewhere}
+    return client, paths, proposed, (vault / hidden).read_bytes()
+
+
+def _nothing_withheld(vault: Path, run_id: object, *replies: object) -> None:
+    """No reply, diagnostics included, and no receipt names the withheld page, and no step counts
+    it among the pages it wrote or left."""
+    receipts = curation.CurationStore(vault).reconstruct(str(run_id))["receipts"]
+    for shown in (*replies, receipts):
+        assert "Tide chart" not in json.dumps(shown, default=str), shown
+    assert not [receipt for receipt in receipts if receipt.get("outcome") == "refused-kept"], receipts
+
+
+def test_a_census_pause_beside_a_withheld_linker_never_names_counts_or_refuses_it(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A note elsewhere in the project becomes bytes that are not UTF-8 text after the plan is
+    sealed, and a withheld page links the moved note. The client's view cannot tell whether a page
+    it cannot read is withheld, so the pause names no page.
+
+    It catches a step that diffs every page linking the moved note, the withheld one included,
+    against the pages its caller sees, takes the withheld page for a save by another session, and
+    after its retries refuses the move in a reply that names that page.
+    """
+    client, paths, proposed, hidden_bytes = _withheld_linker(vault, tmp_path, monkeypatch)
+    raw = (vault / paths["elsewhere"]).read_bytes()
+    (vault / paths["elsewhere"]).write_bytes(raw.replace(b"High water", b"High \xff water"))
+
+    with request_scope(client):
+        paused = _approve(vault, proposed)
+
+    assert paused["phase"] == "executing", paused
+    assert "refused_steps" not in paused
+    summary = str(paused["user_summary"])
+    assert summary.startswith(
+        "A page this connection cannot see needs repair; the vault owner's audit names it. "
+        "The run waits until then, and resume goes on after the repair; 0 of 1 pages moved so far"
+    ), summary
+    assert (vault / paths["page"]).exists()
+
+    (vault / paths["elsewhere"]).write_bytes(raw)
+    with request_scope(client):
+        replies = [curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"])]
+        while replies[-1]["phase"] == "executing":
+            replies.append(
+                curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"])
+            )
+    result = replies[-1]
+
+    assert result["phase"] == "completed", result
+    assert str(result["user_summary"]).startswith("1 of 1 pages moved."), result["user_summary"]
+    _nothing_withheld(vault, proposed["run_id"], paused, *replies)
+    [moved_to] = _landed(vault, str(proposed["run_id"])).values()
+    assert f"[[{moved_to.removeprefix('Knowledge Base/').removesuffix('.md')}" in (
+        vault / paths["seen"]
+    ).read_text(encoding="utf-8")
+    assert (vault / paths["hidden"]).read_bytes() == hidden_bytes
+    [effect] = [
+        receipt["effect"]
+        for receipt in curation.CurationStore(vault).reconstruct(str(proposed["run_id"]))["receipts"]
+        if receipt.get("outcome") in curation.COMMITTED_OUTCOMES
+    ]
+    assert [row["path"] for row in effect["pages"]] == [paths["seen"]], effect
+
+
+def test_a_busy_vault_beside_a_withheld_linker_never_names_counts_or_refuses_it(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Other writers hold the vault just before the move commits, more times than the guard's
+    retries, and a withheld page links the moved note.
+
+    It catches a busy vault taken for a save by another session because the withheld page links
+    the note, which refuses the move after the retries and names that page.
+    """
+    client, paths, proposed, hidden_bytes = _withheld_linker(vault, tmp_path, monkeypatch)
+    barriers = _Barriers(monkeypatch)
+    busy = relocation_step.GUARD_RETRIES + 2
+
+    def held_elsewhere() -> None:
+        raise OpError(
+            "MUTATION_BUSY",
+            "another writer holds the vault; retry this call",
+            details={"status": "retryable", "committed": False},
+        )
+
+    for occurrence in range(1, busy + 1):
+        barriers.at("move-before-intent", held_elsewhere, occurrence=occurrence)
+
+    replies: list[object] = []
+    call: Callable[[], dict[str, object]] = lambda: _approve(vault, proposed)  # noqa: E731
+    while True:
+        try:
+            with request_scope(client):
+                result = call()
+        except OpError as error:
+            # A busy vault answers retryable, and the same run goes on with `resume`.
+            assert error.code == "MUTATION_BUSY", error
+            replies.append(error.as_public_dict())
+            result = {"phase": "executing"}
+        else:
+            replies.append(result)
+        if result["phase"] != "executing":
+            break
+        assert len(replies) < 20, replies
+        call = lambda: curation.resume(  # noqa: E731
+            vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"]
+        )
+
+    assert barriers.counts["move-before-intent"] == busy + 1
+    assert result["phase"] == "completed", result
+    assert "refused_steps" not in result
+    assert str(result["user_summary"]).startswith("1 of 1 pages moved."), result["user_summary"]
+    _nothing_withheld(vault, proposed["run_id"], *replies)
+    assert (vault / paths["hidden"]).read_bytes() == hidden_bytes
+    assert not (vault / paths["page"]).exists()
+
+
+@pytest.mark.parametrize("saved_since", [False, True], ids=["unchanged", "saved-since"])
+def test_a_rewrite_whose_regions_do_not_rebuild_the_page_keeps_its_bytes_for_the_undo(
+    vault: Path, saved_since: bool
+) -> None:
+    """A page already holds a link to the moved page's new path, with the same text around it as
+    its link to the old path, so after the move it holds two identical link texts. The regions
+    find the first one, which the move never wrote. In one case another session saves the page
+    after the move.
+
+    It catches an intent record that keeps only regions that rebuild the wrong bytes, an undo
+    that puts the old link back on the line that already linked the new path, and an undo that
+    writes the kept bytes over a save made since.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    landing = f"{RESEARCH}/Harbor/Buoy reading 1.md"
+    linking = _write(
+        vault,
+        f"{INSIGHTS}/Buoy twins.md",
+        f"---\nexomem_id: {uuid.uuid4()}\ntype: insight\nstatus: active\ncreated: 2026-04-03\n"
+        f"sources: []\n---\n\n# Buoy twins\n\n- {_link(landing)}\n- {_link(pages[0])}\n",
+    )
+    before = (vault / linking).read_bytes()
+    proposed = propose_relocation(vault, pages=pages[:1])
+    assert _landed(vault, str(proposed["run_id"])) == {pages[0]: landing}
+
+    applied = _resume_to_the_end(vault, proposed, _apply(vault, proposed))
+
+    assert applied["phase"] == "completed", applied
+    assert (vault / linking).read_text(encoding="utf-8").count(_link(landing)) == 2
+    receipts = curation.CurationStore(vault).reconstruct(str(proposed["run_id"]))["receipts"]
+    [row] = [
+        row
+        for receipt in receipts
+        if receipt.get("outcome") in curation.COMMITTED_OUTCOMES
+        for row in receipt["effect"].get("pages") or ()
+        if row["path"] == linking
+    ]
+    assert row["before_text"] == before.decode("utf-8")
+    if saved_since:
+        _append(vault, linking, "A tide note saved after the move.")
+
+    undone = _undo_to_the_end(vault, proposed["run_id"])
+
+    assert undone["phase"] == "compensated", undone
+    if not saved_since:
+        assert (vault / linking).read_bytes() == before
+    else:
+        text = (vault / linking).read_text(encoding="utf-8")
+        assert "A tide note saved after the move." in text
+        assert _link(pages[0]) in text
+        assert _broken(vault, [landing]) == set()
+
+
+def test_a_run_stopped_after_its_first_move_resumes_past_an_observation_saved_on_a_linking_page(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The case as written: a sealed plan moves A and B, which page R links, and C, which page S
+    links. The call stops after its first step, another session saves an observation that edits
+    S, and the run is resumed.
+
+    It catches a resume that ends on the save to S, by a stale binding or a refusal, and one that
+    leaves a link to an old path or loses the observation.
+    """
+    _write(vault, REGISTRY, "projects:\n  harbor:\n    folder: Harbor\n    category: product\n")
+    a, b, c = (_note(vault, number) for number in (1, 2, 3))
+    r = _overview(vault, [a, b], name="Buoy pair")
+    s = _overview(vault, [c], name="Buoy single")
+    proposed = propose_relocation(vault, pages=[a, b, c])
+    barriers = _Barriers(monkeypatch)
+    barriers.cut("after-terminal-receipt", occurrence=1)
+    with pytest.raises(_ProcessCut):
+        _apply(vault, proposed)
+    barriers.clear()
+    moved = _landed(vault, str(proposed["run_id"]))
+    assert not (vault / a).exists() and (vault / b).exists() and (vault / c).exists()
+    assert _link(moved[a]) in (vault / r).read_text(encoding="utf-8")
+    observation = "- [finding] The single buoy drifted north overnight. #harbor"
+    _append(vault, s, observation)
+
+    result = _resume_to_the_end(vault, proposed)
+
+    assert result["phase"] == "completed", result
+    assert str(result["user_summary"]).startswith("3 of 3 pages moved."), result["user_summary"]
+    assert "refused_steps" not in result
+    assert _broken(vault, [a, b, c]) == set()
+    text = (vault / s).read_text(encoding="utf-8")
+    assert observation in text and _link(moved[c]) in text
+    assert all(_link(moved[page]) in (vault / r).read_text(encoding="utf-8") for page in (a, b))
+
+
+@contextmanager
+def _waiting_caller() -> Iterator[None]:
+    """An MCP request: its connector binds a budget and stops listening when the budget runs out,
+    so the curation call answers by its deadline. A direct call receives its answer however late."""
+    from evermatter import request_budget
+
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=120))
+    try:
+        yield
+    finally:
+        request_budget.reset_current(token)
+
+
+def _deadline_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store's acknowledgement deadline of every call from now on lies in the past."""
+    import time
+
+    from evermatter import writer_lease
+
+    monkeypatch.setattr(
+        writer_lease, "acknowledgement_budget_deadline", lambda *_args, **_kwargs: time.monotonic() - 1.0
+    )
+
+
+def test_a_call_whose_store_deadline_passed_starts_no_further_step(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call answers by the deadline its caller waits on (the store's acknowledgement deadline).
+    Once it has passed, the call starts no step; once the time left would not cover its slowest
+    step, it starts no further one. Either way it answers with its progress and `retry_after`.
+
+    It catches a call that runs its steps on after its caller stopped waiting, and one whose
+    stop reads as an error or ends the run.
+    """
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages)
+    run_id = str(proposed["run_id"])
+    with monkeypatch.context() as passed, _waiting_caller():
+        _deadline_passed(passed)
+
+        applied = _apply(vault, proposed)
+        resumed = _maintain(vault, "resume", run_id=run_id, plan_id=proposed["plan_id"])
+
+    for answer in (applied, resumed):
+        assert answer["next_action"] == "resume", answer
+        assert answer["retry_after"] == 0
+        assert answer["progress"] == {"steps": 2, "committed": 0, "this_call": 0}
+        assert str(answer["user_summary"]).startswith("0 of 2 pages moved so far; resume to go on")
+    assert curation.CurationStore(vault).reconstruct(run_id)["receipts"] == []
+    assert all((vault / page).exists() for page in pages)
+
+    measured = curation._phase_seconds  # noqa: SLF001 - the step time the call paces itself by
+
+    def slow(name: str, started: float, **fields: object) -> float:
+        # The first step reads as one that takes an hour, so no second one fits before the deadline.
+        seconds = measured(name, started, **fields)
+        return 3600.0 if name == "curation_step" else seconds
+
+    with monkeypatch.context() as paced, _waiting_caller():
+        paced.setattr(curation, "_phase_seconds", slow)
+        one = _maintain(vault, "resume", run_id=run_id, plan_id=proposed["plan_id"])
+
+    assert one["phase"] == "executing" and one["next_action"] == "resume", one
+    assert one["retry_after"] == 0
+    assert one["progress"] == {"steps": 2, "committed": 1, "this_call": 1}
+    assert str(one["user_summary"]).startswith("1 of 2 pages moved so far; resume to go on")
+    finished = _resume_to_the_end(vault, proposed)
+    assert finished["phase"] == "completed", finished
+    assert _broken(vault, pages) == set()
+
+
+def test_a_step_whose_wait_for_the_vault_runs_to_the_deadline_answers_with_retry_after(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another writer holds the vault past the call's deadline. The step's wait for the vault
+    ends at that deadline, and the call answers as paused, with `retry_after`, not as a refusal.
+
+    It catches a wait that outlasts the caller, and a first step's busy wait that raises where it
+    should answer.
+    """
+    import threading
+    import time
+
+    from evermatter import writer_lease
+
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages)
+    run_id = str(proposed["run_id"])
+    with monkeypatch.context() as passed, _waiting_caller():
+        _deadline_passed(passed)
+        _apply(vault, proposed)
+    held, release = threading.Event(), threading.Event()
+
+    def other_writer() -> None:
+        with writer_lease.active_manager().mutation_guard(vault, operation="test_other_writer"):
+            held.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=other_writer)
+    holder.start()
+    try:
+        assert held.wait(10)
+        monkeypatch.setattr(
+            writer_lease,
+            "acknowledgement_budget_deadline",
+            lambda *_args, **_kwargs: time.monotonic() + 0.5,
+        )
+        started = time.monotonic()
+        with _waiting_caller():
+            paused = _maintain(vault, "resume", run_id=run_id, plan_id=proposed["plan_id"])
+        waited = time.monotonic() - started
+    finally:
+        release.set()
+        holder.join(30)
+    monkeypatch.undo()
+
+    assert paused["next_action"] == "resume", paused
+    assert int(paused["retry_after"]) >= 1
+    assert paused["progress"]["committed"] == 0
+    assert paused["stopped"]["code"] == "MUTATION_BUSY"
+    assert waited < 10, waited
+    assert all((vault / page).exists() for page in pages)
+    finished = _resume_to_the_end(vault, proposed)
+    assert finished["phase"] == "completed", finished
+
+
+def test_an_undo_proposal_stopped_by_its_deadline_goes_on_from_what_it_worked_out(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Proposing the undo stops at its caller's deadline like the steps do, and keeps what it
+    worked out, so the same call made again goes on from there and seals.
+
+    It catches an undo proposal that runs on after its caller stopped waiting, one that starts
+    over on every call and so never seals, and a repeat that the writer lease answers with the
+    last reply.
+    """
+    import time
+
+    from evermatter import request_budget
+
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages)
+    run_id = str(proposed["run_id"])
+    assert _resume_to_the_end(vault, proposed, _apply(vault, proposed))["phase"] == "completed"
+    # An MCP request: its connector stops listening at its budget's end.
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=120))
+    try:
+        with monkeypatch.context() as passed:
+            _deadline_passed(passed)
+            nothing = _maintain(vault, "propose-compensation", run_id=run_id)
+        derive = curation._derived_inverse  # noqa: SLF001 - one forward step's undo
+        worked_out: list[float] = []
+
+        def slow(*args: object, **kwargs: object) -> object:
+            worked_out.append(time.monotonic())
+            time.sleep(0.6)
+            return derive(*args, **kwargs)
+
+        from evermatter import writer_lease
+
+        with monkeypatch.context() as paced:
+            paced.setattr(curation, "_derived_inverse", slow)
+            paced.setattr(
+                writer_lease,
+                "acknowledgement_budget_deadline",
+                lambda *_args, **_kwargs: time.monotonic() + 0.3,
+            )
+            partway = _maintain(vault, "propose-compensation", run_id=run_id)
+        with monkeypatch.context() as counted:
+            counted.setattr(curation, "_derived_inverse", slow)
+            sealed = _maintain(vault, "propose-compensation", run_id=run_id)
+    finally:
+        request_budget.reset_current(token)
+
+    for answer in (nothing, partway):
+        assert answer["next_action"] == "propose-compensation", answer
+        assert answer["retry_after"] == 0
+        assert "plan_id" not in answer
+        assert str(answer["user_summary"]).startswith("The undo is still being prepared: ")
+    assert nothing["progress"]["worked_out"] == 0
+    assert partway["progress"]["worked_out"] == 1
+    assert str(partway["user_summary"]).startswith(
+        "The undo is still being prepared: the undo of 1 of 2 committed steps is worked out so far."
+    )
+    # The repeat worked out only the step that was left.
+    assert len(worked_out) == 2
+    assert sealed["phase"] == "proposed" and isinstance(sealed.get("plan_id"), str), sealed
+    assert (vault.resolve().as_posix(), run_id) not in {
+        (Path(root).as_posix(), run) for root, run, _who in curation._KEPT_UNDO  # noqa: SLF001
+    }
+    undone = _maintain(
+        vault,
+        "apply-compensation",
+        run_id=run_id,
+        plan_id=sealed["plan_id"],
+        expected_plan_fingerprint=sealed["plan_fingerprint"],
+        why="Undo the relocation.",
+    )
+    while undone["phase"] == "compensating":
+        undone = _maintain(vault, "resume", run_id=run_id, plan_id=sealed["plan_id"])
+    assert undone["phase"] == "compensated", undone
+    assert all((vault / page).exists() for page in pages)
+
+
+def test_an_undo_proposal_goes_on_only_for_the_caller_who_kept_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What an undo proposal kept at its deadline goes on only for a caller with the same view, and
+    a caller whose view cannot be keyed keeps nothing and works out the whole undo in one call.
+
+    It catches a kept undo, prepared under one caller's view, that another caller's call seals, as
+    a kept relocation preparation must not be, and a caller that cannot be keyed stopping at its
+    deadline with nothing kept, so that it never seals.
+    """
+    import time
+
+    from evermatter import relocate, request_budget, writer_lease
+
+    built = _buoy_vault(vault, notes=2)
+    pages: list[str] = built["pages"]  # type: ignore[assignment]
+    proposed = propose_relocation(vault, pages=pages)
+    run_id = str(proposed["run_id"])
+    assert _resume_to_the_end(vault, proposed, _apply(vault, proposed))["phase"] == "completed"
+    derive = curation._derived_inverse  # noqa: SLF001 - one forward step's undo
+    worked_out: list[str] = []
+    who = ["first"]
+
+    def slow(*args: object, **kwargs: object) -> object:
+        worked_out.append(who[0])
+        time.sleep(0.6)
+        return derive(*args, **kwargs)
+
+    monkeypatch.setattr(curation, "_derived_inverse", slow)
+    monkeypatch.setattr(relocate, "reader_key", lambda _root: who[0])
+    monkeypatch.setattr(curation, "_KEPT_UNDO", {})
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=120))
+    try:
+        with monkeypatch.context() as paced:
+            paced.setattr(
+                writer_lease,
+                "acknowledgement_budget_deadline",
+                lambda *_args, **_kwargs: time.monotonic() + 0.3,
+            )
+            partway = _maintain(vault, "propose-compensation", run_id=run_id)
+        who[0] = "second"
+        sealed = _maintain(vault, "propose-compensation", run_id=run_id)
+        who[0] = None  # type: ignore[call-overload]
+        with monkeypatch.context() as passed:
+            _deadline_passed(passed)
+            unkeyed = _maintain(vault, "propose-compensation", run_id=run_id)
+    finally:
+        request_budget.reset_current(token)
+
+    assert partway["next_action"] == "propose-compensation", partway
+    assert partway["progress"]["worked_out"] == 1
+    # The second caller worked out the whole undo itself, and the first caller's kept part stays.
+    assert worked_out[:3] == ["first", "second", "second"], worked_out
+    assert sealed["phase"] == "proposed" and isinstance(sealed.get("plan_id"), str), sealed
+    assert any(key[1] == run_id and key[2] == "first" for key in curation._KEPT_UNDO)  # noqa: SLF001
+    # A caller that cannot be keyed ran past its deadline to the same seal.
+    assert worked_out[3:] == [None, None], worked_out
+    assert unkeyed["plan_id"] == sealed["plan_id"], unkeyed

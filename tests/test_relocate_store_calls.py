@@ -467,6 +467,45 @@ def test_a_repeat_of_a_relocation_that_is_still_preparing_starts_no_second_prepa
     assert len(prepared) == answers[0]["steps"], "a step was prepared twice"
 
 
+@pytest.mark.parametrize("budgeted", [True, False], ids=["connector-request", "unbudgeted-caller"])
+def test_an_apply_on_the_store_thread_whose_store_deadline_passed_starts_no_step(
+    served, pier_pages, clock, monkeypatch, budgeted: bool  # noqa: F811
+) -> None:
+    """Failure caught: a curation call that the store thread runs kept starting steps after the
+    store had stopped waiting for its acknowledgement, so it ran on, and committed, long after its
+    caller gave up. Once the deadline that the store thread reads has passed, the call starts no
+    step and answers with its progress and `retry_after`, and the next call goes on. A caller with no
+    request budget still waits only until the store's deadline, so its call stops there too."""
+    sealed = _relocate(served, clock, pages=pier_pages)
+    assert sealed["sealed"] is True
+    run = {"run_id": sealed["run_id"], "plan_id": sealed["plan_id"]}
+    store_thread = runtime._server(served.resolve()).thread  # noqa: SLF001 -- the service's own store thread
+    real = writer_lease.acknowledgement_budget_deadline
+
+    def passed_on_the_store_thread(*arguments, **keywords):
+        # Only the store thread reads a passed deadline, so the caller's own wait is untouched.
+        if threading.current_thread() is store_thread:
+            return time.monotonic() - 1.0
+        return real(*arguments, **keywords)
+
+    with monkeypatch.context() as passed:
+        passed.setattr(writer_lease, "acknowledgement_budget_deadline", passed_on_the_store_thread)
+        approval = {**run, "expected_plan_fingerprint": sealed["plan_fingerprint"], "why": "Approved."}
+        if budgeted:
+            applied = _relocate(served, clock, "apply", **approval)
+        else:
+            applied = call(served, "maintain_memory", mode="curation", curation_action="apply", **approval)
+
+    assert applied["next_action"] == "resume", applied
+    assert applied["retry_after"] == 0
+    assert applied["progress"] == {"steps": len(pier_pages), "committed": 0, "this_call": 0}
+    assert curation.CurationStore(served).reconstruct(run["run_id"])["receipts"] == []
+    while applied["phase"] in {"approved", "executing"}:
+        applied = _relocate(served, clock, "resume", **run)
+    assert applied["phase"] == "completed", applied
+    assert applied["progress"]["committed"] == len(pier_pages)
+
+
 def test_a_call_whose_claim_was_taken_over_does_not_release_the_new_calls_claim(
     clock, tmp_path: Path  # noqa: F811
 ) -> None:

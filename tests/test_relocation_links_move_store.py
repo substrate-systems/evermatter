@@ -8,6 +8,7 @@ are invented; each test names the failure it catches.
 
 from __future__ import annotations
 
+import json
 import uuid
 from pathlib import Path
 
@@ -17,10 +18,12 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import curation, move_file, relocate
+from evermatter import curation, move_file, relocate, relocation_step
+from evermatter.cli_ops import OpError
 from evermatter.governance import principal
 from evermatter.vault import parse_frontmatter
 from evermatter.vault_store import read, write
+from evermatter.vocabulary import instances
 
 AREA = "Knowledge Base/Notes/Research/Harbor"
 
@@ -225,3 +228,224 @@ def test_a_store_mode_resume_after_a_crash_before_the_commit_refuses_a_taken_des
     assert _text(served, pages["overview"]) == before
     assert _text(served, landed) == taken
     assert _text(served, pages["note"]) is not None
+
+
+def _observed(title: str, finding: str) -> str:
+    return (
+        f"---\ntitle: {title}\ntype: research-note\nproject: harbor\nstatus: active\n"
+        f"exomem_id: {uuid.uuid4()}\n---\n\n## Observations\n\n- [finding] {finding} #harbor\n"
+    )
+
+
+def _withheld_linker(
+    served: Path, writer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: ANN001, F811
+) -> tuple[object, dict[str, str], dict[str, object]]:
+    """A client whose connector withholds one insight relocates an inbox note that the withheld
+    insight and one note it can see both link, in a store-mode vault; it can also see a note
+    elsewhere in the project."""
+    from granted_writer import grant_writer
+
+    inbox = f"{AREA}/Inbox"
+    paths = {
+        "page": f"{inbox}/harbor-plan.md",
+        "hidden": "Knowledge Base/Notes/Insights/Tide chart.md",
+        "seen": f"{AREA}/seen-linker.md",
+        "elsewhere": f"{AREA}/other.md",
+    }
+    _put(
+        writer,
+        {
+            paths["page"]: _observed("Harbor Plan", "The plan."),
+            paths["hidden"]: (
+                f"---\nexomem_id: {uuid.uuid4()}\ntype: insight\nstatus: active\n"
+                f"created: 2026-04-03\nsources: []\n---\n\n# Tide chart\n\nSee {_link(paths['page'])}.\n"
+            ),
+            paths["seen"]: _observed("Seen linker", f"See {_link(paths['page'])}."),
+            paths["elsewhere"]: _observed("Other", "High water."),
+        },
+    )
+    withheld_scope = "01ARZ3NDEKTSV4RRFFQ69G5GW8"
+    scopes = served / "Knowledge Base/_Governance/scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "withheld.yaml").write_text(
+        f"governance_version: 1\nid: {withheld_scope}\nname: Withheld\n"
+        'paths: ["Notes/Insights/Tide chart.md"]\n',
+        encoding="utf-8",
+    )
+    client = grant_writer(
+        served,
+        tmp_path,
+        monkeypatch,
+        writable_paths=["Notes/Research/Harbor/**"],
+        capture_paths=[inbox],
+        protected=[withheld_scope],
+        config_dir=tmp_path.parent,
+    )("owner")
+    # The grant arms a boundary that assigns no registry instance; the shipped registries stand in.
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    with principal.request_scope(client):
+        proposed = _propose(served, [paths["page"]])
+    return client, paths, proposed
+
+
+def _nothing_withheld(root: Path, run_id: object, *replies: object) -> None:
+    """No reply, diagnostics included, and no receipt names the withheld page, no step counts it
+    among the pages it wrote or left, and no step is refused."""
+    receipts = curation.CurationStore(root).reconstruct(str(run_id))["receipts"]
+    for shown in (*replies, receipts):
+        assert "Tide chart" not in json.dumps(shown, default=str), shown
+    assert not [receipt for receipt in receipts if receipt.get("outcome") == "refused-kept"], receipts
+    [effect] = [
+        receipt["effect"] for receipt in receipts if receipt.get("outcome") in curation.COMMITTED_OUTCOMES
+    ]
+    assert [row["path"] for row in effect["pages"]] == [f"{AREA}/seen-linker.md"], effect
+
+
+def _resumed(root: Path, client: object, proposed: dict[str, object]) -> list[dict[str, object]]:
+    with principal.request_scope(client):
+        replies = [curation.resume(root, run_id=proposed["run_id"], plan_id=proposed["plan_id"])]
+        while replies[-1]["phase"] == "executing":
+            replies.append(curation.resume(root, run_id=proposed["run_id"], plan_id=proposed["plan_id"]))
+    return replies
+
+
+def test_a_store_mode_census_pause_beside_a_withheld_linker_never_names_counts_or_refuses_it(
+    served, writer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """A store-mode vault stores a note elsewhere in the project as bytes that are not UTF-8 text
+    after the plan is sealed, and a withheld page links the moved note. The client's view cannot
+    tell whether a page it cannot read is withheld, so the pause names no page.
+
+    It catches a step that diffs every page linking the moved note, the withheld one included,
+    against the pages its caller sees, takes the withheld page for a save by another session, and
+    after its retries refuses the move in a reply that names that page.
+    """
+    client, paths, proposed = _withheld_linker(served, writer, tmp_path, monkeypatch)
+    hidden = _text(served, paths["hidden"])
+    repaired = _text(served, paths["elsewhere"]).encode("utf-8")
+    damaged = repaired.replace(b"High water", b"High \xff water")
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED, "Damage a page.", puts=(write.PagePut(paths["elsewhere"], damaged),)
+        ),
+    )
+
+    with principal.request_scope(client):
+        paused = _apply(served, proposed)
+
+    assert paused["phase"] == "executing", paused
+    assert "refused_steps" not in paused
+    assert str(paused["user_summary"]).startswith(
+        "A page this connection cannot see needs repair; the vault owner's audit names it. "
+        "The run waits until then, and resume goes on after the repair; 0 of 1 pages moved so far"
+    ), paused["user_summary"]
+    assert _text(served, paths["page"]) is not None
+
+    _put(writer, {paths["elsewhere"]: repaired.decode("utf-8")})
+    replies = _resumed(served, client, proposed)
+
+    assert replies[-1]["phase"] == "completed", replies[-1]
+    assert str(replies[-1]["user_summary"]).startswith("1 of 1 pages moved."), replies[-1]
+    _nothing_withheld(served, proposed["run_id"], paused, *replies)
+    landed = _landed(served, proposed["run_id"])
+    assert _link(landed) in _text(served, paths["seen"])
+    assert _text(served, paths["hidden"]) == hidden
+    assert _text(served, paths["page"]) is None
+
+
+def test_a_store_mode_busy_vault_beside_a_withheld_linker_never_names_counts_or_refuses_it(
+    served, writer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Other writers hold a store-mode vault just before the move commits, more times than the
+    guard's retries, and a withheld page links the moved note.
+
+    It catches a busy vault taken for a save by another session because the withheld page links
+    the note, which refuses the move after the retries and names that page.
+    """
+    client, paths, proposed = _withheld_linker(served, writer, tmp_path, monkeypatch)
+    hidden = _text(served, paths["hidden"])
+    busy = relocation_step.GUARD_RETRIES + 2
+    reached: list[str] = []
+
+    def barrier(name: str) -> None:
+        if name == "move-before-intent":
+            reached.append(name)
+            if len(reached) <= busy:
+                raise OpError(
+                    "MUTATION_BUSY",
+                    "another writer holds the vault; retry this call",
+                    details={"status": "retryable", "committed": False},
+                )
+
+    monkeypatch.setattr(curation, "_fault_barrier", barrier)
+    replies: list[object] = []
+    call = lambda: _apply(served, proposed)  # noqa: E731
+    while True:
+        try:
+            with principal.request_scope(client):
+                result = call()
+        except OpError as error:
+            # A busy vault answers retryable, and the same run goes on with `resume`.
+            assert error.code == "MUTATION_BUSY", error
+            replies.append(error.as_public_dict())
+            result = {"phase": "executing"}
+        else:
+            replies.append(result)
+        if result["phase"] != "executing":
+            break
+        assert len(replies) < 20, replies
+        call = lambda: curation.resume(  # noqa: E731
+            served, run_id=proposed["run_id"], plan_id=proposed["plan_id"]
+        )
+
+    assert len(reached) == busy + 1
+    assert result["phase"] == "completed", result
+    assert "refused_steps" not in result
+    assert str(result["user_summary"]).startswith("1 of 1 pages moved."), result["user_summary"]
+    _nothing_withheld(served, proposed["run_id"], *replies)
+    assert _link(_landed(served, proposed["run_id"])) in _text(served, paths["seen"])
+    assert _text(served, paths["hidden"]) == hidden
+
+
+def test_a_store_mode_call_whose_store_deadline_passed_starts_no_further_step(
+    served, writer, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """A connector request in a store-mode vault answers by the store's acknowledgement deadline:
+    once it has passed, the call starts no step and answers with its progress and `retry_after`.
+
+    It catches a call that the store thread runs on after its caller stopped waiting.
+    """
+    import time
+
+    from evermatter import request_budget, writer_lease
+
+    with principal.library_scope():
+        pages = _buoy_pages(writer)
+        proposed = _propose(served, [pages["note"]])
+        # A connector request, whose connector stops listening at its budget's end. The store
+        # thread's own trigger is proved in `test_relocate_store_calls`.
+        token = request_budget.set_current(request_budget.RequestBudget(seconds=120))
+        try:
+            with monkeypatch.context() as passed:
+                passed.setattr(
+                    writer_lease,
+                    "acknowledgement_budget_deadline",
+                    lambda *_args, **_kwargs: time.monotonic() - 1.0,
+                )
+                applied = _apply(served, proposed)
+        finally:
+            request_budget.reset_current(token)
+        receipts = curation.CurationStore(served).reconstruct(proposed["run_id"])["receipts"]
+        still = _text(served, pages["note"])
+        result = _to_the_end(
+            served,
+            proposed,
+            lambda: curation.resume(served, run_id=proposed["run_id"], plan_id=proposed["plan_id"]),
+        )
+
+    assert applied["next_action"] == "resume" and applied["retry_after"] == 0, applied
+    assert applied["progress"] == {"steps": 1, "committed": 0, "this_call": 0}
+    assert receipts == [] and still is not None
+    assert result["phase"] == "completed", result
+    assert _text(served, pages["note"]) is None

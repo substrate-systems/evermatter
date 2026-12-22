@@ -42,6 +42,17 @@ REFUSED_KEPT: Final[str] = "refused-kept"
 PENDING: Final[str] = "pending"
 #: How many characters around a rewritten link or mention its intent record keeps.
 CONTEXT_CHARS: Final[int] = 40
+#: What a paused step says when the page to repair is one the caller cannot see.
+HIDDEN_REPAIR: Final[str] = (
+    "A page this connection cannot see needs repair; the vault owner's audit names it"
+)
+#: Why a page that is not UTF-8 text cannot be read.
+NOT_TEXT: Final[str] = "it is not UTF-8 text"
+
+
+def repair_reason(page: str, cause: str) -> str:
+    """The reason of a step paused for a repair, which the run's reply leads with."""
+    return f"Repair {page}: {cause}"
 
 
 class StepRefused(Exception):
@@ -54,12 +65,17 @@ class StepRefused(Exception):
 
 
 class StepPending(Exception):
-    """A retryable cause held the move; it ran nothing and `resume` runs it again."""
+    """A retryable cause held the move; it ran nothing and `resume` runs it again.
 
-    def __init__(self, code: str, reason: str) -> None:
+    `repair` names a page that someone must repair first: such a pause never counts toward
+    `PENDING_LIMIT_SECONDS`.
+    """
+
+    def __init__(self, code: str, reason: str, repair: str | None = None) -> None:
         super().__init__(f"{code}: {reason}")
         self.code = code
         self.reason = reason
+        self.repair = repair
 
 
 class GuardFailed(Exception):
@@ -246,19 +262,22 @@ class Reads:
 
 
 def unreadable(reads: Reads, paths: Iterable[str]) -> None:
-    """Refuse or hold the move for a linking page that it could not read.
+    """Hold the move for a linking page that it could not read.
 
-    A page that cannot be decoded or that fails its path guard (a symlinked page) refuses the
-    move; any other read error may clear, so it holds the step.
+    A page that cannot be decoded or that fails its path guard (a symlinked page) pauses the step
+    until someone repairs it: the vault's census refuses every later move too, so refusing this
+    one would buy nothing. Any other read error may clear by itself, so it holds the step under
+    the pending limit. Only pages the caller sees are read, so the page named is one it sees.
     """
     for rel in sorted(set(paths) & set(reads.errors)):
         error = reads.errors[rel]
         if isinstance(error, (UnicodeDecodeError, PathGuardError)):
-            raise StepRefused(
-                "RELOCATE_LINKER_UNREADABLE",
-                f"the linking page {rel} cannot be read as text or fails its path guard; "
-                "repair or move that page, then relocate this page again",
+            cause = (
+                NOT_TEXT
+                if isinstance(error, UnicodeDecodeError)
+                else "it fails its path guard, for example as a filesystem link"
             )
+            raise StepPending("RELOCATE_LINKER_UNREADABLE", repair_reason(rel, cause), repair=rel)
         raise StepPending(
             "RELOCATE_LINKER_UNREADABLE",
             f"the linking page {rel} could not be read ({type(error).__name__}); resume retries it",
@@ -391,7 +410,7 @@ def verifier(
     def verify(inbound, named_in, plans, visible, writable, _complete) -> Callable[[], None]:
         linking = {hit.path for hit in inbound}
         unreadable(reads, linking | set(named_in))
-        unimported(root, old)
+        unimported(root, old, visible)
         source = reads.text(old)
         if source is not None and not undo:
             check_title(root, old, prepared.get("title"), source)
@@ -469,18 +488,21 @@ def verifier(
     return verify
 
 
-def unimported(root: Path, old: str) -> None:
+def unimported(root: Path, old: str, visible: Callable[[str], bool]) -> None:
     """Hold the move while a store-mode vault has a linking file that the store has not imported.
 
     The store has no page to rewrite for such a file, so the move would leave its link broken;
-    the import clears it, and the step's pending limit bounds the wait.
+    the import clears it, and the step's pending limit bounds the wait. A file the caller cannot
+    see is not one its move rewrites, so it never holds the step.
     """
     from .vault_store import targets as store_targets
 
     if not store_targets.owns_any(Path(root), files=(old,)):
         return
     checks = store_targets.inbound_links(Path(root), [old])
-    waiting = sorted({link.path for item in checks.values() for link in item.unimported})
+    waiting = sorted(
+        {link.path for item in checks.values() for link in item.unimported if visible(link.path)}
+    )
     if waiting:
         raise StepPending(
             "RELOCATE_LINKER_UNIMPORTED",
@@ -498,14 +520,26 @@ def inbound_paths(root: Path, target: str) -> set[str] | None:
 
 
 def intent_pages(planned: Planned) -> list[dict[str, Any]]:
-    """Each linking page the step writes, as its intent record names it."""
+    """Each linking page the step writes, as its intent record names it.
+
+    A page's regions are its reverse delta. Before the record is written, its previous bytes are
+    rebuilt from its after bytes and those regions, as the undo rebuilds them (`restore`), and
+    checked against its before hash. A rewrite that this does not rebuild, such as one that leaves
+    two identical link texts on the page, keeps the page's full previous bytes too
+    (`before_text`), so a wrong delta loses nothing.
+    """
     rows = []
     for rel, (before, after, append_only) in sorted(planned.pages.items()):
-        rows.append({
+        changed = regions(before, after)
+        row: dict[str, Any] = {
             "path": rel,
             "before_hash": vault.content_hash(before),
             "after_hash": vault.content_hash(after),
             "append_only": append_only is not None,
-            "regions": regions(before, after),
-        })
+            "regions": changed,
+        }
+        rebuilt, _done, missed = restore(after, changed)
+        if missed or vault.content_hash(rebuilt) != row["before_hash"]:
+            row["before_text"] = before
+        rows.append(row)
     return rows
