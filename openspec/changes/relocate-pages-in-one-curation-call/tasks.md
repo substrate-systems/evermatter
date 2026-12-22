@@ -33,6 +33,14 @@
 - [x] 3.2 Answer the relocation, `preview` and `propose-compensation` of a derived plan with a grouped summary, and seal the relocation's summary so a later preview shows the same groups. Proved by the relocation test's preview and undo assertions.
 - [x] 3.3 Teach the relocation in the shipped skill text, kept generic.
 
+## 5. Links move with their page (D9)
+
+- [ ] 5.1 Derive one `move` step per page that names that page's linking pages, and drop the closing `repoint-links` steps. Commit the rename and the link rewrites atomically, and keep each replaced page's previous bytes in that commit. Catches: a stop between steps that leaves a link to a path that no longer exists.
+- [ ] 5.2 Check each step against the bytes it reads at step time with path guards. Plan the step again on a guard failure, at most three times, then refuse that one move and go on. Stop checking pages that later steps bind. Catches: a save to an unrelated linking page that stops the next step, and a retry that overwrites another session's save.
+- [ ] 5.3 Defer a move whose linking pages exceed `REFERRERS_PER_MOVE_STEP` with a named reason, and set the value from a measured step hold under 250 ms, recorded in design.md. Catches: one step that holds the write turn while other saves wait.
+- [ ] 5.4 Undo each move from current bytes with the same guard, and leave a link that someone edited after the move alone, named in the receipt. Catches: an undo that stops on a later save, and an undo that overwrites a later edit.
+- [ ] 5.5 Prove it with three tests: a concurrent save mid-batch that the run absorbs, ending with every link resolving and the save kept; a stop after every step kind that leaves no broken link; and an undo beside a concurrent save. Name the test paths in the Rust core owner's handoff.
+
 ## 4. Release check
 
 - [ ] 4.1 After the personal service runs a release with this change, relocate a set of pages through MCP with one approval, then check the run's status, its links and its undo preview. Catches: a deployment path whose request budget or boundary differs from the test's.
