@@ -735,9 +735,11 @@ class ClipIndex:
         wanted = min(k, len(rows))
         if wanted <= 0:
             return ClipSearch([], 0, "not_attempted")
-        in_rows = scores[rows]
-        top = np.argpartition(-in_rows, wanted - 1)[:wanted]
-        window = [int(i) for i in rows[top[np.argsort(-in_rows[top])]]]
+        # The rows stand in path order, then time order, so a stable sort over every row tied at the cut
+        # ranks equal scores that way, whatever the number of rows. A score that is no number comes last.
+        negated = -scores[rows]
+        top = np.flatnonzero(~(negated > np.partition(negated, wanted - 1)[wanted - 1]))
+        window = [int(i) for i in rows[top[np.argsort(negated[top], kind="stable")[:wanted]]]]
         state = "off"
         cleared = None
         if band is not None:
