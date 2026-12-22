@@ -136,8 +136,12 @@ def state_of(**changes):
 
 @check({"behind": ("x",)}, {"cut": True})
 def a_lookup_that_was_not_done_in_full_says_so(world, monkeypatch, changes):
+    asked = []
     monkeypatch.setattr(record_word_index, "offered", state_of(**changes))
+    monkeypatch.setattr(record_word_index, "request_pass", asked.append)
     packet, _cuts = recalled(world, CABLE)
+    # Only an index that is behind gets a pass: a pass cannot help a lookup that was cut short.
+    assert asked == ([world] if "behind" in changes else [])
     assert recall_summary._LIMIT_WORDS_UNCHECKED in packet["limits"]
     assert packet["user_summary"].startswith("Memory found rows in Workshop gear")
 
@@ -233,3 +237,16 @@ def test_the_call_names_as_many_rows_as_fit_and_says_when_some_are_left_out(worl
         few = records_rows.read_matching(session, identity("gear"), found[:7], words, rows=5).matched
     assert some.rows == 60 and not some.whole and len("".join(some.where["value"])) <= records_rows.NAMES_CHARS
     assert few.rows == 7 and few.whole and len(few.where["value"]) == 7
+
+
+def test_a_text_field_that_refers_to_another_row_is_not_indexed():
+    """A reply never shows such a field, so a match in it could not be explained."""
+    from types import SimpleNamespace
+
+    def spec(kind, references=None):
+        return SimpleNamespace(type=kind, references=references)
+
+    fields = {"item": spec("string"), "maker": spec("string", object()), "price": spec("number")}
+    manifest = SimpleNamespace(schema=SimpleNamespace(natural_key=("item",), fields=fields),
+                               item_presentation=None, title_lookup=None)
+    assert record_word_index.indexable_fields(manifest) == [("item", True)]

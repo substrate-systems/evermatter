@@ -64,6 +64,8 @@ def find(root: Path, texts: Sequence[str], *, named: Collection[str], store, sec
     except Exception:  # noqa: BLE001 - an optional lookup never breaks an activation
         log.debug("the words of the turn were not looked up in Records", exc_info=True)
         return Found(state=INCOMPLETE)
+    if offer.behind:
+        record_word_index.request_pass(root)
     if turn.cut or offer.cut or offer.behind or uncommon is None:
         state = INCOMPLETE
     else:
