@@ -93,3 +93,11 @@ CONTEXT_CATALOGUE: dict[str, Cut | Excluded] = {
     **_excluded("names no page", "catalogue_meta", "meta"),
     **_excluded("belongs to SQLite", "sqlite_schema", "sqlite_sequence"),
 }
+
+#: `.record-words.sqlite`, the word index over Records rows that recall reads.
+RECORD_WORDS: dict[str, Cut | Excluded] = {
+    **_excluded("holds words of Records rows and names no page: only the recall of the unrestricted owner reads it, and "
+                "that recall reads each row again through the governed reader before it serves it", "entries"),
+    **_excluded("names no page", "collections"),
+    **_excluded("belongs to SQLite", "sqlite_schema", "sqlite_sequence"),
+}
