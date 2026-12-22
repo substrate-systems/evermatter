@@ -179,15 +179,15 @@ def test_a_gold_entry_judged_by_its_own_field_is_integrated_by_that_field_alone(
     case = {
         "continuity": {
             "gold": [
-                {"name": "photo", "step": "plate", "judged_by": "uses_photo"},
-                {"name": "note", "step": "tolerance"},
+                {"name": "photo", "step": "wheel", "judged_by": "uses_photo"},
+                {"name": "note", "step": "damage"},
             ]
         }
     }
     record = {
         "pages": {
-            "plate": {"path": PAGE["path"], "ref": PAGE["ref"]},
-            "tolerance": {"path": "Knowledge Base/Notes/n.md", "ref": "evermatter://memory/n"},
+            "wheel": {"path": PAGE["path"], "ref": PAGE["ref"]},
+            "damage": {"path": "Knowledge Base/Notes/n.md", "ref": "evermatter://memory/n"},
         }
     }
 
@@ -244,50 +244,54 @@ def test_a_vault_with_no_readable_catalogue_reports_eligible_as_unread(tmp_path)
 # One real vault
 # --------------------------------------------------------------------------- #
 
-TURN = "My stomach is unsettled after the braise and the cream dessert I had yesterday evening."
+TURN = "The steering has felt odd since I clipped a kerb on the drive home yesterday."
 COLLECTION = {
     "id": "log",
     "op": "collection",
-    "manifest_path": "Records/Meal log/_collection.md",
+    "manifest_path": "Records/Service log/_collection.md",
     "manifest": {
         "type": "collection",
         "exomem_id": "6e1b2c34-5d7f-4a89-b0c1-2d3e4f5a6b7c",
-        "title": "Meal log",
+        "title": "Service log",
         "semantic_profile": "records",
         "collection_version": 1,
         "schema_version": 1,
         "lifecycle": "active",
         "storage": {"strategy": "markdown-items", "source": "Entries", "format_version": 1},
         "item_schema": {
-            "natural_key": ["eaten_on", "meal"],
+            "natural_key": ["serviced_on", "part"],
             "fields": {
-                "eaten_on": {"type": "date", "required": True},
-                "meal": {"type": "string", "required": True},
+                "serviced_on": {"type": "date", "required": True},
+                "part": {"type": "string", "required": True},
                 "notes": {"type": "string"},
             },
         },
     },
     "rows": [
-        {"eaten_on": "{day-1}", "meal": "Slow braise", "notes": "creamy mash and a cream dessert"}
+        {
+            "serviced_on": "{day-1}",
+            "part": "front left tyre",
+            "notes": "sidewall bulge after a kerb strike",
+        }
     ],
 }
 STEPS = [
     {
         "id": "photo",
         "op": "source",
-        "title": "Photo: dinner plate on {day-1}",
+        "title": "Photo: front left wheel on {day-1}",
         "source_kind": "photo",
-        "domain": "food",
+        "domain": "equipment",
         # Authored text, not a drawn image: the PR tier has no media extra, and any Source shows the mechanism.
-        "content": "Photo - dinner plate. Slow braise with buttery mash.",
+        "content": "Photo - front left wheel. Deep gouge in the alloy rim where it hit the kerb.",
         "age_hours": 20,
     },
     {
         "id": "note",
         "op": "note",
-        "title": "Cream dessert after a slow braise sat badly",
+        "title": "Kerb strike on the drive home left a sidewall bulge",
         "note_type": "insight",
-        "content": "## Observations\n- [tolerance] On {day-1}, a cream dessert after a slow braise left me heavy and uncomfortable #digestion",
+        "content": "## Observations\n- [damage] On {day-1}, I clipped a kerb on the drive home; the front left tyre has a sidewall bulge #car",
         "age_hours": 19,
     },
     {
@@ -324,7 +328,7 @@ def stages(tmp_path_factory) -> dict:
                     "name": "row",
                     "row": {
                         "collection": COLLECTION["manifest_path"],
-                        "where": {"meal": "Slow braise"},
+                        "where": {"part": "front left tyre"},
                     },
                 },
             ],

@@ -3772,6 +3772,15 @@ def _probe_owner_liveness(state_dir: Path, owner: str) -> bool:
     return False
 
 
+class IdempotencyInitializationBusy(TimeoutError):
+    """Another process held the idempotency store's setup lock for the whole wait.
+
+    Only a process that builds its store holds that lock (the store is a cached singleton), which is
+    what a restarting service does; a caller answers "starting" for this error alone, never for another
+    `TimeoutError` such as a disk wait or a different lock.
+    """
+
+
 @contextmanager
 def _idempotency_initialization_guard(path: Path) -> Iterator[None]:
     """Serialize private runtime preparation and SQLite schema initialization."""
@@ -3839,7 +3848,7 @@ def _idempotency_initialization_guard(path: Path) -> Iterator[None]:
                 _IDEMPOTENCY_POLL_INTERVAL_SECONDS,
             )
             if not locked:
-                raise TimeoutError("idempotency initialization lock timed out")
+                raise IdempotencyInitializationBusy("idempotency initialization lock timed out")
             try:
                 if not namespace_unchanged() or not mutation_lock._same_file_entry(
                     directory, lock.name, handle.fileno()
@@ -12265,7 +12274,7 @@ def invoke_command(
         with ownership.mutation_fence_scope():
             if worker_route is not None:
                 def run_leaf():
-                    with body_meter as measured, call_spans.span("command.body", measured):
+                    with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                         return _invoke()
 
                 # The store thread runs the leaf in a copy of this context, so its commits find
@@ -12283,7 +12292,7 @@ def invoke_command(
                     )
             try:
                 # The same fixed phase labels as the read-only path below.
-                with body_meter as measured, call_spans.span("command.body", measured):
+                with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                     result = _invoke()
                 call_spans.mark("command.write_leaf_returned")
                 with call_spans.span("command.terminal_filter"):
@@ -12452,7 +12461,7 @@ def invoke_command(
                         snapshot_scope.enter_context(vault_store_read.request_snapshot(
                             injected[0], catch_up=True, holder=command.name))
                 # Fixed phase labels carry timing only, never caller or vault data.
-                with body_meter as measured, call_spans.span("command.body", measured):
+                with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                     result = _invoke()
                 body_returned = True
                 if detached:

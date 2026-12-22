@@ -3289,7 +3289,7 @@ def _intake_main(argv: list[str]) -> int:
                        help="the save is not there: let the agent send it again")
     args = parser.parse_args(argv)
 
-    from . import context_refs, write_intake, write_intake_settle
+    from . import context_refs, write_intake, write_intake_settle, writer_lease
     from .cli_ops import OpError
     from .vault import resolve_local_vault
 
@@ -3314,7 +3314,7 @@ def _intake_main(argv: list[str]) -> int:
             except OpError as error:
                 result = error.as_public_dict()
                 failed = True
-            except TimeoutError:
+            except writer_lease.IdempotencyInitializationBusy:
                 result = starting.as_public_dict()
                 failed = True
             results.append({"ref": ref, **result})
@@ -3333,7 +3333,7 @@ def _intake_main(argv: list[str]) -> int:
             result = write_intake_settle.settle(root, ref, args.outcome)
         else:
             result = write_intake.dismiss(root, args.refs[0], effect_checked=args.effect_checked)
-    except TimeoutError:
+    except writer_lease.IdempotencyInitializationBusy:
         # The service holds the idempotency store's initialization lock while it restarts, and every open of the
         # intake store waits on it through the identity coordination, so a read cannot skip it. Say so, not a traceback.
         print(json.dumps(starting.as_public_dict(), indent=2, ensure_ascii=False), file=sys.stderr)

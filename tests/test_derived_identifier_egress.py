@@ -2023,9 +2023,11 @@ def test_a_restricted_move_skips_a_withheld_linker_it_cannot_rewrite_cleanly(
 
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("guess", [_GUESSED, "other-guess"])
+# One response detail per test: all four in one test run into CI's per-test time limit.
+@pytest.mark.parametrize("detail", [None, "compact", "full", "legacy"])
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_a_restricted_file_delete_counts_the_links_it_may_see(
-    tmp_path: Path, audience: str, guess: str
+    tmp_path: Path, audience: str, detail: str | None, guess: str
 ) -> None:
     """Deleting a page moved onto a guessed name reads the same whether or not
     a withheld page links that name: the inbound refusal, the forced delete
@@ -2048,41 +2050,40 @@ def test_a_restricted_file_delete_counts_the_links_it_may_see(
     }
     target = f"{INSIGHTS}/Scratch/{guess}.md"
 
-    for detail in (None, "compact", "full", "legacy"):
-        extra = {} if detail is None else {"response_detail": detail}
-        answers = {}
-        for variant, files in variants.items():
-            vault = _materialize(
-                tmp_path / str(detail) / variant / "vault", files, audience, scope=scope
-            )
-            principal = _writer(audience)
-            steps = [
-                _call(vault, principal, "manage_memory_file", operation="move",
-                      old_path=f"{INSIGHTS}/zeta.md", new_path=target, **extra),
-                _call(vault, principal, "manage_memory_file", operation="delete",
-                      path=target, confirm=True, **extra),
-                _call(vault, principal, "manage_memory_file", operation="delete",
-                      path=target, confirm=True, force_orphan=True, **extra),
-                _call(vault, principal, "read_memory", path=f"{KB}/log.md")["body"],
-            ]
-            answers[variant] = [
-                re.sub(r"_trash/[\d-]+/\d{6}-", "_trash/<v>-", _VOLATILE_TEXT.sub("<v>", _text(step)))
-                for step in steps
-            ]
-            if variant == "A" and guess == _GUESSED and detail is None:
-                assert page_bytes(vault, hidden).decode() == files[hidden]
-                _reset()
-                with library_scope():
-                    report = audit_module.audit(
-                        vault, categories=["broken_wikilink", "forward_reference"]
-                    )
-                assert any(
-                    finding.path == hidden and _GUESSED in finding.detail
-                    for finding in report.findings
-                ), [finding.as_dict() for finding in report.findings]
-        assert "INBOUND_LINKS" in answers["B"][1], (detail, answers["B"][1])
-        assert answers["A"] == answers["B"], (detail, answers["A"])
-        assert answers["C"] == answers["B"], detail
+    extra = {} if detail is None else {"response_detail": detail}
+    answers = {}
+    for variant, files in variants.items():
+        vault = _materialize(
+            tmp_path / str(detail) / variant / "vault", files, audience, scope=scope
+        )
+        principal = _writer(audience)
+        steps = [
+            _call(vault, principal, "manage_memory_file", operation="move",
+                  old_path=f"{INSIGHTS}/zeta.md", new_path=target, **extra),
+            _call(vault, principal, "manage_memory_file", operation="delete",
+                  path=target, confirm=True, **extra),
+            _call(vault, principal, "manage_memory_file", operation="delete",
+                  path=target, confirm=True, force_orphan=True, **extra),
+            _call(vault, principal, "read_memory", path=f"{KB}/log.md")["body"],
+        ]
+        answers[variant] = [
+            re.sub(r"_trash/[\d-]+/\d{6}-", "_trash/<v>-", _VOLATILE_TEXT.sub("<v>", _text(step)))
+            for step in steps
+        ]
+        if variant == "A" and guess == _GUESSED and detail is None:
+            assert page_bytes(vault, hidden).decode() == files[hidden]
+            _reset()
+            with library_scope():
+                report = audit_module.audit(
+                    vault, categories=["broken_wikilink", "forward_reference"]
+                )
+            assert any(
+                finding.path == hidden and _GUESSED in finding.detail
+                for finding in report.findings
+            ), [finding.as_dict() for finding in report.findings]
+    assert "INBOUND_LINKS" in answers["B"][1], (detail, answers["B"][1])
+    assert answers["A"] == answers["B"], (detail, answers["A"])
+    assert answers["C"] == answers["B"], detail
 
 
 @pytest.mark.parametrize(("linker", "rewritten"), [("non-compliant", True), ("sources", False)])
@@ -3704,9 +3705,11 @@ def test_a_restricted_abstention_and_its_token_carry_no_index_generation(
 
 
 @pytest.mark.usefixtures("granted_writer")
+# One response detail per test: all four in one test run into CI's per-test time limit.
+@pytest.mark.parametrize("detail", [None, "compact", "full", "legacy"])
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_a_restricted_reclassification_and_revert_answer_as_if_no_withheld_page_linked_it(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, detail: str | None
 ) -> None:
     """A correction moves the source and rewrites the linking pages its writer may
     see, never one withheld from it. Its answer, and its revert's, carry nothing
@@ -3736,20 +3739,19 @@ def test_a_restricted_reclassification_and_revert_answer_as_if_no_withheld_page_
     }
     destination = f"{KB}/Sources/Datasets/Travel/2026-01-02-tide-table.md"
     answers: dict[str, list[str]] = {variant: [] for variant in vaults}
-    for detail in (None, "compact", "full", "legacy"):
-        extra = {} if detail is None else {"response_detail": detail}
-        for variant, vault in vaults.items():
-            for request in (
-                {"operation": "reclassify", "path": source, "source_kind": "dataset",
-                 "domain": "travel", "reason": "a table of measurements"},
-                {"operation": "revert-reclassification", "path": destination,
-                 "reason": "keep it in the drain queue"},
-            ):
-                with library_scope():
-                    assert lexstore.ensure_fresh(vault)
-                answer = _call(vault, _writer(audience), "manage_memory_file", **request, **extra)
-                assert "__error__" not in answer, (variant, detail, answer)
-                answers[variant].append(_VOLATILE_TEXT.sub("<v>", _text(answer)))
+    extra = {} if detail is None else {"response_detail": detail}
+    for variant, vault in vaults.items():
+        for request in (
+            {"operation": "reclassify", "path": source, "source_kind": "dataset",
+             "domain": "travel", "reason": "a table of measurements"},
+            {"operation": "revert-reclassification", "path": destination,
+             "reason": "keep it in the drain queue"},
+        ):
+            with library_scope():
+                assert lexstore.ensure_fresh(vault)
+            answer = _call(vault, _writer(audience), "manage_memory_file", **request, **extra)
+            assert "__error__" not in answer, (variant, detail, answer)
+            answers[variant].append(_VOLATILE_TEXT.sub("<v>", _text(answer)))
 
     assert not any('"graph_sync' in answer for answer in answers["B"]), answers["B"]
     assert not any(path_mentions.NOT_CHECKED in answer for answer in answers["B"])

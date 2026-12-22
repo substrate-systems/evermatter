@@ -501,7 +501,8 @@ def value_refusal(
     version (`row_binding.edited_row_values`): the commit finds that item before it judges a value, and a
     store's commit checks its version first too. A file-backed add checks Planning values and its
     parent rule. A file-backed update by `plan_id` is refused for a changed field that the plan does not declare or a
-    required one it deletes (`planning.file_update_value_refusal`), where the snapshot checks run. Other file-backed
+    required one it deletes (`planning.file_update_value_refusal`), and a file-backed add for a field that the plan
+    does not declare (`planning.file_add_unknown_field_refusal`), where the snapshot checks run. Other file-backed
     saves queue for the manifest's own field rules and edit guards.
     A value's refusal is given only where the store route is open and it is the commit's first refusal. An add of a
     committed active item that names no parent and no area gets its kind's parent rule too
@@ -553,10 +554,19 @@ def value_refusal(
                     body=arguments.get("body"))
                 by_declaration = refused is not None  # The changes and the manifest decide it, whatever else is open.
                 return refused
-            return planning.file_add_value_refusal(
+            refused = planning.file_add_value_refusal(
                 root, manifest, values, why=arguments.get("why"), body=arguments.get("body"),
                 plan_id=arguments.get("plan_id"),
             )
+            if refused is not None or not snapshot_checks:
+                return refused
+            # Where the snapshot checks run, as for an update by plan id: the manifest and the names decide it.
+            refused = planning.file_add_unknown_field_refusal(
+                root, manifest, values, why=arguments.get("why"), body=arguments.get("body"),
+                plan_id=arguments.get("plan_id"),
+            )
+            by_declaration = refused is not None
+            return refused
         planning.require_planning_profile(manifest, action)
         if added := planning.window_fields_to_add(manifest.schema, values):
             # The write declares the window fields before its row, so its values are judged under that manifest;
