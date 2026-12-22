@@ -488,10 +488,16 @@ def test_an_account_hook_acts_at_the_level_its_server_reports_though_none_is_sav
     [
         {"unavailable": "PREFERENCE_STATE_UNAVAILABLE"},
         {"surface": "claude-ai", "unavailable": "PREFERENCE_STATE_UNAVAILABLE"},
+        # `source` says `config` here, which hides that the saved record could not be read.
+        {"config": "maximal", "unavailable": "PREFERENCE_STATE_UNAVAILABLE"},
+        {"surface": "claude-ai", "config": "maximal", "unavailable": "PREFERENCE_STATE_UNAVAILABLE"},
         # The reply names the chat's level and its source, and shows nothing about the one for coding.
         {"surface": "claude-ai", "contexts": {"conversation": "maximal"}},
     ],
-    ids=["unreadable", "unreadable in conversation", "only a conversation level saved"],
+    ids=[
+        "unreadable", "unreadable in conversation", "unreadable behind server config",
+        "unreadable behind server config in conversation", "only a conversation level saved",
+    ],
 )
 def test_an_account_hook_learns_nothing_from_a_reply_that_proves_no_coding_level(tmp_path, monkeypatch, server):
     env = _account_env(tmp_path)
@@ -504,10 +510,11 @@ def test_an_account_hook_learns_nothing_from_a_reply_that_proves_no_coding_level
     assert text.startswith(retrieve_hook.MCP_ACTIVATION_RULE)
     assert not asked
 
-    _teach(env, _reply(monkeypatch, tmp_path, contexts={"coding": "light"}))
+    _teach(env, _reply(monkeypatch, tmp_path, contexts={"coding": "off"}))
     known = _stored(tmp_path)
     _teach(env, reply)
     assert known and _stored(tmp_path) == known
+    assert _account_turn(tmp_path, env) == ("", False)
 
 
 def test_a_default_replaces_the_level_that_the_person_reset(tmp_path, monkeypatch):

@@ -21,8 +21,12 @@ A `PostToolUse` hook SHALL store the coding level as the `hook_cadence` record, 
 - **THEN** it leaves the stored record unchanged
 
 #### Scenario: A reply that proves no level
-- **WHEN** the source is `preference:unavailable`, or the call failed or was refused
+- **WHEN** the call failed or was refused, or the server could not read the saved preference and its environment sets no level
 - **THEN** the hook of every install leaves the stored record unchanged
+
+#### Scenario: An unreadable preference behind a configuration level
+- **WHEN** the stored level is `off`, and a `read_instructions` result names the source `config` and an unavailable preference
+- **THEN** `off` stays in force, and the next Stop asks for nothing
 
 #### Scenario: A connection in the conversation context
 - **WHEN** the result's `engagement` has the context `conversation`, and its `preference` names `light` as the saved coding level with no operator override
@@ -89,6 +93,18 @@ The `PostToolUse` hook SHALL record each successful Evermatter write and episode
 - **THEN** the hook records no write
 
 ## MODIFIED Requirements
+
+### Requirement: Hook-capable clients are told what their hooks read
+
+Where the detected client resolves to the coding context, bootstrap and every arm of the agent-accessible operation SHALL serve a hook-cadence statement; no other surface SHALL. For a local install it SHALL name the operator environment, then the saved level, which only hooks in MCP activation mode receive, then the client machine's configuration file. For a plugin of a remote account it SHALL name the last `read_instructions` reply as the source and `memory_settings` to change the level.
+
+#### Scenario: Hooks that cannot receive the saved level are named
+- **WHEN** a client in the coding context inspects its settings
+- **THEN** the hook-cadence statement says that only hooks installed in MCP activation mode receive the saved level
+
+#### Scenario: A plugin of a remote account is not sent to the local command
+- **WHEN** a client in the coding context reads its instructions
+- **THEN** the statement limits the machine's configuration file and `evermatter prominence` to a local install, and names `memory_settings` for a plugin of a remote account
 
 ### Requirement: Client hooks resolve their level from the stored saved level
 

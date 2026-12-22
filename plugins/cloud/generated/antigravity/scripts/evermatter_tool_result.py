@@ -9,7 +9,8 @@ the client hands this hook, never in transcript text:
    `hook_cadence` record that the retrieve hook's session fetch also writes, with the same precedence and
    one-day expiry. A local install stores only a saved preference, because it reads its own configuration. A
    hook of a remote account (`--account-level`) also stores a level that the server reports from its default,
-   its configuration or its environment. An unreadable preference stores nothing and clears nothing.
+   its configuration or its environment. When the server could not read the saved preference, the reply stores
+   nothing and clears nothing, unless the server's environment sets the level.
 2. The agent's writes. A successful Evermatter write or episode record leaves one append-only mark in
    the session state that the Stop hook reads and deletes, so a save made from a Codex code-mode cell,
    which a transcript shows only as `exec`, still quiets the capture reminder and resets the episode count.
@@ -140,19 +141,21 @@ def _served_level(engagement: object, core, account: bool) -> tuple[object, obje
     saved levels of every context, says what the person saved for coding. The server's environment and
     configuration set one level for every context, while the default is each context's own. With a level saved for
     the conversation alone, the block does not show the coding one, which the server's configuration may set.
+    A saved record that the server could not read may hold any level, also when `source` says `config`, so such
+    a block shows no level. Only the environment outranks the record.
     """
     if not isinstance(engagement, dict):
         return None
     source = engagement.get("source")
-    if engagement.get("context") == _CODING_CONTEXT:
-        kept = core.HOOK_CADENCE_ACCOUNT_SOURCES if account else core.HOOK_CADENCE_SOURCES
-        return (engagement.get("level"), source) if source in kept else None
     if source == "env":
         return (engagement.get("level"), source) if account else None
     preference = engagement.get("preference")
     preference = preference if isinstance(preference, dict) else {}
     if preference.get("operator_override") or preference.get("unavailable"):
         return None
+    if engagement.get("context") == _CODING_CONTEXT:
+        kept = core.HOOK_CADENCE_ACCOUNT_SOURCES if account else core.HOOK_CADENCE_SOURCES
+        return (engagement.get("level"), source) if source in kept else None
     contexts = preference.get("contexts")
     coding = contexts.get(_CODING_CONTEXT) if isinstance(contexts, dict) else None
     if coding:

@@ -48,8 +48,8 @@
 - [x] 5.5 Typed turns from Antigravity's `lastUserInput` and Grok Build's `UserPromptSubmit`; machine envelopes and prompts that the client starts itself never count
 - [x] 5.6 The limits below `maximal` stated in the readmes, release notes, guides and specs; the Grok Build step for local Claude Code hooks; no `.grok-plugin/marketplace.json`
 - [x] 5.7 Listing lines say what each tool does, from the server's own descriptions
-- [x] 5.8 A level that the server reports counts although nobody saved it: with `--account-level` the hooks store `default`, `config` and `env` for a day, and the coding default for a connection in the `conversation` context; `preference:unavailable` stores nothing
-- [x] 5.9 "Client hooks resolve their level from the stored saved level" limits the machine's configuration to installs for a local vault, and the served `hook_cadence` statement does the same
+- [x] 5.8 A level that the server reports counts although nobody saved it: with `--account-level` the hooks store `default`, `config` and `env` for a day, and the coding default for a connection in the `conversation` context; a reply about an unreadable saved record stores nothing, also when its source is `config`
+- [x] 5.9 "Client hooks resolve their level from the stored saved level" limits the machine's configuration to installs for a local vault; the served `hook_cadence` statement, its requirement and the engagement skill reference do the same
 - [x] 5.10 The change to the two existing Claude editions stated in the proposal, the migration plan and their readmes
 
 ## 6. Delivery

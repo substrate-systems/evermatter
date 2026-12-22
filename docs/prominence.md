@@ -180,8 +180,9 @@ hold no service credential and cannot fetch the session context, so this is how 
 
 Those hooks run with `--account-level`, and never take the level from this machine's configuration file. They
 store every level that the server reports, also one that nobody saved: the server's default, its configuration
-or its environment. An unavailable answer stores nothing. With no stored level, or one older than a day, they serve the
-level-neutral text and ask for no save. In a conversation longer than a day they can stay neutral until the
+or its environment. When the server could not read the saved level, the reply stores nothing and the level
+stored before stays, unless the server's environment sets the level. With no stored level, or one older than a
+day, they serve the level-neutral text and ask for no save. In a conversation longer than a day they can stay neutral until the
 assistant calls `read_instructions` again.
 
 At `maximal`, the episode ask is due after a few turns that a person typed even when no commit, push or
