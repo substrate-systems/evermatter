@@ -15,8 +15,8 @@
 
 ## 3. Recall
 
-- [x] 3.0 Write the matching rules as pure functions and hold them to the shared cases and to properties over generated rows.
-- [ ] 3.1 Give the rules their page counts and the rows that the index narrows, and prove that narrowing never changes a result.
+- [x] 3.0 Write the matching rules as pure functions, hold them to the shared cases and to properties over generated rows, and prove that narrowing never changes a result.
+- [ ] 3.1 Give the rules their page counts and the rows that the index narrows.
 - [ ] 3.2 Read matching rows by row id through the governed reader, check them again, and put them first.
 - [ ] 3.3 Count them as found, state the matched words, give the call that returns every match, state the missing coverage, correct the sentence about newest rows, and leave the next step alone.
 - [ ] 3.4 Keep the reply of every caller but the unrestricted owner unchanged.
