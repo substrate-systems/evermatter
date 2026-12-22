@@ -133,7 +133,7 @@ def _grok_payloads(response: object) -> tuple[list[dict], bool]:
 #: What each client writes before the path of the file that holds a reply it cut.
 _CUT_NOTICE = {
     "antigravity": r"\AThe tool's output was truncated\b[^\n]*?\bfile://",
-    "grok": r"\[MCP output truncated: [^\]\n]*? written to: ",
+    "grok": r"\[MCP output truncated: [^\]\n]{0,200}? written to: ",
 }
 
 

@@ -39,12 +39,21 @@ The listed Claude edition SHALL name no package install, package launcher or plu
 
 ### Requirement: The listed Claude edition carries its own rules
 
-The skills of the listed Claude edition SHALL hold their operating rules themselves. They SHALL NOT tell the agent to read a rule from the server, also not when a skill or a reference is missing, and SHALL NOT name a command of a program that the edition does not ship. The build SHALL fail when a file of the edition does either. A rule on when to save or how to judge SHALL stand in the skills, also when a reply repeats it.
+The skills of the listed Claude edition SHALL hold their operating rules themselves. They SHALL NOT tell the agent to read a rule from the server, also not when a skill or a reference is missing, and SHALL NOT name a command of a program that the edition does not ship. A rule on when to save or how to judge SHALL stand in the skills, also when a reply repeats it.
 
 #### Scenario: A reference cannot be read
 
 - **WHEN** the agent cannot read a reference that a write needs
 - **THEN** the skill tells it not to improvise the write, and names no server call that replaces the reference
+
+### Requirement: The build refuses the listed Claude edition's barred text
+
+The build SHALL fail when a file of the listed Claude edition installs a package, names a command of a program that the edition does not ship, or holds a known phrasing that sends the agent to a reply for a rule. It SHALL admit one script, at its one path and with the packaged upload block's own bytes.
+
+#### Scenario: Another script takes the admitted name
+
+- **WHEN** a file with the script's name stands in another folder, or its bytes differ from the packaged block
+- **THEN** the build fails and names the file
 
 ### Requirement: The listed Claude edition takes only state from the server
 

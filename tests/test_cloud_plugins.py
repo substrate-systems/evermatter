@@ -855,6 +855,22 @@ def test_directory_edition_refuses_text_over_its_limit(tmp_path: Path) -> None:
         cloud_plugins._validate_claude_directory(tmp_path, max_text_bytes=1000)
 
 
+@pytest.mark.parametrize(("name", "changed"), [
+    ("hooks/scripts/upload-block.sh", False),
+    ("skills/evermatter-capture/scripts/upload-block.sh", False),
+    ("skills/evermatter/scripts/upload-block.sh", True),
+])
+def test_directory_edition_admits_its_one_script_only_in_its_place_and_unchanged(
+    tmp_path: Path, name: str, changed: bool
+) -> None:
+    shipped = ROOT / "plugins/cloud/generated/claude/skills/evermatter/scripts/upload-block.sh"
+    script = tmp_path / name
+    script.parent.mkdir(parents=True)
+    script.write_bytes(shipped.read_bytes() + (b"sleep 1\n" if changed else b""))
+    with pytest.raises(ValueError, match="upload-block.sh"):
+        cloud_plugins._validate_claude_directory(tmp_path)
+
+
 @pytest.mark.parametrize("former", ["keep the `exomem_id` key", "write to help@substratesystems.io"])
 def test_directory_edition_refuses_the_former_name_and_host(tmp_path: Path, former: str) -> None:
     # A reviewer reads these files; a scaffold edit for installed vaults once brought the old key back.

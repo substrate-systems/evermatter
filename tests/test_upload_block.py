@@ -12,8 +12,10 @@ import hashlib
 import json
 import shutil
 import sys
+import threading
 import time
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -302,6 +304,54 @@ def test_an_unreachable_host_exits_3_before_any_byte_moves(upload_env, monkeypat
 
     assert (rc, output.splitlines()) == (UNREACHED, ["Could not reach Evermatter."]), output
     assert not _stored(server.vault, b"bytes")
+
+
+@contextmanager
+def _recorder(status=404, location=None):
+    """A loopback host that notes the path of each request it gets and answers `status`."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append(self.path)
+            self.send_response(status)
+            if location:
+                self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@needs_shell
+@pytest.mark.parametrize("trap", ["range", "redirect", "proxy"])
+def test_the_file_and_the_ticket_go_to_one_address_only(upload_env, monkeypatch, tmp_path, trap):  # noqa: F811
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"bytes")
+    for name in ("no_proxy", "NO_PROXY", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    with (_personal(upload_env, monkeypatch, tmp_path) as server, _recorder() as (elsewhere, leaked),
+          _recorder(307, f"{elsewhere}/upload") as (address, seen)):
+        url = f"{address}/[1-3]/upload" if trap == "range" else f"{address}/upload"
+        if trap == "redirect":
+            (server.sandbox.home / ".curlrc").write_text("location\n")
+        if trap == "proxy":
+            monkeypatch.setenv("http_proxy", elsewhere)
+        reply = server.save(file)
+        rc, output = server.sandbox.send({"send": {**reply["send"], "url": url}}, file)
+
+    assert rc != TOOK, output
+    assert (len(seen), leaked) == (1, [])
 
 
 @needs_shell

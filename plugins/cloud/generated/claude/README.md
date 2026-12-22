@@ -29,8 +29,9 @@ MCP tool arguments, including user turns sent to `recall_context`, reach the aut
   without being asked: a file that you share, such as a receipt, or one that it makes for you. The script needs `sh`
   and `curl`. The plugin has no hooks, installs nothing and downloads no code.
 - **Reads:** the file that it keeps. The script reads no password, key or token from your machine.
-- **Sends:** that file, over HTTPS, to the Evermatter address that your signed-in connection gave for it, with a ticket
-  that works for that upload only. Everything else goes through the MCP connection.
+- **Sends:** that file, to the upload address that your signed-in connection gave for it, with a ticket that works for
+  that upload only. The address must use HTTPS or be on your own computer, and the script follows no redirect.
+  Everything else goes through the MCP connection.
 - **Writes:** a private folder in your system's temporary folder, so that a cut upload can resume. The script removes
   its record there when the upload settles.
 

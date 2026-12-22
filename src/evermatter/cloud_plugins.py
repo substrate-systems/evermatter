@@ -346,9 +346,14 @@ def _validate_claude_directory(package: Path, max_text_bytes: int | None = None)
         if not path.is_file():
             continue
         name = path.relative_to(package).as_posix()
-        if name.endswith(f"/{upload_block.SCRIPT_NAME}"):
+        if name == f"skills/{workflow_skills.CORE_SKILL_NAME}/{upload_block.SCRIPT_NAME}":
+            # The one script that this edition ships (see directory_edition), with the reviewed block's own bytes.
+            source = package_skills._SKILL_SRC / "references" / upload_block.REFERENCE_NAME
+            block = package_skills.render_shipped_markdown(source.read_text(encoding="utf-8"))
+            if path.read_bytes() != upload_block.script(block).encode("utf-8"):
+                raise ValueError(f"Claude directory edition admits only the packaged upload block as {name}")
             text_bytes += path.stat().st_size
-            continue  # The one script that this edition ships (see directory_edition).
+            continue
         if name.startswith("hooks/") or name == "hooks.json":
             raise ValueError(f"Claude directory edition must not ship hooks: {name}")
         if path.suffix.lower() not in _CLAUDE_DIRECTORY_SUFFIXES and (

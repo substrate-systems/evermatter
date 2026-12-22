@@ -24,6 +24,7 @@ from . import capture_sweep, domain_profiles, positions, standing_rules, table_c
 # nosemgrep: ep-word-search, ep-lexical-intent -- closed set of package launchers for a submission lint, not a vocabulary.
 _INSTALL = re.compile(
     r"\b(?:uvx|npx|bunx|pipx)\s+\S|\b(?:pip3?|uv|npm|pnpm|yarn|brew|cargo|gem)\s+(?:tool\s+)?(?:install|add|run)\b"
+    r"|\bnpm\s+i\b|\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|da|z)?sh\b"
     r"|\b(?:pnpm|yarn)\s+dlx\b|\bgit\s+clone\b|/plugin\s+(?:marketplace|install)\b"
 )
 #: A rule that the text has the agent take from the server. The first pattern is a closed list: the name stands only in a
@@ -93,8 +94,9 @@ WHAT_RUNS = """## What runs, reads and sends
   without being asked: a file that you share, such as a receipt, or one that it makes for you. The script needs `sh`
   and `curl`. The plugin has no hooks, installs nothing and downloads no code.
 - **Reads:** the file that it keeps. The script reads no password, key or token from your machine.
-- **Sends:** that file, over HTTPS, to the Evermatter address that your signed-in connection gave for it, with a ticket
-  that works for that upload only. Everything else goes through the MCP connection.
+- **Sends:** that file, to the upload address that your signed-in connection gave for it, with a ticket that works for
+  that upload only. The address must use HTTPS or be on your own computer, and the script follows no redirect.
+  Everything else goes through the MCP connection.
 - **Writes:** a private folder in your system's temporary folder, so that a cut upload can resume. The script removes
   its record there when the upload settles.
 
@@ -191,7 +193,7 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
          r"`unavailable` block means rules may exist that are not shown\.", standing_rules.ABOUT),
     ),
     "references/mutation-results.md": (
-        (r"Resolve it first\.\nFor a stable name that is central to the text or recurring, follow the receipt's capture guidance\.\nOtherwise leave "
+        (r" Resolve it first\.\nFor a stable name that is central to the text or recurring, follow the receipt's capture guidance\.\nOtherwise leave "
          r"it open, so", f"\n\n{_OPEN_NAMES}\n\nAn open name stays, so"),
     ),
     "references/planning-records.md": (

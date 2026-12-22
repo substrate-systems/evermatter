@@ -42,6 +42,12 @@ say() { printf '%s\n' "$1"; }
 stop() { say "$1"; exit "$2"; }
 not_kept() { stop "Not kept this time: $1." 2; }
 reach() { stop 'Could not reach Evermatter.' 3; }
+# Every request goes to the one address of the reply: no `[1-3]` range in it is expanded, no redirect is followed even
+# when the person's own curl settings do, and no proxy stands in front of a loopback host.
+fetch() {
+  case $u in http://*) set -- --noproxy '*' "$@" ;; esac
+  curl -g --no-location "$@"
+}
 # The last value of one response header in a `curl -D` dump, without its line ending.
 header() {
   awk -v k="$1" 'BEGIN { k = tolower(k) ":" } tolower($1) == k { sub(/^[^ \t]+[ \t]*/, ""); sub(/\r$/, ""); v = $0 } END { print v }' "$2" 2>/dev/null
@@ -84,7 +90,7 @@ session_refused() {
 # The session's own answer to a request that only read headers, for a refusal to print.
 fetch_body() {
   rm -f t.g
-  curl -s -m 30 -o t.g -H "Tus-Resumable: $TUS" -H @t.sec "$loc" >/dev/null 2>&1 || :
+  fetch -s -m 30 -o t.g -H "Tus-Resumable: $TUS" -H @t.sec "$loc" >/dev/null 2>&1 || :
 }
 # The kept session's location and secret are the server's values: they go to curl only when they have this shape.
 record_ok() {
@@ -101,7 +107,7 @@ record_ok() {
 }
 # The offset that the server holds, in $o. A request that gets no answer returns 1.
 head_offset() {
-  c=$(curl -s -m 30 -I -D t.y -o /dev/null -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @t.sec "$loc") || return 1
+  c=$(fetch -s -m 30 -I -D t.y -o /dev/null -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @t.sec "$loc") || return 1
   case $c in 2*) ;; *) fetch_body; session_refused "$c" t.y t.g ;; esac
   o=$(header upload-offset t.y)
   case $o in ''|*[!0-9]*) stop "$NOT_KNOWN" 1 ;; esac
@@ -123,7 +129,7 @@ one_request() {
   q=$(printf %s "$f" | sed 's/[\\"]/\\&/g')
   set -- -s -m 600 -D t.v -o t.r -w '%{http_code} %{size_upload}' -H @t.auth -F "file=@\"$q\""
   [ -z "$lane" ] || set -- "$@" --form-string "lane=$lane" --form-string hold=1 --form-string "filename=${name:-$base}"
-  c=$(curl "$@" "$u")
+  c=$(fetch "$@" "$u")
   x=$?
   [ "$x" = 0 ] || lost "$x" "${c##* }"
   # The status is the exit signal: 201 is a save and 202 holds or keeps the file; the body's outcome says which.
@@ -147,7 +153,7 @@ create() {
   meta=
   [ -z "$lane" ] || meta="filename $(b64 "${name:-$base}"),"
   printf 'Upload-Length: %s\nUpload-Metadata: %ssha256 %s\n' "$s" "$meta" "$(b64 "$h")" >t.n
-  c=$(curl -s -m 60 -D t.o -o t.c -w '%{http_code}' -X POST -H @t.auth -H @t.n -H "Tus-Resumable: $TUS" \
+  c=$(fetch -s -m 60 -D t.o -o t.c -w '%{http_code}' -X POST -H @t.auth -H @t.n -H "Tus-Resumable: $TUS" \
     "${u%/upload}$SESSIONS") || reach
   case $c in
     201) ;;
@@ -184,7 +190,7 @@ parts() {
   while [ "$o" -lt "$s" ]; do
     p=$o
     c=$(tail -c +$((o + 1)) "$f" | head -c "$PART" |
-      curl -s -m 600 -D t.y -o t.p -w '%{http_code} %{size_upload}' -X PATCH -H "Tus-Resumable: $TUS" \
+      fetch -s -m 600 -D t.y -o t.p -w '%{http_code} %{size_upload}' -X PATCH -H "Tus-Resumable: $TUS" \
         -H @t.sec -H "Upload-Offset: $o" -H 'Content-Type: application/offset+octet-stream' --data-binary @- "$loc")
     x=$?
     case ${c##* } in ''|0|*[!0-9]*) ;; *) bytes=1 ;; esac
@@ -206,7 +212,7 @@ parts() {
   # The last part starts the save; the session's state header says when it ends and how.
   i=0
   while :; do
-    c=$(curl -s -m 30 -D t.v -o t.g -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @t.sec "$loc") || stop "$NOT_KNOWN" 1
+    c=$(fetch -s -m 30 -D t.v -o t.g -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @t.sec "$loc") || stop "$NOT_KNOWN" 1
     case $c in 2*) ;; *) session_refused "$c" t.v t.g ;; esac
     st=$(header "$STATE" t.v)
     # Wait only while the commit runs. Any other state is its end.

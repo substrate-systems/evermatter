@@ -131,7 +131,7 @@ For material that truly stands alone, send `unlinked_reason` with the creation c
 relation over that reason. A later edit needs no new reason, but an edit that removes a page's last
 qualifying relation is refused.
 
-When a write lists `undeclared_referents`, each name is a link to nothing. 
+When a write lists `undeclared_referents`, each name is a link to nothing.
 
 When `proactive_capture` is `silent`: Resolve each name before you create its Entity; create it when the identity is stable and central to this text or recurring, and otherwise leave the name open.
 When it is `advisory`: Resolve each name first. If the identity is stable and central to this text or recurring, offer the save in one line and stop. Otherwise leave the name open.
