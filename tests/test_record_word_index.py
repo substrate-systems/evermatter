@@ -219,6 +219,21 @@ def test_a_manifest_revision_that_changes_the_string_fields_reads_every_row_agai
     assert world.store.connection.execute("SELECT max(updated_txn) FROM items").fetchone()[0] == changed
 
 
+def test_a_revision_that_gives_a_first_string_field_ends_the_reason_no_field(world):
+    """A reason that outlived its manifest would keep the collection out, and no reply would say so."""
+    counts = declare(world, "counts", key=["code"], fields={"code": "integer", "mood": "enum:calm,wild"})
+    fill(world, counts, [{"code": 1, "mood": "calm"}])
+    assert index.run_pass(world.root) and index.offered(world.root, ()).uncovered == {counts: index.NO_FIELD}
+    before = world.store.connection.execute("SELECT manifest_text FROM collection_manifests").fetchone()[0]
+    world.store.revise_collection(
+        counts, manifest_text=manifest("counts", {"title": "Counts", "key": ["code"], "fields": {"code": "integer", "mood": "string"}}),
+        expected_manifest_hash=tokens.manifest_hash(before), expected_container_hash=world.store.current_guards(counts)[0],
+        why="moods are free text")
+    offer = index.offered(world.root, words("calm"))
+    assert offer.behind == (counts,) and not offer.uncovered
+    assert index.run_pass(world.root) and len(hits(world, "calm")) == 1
+
+
 def test_a_transaction_that_names_no_row_reads_every_row_again(world, tmp_path):
     """An import moves the generation and lists no rows: reading only named rows would leave its rows out for good."""
     root, source = _items(tmp_path / "old", values={"title": "Kelvo lamp", "count": 3})
@@ -265,7 +280,7 @@ def test_a_restored_store_is_read_again(world, tmp_path):
         agrees(world, "kelvo halvo zordan")
 
 
-@pytest.mark.parametrize("harm", ["deleted", "damaged", "other version", "other rules"])
+@pytest.mark.parametrize("harm", ["deleted", "damaged", "other version", "other rules", "other store"])
 def test_a_lost_or_strange_file_offers_nothing_and_is_built_again(world, harm):
     """The file is derived. Trusting a file of other rules, or failing on a damaged one, would cost a recall reply."""
     gear = declare(world, "gear")
@@ -279,10 +294,11 @@ def test_a_lost_or_strange_file_offers_nothing_and_is_built_again(world, harm):
         file.write_bytes(b"no database here " * 400)
     else:
         with closing(sqlite3.connect(file)) as held, held:
-            held.execute("PRAGMA user_version=99" if harm == "other version" else "UPDATE collections SET rules='0.0'")
+            held.execute({"other version": "PRAGMA user_version=99", "other rules": "UPDATE collections SET rules='0.0'",
+                          "other store": "UPDATE collections SET instance='another'"}[harm])
     lost = index.offered(world.root, words("kelvo"))
     assert lost.behind == (gear,) and not lost.cut
-    if harm != "other rules":
+    if harm not in ("other rules", "other store"):
         assert not lost.rows
     world.reads.clear()
     # A damaged file is dropped by the pass that meets it, and the next start builds it.
