@@ -94,8 +94,9 @@ from .vault import (
 
 log = logging.getLogger(__name__)
 
-#: Frontmatter keys this module is allowed to write. Anything else on a source
-#: is provenance and must survive a correction untouched.
+#: Frontmatter keys this module is allowed to write, beside the domain's own entry in
+#: `topics` (`_corrected_topics`). Anything else on a source is provenance and must
+#: survive a correction untouched.
 CLASSIFICATION_FIELDS = ("source_type", "domain")
 RECORD_FIELDS = (
     "reclassified", "reclassified_from", "reclassified_reason", "classification_history",
@@ -391,6 +392,26 @@ def _classification_events(
     return {**record, "coverage": "retained-only", "events": [*record["events"], event]}
 
 
+def _corrected_topics(front: Mapping[str, Any], domain: str | None) -> list[str] | None:
+    """The page's topics once its domain is `domain`; None when they stay as they are, empty when none is left.
+
+    Capture writes a Source's domain in `domain` and in `topics`, and the capture and recall settings read `topics`.
+    So a correction moves the domain in both. A page whose topics never held its domain, as one captured before
+    `topics` was written, keeps them, and every other topic on the page stays.
+    """
+    recorded = _recorded(front, "domain")
+    stated = front.get("topics")
+    topics = [stated] if isinstance(stated, str) and stated else list(stated) if isinstance(stated, list) else []
+    if domain == recorded or (recorded is None and "domain" in front):
+        return None
+    if recorded is None:
+        return None if domain in topics else [*topics, domain]
+    if recorded not in topics:
+        return None
+    moved = [domain if topic == recorded else topic for topic in topics]
+    return list(dict.fromkeys(topic for topic in moved if topic is not None))
+
+
 def _rewrite_classification(
     text: str,
     *,
@@ -402,7 +423,7 @@ def _rewrite_classification(
     pointer: Mapping[str, str | None] | None = None,
     lineage: Callable[[str], str] | None = None,
 ) -> str:
-    """Return `text` with only the classification and record fields changed.
+    """Return `text` with only the classification and record fields changed, and the domain's entry in `topics`.
 
     Each field is patched where the YAML parser places it, so every other byte
     of the page is kept, and the body is proven unchanged before anything is
@@ -428,6 +449,11 @@ def _rewrite_classification(
             deletes.append(key)
         else:
             changes[key] = value
+    topics = _corrected_topics(front, domain)
+    if topics:
+        changes["topics"] = topics
+    elif topics is not None:
+        deletes.append("topics")
     for key, value in (pointer or {}).items():
         if value is None:
             deletes.append(key)

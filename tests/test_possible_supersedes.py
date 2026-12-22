@@ -14,7 +14,7 @@ from test_context_catalogue import KB, _built, _page, _write
 from test_governance_egress import _external, _receipt_records
 from test_latency_gate import _seed_freshness_live
 from test_working_set_withheld_twins import _withhold
-from test_write_intake import _command, _Hold, _send
+from test_write_intake import _command, _Hold, _send, _wait_for_state
 from test_write_intake import (
     _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
 )
@@ -29,6 +29,7 @@ from evermatter import (
     request_budget,
     semantic_contract,
     supersession_candidates,
+    write_intake,
 )
 from evermatter.commands import op_remember
 from evermatter.governance import egress, principal
@@ -505,3 +506,15 @@ def test_a_save_queued_behind_a_long_write_returns_the_candidates_in_its_receipt
 
     assert receipt["state"] == "queued"
     assert [item["line"] for item in receipt["possible_supersedes"]] == [EARLIER]
+
+    # The retry of a save that landed from the queue read its own rule and told the agent to supersede it.
+    ref = receipt["queued_write"]["ref"]
+    _wait_for_state(vault, ref, "applied")
+    lexstore.ensure_fresh(vault)
+    landed = _send(_command("remember"), vault, kwargs)
+    with write_intake._write(vault, create=False) as database:
+        database.execute("UPDATE intake SET state = 'failed' WHERE id = ?", (ref.removeprefix(write_intake.REF_PREFIX),))
+    landed_with_a_failed_follow_up = _send(_command("remember"), vault, kwargs)
+    for resend, state in ((landed, "applied"), (landed_with_a_failed_follow_up, "failed")):
+        assert resend["queued_write"] == {**resend["queued_write"], "ref": ref, "state": state}
+        assert [item["line"] for item in resend["possible_supersedes"]] == [EARLIER]

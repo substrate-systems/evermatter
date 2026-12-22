@@ -108,7 +108,7 @@ class Reading:
     whole: bool
     #: A save's decisions while it read, which its reply's receipt records; a preview's are in the dispatcher's own.
     decided: egress.DisclosureCollector | None = None
-    #: The save's own rules, which a replay of it must not list.
+    #: The save's own rules, which a retry of it must not list.
     own: tuple[str, ...] = ()
 
     def reply(self, command: str, request: Mapping[str, Any], *, replayed: bool = False) -> dict[str, Any] | None:
@@ -154,7 +154,7 @@ class Reading:
         if guarded.get("state") == "unavailable":
             return {"warnings": [UNCHECKED_WARNING]}
         listed = [_candidate(item) for item in guarded.get("items", ())]
-        # A replay is read after its save committed, so the subject already holds the save's own rules.
+        # A retry may be read after its save committed, so the subject may already hold the save's own rules.
         found = [item for item in listed if not (replayed and item["line"] in self.own)][:MAX_CANDIDATES]
         # A block cut at its rows, or whose one rule did not fit its room, names less than the subject holds.
         left_out = guarded.get("state") == "partial" or (not found and (guarded.get("overflow_refs") or guarded.get("omitted")))
@@ -275,7 +275,16 @@ def _additions(
         return None if preview.taken else {"warnings": [UNCHECKED_WARNING]}
     if reading is None:
         return None
-    return reading.receipted_reply(command, request, replayed=isinstance(result, dict) and result.get("replayed") is True)
+    return reading.receipted_reply(command, request, replayed=_sent_before(result))
+
+
+def _sent_before(result: Any) -> bool:
+    """Whether the call may be a retry of a save that has landed, so its subject may already hold its own rules.
+
+    A direct save's retry says `replayed`. A resend of a queued save says so in no field of its own, whether it
+    landed, landed with a failed follow-up or is landing now, so any reply about a queued save counts.
+    """
+    return isinstance(result, Mapping) and (result.get("replayed") is True or "queued_write" in result)
 
 
 def read(root: Path, command: str, arguments: Mapping[str, Any]) -> Reading | None:
