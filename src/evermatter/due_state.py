@@ -1865,11 +1865,14 @@ def _collection_observation_coverages(
     authorize_path: Any,
     now: dt.datetime | None = None,
     manifests: Mapping[str, CollectionManifest] | None = None,
+    out_of_time: Callable[[], bool] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Share immutable projection data and lazy routing within one canonical read operation.
 
     ``manifests`` are the caller's already loaded manifests by path, read under this same
     scope; the version hash of each is compared with its claim instead of loading it again.
+    ``out_of_time`` is asked before each collection and each observation. Once it answers True,
+    every collection not yet compared answers `_unmeasured`, with `measured` False.
     """
     paths = tuple(manifest_paths)
     if not paths:
@@ -1891,13 +1894,28 @@ def _collection_observation_coverages(
     routing = _routing_snapshot(vault_root, payload, keep, manifests=manifests)
     entries = _observation_entries_by_collection(payload, frozenset(paths))
     page_exists = _page_exists_memo(Path(vault_root))
-    return {
-        path: _observation_coverage(
-            vault_root, path, payload, keep, routing, effective_now, manifests,
-            page_exists=page_exists, entries=entries.get(path, ()),
-        )
-        for path in paths
-    }
+    coverages: dict[str, dict[str, Any]] = {}
+    for path in paths:
+        if out_of_time is not None and out_of_time():
+            coverages[path] = _unmeasured()
+            continue
+        try:
+            coverages[path] = _observation_coverage(
+                vault_root, path, payload, keep, routing, effective_now, manifests,
+                page_exists=page_exists, entries=entries.get(path, ()), out_of_time=out_of_time,
+            )
+        except _OutOfTime:
+            coverages[path] = _unmeasured()
+    return coverages
+
+
+def _unmeasured() -> dict[str, Any]:
+    """The coverage of a collection that a read ran out of time to compare: its lists prove nothing."""
+    return {"complete": False, "unreflected": [], "pending": [], "measured": False}
+
+
+class _OutOfTime(Exception):
+    """A collection's comparison stopped part-way, so none of it is reported."""
 
 
 @canonical_read
@@ -1962,11 +1980,12 @@ def _observation_entries_by_collection(
 
 def _observation_coverage(
     vault_root, manifest_path, payload, authorize_path, routing, effective_now, manifests,
-    *, page_exists, entries,
+    *, page_exists, entries, out_of_time=None,
 ):
     """Compose one collection using the batch's current operation and decoded projection.
 
-    `entries` are this collection's stored observation entries.
+    `entries` are this collection's stored observation entries. `out_of_time` raises `_OutOfTime`
+    between entries once it answers True.
     """
     categories = payload.get("categories")
     claims = payload.get("claims")
@@ -2001,6 +2020,8 @@ def _observation_coverage(
         return _reflection_keys(Path(vault_root), manifest_path, entries)
 
     for entry in entries:
+        if out_of_time is not None and out_of_time():
+            raise _OutOfTime
         finding = _visible_observation(vault_root, entry, authorize_path, routing, page_exists, reflection_keys)
         if finding is None or (due := _due_since(finding)) is None:
             continue
