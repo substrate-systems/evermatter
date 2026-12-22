@@ -444,6 +444,10 @@ def test_while_an_import_finishes_reads_go_on_writes_wait_and_its_collection_ser
             assert being_imported.value.code == unrouted.value.code, being_imported.value
         assert unrouted.value.code == served_import.PENDING_IMPORT and unrouted.value.remediation == "Retry shortly."
         assert f"`{served_import.OPERATION}`" in str(unrouted.value), unrouted.value
+        # A title names that collection as its path does, so it hears the same notice.
+        with pytest.raises(OpError) as titled:
+            owner(arrived, "record_memory", action="query", collection="Work")
+        assert (titled.value.code, str(titled.value)) == (unrouted.value.code, str(unrouted.value))
         # The deep-research fetch reads the same page, so its owner hears the same notice, not that the item is missing.
         with pytest.raises(OpError) as fetched:
             owner(arrived, "fetch", id=ORIGINAL)
