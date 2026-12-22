@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from . import collection_refs, operation_entries, page_ids, structured_collections
@@ -38,6 +38,17 @@ def supports(custody: operation_entries.Custody | None) -> bool:
             guard.reading == "item_ref" for guard in custody.guard
         )
     )
+
+
+def same_edit(original: operation_entries.Custody | None, merged: operation_entries.Custody | None) -> bool:
+    """Whether a redeem's merged call edits what its kept call edited, under the same guard.
+
+    The arguments that carry the new values may differ: a status move and a field change of one
+    row are both edits of that row, held to the same version.
+    """
+    if original is None or merged is None:
+        return original is merged
+    return replace(original, values=None, deletes=None) == replace(merged, values=None, deletes=None)
 
 
 def _name(guard: operation_entries.GuardPath) -> str:

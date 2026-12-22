@@ -184,7 +184,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         )
         original = (commands.save_custody(command, original_leaf)
                     if original_leaf is not None else None)
-        if original != custody and (
+        if not write_intake_guard.same_edit(original, custody) and (
             write_intake_guard.supports(original) or write_intake_guard.supports(custody)
         ):
             raise OpError(

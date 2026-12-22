@@ -1271,10 +1271,8 @@ def _fill_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: Argum
         from .public_tools import TOOLS
 
         wire_tool = TOOLS.get(tool or "")
-        route = next((r for r in wire_tool.routes if r.command == command.name
-                      and all(leaf.get(key) == value for key, value in r.when.items())), None) if wire_tool else None
-        if route is not None:
-            return route.inverse.get("item_id", "item_id")
+        if wire_tool is not None:
+            return wire_tool.wire_field("item_id")
     return "item_id"
 
 
