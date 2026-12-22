@@ -337,6 +337,6 @@ The filtered-page bounds of "Records records its load target" SHALL hold at the 
 #### Scenario: The contended Records cell
 
 - **WHEN** the contended Records cell reaches the vault's load target, with eight reading clients of which one is restricted
-- **THEN** filtered pages meet their bounds at 5,000 and 100,000 rows
+- **THEN** filtered pages meet their bounds at 5,000 rows for every client and at 100,000 rows for the owners
 - **AND** no store read is refused `COLLECTION_STORE_BUSY`
 - **AND** after the last stage, no store read runs on the store thread
