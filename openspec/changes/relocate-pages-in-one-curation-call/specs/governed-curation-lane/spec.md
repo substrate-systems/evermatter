@@ -54,10 +54,9 @@ NOT block the preview, change a step, or alter the plan's fingerprint.
 A request SHALL run one step at a time. Each step SHALL hold the vault mutation
 boundary as hosted-mutation-safety's "Curation Holds The Boundary Only At
 Canonical Seams" states, and its derived fan-out SHALL run before the next step
-starts. A request SHALL stop starting steps when the rest of its budget would
-not cover its slowest step so far plus the delivery reserve. It SHALL then
-answer `executing` with `progress`: the plan's steps, the committed steps and
-the steps this request ran.
+starts. A request SHALL stop starting steps by the next requirement's rule. It
+SHALL then answer `executing` with `progress`: the plan's steps, the committed
+steps and the steps this request ran.
 
 #### Scenario: A run spans several requests
 
@@ -81,6 +80,30 @@ the steps this request ran.
 - **WHEN** the process stops after some steps of a request committed
 - **THEN** a resume runs the remaining steps, and no step is lost or repeated
 
+### Requirement: A request stops by the deadline its caller waits on
+
+`apply`, `resume` and `apply-compensation` SHALL stop against the deadline that
+the collection store waits on: a request SHALL NOT start a further step when the
+time left would not cover its slowest step so far. For a caller that stops
+waiting at that deadline, a request SHALL start no step once it has passed, and
+a wait for the vault mutation boundary SHALL end there. A request that stops for
+its deadline SHALL answer `next_action: resume` with `retry_after`.
+
+#### Scenario: A call whose deadline passed starts no further step
+
+- **WHEN** an `apply` or `resume` call over a connector reaches the deadline
+  that its caller waits on before its next step
+- **THEN** it starts no further step and answers its `progress` with
+  `next_action: resume` and `retry_after`
+- **AND** the next `resume` goes on from the first uncommitted step
+
+#### Scenario: A wait for the boundary runs to the deadline
+
+- **WHEN** another writer holds the vault mutation boundary until the call's
+  deadline
+- **THEN** the call answers `next_action: resume` with `retry_after`, and its
+  `stopped` names the busy vault, instead of raising a refusal
+
 ### Requirement: A request that already holds the boundary runs its steps in that hold
 
 A request that already holds the vault mutation boundary, as the episode
@@ -95,8 +118,9 @@ derived fan-out SHALL run once, when the hold ends, and not after each step.
 
 ### Requirement: A refusal after committed steps stops the request
 
-A refusal of a request's first step SHALL be raised. After the request
-committed steps, no refusal SHALL be raised. The request SHALL answer its
+A refusal of a request's first step SHALL be raised, unless it is a busy vault
+at the request's deadline. After the request committed steps, no refusal SHALL
+be raised. The request SHALL answer its
 `progress` and `stopped`: the code, the reason, the stopped step and
 `committed`. `committed` SHALL be true when the request knows the step's leaf
 committed, false when it recorded the step refused, and null otherwise. The
@@ -104,7 +128,8 @@ next resume SHALL settle a null step from its witness.
 
 #### Scenario: A busy vault refuses a request's first step
 
-- **WHEN** the first step of a request meets a busy vault
+- **WHEN** the first step of a request meets a busy vault before the request's
+  deadline
 - **THEN** the request answers `MUTATION_BUSY` as an error and commits no step
 
 ### Requirement: A stopped request names the run's next action
@@ -162,16 +187,17 @@ The memory refs among `pages` SHALL resolve over one identity census.
 - **WHEN** the owner approves the compensation of a completed relocation that
   nothing changed since
 - **THEN** every moved page, edited Source and rewritten referrer returns to its
-  bytes before the relocation
+  bytes before the relocation, except the bare-title links that the unmove
+  requirement names
 
 ### Requirement: A relocation that runs short of time goes on from its prepared steps
 
-A relocation SHALL prepare its steps under the request budget, by the stop rule
-of the next requirement. When it stops before the seal, it SHALL keep the
-prepared steps, seal nothing, and answer `preparing` with `progress` and
-`next_action: relocate`. The same relocation made again by the same caller SHALL
-go on from the kept steps and seal the plan that one uninterrupted relocation
-would seal, checking every kept step's binding against the vault.
+A relocation SHALL prepare its steps by the stop rule of the next requirement.
+When it stops before the seal, it SHALL keep the prepared steps, seal nothing,
+and answer `preparing` with `progress` and `next_action: relocate`. The same
+relocation by the same caller SHALL go on from the kept steps and seal the plan
+that one uninterrupted relocation would seal. A page saved after its step was
+kept SHALL NOT refuse the seal.
 
 #### Scenario: A long preparation seals over several calls
 
@@ -181,13 +207,12 @@ would seal, checking every kept step's binding against the vault.
 - **AND** a later call seals the plan with the fingerprint that one uninterrupted
   relocation gives
 
-#### Scenario: A page that changes between calls refuses the seal
+#### Scenario: A page that changes between calls moves with the change
 
-- **WHEN** a page changes after its step was prepared and kept
-- **THEN** the seal refuses with `CURATION_BINDING_STALE`, and the kept steps are
-  dropped
-- **AND** the same relocation made again prepares from the vault as it is, and
-  seals
+- **WHEN** another session saves a page after its move step was prepared and
+  kept
+- **THEN** the next call seals the plan
+- **AND** the applied move carries the page with the save kept
 
 ### Requirement: A relocation answers before its caller stops waiting
 
@@ -246,9 +271,10 @@ on any other route, and a refusal that ends before the deadline, SHALL keep noth
   again
 - **THEN** the call derives afresh and is not handed the completed run
 
-#### Scenario: A stale seal is given once
+#### Scenario: A refused seal is given once
 
-- **WHEN** a page changed after a kept seal, and apply refuses it as stale
+- **WHEN** `apply` refuses a kept seal, as when a registry identity changed
+  after it was sealed
 - **THEN** the relocation made again derives afresh, because the seal was given once
 
 #### Scenario: A refusal that ended after the deadline is handed back once
@@ -278,9 +304,9 @@ the corpus.
 
 When a call is acknowledged as pending (`MUTATION_ACKNOWLEDGEMENT_PENDING`), on
 the in-process route and on the route through the collection store alike, its
-outcome text SHALL say that the same call made again goes on only for a `resume`
-or for a `relocate` whose progress is kept. Any other call keeps the advice to
-retry with its original replay identity.
+outcome text SHALL say that the same call made again goes on only for a
+`resume`, a `propose-compensation`, or a `relocate` whose progress is kept. Any
+other call keeps the advice to retry with its original replay identity.
 
 #### Scenario: A store-routed relocate says that the same call goes on
 
@@ -552,12 +578,12 @@ final inbound read finds still linking an old path.
 
 ### Requirement: A derived move changes a page and the links to it in one step
 
-A `move` step of a plan that a relocation derived SHALL call the move leaf with
-`update_wikilinks`, so that the rename, the moved page's own transform and the
-rewrite of each linking page land together. After every committed step, forward
-or undo, and after a stop or a crash at any point of a step, every live link to
-a page that the run moved SHALL resolve. A page that links to several moved
-pages SHALL be rewritten once by each move.
+A derived relocation's `move` step SHALL call the move leaf with
+`update_wikilinks`, so that the rename, the page's own transform and each
+linking page's rewrite land together. After every committed step, forward or
+undo, and after a stop or a crash at any point of a step, every live link to a
+page that the run moved SHALL resolve, through the page's lineage included. A
+page that links to several moved pages SHALL be rewritten once by each move.
 
 #### Scenario: A run stopped after any step leaves no broken link
 
@@ -571,6 +597,14 @@ pages SHALL be rewritten once by each move.
 - **WHEN** one Source links two pages of one relocation
 - **THEN** each move rewrites its own link in the Source, and neither move
   refuses the other
+
+#### Scenario: A run stopped after its first move resumes past a save
+
+- **WHEN** a sealed plan moves two pages that one page links and a third page
+  that another page links, the run stops after its first move, and another
+  session saves an observation on the page that links the third page
+- **THEN** `resume` completes the run, every link to a moved page resolves, and
+  that page keeps the observation
 
 ### Requirement: A derived plan seals no page hash
 
@@ -640,13 +674,54 @@ over bytes that it did not read.
   runs
 - **THEN** the step rewrites that page too, and its link resolves
 
+### Requirement: A derived step never names, counts or refuses for a page its caller cannot see
+
+A step of a derived plan SHALL treat a page that the caller's view withholds as
+no linking page of the step. It SHALL NOT read that page again, rewrite it,
+count it, or name it in a reply, a pending reason, a receipt or the report of
+links left to an old path, and that page SHALL NOT make the step
+`refused-kept`. Its old link resolves through the moved page's lineage.
+
+#### Scenario: A pause for a repair beside a withheld linker
+
+- **WHEN** a page that the caller's connector withholds links a moved page, and
+  a page that the vault cannot read pauses the step
+- **THEN** no reply or receipt names or counts the withheld page, and no step is
+  refused
+- **AND** after the repair the move completes, and the withheld page keeps its
+  bytes
+
+#### Scenario: A busy vault beside a withheld linker
+
+- **WHEN** a page that the caller's connector withholds links a moved page, and
+  the vault is busy at the step's commit more times than the step retries a guard
+- **THEN** no reply or receipt names or counts the withheld page, and the move
+  completes without being refused
+
+### Requirement: A derived step decides a passing cause before it compares its linking pages
+
+A step SHALL decide a pause for a repair, a busy vault or run and every other
+retryable cause before it compares the pages that link the moved page with
+those it read. It SHALL read a new linking page again only after a guard
+failure or a store commit refused for a changed linking set. A page that starts
+linking during the step and that the caller cannot see SHALL keep the step
+pending, never refused.
+
+#### Scenario: A busy vault is not a new linking page
+
+- **WHEN** the vault is busy at a step's commit and a page that the caller
+  cannot see links the moved page
+- **THEN** the step stays pending for the busy vault, and no page is read again
+  as a new linking page
+
 ### Requirement: A derived move checks its page, its destination and its linking pages
 
 A move step of a derived plan SHALL check, when it runs, that the page is at its
 old path, that its title still gives the sealed name, that the destination is
 free under the title-occupancy rule, that each append-only linking page's
 rewrite matches its span digest and changes nothing outside those spans, and
-that the applier may write each linking page and give it the new name.
+that the applier may write each linking page that it can see and may give it
+the new name.
 
 #### Scenario: The destination was taken after the approval
 
@@ -673,11 +748,11 @@ make the step `refused-kept`.
 
 ### Requirement: A page elsewhere that the vault cannot read pauses a derived run
 
-When the vault-wide read before a write refuses because of a page that the step
-does not write, or names no page, the step SHALL be pending with that page to
-repair, and the run SHALL stay `executing` with `resume`. The reply SHALL lead
-with the page and what is wrong with it, naming the page only to a caller that
-can see it, and SHALL say that `resume` goes on after the repair. A pause SHALL
+When the vault-wide read before a write refuses because of any page or names
+none, or a linking page that the step reads is not text or fails its path guard,
+the step SHALL be pending with that page to repair, and the run SHALL stay
+`executing` with `resume`. The reply SHALL lead with the page and what is wrong
+with it, and SHALL say that `resume` goes on after the repair. A pause SHALL
 never count toward the 15 minutes.
 
 #### Scenario: A page elsewhere is not text
@@ -689,15 +764,27 @@ never count toward the 15 minutes.
 - **AND** after the page is repaired, `resume` moves the pages and every link
   to them resolves
 
+### Requirement: A pause names its page only to a caller that can see it
+
+A pause for a repair SHALL name its page only to a caller whose view shows that
+page. Any other caller SHALL be told that a page this connection cannot see
+needs repair and that the vault owner's audit names it.
+
+#### Scenario: A restricted caller's run pauses for a page it cannot see
+
+- **WHEN** a run pauses for a page that its caller's view does not show
+- **THEN** the reply leads with "a page this connection cannot see needs
+  repair; the vault owner's audit names it" and names no page
+
 ### Requirement: A derived step that fails its own check is refused and the run goes on
 
 A step of a derived plan SHALL be `refused-kept`, with nothing written and a
-reason, when its own check fails, when its guard fails three times, when its
-page or a linking page cannot be decoded or fails its path guard, when a linking page is
-outside the applier's scope or may not take the new name, or when an
-append-only page does not match its span digest or started linking after the
-seal. The run SHALL go on with the next step. Any other refusal SHALL stop the
-request.
+reason, when its own check fails, when its guard fails three times, when a
+linking page that the caller can see may not be written by it or may not take
+the new name, or when an append-only page does not match its span digest or
+started linking after the seal. The run SHALL go on with the next step. Any
+other refusal SHALL stop the request, except the pauses and pending outcomes
+that the requirements above name.
 
 #### Scenario: A refused move is listed and skipped
 
@@ -709,8 +796,9 @@ request.
 
 - **WHEN** a page that links the first moved page is saved as bytes that are
   not UTF-8 text after the seal
-- **THEN** that move is `refused-kept` and its reason names the linking page
-- **AND** the next move pauses until the page is repaired, then moves
+- **THEN** the run pauses on that move, its reply names the linking page to a
+  caller that can see it, and no move is refused
+- **AND** after the page is repaired, `resume` moves both pages
 
 ### Requirement: A derived move records its intent before it commits
 
@@ -734,6 +822,23 @@ the step SHALL run again from fresh reads.
 - **WHEN** a move step was killed before its commit, and another session
   created a page at its new path before the run was resumed
 - **THEN** the move is `refused-kept` and no link is written
+
+
+### Requirement: A derived move's record rebuilds every page it replaces
+
+Before the commit, the step SHALL rebuild each page's before bytes from its
+after bytes and its recorded texts. When the result differs from the before
+hash, the record SHALL keep that page's full before bytes, and the undo SHALL
+write them back while the page holds its after hash.
+
+#### Scenario: A page whose recorded texts would not rebuild it
+
+- **WHEN** a move rewrites a page whose recorded texts do not rebuild its bytes
+  before the move, as a page with two identical link texts, one of them
+  rewritten
+- **THEN** the intent record keeps that page's full bytes before the move
+- **AND** the undo of the relocation, with nothing changed since, returns that
+  page to those bytes
 
 ### Requirement: A resumed derived move finishes what landed
 
@@ -778,7 +883,9 @@ source text before the patch. A field that changed SHALL make the step
 
 The undo of a correction of a derived plan SHALL restore the field's value
 before the correction only while the field holds the value that the correction
-wrote, by putting back the field's source text that its receipt records.
+wrote, by putting back the field's source text that its receipt records. When
+the receipt holds no field text, or that text no longer gives the value before
+the correction, the undo SHALL write that value instead.
 Otherwise that undo step SHALL be `refused-kept`, its receipt SHALL name
 the page, and the undo SHALL go on.
 
@@ -814,6 +921,38 @@ included.
   links the old path, and the Source keeps its new key with its links and
   project restored
 
+### Requirement: An undo proposal answers before its caller stops waiting
+
+`propose-compensation` by a caller that stops waiting at a deadline SHALL stop
+against the deadline that the collection store waits on: before it works out
+the undo of the next committed step or prepares the next undo step when the
+time left would not cover the slowest one so far, and before the seal. A wait
+for the boundary SHALL end at that deadline. A call that stops SHALL seal
+nothing and SHALL answer `next_action: propose-compensation` with `retry_after`
+and its progress.
+
+#### Scenario: An undo proposal stopped by its deadline goes on
+
+- **WHEN** an undo proposal reaches its deadline after it worked out the undo
+  of some of a run's committed steps
+- **THEN** it answers `next_action: propose-compensation` with its progress and
+  seals nothing
+- **AND** the same call made again works out only the rest and seals
+
+### Requirement: An undo proposal keeps its progress for the caller who made it
+
+A stopped undo proposal SHALL keep what it worked out and prepared for 15
+minutes, under its run and its caller's key, as a relocation preparation is
+kept. The same call made again by that caller SHALL go on from it, and a caller
+under another view SHALL work out its own. A caller whose view cannot be keyed
+SHALL keep nothing and work out the whole undo in one call.
+
+#### Scenario: Another caller works out its own undo
+
+- **WHEN** an undo proposal stopped by its deadline kept what it worked out,
+  and a caller under another view proposes the same undo
+- **THEN** that caller works out the whole undo itself
+
 ### Requirement: An unmove restores what its move changed where it still stands
 
 An `unmove` SHALL remove the move's lineage entry, revert the `fields` patch
@@ -825,7 +964,9 @@ text. It SHALL rewrite an append-only page only by its undo span digest.
 
 - **WHEN** the owner undoes a relocation that nothing changed since
 - **THEN** every moved page, linking page and Source returns to its bytes
-  before the relocation
+  before the relocation, except a page with a bare-title link that existed
+  before the move and that the rename made resolve: the backward rewrite changes
+  that link, and the receipt names the page
 
 ### Requirement: An unmove that cannot run is refused and the undo goes on
 
