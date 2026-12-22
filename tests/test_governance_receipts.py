@@ -4255,9 +4255,9 @@ def test_a_delete_runs_beside_the_history_pass_and_a_stop_ends_it(
         assert "2000-03.jsonl" in by_the_delete
         activation._shutdown.set()
         receipts._KEPT_FILES.reset()  # a pass that went on would have to parse the next file
-        resume.set()
-        activation.receipt_warmup.join(30)
-        assert not activation.receipt_warmup.is_alive()
+        threading.Timer(1.5, resume.set).start()
+        assert activation._stop_background_workers()
+        assert not activation.receipt_warmup.is_alive(), "the stop did not wait for the pass"
         assert by_the_pass == ["2000-01.jsonl", "2000-02.jsonl"]
     finally:
         activation._shutdown.set()

@@ -691,6 +691,8 @@ class LocalRuntimeActivation:
                 log.warning("dreamer runtime shutdown failed", exc_info=True)
         self._vocabulary_stop.set()
         self._join_vocabulary_recovery()
+        if self.receipt_warmup is not None:  # ends at its next checkpoint, and can hold the receipt lock until then
+            self.receipt_warmup.join(timeout=VOCABULARY_WATCHER_JOIN_SECONDS)
         if self.graph_drain is not None and self.graph_drain.is_alive():
             raise RuntimeError("graph drain is still running during shutdown")
         if self.write_intake is not None and self.write_intake.alive:
@@ -704,7 +706,7 @@ class LocalRuntimeActivation:
         return producers_stopped and all(
             worker is None or (isinstance(worker, threading.Thread) and not worker.is_alive())
             for worker in (self.original_fixity, self.media_replicas, self.review_pass,
-                           self.vault_backup, self.vocabulary_recovery, self.dreamer)
+                           self.vault_backup, self.vocabulary_recovery, self.dreamer, self.receipt_warmup)
         )
 
     def _join_vocabulary_recovery(self) -> None:
