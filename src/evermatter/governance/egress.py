@@ -10030,6 +10030,7 @@ _FOLDER_ONLY = re.compile(r"[\s,;:.)\]}`]|$")
 #: The most characters that a file system lets one folder or file name hold.
 _LONGEST_NAME = 255
 #: A character written in percent or HTML form, or with Markdown's backslash before it.
+# nosemgrep: ep-regex-over-markup -- It finds single encoded characters, which `html.unescape` reads, never tags.
 _ENCODED = re.compile(
     r"\\[!-/:-@\[-`{-~]|%[0-7][0-9A-F]|(?:%[89A-F][0-9A-F])+|&(?:#[0-9]{1,7}|#x[0-9A-F]{1,6}|[A-Z][A-Z0-9]{1,31});", re.IGNORECASE)
 #: A word that can be a file name, with no folder before it.

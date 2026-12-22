@@ -29,7 +29,9 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 #### Scenario: A field that only the server writes
 
 - **WHEN** a restricted reader reads or filters on a page whose `transcripts`, `text_from`, `superseded_by` or other field that only the server writes holds an entry that no visible page answers
-- **THEN** the entry is left out without a marker, and the field too when no entry is left, so that the page reads as one that never had the entry
+- **THEN** the frontmatter and the filters leave the entry out without a marker, and the field too when no entry is left
+- **AND** `ingested_into` stays as an empty list, as in a source that no note cites yet
+- **AND** the missing raw `content`, the refused download and `status: superseded` stay, the same for a withheld and an absent page
 
 #### Scenario: The owner reads the page
 
@@ -43,7 +45,7 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 
 ### Requirement: The guarantee and what it does not cover
 
-No answer that the system writes to a restricted caller as text or data, and no text file that it hands over, SHALL contain a reference to a page that the caller may not open, whole or in part, in plain form or in one layer of percent, HTML or backslash encoding. A file of another kind that the caller may open SHALL be handed over as it is, and can hold such a name. A bare file name in a page's prose, and a path not written as a vault path, SHALL keep their text.
+No answer that the system writes to a restricted caller as text or data, and no text file that it hands over, SHALL contain a reference to a page that the caller may not open, whole or in part, in plain form, in one layer of percent, HTML or backslash encoding or as an `item_key`. A file of another kind that the caller may open SHALL be handed over as it is, and can hold such a name. A bare file name in a page's prose, and a path not written as a vault path, SHALL keep their text.
 
 #### Scenario: A path whose names hold spaces or punctuation
 
@@ -63,7 +65,7 @@ No answer that the system writes to a restricted caller as text or data, and no 
 
 ### Requirement: A restricted answer never tells whether a hidden page exists
 
-The reference gate SHALL treat a withheld page and an absent page the same, so that a restricted caller's answer or error equals the one from a vault without the withheld pages. Only the order of full-text results MAY differ, because ranking counts the words of withheld pages. A bare file name SHALL count as a reference only in an error or an adoption answer. A reference that a visible page or file answers, a web address, an anchor of the same page and other prose SHALL stay as written.
+The reference gate SHALL treat a withheld page and an absent page the same, so that a restricted caller's answer or error equals the one from a vault without the withheld pages. Only the order of full-text results and, under load, the names in `coverage_not_measured` MAY differ. A bare file name SHALL count as a reference only in an error or an adoption answer. A reference that a visible page or file answers, a web address, an anchor of the same page and other prose SHALL stay as written.
 
 #### Scenario: A guessed name
 
