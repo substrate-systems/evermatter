@@ -3025,11 +3025,40 @@ def visible_file_collections(vault_root: Path, proof, *, semantic_profile: str) 
 
 
 @canonical_read(receipt_boundary="record_inspection")
-def released_manifest_paths(vault_root: Path, paths: Iterable[str]) -> tuple[str, ...]:
-    """Those of `paths` whose manifest the caller may see, each recorded as the inventory records the manifests it lists."""
+def released_manifest_paths(
+    vault_root: Path, paths: Iterable[str], *, unfinished: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """Those of `paths` whose manifest the caller may see, each recorded as the inventory records the manifests it lists.
+
+    `unfinished` names collections whose create or import has not finished. Path authorization refuses their files,
+    so discovery's own decision is made again for them, and each one released is recorded too.
+    """
     root = Path(vault_root)
     with authorization_pass(root):
-        return tuple(path for path in paths if _authorize(root, path, receipt=True))
+        released = [path for path in paths if _authorize(root, path, receipt=True)]
+        writer = bound_writer(root)
+        if writer is not None:
+            with writer.read_snapshot():
+                released.extend(path for path in unfinished if _released_unfinished(root, writer, path) is not None)
+    return tuple(released)
+
+
+def _released_unfinished(root: Path, writer, path: str) -> collections.CollectionManifest | None:
+    """The manifest of the unfinished collection at `path` when the caller may see it, its release recorded; else None."""
+    proof = writer.collection_proof()
+    entry = None if proof is None else proof.selected(root, path)
+    if entry is None or entry["collection_id"] in proof.admitted:
+        return None
+    manifest = writer.released_unfinished(entry)
+    if manifest is not None:
+        # The refusal's text filter records the paths that it can decide, and it cannot decide this one.
+        operation = writer._operation
+        egress._outcome_for_decision(
+            root, path, decision=operation.decision(operation.manifest_subject(entry["collection_id"])),
+            policy=operation.policy, audience=operation.who.audience_id, principal=operation.who, outcome="released",
+            purpose=operation.purpose, purpose_is_bound=True, content_hash=manifest.manifest_version.hash,
+        )
+    return manifest
 
 
 @canonical_read
@@ -3048,11 +3077,7 @@ def require_current_title_candidates(
                 if not _authorize(root, path, receipt=True):
                     # Path authorization refuses an unfinished collection's files, and `selected_writer` answers it
                     # with its refusal, so such a candidate is decided here as discovery decided it.
-                    proof = None if bound is None else bound.collection_proof()
-                    entry = None if proof is None else proof.selected(root, path)
-                    if entry is None or entry["collection_id"] in proof.admitted:
-                        break
-                    writer, manifest = bound, bound.released_unfinished(entry)
+                    writer, manifest = bound, None if bound is None else _released_unfinished(root, bound, path)
                     if manifest is None:
                         break
                 elif (writer := selected_writer(root, path)) is None:

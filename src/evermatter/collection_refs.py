@@ -195,11 +195,11 @@ def resolve_collection(
         return selector
     matches, unread, being_made = _titled(vault_root, selector, profile)
     if len(matches) > 1:
-        # The refusal names these manifests, so each is recorded as released, as the inventory records it. Path
-        # authorization refuses an unfinished collection's files, so discovery's own decision stands for those.
+        # The refusal names these manifests, so each is recorded as released, as the inventory records it.
         released = record_governance.released_manifest_paths(
-            vault_root, [path for path in matches if path not in being_made])
-        raise TitleAmbiguity(selector, sorted({*released, *being_made.intersection(matches)}))
+            vault_root, [path for path in matches if path not in being_made],
+            unfinished=being_made.intersection(matches))
+        raise TitleAmbiguity(selector, sorted(released))
     if unread and unserved is not None and (certain or not matches):
         return unserved()
     if unfinished is not None and matches and matches[0] in being_made:

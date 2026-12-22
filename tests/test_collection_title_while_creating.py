@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 import pytest
@@ -27,6 +28,7 @@ from evermatter import cli_ops, commands, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import admission, authority, capability, replica, runtime, writer
 from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.governance import egress
 from evermatter.governance.principal import request_scope
 from evermatter.structured_collections import CollectionError
 
@@ -139,6 +141,31 @@ def test_a_title_that_a_pending_collection_shares_is_ambiguous(pending):
     query = {"principal": GUEST, "action": "query", "columns": ["title"]}
     assert (as_caller(pending, "record_memory", collection="Daily", **query)["rows"]
             == as_caller(pending, "record_memory", collection=A_PATH, **query)["rows"])
+
+
+@pytest.mark.parametrize("principal", [OWNER, GUEST], ids=["owner", "guest"])
+@pytest.mark.parametrize("call", [{"action": "query", "columns": ["title"]}, ROW], ids=["query", "append"])
+def test_a_refusal_that_names_a_pending_collection_records_its_release(pending, monkeypatch, principal, call):
+    """Defect: the refusal named both manifests, and its disclosure receipt covered the admitted one only."""
+    assert operational(create_daily(pending))["status"] == "committed"
+    _retitle(pending, A_PATH, "Daily")
+    write_scope(pending, paths="Records/**")
+    write_rule(pending, ceiling=6, audience=GUEST.audience_id)
+    emitted = []
+    emit = egress.emit_boundary_receipt
+
+    def emitting(collector, **kwargs):
+        emitted.extend(outcome.value for outcome in collector.outcomes)
+        return emit(collector, **kwargs)
+
+    monkeypatch.setattr(egress, "emit_boundary_receipt", emitting)
+
+    reply = heard(pending, "record_memory", principal=principal, collection="Daily", **call)
+
+    assert reply["candidates"] == sorted([A_PATH, DAILY_PATH])
+    assert [(row["command"], row["decision"], row["level"]) for row in emitted] == [("record_inspection", "released", 6)] * 2
+    assert hashlib.sha256((pending / A_PATH).read_bytes()).hexdigest() in {row["content_hash"] for row in emitted}
+    assert len({row["content_hash"] for row in emitted}) == 2
 
 
 def test_a_title_lookup_reads_only_the_pending_collection_it_names(pending, monkeypatch):
