@@ -735,7 +735,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: new_fields, references (field: collection title or ref, for new_fields); corrects, the transition id in the reply of a write to correct."
+          "description": "Rare settings: new_fields, references (new field: collection title or ref); delete_fields; corrects, the transition id in the reply of a write to correct."
         },
         "detail": {
           "enum": [

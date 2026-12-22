@@ -1321,7 +1321,7 @@ def bind_vault(
                         break
                     finally:
                         # A refusal can spend the whole request in the dispatcher too.
-                        call_spans.record_span_since("command.leaf", "command.leaf_start")
+                        call_spans.record_span_since("command.leaf", "command.leaf_start", outside_body=True)
                         call_spans.mark("command.leaf_done")
                 from .governance import scrubber as governance_scrubber
 

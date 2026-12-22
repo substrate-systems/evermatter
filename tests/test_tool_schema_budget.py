@@ -194,7 +194,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # the measured-number rule names `{value, unit}`, and `records.save_view` joins the write door (make-collections-
 # relational, 2026-12-21): a link or a unit an agent cannot see in the schema is one it never declares. Round the
 # three ceilings and the total up to the next 10 bytes.
-TOTAL_BUDGET = 42_820
+TOTAL_BUDGET = 42_830
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
