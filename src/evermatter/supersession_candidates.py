@@ -56,7 +56,10 @@ MAX_CANDIDATES = 3
 #: active that the caller sees), and the seconds the reading may take. Under the save's answer budget the reading
 #: takes at most `ANSWER_SHARE` of the window that is left, so the save keeps the rest for its own wait.
 MAX_SUBJECT_PAGES = 200
-MAX_SECONDS = 1.0
+MAX_SECONDS = 0.25
+#: The pages one reading opens and parses, the best by their indexed rules: opening them is what a reading costs.
+#: It leaves room for rules that are withheld or already replaced above the few that a reply names.
+MAX_OPENED_PAGES = 12
 ANSWER_SHARE = 0.25
 STAGE = "write.possible_supersedes"
 #: Unit lines in a reply are one line each; a longer rule is cut here, with its ref left whole.
@@ -364,7 +367,8 @@ def _read(root: Path, save: Save) -> Reading | None:
     if (answer_by := save_answer.wait_deadline()) is not None:
         seconds = min(seconds, ANSWER_SHARE * max(0.0, answer_by - time.monotonic()))
     stop_at = time.monotonic() + seconds
-    with request_budget.capped(seconds), request_budget.optional_read(STAGE) as run:
+    # `bound_to`, not `capped`: a call with no budget of its own must still end on time.
+    with request_budget.bound_to(seconds), request_budget.optional_read(STAGE) as run:
         if run:
             pages = _subject_pages(root, caller, save, lambda: time.monotonic() >= stop_at)
             if pages is None:
@@ -375,6 +379,7 @@ def _read(root: Path, save: Save) -> Reading | None:
                 return None if whole else Reading(root, caller, None, False)
             block = standing_rules.in_force(
                 root, caller, leads, query=save.text, snapshot=find.FreshnessSnapshot(root),
+                shortlist=standing_rules.Shortlist(pages=MAX_OPENED_PAGES, rules=MAX_CANDIDATES),
             )
             return Reading(root, caller, block, whole)
     # The budget ended the read: the subject is unread, not empty.

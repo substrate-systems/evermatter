@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+import pytest
 from granted_writer import grant_writer
 from test_context_catalogue import KB, _built, _page, _write
 from test_governance_egress import _external, _receipt_records
@@ -25,15 +26,25 @@ from evermatter import (
     lexstore,
     public_surface,
     request_budget,
+    semantic_contract,
     supersession_candidates,
 )
 from evermatter.commands import op_remember
 from evermatter.governance import egress, principal
 from evermatter.writer_lease import invoke_command
 
+#: What a save really waits for the check, which the timing test sets back.
+SHIPPED_SECONDS = supersession_candidates.MAX_SECONDS
+
 SUBJECT_PAGE = "kiln-schedule"
 EARLIER = "The kiln fires glaze loads on weekdays only"
 OTHER = "Bisque loads candle overnight"
+
+
+@pytest.fixture(autouse=True)
+def _unhurried(monkeypatch: Any) -> None:
+    """A first read on a cold vault can outlast the shipped limit, which these tests are not about."""
+    monkeypatch.setattr(supersession_candidates, "MAX_SECONDS", 30.0)
 
 
 def _taxonomy(vault: Path) -> None:
@@ -304,6 +315,72 @@ def test_a_subject_with_more_pages_than_one_read_covers_says_it_was_only_partly_
     assert supersession_candidates.UNCHECKED_WARNING in reply["warnings"]
 
 
+def _busy_subject(vault: Path, pages: int = 30) -> dict[str, Any]:
+    """A subject with many rules, one old one about the save's own matter, and that save."""
+    _taxonomy(vault)
+    _page(vault, "kiln-oldest-rule", "topics: [kilns]\nupdated: 2020-01-01\n", f"- [decision] {EARLIER} ^weekdays\n")
+    for index in range(pages):
+        _page(vault, f"kiln-stock-{index}", "topics: [kilns]\nupdated: 2024-06-01\n", f"- [decision] Order clay batch {index} from the depot ^order\n")
+    _ready(vault)
+    return {
+        "title": "Weekend firing", "note_type": "insight", "topics": ["kilns"],
+        "content": "## Observations\n\n- [decision] The kiln fires glaze loads on weekdays and weekends.\n",
+    }
+
+
+def _count_parses(monkeypatch: Any, wait: float = 0.0) -> list[str]:
+    parsed: list[str] = []
+    build = semantic_contract.build_page_state
+
+    def counting(root: Path, path: str, *args: Any, **kwargs: Any) -> Any:
+        parsed.append(path)
+        time.sleep(wait)
+        return build(root, path, *args, **kwargs)
+
+    monkeypatch.setattr(semantic_contract, "build_page_state", counting)
+    return parsed
+
+
+def test_a_busy_subject_opens_only_its_best_pages_and_still_lists_the_old_rule_that_matches(vault: Path, monkeypatch: Any) -> None:
+    """A save waited while every page of its subject was parsed, for a list of three."""
+    save = _busy_subject(vault)
+    parsed = _count_parses(monkeypatch)
+
+    reply = _listed_for(vault, principal.owner_principal(surface="mcp"), save)
+
+    assert reply is not None and reply["possible_supersedes"][0]["line"] == EARLIER
+    assert "warnings" not in reply
+    assert len(parsed) <= supersession_candidates.MAX_OPENED_PAGES
+
+
+def test_a_restricted_caller_is_never_served_from_a_cut_made_on_rules_it_may_not_see(vault: Path, monkeypatch: Any) -> None:
+    save = _busy_subject(vault, pages=14)
+    _withhold(vault, f"{KB}/Notes/Insights/kiln-oldest-rule.md", ceiling=egress.LEVEL_NONE)
+    parsed = _count_parses(monkeypatch)
+
+    reply = _listed_for(vault, _external(), save)
+
+    assert EARLIER not in json.dumps(reply)
+    assert len(set(parsed)) == 14
+
+
+def test_the_time_limit_holds_for_a_save_that_carries_no_deadline(vault: Path, monkeypatch: Any) -> None:
+    """The limit applied only under a request's own budget, so a slow read held the save for as long as it took."""
+    save = _busy_subject(vault)
+    _listed_for(vault, principal.owner_principal(surface="mcp"), save)
+    _count_parses(monkeypatch, wait=0.2)
+    monkeypatch.setattr(supersession_candidates, "MAX_SECONDS", SHIPPED_SECONDS)
+    assert request_budget.current() is None
+
+    started = time.monotonic()
+    reply = _listed_for(vault, principal.owner_principal(surface="mcp"), save)
+    elapsed = time.monotonic() - started
+
+    assert reply == {"warnings": [supersession_candidates.UNCHECKED_WARNING]}
+    # Read whole, the twelve pages alone would sleep for 2.4 s.
+    assert elapsed < 1.5
+
+
 def test_a_very_large_subject_is_read_to_its_cap_in_the_window_and_says_it_was_only_partly_checked(
     vault: Path, monkeypatch: Any
 ) -> None:
@@ -341,7 +418,7 @@ def test_a_very_large_subject_is_read_to_its_cap_in_the_window_and_says_it_was_o
     assert reply is not None and supersession_candidates.UNCHECKED_WARNING in reply["warnings"]
     # The cap is 200: one more full chunk past it is the most that the read may have loaded of 20,000.
     assert sum(loaded) <= supersession_candidates.MAX_SUBJECT_PAGES + 2 * context_catalogue.SHARING_CHUNK
-    assert elapsed < supersession_candidates.MAX_SECONDS
+    assert elapsed < 1.0
 
 
 def test_the_read_names_the_pages_of_the_subject_without_loading_every_catalogue_entry(vault: Path, monkeypatch) -> None:
