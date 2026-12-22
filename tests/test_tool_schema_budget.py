@@ -195,8 +195,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # three ceilings and the total up to the next 10 bytes.
 # An upload reply carries `send` values and no command (return-upload-values-not-commands): `upload_files` says to send each
 # file with the skill's upload block and that a skill expecting a command in the reply is out of date, about 110 B; the save
-# tools' `upload` field and `download_files` changed by a few bytes. The merged wire is 42,076 bytes. Round the total and the
-# upload_files ceiling up to the next 10 bytes.
+# tools' `upload` field and `download_files` changed by a few bytes. Rebased onto the relational-collections change, the merged
+# wire is 42,526 bytes. Round the total and the upload_files ceiling up to the next 10 bytes.
 TOTAL_BUDGET = 42_670
 
 #: Per-tool ceilings for the tools that discovery lists.

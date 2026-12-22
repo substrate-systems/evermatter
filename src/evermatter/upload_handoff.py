@@ -734,17 +734,19 @@ def _public_call(command: str) -> tuple[str, dict]:
     return operation_entries.spell_call(command, {}, "public")
 
 
-def _send_step(lane: str, what: str, *, filename: str | None = None) -> dict:
+def _send_step(what: str) -> dict:
     """The send step of every ticket lane: the packaged upload block sends the file, and no text here is a command.
 
-    The reply's `send` values are the block's arguments. A plain ticket also needs its lane and the file's name.
+    The block's arguments are the reply's `send` values and the caller's own words: the file's path and, for a call
+    to `upload_files`, the lane and the file's name that the caller passed. No lane or name of the reply is named,
+    so no server text reaches the caller's shell as a word of the run command.
     """
-    named = f"the name `{filename}`" if filename is not None else "the file's name"
     return {
         "step": "send",
-        "text": (f"Send {what} once with the skill's upload block. Give it `send.url`, `send.ticket`, the file's path, "
-                 f"the lane `{lane}` and {named}. A send that keeps nothing leaves this upload usable for up to "
-                 f"{MAX_SENDS} sends; a send that fails after the file arrives uses it up."),
+        "text": (f"Send {what} once with the skill's upload block. Give it `send.url` and `send.ticket`, the file's "
+                 f"path, and the lane and file name that you passed to `upload_files`. A send that keeps nothing "
+                 f"leaves this upload usable for up to {MAX_SENDS} sends; a send that fails after the file arrives "
+                 f"uses it up."),
     }
 
 
@@ -981,19 +983,19 @@ def _status_step(name: str) -> dict:
                      + _STATUS_ENDINGS)}
 
 
-def _import_steps(token: str, *, filename: str | None = None) -> list[dict]:
+def _import_steps(token: str) -> list[dict]:
     """The two steps after an import ticket: send the archive, then repeat `imports.file` with the token."""
     return [
-        _send_step(held_uploads.IMPORT_LANE, "the tar or zip", filename=filename),
+        _send_step("the tar or zip"),
         {"step": "import", "tool": "manage_memory",
          "arguments": {"operation": "imports.file", "arguments": {"upload": token}},
          "text": "Repeat this call until `filing` is `done`; a call that is cut short resumes where it stopped."},
     ]
 
 
-def _destination_steps(has_page: bool, *, filename: str | None = None) -> list[dict]:
+def _destination_steps(has_page: bool) -> list[dict]:
     """The steps after an evidence ticket that names its destination: the send saves the file, so nothing follows it."""
-    step = _send_step("evidence", "the file", filename=filename)
+    step = _send_step("the file")
     steps = [{**step, "text": step["text"] + " The server saves the file as Evidence on arrival and returns its "
                                               "stored_path, hash and `cite` wikilink."}]
     if has_page:
@@ -1004,14 +1006,14 @@ def _destination_steps(has_page: bool, *, filename: str | None = None) -> list[d
     return steps
 
 
-def _file_steps(lane: str, *, filename: str | None = None) -> list[dict]:
+def _file_steps(lane: str) -> list[dict]:
     """The two steps after a source or evidence ticket: send the file once, then save the held handle."""
     from . import operation_entries
 
     # The public tool that carries the command which commits this lane's hold; it raises when none does.
     tool, _ = operation_entries.spell_call(held_uploads.LANE_COMMANDS[lane], {}, "public")
     return [
-        _send_step(lane, "the file", filename=filename),
+        _send_step("the file"),
         {"step": "save", "tool": tool,
          "text": "Pass the `file` that the send returns in `files`. Check each saved row's `hash` against "
                  "expected_sha256 before you tell the person it is saved."},
@@ -1293,7 +1295,7 @@ def prepare_upload(
                                                  "file is saved as its last part arrives." if lane == "evidence" else ""))
             elif lane != held_uploads.IMPORT_LANE:
                 arrival = " The server keeps the Source as its last part arrives."
-            send = _send_step(lane, "the file", filename=filename)
+            send = _send_step("the file")
             steps = [{**send, "text": send["text"] + arrival}]
             if lane == held_uploads.IMPORT_LANE:
                 steps.append(_import_steps(token)[1])
@@ -1305,11 +1307,11 @@ def prepare_upload(
         elif saved_to is not None:
             # A Cloud cell's byte route sits behind the gateway, which serves no page, so only a personal server offers one.
             page_url = None if route is not None else page_endpoint(endpoint) + "#" + token
-            steps = _destination_steps(page_url is not None, filename=filename)
+            steps = _destination_steps(page_url is not None)
         elif lane == held_uploads.IMPORT_LANE:
-            steps = _import_steps(token, filename=filename)
+            steps = _import_steps(token)
         else:
-            steps = _file_steps(lane, filename=filename)
+            steps = _file_steps(lane)
         store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
         with FileLock(store / ".lock"):
             now = _now()
@@ -1480,9 +1482,9 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
         first["next"][0],
         {"step": "send",
          "text": (f"Send the {count} files once each with the skill's upload block, in the order of `uploads`. Give it "
-                  f"the `send.url` and `send.ticket` of that file's ticket in `tickets`, the file's path, the lane "
-                  f"`{lane}` and the file's name. A file above one request goes in parts, which the block does "
-                  f"by itself. Each upload works on its own: a send that keeps nothing leaves its upload usable for "
+                  f"the `send.url` and `send.ticket` of that file's ticket in `tickets`, the file's path, and the "
+                  f"lane and file name that you passed to `upload_files`. A file above one request goes in parts, "
+                  f"which the block does by itself. Each upload works on its own: a send that keeps nothing leaves its upload usable for "
                   f"up to {MAX_SENDS} sends; a send that fails after its file arrives uses up only that upload.")},
         *([by_step[0]["save"]] if not in_parts and "save" in by_step[0] else []),
     ]

@@ -132,8 +132,8 @@ session. ``"env"`` gives one case its own Exomem settings, as ``--arm-env`` give
 they reach the same places, and a key the case and the arm both set takes the case's value. ``"network": false``
 (a case with files) gives the actor a sandbox that reaches nothing: its ``curl``, ``evermatter`` and ``exomem``
 cannot connect (exit 7), as in the 2026-11-23 sandbox. The unit records ``send_values_verbatim`` (whether a Bash
-command ran the upload block with each ``send.url`` and ``send.ticket`` that a save reply served, in single quotes,
-in that order and byte for byte; null when none was served), ``bash_denied`` (the Bash commands the client's
+command ran the upload block with each ``send.ticket`` that a save reply served as the ``T='...'`` word and its
+``send.url`` in single quotes after it, byte for byte; null when none was served), ``bash_denied`` (the Bash commands the client's
 permission rules refused) and ``measured_file`` (false when the case has files and no other Bash command, the
 setup of the block's private folder included, ran before the send; null otherwise). Both actors begin only once
 ``recall_context`` answers without an ``index_warming`` abstention (``warmup.py``); the unit records
@@ -3400,11 +3400,15 @@ BLOCK_FILE = "upload-block.sh"
 
 
 def _runs_the_block(command: str, send: tuple[str, str]) -> bool:
-    """Whether the command reads the block's file and, outside a comment, passes the served `url` and `ticket` in single quotes, in order."""
-    values = f"'{send[0]}' '{send[1]}'"
-    return BLOCK_FILE in command and any(
-        values in line for line in command.splitlines() if not line.lstrip().startswith("#")
-    )
+    """Whether the command reads the block's file and, outside a comment, gives the served `ticket` as the `T=` word
+    and the served `url` in single quotes after it."""
+    ticket, url = f"T='{send[1]}'", f"'{send[0]}'"
+
+    def passes(line: str) -> bool:
+        at = line.find(ticket)
+        return at >= 0 and url in line[at + len(ticket):]
+
+    return BLOCK_FILE in command and any(passes(line) for line in command.splitlines() if not line.lstrip().startswith("#"))
 
 
 def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[str, bool | None]:

@@ -1,4 +1,4 @@
 ---
 title: Large files resume after a cut
 ---
-Your assistant now sends files to your memory with one fixed uploader that carries on from where a cut stopped, and on Evermatter Cloud a stored original opens from a link.
+Large files you send through your assistant now carry on from where a cut stopped. On Evermatter Cloud, your assistant no longer downloads a stored original; you open it from a link.

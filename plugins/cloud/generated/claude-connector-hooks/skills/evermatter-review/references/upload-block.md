@@ -21,20 +21,25 @@ If it prints that sentence a second time, stop. Tell the person you could not se
 
 ## Run it
 
-Run this one command with your shell tool. Put each server value in single quotes exactly as the reply gives it.
-Do not run the command when `url` or `ticket` holds a quote, a space or a character other than letters, digits
-and `-._:/[]`. Ask for a new reply instead.
+Run this one command with your shell tool. Put each value in single quotes. Take only `url` and `ticket` from the
+reply, exactly as it gives them. Every other word is your own: the file's path, and for `upload_files` the lane you
+asked for and the file's name. Never take the lane from the reply.
+
+Check every value that you copy from the reply before you run anything. Do not run the command when `url`,
+`ticket` or any other copied value holds a quote, a space or a character other than letters, digits and
+`-._:/[]`. Ask for a new reply instead.
 
 ```sh
-f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; (exit 2) ;; 8f15c05927b5967513e1989ab5c00a22133d03ce609a40fddda3cc8334fc0f67*) sh -c "$s" evermatter 'URL' 'TICKET' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; (exit 5) ;; esac
+( f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 1c4bec38c89986bf84886112e57df89e0602e4a6095ad2c4f57033274dfef9ea*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
-- `URL` and `TICKET` are the reply's `send.url` and `send.ticket`.
-- The third value is the file's absolute path. Quote it too. A path that holds a single quote needs the
+- `URL` and `TICKET` are the reply's `send.url` and `send.ticket`. The ticket sits in the `T=` word, so the
+  block's own process arguments never hold it.
+- The word after `URL` is the file's absolute path. Quote it too. A path that holds a single quote needs the
   shell's own quoting for it: write `'` as `'\''`.
-- A reply that holds a top-level `lane`, as `upload_files` gives, needs two more words after
-  the path: the reply's `lane`, then the file's name as the person gives it. The block keeps the file under that
-  name. A save with `upload` takes only the three values.
+- A call to `upload_files` needs two more words after the path: the lane you passed to that call (`source`,
+  `evidence` or `import`), then the file's name as the person gives it, quoted the same way. The block keeps the
+  file under that name. A save with `upload` takes only the path.
 
 The client applies its own shell permission policy to this command. The call shows the ticket. The ticket is
 single use and short lived, and the block gives it to `curl` through a file, never through an argument.
@@ -68,7 +73,7 @@ repeat that sentence.
 A download needs no command. The reply carries a `link`. Give that link to the person, who opens it signed in.
 
 An import from a personal server stages a folder with `upload_files` and the lane `import`. Send its archive with
-this block and the `lane` of the reply.
+this block, the lane `import` that you asked for and the archive's name.
 
 An import into Evermatter Cloud runs this pinned command on the person's machine. Replace the folder with theirs:
 `uvx evermatter@0.255.2 cloud import <folder>`.
@@ -79,14 +84,17 @@ An import into Evermatter Cloud runs this pinned command on the person's machine
 #evermatter
 # shellcheck shell=sh
 # Evermatter's upload block. The skill copies this text to a private file and runs it as
-#   sh -c "$s" evermatter 'URL' 'TICKET' 'FILE' ['LANE' ['NAME']]
-# URL and TICKET are the reply's `send` values; a ticket from upload_files adds its lane and the file's name.
+#   T='TICKET' sh -c "$s" evermatter 'URL' 'FILE' ['LANE' ['NAME']]
+# URL and TICKET are the reply's `send` values. The ticket arrives in the environment, so no argument holds it.
+# The caller's own LANE and NAME follow the path on a call to upload_files.
 # Packaging fills each value in the assignments below from the one module that owns the constant. The block parses
 # no JSON. It prints the server's answer as it is, and its own exits print one plain sentence. The ticket and the
 # session secret reach curl only through mode-600 header files.
 # Exit: 0 the server took the file, 1 not kept or not known, 2 stopped before any byte moved,
 # 3 could not reach Evermatter, 4 this server cannot take a file this large yet.
-u=$1 t=$2 f=$3 lane=$4 name=$5
+u=$1 f=$2 lane=$3 name=$4
+t=${T-}
+unset T
 ONE=104857600
 PART=33554432
 TUS='1.0.0'

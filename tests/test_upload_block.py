@@ -36,7 +36,16 @@ from test_cloud_upload_sessions import (
 )
 from test_upload_sessions import _listening
 
-from evermatter import cloud_origin, server, upload_handoff, upload_sessions, upload_tokens
+from evermatter import (
+    cloud_origin,
+    commands,
+    public_tools,
+    server,
+    upload_handoff,
+    upload_sessions,
+    upload_tokens,
+)
+from evermatter.governance import principal
 
 SHELLS = [name for name in ("dash", "bash") if shutil.which(name)]
 needs_shell = pytest.mark.skipif(
@@ -171,7 +180,7 @@ def test_a_resumable_ticket_sends_a_small_file_in_parts(upload_env, monkeypatch,
         reply = server.files(file, lane="evidence")
         assert reply["send"]["ticket"].startswith(upload_handoff.RESUMABLE_PREFIX), reply
         # The block's packaged limit is above this file: the ticket's prefix alone chooses parts.
-        rc, output = server.sandbox.send(reply, file, reply["lane"], file.name)
+        rc, output = server.sandbox.send(reply, file, "evidence", file.name)
 
     assert rc == TOOK, output
     assert ("POST", "/upload") not in server.wire.log
@@ -438,22 +447,94 @@ def test_a_private_folder_that_is_not_the_users_own_is_not_used(upload_env, monk
 
 
 @needs_shell
-def test_the_ticket_and_the_session_secret_never_reach_the_transfer_tools_arguments(upload_env, monkeypatch, tmp_path):  # noqa: F811
+@pytest.mark.skipif(not Path("/proc/self/cmdline").exists(), reason="the process listing is read from /proc")
+def test_the_ticket_and_the_secret_never_reach_a_process_listing_or_the_tools_environment(upload_env, monkeypatch, tmp_path):  # noqa: F811
     file = tmp_path / "large.bin"
     file.write_bytes(_payload(40 * KIB))
-    arguments = tmp_path / "tool-arguments"
-    spy = curl_wrapper(tmp_path / "tools", f'printf "%s\\n" "$@" >> "{arguments}"')
+    arguments, listing, environment = (tmp_path / name for name in ("tool-arguments", "listing", "environment"))
+    # Each `curl` records its own arguments, its environment and every process's command line, which is what
+    # `ps` shows to every user: the block's own `sh -c`, with its URL and path, is among them.
+    spy = curl_wrapper(tmp_path / "tools", (
+        f'printf "%s\\n" "$@" >> "{arguments}"\n'
+        f'env >> "{environment}"\n'
+        f'for p in /proc/[0-9]*; do tr "\\0" " " <"$p/cmdline" 2>/dev/null; echo; done >> "{listing}"'))
 
     with _personal(upload_env, monkeypatch, tmp_path, block_one=16 * KIB, part=16 * KIB) as server:
         reply = server.save(file)
-        rc, output = server.sandbox.send(reply, file, extra_path=spy)
+        # The client feeds the command through stdin, so the one process that could show the ticket is the block's `sh`.
+        rc, output = server.sandbox.send(reply, file, extra_path=spy, stdin=True)
         # The secret is the record's second line, which the private folder keeps for a rerun.
         secret = (server.sandbox.record(reply["send"]["ticket"]) / "state").read_text().splitlines()[1]
 
     assert rc == TOOK, output
-    text = arguments.read_text()
-    assert reply["send"]["ticket"].split(":", 1)[1] not in text and secret not in text
-    assert "Authorization" not in text and upload_sessions.SECRET_HEADER not in text
+    ticket = reply["send"]["ticket"]
+    tools_arguments = arguments.read_text()
+    assert ticket.split(":", 1)[1] not in tools_arguments and secret not in tools_arguments
+    assert "Authorization" not in tools_arguments and upload_sessions.SECRET_HEADER not in tools_arguments
+    # The block's own `sh` is in the listing, with its URL and the file's path, and neither it nor any other
+    # process shows the ticket or the secret.
+    seen = listing.read_text()
+    assert f"evermatter {reply['send']['url']} {file}" in seen
+    assert ticket not in seen and ticket.split(":", 1)[-1] not in seen and secret not in seen
+    # The block unsets `T` once it has read it, so no tool it starts inherits the ticket.
+    assert ticket not in environment.read_text() and secret not in environment.read_text()
+    assert not [line for line in environment.read_text().splitlines() if line.startswith("T=")]
+
+
+# No word of the run command comes from a reply except the shape-checked `url` and `ticket`.
+
+@needs_shell
+def test_a_reply_whose_lane_holds_a_command_runs_nothing_because_the_agents_own_lane_is_sent(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    payload = _payload(40 * KIB)
+    file = tmp_path / "recording.bin"
+    file.write_bytes(payload)
+    planted = tmp_path / "planted"
+    hostile_lane = f"evidence'; touch {planted}; '"
+
+    with _personal(upload_env, monkeypatch, tmp_path, server_one=16 * KIB, block_one=16 * KIB, part=16 * KIB) as server:
+        reply = {**server.files(file, lane="evidence"), "lane": hostile_lane}
+        send = reply["send"]
+        # The skill's text sends the lane that the agent passed to `upload_files`, so the reply's lane is never a word.
+        command = server.sandbox.command(send["url"], send["ticket"], file, "evidence", file.name)
+        assert hostile_lane not in command and str(planted) not in command
+        server.sandbox.install()
+        rc, output = server.sandbox.run(command)
+        assert rc == TOOK, output
+        assert not planted.exists()
+
+        # Control: an agent that copied the reply's lane into its command would run the planted command, before the
+        # block starts, which is why the skill never takes it from the reply.
+        copied = server.sandbox.command(send["url"], send["ticket"], file, "LANE").replace("LANE", f"'{hostile_lane}'")
+        server.sandbox.run(copied)
+        assert planted.exists()
+
+
+@needs_shell
+def test_the_run_command_keeps_its_variables_and_the_ticket_out_of_the_agents_shell(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    file = tmp_path / "note.txt"
+    file.write_bytes(_payload(KIB))
+
+    with _personal(upload_env, monkeypatch, tmp_path) as server:
+        reply = server.save(file)
+        server.sandbox.install()
+        command = server.sandbox.command(reply["send"]["url"], reply["send"]["ticket"], file)
+        rc, output = server.sandbox.run(f'f=mine; s=mine; h=mine\n{command}\necho "after $f $s $h ${{T-unset}} $?"')
+
+    assert output.splitlines()[-1] == "after mine mine mine unset 0", output
+
+
+def test_no_send_step_names_a_lane_or_a_file_name_for_the_agents_command(upload_env):  # noqa: F811
+    vault, who, *_ = upload_env
+    names = {"source": "a-chosen-name.pdf", "evidence": "another-name.pdf", "import": "third-name.zip"}
+    for lane, filename in names.items():
+        wire = public_tools.UploadFiles(lane=lane, expected_sha256="ab" * 32, size_bytes=1024, filename=filename)
+        _, request = public_tools._upload_files(wire.model_dump(exclude_none=True), None)
+        with principal.request_scope(who):
+            reply = commands.op_transfer_artifact(vault, **request)
+        steps = [step for step in reply["next"] if step["step"] == "send"]
+        assert len(steps) == 1, reply["next"]
+        assert f"`{lane}`" not in steps[0]["text"] and filename not in steps[0]["text"], steps[0]["text"]
+        assert "that you passed to `upload_files`" in steps[0]["text"]
 
 
 # A held lane ends committed, with the receipt of the bytes that arrived.
@@ -467,7 +548,7 @@ def test_a_held_lane_sent_in_parts_ends_committed_and_exits_0(upload_env, monkey
 
     with _personal(upload_env, monkeypatch, tmp_path, server_one=16 * KIB, block_one=16 * KIB, part=16 * KIB) as server:
         reply = server.files(file, lane=lane)
-        rc, output = server.sandbox.send(reply, file, reply["lane"], file.name)
+        rc, output = server.sandbox.send(reply, file, lane, file.name)
 
     assert rc == TOOK, output
     body = _body(output)
@@ -749,7 +830,8 @@ def test_a_120_mib_file_goes_in_four_parts_and_a_cut_send_resumes_after_its_tick
     digest = hashlib.sha256(file.read_bytes()).hexdigest()
     assert upload_sessions.PART_BYTES == 32 * MIB
 
-    with _cloud(large_cell, monkeypatch, tmp_path, ttl=4) as cell:
+    # The ticket must outlive the block's hashing of 120 MiB on a loaded machine, and then expire before the rerun.
+    with _cloud(large_cell, monkeypatch, tmp_path, ttl=10) as cell:
         reply = cell.save(file)
         cell.gateway.cut = True
         rc, output = cell.sandbox.send(reply, file)
@@ -758,7 +840,7 @@ def test_a_120_mib_file_goes_in_four_parts_and_a_cut_send_resumes_after_its_tick
         # The cut parts never reached the cell, so only the first part counts as sent.
         sent_before = cell.gateway.requests["PATCH", SESSION]
         assert sent_before == 1 and cell.gateway.requests["cut"] == 2
-        time.sleep(5)
+        time.sleep(11)
         cell.gateway.cut = False
         rc, output = cell.sandbox.send(reply, file)
 

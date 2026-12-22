@@ -99,13 +99,17 @@ def _ask_batch(files: list[Path], arguments: dict) -> dict:
     return asyncio.run(ask())
 
 
-def _block_send(folder: Path, reply: dict, path: Path, listener: tuple[str, int]) -> tuple[int, str]:
-    """Run the block on a reply's `send` values, with the lane and the file's name that a ticket with a lane needs.
+def _block_send(
+    folder: Path, reply: dict, path: Path, listener: tuple[str, int], lane: str = "evidence",
+) -> tuple[int, str]:
+    """Run the block on a reply's `send` values, with the lane that the test asked for and the file's name.
+
+    The lane is the caller's own word, never the reply's: the skill's run command takes only `url` and `ticket` from it.
 
     The loopback listener stands in for the server's public address, which the ticket's login is bound to.
     """
     url = reply["send"]["url"].replace("https://capture.example", "http://{}:{}".format(*listener))
-    return Sandbox(folder).send({"send": {**reply["send"], "url": url}}, path, reply["lane"], path.name)
+    return Sandbox(folder).send({"send": {**reply["send"], "url": url}}, path, lane, path.name)
 
 
 def _send_in_parts(upload_env, monkeypatch, path, arguments):  # noqa: F811
@@ -116,7 +120,7 @@ def _send_in_parts(upload_env, monkeypatch, path, arguments):  # noqa: F811
     with _listening(receiver) as listener:
         reply = _ask(arguments, data, path.name)
         steps = {step["step"]: step for step in reply["next"]}
-        rc, output = _block_send(path.parent, reply, path, listener)
+        rc, output = _block_send(path.parent, reply, path, listener, arguments["lane"])
     assert rc == TOOK, output
     return reply, steps, json.loads(output)["receipt"]
 

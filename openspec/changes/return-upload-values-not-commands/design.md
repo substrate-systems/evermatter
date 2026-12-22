@@ -8,17 +8,15 @@ An upload reply today tells the agent to run text. The text takes these forms.
 - The gateway's import view returns `cli_argv`, `argv_folder` and `argv_zip`.
 - Refusal texts (`UPLOAD_LANE_UNAVAILABLE`, `INVALID_UPLOAD_HANDOFF`), the upload `instead` hints, the `read_instructions` goals and tool descriptions name commands.
 
-Tool descriptions and the skill scaffold tell the agent to run that text "exactly as given". Both directory reviews refused this pattern, because a server decides at run time what the agent executes.
+Tool descriptions and the skill scaffold tell the agent to run that text "exactly as given". A directory refuses this pattern, because a server decides at run time what the agent executes.
 
 The surface the fix keeps working is in place. A personal server and a Cloud cell serve tus 1.0.0 sessions (`upload_sessions.py`). A save-bound ticket opens a session and saves on arrival (`keep-a-sandbox-file-in-one-step`). The gateway relays sessions to a cell (`add-cloud-upload-sessions`). The wire constants sit in `infra/contracts/cloud-upload-sessions-v1.json`.
 
-Closest existing tools. `evermatter attach` speaks the same protocol, but a sandbox does not have the package. A tus client library needs an install, which the directory reviews refuse for the same reason. The gap is a client that needs only `sh` and `curl` and ships as plugin text. Its added upkeep is one block whose constants are generated.
+Closest existing tools. `evermatter attach` speaks the same protocol, but a sandbox does not have the package. A tus client library needs an install, which a directory refuses for the same reason. The gap is a client that needs only `sh` and `curl` and ships as plugin text. Its added upkeep is one block whose constants are generated.
 
 ## Governing rule
 
-The directory's feedback of 14 Dec states what its reviewers allow:
-
-> "An upload or download command written out in the plugin's own text is allowed where the server fills in only an address, a token or the name a download is saved under, each in single quotes. Your text or the user names each file that is sent, and your text names the folder for downloads and skips a name with a slash."
+The rule that a directory applies, as it stood on 14 Dec, is a mechanism: a command that the plugin's own text writes out is allowed where the server fills in only an address, a token or a saved name, each single-quoted. The plugin's text or the user names each file that is sent, and the plugin's text names the folder for downloads and skips a name with a slash.
 
 Every decision below follows from it. The invariant is that no server value reaches a shell except as one single-quoted, shape-checked word.
 
@@ -26,7 +24,7 @@ Every decision below follows from it. The invariant is that no server value reac
 
 This change fixes the verified upload and download cause only.
 
-- The connector review gave more reasons than the commands in replies.
+- A directory may give more reasons than the commands in replies.
 - The plugin's probable blocker is the `read_instructions` and `read_page` wording. Each skill tells the agent to call `read_instructions` for its rules and to follow owner skills that it reads with `read_page`. The listing owner's batch handles that wording. It is not proven to be the blocker.
 - D5's pinned `uvx` command is an open question for Claude's rule (open question 5). The OpenAI install lint admits the pinned spelling, and that is no evidence that Claude does.
 - A connector-only agent with no skill gets no command and no route for a file on its disk on Cloud until the page in parts ships (D7).
@@ -54,7 +52,7 @@ An upload returns `send = {url, ticket}`, plus `page` beside it where the lane h
 
 No `shell`, `cli`, `argv`, `run` or `recipe` field remains at any depth. On these paths no text value names a command either. That covers `reason` and `outcome` values, error messages, tool descriptions and the `read_instructions` goals that describe uploads, downloads and imports. The places are `upload_handoff.py` (the `instead` hints, `UPLOAD_LANE_UNAVAILABLE` and `INVALID_UPLOAD_HANDOFF`), `commands.py` (the `read_instructions` goals), `operation_entries.py` (the import entries) and the gateway views. The instruction text that `run` carried moves into the tool description and the skill, which the plugin ships and the review can read. A server may still name a fixed tool or call, such as `uploads.status`, because that is an MCP call and not a shell command. Other served commands are out of scope and stay as they are: the collection-store refusals at `collection_store/admission.py` lines 1151 and 1159, and the entry text at `operation_entries.py` line 952. They name owner commands outside the upload, download and import paths.
 
-Reason: a reviewer can read text that ships in the package. It cannot read text that a server returns later.
+Reason: a review can read text that ships in the package. It cannot read text that a server returns later.
 
 ### D2. One block with two branches, in plugin text
 
@@ -76,7 +74,7 @@ The parts branch, in steps:
 
 The block keeps the protections of the sender it replaces:
 
-- The ticket and the session secret go to `curl` through a header file or the environment, never through `curl`'s arguments. The block takes the ticket as its own argument, so the agent's tool call shows it.
+- The ticket and the session secret go to `curl` through a header file or the environment, never through `curl`'s arguments. The run command gives the block the ticket as an environment word (`T='<ticket>' sh -c ...`), and the block unsets it after it reads it, so no argument of the block's `sh` holds it. The agent's tool call still shows it.
 - The private folder has mode 700, belongs to the user and is not a symlink. The block checks all three before it writes a secret.
 - One run at a time holds a lock folder that records its process id. A second run while the first lives says so and stops. A rerun after a dead run takes the lock over by renaming the stale lock first.
 
@@ -112,7 +110,7 @@ Downloads leave the agent's hands in this change. A download reply drops `next_s
 
 On Cloud, every agent loses its route to an original until a follow-up change, whether it runs on the person's machine or in a sandbox: no plugin text or reply names the download command any more, and only the person's browser `link` remains. Personal servers keep agent downloads. The gateway has a stateless HMAC ticket on its download route today (`cloud-download-ticket.ts`), for first-party browser logins only. The follow-up extends that ticket to the owner's MCP login and gives it its own two-pass credentials review. The cell does not check a download ticket, because the gateway is the layer that owns it.
 
-Reason: the directory allows a command in the plugin's own text where the server fills only a value. Whether Claude's rule admits a pinned `uvx` command is open question 5.
+Reason: the directory allows a command in the plugin's own text where the server fills only a value. Whether the Claude directory's rule admits a pinned `uvx` command is open question 5.
 
 ### D6. Rollout order
 
@@ -179,18 +177,18 @@ The uploads owner keeps an installed end-to-end proof. These moves change what t
 
 ## Risks
 
-- **The reviewer may still refuse the block.** The block is code inside the plugin that uses server data, which the directory's rule admits (inference, not tested). If Anthropic admits a script file in the listed edition, the block moves to a packaged script and the reply stays the same.
+- **A directory may still refuse the block.** The block is code inside the plugin that uses server data, which the directory's rule admits (inference, not tested). If a directory admits a script file in the listed edition, the block moves to a packaged script and the reply stays the same.
 - **A model may miscopy the block.** The agent copies it once into a private file. The run command checks that file's SHA-256 against the digest that packaging filled in, and runs nothing on a mismatch. After a plugin update the digest changes, the old copy fails the check, and the agent copies the block again. Task 7.3 measures how often a copy fails.
 - **Scale.** Absent in this change. A file within one request's limit makes no session and costs one request, as today. A larger file costs a create, parts and state reads, as today. The gateway's own pool and per-tenant limits already bound session traffic (`add-cloud-upload-sessions`, D7). Old debt, not changed here: every session create and every sweep scans the whole session store (`upload_sessions.py` near lines 877 to 890 and 516).
 - **A shape check may refuse a valid value.** A ticket format that grows would fail the block's check. Packaging fills the format from the server's token module, so one change updates both.
-- **The sender stays reachable.** The route is a served script. No reply points to it, and the follow-up removes it. Until then a reviewer who reads the server code can still find it.
+- **The sender stays reachable.** The route is a served script. No reply points to it, and the follow-up removes it. Until then a review that reads the server code can still find it.
 - **Packaging drift.** Fifty-one generated copies carry the old text. Task 6.3 regenerates them and task 6.2 refuses a stale copy. A release writes the zips.
 
 ## Open questions
 
 Nothing below is decided.
 
-1. Will the Claude reviewer accept running the block from the skill's `.md` by path, which avoids transcription?
+1. Will the Claude directory accept running the block from the skill's `.md` by path, which avoids transcription?
 2. Does the OpenAI submission admit scripts in skills?
 3. Does claude.ai's default egress reach Cloud?
 4. A bare MCP client with no skill gets only `files` and `page`. Is that enough?

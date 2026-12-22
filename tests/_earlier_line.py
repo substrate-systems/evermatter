@@ -4,6 +4,9 @@ A line issued before a cell moves still fetches the sender and runs it, so the s
 rollout window (return-upload-values-not-commands D3). These builders are the earlier release's, unchanged: they
 read the kept sender, its digest and its sentences from `upload_handoff`, and a test runs the line they return as
 an agent of that release did. No server reply carries such a line any more.
+
+Follow-up task 4.3 of return-upload-values-not-commands deletes the kept sender, its routes and its digest pin; it
+deletes this module and every test that imports it in the same change.
 """
 
 from __future__ import annotations

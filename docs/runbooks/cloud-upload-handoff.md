@@ -117,7 +117,7 @@ room bounds a file to about a third of its free bytes:
 | Ingress | `PathPrefix(/upload/sessions)` with only the trusted-ingress header — no body limit or buffering, the `/upload` rule's shape. |
 
 The upload block that the skill ships needs curl 7.55 or later on the agent's side, for
-`--suppress-connect-headers` and `-H @file`. A reply carries the `send` values (`url` and `ticket`) and no
+`-H @file`. A reply carries the `send` values (`url` and `ticket`) and no
 command: the skill's block sends the file, in one request or in parts.
 
 A listed cell issues session tickets at once. A line that an earlier release issued fetches the sender

@@ -1,9 +1,8 @@
 ## Why
 
-Two directory reviews refused Evermatter for one verified reason: a server reply hands the agent text to run.
+A plugin directory refuses a plugin for one verified reason: a server reply hands the agent text to run, so the agent executes instructions that the server decides at run time. The plugin and the connector both carry that pattern, in the commands that upload, download and import replies return.
 
-- The Claude plugin directory refused the plugin with "Loads code or instructions from outside the plugin: instructions fetched at run time and then executed or followed".
-- The Claude connector review refused the connector with "runs script text returned by a server, incl. upload/download commands".
+- A directory reads the plugin's own text and cannot read what a server returns later.
 - The OpenAI package carries the same text, so it faces the same refusal.
 
 The text comes from these places today.
@@ -16,7 +15,7 @@ The text comes from these places today.
 
 This change fixes that upload and download cause only. The causes are not all settled.
 
-- The connector review gave more reasons than the one above.
+- A directory may give more reasons than the one above.
 - The plugin's probable blocker is the wording of `read_instructions` and `read_page`, which tell the agent to follow rules it reads from the server. The listing owner's batch handles that wording.
 - The pinned `uvx` command of D5 is an open question for the Claude rule. The OpenAI lint is no evidence for it.
 

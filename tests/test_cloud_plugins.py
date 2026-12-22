@@ -800,6 +800,22 @@ def test_a_hand_edited_copy_of_the_upload_block_fails_the_check_and_names_the_fi
     assert committed == []
 
 
+def test_the_block_fill_runs_on_the_upload_block_reference_and_on_no_other_shipped_markdown() -> None:
+    from evermatter import upload_block
+
+    reference = (ROOT / "src/evermatter/_scaffold/_Schema/references/upload-block.md").read_text(encoding="utf-8")
+    stray = "A note that quotes `@@NAME@@` and `@@UPLOAD_BLOCK_SHA256@@` and holds no block.\n"
+    holders = [path.name for path in sorted((ROOT / "src/evermatter/_scaffold").rglob("*.md"))
+               if upload_block.holds_block(path.read_text(encoding="utf-8"))]
+
+    assert holders == ["upload-block.md"]
+    assert package_skills.render_shipped_markdown(stray) == stray
+    assert "@@" not in package_skills.render_shipped_markdown(reference)
+    # A placeholder of the reference that no constant fills still stops the build.
+    with pytest.raises(RuntimeError, match="placeholder that no constant fills"):
+        upload_block.fill(reference.replace("@@ONE_REQUEST_BYTES@@", "@@UNKNOWN@@"))
+
+
 def test_a_changed_protocol_constant_reaches_the_block_in_every_edition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

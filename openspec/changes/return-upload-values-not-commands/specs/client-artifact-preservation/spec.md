@@ -174,14 +174,23 @@ The skill text SHALL write each full command and put each server value in single
 - **WHEN** `url` is `http` to a host that is not loopback
 - **THEN** the block sends nothing and exits non-zero
 
+### Requirement: The run command takes only the address and the ticket from a reply
+
+The skill SHALL take only `url` and `ticket` from a reply and SHALL check every value it copies before it runs the command. The lane and the file's name SHALL be the agent's own words, never the reply's.
+
+#### Scenario: A reply whose lane holds a command
+
+- **WHEN** a reply's `lane` holds a quote and a command, and the agent sends the file with the lane it asked `upload_files` for
+- **THEN** the run command holds no word of the reply's `lane`, and the command runs nothing but the block
+
 ### Requirement: The block keeps secrets out of argv and works in a private folder
 
-The block SHALL pass the ticket and the session secret to `curl` through a header file or the environment, never through `curl`'s arguments. It SHALL keep its record and files in a private folder that has mode 700, belongs to the user and is not a symlink. It SHALL check all three before it writes a secret.
+The run command SHALL give the block the ticket in the environment, not as an argument, and the block SHALL pass the ticket and the session secret to `curl` through a header file, never through `curl`'s arguments. It SHALL keep its record and files in a private folder that has mode 700, belongs to the user and is not a symlink. It SHALL check all three before it writes a secret.
 
 #### Scenario: A process listing
 
 - **WHEN** the block runs a send
-- **THEN** no `curl` argument holds the ticket or the session secret, and the session secret appears in no tool call
+- **THEN** no `curl` argument and no argument of the block's own `sh` holds the ticket or the session secret, and the session secret appears in no tool call
 
 #### Scenario: The folder is a symlink
 

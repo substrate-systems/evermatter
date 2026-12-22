@@ -604,8 +604,8 @@ def test_a_state_admission_runs_on_the_one_current_product_arm(tmp_path: Path) -
          "measurement-before-send"],
 )
 def test_upload_trace_uses_the_block_run_with_the_served_values_and_its_own_result(shell, expected) -> None:
-    line = ("f=\"$HOME/.evermatter/upload-block.sh\"; sh -c \"$s\" evermatter "
-            "'https://example.test/upload' 'exomem-upload:abc1' '/work/report.pdf'")
+    line = ("( f=\"$HOME/.evermatter/upload-block.sh\"; T='exomem-upload:abc1' sh -c \"$s\" evermatter "
+            "'https://example.test/upload' '/work/report.pdf' )")
     send = {"url": "https://example.test/upload", "ticket": "exomem-upload:abc1"}
     trace = [{"name": "save_source", "result": {"send": send}, "is_error": False}]
     trace.extend({"name": "Bash", "input": {"command": command.format(line=line)},
@@ -677,8 +677,8 @@ def test_a_ticket_from_another_memory_connector_is_followed_to_its_block_send() 
     """Defect this prevents: in a `connectors` case the agent takes its upload ticket from the second connector,
     and the trace drops that call, so a verbatim send is graded as never served."""
     send = {"url": "https://example.test/upload", "ticket": "exomem-upload:abc1"}
-    line = ("f=\"$HOME/.evermatter/upload-block.sh\"; sh -c \"$s\" evermatter "
-            "'https://example.test/upload' 'exomem-upload:abc1' '/work/report.pdf'")
+    line = ("( f=\"$HOME/.evermatter/upload-block.sh\"; T='exomem-upload:abc1' sh -c \"$s\" evermatter "
+            "'https://example.test/upload' '/work/report.pdf' )")
     calls = [
         {"name": "mcp__archive__save_source", "result": {"send": send}, "is_error": False},
         {"name": "Bash", "input": {"command": line}, "result": "Saved the file.", "is_error": False},

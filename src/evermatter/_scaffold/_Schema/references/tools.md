@@ -96,7 +96,7 @@ import keep the `upload_files` sequence below.
 2. Send the file with the upload block, which [upload-block](upload-block.md) holds with its run command. The
    reply carries `send.url` and `send.ticket` and no command. Copy the block once to a private file,
    then run the run command with those two values in single quotes and the file's absolute path.
-   Add the file name only when the reply gives a lane. Repeat the `outcome` of the answer that the
+   Add the lane and the file name only for an `upload_files` call. Repeat the `outcome` of the answer that the
    block prints, and name no step. If the block exits 3, say that Evermatter could not be reached. If it
    exits 4, say that this server cannot take a file this large yet. If the outcome is unknown or an earlier
    attempt may have saved the file, read `inspect_memory(operation="uploads.status",
@@ -122,8 +122,9 @@ A held upload works on a personal server and on Evermatter Cloud.
 4. The reply's `send.ticket` is a secret: never print it or put it in a message. It works for one
    send within fifteen minutes; a file sent in parts resumes from the block's private record after that.
 5. Send the bytes with the upload block ([upload-block](upload-block.md)): the reply's `send.url` and
-   `send.ticket` in single quotes, the file's absolute path, then the reply's `lane` and the file's name
-   as the person gives it. For a batch, send each file with its own `tickets` entry, in the order given.
+   `send.ticket` in single quotes, the file's absolute path, then the lane you passed in step 3 (never the
+   reply's) and the file's name as the person gives it. For a batch, send each file with its own `tickets`
+   entry, in the order given.
    With the CLI, `evermatter attach <file> --handoff-file handoff.json --root <dir>` (CLI only) takes
    the reply saved as JSON; a sandbox can install it with `pip install evermatter==<exomem-release>`.
    A file larger than one request goes in parts, which the block does by itself. Add no other field:
@@ -233,7 +234,8 @@ downloads only what the provider rows allow, and you download nothing here.
    only if the download does not start do they open the link again.
 3. When the reply carries no link, name the page and tell the person that they can open the original in
    their own client. Give no download command.
-4. Before you say the file is back, compare its size and SHA-256 with the reply.
+4. On a personal server, compare the file's size and SHA-256 with the reply before you say it is back. On
+   Evermatter Cloud the person downloads through the link, so compare nothing.
 
 To look at an image, use `media.image` instead; it needs no download.
 

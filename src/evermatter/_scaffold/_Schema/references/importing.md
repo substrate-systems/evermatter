@@ -37,8 +37,8 @@ progress first and agree with the person whether to resume or cancel it.
    client:
    - Personal server, client with a shell or a networked sandbox: send the folder as one archive with
      `upload_files` and the lane `import`, then send the archive with the upload block
-     ([upload-block](upload-block.md)) and the reply's `send.url`, `send.ticket`, `lane` and the archive's
-     name. `read_instructions(topic="upload_files")` gives the three steps.
+     ([upload-block](upload-block.md)), the reply's `send.url` and `send.ticket`, the lane `import` and the
+     archive's name. `read_instructions(topic="upload_files")` gives the three steps.
    - Personal server, shell on its machine: run `evermatter import <folder>` (CLI only). It copies the
      folder into a stage and prints its path.
    - Personal server, client with neither a shell nor a sandbox: give the person

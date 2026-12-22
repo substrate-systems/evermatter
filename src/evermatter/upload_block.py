@@ -82,9 +82,18 @@ def digest(markdown: str) -> str:
     return hashlib.sha256(block(markdown).encode("utf-8")).hexdigest()
 
 
+def holds_block(markdown: str) -> bool:
+    """Whether the text holds the block's fence: true of `upload-block.md` and of no other shipped file."""
+    return BLOCK_INFO in markdown and any(
+        token.type == "fence" and token.info.strip() == BLOCK_INFO for token in MarkdownIt().parse(markdown))
+
+
 def fill(markdown: str) -> str:
-    """Fill the constants and the digest of a reference that holds the block; any other text is returned as it is."""
-    if "@@" not in markdown:
+    """Fill the constants and the digest of the reference that holds the block; any other text is returned as it is.
+
+    A shipped file with no block is left alone, so a stray `@@` in any other file never stops a build.
+    """
+    if "@@" not in markdown or not holds_block(markdown):
         return markdown
     for name, value in constants().items():
         if not value or _UNSAFE & set(value):

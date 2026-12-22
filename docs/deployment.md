@@ -2283,8 +2283,8 @@ This works on every lane: `source`, `evidence` with or without a destination,
 and `import`. The reply carries `send` with the upload address and the ticket, and no command. The
 skill's upload block sends the file, in one request or, above the single-request limit, in parts from a
 POSIX shell, such as a chat client's sandbox. Run the block again after an interruption: it reads the
-server's offset and goes on from there. When the server refuses a part, the block prints the HTTP status
-and the server's answer and exits with an error. For a `source` or `evidence` upload, you can instead save
+server's offset and goes on from there. When the server refuses a part, the block prints the server's answer
+and exits with a non-zero code. For a `source` or `evidence` upload, you can instead save
 that reply privately as a handoff file and run
 `evermatter attach --handoff-file handoff.json original.bin`, which does the same.
 A client that has only a native Windows shell uses `evermatter attach`.

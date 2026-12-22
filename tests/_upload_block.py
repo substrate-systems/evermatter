@@ -78,8 +78,14 @@ class Sandbox:
         return {**os.environ, "HOME": str(self.home), "TMPDIR": str(self.tmp), "PATH": path}
 
     def run(self, command: str, *, timeout: int = 180, extra_path: Path | None = None,
-            only_path: str | None = None) -> tuple[int, str]:
-        done = subprocess.run([self.exe, "-c", command], capture_output=True, text=True, timeout=timeout,
+            only_path: str | None = None, stdin: bool = False) -> tuple[int, str]:
+        """Run the command as the agent's shell tool does: as one `-c` argument, or fed through stdin when `stdin`.
+
+        A client that passes the command in its own shell's arguments shows the whole command, ticket included, to a
+        process listing; a client that feeds it through stdin does not.
+        """
+        argv, given = ([self.exe], command) if stdin else ([self.exe, "-c", command], None)
+        done = subprocess.run(argv, input=given, capture_output=True, text=True, timeout=timeout,
                               env=self._env(extra_path, only_path))
         return done.returncode, done.stdout + done.stderr
 
@@ -88,12 +94,13 @@ class Sandbox:
         return subprocess.Popen([self.exe, "-c", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 env=self._env(extra_path, None))
 
-    def send(self, reply: dict, file: Path, *more: str, extra_path: Path | None = None) -> tuple[int, str]:
+    def send(self, reply: dict, file: Path, *more: str, extra_path: Path | None = None,
+             stdin: bool = False) -> tuple[int, str]:
         """Run the block on a reply's `send` values; `more` is the lane and the name of a ticket that has a lane."""
         if not self.block_file.exists():
             self.install()
         send = reply["send"]
-        return self.run(self.command(send["url"], send["ticket"], file, *more), extra_path=extra_path)
+        return self.run(self.command(send["url"], send["ticket"], file, *more), extra_path=extra_path, stdin=stdin)
 
     def record(self, ticket: str) -> Path:
         """The private folder that the block keeps for a ticket."""
