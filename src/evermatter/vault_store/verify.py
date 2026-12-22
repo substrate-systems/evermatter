@@ -43,7 +43,7 @@ _REDERIVE_PAGES = 200
 def derive_expected(vault_root: Path, path: Path, *, scopes: bool = True) -> None:
     """Derive the lexical, graph, reference and inbound-link rows from the files with the owners' own builders into a new database.
 
-    ``scopes=False`` leaves the scope rows to a ``rederive_expected`` for a store that serves, which derives them.
+    ``scopes=False`` leaves the scope rows to ``rederive_expected``, which derives them.
     """
     conn = sqlite3.connect(path, isolation_level=None)
     try:
@@ -68,19 +68,16 @@ def derive_expected(vault_root: Path, path: Path, *, scopes: bool = True) -> Non
         conn.close()
 
 
-def rederive_expected(
-    vault_root: Path, path: Path, store_file: Path, rels: list[str], *, serving: bool = False,
-) -> None:
+def rederive_expected(vault_root: Path, path: Path, store_file: Path, rels: list[str]) -> None:
     """Derive the rows of the pages at ``rels`` in a ``derive_expected`` database again, from the pages that the
-    store at ``store_file`` holds.
+    store at ``store_file`` holds, for a comparison with a store that serves.
 
     A projected file can carry the managed relationships block, which no row of the store is derived from. The
     caller has established that each of these files, without its block, is the page that the store holds.
 
-    ``serving`` is for a comparison with a store that serves. Such a store also holds what the pages alone do not
-    give: the graph rows of its stored relationships and of links that a unit alias lands, and scope rows that read
-    its sensitivity lineage. All are derived here as well, and the caller holds the request snapshot that the
-    lineage is read in.
+    A store that serves also holds what the pages alone do not give: the graph rows of its stored relationships and
+    of links that a unit alias lands, and scope rows that read its sensitivity lineage. All are derived here as
+    well, and the caller holds the request snapshot that the lineage is read in.
     """
     from . import derive
 
@@ -88,7 +85,7 @@ def rederive_expected(
         conn.execute("ATTACH DATABASE ? AS canonical", (store_file.resolve().as_uri() + "?mode=ro",))
         conn.execute("CREATE TEMP VIEW store_pages AS SELECT * FROM canonical.store_pages")
         conn.execute("BEGIN")
-        copied = _copy_relationships(conn) if serving else ()
+        copied = _copy_relationships(conn)
         # In batches: a derivation holds the bytes and the parse of each of its pages until it ends.
         for start in range(0, len(rels), _REDERIVE_PAGES):
             # Only the store holds the lineage tables.
@@ -98,14 +95,13 @@ def rederive_expected(
             )
         for table in copied:
             conn.execute(f"DROP TABLE main.{table}")
-        if serving:
-            # Every row, after every page: a page that inherits from one of these reads its parent's rows.
-            for table in scope_sets.TABLES:
-                conn.execute(f"DELETE FROM main.{table}")
-            held = frozenset(rels)
-            scope_sets.derive_files(vault_root, conn, stored_bytes=lambda rel: conn.execute(
-                "SELECT body FROM store_pages WHERE path = ?", (rel,),
-            ).fetchone()[0] if rel in held else None)
+        # Every row, after every page: a page that inherits from one of these reads its parent's rows.
+        for table in scope_sets.TABLES:
+            conn.execute(f"DELETE FROM main.{table}")
+        held = frozenset(rels)
+        scope_sets.derive_files(vault_root, conn, stored_bytes=lambda rel: conn.execute(
+            "SELECT body FROM store_pages WHERE path = ?", (rel,),
+        ).fetchone()[0] if rel in held else None)
         conn.execute("COMMIT")
 
 

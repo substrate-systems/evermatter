@@ -286,9 +286,7 @@ def compare_derivation(
                 again = sorted({*_pages_under_a_block(root), *_pages_linked_through_an_alias(root)})
                 store_verify.derive_expected(root, expected, scopes=not again)
                 if again:
-                    store_verify.rederive_expected(
-                        root, expected, connection.store_path(root), again, serving=True,
-                    )
+                    store_verify.rederive_expected(root, expected, connection.store_path(root), again)
             conn, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
             with closing(conn):
                 conn.execute("ATTACH DATABASE ? AS expected", (f"{expected.as_uri()}?mode=ro",))
