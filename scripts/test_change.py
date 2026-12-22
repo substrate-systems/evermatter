@@ -20,6 +20,7 @@ Fewer workers run when memory is short, and the run then takes longer.
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import math
@@ -30,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,7 +62,6 @@ int fdatasync(int fd) { return fcntl(fd, F_GETFD) < 0 ? -1 : 0; }
 """
 _CHOICE_ENV = "EVERMATTER_TEST_CHOICE"
 _TEST_MODULE = re.compile(r"tests/(?:\w+/)*test_\w+\.py")
-_TEST_FUNCTION = re.compile(r"(?:async )?def (test_\w+)")
 _WORD = re.compile(r"[A-Za-z_]\w{3,}")
 
 
@@ -150,26 +150,37 @@ def plan(
     return limits
 
 
-def edited_tests(diff: str) -> set[str]:
-    """`module::function` for each test that a diff without context lines adds or edits."""
+def _tests(parent: ast.AST, prefix: str = "") -> Iterator[tuple[str, int, int]]:
+    """Name, first line (decorators included) and last line of each test in a module or class."""
+    for node in ast.iter_child_nodes(parent):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            if node.name.startswith("test"):
+                yield prefix + node.name, min([node.lineno, *(mark.lineno for mark in node.decorator_list)]), node.end_lineno
+        else:
+            yield from _tests(node, f"{prefix}{node.name}::" if isinstance(node, ast.ClassDef) else prefix)
+
+
+def edited_tests(base: str, changed: Iterable[str], root: Path = ROOT) -> set[str]:
+    """The id, without its case, of each test that the change adds or edits."""
     edited: set[str] = set()
-    module = ""
-    for line in diff.splitlines():
-        if line.startswith("+++ "):
-            module = line[6:]
-        elif line.startswith(("@@", "+")) and (found := _TEST_FUNCTION.search(line)):
-            # A hunk header names the function that the changed lines stand in.
-            edited.add(f"{module}::{found[1]}")
+    for module in changed:
+        if not _TEST_MODULE.fullmatch(module) or not (root / module).is_file():
+            continue
+        try:
+            tests = list(_tests(ast.parse((root / module).read_bytes())))
+        except SyntaxError:
+            continue  # pytest reports it when it collects the module.
+        if git("ls-files", module, root=root):
+            diff = git("diff", "--no-ext-diff", "--no-color", "-U0", base, "--", module, root=root)
+            hunks = []
+            for at, size in re.findall(r"^@@ \S+ \+(\d+),?(\d*) @@", diff, re.MULTILINE):
+                # A hunk that only deletes stands between two lines, and either may belong to the edited test.
+                lines = 2 if size == "0" else int(size or 1)
+                hunks.append((int(at), int(at) + lines - 1))
+        else:
+            hunks = [(1, sys.maxsize)]
+        edited |= {f"{module}::{name}" for name, first, last in tests if any(at <= last and first <= end for at, end in hunks)}
     return edited
-
-
-def diff_of_tests(base: str, changed: Iterable[str], root: Path = ROOT) -> str:
-    """The change to the tests, with a file that git does not track yet as added lines."""
-    diff = [git("diff", "-U0", base, "--", "tests", root=root)]
-    for path in changed:
-        if _TEST_MODULE.fullmatch(path) and (root / path).is_file() and not git("ls-files", path, root=root):
-            diff += [f"+++ b/{path}", *(f"+{line}" for line in (root / path).read_text(encoding="utf-8").splitlines())]
-    return "\n".join(diff)
 
 
 def choose(
@@ -184,10 +195,17 @@ def choose(
     chosen = {item for module, own in modules.items() for item in cheapest_first(own, seconds, limits.get(module, 0))[0]}
     short = {item for guard in guards for item in modules[guard] if seconds.get(item, UNRECORDED_SECONDS) <= GUARD_SECONDS}
     cases: dict[str, list[str]] = defaultdict(list)
-    for module, own in modules.items():
+    inherited: dict[str, list[str]] = defaultdict(list)
+    for own in modules.values():
         for item in own:
-            cases[f"{module}::{item.split('[')[0].split('::')[-1]}"].append(item)
-    first = {min(cases[test], key=lambda item: seconds.get(item, UNRECORDED_SECONDS)) for test in edited if cases[test]}
+            test = item.split("[")[0]
+            cases[test].append(item)
+            # A test that a class inherits has the id of that class, so its bare name finds it too.
+            inherited[f"{item.split('::')[0]}::{test.split('::')[-1]}"].append(item)
+    first = set()
+    for test in edited:
+        if own := cases.get(test) or inherited.get(f"{test.split('::')[0]}::{test.split('::')[-1]}"):
+            first.add(min(own, key=lambda item: seconds.get(item, UNRECORDED_SECONDS)))
     return chosen | short | first
 
 
@@ -291,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     environment = {**os.environ, "TMPDIR": str(scratch), "XDG_STATE_HOME": str(scratch / "state")}
     if limits:
         choice = scratch / "choice.json"
-        edited = sorted(edited_tests(diff_of_tests(base, changed)))
+        edited = sorted(edited_tests(base, changed))
         choice.write_text(json.dumps({"limits": limits, "edited": edited}), encoding="utf-8")
         environment[_CHOICE_ENV] = str(choice)
         environment["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT / "scripts"), os.environ.get("PYTHONPATH")]))

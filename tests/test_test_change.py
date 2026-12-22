@@ -97,19 +97,13 @@ def test_a_module_that_needs_the_tui_extra_is_never_chosen():
 
 
 def test_an_edited_test_runs_even_when_it_costs_more_than_its_module_may_take():
-    diff = "\n".join([
-        "+++ b/tests/test_kills.py",
-        "@@ -10 +10 @@ def test_slow_edited(case):",
-        "+    assert case",
-        "@@ -40,0 +41,2 @@ def test_untouched_above():",
-        "+async def test_added():",
-    ])
-    ids = [f"tests/test_kills.py::{name}" for name in ("test_slow_edited[a]", "test_slow_edited[b]", "Group::test_added", "test_far")]
-    seconds = dict(zip(ids, (90.0, 80.0, 70.0, 60.0), strict=True))
-
-    edited = test_change.edited_tests(diff)
+    ids = [f"tests/test_kills.py::{name}" for name in ("test_a[x]", "test_a[y]", "Group::test_b", "Other::test_b", "test_far")]
+    seconds = dict(zip(ids, (90.0, 80.0, 70.0, 60.0, 50.0), strict=True))
+    edited = ["tests/test_kills.py::test_a", "tests/test_kills.py::Group::test_b"]
 
     assert test_change.choose(ids, {"tests/test_kills.py": 5.0}, [], seconds, edited) == {ids[1], ids[2]}
+    # pytest names an inherited test after the class that inherits it.
+    assert test_change.choose(ids, {}, [], seconds, ["tests/test_kills.py::Base::test_b"]) == {ids[3]}
 
 
 def test_short_memory_lowers_the_workers_and_not_the_choice(monkeypatch, capsys):
@@ -123,13 +117,69 @@ def test_short_memory_lowers_the_workers_and_not_the_choice(monkeypatch, capsys)
     assert listed[0] == listed[1]
 
 
-def test_a_test_file_that_git_does_not_track_yet_counts_as_edited(tmp_path):
-    run = lambda *args: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True)  # noqa: E731
+def test_every_way_to_edit_a_test_names_that_test(tmp_path):
+    def run(*args: str) -> None:
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+        subprocess.run(["git", "-C", str(tmp_path), *identity, *args], check=True, capture_output=True)
+
+    long = "test_" + "a_name_that_git_cuts_in_a_hunk_header_" * 3
+    before = f"""import pytest
+
+
+def {long}():
+    assert 1
+
+
+class TestGroup:
+    def test_method(self):
+        assert 2
+
+
+def test_above():
+    assert 3
+
+
+@pytest.mark.parametrize("case", [1, 2])
+def test_decorated(case):
+    assert case
+
+
+def test_shortened():
+    first = 4
+    assert first
+
+
+if True:
+    def test_conditional():
+        assert 6
+
+
+def test_untouched():
+    helper = 5
+
+    assert helper
+"""
+    module = tmp_path / "tests/test_mixed.py"
+    module.parent.mkdir()
+    module.write_text(before)
     run("init", "-q")
-    run("commit", "-q", "--allow-empty", "-m", "base")
-    (tmp_path / "tests").mkdir()
+    run("add", ".")
+    run("commit", "-q", "-m", "base")
+
+    def edited(old: str, new: str) -> set[str]:
+        module.write_text(before.replace(old, new))
+        found = test_change.edited_tests("HEAD", test_change.changed_files("HEAD", tmp_path), tmp_path)
+        return {test.removeprefix("tests/test_mixed.py::") for test in found}
+
+    assert edited("assert 1", "assert 10") == {long}
+    assert edited("assert 2", "assert 20") == {"TestGroup::test_method"}
+    assert edited("[1, 2]", "[1, 2, 3]") == {"test_decorated"}
+    assert edited("assert 6", "assert 60") == {"test_conditional"}
+    assert "test_shortened" in edited("    assert first\n", "")
+    assert "test_decorated" in edited('@pytest.mark.parametrize("case", [1, 2])\n', "")
+    assert edited("    assert helper\n", "    assert helper\n\n\ndef test_added():\n    pass\n") == {"test_added"}
+
+    # A file that git does not track yet counts whole.
+    module.write_text(before)
     (tmp_path / "tests/test_new.py").write_text("def test_first():\n    pass\n")
-
-    diff = test_change.diff_of_tests("HEAD", test_change.changed_files("HEAD", tmp_path), tmp_path)
-
-    assert test_change.edited_tests(diff) == {"tests/test_new.py::test_first"}
+    assert edited("", "") == {"tests/test_new.py::test_first"}
