@@ -12,6 +12,7 @@ The first version of the command went through four rejected review rounds. Each 
 - The worker gate, the release steps and the agent instructions use that command in place of a local run of the whole suite.
 - Two store tests that depend on what runs beside them wait for the right event.
 - A pull request that changes `src/` gets one more CI job, which uses the same choice. Its tests may rerun once, because the pull request did not write them. The pull request's own tests still never rerun.
+- CI publishes the measured test times as an artifact of the Full run on `main`. The choice reads them from there, and no commit holds them.
 
 ## Capabilities
 
@@ -21,8 +22,9 @@ The first version of the command went through four rejected review rounds. Each 
 
 ### Modified Capabilities
 
-- `software-release`: a pull request that changes `src/` runs its likely tests. The merge queue, pushes to main and the Full tier keep their contract.
+- `software-release`: a pull request that changes `src/` runs its likely tests. The merge queue, pushes to main and the Full tier keep their contract. CI keeps the measured test times.
+- `install-readiness`: the check of the cross-platform session bound no longer names the committed file of test times.
 
 ## Impact
 
-`scripts/test_change.py`, `scripts/codex_task.sh`, `AGENTS.md`, `docs/release.md`, `docs/agent-guidance/workers.md`, `.github/workflows/ci.yml`, `scripts/ci_change_scope.py` and tests. No product code.
+`scripts/test_change.py`, `scripts/codex_task.sh`, `AGENTS.md`, `docs/release.md`, `docs/agent-guidance/workers.md`, `.github/workflows/ci.yml`, `scripts/ci_change_scope.py`, `scripts/refresh_test_durations.py` and tests. No product code.
