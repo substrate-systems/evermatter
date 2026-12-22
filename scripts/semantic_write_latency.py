@@ -32,6 +32,7 @@ from evermatter import (  # noqa: E402
     derived_drain,
     derived_receipts,
     find,
+    foreground_priority,
     freshness,
     graph_sync,
     lexstore,
@@ -479,12 +480,17 @@ def _immediate_reads(
     Each asserts the new generation is actually visible before returning its
     cost. A fast-but-stale read has to fail this gate, not pass it -- that is
     the whole difference between deferring derived work and losing it.
+
+    The searches carry the foreground mark that every dispatched command
+    carries, so the background builds that a write starts give way to them as
+    they do to a caller's request.
     """
     marker = f"Synthetic write latency version {version} "
     keyword_started = time.perf_counter()
-    keyword_hits = find.find(
-        vault_root, query=marker.strip(), scope="kb", mode="keyword", limit=5
-    )
+    with foreground_priority.request_foreground():
+        keyword_hits = find.find(
+            vault_root, query=marker.strip(), scope="kb", mode="keyword", limit=5
+        )
     keyword_ms = (time.perf_counter() - keyword_started) * 1_000.0
     if not any(marker in (hit.excerpt or "") for hit in keyword_hits):
         raise RuntimeError(
@@ -492,9 +498,10 @@ def _immediate_reads(
         )
 
     hybrid_started = time.perf_counter()
-    hybrid_hits = find.find(
-        vault_root, query=marker.strip(), scope="kb", mode="hybrid", limit=5
-    )
+    with foreground_priority.request_foreground():
+        hybrid_hits = find.find(
+            vault_root, query=marker.strip(), scope="kb", mode="hybrid", limit=5
+        )
     hybrid_ms = (time.perf_counter() - hybrid_started) * 1_000.0
     if not any(hit.path == rel_path for hit in hybrid_hits):
         raise RuntimeError(
