@@ -5,3 +5,5 @@
 - [x] 1.3 Leave out the title of a replaced Source where another page links to it, and remove `corrected_by`.
 - [x] 1.4 File the replacement of a recap as that conversation's recap, and send the conversation's next recap to it.
 - [x] 1.5 Prove each scenario in file and store mode with invented names: every reply, a limit of one, an equal answer with and without a receipt, a withheld successor and a damaged receipt.
+- [x] 1.6 Let the shared page walk and graph view leave replaced Sources out by default, with a named opt-out, and ask every read operation of the registry in one test.
+- [x] 1.7 Judge a page by its own id while no index can place a replaced one, and report in the audit a receipt that cannot be read or whose replacement is gone.

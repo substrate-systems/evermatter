@@ -16,6 +16,8 @@ Checks (all read-only; no writes ever):
   default attention set
 - `source_identity_conflict`: captured PDF Source whose `identity_check` found only DOIs other than the
   one its `url` names, and that no correction has replaced; the fix is the metadata-only correction call
+- `source_correction_unanswered`: a correction receipt that cannot be read, or whose replacement page is gone,
+  so that neither the corrected Source nor a replacement answers; the finding names the receipt
 - `uncompiled_episode` (optional): conversation recap whose live revision has a
   Decided line that no recap cited by a live page holds (citation only; items
   unassessed)
@@ -203,6 +205,8 @@ RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
 _UNMAPPED_ROLE_EXAMPLES = 5
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
+#: A corrected Source for which nothing speaks. In the default audit: a vault whose receipts all lead on never sees it.
+SOURCE_CORRECTION_UNANSWERED = "source_correction_unanswered"
 #: An outside edit whose folder or term a governed write would have spelled another way.
 OUTSIDE_NAME_ADVICE = "outside_name_advice"
 
@@ -256,6 +260,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
+    SOURCE_CORRECTION_UNANSWERED,
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
     OUTSIDE_NAME_ADVICE,
@@ -1008,6 +1013,9 @@ def audit(
     with stage('source_identity_conflict') as run:
         if run:
             findings.extend(_check_source_identity_conflicts(vault_root, pages))
+    with stage(SOURCE_CORRECTION_UNANSWERED) as run:
+        if run:
+            findings.extend(_check_unanswered_corrections(vault_root))
     semantic_categories = selected & _SEMANTIC_AUDIT_CATEGORIES
     with stage(semantic_categories) as run:
         if run:
@@ -1139,6 +1147,26 @@ def _check_original_fixity(vault_root: Path) -> tuple[list[AuditFinding], str | 
     from . import original_fixity
 
     return original_fixity.attention_findings(vault_root)
+
+
+@call_spans.timed("audit.source_correction_unanswered")
+def _check_unanswered_corrections(vault_root: Path) -> list[AuditFinding]:
+    """A corrected Source for which nothing speaks: the receipt is damaged, or the page that replaced it is gone.
+
+    The finding names the receipt and the Source's ref, never its path, which can hold the very words that the
+    correction took out of every reply.
+    """
+    return [
+        AuditFinding(
+            category=SOURCE_CORRECTION_UNANSWERED,
+            severity="warn",
+            path=path,
+            detail=f"{problem}, so neither the corrected Source nor its replacement answers",
+            proposed_fix="Restore the named file or the replacement page from the trash or a backup.",
+            meta={"source_ref": reference},
+        )
+        for path, reference, problem in source_corrections.unanswered_receipts(vault_root)
+    ]
 
 
 @call_spans.timed("audit.source_identity_conflict")
@@ -2887,6 +2915,8 @@ def _parse_all(
         and (not append_only or in_append_only_tree(rel) is not None)
         and egress.content_permits(vault_root, rel, who, snapshot=content)
         and (admitted is None or admitted(rel)),
+        # Checks read every stored page: a link to a replaced Source is not broken. Its own findings leave at the end.
+        replaced=source_corrections.READS_REPLACED_PAGES,
     )
     # One unit per page. A store-mode walk holds a pooled read snapshot here, which no request waits on.
     for page in foreground_priority.yielding_in_bulk(corpus):

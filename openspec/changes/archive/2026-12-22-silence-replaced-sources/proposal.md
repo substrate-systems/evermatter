@@ -14,11 +14,13 @@ A replaced conversation recap has a second fault. Its replacement is filed as an
 - The replacement of a conversation recap is filed as that conversation's recap, and the next recap of the conversation goes to it.
 - **BREAKING**: search results no longer carry `corrected_by`, because the page that it marked is no longer a result.
 
-Words that stand only in a replaced page are no longer found. A caller who may read a replaced Source but not its successor gets neither, without a sign, as a page read already answers.
+Words that stand only in a replaced page are no longer found. A caller who may read a replaced Source but not its successor gets neither.
 
 Two simpler shapes were tried and refused. A filter over the finished results drops the successor under a small limit. A recall exclusion changes which pages the index counts, so an existing vault answers only that its index is warming.
 
-A replaced page is still reachable for someone who opens it on purpose: an exact unit reference, `follow_corrections=false`, a vault export, the folder overview, the file list and the log. Removing content for good is `captured-source-erasure`.
+A replaced page is still reachable for someone who opens it on purpose: an exact unit reference, `follow_corrections=false`, a vault export, the folder overview, the file list, the generated index, the log and a status or preview that lists stored files. Removing content for good is `captured-source-erasure`.
+
+A reader that has to remember to ask is a reader that forgets. So the shared page walk and the shared graph view ask by themselves, a reader that needs the replaced pages says so by name, and one test asks every read operation that the registry publishes.
 
 ## Capabilities
 

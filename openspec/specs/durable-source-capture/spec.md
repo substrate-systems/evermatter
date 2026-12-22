@@ -504,8 +504,8 @@ A committed `save_source` reply SHALL carry a `next_action` telling the agent th
 
 ### Requirement: A replaced Source speaks in no reply
 
-A Source that has a correction receipt SHALL supply no word, title or path to a reply, for any caller, the owner included. Its current successor SHALL answer instead, on its own words.
-This covers page, unit and passage search, newest and related pages, link and duplicate suggestions, graph reads, inbound links, context packs, topic briefs, review lists, audit findings, and recall's map, leads and recent work.
+A Source that has a correction receipt SHALL supply no word, title or path to a reply, for any caller, the owner included, outside the exact looks named below. Its current successor SHALL answer instead, on its own words.
+This covers every read operation: search, related pages, suggestions, graph reads, briefs, review lists, audit findings, and recall's map, leads and recent work.
 The rule SHALL apply before a result limit, so a limit never drops the successor.
 
 #### Scenario: A person asks about the thing that was left out
@@ -522,7 +522,8 @@ The rule SHALL apply before a result limit, so a limit never drops the successor
 #### Scenario: The caller may read only the replaced page
 
 - **WHEN** a caller may read a replaced Source but not its successor
-- **THEN** a search returns neither page, and a page read answers as it does for a page that does not exist
+- **THEN** a search returns neither page
+- **AND** a read of the replaced page is refused, and the refusal holds no word of either page
 
 ### Requirement: The receipt alone decides that a Source is replaced
 
@@ -539,6 +540,40 @@ A replaced Source SHALL count as no live Source for payload or URL reuse.
 
 - **WHEN** a caller saves text that only a replaced Source holds
 - **THEN** the save writes a new Source and reports no reuse
+
+### Requirement: A reader leaves replaced Sources out unless it says otherwise
+
+A shared walk or view of the stored pages SHALL leave replaced Sources out by itself. Code that writes, indexes, moves or checks every stored page SHALL opt out by name.
+While no index can say which page holds a replaced Source's id, a reply SHALL judge each page by the id that the page itself states.
+
+#### Scenario: No index can place the replaced Source
+
+- **WHEN** the id index and the reference records are both behind
+- **THEN** no reply names or quotes the replaced Source
+
+#### Scenario: A read operation is added
+
+- **WHEN** the registry publishes a read operation whose reply names a replaced Source, and the specification does not except it
+- **THEN** the test of every read operation fails
+
+### Requirement: The replaced file stays visible to an exact look
+
+Until its content is removed for good, a replaced Source SHALL still show in these places: a read of the exact old version, the folder overview, the file list, the generated index, the log, a vault export, and a status or preview that lists stored files.
+A reply that repeats an argument of the caller, or the link text that another page stores, MAY hold the replaced page's path.
+
+#### Scenario: A person lists the folder
+
+- **WHEN** a caller lists the folder that holds a replaced Source
+- **THEN** the list holds the file name of the replaced Source
+
+### Requirement: The audit reports a correction that nothing answers
+
+The audit SHALL report each correction receipt that cannot be read, and each whose replacement page is gone. The finding SHALL name the receipt and SHALL NOT name the replaced page. The finding SHALL change no other reply.
+
+#### Scenario: The replacement is gone
+
+- **WHEN** the page that replaced a Source no longer exists
+- **THEN** the audit names the receipt, and no reply names or quotes the replaced Source
 
 ### Requirement: A link to a replaced Source shows no title
 

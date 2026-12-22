@@ -29,7 +29,9 @@ from evermatter import (
     find_types,
     freshness,
     lexstore,
+    memory_refs,
     page_names,
+    readiness,
     semantic_contract,
     source_corrections,
     upkeep,
@@ -418,6 +420,49 @@ def test_a_receipt_that_cannot_be_read_still_silences_its_source(vault, source_s
     _receipt(vault).write_bytes(damage)
     unread = {door: call for door, call in DOORS.items() if door not in ECHOES_THE_PATH}
     assert not {door for door, call in unread.items() if _names(call(vault, old.path), old.path)}
+
+
+@FILE_MODE
+def test_a_source_that_no_index_can_place_is_still_silent(vault, source_schema, monkeypatch):
+    """Catches "could not look" taken for "nothing replaced": while the id index and its sidecar are both behind, a
+    running service cannot say which page a receipt means, and the old page spoke again."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    _replace(vault, source_schema, old)
+    _warm(vault)
+    _publish(vault)
+    monkeypatch.setattr(source_corrections, "_SILENCE", {})
+    with monkeypatch.context() as behind:
+        behind.setattr(memory_refs, "owners_by_id_without_walk", lambda *_args, **_kwargs: None)
+        behind.setattr(memory_refs, "recorded_owner_paths", lambda *_args, **_kwargs: ())
+        behind.setattr(readiness, "runtime_managed", lambda: True)
+        unplaced = source_corrections.silence(vault).unplaced
+    assert len(unplaced) == 1, "control: nothing can place the page"
+    monkeypatch.setattr(source_corrections, "_owners", lambda _root, identities: ({}, identities))
+    assert _named_by(vault, old.path) == set()
+
+
+@FILE_MODE
+@pytest.mark.parametrize("fault, problem", [
+    ("damaged", "the receipt cannot be read"), ("gone", "the replacement is gone"),
+])
+def test_the_audit_reports_a_correction_that_nothing_answers(vault, source_schema, fault, problem):
+    """Catches a correction that leaves both pages out of every reply while nobody is told."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    new = _replace(vault, source_schema, old)
+
+    def reported() -> list[dict]:
+        reply = commands.op_audit(vault, categories=["source_correction_unanswered"], detail="full")
+        assert not _names(reply, "")
+        return reply["findings"]
+
+    assert reported() == [], "control: a correction whose replacement answers is no finding"
+    receipt = _receipt(vault)
+    if fault == "damaged":
+        receipt.write_bytes(b"{not json")
+    else:
+        (vault / new).unlink()
+    [finding] = reported()
+    assert finding["path"] == receipt.relative_to(vault).as_posix() and problem in finding["detail"]
 
 
 @FILE_MODE

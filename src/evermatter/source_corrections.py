@@ -275,13 +275,20 @@ class Silence:
     pages: frozenset[str] = frozenset()
     #: The folders beside those pages that hold the further parts and frames of the same original.
     folders: frozenset[str] = frozenset()
+    #: The ids whose page no index could name just now. "Could not look" is never "nothing replaced":
+    #: `covers` then reads the id of each page that it is asked about.
+    unplaced: frozenset[str] = frozenset()
+    root: Path | None = None
 
     def __bool__(self) -> bool:
         return bool(self.identities)
 
     def covers(self, path: str) -> bool:
         """Whether the page at `path` is a replaced Source, or a part or frame of one."""
-        return path in self.pages or path.rpartition("/")[0] in self.folders
+        return path in self.pages or path.rpartition("/")[0] in self.folders or (
+            self.root is not None and bool(self.unplaced)
+            and any(_identity_at(self.root, page) in self.unplaced for page in _page_and_owner(path))
+        )
 
     def covers_page(self, page: Any) -> bool:
         """`covers` for a page already in hand: its own id also decides, wherever the page is by now."""
@@ -314,6 +321,9 @@ class Silence:
 
 
 NOTHING_REPLACED = Silence()
+#: What a reader passes that must read the replaced pages too, because it writes, indexes or moves every stored
+#: page. The call says why. Every other reader asks `silence`.
+READS_REPLACED_PAGES = NOTHING_REPLACED
 
 #: A folder changed this short a time ago can change again without a new time stamp: list it again.
 _SETTLED_AFTER_NS = 2_000_000_000
@@ -377,10 +387,11 @@ def silence(root: Path) -> Silence:
     if not identities:
         answer = NOTHING_REPLACED
     else:
-        pages = frozenset(path for owners in _owners(root, identities).values() for path in owners)
+        owners, unplaced = _owners(root, identities)
+        pages = frozenset(path for paths in owners.values() for path in paths)
         answer = _SILENCE.get(root, NOTHING_REPLACED)
-        if (answer.identities, answer.pages) != (identities, pages):
-            answer = _SILENCE[root] = Silence(identities, pages, _folders_of(pages))
+        if (answer.identities, answer.pages, answer.unplaced) != (identities, pages, unplaced):
+            answer = _SILENCE[root] = Silence(identities, pages, _folders_of(pages), unplaced, root)
     if request is not None:
         request[root] = answer
     return answer
@@ -394,17 +405,17 @@ def speaking_path(root: Path, path: str) -> str:
     return resolve_current(root, path).selected_path if silence(root).covers(path) else path
 
 
-def _owners(root: Path, identities: frozenset[str]) -> dict[str, tuple[str, ...]]:
-    """The pages that hold each replaced id.
+def _owners(root: Path, identities: frozenset[str]) -> tuple[dict[str, tuple[str, ...]], frozenset[str]]:
+    """The pages that hold each replaced id, and the ids whose page nothing could name.
 
     The published owners answer. While they are behind, the pages that the reference sidecar and the last
     answer name do, each checked against its own id. Only an offline reader then looks for the rest in every
-    page, as its own search walks them all; a served one leaves a page that it cannot place yet to the id
-    check that every hydrated page passes (`Silence.covers_page`).
+    page, as its own search walks them all; a served one leaves them to the check of a page's own id
+    (`Silence.covers`), so its work follows the pages of the reply.
     """
     owners = memory_refs.owners_by_id_without_walk(root, identities)
     if owners is not None:
-        return owners
+        return owners, frozenset()
     from . import readiness
 
     last = _SILENCE.get(root, NOTHING_REPLACED).pages
@@ -412,10 +423,11 @@ def _owners(root: Path, identities: frozenset[str]) -> dict[str, tuple[str, ...]
     for path in {*last, *memory_refs.recorded_owner_paths(root, identities)}:
         if (identity := _identity_at(root, path)) in identities and identity is not None:
             placed[identity] = *placed.get(identity, ()), path
-    unplaced = identities - placed.keys()
+    unplaced = identities.difference(placed)
     if unplaced and not readiness.runtime_managed():
         placed.update(memory_refs.paths_for_ids_read_only(root, unplaced, serve_stale=True))
-    return placed
+        unplaced = frozenset()
+    return placed, unplaced
 
 
 def _identity_at(root: Path, path: str) -> str | None:
@@ -437,6 +449,47 @@ def _identity_at(root: Path, path: str) -> str | None:
     if signature is not None:
         _HELD_IDS[target] = signature, identity
     return identity
+
+
+def _page_and_owner(path: str) -> tuple[str, ...]:
+    """`path` where it is a page, and the page that owns it where its folder says that it is a part or frame of one."""
+    from . import extraction_parts, scene_frames
+
+    page = PurePosixPath(path)
+    folder = page.parent
+    if (owner := extraction_parts.source_page_for(Path(path))) is not None:
+        return path, owner.as_posix()
+    if folder.name.endswith(scene_frames.FRAMES_DIR_SUFFIX):
+        return path, folder.with_name(folder.name.removesuffix(scene_frames.FRAMES_DIR_SUFFIX) + ".md").as_posix()
+    return (path,) if page.suffix == ".md" else ()
+
+
+def unanswered_receipts(root: Path) -> list[tuple[str, str, str]]:
+    """Each receipt for which no page speaks: its path, the replaced Source's ref and what is wrong.
+
+    The receipt still silences its Source, so without this list nobody would learn that both pages are out of
+    every reply. A successor that no index can place just now is left out: that is no proof that it is gone.
+    """
+    root = Path(root)
+    found: list[tuple[str, str, str]] = []
+    unseen: list[tuple[str, str, str]] = []
+    for identity in sorted(replaced_identities(root)):
+        reference = memory_refs.memory_ref(identity)
+        path = _receipt_path(root, reference).relative_to(root).as_posix()
+        try:
+            entry, _guard = _receipt(root, reference)
+        except (OSError, ValueError, TypeError, KeyError):
+            found.append((path, reference, "the receipt cannot be read"))
+            continue
+        successor = memory_refs.canonical_id(entry["new_ref"]) if entry is not None else None
+        if entry is not None and successor and _identity_at(root, entry["new_path"]) != successor:
+            unseen.append((successor, path, reference))
+    owners, unplaced = _owners(root, frozenset(successor for successor, _path, _reference in unseen))
+    found.extend(
+        (path, reference, "the replacement is gone") for successor, path, reference in unseen
+        if not owners.get(successor) and successor not in unplaced
+    )
+    return sorted(found)
 
 
 def _folders_of(pages: Iterable[str]) -> frozenset[str]:
