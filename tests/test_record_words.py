@@ -48,10 +48,12 @@ def manifest(name: str, spec: dict) -> str:
 
 def rows_of(spec: dict) -> list[dict]:
     """The named rows first and the filler after them, so that the newest rows never hold the answer by chance."""
-    filler = dict(spec.get("filler", {}))
-    count = filler.pop("count", 0)
-    return [*spec["rows"], *({field: value.format(n=n) if isinstance(value, str) else value
-                              for field, value in filler.items()} for n in range(1, count + 1))]
+    rows = list(spec["rows"])
+    for filler in spec.get("filler", ()):
+        fields = {field: value for field, value in filler.items() if field != "count"}
+        rows += [{field: value.format(n=n) if isinstance(value, str) else value for field, value in fields.items()}
+                 for n in range(1, filler["count"] + 1)]
+    return rows
 
 
 @pytest.fixture
@@ -87,12 +89,9 @@ def served(root: Path, case: dict) -> dict[str, dict]:
 
 def fault(case: dict, entries: dict[str, dict]) -> str | None:
     """What the block got wrong for this case, or None."""
-    for name in case.get("absent", ()):
-        if name in entries:
-            return f"{name} was reached, by {entries[name]['reached_by']}"
+    if list(entries) != list(case["expect"]):
+        return f"entries {list(entries)}, not {list(case['expect'])}"
     for name, want in case["expect"].items():
-        if name not in entries:
-            return f"{name} was not reached"
         keys = [row["key"] for row in entries[name].get("rows", [])]
         if "rows" in want and keys != want["rows"]:
             return f"{name} gave {keys[:4]}, not {want['rows']} (state {entries[name]['state']})"
@@ -108,6 +107,8 @@ def fault(case: dict, entries: dict[str, dict]) -> str | None:
 
 def test_every_case_serves_the_expected_rows(world):
     """One world for all cases: they only read, and building it is the slow part."""
-    faults = {case["id"]: found for case in CASES if (found := fault(case, served(world, case)))}
-    assert not faults, f"{len(faults)} of {len(CASES)} cases:\n" + "\n".join(
+    # A case that sets page counts is run against the rules (`test_record_word_rules`), not against this small vault.
+    cases = [case for case in CASES if "pages" not in case]
+    faults = {case["id"]: found for case in cases if (found := fault(case, served(world, case)))}
+    assert not faults, f"{len(faults)} of {len(cases)} cases:\n" + "\n".join(
         f"- {case}: {found}" for case, found in faults.items())

@@ -38,16 +38,17 @@ What exists and why it does not serve:
 
 ### Matching
 
-5. **Which words of the turn count.** The surface words come from `working_set_index.tokens_of` over the turn and the caller's `focus`.
-   - A possessive ending is dropped, and a word with a hyphen counts as its parts.
-   - Any other word with an apostrophe is split there, and each part of at least four letters counts. So "l'imprimante" gives "imprimante", and "don't" gives nothing.
-   - A word is left out when the vault's effective stop words hold its surface form, or when it is a bare number.
-   - The shortest word has three characters in Latin, Greek and Cyrillic script, and two in every other script.
+The rules are code: `src/evermatter/record_words.py`, pure functions without a store, an index or a reply. This section gives the intent and the numbers. Where a wording could be read in two ways, the module and the shared cases decide, for both engines. The index may only narrow the rows that the rules see, never decide a match.
+
+5. **Which words of the turn count** (`words_of`). The surface words of the turn and the caller's `focus`, without the vault's effective stop words and bare numbers.
+   - Hyphens split a word first, then apostrophes. A possessive ending is dropped.
+   - Of a word that an apostrophe splits, each part of at least four letters counts: "l'imprimante" gives "imprimante". A word that ends in "n't" gives nothing, because "haven't" is no "haven".
+   - The shortest word has three characters in a script with capital letters, and two in any other.
    - Two words with the same stem are one word. The first 32 count.
 
 6. **Scripts without spaces.** A turn is one long run there, and a name is a short one. So a run of the turn matches a value's run when more than half of the content bigrams of the shorter run stand in the longer one. Candidates come from the run's bigrams that at most 200 values hold. A run counts as one word, and its rows are the rows that match.
 
-7. **Distinctive.** A word is distinctive when at most 25 rows (`records_word_rows`) and at most 2 collections (`records_word_collections`) hold it, and it is within the page bound. The page bound is recall's own: `working_set_runtime.rare_turn_terms` returns the word for this request. A run is within it when its rarest matching bigram is. When that function has no complete answer, only decision 9 applies and the lookup counts as cut.
+7. **Distinctive.** A word is distinctive when at most 25 rows (`records_word_rows`) and at most 2 collections (`records_word_collections`) hold it, and it is uncommon on pages. Uncommon means on at most 1 in 100 pages, and never fewer than 20 (`page_cap`). The bound is looser than the one that recall uses to rank pages, because a person writes about what they own. The counts come from the source of that ranking, `lexstore.carry_term_statistics` over the pages that this request admits, without superseded pages. An unspaced run is as common as its rarest matching bigram. When the counts cannot be read, only the word rule of decision 9 applies, and the lookup counts as cut.
 
 8. **When words reach a collection.** One of its values
    - is a name or a label and holds a distinctive word, or
@@ -56,10 +57,10 @@ What exists and why it does not serve:
    The second rule finds "zorblex cable" among many Zorblex rows and many cables. When one word of the pair is distinctive, its own rows, at most 25, are tested for the other word, so no second lookup is needed.
 
 9. **Which rows match.** Two cases:
-   - *The turn reached the collection by another strong route.* A word counts there when at most 25 of that collection's rows hold it, in a value of any class. Every row that holds such a word matches. Matching rows come first and the newest rows fill the remaining places. A collection that today reports `TOO_LARGE` or `NO_ORDER` serves its matching rows only.
+   - *The turn reached the collection by another strong route.* Every row that satisfies decision 8 matches, so naming a collection never finds less than not naming it. Besides, a word counts there when at most 25 of that collection's rows hold it, in a value of any class and whatever its page count. Matching rows come first and the newest rows fill the remaining places. A collection that today reports `TOO_LARGE` or `NO_ORDER` serves its matching rows only.
    - *No other strong route reached it.* The collection is *reached by words*, also when a weak route reached it. The rows that match are those with a value that satisfies decision 8, and only they are served. A row that holds one distinctive word matches also beside a row that holds two: for "zorblex cable", every Zorblex and every cable is worth showing while they are few.
 
-10. **Order.** Rows rank by the number of different turn words that the row holds in all its values, then by the last transaction that changed them, newest first, then by row id, highest first. At most two collections are served as reached by words: the ones whose best row ranks first, then by manifest path. Further ones are counted in the block's `omitted`. They come after collections with a strong route, and share `records_max_collections`, `records_rows`, `records_max_chars` and the block's deadline.
+10. **Order.** Rows rank by the number of different turn words that the row holds in all its indexed values, then by the last transaction that changed them, newest first, then by row id, highest first. At most two collections are served as reached by words: the ones whose best row ranks first, then by manifest path. Further ones are counted in the block's `omitted`. They come after collections with a strong route, and share `records_max_collections`, `records_rows`, `records_max_chars` and the block's deadline.
 
 ### The reply
 
@@ -92,8 +93,8 @@ Each word reads its posting list to at most 26 rows, and a pair reads the inters
 
 ## Known limits
 
-- A chance name is possible: a rare first name in a row that the turn does not mean. The entry says so, and the proof counts such entries on ordinary turns.
-- Not found: a name inside a joined word ("ZorblexPro") or joined to a brand in one run, a brand of two letters, a name of one character, a run whose every bigram stands in more than 200 values, a misspelt name, a name inflected in a language that the stemmer does not cover, and a name that stands only in long text.
+- A chance match is possible: a rare first name in a row that the turn does not mean, or a word of a collection's title that also stands in another collection. The entry says so, and the proof counts such entries on ordinary turns.
+- Not found: a name inside a joined word ("ZorblexPro") or joined to a brand in one run, a brand of two letters, a name whose parts beside an apostrophe are all shorter than four letters, a name of one character, a run whose every bigram stands in more than 200 values, a misspelt name, a name inflected in a language that the stemmer does not cover, and a name that stands only in long text.
 - When recall finds an unrelated page, a collection that is never covered stays unmentioned.
 - For a moment after a save, the new row is not found by words. The reply says that the collection is behind.
 - Retracting a row keeps its history in the store. The index drops its words, but it is not a way to erase data.

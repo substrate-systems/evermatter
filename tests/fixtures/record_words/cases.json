@@ -1,16 +1,18 @@
 {
-  "about": "Invented collections, rows and turns for recall's word lookup inside Records rows. Engine-neutral: any engine that serves the records block must give the expected entries. `reached` lists the collections the packet already reached, with the route; every other collection must be reached by words or not at all. `rows` is the exact list in order; `first` is only its beginning. Rows of one collection come from one write, in the order given. A `reached` route of `lexical_partial` is a weak one.",
+  "about": "Invented collections, rows and turns for recall's word lookup inside Records rows. Engine-neutral: any engine that serves the records block must give the expected entries, and no others, in this order. `rows` is the exact list; `first` is only its beginning. `reached` lists the collections that the packet already reached, with the route; `lexical_partial` is a weak one. `pages` gives the page counts: without it every word is uncommon, and null means that the counts cannot be read. Rows of one collection come from one write, in the order given, with the filler after them.",
   "collections": {
     "gear": {
       "title": "Workshop gear",
       "key": ["item"],
       "fields": {"item": "string", "model": "string", "quantity": "integer", "notes": "string"},
-      "filler": {
-        "count": 240,
-        "item": "Bracket {n}",
-        "model": "Plain steel {n}",
-        "quantity": 1
-      },
+      "filler": [
+        {
+          "count": 240,
+          "item": "Bracket {n}",
+          "model": "Plain steel {n}",
+          "quantity": 1
+        }
+      ],
       "rows": [
         {"item": "Zorblex USB cable", "model": "Zorblex 3.2 blue", "quantity": 1, "notes": "Lent to the van on a trip."},
         {"item": "Interconnect for the van", "model": "Zorblex, length not known", "quantity": 1},
@@ -21,7 +23,10 @@
         {"item": "Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch", "model": "V-26800", "quantity": 1},
         {"item": "冷蔵庫", "model": "Kitakaze", "quantity": 1},
         {"item": "우산", "model": "파란색", "quantity": 1},
-        {"item": "Sander", "model": "Orbit 5", "quantity": 1, "notes": "Bought from Don Smith"}
+        {"item": "Sander", "model": "Orbit 5", "quantity": 1, "notes": "Bought from Don Smith"},
+        {"item": "Haven thermostat", "model": "HT-9", "quantity": 1},
+        {"item": "Cork gasket", "model": "G7", "quantity": 1, "notes": "Didn't fit"},
+        {"item": "Aspirateur balai", "model": "Molina 4", "quantity": 1}
       ]
     },
     "loans": {
@@ -47,6 +52,26 @@
         {"title": "The Glass Harbor", "author": "Ines Varga", "remarks": "A slow start, but the harbor chapters are the best of the year."},
         {"title": "Bridges of Tarn", "author": "Oskar Lind", "remarks": "Read on the train between two long meetings in the spring, then again at home."}
       ]
+    },
+    "parts": {
+      "title": "Hose drawer",
+      "key": ["part"],
+      "fields": {"part": "string", "stock": "integer"},
+      "filler": [
+        {
+          "count": 41,
+          "part": "Kelvo coupling {n}",
+          "stock": 3
+        },
+        {
+          "count": 41,
+          "part": "Rubber hose {n}",
+          "stock": 3
+        }
+      ],
+      "rows": [
+        {"part": "Kelvo hose adapter", "stock": 1}
+      ]
     }
   },
   "cases": [
@@ -58,8 +83,7 @@
         "gear": {
           "rows": ["Zorblex USB cable", "Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch", "Interconnect for the van"]
         }
-      },
-      "absent": ["loans", "books"]
+      }
     },
     {
       "id": "both-rows-of-a-brand",
@@ -69,8 +93,7 @@
         "gear": {
           "rows": ["Interconnect for the van", "Zorblex USB cable"]
         }
-      },
-      "absent": ["loans", "books"]
+      }
     },
     {
       "id": "plural-and-lower-case",
@@ -149,22 +172,19 @@
       "id": "word-in-many-rows",
       "why": "A word that most rows hold says nothing about which row is meant.",
       "turn": "I need a bracket",
-      "expect": {},
-      "absent": ["gear", "loans", "books"]
+      "expect": {}
     },
     {
       "id": "chance-word-in-a-note",
       "why": "One rare word that stands only in a long remark does not make the row the subject.",
       "turn": "the train was late again today",
-      "expect": {},
-      "absent": ["gear", "loans", "books"]
+      "expect": {}
     },
     {
       "id": "ordinary-turn",
       "why": "A turn that names nothing in Records reaches no collection.",
       "turn": "can you make that paragraph shorter and a bit friendlier?",
-      "expect": {},
-      "absent": ["gear", "loans", "books"]
+      "expect": {}
     },
     {
       "id": "long-product-name",
@@ -180,8 +200,7 @@
       "id": "common-word-in-a-short-note",
       "why": "One word shared with a remark of a few words is chance.",
       "turn": "help me plan a trip to the coast",
-      "expect": {},
-      "absent": ["gear", "loans", "books"]
+      "expect": {}
     },
     {
       "id": "sentence-in-an-unspaced-script",
@@ -207,15 +226,13 @@
       "id": "contraction",
       "why": "A contraction must not look for the letters before its apostrophe.",
       "turn": "I don't want to talk about it",
-      "expect": {},
-      "absent": ["gear", "loans", "books"]
+      "expect": {}
     },
     {
       "id": "one-stem-twice",
       "why": "Two forms of one word are one word, not a pair.",
       "turn": "is one bracket enough or do I need two brackets",
-      "expect": {},
-      "absent": ["gear", "loans", "books"]
+      "expect": {}
     },
     {
       "id": "weak-route-and-words",
@@ -260,6 +277,95 @@
           "rows": ["2026-01-04 · Tile cutter"]
         }
       }
+    },
+    {
+      "id": "contraction-that-leaves-a-name",
+      "why": "The letters before \"n't\" spell a name in a row. The person did not say it.",
+      "turn": "I haven't decided what to cook",
+      "expect": {}
+    },
+    {
+      "id": "contraction-in-a-short-remark",
+      "why": "The same contraction stands in a row.",
+      "turn": "I didn't sleep well",
+      "expect": {}
+    },
+    {
+      "id": "hyphen-and-apostrophe",
+      "why": "Hyphens split first, then apostrophes.",
+      "turn": "où est l'aspirateur-balai ?",
+      "expect": {
+        "gear": {
+          "rows": ["Aspirateur balai"]
+        }
+      }
+    },
+    {
+      "id": "two-common-words-together",
+      "why": "Too many rows hold each word. One row holds both.",
+      "turn": "do I have a kelvo hose",
+      "expect": {
+        "parts": {
+          "rows": ["Kelvo hose adapter"]
+        }
+      }
+    },
+    {
+      "id": "two-common-words-in-a-named-list",
+      "why": "Naming the list must not find less.",
+      "turn": "is there a kelvo hose in Hose drawer",
+      "reached": {"parts": "exact_alias"},
+      "expect": {
+        "parts": {
+          "first": ["Kelvo hose adapter"]
+        }
+      }
+    },
+    {
+      "id": "word-on-a-few-pages",
+      "why": "A person writes about what they own, so a few pages hold the word too.",
+      "turn": "do I own a zorblex?",
+      "pages": {
+        "total": 500,
+        "words": {"zorblex": 20}
+      },
+      "expect": {
+        "gear": {
+          "rows": ["Interconnect for the van", "Zorblex USB cable"]
+        }
+      }
+    },
+    {
+      "id": "word-on-too-many-pages",
+      "why": "One page more than the bound.",
+      "turn": "do I own a zorblex?",
+      "pages": {
+        "total": 500,
+        "words": {"zorblex": 21}
+      },
+      "expect": {}
+    },
+    {
+      "id": "common-word-in-a-named-list",
+      "why": "In a list that the turn names, the page count of a word does not matter.",
+      "turn": "Workshop gear: do I own a zorblex?",
+      "reached": {"gear": "exact_alias"},
+      "pages": {
+        "total": 500,
+        "words": {"zorblex": 21}
+      },
+      "expect": {
+        "gear": {
+          "rows": ["Interconnect for the van", "Zorblex USB cable"]
+        }
+      }
+    },
+    {
+      "id": "page-counts-unreadable",
+      "why": "Without page counts only a list that the turn names is looked at.",
+      "turn": "do I own a zorblex?",
+      "pages": null,
+      "expect": {}
     }
   ]
 }

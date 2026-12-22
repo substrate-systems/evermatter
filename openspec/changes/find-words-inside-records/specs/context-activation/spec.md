@@ -97,7 +97,7 @@ For the unrestricted owner, `recall_context` SHALL compare the turn's words with
 #### Scenario: A common brand with a second word
 
 - **WHEN** more rows than the bound hold the brand, and one row's value holds the brand and another word of the turn that few pages hold
-- **THEN** that row is served
+- **THEN** that row is served, also when the turn names the collection
 
 #### Scenario: A chance word
 
@@ -116,7 +116,7 @@ For the unrestricted owner, `recall_context` SHALL compare the turn's words with
 
 ### Requirement: A row found by its words counts as something found
 
-When the `records` block serves a row that matched by words, `user_summary` SHALL name the collection among what memory found and SHALL NOT say that nothing matched. The entry SHALL say that its rows matched by words and were not checked for relevance. Its call SHALL return every row that matched. A collection that no other strong route reached SHALL get matching rows only, and no entry when none passes release.
+When the `records` block serves a row that matched by words, `user_summary` SHALL name the collection among what memory found and SHALL NOT say that nothing matched. The entry SHALL say that its rows matched by words and were not checked for relevance. Its call SHALL return every row that matched, or the entry SHALL say that it does not. A collection that no other strong route reached SHALL get matching rows only, and no entry when none passes release.
 
 #### Scenario: The row is the only thing found
 
