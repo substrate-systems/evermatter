@@ -1846,12 +1846,18 @@ def queue_refusal(arguments: Mapping[str, Any]) -> OpError | None:
     if not refusals:
         return None
     by_code: dict[str, list[str]] = {}
+    first: dict[str, str] = {}
     for row in refusals:
         by_code.setdefault(row["code"], []).append(str(row["index"]))
-    named = "; ".join(f"{code}: rows {', '.join(indexes)}" for code, indexes in by_code.items())
+        first.setdefault(row["code"], str(row["message"]).split(";", 1)[0])
+    named = "; ".join(
+        f"{code}: rows {', '.join(indexes)}, row {indexes[0]}: {first[code]}" for code, indexes in by_code.items()
+    )
+    sourced = source is not None or any(isinstance(raw, Mapping) and raw.get("source") for raw in rows)
+    no_source = "" if sourced else "; neither the rows nor the batch name a source: send `source` once for the batch"
     return OpError(
         "INVALID_RECORD_ARGUMENTS",
-        f"{len(refusals)} of {len(rows)} rows would be rejected and on_reject=abort saves nothing ({named}); "
+        f"{len(refusals)} of {len(rows)} rows would be rejected and on_reject=abort saves nothing ({named}){no_source}; "
         "each row is an object of item, optional body and source, and a source is required on the row "
         'or once for the batch, e.g. {"item": {...}, "source": "<preserved Sources or Evidence page>"}',
     )

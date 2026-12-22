@@ -3895,8 +3895,12 @@ def test_a_bulk_write_with_malformed_rows_behind_the_queue_is_refused_at_once_an
     rows = [ledger_item(slug="entry-0"), {"item": ledger_item(slug="entry-1")}, {"item": ledger_item(slug="entry-2")}]
     bare = {"action": "bulk_upsert", "collection": collection, "rows": rows, "why": "record a batch of entries",
             "expected_container_hash": snapshot}
-    with pytest.raises(OpError, match=r"3 of 3 rows would be rejected .*INVALID_BULK_ROW: rows 0; SOURCE_REQUIRED: rows 1, 2"):
+    with pytest.raises(OpError, match=r"3 of 3 rows would be rejected .*INVALID_BULK_ROW: rows 0, row 0: ") as refused:
         _send(record, vault, bare, scope="principal:session-b")
+    # A flat row names its own fields to move inside "item", and the missing source is named with it.
+    message = refused.value.message
+    assert 'the row has no "item": put its fields (' in message and "SOURCE_REQUIRED: rows 1, 2, row 1: " in message
+    assert "neither the rows nor the batch name a source" in message
     # Past what any writer takes; a file collection's lower limit is its writer's to refuse.
     with pytest.raises(OpError) as oversized:
         _send(record, vault, {**bare, "rows": rows * 167}, scope="principal:session-b")
@@ -3909,6 +3913,7 @@ def test_a_bulk_write_with_malformed_rows_behind_the_queue_is_refused_at_once_an
     direct = _send(record, vault, bare, scope="principal:session-c")
     assert direct["committed"] is False
     assert [row["code"] for row in direct["rows"]] == ["INVALID_BULK_ROW", "SOURCE_REQUIRED", "SOURCE_REQUIRED"]
+    assert 'the row has no "item": put its fields (' in direct["rows"][0]["message"]
 
 
 def test_a_queued_batch_that_skips_a_refused_row_fails_naming_it_and_keeps_every_row(

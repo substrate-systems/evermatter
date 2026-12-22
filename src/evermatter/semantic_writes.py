@@ -467,8 +467,18 @@ class SemanticWriteError(ValueError):
             compact = None
             rich = None
             remediation = definition["remediation"]
+        # Every other blocking finding names its own fix too, so that one corrected call can pass.
+        others = dict.fromkeys(
+            finding.remediation for finding in self.validation_findings
+            if finding is not primary and finding.severity == "error" and finding.remediation
+            and finding.remediation not in remediation
+        )
+        if others:
+            remediation = " ".join((remediation, "Also:", *others))
         payload: dict[str, Any] = {
-            "code": primary.code,
+            # The finding keys are the authoring contract's lowercase names, which `findings` keeps; the reply's
+            # own code takes the upper-case form that every other refusal code has.
+            "code": primary.code.upper(),
             "message": primary.detail or definition["when"],
             "remediation": remediation,
             "findings": [finding.as_dict() for finding in self.validation_findings],

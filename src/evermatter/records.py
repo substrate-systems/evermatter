@@ -1245,10 +1245,24 @@ def bulk_row_shape_refusal(
         return _bulk_reject(
             index,
             "INVALID_BULK_ROW",
+            f"{_bulk_row_shape_defect(raw, keys)}; "
             f'each row is an object {{"item": {{<field>: <value>}}}} with optional {optional}; '
             "a source is required on the row or once for the batch",
         )
     return None
+
+
+def _bulk_row_shape_defect(raw: object, keys: Collection[str]) -> str:
+    """What is wrong with this one row's shape, naming its own keys, so the caller knows what to move."""
+    if not isinstance(raw, Mapping):
+        return "the row is not an object"
+    others = sorted(str(key) for key in set(raw) - set(keys))
+    shown = ", ".join(f"`{key}`" for key in others[:5]) + (f" and {len(others) - 5} more" if len(others) > 5 else "")
+    if "item" not in raw:
+        return f'the row has no "item": put its fields ({shown}) inside "item"' if others else 'the row has no "item"'
+    if not isinstance(raw.get("item"), Mapping):
+        return 'the row\'s "item" is not an object of fields'
+    return f'the row has {shown} beside "item": put item fields inside "item"'
 
 
 def bulk_row_reference(raw: Mapping[str, Any], source: object) -> object:
@@ -1272,6 +1286,9 @@ def bulk_argument_refusals(rows: Sequence[object], source: object) -> list[dict[
         refusal = bulk_row_shape_refusal(index, raw, _BULK_STORE_ROW_KEYS)
         if refusal is None and bulk_row_reference(raw, source) is None:  # type: ignore[arg-type]
             refusal = bulk_source_required(index)
+        elif refusal is not None and source is None and not (isinstance(raw, Mapping) and raw.get("source")):
+            # Name the second fix too, so the corrected call is not refused again for it.
+            refusal["message"] += "; this row and the batch have no source: send `source` once for the batch"
         if refusal is not None:
             refusals.append(refusal)
     return refusals
