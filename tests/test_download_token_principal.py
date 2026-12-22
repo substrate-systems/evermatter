@@ -28,7 +28,8 @@ PRIVATE_SIGNING_ROOT = "synthetic-private-signing-root-0123456789abcdef"
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
 WITHHELD = "Knowledge Base/Notes/Patterns/kill-switch-for-risky-releases.md"
-RELEASED = "Knowledge Base/index.md"
+#: A released page that names no page: a restricted caller may not download one that names a page it cannot open.
+RELEASED = "Knowledge Base/Sources/Books/2026-05-03-elimination-diet.md"
 
 OAUTH_ISSUER = "https://issuer.example"
 OAUTH_SUBJECT = "synthetic-oauth-subject"
@@ -899,12 +900,19 @@ def _notes(vault: Path, **bodies: str) -> dict[str, str]:
     return paths
 
 
-def test_a_file_that_names_an_unavailable_page_downloads_like_a_missing_file(vault: Path) -> None:
-    """The bytes would give the name that a read marks. A hidden page and a page that is not there get one answer."""
+_HOLDS_LINK = "this file holds a link that you cannot open; read the page instead"
+
+
+def test_a_file_that_names_an_unavailable_page_is_refused_for_its_link(vault: Path) -> None:
+    """The bytes would give the name that a read marks. A hidden page and a page that is not there get one answer, which
+    says why. A file that the caller may not have keeps the answer of a missing one."""
     named, absent = Path(WITHHELD).stem, "page-that-is-not-there"
     paths = _notes(vault, hidden_md=f"See [[{named}]].", absent_md=f"See [[{absent}]].", seen_md="See [[Knowledge Base/index]].",
                    hidden_txt=f"See Notes/Patterns/{named}.md", hidden_html=f'<a href="../Patterns/{named}.md">c</a>',
                    seen_csv="name,amount\npen,3\n")
+    withheld = {name: f"{Path(WITHHELD).parent.as_posix()}/{name}.md" for name in ("linked", "plain")}
+    (vault / withheld["linked"]).write_text(f"See [[{absent}]].", encoding="utf-8")
+    (vault / withheld["plain"]).write_text("Text.", encoding="utf-8")
     client = _client()
 
     def answer(path: str) -> tuple[int, str]:
@@ -915,8 +923,10 @@ def test_a_file_that_names_an_unavailable_page_downloads_like_a_missing_file(vau
     _withhold(vault, audience=ALICE)
     missing = answer("Knowledge Base/Notes/Insights/missing.md")
     assert missing[0] == 404
+    refused = 403, json.dumps({"code": "LINK_UNAVAILABLE", "reason": _HOLDS_LINK}, separators=(",", ":"))
     for name, path in paths.items():
-        assert answer(path) == ((200, "bytes") if name.startswith("seen") else missing), name
+        assert answer(path) == ((200, "bytes") if name.startswith("seen") else refused), name
+    assert {answer(path) for path in withheld.values()} == {missing}
     owner = _download(client, paths["hidden_md"], SECRET)
     assert owner.status_code == 200 and named in owner.text
 
@@ -944,11 +954,13 @@ def test_a_link_to_an_original_is_minted_and_served_by_the_references_of_its_tex
     _withhold(vault, audience=ALICE)
     missing = mint(str(Path(seen).with_name("missing.txt")))
     assert not missing.startswith("https")
-    assert mint(hidden) == mint(absent) == missing
+    assert mint(hidden) == mint(absent) != missing
+    assert mint(hidden).endswith(f"LINK_UNAVAILABLE: {_HOLDS_LINK}")
     url = mint(seen)
     assert client.get(url).text == f"The plan is [[{target.removesuffix('.md')}]]."
 
     # The page that the file names is gone after the mint.
     (vault / target).unlink()
     _reset_caches()
-    assert client.get(url).status_code == 404
+    late = client.get(url)
+    assert (late.status_code, late.json()) == (403, {"code": "LINK_UNAVAILABLE", "reason": _HOLDS_LINK})

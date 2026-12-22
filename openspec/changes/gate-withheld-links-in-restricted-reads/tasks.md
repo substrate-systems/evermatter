@@ -18,16 +18,22 @@
       Verify: the `User note decision` check passes.
 - [x] 1.9 Name every exit of stored text and the place that decides it, and gate the titles that an MCP reply gets after the dispatcher.
       Verify: `tests/test_release_exits.py` and `test_a_title_that_is_added_after_the_dispatcher_reads_as_the_marker` pass.
-- [x] 1.10 Refuse a restricted download, and the mint of its link, for a text that holds a reference that no visible page answers.
-      Verify: `test_a_file_that_names_an_unavailable_page_downloads_like_a_missing_file` and `test_a_link_to_an_original_is_minted_and_served_by_the_references_of_its_text` pass.
+- [x] 1.10 Refuse a restricted download, and the mint of its link, for a text that holds a reference that no visible page answers, and say why.
+      Verify: `test_a_file_that_names_an_unavailable_page_is_refused_for_its_link` and `test_a_link_to_an_original_is_minted_and_served_by_the_references_of_its_text` pass.
 - [x] 1.11 Mark the string cells of a restricted caller's SQL copy before a statement runs, and do not reuse that copy.
       Verify: `test_an_expression_reads_the_marker_of_a_hidden_reference_and_never_its_name` passes.
 - [x] 1.12 Mark a reference that a cut ends.
       Verify: `test_a_reference_that_a_cut_ends_shows_no_part_of_its_name` and `test_the_answer_and_the_error_of_every_command_pass_the_gate` pass.
 - [x] 1.13 Answer a guessed path the same whether a withheld file has it or none does.
       Verify: `test_a_path_that_one_vault_holds_answers_the_same_in_the_vault_that_does_not` passes.
+- [x] 1.14 Decide the text of a long source, and each text that a caller cuts, before the cut.
+      Verify: `test_no_offset_and_no_passage_of_a_long_source_shows_a_part_of_a_name` passes.
+- [x] 1.15 Run a restricted caller's filters, sorts, groups, timelines and exact titles on the marked values.
+      Verify: `tests/test_record_queries_by_view.py` and `test_no_filter_confirms_a_letter_of_a_hidden_name` pass.
+- [x] 1.16 Match the text, the heading, the row and the list item that a restricted writer names on the marked text.
+      Verify: `test_no_edit_target_confirms_a_letter_of_a_hidden_name` passes.
 
 ## 2. Verify the released package
 
 - [ ] 2.1 With the released wheel and a disposable vault that withholds one page from a scoped audience, read and search a page that links it as that audience. Check that both answers carry `[unavailable]`, that a link to an absent page reads the same, that writing the read back is refused, and that the owner's read carries the link.
-- [ ] 2.2 On the same vault, time a restricted `read_memory` and `find` before and after the upgrade, and keep the numbers as private evidence.
+- [ ] 2.2 On the same vault, time a restricted `read_memory`, `find`, SQL query, record filter, download of a text file and window of a long source before and after the upgrade, and keep the numbers as private evidence.

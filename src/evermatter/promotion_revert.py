@@ -105,7 +105,7 @@ def remove_relation(
         region, kept = _region_without(lines, doomed, body)
         try:
             result = edit.edit(
-                vault_root, path=subject, why=why, old_string=region, new_string=kept,
+                vault_root, path=subject, why=why, old_string=region, stored_old_string=True, new_string=kept,
                 expected_hash=editable.raw_hash, read_dependency_guards=guards,
             ).as_dict()
         except (ValueError, edit.EditError) as error:

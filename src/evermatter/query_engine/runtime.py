@@ -409,6 +409,8 @@ class ReadSession:
         self._estimated_visits = 0
         # Fields the projection can change; `project_with` is the only way to install one.
         self._projected_fields = frozenset()
+        # How a restricted caller reads stored values (`egress.stored_values_by_view`), else None.
+        self.by_view = None
         # The `record_governance.LinkText` that `route.run` shares among this session's link projectors,
         # related rows' included, so the reply lists every value shown as text and the reader is decided once.
         self.link_text = None
@@ -449,6 +451,10 @@ class ReadSession:
 
         self._project_values = project
         self._projected_fields = fields
+
+    def read_by_view(self, value):
+        """`value`, a stored value or a map of them, as this caller reads it: with its unanswered references marked."""
+        return value if self.by_view is None else self.by_view([value])[0]
 
     def check(self) -> None:
         if self._failure is not None:

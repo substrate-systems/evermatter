@@ -2196,7 +2196,7 @@ def find(
         filter_plan, dimension_check = _managed_dimension_plan(
             filter_plan, dimension_lookups, result_level=result_level, stored=lexstore.store_catalogue()
         )
-    filter_plan = _withhold_positions(vault_root, filter_plan)
+    filter_plan = _read_by_view(vault_root, _withhold_positions(vault_root, filter_plan))
     if filter_plan.root is not None and (managed_runtime or filter_plan.index_dimensions):
         # A managed reader refuses a field no index can evaluate, and refuses it
         # HERE — before the freshness key, the hot cache, any catalogue query or
@@ -3460,6 +3460,14 @@ def _withhold_positions(
     if allowed is None:
         return plan
     return plan.with_position_gate(lambda original: not allowed(original))
+
+
+def _read_by_view(vault_root: Path, plan: structured_filters.FilterPlan) -> structured_filters.FilterPlan:
+    """`plan` made to compare a restricted caller's operands with marked values, never with the stored text."""
+    from .governance import egress
+
+    by_view = None if plan.root is None else egress.stored_values_by_view(vault_root)
+    return plan if by_view is None else plan.with_view(by_view)
 
 
 def _origin_view(vault_root: Path) -> bool:
@@ -6239,7 +6247,8 @@ def _reusable_eligible_filter_paths(
     """
     # A plan gated for a caller who may not see positions answers differently from the same plan ungated, and the
     # cache key does not carry the gate, so a gated plan neither reads nor fills the cache.
-    if plan.has_unit_predicate or plan.position_withheld or plan.dimensions is not None:
+    if (plan.has_unit_predicate or plan.position_withheld or plan.dimensions is not None
+            or plan.by_view is not None):
         return _managed_eligible_filter_paths(vault_root, scope=scope, plan=plan, snapshot=snapshot)
     proof = _eligibility_proof(vault_root, scope, snapshot)
     if proof is None:

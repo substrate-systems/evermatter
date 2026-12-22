@@ -348,7 +348,7 @@ class BoundReference:
                                                     row_label=row_labeller(self.session),
                                                     link_text=self.session.link_text)
             values = self._links(values)
-        return values
+        return self.session.read_by_view(values)
 
     def _lookup(self, values: list[str | collections.ReferenceValue]) -> dict[
             str | collections.ReferenceValue, Target | None]:
@@ -475,4 +475,4 @@ class BoundInverse:
                                                     row_label=row_labeller(self.session),
                                                     link_text=self.session.link_text)
             values = self._links(values)
-        return values
+        return self.session.read_by_view(values)

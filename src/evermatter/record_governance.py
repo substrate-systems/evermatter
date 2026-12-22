@@ -1312,6 +1312,21 @@ class LinkText:
         return tuple(sorted(found))
 
 
+def marked_by_view(
+    project: Callable[[Mapping[str, Any]], dict[str, Any]] | None, by_view: Callable[[list[Any]], list[Any]],
+) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
+    """`project`, then each value of the row as a restricted caller reads it (`egress.stored_values_by_view`).
+
+    Whatever the caller asks of the row is then a function of the marked text, never of the stored one.
+    """
+    def marked(values: Mapping[str, Any]) -> dict[str, Any]:
+        return by_view([values if project is None else project(values)])[0]
+
+    if project is not None:
+        marked.__wrapped__ = project  # `query_data.prime_rows` finds the projector's `prime` behind it.
+    return marked
+
+
 @dataclass(slots=True)
 class _LinkProjector:
     root: Path
@@ -2229,16 +2244,18 @@ def query_collection_and_links(
                     measure=lambda candidate: _released_page_bytes(manifest, annotated(candidate),
                                                                    stored=writer is not None),
                 )
+            # A restricted caller's filter, sort and aggregate read marked text, so each row is marked before them.
+            by_view = egress.stored_values_by_view(root)
             try:
                 result = record_formats.query_collection(
                     root,
                     manifest,
                     readable=readable,
                     authorize_path=authorize_path if writer is not None else authorize_item,
-                    project_values=links,
+                    project_values=links if by_view is None else marked_by_view(links, by_view),
                     project_child_value=links.project_presentation_value,
-                    late_link_projection=late_link_projection,
-                    stage_store_projection=writer is not None and not late_link_projection,
+                    late_link_projection=late_link_projection and by_view is None,
+                    stage_store_projection=writer is not None and not late_link_projection and by_view is None,
                     reserve=reserve,
                     **kwargs,
                 )

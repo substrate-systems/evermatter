@@ -117,7 +117,7 @@ A manifest revise and its validation, a record update, and each row that a bulk 
 
 ### Requirement: Every exit of stored text names where it is decided
 
-Each HTTP route, MCP resource, prompt and extension method SHALL stand in the list of this requirement's first scenario with the place that decides a restricted caller's text. A check SHALL fail when one is registered that the list does not name.
+Each HTTP route, MCP resource, prompt and extension method SHALL stand in the list of this requirement's first scenario with the place that decides a restricted caller's text. A check SHALL fail when one is registered that the list does not name. The check sees registrations only, not code that adds stored text after the dispatcher.
 
 #### Scenario: The list of exits
 
@@ -138,6 +138,7 @@ Each HTTP route, MCP resource, prompt and extension method SHALL stand in the li
 | `/upload/send`, `/upload/sessions/sender`, `/studio`, `/studio/`, `/studio/assets/{asset_path:path}`, `/claude-plugin.zip`, `/favicon.ico`, `/favicon.svg`, `/api/openapi.json` | Files that the package ships | No stored text |
 | `/health`, `/health/ready`, `/metrics.json`, `/control/promote`, `/import-recipient`, `/.well-known/exomem-cell`, `/.well-known/evermatter-cell`, `/.well-known/openid-configuration`, `/.well-known/oauth-protected-resource` | State, counters, keys and identity of the server | No stored text |
 | `/v1/vaults/{vault_id:str}/lease`, `/v1/vaults/{vault_id:str}/lease/{operation:str}`, `/v1/vaults/{vault_id:str}/collection-store-fence`, `/v1/vaults/{vault_id:str}/collection-store-fence/retire`, `/v1/vaults/{vault_id:str}/collection-store-fence/retired`, `/v1/vaults/{vault_id:str}/schema-fence`, `/v1/vaults/{vault_id:str}/schema-fence/admit`, `/v1/state/{namespace:str}/{operation:str}` | The lease and state records of writers | The coordinator's own token: a service of the operator, no caller of the vault |
+| The command line on the vault's machine | Any stored text | None: it runs as the owner, whose account can read the files |
 | `/internal/v1/restore/permission`, `/internal/v1/export/{step}`, `/internal/v1/import-recipient/register`, `/healthz` | Steps of a hosted export, import or restore | The service's own token: a service of the operator, no caller of the vault |
 
 #### Scenario: A new route
@@ -150,14 +151,74 @@ Each HTTP route, MCP resource, prompt and extension method SHALL stand in the li
 - **WHEN** a restricted caller's MCP reply names a page whose title holds a reference that no visible page answers
 - **THEN** the title carries `[unavailable]` in its place
 
+### Requirement: A restricted caller computes on the marked text only
+
+A window, a cut, a pattern, a comparison, a sort or a group that a restricted caller chooses SHALL work on the text in which `[unavailable]` already stands for each reference that no page the caller may see answers. Positions and lengths SHALL count stored characters. Full-text search SHALL be the one exception: it matches the stored words, parts of words included. This requirement's first scenario lists every such parameter.
+
+#### Scenario: The list of parameters
+
+- **WHEN** a restricted caller sends a parameter that chooses a window, a cut, a pattern or a comparison
+- **THEN** the parameter works on what this list names
+
+| Parameter | Commands | What it works on for a restricted caller |
+| --- | --- | --- |
+| `offset`, `next_offset` | `read_memory` on a long source | The marked text of the whole part, read with the edges of the parts beside it |
+| The passage that a search picks | `find`, `search`, `ask_memory` | The marked text of the page, or of the whole part that holds the passage |
+| `max_chars`, `max_body_chars`, `max_chars_per_source` | `fetch`, `get`, `review_item_context`, `connect_memory`, `adoption_studio` | The marked text, which is then cut |
+| `max_chars` | `activate_context` | Whole entries. A text that an entry cuts takes the rule for a cut text. |
+| `filters` | `find`, `ask_memory` | The marked value of each property |
+| `filters`, `sort_by`, `aggregate`, `date_column`, `timeline`, and the filter, sort, group and total of a typed `query` | `record_memory`, `plan_memory` | The marked value of each field, before a row is chosen, ordered or counted |
+| `filters`, `columns`, `sort_by`, `aggregate`, `date_column` | `query_data`, `query_dataset` | The marked rows and column names |
+| `sql` | `record_memory` | The marked copy |
+| `title` of an exact lookup | `record_memory` | A whole title. One that holds a hidden reference finds no row. |
+| `old_string`, `edits`, `heading`, `row_key` | `edit`, `edit_memory` | The marked text. A match that touches a hidden reference does not count and is not replaced. |
+| `span` | `observe_memory` | The marked text of each list item |
+| `limit`, `cursor`, `continuation`, `after`, `depth` and each other `max_` count | Every listing | Whole entries that the caller may see |
+| `item_key`, `unit`, `record_path`, `tag`, `key`, `value` | `record_memory`, `observe_memory`, `query_data`, `provenance_report` | A whole stored name or value. A caller that sends it exactly learns that it is there. |
+| `region`, `tile`, `start_sec`, `end_sec`, `at_sec` | `read_media`, `get_video_frames`, `/download` | Pixels or sound: the file's level |
+| `query`, `turn`, `conversation` | `find`, `search`, `ask_memory`, `graph_context`, `evolution`, `activate_context` | The stored words. This is the exception below. |
+
+No command takes a regular expression.
+
+#### Scenario: A window inside a hidden link
+
+- **WHEN** a restricted caller reads a long source with an `offset` that lies inside a hidden reference, on its second bracket or in the part after the one where it starts
+- **THEN** the window shows the marker and no letter of the name
+
+#### Scenario: A filter with one more letter
+
+- **WHEN** a restricted caller filters pages, records or a data file by a part of a hidden name, once with the right next letter and once with a wrong one
+- **THEN** both answers are the same
+
+#### Scenario: A sort and a group over hidden names
+
+- **WHEN** a restricted caller sorts or groups rows whose text holds hidden references
+- **THEN** the order and the groups are those of the marked text
+
+#### Scenario: An edit that is placed by a guess
+
+- **WHEN** a restricted writer gives a part of a hidden name as the text, the heading, the row or the list item to change
+- **THEN** the answer is the one for text that the page does not hold, and nothing is written
+
+#### Scenario: A search for a hidden name
+
+- **WHEN** a restricted caller searches for a name or a part of it that a page mentions
+- **THEN** the search can return the page, and its text carries `[unavailable]` in place of the name
+- **AND** the answer is the same whether a withheld page has the name or no page does
+
 ### Requirement: A restricted download gives no hidden reference
 
-A download, and the mint of its link, SHALL answer a restricted caller as for a missing file when the file is text and holds a reference that no page the caller may see answers. The answer SHALL be the same whether a withheld page answers the reference or no page does. A file that is not text SHALL be decided by its level alone. The owner's downloads SHALL be unchanged.
+A download, and the mint of its link, SHALL refuse a restricted caller when the file's level releases it and its text holds a reference that no page the caller may see answers. The refusal SHALL say that the file holds a link that the caller cannot open and to read the page instead, and SHALL NOT tell whether a withheld page answers. A withheld file SHALL answer as a missing file. A file that is not text SHALL be decided by its level alone. The owner's downloads SHALL be unchanged.
+
+#### Scenario: A text that is too long to decide
+
+- **WHEN** a restricted caller asks for a text file that is longer than the gate decides
+- **THEN** the download is refused with that reason
 
 #### Scenario: A page that links a withheld page
 
 - **WHEN** a restricted caller asks for a link to a page that the policy releases in full and that links a withheld page, or uses a download token on its path
-- **THEN** both answer as for a path that no file has
+- **THEN** both answer with that refusal and name no page
 - **AND** a page that links an absent page gets the same answers
 
 #### Scenario: A page that links only visible pages
@@ -168,7 +229,7 @@ A download, and the mint of its link, SHALL answer a restricted caller as for a 
 #### Scenario: A link that was minted before
 
 - **WHEN** a page that a file links is gone or withheld after the link was minted
-- **THEN** the link answers as for a missing file
+- **THEN** the link answers with that refusal
 
 ### Requirement: Restricted SQL computes over marked text
 
@@ -181,7 +242,7 @@ The copy that a restricted caller's SQL statement reads SHALL hold `[unavailable
 
 ### Requirement: A cut text shows no part of a hidden reference
 
-A restricted caller's answer SHALL carry `[unavailable]` in place of an unclosed `[[`, of the text before an unopened `]]`, of an unclosed Markdown or HTML address that holds a `/`, and of a vault path or a memory reference that an ellipsis cuts. A cut text whose answer names its page by path or by reference SHALL take the decision of that page's whole text.
+A restricted caller's answer SHALL carry `[unavailable]` in place of an unclosed `[[`, of a link whose first bracket a cut removed, of the text before an unopened `]]`, of an unclosed Markdown or HTML address that holds a `/`, and of a vault path or a memory reference that an ellipsis cuts. A cut text whose answer names its page by path or by reference SHALL take the decision of that page's whole text.
 
 #### Scenario: A cut link beside its page
 

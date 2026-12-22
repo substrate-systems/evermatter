@@ -235,7 +235,8 @@ class _Execution:
     def value_of(self, row: _Row, field: ir.Field):
         """A base or path value of one classified row: the value, ``MISSING`` or ``UNRESOLVED``."""
         if field.alias is None:
-            return row.item_key if field.path == "item_key" else row.values.get(field.path, MISSING)
+            return (self.session.read_by_view(row.item_key) if field.path == "item_key"
+                    else row.values.get(field.path, MISSING))
         state = row.states.get(field.alias)
         if state != "resolved":
             return UNRESOLVED if state == "unresolved" else MISSING
@@ -524,8 +525,9 @@ def _output_row(execution, admitted, row: _Row, select: tuple[ir.Field, ...]) ->
             value = execution.value_of(row, field)
             if value is not MISSING and value is not UNRESOLVED:
                 out[f"{field.alias}.{field.path}"] = value
-    out["references"] = dict(row.states)
-    out["related"] = execution.related_out(row)
+    if execution.names():
+        out["references"] = dict(row.states)
+        out["related"] = execution.related_out(row)
     return out
 
 
@@ -546,7 +548,7 @@ def _explain_plan(session, query, execution, *, manifest, uniform, dependencies)
 
 def run(session, query, bound: dict, inverses: dict | None = None, *,
         basis, uniform, manifest, as_of=None) -> dict:
-    """Execute, explain, preview or dry-run a row query that names a reference."""
+    """Execute, explain, preview or dry-run a row query that names a reference, or that reads marked text."""
     _refuse(query, session)
     admitted = session.admit(query.source.ref)
     execution = _Execution(session, query, bound, inverses,
@@ -563,7 +565,7 @@ def run(session, query, bound: dict, inverses: dict | None = None, *,
               "source": asdict(query.source), "query_version": query.version,
               "schema_version": manifest.schema.version, "schema_fingerprint": execution.schema_hash(),
               "mode": query.mode, "execution_profile": session.limits.profile,
-              "combined": execution.combined()}
+              **({"combined": execution.combined()} if execution.names() else {})}
     session.check()
     if wire_bytes(result) > MAX_RESULT_BYTES:
         raise QueryError("QUERY_RESULT_TOO_LARGE")

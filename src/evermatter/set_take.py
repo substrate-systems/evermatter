@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import edit as edit_module
 from .edit import EditError, load_editable
+from .governance import egress
 from .vault import _mask_code_spans
 
 FIELD = "take"
@@ -137,7 +138,7 @@ def set_take(
 
     # candidates: (original_line, existing_take) for list items carrying a take
     # field (outside code) whose pre-field head matches row_key.
-    candidates: list[tuple[str, str]] = []
+    rows: list[tuple[str, str, str]] = []
     for line, mline in zip(lines, masked_lines, strict=True):
         if not _LIST_ITEM_RE.match(line):
             continue
@@ -145,10 +146,15 @@ def set_take(
         if field_in_code is None:
             continue
         head = line[: field_in_code.start()]  # offsets align: masked is same length
-        if key_norm not in _normalize(head):
-            continue
-        existing = (_FIELD_RE.search(line) or field_in_code).group(1)
-        candidates.append((line, existing))
+        rows.append((line, (_FIELD_RE.search(line) or field_in_code).group(1), head))
+    # A restricted caller finds a row by the text that it reads, so no key confirms a letter of a hidden name.
+    by_view = egress.stored_values_by_view(vault_root)
+    heads = [head for _, _, head in rows]
+    candidates = [
+        (line, existing)
+        for (line, existing, _), head in zip(rows, heads if by_view is None else by_view(heads), strict=True)
+        if key_norm in _normalize(head)
+    ]
 
     fillable = (
         candidates if overwrite else [c for c in candidates if c[1] == ""]
@@ -192,6 +198,7 @@ def set_take(
             path=path,
             why=why,
             old_string=target_line,
+            stored_old_string=True,
             new_string=new_line,
             expected_hash=expected_hash,
             validate_only=validate_only,

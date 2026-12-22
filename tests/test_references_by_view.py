@@ -29,7 +29,7 @@ from test_derived_identifier_egress import (
 )
 from test_derived_identifier_egress import granted_writer as granted_writer
 
-from evermatter import commands, page_names
+from evermatter import commands, extraction_parts, page_names
 from evermatter.cli_ops import OpError
 from evermatter.governance import egress
 from evermatter.governance.principal import owner_principal, request_scope
@@ -235,7 +235,10 @@ def test_an_edit_answer_names_no_hidden_reference_of_the_stored_page(tmp_path: P
         return _call(vault, _writer(audience), "edit_memory", path=PROBE, why="Edit the probe.",
                      operation={"kind": "replace_string", "old_string": old, "new_string": new}, **kwargs)
 
-    for old in ("needle", "Notes/"):
+    # "Notes/" stands only inside a hidden name, so this caller finds none.
+    unmatched = _same({variant: edit(vault, "Notes/", "pin", validate_only=True) for variant, vault in vaults.items()})
+    assert (unmatched["match_count"], unmatched["matches"]) == (0, [])
+    for old in ("needle",):
         previews = {variant: edit(vault, old, "pin", validate_only=True) for variant, vault in vaults.items()}
         for preview in previews.values():
             # The transition and its hashes bind the time of the call.
@@ -243,8 +246,8 @@ def test_an_edit_answer_names_no_hidden_reference_of_the_stored_page(tmp_path: P
             for name in [name for name in preview["semantic"] if name.endswith("_hash")]:
                 del preview["semantic"][name]
         preview = _same(previews, old)
-        assert preview["matches"] == ["The plan needle names [unavailable] and [unavailable] here."][:preview["match_count"]]
         assert preview["match_count"] == 1
+        assert preview["matches"] == ["The plan needle names [unavailable] and [unavailable] here."]
         _tells_nothing(preview)
     commits = {variant: edit(vault, "Last line.", "Last line, with [[my-own-guess]].") for variant, vault in vaults.items()}
     for answer in commits.values():
@@ -441,10 +444,164 @@ def test_a_reference_that_a_cut_ends_shows_no_part_of_its_name(tmp_path: Path) -
             with request_scope(_principal("external")):
                 given[variant] = egress.postfilter("read_memory", _cut_answer(_cuts(form)), vault)
         _tells_nothing(_same(given, form), form, _PIECES)
-    # The end of a link tells the name as its start does.
-    for tail in (f"{NAME[size:]}]] is next." for size in range(1, 6)):
+    # The end of a link tells the name as its start does. A cut can fall between the two brackets that open it.
+    tails = [f"{NAME[size:]}]] is next." for size in range(1, 6)]
+    tails += [f"[{NAME}]] is next.", f" [{NAME}|a [x] b]] is next.", f"[{NAME}", f"[{NAME[:7]}… is next."]
+    for tail in tails:
         with request_scope(_principal("external")):
             _tells_nothing(egress.postfilter("read_memory", {"text": tail, "cut": f"…{tail}"}, vaults["A"]), tail, _PIECES)
+    # One bracket that opens no link stays.
+    kept = ["[label](https://example.org) is next.", "[ ] open the door", "[1, [2]] is a list", "[Loading...] wait"]
+    with request_scope(_principal("external")):
+        assert egress.postfilter("read_memory", {"text": kept}, vaults["A"])["text"] == kept
+
+
+_TALK = "Knowledge Base/Sources/Talks/talk.md"
+_LINK, _PATH = "[[Withheld/quiet-otter]]", "Knowledge Base/Notes/Withheld/quiet-otter.md"
+
+
+def _long_source() -> tuple[dict[str, str], str]:
+    """A Source whose text goes on in hidden part pages, and that text. A link and a path each lie across two parts."""
+    prose = "The harbour ledger lists every boat of the bay. " * 40
+    parts = [f"Opening words.\n\n{prose}It cites {_LINK[:16]}",
+             f"{_LINK[16:]} at the end.\n\n{prose}The cormorant cites {_PATH} now and {_LINK} today.\n\n{prose}See {_PATH[:35]}",
+             f"{_PATH[35:]} once more.\n\n{prose}"]
+    fields = {"type": "source", "source_type": "talk", "extraction_parts": len(parts), "next_part": ".talk.parts/part-02.md"}
+    pages = {_TALK: _page("Talk", f"## Extracted text\n\n{parts[0]}", **fields)}
+    for number, text in enumerate(parts[1:], 2):
+        pages[f"Knowledge Base/Sources/Talks/.talk.parts/part-{number:02d}.md"] = extraction_parts.render_part(
+            artifact_name="talk", source_name="talk.md", inherited=fields, number=number, total=len(parts), text=text,
+            next_link=f"part-{number + 1:02d}.md" if number < len(parts) else None,
+            exomem_id=f"6f1f3a52-3c55-4d0b-9a53-0c4f6b0f7b{number:02d}", date_iso="2026-01-02")
+    return pages, "".join(parts)
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_no_offset_and_no_passage_of_a_long_source_shows_a_part_of_a_name(tmp_path: Path, audience: str) -> None:
+    """The text of a long Source goes on in part pages, and the caller says where a window of it starts."""
+    pages, whole = _long_source()
+    vaults = _twins(tmp_path, {**_filler(), **pages}, WITHHELD, audience)
+    told = (*_TOLD, *_PIECES)
+
+    places = sorted({at + step for form in (_LINK, _PATH) for match in re.finditer(re.escape(form), whole)
+                     for at in (match.start(),) for step in range(-2, len(form) + 3, 5)})
+    assert len(places) > 25
+    for offset in (0, *places):
+        given = _same(_ask(vaults, audience, "read_memory", path=_TALK, offset=offset), offset)
+        _tells_nothing(given["body"], (offset, whole[offset:offset + 30]), told)
+        assert given["window"]["offset"] == offset
+    # Positions count the stored text, so a walk still ends at its end.
+    offset, read = 0, []
+    while offset is not None:
+        window = _same(_ask(vaults, audience, "read_memory", path=_TALK, offset=offset))
+        read.append(window["body"])
+        offset = window["window"]["next_offset"]
+    assert "".join(read).count(GONE) == 6 and "The cormorant cites [unavailable] now and [unavailable] today." in read[1]
+    with request_scope(owner_principal()):
+        assert whole[places[5]:places[5] + 40] in commands.op_read_memory(vaults["A"], _TALK, offset=places[5])["body"]
+
+    for command in ("find", "ask_memory", "search"):
+        found = _same(_ask(vaults, audience, command, query="cormorant cites"), command)
+        assert _TALK in _text(found)
+        _tells_nothing(found, command, told)
+    # A search cuts its passage where the words around the match end, which can be inside a reference.
+    for start in places:
+        cut = {"path": _TALK, "matched_part": 2, "excerpt": whole[start:start + 60],
+               "passage": {"text": whole[start - 60:start], "part": 2, "offset": start - 60, "length": 60}}
+        given = {}
+        for variant, vault in vaults.items():
+            with request_scope(_principal(audience)):
+                given[variant] = egress.postfilter("find", {"results": [cut]}, vault)
+        _tells_nothing(_same(given, start), whole[start - 60:start + 60], told)
+
+
+_SHEET = f"{NOTES}/sheet.csv"
+_SHEET_TEXT = "id,note\nr1,See [[Withheld/quiet-otter]] today\nr2,Notes/Withheld/quiet-otter.md today\nr3,A plain text\n"
+
+
+def _guesses(letters: str) -> dict[str, tuple[str, dict[str, Any]]]:
+    """Questions that a caller puts to a stored text with a part of a name that it guesses."""
+    note = {"column": "note", "value": f"See [[Withheld/{letters}"}
+    pointer, other = "page.frontmatter:/summary", "page.frontmatter:/related"
+    return {
+        "sheet-starts": ("query_data", {"path": _SHEET, "filters": [{**note, "op": "startswith"}]}),
+        "sheet-contains": ("query_dataset", {"path": _SHEET, "filters": [{**note, "op": "contains"}], "aggregate": "count"}),
+        "sheet-order": ("query_data", {"path": _SHEET, "filters": [{**note, "op": "gt"}]}),
+        "page-contains": ("find", {"query": "probe", "filters": {pointer: {"$contains": f"see [[{letters}"}}}),
+        "page-listing": ("find", {"query": "", "filters": {pointer: {"$contains": f"see [[{letters}"}}}),
+        "page-not": ("find", {"query": "probe", "filters": {"$not": {pointer: {"$contains": f"see [[{letters}"}}}}),
+        "page-equals": ("find", {"query": "probe", "filters": {other: {"$eq": f"[[{letters}tter]]"}}}),
+        "page-bare": ("find", {"query": "probe", "filters": {pointer: {"$contains": letters}}}),
+        "context-bare": ("find", {"query": "", "filters": {"unit.context": {"$contains": letters}}}),
+        "context-whole": ("find", {"query": "", "filters": {"unit.context": {"$eq": f"for [[{letters}tter]]"}}}),
+        "context-unit": ("find", {"query": "", "result_level": "unit", "filters": {
+            "unit.category": {"$eq": "decision"}, "unit.context": {"$contains": letters}}}),
+        "page-ask": ("ask_memory", {"query": "probe", "filters": {pointer: {"$contains": f"see [[{letters}"}}}),
+    }
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_no_filter_confirms_a_letter_of_a_hidden_name(tmp_path: Path, audience: str) -> None:
+    """A filter that ran on the stored text would give a hidden name back one letter at a time."""
+    page = _page("Probe on [[quiet-otter]]", "A probe text.\n\n- [decision] Keep it closed (for [[quiet-otter]])", type="insight", summary='"see [[quiet-otter]] once"', related='"[[quiet-otter]]"')
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page, _SHEET: _SHEET_TEXT}, WITHHELD, audience)
+    for (label, (command, right)), (_, wrong) in zip(_guesses("quiet-o").items(), _guesses("quiet-x").values(), strict=True):
+        told = _same(_ask(vaults, audience, command, **right), label)
+        guessed = _same(_ask(vaults, audience, command, **wrong), label)
+        assert "__error__" not in told, (label, told)
+        assert _hits(told) == _hits(guessed), label
+        owner = [_hits(_call(vaults["A"], owner_principal(surface="mcp"), command, **question)) for question in (right, wrong)]
+        assert owner[0] != owner[1], label
+    marked = _call(vaults["A"], _principal(audience), "query_data", path=_SHEET, sort_by="note", filters=[
+        {"column": "note", "op": "contains", "value": "[una"}])
+    assert [row["id"] for row in marked["rows"]] == ["r1", "r2"]
+
+
+@pytest.mark.usefixtures("granted_writer")
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_no_edit_target_confirms_a_letter_of_a_hidden_name(tmp_path: Path, audience: str) -> None:
+    """Text, a heading, a list item and a row name the place of an edit. A part of a hidden name names none."""
+    body = ("Open quiet words, then [[quiet-otter]].\n\n## On [[quiet-otter]]\n\nText.\n\n"
+            "- A claim about [[quiet-otter]] stands\n- Film [[quiet-otter]] [take: ]\n")
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", body, type="insight")}, WITHHELD, audience)
+    ask = {"path": PROBE, "validate_only": True}
+    places = {
+        "text": ("edit", {"old_string": "[[quiet-{}", "new_string": "pin"}),
+        "texts": ("edit", {"edits": [{"old_string": "[[quiet-{}", "new_string": "pin"}]}),
+        "heading": ("edit", {"heading": "On [[quiet-{}tter]]", "new_string": "pin"}),
+        "row": ("edit", {"row_key": "[[quiet-{}", "take": "pin"}),
+        "claim": ("observe_memory", {"operation": "assess", "span": "[[quiet-{}", "verdict": "holding"}),
+    }
+    for label, (command, place) in places.items():
+        told = [
+            _same({variant: _call(vault, _writer(audience), command, **ask, **_spelled(place, letter),
+                                  **({"why": "Edit the probe."} if command == "edit" else {}))
+                   for variant, vault in vaults.items()}, label)
+            for letter in "ox"
+        ]
+        assert _text(told[0]).replace("quiet-o", "quiet-x") == _text(told[1]), label
+        assert "NOT_FOUND" in _text(told[0]) or "match_count\": 0" in _text(told[0]), (label, told[0])
+    vault = vaults["A"]
+    replaced = _call(vault, _writer(audience), "edit", path=PROBE, why="Edit the probe.", old_string="quiet", new_string="calm",
+                     replace_all=True)
+    taken = _call(vault, _writer(audience), "edit", **ask, why="Edit the probe.", row_key="film [una", take="fine")
+    assert "__error__" not in replaced, replaced
+    assert (taken["match_count"], taken["row"]) == (1, f"- Film {GONE} [take: fine]")
+    stored = page_bytes(vault, PROBE).decode()
+    assert "Open calm words" in stored and stored.count("[[quiet-otter]]") == 4
+
+
+def _spelled(value: Any, letter: str) -> Any:
+    if isinstance(value, dict):
+        return {key: _spelled(item, letter) for key, item in value.items()}
+    return [_spelled(item, letter) for item in value] if isinstance(value, list) else value.replace("{}", letter)
+
+
+def _hits(answer: Any) -> Any:
+    """How many rows or pages an answer gives, and which."""
+    if "total_matched" in answer:
+        return answer["total_matched"], answer["aggregate"]
+    return sorted(set(re.findall(r"Knowledge Base/Notes/[\w-]+\.md", _text(answer))))
 
 
 def _registered() -> list[str]:

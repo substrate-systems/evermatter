@@ -7657,14 +7657,15 @@ _MIN_PRINTED_TEXT = 60
 _PRINTED_MARKS = ("\u2026", "...", "[[", "]]", "](")
 
 
+def _names_page(text: str) -> bool:
+    return "\n" not in text and (text.lower().endswith(obsidian_links.MARKDOWN_SUFFIX)
+                                 or memory_refs.names_reference(text))
+
+
 def _answer_pages(value: Any) -> Iterator[str]:
     """The pages whose text an answer prints a part of: each page that an entry names beside or above such a text, by
     its path or by its reference."""
     found: list[str] = []
-
-    def names_page(text: str) -> bool:
-        return "\n" not in text and (text.lower().endswith(obsidian_links.MARKDOWN_SUFFIX)
-                                     or memory_refs.names_reference(text))
 
     def prints(item: Any, above: bool) -> bool:
         """Whether `item` prints page text. Adds the pages of each entry that does, or that lies in one."""
@@ -7675,7 +7676,7 @@ def _answer_pages(value: Any) -> Iterator[str]:
         if not isinstance(item, Mapping):
             return False
         paths = [text for part in item.values() for text in (part if isinstance(part, (list, tuple)) else (part,))
-                 if isinstance(text, str) and names_page(text)]
+                 if isinstance(text, str) and _names_page(text)]
         here = above or bool(item.keys() & {"excerpt", "outbound", "sources"}) or any(
             prints(part, False) for part in item.values() if isinstance(part, str) and part not in paths)
         inside = [prints(part, here) for part in item.values() if not isinstance(part, str)]
@@ -7685,6 +7686,25 @@ def _answer_pages(value: Any) -> Iterator[str]:
 
     prints(value, False)
     return iter(found)
+
+
+def _answer_parts(value: Any) -> Iterator[tuple[str, int]]:
+    """Each part page that an answer prints a part of: an entry names its Source, and which part matched."""
+    if isinstance(value, Mapping):
+        number = value.get("matched_part")
+        if type(number) is int:
+            for text in value.values():
+                if isinstance(text, str) and _names_page(text):
+                    yield text, number
+        for item in value.values():
+            yield from _answer_parts(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _answer_parts(item)
+
+
+def _part_key(path: str, number: int) -> str:
+    return f"{path}#{number}"
 
 
 def _gate_whole_answer(
@@ -7715,6 +7735,8 @@ def _gate_whole_answer(
     gate.prepare_text([*_artifact_texts(result, True), *links, *_entry_paths(result)])
     gate.read_pages(path for path in gate.named_paths(_answer_pages(result))
                     if sealed.isdisjoint(_reference_keys(frozenset({path}))))
+    gate.read_parts((path, number) for name, number in _answer_parts(result)
+                    for path in gate.named_paths((name,)))
     sent = _caller_supplied_references(command_name, request_kwargs)
     if command_name == "transfer_artifact":  # Its download pages are no path role, so no other rule reads them.
         sent |= _reference_keys(frozenset(_strings((request_kwargs or {}).get("artifacts"))))
@@ -8632,8 +8654,12 @@ def postfilter_error(
         by_view=True,
         operation_text=True,
     )
-    gate.read_pages(text for text in _strings(request_kwargs or {})
-                    if text.lower().endswith(obsidian_links.MARKDOWN_SUFFIX) and "\n" not in text)
+    if gate.judges_view():
+        named = [text for text in _strings(request_kwargs or {})
+                 if text.lower().endswith(obsidian_links.MARKDOWN_SUFFIX) and "\n" not in text]
+        with decide_without_receipt(vault_root):  # The command recorded its own decision on the page that it refused.
+            named = [path for path in named if gate._seen((path,))]
+        gate.read_pages(named)
     blocked = False
 
     def _clean(value: Any) -> Any:
@@ -10921,25 +10947,36 @@ class _ArtifactReferenceGate:
                     continue  # A shell test that goes on in the next line.
             yield match.start(), match.start() + len(text[match.start():stop].rstrip())
 
-        # Only the start of the text and an ellipsis can hide the brackets that open a link.
+        # Only the start of the text and an ellipsis can hide the brackets that open a link, both or the first of them.
         opened: int | None = 0
-        depth = 0
+        cut, half, depth = 0, None, 0
         for match in _BRACKET_OR_CUT.finditer(text):
             letter = match.group()
             if letter == "\n":
-                opened, depth = None, 0
+                opened, cut, half, depth = None, -1, None, 0
             elif letter == "[":
-                depth += 1
+                if (cut != -1 and not text[cut:match.start()].strip()
+                        and not text.startswith("[", match.end())):
+                    half = match.start()
+                else:
+                    depth += 1
             elif letter != "]":
                 if not inside(match.start()):
-                    opened, depth = match.end() if opened is None else opened, 0
+                    if (half is not None and text[half + 1:match.start()].strip()
+                            and not text.startswith("]", match.end())):
+                        yield half, match.start()
+                    opened, cut, half, depth = match.end() if opened is None else opened, match.end(), None, 0
+            elif half is not None and not depth and not text.startswith("]]", match.start()):
+                half = None
             elif depth:
                 depth -= 1
             elif opened is not None and text.startswith("]]", match.start()):
                 lead = text[opened:match.start()]
                 if lead.strip():
                     yield opened + len(lead) - len(lead.lstrip()), match.end() + 1
-                opened = None
+                opened, cut, half = None, -1, None
+        if half is not None and text[half + 1:].strip():
+            yield half, len(text)
 
     def _unanswered_names(self, text: str, blocked: list[tuple[int, int]],
                           skipped: list[tuple[int, int]]) -> Iterator[tuple[int, int]]:
@@ -11080,16 +11117,41 @@ class _ArtifactReferenceGate:
                 texts[path] = reference_text(page.frontmatter, page.body)
         self.prepare_text(texts.values())
         for path, text in texts.items():
-            lines, _ = self._protected_lines(text)
-            blocked = self._blocked_spans(text)
-            if lines != text:
-                at = 0
-                for line, shown in zip(text.split("\n"), lines.split("\n"), strict=True):
-                    if line != shown:
-                        blocked = self._merged(text, [*blocked, (at, at + len(line))])
-                    at += len(line) + 1
-            if blocked:
+            if blocked := self.hidden_spans(text):
                 self._pages[path] = _PageView(text, blocked)
+
+    def read_parts(self, parts: Iterable[tuple[str, int]]) -> None:
+        """`read_pages` for the hidden part pages that hold the rest of a long Source's text, each as its Source's path
+        and its number. The Source decides who reads a part."""
+        parts = [part for part in dict.fromkeys(parts) if _part_key(*part) not in self._pages]
+        if not parts or not self.judges_view():
+            return
+        self._ensure_index()
+        from .. import extraction_parts, preserve
+
+        texts: dict[str, str] = {}
+        for path, number in parts:
+            self._pages[_part_key(path, number)] = None
+            page = find_corpus.CACHE.get(self.vault_root / path, self.vault_root) if self._seen((path,)) else None
+            if page is not None and 1 <= number <= (count := extraction_parts.count_of(page.frontmatter)) != 1:
+                texts[_part_key(path, number)] = extraction_parts.part_between(
+                    self.vault_root, self.vault_root / path, preserve.extracted_text(page.body), number, count)[0]
+        self.prepare_text(texts.values())
+        for key, text in texts.items():
+            if blocked := self.hidden_spans(text):
+                self._pages[key] = _PageView(text, blocked)
+
+    def hidden_spans(self, text: str) -> list[tuple[int, int]]:
+        """The disjoint, ordered spans of a stored `text` that `gate_text` would replace with the marker."""
+        lines, _ = self._protected_lines(text)
+        blocked = self._blocked_spans(text)
+        if lines != text:
+            at = 0
+            for line, shown in zip(text.split("\n"), lines.split("\n"), strict=True):
+                if line != shown:
+                    blocked = self._merged(text, [*blocked, (at, at + len(line))])
+                at += len(line) + 1
+        return blocked
 
     def _without_page_references(self, text: str) -> str:
         """`text` with the marker over each part of a reference that the page it was taken from hides."""
@@ -11276,6 +11338,30 @@ def stored_values_by_view(vault_root: Path) -> Callable[[list[Any]], list[Any]] 
     if not gate.judges_view():
         return None
     return functools.partial(gate.gate_payload, scan_strings=True)
+
+
+def text_by_view(vault_root: Path, text: str) -> str:
+    """A stored `text` as the caller reads it, for a reader that then lets the caller cut or search it."""
+    by_view = stored_values_by_view(vault_root)
+    return text if by_view is None else by_view([text])[0]
+
+
+def hidden_spans_by_view(vault_root: Path) -> Callable[[str], list[tuple[int, int]]] | None:
+    """The spans of a stored text that a restricted caller reads as the marker, for a reader that then cuts a window.
+
+    None means that the caller reads stored text as it is.
+    """
+    if not caller_restricted(vault_root):
+        return None
+    gate = _view_gate(vault_root, principal=None, purpose=None)
+    if not gate.judges_view():
+        return None
+
+    def spans(text: str) -> list[tuple[int, int]]:
+        gate.prepare_text((text,))
+        return gate.hidden_spans(text)
+
+    return spans
 
 
 def redact_withheld_references(
@@ -12627,8 +12713,33 @@ def release_allows_download(
         principal=principal,
         purpose=purpose,
         artifact_copy=artifact_copy,
-        refused=_download_names_unanswered(vault_root, rel_path, snapshot, artifact_copy, principal, purpose),
+        refused=_download_text_refusal(vault_root, rel_path, snapshot, artifact_copy, principal, purpose) is not None,
     )
+
+
+def download_refusal(
+    vault_root: Path,
+    rel_path: str,
+    *,
+    principal: RequestPrincipal | None = None,
+    purpose: str | None = None,
+    snapshot: bytes | None = None,
+    artifact_copy: reserved_paths.GenericFileCopy | None = None,
+) -> str | None:
+    """Why `release_allows_download` refused these bytes, for a caller who may have the file but for its text.
+
+    None means that the level refuses the file too, so a route answers as for a missing file. The reason is the same
+    whether a hidden page answers the link or no page does.
+    """
+    reason = _download_text_refusal(vault_root, rel_path, snapshot, artifact_copy, principal, purpose)
+    if reason is None:
+        return None
+    who = principal if principal is not None else effective_principal()
+    if snapshot is not None and not content_permits(vault_root, rel_path, who, snapshot=snapshot, artifact_copy=artifact_copy):
+        return None
+    level = release_level_for(vault_root, rel_path, principal=principal, purpose=purpose, receipt_decision="withheld",
+                              artifact_copy=artifact_copy)
+    return reason if level is not None and level >= LEVEL_FULL else None
 
 
 #: The most text that a download decides. A longer text is refused to a restricted caller: undecided, it could name a
@@ -12638,19 +12749,26 @@ _MAX_DECIDED_TEXT = 8 * 1024 * 1024
 _TEXT_HEAD = 64 * 1024
 
 
-def _download_names_unanswered(
+_HOLDS_LINK = "this file holds a link that you cannot open; read the page instead"
+_TOO_LONG_TO_DECIDE = "this file is too long to check for links that you cannot open; read the page instead"
+
+
+def _download_text_refusal(
     vault_root: Path, rel_path: str, snapshot: bytes | None, artifact_copy: reserved_paths.GenericFileCopy | None,
     principal: RequestPrincipal | None, purpose: str | None,
-) -> bool:
-    """Whether the bytes of a download are text with a reference that no artifact the caller may see answers.
+) -> str | None:
+    """Why the text of a download refuses it: a reference that no artifact the caller may see answers.
 
     A picture, a sound, a PDF or an archive holds no text that this can read, so its level alone decides it.
     """
     if snapshot is None and artifact_copy is None or not caller_restricted(vault_root, principal=principal):
-        return False
-    gate = _view_gate(vault_root, principal=principal, purpose=purpose)
+        return None
+    try:
+        gate = _view_gate(vault_root, principal=principal, purpose=purpose)
+    except AuthorizationSessionDecisionUnavailable:
+        return _HOLDS_LINK  # Undecided is refused. The level cannot be decided either, so a route answers "missing".
     if not gate.judges_view():
-        return False
+        return None
     size = len(snapshot) if snapshot is not None else artifact_copy.size
 
     def read(length: int) -> bytes:
@@ -12671,23 +12789,23 @@ def _download_names_unanswered(
         try:
             codecs.getincrementaldecoder("utf-8")().decode(head, final=size <= _TEXT_HEAD)
         except UnicodeDecodeError:
-            return False
+            return None
         if b"\0" in head:
-            return False
+            return None
     if size > _MAX_DECIDED_TEXT:
-        return True
+        return _TOO_LONG_TO_DECIDE
     data = read(size)
     try:
         text = data.decode("utf-16" if wide else "utf-8")
     except UnicodeDecodeError:
         if not named_text:
-            return False
+            return None
         text = data.decode("latin-1")  # Every byte decodes, and a name in an older encoding keeps its ASCII letters.
     text = text.replace("\0", "")
     # The file as it stands, and its parsed page: YAML can spell a reference so that the raw text shows none.
     texts = list(dict.fromkeys((text, page_reference_text(text))))
     gate.prepare_text(texts)
-    return any(gate.unavailable_references(form) for form in texts)
+    return _HOLDS_LINK if any(gate.unavailable_references(form) for form in texts) else None
 
 
 def original_download_filter(

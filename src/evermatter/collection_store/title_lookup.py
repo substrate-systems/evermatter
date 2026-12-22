@@ -13,7 +13,7 @@ from typing import Any
 from .. import collection_refs, memory_refs, vault
 from .. import structured_collections as collections
 from ..cli_ops import OpError
-from ..governance import policy
+from ..governance import egress, policy
 from ..query_engine import cursors, ir, runtime, typed_sql
 from ..query_engine.errors import QueryError
 from ..query_engine.typed_rows import decode_item_key
@@ -465,6 +465,9 @@ def lookup(writer, values, *, private):
         raise QueryError("QUERY_VALUE_INVALID", "Use a non-empty exact title that fits the Records reply.")
     if type(limit) is not int or not 1 <= limit <= _MAX_PAGE:
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
+    # The index holds stored titles, and no title that a restricted caller reads spells an unanswered reference.
+    if (by_view := egress.stored_values_by_view(writer.root)) is not None:
+        title = by_view([title])[0]
     request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
     named = selector is not None and collection_refs.names_a_manifest(selector.strip())
     query_deadline = deadline()

@@ -1,0 +1,170 @@
+"""A restricted caller's filter, sort, group and count over saved rows read the marked text, never the stored one.
+
+A filter that ran on the stored text would confirm a hidden name letter by letter. So each probe is asked twice, with
+the right letters and with wrong ones, and both must answer alike, in a vault without the page and in one that
+withholds it.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import test_records_title_lookup as titles
+from test_collection_rollups import manifest
+from test_collection_store_writer import CID, manifest_path
+from test_collection_store_writer import store as store  # noqa: F401
+from test_governance_egress import _external, write_rule, write_scope
+
+from evermatter import commands
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.writer_lease import invoke_command
+
+OWNER = owner_principal(surface="mcp")
+TEXTS = {"r1": "See [[Withheld/quiet-otter]] today", "r2": "Notes/Withheld/quiet-otter.md today", "r3": "A plain text"}
+
+
+def _rows(store, who, **query) -> dict[str, Any]:
+    command = next(command for command in commands.COMMANDS if command.name == "record_memory")
+    with request_scope(who), preview_store(store.root, store.handle):
+        return invoke_command(command, store.root, action="query", collection=CID, **query)
+
+
+def _typed(store, who, where=None, **query) -> dict[str, Any]:
+    return _rows(store, who, query={"version": 1, **({} if where is None else {"where": where}), **query})
+
+
+def _shown(reply) -> Any:
+    """What a reply tells, without the instant it was read at and the continuation's signature."""
+    if isinstance(reply, dict):
+        return {name: _shown(value) for name, value in reply.items()
+                if name not in {"as_of", "row_ages", "next_cursor", "continuation", "generated_at", "rendered"}}
+    return [_shown(value) for value in reply] if isinstance(reply, list) else reply
+
+
+def _page(root: Path, name: str) -> None:
+    page = root / "Knowledge Base/Notes" / name
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("---\ntype: insight\n---\n# A page\n\nText.\n", encoding="utf-8")
+
+
+@pytest.fixture
+def noted(store):  # noqa: F811
+    fields = {"id": "{type: string, required: true}", "note": "{type: string}"}
+    text = manifest(fields=fields, summary=False).removesuffix("---\n") + "indexes:\n  by_note:\n    keys: [{field: note}]\n---\n"
+    with request_scope(OWNER):
+        store.create_collection(manifest_path(), text, why="create", scaffold=False)
+        for number, (name, note) in enumerate(TEXTS.items()):
+            store.append_record(CID, item={"id": name, "note": note},
+                                item_key=f"00000000-0000-4000-8000-0000000000e{number}", why="record")
+    _page(store.root, "lonely.md")  # A path counts from a folder that the caller can see.
+    write_scope(store.root, paths="Notes/Withheld/**")
+    write_rule(store.root, ceiling=0)
+    return store
+
+
+def _typed_probes(letters: str, name: str) -> list[dict[str, Any]]:
+    field = "note"
+    wheres = [{"field": field, "op": "startswith", "value": f"See [[Withheld/{letters}"},
+              {"field": field, "op": "contains", "value": letters},
+              {"field": field, "op": "icontains", "value": letters.upper()},
+              {"field": field, "op": "eq", "value": f"See [[Withheld/{name}]] today"},
+              {"field": field, "op": "in", "value": [f"Notes/Withheld/{name}.md today", "x"]}]
+    count = {"aggregates": {"n": {"op": "count"}}}
+    return [*({"where": where} for where in wheres), *({"where": where, **count} for where in wheres),
+            *({"where": where, "mode": "preview"} for where in wheres[:1]),
+            {"aggregates": {"n": {"op": "count", "where": wheres[1]}}}]
+
+
+def _flat_probes(letters: str, name: str) -> list[dict[str, Any]]:
+    column = "note"
+    return [{"filters": [{"column": column, "op": "contains", "value": letters}]},
+            {"filters": [{"column": column, "op": "eq", "value": f"See [[Withheld/{name}]] today"}]},
+            {"filters": [{"column": column, "op": "contains", "value": letters}], "aggregate": "count"}]
+
+
+def test_a_typed_filter_confirms_no_letter_of_a_hidden_name(noted):
+    guest = _external()
+    right, wrong = _typed_probes("quiet-o", "quiet-otter"), _typed_probes("quiet-x", "quiet-xtter")
+    absent = [_shown(_typed(noted, guest, **probe)) for probe in right]
+    assert absent == [_shown(_typed(noted, guest, **probe)) for probe in wrong]
+    _page(noted.root, "Withheld/quiet-otter.md")
+    assert [_shown(_typed(noted, guest, **probe)) for probe in right] == absent
+    assert [row["id"] for row in _typed(noted, OWNER, **right[0])["rows"]] == ["r1"]
+    marked = {"field": "note", "op": "startswith", "value": "See [una"}
+    assert [row["id"] for row in _typed(noted, guest, marked, select=["id"])["rows"]] == ["r1"]
+    plain = _typed(noted, guest, {"field": "note", "op": "contains", "value": "plain"}, select=["id"])
+    assert set(plain) == set(_typed(noted, OWNER, {"field": "note", "op": "contains", "value": "plain"}, select=["id"]))
+    assert [row["id"] for row in plain["rows"]] == ["r3"]
+
+
+def test_a_typed_sort_and_a_typed_group_read_the_marked_text(noted):
+    guest = _external()
+    order = {"select": ["id", "note"], "order_by": [{"field": "note", "direction": "asc", "nulls": "last"}]}
+    groups = {"group_by": [{"field": "note"}], "aggregates": {"n": {"op": "count"}}}
+    absent = [_shown(_typed(noted, guest, **query)) for query in (order, groups)]
+    _page(noted.root, "Withheld/quiet-otter.md")
+    assert [_shown(_typed(noted, guest, **query)) for query in (order, groups)] == absent
+    # "[" sorts after every capital and before every small letter, so the row's place follows the marker.
+    assert [row["id"] for row in absent[0]["rows"]] == ["r3", "r1", "r2"]
+    assert [row["id"] for row in _typed(noted, OWNER, **order)["rows"]] == ["r3", "r2", "r1"]
+    first = _typed(noted, guest, **order, page={"limit": 2})
+    rest = _typed(noted, guest, **order, page={"limit": 2, "after": first["next_cursor"]})
+    assert [row["id"] for row in (*first["rows"], *rest["rows"])] == ["r3", "r1", "r2"]
+    assert "quiet" not in str(absent)
+
+
+def test_a_flat_filter_and_a_flat_sort_read_the_marked_text(noted):
+    guest = _external()
+    right, wrong = _flat_probes("quiet-o", "quiet-otter"), _flat_probes("quiet-x", "quiet-xtter")
+    sort = {"sort_by": "note", "filters": [{"column": "id", "op": "contains", "value": "r"}]}
+    told = [_shown(_rows(noted, guest, **probe)) for probe in wrong]
+    assert [_total(_rows(noted, guest, **probe)) for probe in right] == [_total(_rows(noted, guest, **probe)) for probe in wrong]
+    order = [row["id"] for row in _rows(noted, guest, **sort)["rows"]]
+    _page(noted.root, "Withheld/quiet-otter.md")
+    for probe, before in zip(wrong, told, strict=True):
+        assert _shown(_rows(noted, guest, **probe)) == before
+    assert [_total(_rows(noted, guest, **probe)) for probe in right] == [0, 0, 0]
+    assert [row["id"] for row in _rows(noted, guest, **sort)["rows"]] == order == ["r3", "r1", "r2"]
+    assert [_total(_rows(noted, OWNER, **probe)) for probe in right] == [2, 1, 2]
+
+
+def test_a_timeline_reads_the_marked_text(noted):
+    guest = _external()
+
+    def spans(who, op, value, **query):
+        reply = _rows(noted, who, timeline={"field": "note", "value": {"op": op, "value": value}}, **query)
+        return [span["value"] for span in reply["spans"]]
+
+    for _ in range(2):  # The page is absent, then withheld.
+        for letter in "ox":
+            assert spans(guest, "startswith", f"See [[Withheld/quiet-{letter}") == []
+            by_row = [{"column": "note", "op": "contains", "value": f"quiet-{letter}"}]
+            assert spans(guest, "contains", " ", filters=by_row) == []
+        assert spans(guest, "startswith", "See [una") == ["See [unavailable] today"]
+        _page(noted.root, "Withheld/quiet-otter.md")
+    assert spans(OWNER, "startswith", "See [[Withheld/quiet-o") == [TEXTS["r1"]]
+
+
+def test_an_exact_title_that_names_a_hidden_page_finds_no_row(store):  # noqa: F811
+    with request_scope(OWNER):
+        titles.create(store, CID, "Archive")
+        titles.add(store, CID, "First", TEXTS["r1"])
+        titles.add(store, CID, "Second", TEXTS["r3"])
+    _page(store.root, "Withheld/quiet-otter.md")
+    write_scope(store.root, paths="Notes/Withheld/**")
+    write_rule(store.root, ceiling=0)
+    found = [len(titles.lookup(store, who=who, title=title)["matches"])
+             for who in (OWNER, _external()) for title in (TEXTS["r1"], TEXTS["r3"])]
+    assert found == [1, 1, 0, 1]
+    right, wrong = (_shown(titles.lookup(store, who=_external(), title=title))
+                    for title in (TEXTS["r1"], TEXTS["r1"].replace("otter", "xtter")))
+    assert right == wrong
+
+
+def _total(reply) -> int:
+    if reply.get("aggregate") is not None:
+        return reply["aggregate"]["count"]
+    return reply["total_matched"]

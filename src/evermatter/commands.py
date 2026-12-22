@@ -6558,6 +6558,7 @@ def op_query_data(
             date_to=date_to,
             date_column=date_column,
             authorize_path=partial(_authorize_dataset_path, vault_root),
+            by_view=egress_module.stored_values_by_view(vault_root),
         )
     except query_data_module.QueryDataError as e:
         # A folder may exist only to hold pages withheld from this caller, and a
@@ -9473,8 +9474,9 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
     """Return one window of a long Source's extracted text instead of its whole body.
 
     Only a page released in full is windowed, and only when the released body is the stored
-    one or that body without its origin carriers: positions count the stored text, and a
-    window never shows what the release withheld. The window is part of the page, not the
+    one, without its origin carriers and with its unanswered references marked where the caller
+    reads it so: positions count the stored text, and a window never shows what the release
+    withheld. The window is part of the page, not the
     page, so it carries no `content_hash` and cannot guard a write of the whole body.
     """
     from . import extraction_parts, transcript_passages
@@ -9518,7 +9520,11 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
         return result
     # The public reader and search both use CommonMark's physical line endings.
     served = markdown_lf(body)
-    if served != stored and served != provenance_module.withheld_prose(stored, owner_path=path):
+    hidden = egress_module.hidden_spans_by_view(vault_root)
+    whole = [stored, provenance_module.withheld_prose(stored, owner_path=path)]
+    if hidden is not None and served not in whole:  # The read has marked the references of this page already.
+        whole = [egress_module.redact_withheld_references(vault_root, text, by_view=True) for text in whole]
+    if served not in whole:
         if offset:
             raise ValueError("INVALID_OFFSET: this read releases the page only as a whole")
         return result
@@ -9530,6 +9536,8 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
             first,
             offset or 0,
             withhold=lambda text: egress_module.carrier_spans_for_caller(vault_root, text, owner_path=path),
+            hidden=hidden,
+            marker=egress_module.UNAVAILABLE_REFERENCE,
         )
     except ValueError as error:
         raise ValueError(f"INVALID_OFFSET: {error}") from error

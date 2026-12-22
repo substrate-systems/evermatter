@@ -282,8 +282,34 @@ class FilterPlan:
         default=None, compare=False, repr=False
     )
 
+    #: Set for a restricted caller (`egress.stored_values_by_view`): gives a stored value with the references marked
+    #: that this caller gets no answer for. A comparison then reads the marked value, never the stored one.
+    by_view: Callable[[list[Any]], list[Any]] | None = dataclasses.field(
+        default=None, compare=False, repr=False
+    )
+
     def to_dict(self) -> dict[str, Any]:
         return _node_to_dict(self.root) if self.root is not None else {}
+
+    def with_view(self, by_view: Callable[[list[Any]], list[Any]]) -> FilterPlan:
+        """The plan as a restricted caller's: its operands are marked too, since an index compares them with stored text."""
+        def read(operand: Any) -> Any:
+            if isinstance(operand, tuple):
+                return tuple(read(item) for item in operand)
+            if isinstance(operand, TypedScalar) and isinstance(operand.value, str):
+                return dataclasses.replace(operand, value=by_view([operand.value])[0])
+            return operand
+
+        def visit(node: FilterNode) -> FilterNode:
+            if isinstance(node, Predicate):
+                if node.field.name in _MEMBERSHIP_FIELDS:
+                    return node
+                return dataclasses.replace(node, operators=tuple((op, read(operand)) for op, operand in node.operators))
+            if isinstance(node, Not):
+                return Not(visit(node.child))
+            return dataclasses.replace(node, children=tuple(visit(child) for child in node.children))
+
+        return dataclasses.replace(self, root=None if self.root is None else visit(self.root), by_view=by_view)
 
     def with_dimensions(
         self, source: DimensionSource, *, index_expressions: Mapping[str, FilterNode] | None = None,
@@ -458,7 +484,8 @@ def evaluate_filter(
         page = _as_caller_sees(page, plan.position_withheld)
     return (
         _evaluate_node(
-            plan.root, page=page, unit=unit, instance=plan.unit_instance, dimensions=plan.dimensions
+            plan.root, page=page, unit=unit, instance=plan.unit_instance, dimensions=plan.dimensions,
+            by_view=plan.by_view,
         )
         is True
     )
@@ -2532,6 +2559,7 @@ def _evaluate_node(
     unit: Mapping[str, Any] | None,
     instance: str,
     dimensions: DimensionSource | None,
+    by_view: Callable[[list[Any]], list[Any]] | None = None,
 ) -> bool | None:
     if isinstance(node, Predicate):
         if node.field.namespace == "unit" and unit is None:
@@ -2555,13 +2583,15 @@ def _evaluate_node(
                 elif matched == (operator == "$ne"):
                     return False
             return result
+        if by_view is not None:
+            runtime = by_view([runtime])[0]
         several = unit.get(_CATEGORY_SETS.get(node.field.name, ""), ()) if unit is not None else ()
         if len(several) > 1:
             return all(_any_category(node.field, several, unit, instance, op, arg) for op, arg in node.operators)
         return all(_evaluate_operator(node.field, runtime, op, arg) for op, arg in node.operators)
     if isinstance(node, AllOf):
         values = [
-            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions)
+            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions, by_view=by_view)
             for child in node.children
         ]
         if False in values:
@@ -2569,14 +2599,14 @@ def _evaluate_node(
         return None if None in values else True
     if isinstance(node, AnyOf):
         values = [
-            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions)
+            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions, by_view=by_view)
             for child in node.children
         ]
         if True in values:
             return True
         return None if None in values else False
     value = _evaluate_node(
-        node.child, page=page, unit=unit, instance=instance, dimensions=dimensions
+        node.child, page=page, unit=unit, instance=instance, dimensions=dimensions, by_view=by_view
     )
     return None if value is None else not value
 

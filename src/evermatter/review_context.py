@@ -381,9 +381,8 @@ def _prose_page(
     else:
         frontmatter, body, _ = vault.parse_frontmatter(source)
     served = media_readings.served_body(body, frontmatter)
-    if served is None:
-        return replace(parsed, frontmatter=frontmatter, body=body), None
-    return replace(parsed, frontmatter=frontmatter, body=served), media_readings.LEFT_OUT
+    shown = egress.text_by_view(vault_root, body if served is None else served)
+    return replace(parsed, frontmatter=frontmatter, body=shown), None if served is None else media_readings.LEFT_OUT
 
 
 def _related_section(

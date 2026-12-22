@@ -562,8 +562,12 @@ def query_data(
     date_to: str | None = None,
     date_column: str | None = None,
     authorize_path: Callable[[str], bool] | None = None,
+    by_view: Callable[[list[Any]], list[Any]] | None = None,
 ) -> QueryDataResult:
-    """Query a CSV/JSON data file under the vault. See module docstring."""
+    """Query a CSV/JSON data file under the vault. See module docstring.
+
+    `by_view` reads the values as a restricted caller does, before any filter, sort or aggregate sees them.
+    """
     try:
         resolution = resolve_under_vault(vault_root, path, return_details=True)
     except VaultPathError as e:
@@ -592,6 +596,9 @@ def query_data(
     fmt, rows, cols, warnings = load_generic_rows(
         vault_root, rel, abs_path.suffix, record_path, provenance=provenance
     )
+    if by_view is not None:
+        # A column whose name changes is left out, as the row reader leaves out such a key.
+        rows, cols = by_view(rows), [name for name, read in zip(cols, by_view(cols), strict=True) if name == read]
     return evaluate_rows(
         rows,
         path=rel,
