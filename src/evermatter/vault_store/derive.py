@@ -331,7 +331,7 @@ def derive_paths(
 
 def rederive_pages(
     tx: Connection, root: Path, rels: list[str], *, include_relationships: bool = True,
-    before: tuple | None = None,
+    include_lineage: bool = True, before: tuple | None = None,
     catalogue: tuple[dict[str, str | None], vault.WikilinkResolver] | None = None,
 ) -> ResolverDelta:
     """Derive the rows of the stored pages at ``rels`` again from their own bytes.
@@ -347,10 +347,14 @@ def rederive_pages(
     ``catalogue`` is the delta's catalogue of an earlier derivation in the same transaction and at the
     same ``before``. A batch that derives its pages in pieces gives each piece the one the piece before
     it left, which the resident catalogue cannot hold before the batch commits.
+
+    ``include_lineage=False`` leaves sensitivity lineage as it is, for a caller that derives it later
+    over every page. The lineage step also queues a scope-set row for each page whose classes it moves.
     """
     return _Derivation(
         tx, Path(root), written=[], removed=[], refreshed=list(rels), existing=frozenset(rels),
-        include_relationships=include_relationships, before=before, catalogue=catalogue,
+        include_relationships=include_relationships, include_lineage=include_lineage, before=before,
+        catalogue=catalogue,
     ).run()
 
 
@@ -397,6 +401,7 @@ class _Derivation:
         dependency_revisions: Mapping[str, int] | None = None,
         dependency_limit: int = 32,
         include_relationships: bool = True,
+        include_lineage: bool = True,
         name_walk_step: bool = True,
         give_way: Callable[[], None] | None = None,
     ) -> None:
@@ -423,6 +428,7 @@ class _Derivation:
             "store_relationships", "graph_dependency_pass",
         } <= self.projections
         self.links = "inbound_links" in self.projections
+        self.lineage = include_lineage
         self.unit_links = "graph_unit_links" in self.projections
         self.unit_categories = epistemic_graph.UNIT_CATEGORIES in self.projections
         self.unit_aliases = "store_unit_aliases" in self.projections
@@ -476,7 +482,7 @@ class _Derivation:
     def _write_lineage(self) -> None:
         """The page step: each page's lineage, after the graph rows whose relations it reads."""
         paths = [*self.written, *self.refreshed, *self.removed]
-        if not paths:
+        if not paths or not self.lineage:
             return
 
         def source(rel: str) -> bytes | None:
