@@ -314,8 +314,8 @@ def test_an_upload_names_its_title_and_domain_so_the_arrival_titles_and_files_th
 
 def test_an_upload_whose_domain_is_close_to_a_registered_one_says_so_in_the_call_s_reply(upload_env):  # noqa: F811
     # Failure caught: only the file's arrival named the registered key, in a reply that the agent does not see.
-    reply = _save_evidence(upload_env, upload={"path": "/data/receipt.png"}, domain="purchase")
-    assert any("purchases" in warning for warning in reply["warnings"]), reply
+    reply = _save_evidence(upload_env, upload={"path": "/data/receipt.png"}, domain="photograph")
+    assert any("photography" in warning for warning in reply["warnings"]), reply
 
 
 def test_an_upload_with_an_unusable_domain_is_refused_before_a_claim_is_issued(upload_env):  # noqa: F811
