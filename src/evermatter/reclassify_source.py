@@ -445,7 +445,9 @@ def _topic_change(
     removed: list[str] = []
     if recorded is not None and _domain_topic_is_ours(front, recorded):
         removed = [topic for topic in topics if names(topic, recorded)]
-    added = [] if any(names(topic, domain) for topic in topics) else [domain]
+    # Only a topic that stays can stand for the new domain: a retired key names its replacement.
+    stays = [topic for topic in topics if topic not in removed]
+    added = [] if any(names(topic, domain) for topic in stays) else [domain]
     return {"added": added, "removed": removed}
 
 

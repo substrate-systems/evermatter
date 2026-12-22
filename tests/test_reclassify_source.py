@@ -1401,6 +1401,43 @@ def test_a_correction_reads_an_old_or_blank_classification(
     assert _front(vault, result.new_path)["topics"] == corrected
 
 
+_TRIPS = {"label": "Trips", "path_label": "Trips"}
+
+
+@pytest.mark.parametrize("correction", [{"domain": "travel"}, {"source_kind": "article"}])
+@pytest.mark.parametrize("merged", [False, True], ids=["retired", "merged"])
+def test_a_correction_to_the_replacement_of_an_old_domain_keeps_a_topic(
+    vault: Path, source_schema: schema_module.SourceSchema, merged: bool,
+    correction: dict[str, str],
+) -> None:
+    """Defect: the old key names the new one, so it stood for the new topic and then was removed."""
+    registry = vault / KB / "_Schema" / "source-taxonomy.yaml"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+
+    def register(**domains: dict[str, object]) -> None:
+        taxonomy = {"schema_version": 1, "domains": domains}
+        registry.write_text(yaml.safe_dump(taxonomy), encoding="utf-8")
+
+    travel = {"label": "Travel", "path_label": "Travel"}
+    register(trips=_TRIPS, travel=travel)
+    captured = _capture(
+        vault, source_schema, title="Kelp survey", source_type="research-report", domain="trips",
+    )
+    if merged:
+        register(travel={**travel, "aliases": ["trips"]})
+    else:
+        register(trips={**_TRIPS, "status": "deprecated", "replaced_by": "travel"}, travel=travel)
+
+    path = rc.reclassify(
+        vault, path=captured.path, reason="the right one", today=TODAY, **correction,
+    ).new_path
+
+    front = _front(vault, path)
+    assert (front["domain"], front["topics"]) == ("travel", ["travel"])
+    undone = rc.revert(vault, path=path, reason="undo", today=TODAY)
+    assert _front(vault, undone.new_path)["topics"] == ["trips"]
+
+
 def test_a_history_entry_with_malformed_topics_refuses_the_undo(
     vault: Path, source_schema: schema_module.SourceSchema,
 ) -> None:

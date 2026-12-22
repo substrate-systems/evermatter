@@ -4575,6 +4575,9 @@ class IdempotencyStore:
                 if held is not None:
                     return held
                 # One replacement: a terminal that a replacement meets again answers as unknown below.
+                from . import write_intake
+
+                write_intake.note_resend()  # the first send may have landed, so its rule may be in the reading
                 replace_unknown = True
                 continue
             if disposition == "pending":
