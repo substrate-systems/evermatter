@@ -4258,7 +4258,7 @@ class Acceptance(Rehearsal):
                     sample: dict[str, Any] = {"page_bytes": control["bytes"]}
                     controls.append(sample)
                     answer = await self.measured_write(
-                        client, control, f"ordinary-{i}", "files.create", arguments, sample,
+                        client, control, f"{label}-ordinary-{i}", "files.create", arguments, sample,
                     )
                     if not is_committed(answer) or "vector_interval" not in sample:
                         sample["code"] = refusal_code(answer)
