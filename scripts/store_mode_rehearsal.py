@@ -2291,6 +2291,22 @@ count, findings = vault_backup.stage_state(Path(sys.argv[1]), Path(json.loads(sy
 print(json.dumps({"files": count, "findings": findings}))
 """
 
+#: A backup stages the state before it reads the files, so the receipt anchor can lag the receipt files.
+#: Every answer that needs a disclosure receipt then refuses until the owner's reconcile moves the anchor.
+_RECEIPTS_CHILD = _BOUND_COPY + """
+import json, sys
+from pathlib import Path
+from evermatter.governance import receipts
+from evermatter.governance.principal import library_scope
+root = Path(sys.argv[1])
+with library_scope():
+    before = [issue["code"] for issue in receipts.verify_chain(root)["issues"]]
+    if before:
+        receipts.reconcile(root)
+    after = [issue["code"] for issue in receipts.verify_chain(root)["issues"]]
+print(json.dumps({"before": before, "after": after}))
+"""
+
 #: Pages that recall reaches, with a title to search for: the read cases and the recovery page.
 _SAMPLE_CHILD = _BOUND_COPY + """
 import json, random, sqlite3, sys
@@ -3780,6 +3796,18 @@ class Acceptance(Rehearsal):
                 "eligible": sample["eligible"],
                 "embeddable_pages": self.report["vectors_at_start"]["embeddable_pages"],
             }
+        with self.step("reconcile the receipts that the backup left behind", fatal=True) as entry:
+            entry["detail"] = self.report["receipts"] = rig.child(_RECEIPTS_CHILD)
+            if entry["detail"]["after"]:
+                raise RuntimeError("the receipt chain still has issues after the reconcile")
+        with self.step("the copy owes no rebuild of its derived rows", fatal=True) as entry:
+            # A store of an older parser or owner schema is re-derived for hours. Every search then says
+            # that it may be incomplete and a rollback refuses, so the run could time nothing.
+            status = rig.store_json("status")
+            entry["detail"] = {key: status.get(key) for key in (
+                "registry", "registry_revision", "registry_target_revision", "parser_version", "required_parser_version")}
+            if status.get("registry") != "current":
+                raise RuntimeError("the copy still owes a rebuild: restore a backup that this release wrote")
         if args.embeddings:
             if args.embed_model:
                 with self.step("fill the vectors offline", fatal=True) as entry:
@@ -3808,6 +3836,8 @@ class Acceptance(Rehearsal):
         with self.step("store mode: read timings", fatal=True) as entry:
             store_reads = self.report["reads_store"] = await self.read_timings("store-reads")
             entry["detail"] = store_reads["cells"]
+            if store_reads["refused"] or not store_reads["searches_that_found_their_page"]:
+                raise RuntimeError("the read timings hold refused calls or no usable search")
         with self.step("rollback --dry-run") as entry:
             entry["detail"] = rig.store_json("rollback", "--dry-run")
         with self.step("rollback --apply --export-to", fatal=True) as entry:
