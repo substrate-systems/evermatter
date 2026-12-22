@@ -1181,15 +1181,21 @@ def commit(
         if layout_transfer is not None:
             from . import relayout_rows
 
-            # Read before the rekey: the rows are found under the paths that they have now.
-            related = relayout_rows.stored_relationship_sources(tx)
-            relayout_rows.rekey(tx, layout_transfer.paths, layout_transfer.destination)
+            relayout_rows.rekey(
+                tx, layout_transfer.paths, layout_transfer.source, layout_transfer.destination,
+            )
             page_paths = (
                 *(put.rel for put in change.puts), *(delete.rel for delete in change.deletes),
                 *(move.dst for move in change.moves if move.body is not None),
-                *(layout_transfer.paths.get(path, path) for path in related),
+                *relayout_rows.stored_relationship_sources(tx),
             )
         _enqueue(tx, audit.intents, revision, now)
+        if layout_transfer is not None:
+            # A page that stays still names a moved one in its relationships block. It is queued here, so the
+            # projection that the relayout drains writes it; the derivation queue below asks for none.
+            relationships.reproject_moved(
+                tx, tuple(move.dst for move in change.moves), revision=revision, at=now,
+            )
         _enqueue_folders(tx, change.vacated_folders, revision, now)
         # An original's rows, and those of the path that a move of one vacates, draw on the floor.
         metered = frozenset((
@@ -1199,8 +1205,10 @@ def commit(
         derivation.enqueue(
             tx, list(dict.fromkeys((*page_paths, *relationship_paths))),
             [*change.refresh, *collection_refresh], revision, now, metered,
+            # A relayout moves each link's source and target together and rekeys their rows, so its moves derive
+            # no linking page again.
             moved=frozenset((
-                *(move.dst for move in change.moves),
+                *(move.dst for move in change.moves if layout_transfer is None),
                 *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
             )),
         )

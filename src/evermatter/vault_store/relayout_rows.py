@@ -18,26 +18,30 @@ from .. import (
 )
 from ..cli_ops import OpError
 from ..kbdir import Managed
-from . import name_mention_pass
+from . import name_mention_pass, sensitivity_lineage
 
 
-def rekey(conn: Connection, paths: Mapping[str, str], destination: Managed) -> None:
+def rekey(conn: Connection, paths: Mapping[str, str], source: Managed, destination: Managed) -> None:
     """Move all declared path-bearing projections inside the canonical relayout commit."""
     with path_map(conn, paths):
         generations = rekey_catalogue(conn)
         rekey_graph(conn, generations, destination)
         rekey_admission(conn)
         _update_path(conn, "store_derivation_queue", "path")
+    sensitivity_lineage.move_pages(conn, paths, source=source, destination=destination)
 
 
 def stored_relationship_sources(conn: Connection) -> list[str]:
-    """The pages whose graph rows project a stored relationship.
+    """The pages that state a stored relationship, at the paths that the store's own rows give them now.
 
-    Such a row names its target's path and both pages' references inside it, which only its source's derivation
-    writes, so a relayout derives these pages again.
+    A relationship's graph row names its target's path and both pages' references inside it, which only its
+    source's derivation writes, so a relayout derives these pages again. The relationships are read, not the graph
+    rows: a row can be absent, when its unit is lost, or keyed otherwise by an earlier relayout.
     """
     return [path for (path,) in conn.execute(
-        "SELECT DISTINCT source_path FROM graph_edges WHERE edge_key >= 'stored:' AND edge_key < 'stored;'"
+        "SELECT DISTINCT u.parent_path FROM store_relationships r "
+        "JOIN store_unit_ids u ON u.id = r.source_unit_id JOIN store_pages p ON p.path = u.parent_path "
+        "WHERE r.retired_revision IS NULL"
     )]
 
 
@@ -294,8 +298,10 @@ def _rekey_edges(conn: Connection, generations: Mapping[str, str], paths: Mappin
                     if target in paths:
                         internal["target_path"] = paths[target]
                 evidence = json.dumps(document, ensure_ascii=False, sort_keys=True)
-            # A stored relationship's edge is keyed by the relationship, not by its ends.
-            key = old_key if old_key.startswith("stored:") else epistemic_graph._edge_key(src, dst, relation, origin, path, anchor)
+            key = (
+                old_key if old_key.startswith(epistemic_graph.STORED_EDGE_PREFIX)
+                else epistemic_graph._edge_key(src, dst, relation, origin, path, anchor)
+            )
             yield old_key, key, path, src, dst, page, metadata, evidence
 
     conn.executemany("INSERT INTO relayout_edges VALUES (?, ?, ?, ?, ?, ?, ?, ?)", updates())

@@ -32,6 +32,7 @@ from relayout_fixture import (
 from test_collection_store_migration import vault_bytes
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_relayout_plan import PART_PAGE
+from test_sensitivity_lineage import withheld_from_external
 from test_vault_store_migration import (  # noqa: F401
     ALPHA,
     BETA,
@@ -71,8 +72,11 @@ from evermatter.vault_store import (
     ownership,
     projector,
     read,
+    rederive,
     relationship_files,
     relationships,
+    sensitivity_lineage,
+    unit_anchors,
     write,
 )
 
@@ -1226,31 +1230,44 @@ def _relate_observations(root: Path, variant: str) -> None:
         restrict_external(root, 'sensitivity: ["health"]')
     build_indexes(root)
     assert migrate_apply(root) == 0
+    _settle_in_store(root, relationships.Change(actor="owner", identities=tuple(identities), added=tuple(added)))
 
-    def relate(_session, _token, owner):
+
+def _settle_in_store(root: Path, change: relationships.Change | None = None) -> None:
+    """Commit `change` to the store-mode vault at `root` as its owner, and finish the store thread's work."""
+
+    def settle(_session, _token, owner):
         settle_generated_collection(root, owner)
-        write.commit(owner, write.StoreChange(
-            write.Origin.GOVERNED, "Connect the observations.",
-            relationship_change=relationships.Change(actor="owner", identities=tuple(identities), added=tuple(added)),
-        ))
+        if change is not None:
+            write.commit(owner, write.StoreChange(
+                write.Origin.GOVERNED, "Connect the observations.", relationship_change=change,
+            ))
         assert not projector.drain(root, owner)
         assert not derivation.drain(root, owner).failed
+        while sensitivity_lineage.settle(root, owner) == rederive.ADVANCED:
+            pass
         return {"status": "ready"}
 
     with library_scope():
-        assert admission.store_mode_route(root, "relayout", relate)["status"] == "ready"
+        assert admission.store_mode_route(root, "relayout", settle)["status"] == "ready"
 
 
-def _relayout_flags(root: Path, tmp_path: Path, capsys) -> list[str]:
-    """Apply a relayout of `root`, approving the plan's repoints of append-only pages, and return the CLI flags."""
-    backup = tmp_path / "before relationships.sqlite3"
+def _backed_up(root: Path, backup: Path) -> list[str]:
+    """Back the store up to `backup` and return the relayout flags that name it."""
     with read.snapshot(root) as snapshot, closing(sqlite3.connect(backup)) as saved:
         snapshot.connection.backup(saved)
+    return ["store-mode", "relayout", "--vault", str(root), "--backup", str(backup)]
+
+
+def _relayout_flags(root: Path, tmp_path: Path, capsys, *, revert: bool = False) -> list[str]:
+    """Apply a relayout of `root`, or revert it, approving the plan's repoints of append-only pages, and return
+    the CLI flags."""
+    flags = _backed_up(root, tmp_path / ("before revert.sqlite3" if revert else "before relationships.sqlite3"))
     capsys.readouterr()
-    digest = planned(capsys, root).get("preview_digest")
-    flags = ["store-mode", "relayout", "--vault", str(root), "--backup", str(backup)]
+    digest = (planned_back if revert else planned)(capsys, root).get("preview_digest")
     approval = ["--preview-digest", digest] if digest else []
-    assert cli.main([*flags, "--apply", "--why", "Move the generated vault", *approval]) == 0, capsys.readouterr().err
+    action = ["--revert" if revert else "--apply", "--why", "Move the generated vault"]
+    assert cli.main([*flags, *action, *approval]) == 0, capsys.readouterr().err
     capsys.readouterr()
     return flags
 
@@ -1308,6 +1325,221 @@ def test_the_relayout_verify_of_block_pages_still_refuses_a_wrong_row(
     flags = _relayout_flags(vault, tmp_path, capsys)
     with connection.open_writer(store_path(vault), lease_check=lambda: True) as handle, handle.transaction() as tx:
         assert tx.execute(damage).rowcount == 1
+
+    assert cli.main([*flags, "--verify"]) == 1
+    error = capsys.readouterr().err
+    assert refusal in error, error
+
+
+GAMMA = f"{KB}/Notes/Gamma.md"
+
+
+def _moved(path: str) -> str:
+    """Where the relayout puts a page below `Notes/` of the generated vault."""
+    return path.removeprefix(f"{KB}/").removeprefix("Notes/")
+
+
+def _alias_landings(root: Path) -> set[tuple[str, str]]:
+    with closing(connection.open_reader(store_path(root), governed=False)) as store:
+        return set(store.execute(
+            "SELECT source_path, json_extract(metadata, '$.alias_anchor') FROM graph_edges "
+            "WHERE json_extract(metadata, '$.alias_anchor') IS NOT NULL"
+        ).fetchall())
+
+
+def _relate_three_pages(root: Path, variant: str) -> None:
+    """Alpha, Beta and Gamma in a store-mode vault, with the stored relationships that `variant` names.
+
+    "chain" runs from Alpha through Beta to Gamma and names Gamma once more as a whole page. "lost" gives Gamma
+    one relationship, whose target unit its page does not hold. "alias" gives Beta an identity, an earlier
+    reference to its unit, and a link from Alpha through that reference.
+    """
+    beta_id = memory_refs.new_id() if variant == "alias" else None
+    beta = (root / BETA).read_text() + "\n- [rule] Light the lamp. ^lamp\n"
+    if beta_id is not None:
+        beta, _ = memory_refs.add_id_to_markdown(beta, beta_id)
+    link = "\nSee [[Beta#^old-lamp]].\n" if variant == "alias" else ""
+    (root / ALPHA).write_text((root / ALPHA).read_text() + link + "\n- [rule] Check the tide. ^tide\n")
+    (root / BETA).write_text(beta)
+    (root / GAMMA).write_text("---\ntitle: Gamma\ntype: note\n---\n# Gamma\n\n- [rule] Ring the bell. ^bell\n")
+    beta_ref = memory_refs.memory_ref(beta_id) if beta_id is not None else None
+    identities = [
+        relationships.UnitIdentity("tide-id", ALPHA, "tide"),
+        relationships.UnitIdentity("lamp-id", BETA, "lamp", beta_ref),
+        relationships.UnitIdentity("bell-id", GAMMA, "bell"),
+    ]
+    added = [relationships.Relationship("link-id", "tide-id", "supports", "lamp-id")]
+    aliases = ()
+    if variant == "chain":
+        added += [
+            relationships.Relationship("next-id", "lamp-id", "supports", "bell-id"),
+            relationships.Relationship("page-link", "tide-id", "refines", target_page_path=GAMMA),
+        ]
+    elif variant == "lost":
+        identities.append(relationships.UnitIdentity("gone-id", BETA, "gone"))
+        added.append(relationships.Relationship("gone-link", "bell-id", "supports", "gone-id"))
+    else:
+        aliases = (unit_anchors.AliasRebinding(f"{beta_ref}#old-lamp", before=None, after="lamp-id"),)
+    build_indexes(root)
+    assert migrate_apply(root) == 0
+    _settle_in_store(root, relationships.Change(
+        actor="owner", identities=tuple(identities), added=tuple(added), aliases=aliases,
+    ))
+
+
+@pytest.mark.timeout(230)
+@pytest.mark.parametrize(("variant", "expected"), [
+    ("chain", [("link-id", ALPHA, BETA), ("next-id", BETA, GAMMA), ("page-link", ALPHA, GAMMA)]),
+    ("lost", [("link-id", ALPHA, BETA)]),
+    ("alias", [("link-id", ALPHA, BETA)]),
+], ids=["a chain and a page target", "a lost target unit", "a unit alias"])
+def test_a_relayout_and_its_revert_keep_stored_relationships(
+    vault, tmp_path, monkeypatch, capsys, variant, expected,  # noqa: F811
+):
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    _relate_three_pages(vault, variant)
+    nested = [(f"stored:{link}", source, target) for link, source, target in expected]
+    through_alias = {(ALPHA, "lamp")} if variant == "alias" else set()
+    assert _stored_edges(vault) == nested
+    assert _alias_landings(vault) == through_alias
+    answered = _supporting(vault)
+
+    flags = _relayout_flags(vault, tmp_path, capsys)
+
+    assert _stored_edges(vault) == [(key, _moved(source), _moved(target)) for key, source, target in nested]
+    assert _alias_landings(vault) == {(_moved(source), anchor) for source, anchor in through_alias}
+    assert _supporting(vault) == sorted(_moved(path) for path in answered)
+    assert cli.main([*flags, "--verify"]) == 0, capsys.readouterr().err
+    capsys.readouterr()
+
+    back = _relayout_flags(vault, tmp_path, capsys, revert=True)
+
+    assert _stored_edges(vault) == nested
+    assert _supporting(vault) == answered
+    assert cli.main([*back, "--verify"]) == 0, capsys.readouterr().err
+    assert json.loads(capsys.readouterr().out)["status"] == "verified"
+
+
+@pytest.mark.timeout(140)
+def test_a_relayout_heals_relationship_rows_that_an_earlier_relayout_rekeyed(
+    vault, tmp_path, monkeypatch, capsys,  # noqa: F811
+):
+    """An earlier relayout keyed a stored relationship's row by its ends and could leave its former target in it."""
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    _relate_observations(vault, "plain")
+    with connection.open_writer(store_path(vault), lease_check=lambda: True) as handle, handle.transaction() as tx:
+        assert tx.execute(
+            "UPDATE graph_edges SET edge_key = 'rekeyed-by-ends', "
+            "metadata = json_set(metadata, '$.bound_target_path', 'Gone.md') WHERE edge_key = 'stored:link-id'"
+        ).rowcount == 1
+
+    flags = _relayout_flags(vault, tmp_path, capsys)
+
+    assert _stored_edges(vault) == [("stored:link-id", "Alpha.md", "Beta.md")]
+    assert _supporting(vault) == ["Alpha.md", "Beta.md"]
+    assert cli.main([*flags, "--verify"]) == 0, capsys.readouterr().err
+
+
+SUMMARY = f"{KB}/Notes/Insights/Summary.md"
+SCAN = f"{KB}/Notes/Insights/Scan.md"
+MOVED_SUMMARY, MOVED_SCAN = "Insights/Summary.md", "Insights/Scan.md"
+
+
+def _cite_a_classed_page(root: Path, variant: str) -> None:
+    """A store-mode vault in which a page inherits a class from another one, and no scope selects a class yet.
+
+    The page cites it through a stored relationship or, in "link", through a frontmatter link that the relayout
+    rewrites.
+    """
+    (root / SCAN).parent.mkdir(parents=True, exist_ok=True)
+    (root / SCAN).write_text(
+        "---\ntitle: Scan\ntype: insight\nsensitivity: [health]\n---\n# Scan\n\n- [rule] Read it. ^read\n"
+    )
+    sources = f'sources: ["[[{SCAN.removesuffix(".md")}]]"]\n' if variant == "link" else ""
+    (root / SUMMARY).write_text(
+        f"---\ntitle: Summary\ntype: insight\n{sources}---\n# Summary\n\n- [rule] Keep it. ^keep\n"
+    )
+    build_indexes(root)
+    assert migrate_apply(root) == 0
+    change = None
+    if variant == "relationship":
+        change = relationships.Change(
+            actor="owner",
+            identities=(
+                relationships.UnitIdentity("keep-id", SUMMARY, "keep"),
+                relationships.UnitIdentity("read-id", SCAN, "read"),
+            ),
+            added=(relationships.Relationship("derived-link", "keep-id", "derived_from", "read-id"),),
+        )
+    _settle_in_store(root, change)
+
+
+def _stopped_after_the_commit(root: Path, tmp_path: Path, capsys) -> list[str]:
+    """Commit a relayout of `root` and stop before its projection and derivation, as a killed owner does. Return
+    the CLI flags that resume it, once the dead owner's lease has expired."""
+    backup = tmp_path / "before the stop.sqlite3"
+    flags = _backed_up(root, backup)
+    capsys.readouterr()
+    digest = planned(capsys, root).get("preview_digest")
+
+    def interrupt(_session, _token, owner):
+        store_change.land(owner, plan(root), backup, reason="Move the generated vault", preview_digest=digest)
+        return {"status": "interrupted"}
+
+    with library_scope():
+        assert admission.store_mode_route(root, "relayout", interrupt)["lease_reason"] == "RELAYOUT_HANDOFF_PENDING"
+    client = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
+    _until(lambda: (client.status().expires_at or 0) < time.time(), seconds=30)
+    capsys.readouterr()
+    return flags
+
+
+@pytest.mark.timeout(230)
+@pytest.mark.parametrize(("variant", "stop"), [
+    ("relationship", False), ("link", False), ("relationship", True),
+], ids=["a stored relationship", "a rewritten link", "a stop after the commit"])
+def test_a_relayout_moves_a_pages_inherited_class_with_it(
+    vault, tmp_path, monkeypatch, capsys, variant, stop,  # noqa: F811
+):
+    """Defect: a relayout left the lineage under the old paths, so a class scope added later did not reach the page
+    that had inherited the class."""
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    _cite_a_classed_page(vault, variant)
+    assert sensitivity_lineage.page_classes(vault, SUMMARY) == ("health",)
+
+    if stop:
+        monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
+        flags = _stopped_after_the_commit(vault, tmp_path, capsys)
+        with closing(connection.open_reader(store_path(vault), governed=False)) as store:
+            owed = {key for (key,) in store.execute("SELECT key FROM sensitivity_owed")}
+        assert {MOVED_SUMMARY, MOVED_SCAN} <= owed
+        assert cli.main([*flags, "--apply", "--why", "Move the generated vault"]) == 0, capsys.readouterr().err
+        capsys.readouterr()
+    else:
+        flags = _relayout_flags(vault, tmp_path, capsys)
+
+    assert b"Notes/Insights/Scan" not in (vault / MOVED_SUMMARY).read_bytes()
+    assert sensitivity_lineage.page_classes(vault, MOVED_SUMMARY) == ("health",)
+    assert cli.main([*flags, "--verify"]) == 0, capsys.readouterr().err
+    restrict_external(vault, 'sensitivity: ["health"]')
+    assert withheld_from_external(vault, [MOVED_SUMMARY, MOVED_SCAN]) == {MOVED_SUMMARY, MOVED_SCAN}
+
+
+@pytest.mark.timeout(140)
+@pytest.mark.parametrize(("refusal", "damage"), [
+    ('"table":"sensitivity_support"',
+     "DELETE FROM sensitivity_support WHERE item_id IN "
+     "(SELECT item_id FROM sensitivity_items WHERE key = 'Insights/Summary.md')"),
+    ('"table":"sensitivity_items"', "INSERT INTO sensitivity_owed(key) VALUES ('Insights/Summary.md')"),
+], ids=["a lost class", "a page whose lineage is owed"])
+def test_the_relayout_verify_refuses_lineage_that_it_cannot_prove(
+    vault, tmp_path, monkeypatch, capsys, refusal, damage,  # noqa: F811
+):
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    _cite_a_classed_page(vault, "relationship")
+    flags = _relayout_flags(vault, tmp_path, capsys)
+    with connection.open_writer(store_path(vault), lease_check=lambda: True) as handle, handle.transaction() as tx:
+        assert tx.execute(damage).rowcount > 0
 
     assert cli.main([*flags, "--verify"]) == 1
     error = capsys.readouterr().err

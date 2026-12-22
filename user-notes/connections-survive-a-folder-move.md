@@ -1,4 +1,4 @@
 ---
 title: Connections survive a folder move
 ---
-Asking which pages support others still finds them after the folders of a vault are rearranged, where before it found nothing until those pages were saved again.
+Rearranging the folders of a vault now keeps which pages support others and which pages are marked sensitive through them, where before both could be lost.

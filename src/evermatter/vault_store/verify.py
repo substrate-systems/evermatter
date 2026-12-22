@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from collections.abc import Collection, Mapping
+from collections.abc import Collection
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,8 +37,14 @@ class Difference:
         return f"{self.table}: {self.rows} row(s) differ, e.g. {', '.join(self.keys)}"
 
 
-def derive_expected(vault_root: Path, path: Path) -> None:
-    """Derive the lexical, graph, reference and inbound-link rows from the files with the owners' own builders into a new database."""
+_REDERIVE_PAGES = 200
+
+
+def derive_expected(vault_root: Path, path: Path, *, scopes: bool = True) -> None:
+    """Derive the lexical, graph, reference and inbound-link rows from the files with the owners' own builders into a new database.
+
+    ``scopes=False`` leaves the scope rows to a ``rederive_expected`` for a store that serves, which derives them.
+    """
     conn = sqlite3.connect(path, isolation_level=None)
     try:
         conn.execute("BEGIN")
@@ -55,14 +61,15 @@ def derive_expected(vault_root: Path, path: Path) -> None:
         memory_refs.derive_identities(vault_root, conn)
         vault.derive_inbound_rows(vault_root, conn)
         page_admission.derive_files(vault_root, conn)
-        scope_sets.derive_files(vault_root, conn)
+        if scopes:
+            scope_sets.derive_files(vault_root, conn)
         conn.execute("COMMIT")
     finally:
         conn.close()
 
 
 def rederive_expected(
-    vault_root: Path, path: Path, store_file: Path, rels: list[str], *, stored_bytes: Mapping[str, bytes] | None = None,
+    vault_root: Path, path: Path, store_file: Path, rels: list[str], *, serving: bool = False,
 ) -> None:
     """Derive the rows of the pages at ``rels`` in a ``derive_expected`` database again, from the pages that the
     store at ``store_file`` holds.
@@ -70,9 +77,10 @@ def rederive_expected(
     A projected file can carry the managed relationships block, which no row of the store is derived from. The
     caller has established that each of these files, without its block, is the page that the store holds.
 
-    ``stored_bytes`` maps each page of ``rels`` to those bytes and is for a comparison with a store that serves.
-    Such a store also holds what the pages alone do not give: the graph rows of its stored relationships, and
-    scope rows that read its sensitivity lineage. Both are derived here as well.
+    ``serving`` is for a comparison with a store that serves. Such a store also holds what the pages alone do not
+    give: the graph rows of its stored relationships and of links that a unit alias lands, and scope rows that read
+    its sensitivity lineage. All are derived here as well, and the caller holds the request snapshot that the
+    lineage is read in.
     """
     from . import derive
 
@@ -80,26 +88,35 @@ def rederive_expected(
         conn.execute("ATTACH DATABASE ? AS canonical", (store_file.resolve().as_uri() + "?mode=ro",))
         conn.execute("CREATE TEMP VIEW store_pages AS SELECT * FROM canonical.store_pages")
         conn.execute("BEGIN")
-        copied = _copy_relationships(conn) if stored_bytes is not None else ()
-        # Only the store holds the lineage tables.
-        derive.rederive_pages(conn, vault_root, rels, include_relationships=bool(copied), include_lineage=False)
+        copied = _copy_relationships(conn) if serving else ()
+        # In batches: a derivation holds the bytes and the parse of each of its pages until it ends.
+        for start in range(0, len(rels), _REDERIVE_PAGES):
+            # Only the store holds the lineage tables.
+            derive.rederive_pages(
+                conn, vault_root, rels[start:start + _REDERIVE_PAGES],
+                include_relationships=bool(copied), include_lineage=False,
+            )
         for table in copied:
             conn.execute(f"DROP TABLE main.{table}")
-        if stored_bytes is not None:
-            # Every row again: a page that inherits from one of these read its parent before this derivation.
+        if serving:
+            # Every row, after every page: a page that inherits from one of these reads its parent's rows.
             for table in scope_sets.TABLES:
                 conn.execute(f"DELETE FROM main.{table}")
-            scope_sets.derive_files(vault_root, conn, stored_bytes=stored_bytes)
+            held = frozenset(rels)
+            scope_sets.derive_files(vault_root, conn, stored_bytes=lambda rel: conn.execute(
+                "SELECT body FROM store_pages WHERE path = ?", (rel,),
+            ).fetchone()[0] if rel in held else None)
         conn.execute("COMMIT")
 
 
 def _copy_relationships(conn: sqlite3.Connection) -> tuple[str, ...]:
-    """Copy the store's stored relationships beside the expected rows for the derivation to read, and name the
-    tables that it made. The caller drops them again, so the comparison does not cover them.
+    """Copy the store's stored relationships and unit aliases beside the expected rows for the derivation to read,
+    and name the tables that it made. The caller drops them again, so the comparison does not cover them.
     """
     declared = conn.execute(
         "SELECT type, name, sql FROM canonical.sqlite_master WHERE type IN ('table', 'index') AND sql IS NOT NULL "
-        "AND tbl_name IN ('store_unit_ids', 'store_relationships', 'graph_dependency_pass') ORDER BY type = 'index'"
+        "AND tbl_name IN ('store_unit_ids', 'store_relationships', 'store_unit_aliases', 'graph_dependency_pass') "
+        "ORDER BY type = 'index'"
     ).fetchall()
     for _kind, _name, statement in declared:
         conn.execute(statement)

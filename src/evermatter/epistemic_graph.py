@@ -16508,6 +16508,10 @@ def _page_level_edges(
     return edges
 
 
+#: The edge of a stored relationship is keyed by this and the relationship's id, not by its ends.
+STORED_EDGE_PREFIX = "stored:"
+
+
 def stored_relationship_edge(
     relationship_id: str, relation_type: str, source: semantic_units.SemanticUnit,
     path: str, target_path: str, target_key: str, target_parent: str | None,
@@ -16529,7 +16533,7 @@ def stored_relationship_edge(
         },
     )
     return replace(
-        candidate, edge_key=f"stored:{relationship_id}", relation_type=None,
+        candidate, edge_key=f"{STORED_EDGE_PREFIX}{relationship_id}", relation_type=None,
         parent_relation=None, registry_status=CANDIDATE_STATUS, resolver_source_kind=None,
     )
 

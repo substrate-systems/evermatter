@@ -36,6 +36,7 @@ from .. import relation_registry, sensitivity_classes
 from ..collection_store import schema
 
 if TYPE_CHECKING:
+    from ..kbdir import Managed
     from ..structured_collections import LinkDeclaration
 
 log = logging.getLogger(__name__)
@@ -1231,6 +1232,82 @@ def _rekey(tx: sqlite3.Connection, old: str, new: str) -> bool:
     if tx.execute("SELECT 1 FROM sensitivity_items WHERE key = ?", (new,)).fetchone() is not None:
         return False
     return tx.execute("UPDATE sensitivity_items SET key = ? WHERE key = ? AND retired = 0", (new, old)).rowcount == 1
+
+
+def move_pages(
+    tx: sqlite3.Connection, moves: Mapping[str, str], *, source: Managed, destination: Managed,
+) -> None:
+    """Keep the lineage of pages that a relayout moves, inside its commit, and owe every one of them.
+
+    Each item keeps its names, claims, edges and classes under its new path, and a retired name of a moved path
+    is retired under its new spellings too. A moved page takes its new names only when it is derived, so each one
+    is owed: it proves nothing until then, and a stop after the commit leaves the debt for the resumed relayout.
+    """
+    from .. import epistemic_graph
+
+    if not owner_tables_present(tx):
+        return
+    batch = _Batch(tx)
+    moved = [(old, new) for old, new in moves.items() if old != new]
+    spellings: dict[str, set[str]] = {}
+    for old, new in moved:
+        if tx.execute("SELECT 1 FROM sensitivity_items WHERE key = ?", (old,)).fetchone() is not None:
+            # An item that already holds the new path is left from an earlier move; its classes stay retired.
+            _remove(batch, new)
+            _rekey(tx, old, new)
+        keys = epistemic_graph._dependency_lookup_keys(new, managed=destination) | {PATH_KEY + new}
+        for key in epistemic_graph._dependency_lookup_keys(old, managed=source) | {PATH_KEY + old}:
+            spellings.setdefault(key, set()).update(keys - {key})
+    _respell_retired(tx, spellings)
+    tx.execute(
+        f"INSERT INTO {OWED}(key) SELECT p.path FROM json_each(?) j CROSS JOIN store_pages p ON p.path = j.value "
+        "WHERE 1 ON CONFLICT(key) DO NOTHING",
+        (json.dumps([new for _old, new in moved]),),
+    )
+    _finish(batch)
+
+
+def _respell_retired(tx: sqlite3.Connection, spellings: Mapping[str, set[str]]) -> None:
+    """Retire each name under `spellings` under its new spellings too, and owe the spread to their citers.
+
+    An unreadable removal takes a name of its own for each new spelling, so the owner can assess it like the others.
+    """
+    wanted = json.dumps(sorted(spellings))
+    for key, reverse, cls in tx.execute(
+        f"SELECT lookup_key, reverse, class FROM {RETIRED} "
+        "WHERE name_id = '' AND lookup_key IN (SELECT value FROM json_each(?))",
+        (wanted,),
+    ).fetchall():
+        tx.executemany(
+            f"INSERT OR IGNORE INTO {RETIRED}(lookup_key, reverse, class, pending) VALUES (?, ?, ?, 1)",
+            [(new, reverse, cls) for new in spellings[key]],
+        )
+    for key, reverse, removal, name_id in tx.execute(
+        f"SELECT lookup_key, reverse, removal_id, name_id FROM {RETIRED_UNKNOWN} "
+        "WHERE lookup_key IN (SELECT value FROM json_each(?))",
+        (wanted,),
+    ).fetchall():
+        classes = [row[0] for row in tx.execute(
+            f"SELECT class FROM {RETIRED} WHERE lookup_key = ? AND reverse = ? AND name_id = ?",
+            (key, reverse, name_id),
+        )]
+        for new in spellings[key]:
+            if tx.execute(
+                f"SELECT 1 FROM {RETIRED_UNKNOWN} WHERE lookup_key = ? AND reverse = ? AND removal_id = ?",
+                (new, reverse, removal),
+            ).fetchone():
+                continue  # A move back finds the spelling that it retired before.
+            copy = uuid.uuid4().hex
+            tx.execute(
+                f"INSERT INTO {RETIRED_UNKNOWN}(lookup_key, reverse, removal_id, name_id) VALUES (?, ?, ?, ?)",
+                (new, reverse, removal, copy),
+            )
+            tx.executemany(
+                f"INSERT INTO {RETIRED}(lookup_key, reverse, name_id, class, pending) VALUES (?, ?, ?, ?, 1)",
+                [(new, reverse, copy, cls) for cls in classes],
+            )
+            if sensitivity_classes.UNKNOWN in classes:
+                tx.execute(f"UPDATE {REMOVALS} SET unresolved = unresolved + 1 WHERE removal_id = ?", (removal,))
 
 
 def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
@@ -2503,9 +2580,10 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
 
     The derivation runs on a read-only connection to the store, in private temp copies of the tables it writes,
     so it never writes the store. Items whose stored lineage was derived from other bytes or another row version
-    than the store holds now wait for the store thread and are counted, not compared. `missing` lists items that
-    lack a fresh class, which no state allows; `extra` lists items with a class the fresh derivation lacks, which
-    a pending recheck allows. Its cost grows with the vault, so only the doctor runs it.
+    than the store holds now wait for the store thread and are counted, not compared, and `unproven` names the
+    pages among them. `missing` lists items that lack a fresh class, which no state allows; `extra` lists items
+    with a class the fresh derivation lacks, which a pending recheck allows. Its cost grows with the vault, so
+    only the doctor and the relayout's proof run it.
     """
     from contextlib import closing
 
@@ -2546,11 +2624,13 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
                 if cls is not None:
                     entry[1].add(cls)
         owed = {row[0] for row in conn.execute(f"SELECT key FROM main.{OWED}")}
-        missing, extra, behind = [], [], 0
+        missing, extra, behind, unproven = [], [], 0, []
         for key, (content, fresh) in sorted(held["temp"].items()):
             stored = held["main"].get(key)
             if stored is None or stored[0] != content or key in owed:
                 behind += 1
+                if not key.startswith("/"):  # A page: rows and binaries have keys of their own, below the root.
+                    unproven.append(key)
                 continue
             if fresh - stored[1]:
                 missing.append({"item": _item_label(conn, key), "classes": sorted(fresh - stored[1])})
@@ -2562,6 +2642,8 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
         "reason": found["reason"],
         "compared": len(held["temp"]) - behind,
         "behind": behind,
+        "unproven_count": len(unproven),
+        "unproven": unproven[:limit],
         "changes_waiting": waiting,
         "missing_count": len(missing),
         "missing": missing[:limit],

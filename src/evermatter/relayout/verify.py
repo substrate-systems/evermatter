@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from .. import epistemic_graph, held_fs, layout, memory_refs, relayout_record
 from ..cli_ops import OpError
 from ..collection_store import chain, connection
-from ..vault_store import projector, read, relationship_files
+from ..vault_store import projector, read, relationship_files, sensitivity_lineage
 from ..vault_store import verify as store_verify
 from . import collection_move, disclosure, journal, part_move, preflight, repoint, reverse_links
 from .inventory import BATCH_BYTES, BATCH_PAGES
@@ -226,8 +226,8 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
 DERIVATION_PREFIX = ".evermatter-relayout-verify-"
 
 
-def _pages_under_a_block(root: Path) -> dict[str, bytes]:
-    """The stored bytes of each page whose projected file is that page with the managed relationships block after it.
+def _pages_under_a_block(root: Path) -> list[str]:
+    """Each page whose projected file is its stored bytes with the managed relationships block after them.
 
     A file that differs from its page in anything but that block is not listed, so its rows are compared as the file
     derives them.
@@ -236,10 +236,29 @@ def _pages_under_a_block(root: Path) -> dict[str, bytes]:
         shown = [path for (path,) in view.connection.execute(
             "SELECT path FROM store_manifest WHERE canonical_sha256 <> sha256 ORDER BY path"
         )]
-        return {
-            path: body for path, body in view.iter_bodies(shown)
+        # The bodies stream, so only the paths are held.
+        return [
+            path for path, body in view.iter_bodies(shown)
             if relationship_files.strip_block((root / path).read_bytes()) == body
-        }
+        ]
+
+
+def _pages_linked_through_an_alias(root: Path) -> list[str]:
+    """The pages that link to a page holding a unit with an earlier reference.
+
+    Only the store holds unit aliases, so a derivation from the files alone lands such a link elsewhere.
+    """
+    conn, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
+    with closing(conn):
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'store_unit_aliases'").fetchone():
+            return []
+        held = [epistemic_graph.page_file_key(path) for (path,) in conn.execute(
+            "SELECT DISTINCT u.parent_path FROM store_unit_aliases a JOIN store_unit_ids u ON u.id = a.unit_id"
+        )]
+        return [path for (path,) in conn.execute(
+            "SELECT DISTINCT source_path FROM graph_edges WHERE dst_page_key IN (SELECT value FROM json_each(?))",
+            (json.dumps(held),),
+        )]
 
 
 def compare_derivation(
@@ -261,13 +280,15 @@ def compare_derivation(
         # Another verification may have a derivation open, so this run owns only its own directory.
         with TemporaryDirectory(dir=work, prefix=DERIVATION_PREFIX) as temporary:
             expected = Path(temporary) / "expected.sqlite3"
+            # One request snapshot holds every derivation: a class scope's lineage is read in it, in batches.
             with read.request_snapshot(root):
                 _, policy, _ = disclosure.read_policy(root)
-                store_verify.derive_expected(root, expected)
-            if blocks := _pages_under_a_block(root):
-                store_verify.rederive_expected(
-                    root, expected, connection.store_path(root), list(blocks), stored_bytes=blocks,
-                )
+                again = sorted({*_pages_under_a_block(root), *_pages_linked_through_an_alias(root)})
+                store_verify.derive_expected(root, expected, scopes=not again)
+                if again:
+                    store_verify.rederive_expected(
+                        root, expected, connection.store_path(root), again, serving=True,
+                    )
             conn, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
             with closing(conn):
                 conn.execute("ATTACH DATABASE ? AS expected", (f"{expected.as_uri()}?mode=ro",))
@@ -276,4 +297,26 @@ def compare_derivation(
                 if (stamp is None or stamp[1] != revision
                         or (expected_collection_head is not None and chain.recorded_head(conn) != expected_collection_head)):
                     raise OpError("RELAYOUT_STORE_CHANGED", "Rerun verification against the current store revision.")
-                return store_verify.compare_attached(conn, scope_lineage=bool(policy and policy.class_scope_ids))
+                derived = store_verify.compare_attached(conn, scope_lineage=bool(policy and policy.class_scope_ids))
+            return _with_lineage(root, derived)
+
+
+def _with_lineage(root: Path, derived: store_verify.Comparison) -> store_verify.Comparison:
+    """Compare the store's sensitivity lineage with a fresh derivation too.
+
+    A missing class refuses, and so does a page whose lineage is not proven for its bytes: a class scope added
+    later would read it as it stands. A class that only the store holds is allowed, as a pending recheck is.
+    """
+    lineage = sensitivity_lineage.compare_with_fresh(root)
+    if lineage["state"] == "absent":
+        return derived
+    found = [
+        store_verify.Difference("sensitivity_support", lineage["missing_count"], tuple(
+            f"{item['item']} lacks {', '.join(item['classes'])}" for item in lineage["missing"][:5]
+        )),
+        store_verify.Difference("sensitivity_items", lineage["unproven_count"], tuple(lineage["unproven"][:5])),
+    ]
+    return store_verify.Comparison(
+        (*derived.tables, *(difference.table for difference in found)),
+        (*derived.differences, *(difference for difference in found if difference.rows)),
+    )
