@@ -7791,10 +7791,12 @@ def _unfiled_matches_notice(vault_root: Path, request: Mapping[str, Any], *, exa
     unfiled = {"page.project": {"$exists": False}}
     filters = request.get("filters")
     try:
-        probe = op_find(
-            vault_root, **{**request, "filters": {"$and": [filters, unfiled]} if filters else unfiled},
-            mode="keyword", graph=False, rerank=False, detail="compact",
-        )
+        # The probe's hits are counted, never shown, so they must not read as a search in the query log.
+        with query_log.unlogged():
+            probe = op_find(
+                vault_root, **{**request, "filters": {"$and": [filters, unfiled]} if filters else unfiled},
+                mode="keyword", graph=False, rerank=False, detail="compact",
+            )
     except Exception:  # noqa: BLE001 - the count is advisory: a failed count says only that more may exist
         log.debug("search: unfiled match count unavailable", exc_info=True)
         return f"More matches may belong to no project; {action}"

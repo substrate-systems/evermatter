@@ -241,44 +241,25 @@ def _current_successor(root: Path, path: str, caller: Any, *, basis: lifecycle_s
     resolver = find.borrow_query_resolver(root, visible=caller.visible, schedule_rebuild=False)
     page = _source(root, path, caller)
     seen = {path}
-    for _hop in range(SUCCESSOR_HOPS):
-        links = getattr(page, "superseded_by", None) if page is not None else None
-        if not links:
-            break
-        target = _link_path(root, str(links[0]), resolver=resolver, visible=caller.visible)
+    while page is not None and (links := getattr(page, "superseded_by", None)):
+        if len(seen) > SUCCESSOR_HOPS:
+            return None  # a chain longer than the bound names no successor
+        target = next(
+            (written for written in find.successor_link_paths(root, str(links[0]), resolver=resolver,
+                                                              visible=caller.visible)
+             if (root / written).is_file()),
+            None,
+        )
         if target is None or target in seen:
             return None
         page = _source(root, target, caller)
         seen.add(target)
-    else:
-        return None
     if page is None or page.rel_path == path:
         return None
     frontmatter = page.frontmatter if isinstance(page.frontmatter, Mapping) else {}
     if not basis.classify(frontmatter.get("status"), path=page.rel_path, frontmatter=frontmatter).carryable:
         return None
     return working_set_index._page_ref(frontmatter) or page.rel_path  # noqa: SLF001 - activation's page-ref rule
-
-
-def _link_path(root: Path, link: str, *, resolver: Any, visible: Callable[[str], bool] | None) -> str | None:
-    """The vault path of the page a `superseded_by` link names, read as `find._current_successor` reads it, or None.
-
-    With a resident resolver the vault's own link rule reads it; without one, the link is read as the path it
-    writes, from the vault's root or the managed folder.
-    """
-    from . import context_pack, kbdir
-
-    if resolver is not None:
-        # A successor is a page, so a collection path that a link once named is not one: no retired lookup.
-        canonical, unresolved = vault.normalize_wikilink(
-            link, root, resolver=resolver, visible=visible, retired=lambda _path: None,
-        )
-        written: tuple[str, ...] = () if unresolved is not None else (f"{canonical.partition('#')[0]}.md",)
-    else:
-        target = context_pack._wikilink_target(link)  # noqa: SLF001 - the one wikilink-target rule
-        path = target if target.endswith(".md") else f"{target}.md"
-        written = tuple(dict.fromkeys((path, kbdir.managed_form(path)))) if target and kbdir.stays_in_vault(target) else ()
-    return next((path for path in written if (root / path).is_file()), None)
 
 
 def _unit_candidates(page: Any, selected: Any) -> tuple[list[Any], dict[str, tuple[str, ...]]]:

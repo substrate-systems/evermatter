@@ -236,3 +236,73 @@ def test_a_restricted_caller_learns_of_no_withheld_successor_head_or_count(
         "More matches may belong to no project; search without the project filter to see them."
     )
     assert not re.search(r"\d+ more match", search["notice"])
+
+
+def test_a_restricted_caller_gets_no_mark_from_a_pointer_to_a_page_withheld_from_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The page's own status is active: only its pointer says it was replaced, and the pointer names a withheld page.
+    # Any mark on the lead would tell this caller that a page it may not see exists.
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    _seed_structure(vault)
+    withheld = _note(vault, "Quillmoor kiln schedule 2026", "Quillmoor kiln schedule: firing moves to Thursdays.",
+                     extra="status: active\n")
+    pointing = _note(
+        vault, "Quillmoor kiln schedule", "Quillmoor kiln schedule: firing runs on Tuesdays.",
+        extra="status: active\nsuperseded_by:\n  - \"[[Notes/Insights/Quillmoor kiln schedule 2026]]\"\n",
+    )
+    _withhold(vault, withheld, ceiling=0)
+    _ready(vault)
+
+    packet = _activate(vault, _external(), turn="What is the Quillmoor kiln schedule?")
+
+    lead = _lead(packet, pointing)
+    assert "current" not in lead and "successor_ref" not in lead, lead
+    assert lead["reason"] == "Retrieval lead; read the source and its current state before using it."
+    assert Path(withheld).stem not in json.dumps(packet)
+
+
+def _rota_chain(vault: Path, links: int) -> list[str]:
+    """A chain of compiled notes, each replaced by the next, `links` links long. Only the first two name Quillmoor."""
+    names = [f"Rota revision {index:02d}" for index in range(links + 1)]
+    names[:2] = ["Quillmoor rota first draft", "Quillmoor rota second draft"]
+    paths = []
+    for index, name in enumerate(names):
+        last = index == links
+        pointer = "" if last else f"superseded_by:\n  - \"[[Notes/Insights/{names[index + 1]}]]\"\n"
+        body = f"{name}: the Quillmoor rota keeps the early shift." if index < 2 else f"{name}: shift list."
+        paths.append(_note(vault, name, body, extra=f"status: {'active' if last else 'superseded'}\n{pointer}"))
+    return paths
+
+
+def test_a_successor_is_named_through_sixteen_links_and_not_through_seventeen(vault: Path) -> None:
+    _seed_structure(vault)
+    chain = _rota_chain(vault, links=17)
+    _ready(vault)
+
+    packet = _activate(vault, turn="What does the Quillmoor rota say?")
+
+    # The second draft is sixteen links from the current page, the first draft seventeen.
+    assert _lead(packet, chain[1])["successor_ref"] == chain[-1]
+    first = _lead(packet, chain[0])
+    assert first["current"] is False
+    assert "successor_ref" not in first
+
+
+def test_the_unfiled_match_count_does_not_read_as_a_search_in_the_query_log(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter import query_log
+
+    _filed_and_unfiled(vault)
+    logged: list[dict] = []
+    monkeypatch.setattr(query_log, "_disabled", lambda: False)
+    monkeypatch.setattr(query_log, "_append", lambda _path, record: logged.append(record))
+
+    with principal.request_scope(OWNER):
+        result = commands.op_ask_memory(vault, query="Harbourline", projects=["larkfield"], mode="keyword")
+
+    assert "belong to no project" in result["notice"]
+    searches = [record for record in logged if record.get("query") == "Harbourline"]
+    assert len(searches) == 1, searches
+    assert searches[0]["filters"]["projects"] == ["larkfield"]
