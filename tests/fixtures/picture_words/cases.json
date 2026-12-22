@@ -2,10 +2,11 @@
   "about": [
     "Searches over small invented picture libraries, for every engine that ranks pictures.",
     "pictures: name; kind (image unless it says video); text, the words read off the picture, or the transcript of a video; similarity, the cosine of the picture and the query. A picture without text holds the no-text placeholder.",
-    "Optional fields of a picture: title, caption, folder, notes; unsure_text, the words the reader was not sure of; readings, the texts a client read off the picture; people; frames, each with at (seconds), text and similarity. A video with frames has no similarity of its own.",
-    "Pictures enter the library in the order listed, and two pictures of equal similarity rank in that order.",
-    "others: textless pictures other-01, other-02 and so on, evenly spaced from the first similarity to the last, with an optional kind and people.",
-    "search: the query and its filters. A case without file_types or people is not restricted to pictures.",
+    "Optional fields of a picture: title, caption, folder, notes; unsure_text, the words the reader was not sure of; readings, each a text that a client read off the picture, or that text with the client's confidence from 0 to 1; people; frames, each with at (seconds), text and similarity. A video with frames has no similarity of its own. An entry with a count is a series: name-01, name-02 and so on, evenly spaced from the first similarity to the last.",
+    "Pictures enter the library in the order listed, which decides nothing: pictures of equal similarity rank by the path of the picture file.",
+    "others: a series of textless pictures named other, with an optional kind and people.",
+    "search: the query, its filters and its mode, which is hybrid unless named. A case without file_types or people is not restricted to pictures.",
+    "rerank: the search asks for a rerank, whose reranker gives each named picture this score and every other picture 0. A case without it asks for none.",
     "expected: the first results, in order. listed: how many results the search returns."
   ],
   "cases": [
@@ -169,6 +170,24 @@
       "expected": ["greenhouse-sign", "other-01", "other-02"]
     },
     {
+      "name": "a-word-a-client-was-just-sure-enough-of",
+      "pictures": [
+        {"name": "pier", "text": "Berth 5", "readings": [{"text": "harbour", "confidence": 0.7}], "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01},
+      "search": {"query": "harbour", "file_types": ["image"]},
+      "expected": ["pier", "other-01", "other-02"]
+    },
+    {
+      "name": "a-word-a-client-was-not-sure-of",
+      "pictures": [
+        {"name": "pier", "text": "Berth 5", "readings": [{"text": "harbour", "confidence": 0.69}], "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01},
+      "search": {"query": "harbour", "file_types": ["image"]},
+      "expected": ["other-01", "other-02", "other-03"]
+    },
+    {
       "name": "a-word-said-in-a-video",
       "pictures": [
         {"name": "garden-tour", "kind": "video", "text": "and here is the quillwort by the pond", "similarity": -0.2}
@@ -261,6 +280,37 @@
       "expected": ["platform", "other-01", "other-02"]
     },
     {
+      "name": "a-word-that-wraps-in-a-script-without-spaces",
+      "pictures": [
+        {"name": "platform", "text": "非常\n出口はこちら", "similarity": -0.2},
+        {"name": "two-signs", "text": "非常\n\n出口", "similarity": -0.1}
+      ],
+      "others": {"count": 58, "from": 0.3, "to": 0.01},
+      "search": {"query": "非常出口", "file_types": ["image"]},
+      "expected": ["platform", "other-01", "other-02"]
+    },
+    {
+      "name": "a-keyword-search-keeps-its-order",
+      "pictures": [
+        {"name": "poster", "text": "Lost cat", "similarity": -0.2},
+        {"name": "shelf", "text": "Category: tools", "similarity": 0.1},
+        {"name": "sofa", "caption": "The cat asleep", "similarity": 0.2}
+      ],
+      "others": {"count": 8, "from": 0.3, "to": 0.1},
+      "search": {"query": "cat", "file_types": ["image"], "mode": "keyword"},
+      "expected": ["sofa", "shelf", "poster"],
+      "listed": 3
+    },
+    {
+      "name": "a-vector-search-keeps-its-order",
+      "pictures": [
+        {"name": "poster", "text": "Lost cat", "similarity": -0.2}
+      ],
+      "others": {"count": 11, "from": 0.3, "to": 0.1},
+      "search": {"query": "cat", "file_types": ["image"], "mode": "vector", "limit": 20},
+      "expected": ["other-01", "other-02", "other-03"]
+    },
+    {
       "name": "a-search-of-everything-keeps-its-order",
       "pictures": [
         {"name": "dog-on-sofa", "similarity": 0.35},
@@ -283,7 +333,7 @@
       ]
     },
     {
-      "name": "equal-pictures-keep-the-order-they-came-in",
+      "name": "equal-pictures-rank-by-path",
       "pictures": [
         {"name": "sign-b", "text": "quillwort", "similarity": -0.2},
         {"name": "sign-a", "text": "quillwort", "similarity": -0.2},
@@ -292,7 +342,42 @@
       ],
       "others": {"count": 8, "from": 0.3, "to": 0.1},
       "search": {"query": "quillwort", "file_types": ["image"]},
-      "expected": ["sign-a", "photo-b", "sign-b", "photo-a", "other-01"]
+      "expected": ["sign-a", "photo-a", "sign-b", "photo-b", "other-01"]
+    },
+    {
+      "name": "equal-pictures-rank-by-path-in-a-larger-library",
+      "pictures": [
+        {"name": "sign-b", "text": "quillwort", "similarity": -0.2},
+        {"name": "sign-a", "text": "quillwort", "similarity": -0.2},
+        {"name": "photo-b", "similarity": 0.35},
+        {"name": "photo-a", "similarity": 0.35}
+      ],
+      "others": {"count": 57, "from": 0.3, "to": 0.1},
+      "search": {"query": "quillwort", "file_types": ["image"]},
+      "expected": ["sign-a", "photo-a", "sign-b", "photo-b", "other-01"]
+    },
+    {
+      "name": "a-rerank-scores-the-photos-it-scored-before-and-the-next-pictures-with-the-word",
+      "pictures": [
+        {"name": "photo", "count": 12, "from": 0.35, "to": 0.24},
+        {"name": "flyer", "count": 30, "from": 0.0, "to": -0.2, "text": "Dog show"}
+      ],
+      "others": {"count": 100, "from": 0.2, "to": 0.1},
+      "search": {"query": "dog", "file_types": ["image"], "limit": 4},
+      "rerank": {"photo-08": 3, "flyer-02": 2, "flyer-03": 1},
+      "expected": ["flyer-02", "photo-08", "flyer-01", "photo-01"],
+      "listed": 4
+    },
+    {
+      "name": "a-rerank-keeps-the-photo-that-stands-behind-many-pictures-with-the-word",
+      "pictures": [
+        {"name": "flyer", "count": 12, "from": 0.35, "to": 0.24, "text": "Dog show"}
+      ],
+      "others": {"count": 20, "from": 0.2, "to": 0.1},
+      "search": {"query": "dog", "file_types": ["image"], "limit": 3},
+      "rerank": {"flyer-09": 1},
+      "expected": ["flyer-09", "other-01", "flyer-01"],
+      "listed": 3
     }
   ]
 }

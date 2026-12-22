@@ -298,9 +298,23 @@ def _written(stretch: str, query: bool) -> tuple[WrittenWord, ...]:
     return tuple(words)
 
 
-def written_words(text: str, *, query: bool = False) -> list[WrittenWord]:
+@lru_cache(maxsize=2)
+def _broken_run(gap: str) -> re.Pattern[str]:
+    continua = text_scripts.continua_character_class()
+    return re.compile(f"([{continua}][{_mark_class()}]*){gap}(?=[{continua}])")
+
+
+def unwrapped(text: str, *, spaced: bool = False) -> str:
+    """`text` with each unspaced run in one piece that a single line break cuts in two: a sign breaks it anywhere.
+
+    `spaced` joins a run across any white space.
+    """
+    return text if text.isascii() else _broken_run(r"\s+" if spaced else r"[ \t]*\r?\n[ \t]*").sub(r"\1", text)
+
+
+def written_words(text: str, *, query: bool = False) -> Iterator[WrittenWord]:
     """The words of `text` as written: split, case-folded and accent-folded as `token_units` does, never stemmed."""
-    return [word for stretch in _STRETCH_RE.findall(text) for word in _written(stretch, query)]
+    return (word for stretch in _STRETCH_RE.finditer(text) for word in _written(stretch.group(), query))
 
 
 def tokenize(text: str, *, query: bool = False) -> list[str]:

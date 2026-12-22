@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,14 +35,17 @@ CASES = json.loads(
 SHA256 = "a" * 64
 
 
+def _series(entry: dict) -> list[dict]:
+    """One picture, or the numbered pictures of an entry with a count, evenly spaced between two similarities."""
+    if "count" not in entry:
+        return [entry]
+    fields = dict(entry)
+    name, steps = fields.pop("name"), np.linspace(fields.pop("from"), fields.pop("to"), fields.pop("count"))
+    return [{"name": f"{name}-{n:02}", "similarity": float(step)} | fields for n, step in enumerate(steps, start=1)]
+
+
 def _pictures(case: dict) -> list[dict]:
-    """The named pictures, then the case's textless `others`, evenly spaced between two similarities."""
-    others = dict(case["others"])
-    steps = np.linspace(others.pop("from"), others.pop("to"), others.pop("count"))
-    return [
-        *case["pictures"],
-        *({"name": f"other-{number:02}", "similarity": float(s)} | others for number, s in enumerate(steps, start=1)),
-    ]
+    return [picture for entry in [*case["pictures"], {"name": "other"} | case["others"]] for picture in _series(entry)]
 
 
 def _page(media: str, picture: dict, **fields: object) -> str:
@@ -63,9 +66,10 @@ def _page(media: str, picture: dict, **fields: object) -> str:
         lines += [preserve.SIDECAR_PRESERVED_NOTES_SENTINEL, "## Preserved notes", "", picture["notes"], ""]
     content = "\n".join(lines)
     if "readings" in picture:
+        readings = [{"text": read} if isinstance(read, str) else read for read in picture["readings"]]
         units = tuple(
-            media_readings.Unit(f"c{number}", (0.1, 0.1, 0.2, 0.2), text, None)
-            for number, text in enumerate(picture["readings"], start=1)
+            media_readings.Unit(f"c{number}", (0.1, 0.1, 0.2, 0.2), read["text"], read.get("confidence"))
+            for number, read in enumerate(readings, start=1)
         )
         content = media_readings.with_block(
             content, [media_readings.Batch(SHA256, 1, "test", media_readings.CLIENT, None, units, "b" * 64)]
@@ -121,14 +125,30 @@ def _serve(vault: Path, monkeypatch: pytest.MonkeyPatch, case: dict) -> dict[str
         shown = {path for path, name in names.items() for p in pictures if p["name"] == name and p.get("people") == people}
         monkeypatch.setattr(face_search, "admit", lambda _root, asked: face_search.Restriction(tuple(asked), 1))
         monkeypatch.setattr(face_search, "pages", lambda *_: shown)
+    if "rerank" in case:
+        _rerank_by(monkeypatch, lambda page: next((s for name, s in case["rerank"].items() if f"{name}." in page), 0))
     find_module.clear_cache()
     return names
+
+
+def _rerank_by(monkeypatch: pytest.MonkeyPatch, score: Callable[[str], float]) -> list[list[str]]:
+    """Let a reranker score each page by `score`. Returns the pages of every call to it, in the order it got them."""
+    calls: list[list[str]] = []
+
+    def rerank_pairs(_query: str, pages: list[str]) -> list[float]:
+        calls.append(pages)
+        return [float(score(page)) for page in pages]
+
+    monkeypatch.setattr(embeddings, "rerank_pairs", rerank_pairs)
+    monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
+    return calls
 
 
 def _ask(vault: Path, monkeypatch: pytest.MonkeyPatch, case: dict, **options: object) -> list[str]:
     """The names of the pictures that the case's search returns, in order. A page of the vault keeps its path."""
     names = _serve(vault, monkeypatch, case)
-    hits = find_module.find(vault, mode="hybrid", **case["search"], **options)
+    options = {"mode": "hybrid", "rerank": "rerank" in case or None} | case["search"] | options
+    hits = find_module.find(vault, **options)
     return [names.get(hit.path, hit.path) for hit in hits]
 
 
@@ -156,15 +176,24 @@ def test_the_word_still_leads_when_the_word_index_fails(vault: Path, monkeypatch
     assert _ask(vault, monkeypatch, case) == case["expected"]
 
 
-def test_a_rerank_does_not_take_the_lead_from_the_word(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A reranker that prefers the pages it was given last, so the picture with the word comes out last.
-    monkeypatch.setattr(embeddings, "rerank_pairs", lambda _query, passages: [float(n) for n in range(len(passages))])
-    monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
+@pytest.mark.parametrize(
+    ("cap", "scored"),
+    [
+        (None, [*(f"photo-{n:02}" for n in range(1, 13)), "flyer-01", "flyer-02"]),
+        (4, ["photo-01", "photo-02", "photo-03", "photo-04"]),
+    ],
+)
+def test_a_rerank_scores_no_more_pictures_than_its_bound(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, cap: int | None, scored: list[str]
+) -> None:
+    case = _case("a-rerank-scores-the-photos-it-scored-before-and-the-next-pictures-with-the-word")
+    names = _serve(vault, monkeypatch, case)
+    calls = _rerank_by(monkeypatch, lambda _page: 0)
 
-    found = _ask(vault, monkeypatch, _case("one-word"), rerank=True)
+    found = find_module.find(vault, mode="hybrid", rerank=True, rerank_max_candidates=cap, **case["search"])
 
-    assert found[0] == "greenhouse-sign"
-    assert found[1:] == sorted(found[1:], reverse=True), "the other pictures keep the reranker's order"
+    assert [[name for name in names.values() if f"{name}." in page] for page in calls[0]] == [[name] for name in scored]
+    assert [names[hit.path] for hit in found] == ["flyer-01", "photo-01", "flyer-02", "photo-02"]
 
 
 def test_an_explained_search_says_which_pictures_hold_the_words(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,31 +209,53 @@ def test_an_explained_search_says_which_pictures_hold_the_words(vault: Path, mon
     assert marked == ["greenhouse-sign"]
 
 
-def _on_pictures(query: str, rows: dict[str, str], opened: list[str]) -> picture_words.WordsOnPictures:
-    """The rule over pages given as their searched text; `opened` records each file the rule opens."""
+def _holders(query: str, rows: dict[str, str], opened: list[str]) -> set[str]:
+    """The rule over pages given as their searched text, checked in order; `opened` records each file it opens."""
 
     def open_page(path: str) -> SimpleNamespace:
         opened.append(path)
         return SimpleNamespace(body="", frontmatter={})
 
-    return picture_words.WordsOnPictures(
-        picture_words.QueryWords.of(query),
-        {path: {path} for path in rows},
-        lambda path: SimpleNamespace(body_norm=rows[path]),
-        open_page,
-    )
+    pages = picture_words.pages_to_check([list(rows)], {path: {path} for path in rows})
+    stored = {
+        path: SimpleNamespace(body_norm=text, stem_set=frozenset(bm25.tokenize(text))) for path, text in rows.items()
+    }
+    return picture_words.holders(query, pages, stored.get, open_page)
 
 
 def test_a_word_in_every_caption_opens_a_bounded_number_of_files() -> None:
-    rows = {f"dog-{n}": "# dog\n\n## extracted text\n\nopen daily" for n in range(200)}
     opened: list[str] = []
-    rule = _on_pictures("dog", rows, opened)
 
-    assert not any(rule.held(path) for path in rows)
+    assert _holders("dog", {f"dog-{n}": "# dog\n\n## extracted text\n\nopen daily" for n in range(200)}, opened) == set()
     assert len(opened) == picture_words.MAX_READINGS_OPENED
 
 
-def test_a_search_reads_no_further_once_no_picture_can_hold_the_words() -> None:
+def test_a_word_that_a_whole_library_shares_is_looked_for_in_its_best_pages_only() -> None:
+    rows = {f"dog-{n}": "# flyer\n\n## extracted text\n\ndog show" for n in range(5000)}
+
+    assert _holders("dog", rows, []) == {f"dog-{n}" for n in range(picture_words.MAX_PAGES_CHECKED)}
+
+
+def test_the_pages_to_check_come_by_their_better_place_and_then_by_path() -> None:
+    members = {"a": {"a"}, "b": {"b"}, "c": {"c"}, "tour": {"tour", "tour.frames/2", "tour.frames/1"}}
+
+    pages = picture_words.pages_to_check([["c", "b", "a"], ["b", "tour"]], members)
+
+    assert [page for _result, page in pages] == ["b", "c", "tour", "tour.frames/1", "tour.frames/2", "a"]
+
+
+@pytest.mark.parametrize(("readings", "held"), [(["\u51fa", "\u53e3"], set()), (["\u51fa\n\u53e3"], {"door"})])
+def test_a_run_wraps_inside_one_reading_and_not_across_two(
+    monkeypatch: pytest.MonkeyPatch, readings: list[str], held: set[str]
+) -> None:
+    monkeypatch.setattr(media_readings, "sure_texts", lambda _body, _frontmatter: readings)
+
+    # The searched body holds each reading on a line of its own, with a space where the reading breaks its line.
+    searched = "\n".join(text.replace("\n", " ") for text in readings)
+    assert _holders("\u51fa\u53e3", {"door": f"# door\n\n{searched}\n\n## extracted text\n\nopen"}, []) == held
+
+
+def test_a_search_reads_no_further_than_the_last_picture_with_the_words() -> None:
     read: list[int] = []
 
     def ranked() -> Iterator[int]:
@@ -212,10 +263,9 @@ def test_a_search_reads_no_further_once_no_picture_can_hold_the_words() -> None:
             read.append(place)
             yield place
 
-    left = {3}
-    turns = picture_words.alternate(ranked(), lambda place: left.discard(place) or False, lambda: left)
+    turns = picture_words.by_turns(ranked(), {3}.__contains__, 1)
 
-    assert [next(turns) for _ in range(5)] == [0, 1, 2, 3, 4]
+    assert [next(turns) for _ in range(5)] == [3, 0, 1, 2, 4]
     assert read == [0, 1, 2, 3, 4]
 
 
@@ -224,7 +274,7 @@ def test_a_search_reads_no_further_once_no_picture_can_hold_the_words() -> None:
     [("abC", "Cab"), ("aBCD", "BaCD"), ("AB", "AB"), ("abc", "abc"), ("abcDEF", "DaEbFc"), ("", "")],
 )
 def test_the_two_kinds_take_turns_and_the_longer_one_ends_the_list(ranked: str, expected: str) -> None:
-    assert "".join(picture_words.alternate(ranked, str.isupper, lambda: True)) == expected
+    assert "".join(picture_words.by_turns(ranked, str.isupper, 6)) == expected
 
 
 @pytest.mark.parametrize(
@@ -241,6 +291,14 @@ def test_the_two_kinds_take_turns_and_the_longer_one_ends_the_list(ranked: str, 
         ("open", "\uff2f\uff30\uff25\uff2e", True),
         ("\u51fa\u53e3", "\u5317\u51fa\u53e3\u3078", True),
         ("\u51fa\u53e3", "\u51fa\u308b\u53e3", False),
+        ("\u51fa\u53e3", "\u975e\u5e38\u51fa \n \u53e3\u3078", True),
+        ("\u51fa\u53e3", "\u51fa\n\n\u53e3", False),
+        ("\u51fa\u53e3", "\u51fa \u53e3", False),
+        ("\u51fa\u53e3", "\u51fa\u3002\n\u53e3", False),
+        ("\u0e17\u0e32\u0e07\u0e2d\u0e2d\u0e01", "\u0e17\u0e32\u0e07\n\u0e2d\u0e2d\u0e01", True),
+        ("\u0e17\u0e35\u0e48\u0e19\u0e31\u0e48\u0e07", "\u0e17\u0e35\u0e48\n\u0e19\u0e31\u0e48\u0e07", True),
+        ("handout", "hand\nout", False),
+        ("\u0432\u044b\u0445\u043e\u0434", "\u0432\u044b\n\u0445\u043e\u0434", False),
         ("...", "...", False),
     ],
 )

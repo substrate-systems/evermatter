@@ -281,8 +281,8 @@ class CandidateBundle:
     #: are the ones fusion used, so they no longer hold these pages.
     lexical_votes_withheld: dict[str, dict[str, int]] = field(default_factory=dict)
     frame_sources: dict[str, str] = field(default_factory=dict)
-    #: The pages that a word lane matched, by the path each is emitted as; only for a search restricted to pictures.
-    word_pages: dict[str, set[str]] = field(default_factory=dict)
+    #: The pages in which a search restricted to pictures looks for the query's words (`picture_words.pages_to_check`).
+    word_pages: list[tuple[str, str]] = field(default_factory=list)
     ranking_pages: Mapping[str, RankingInputs | None] = field(default_factory=dict)
     neutral_prefix: tuple[str, ...] = ()
     #: The fused candidates in final order for a reader that walks them; `fused`
@@ -1159,9 +1159,13 @@ def collect_candidates(
     )
     keyword_ranking = _eligible(keyword_ranking)
     # Taken before the visibility guard below withholds votes: what a picture says does not depend on its votes.
-    word_pages = {
-        path: lexical_members[path] for path in _eligible(list(lexical_members))
-    } if lexical_members else {}
+    word_pages = []
+    if lexical_members:
+        from . import picture_words
+
+        word_pages = picture_words.pages_to_check((bm25_ranking, keyword_ranking), lexical_members)
+        if rows is not None:
+            rows.ensure(page for _result, page in word_pages)
     visibility = _LEXICALLY_VISIBLE
     if mode != "vector" and vector_ranking:
         guard_weights = config.intent_weights(intent or find_policy.classify_intent(query))

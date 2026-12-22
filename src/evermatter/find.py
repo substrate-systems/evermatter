@@ -10,6 +10,7 @@ Cached in-process between calls: keyed by file path, invalidated by mtime.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import logging
 import os
@@ -8371,7 +8372,6 @@ def _find_semantic(
     # whenever reranking is even possible.
     may_rerank = rerank is True or (rerank is None and auto_rerank)
     target_n = limit * 3 if may_rerank else limit
-    rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates)
     hits: list[Hit] = []
     seen: set[str] = set()
     selected: list[tuple[str, ParsedPage, str | None]] = []
@@ -8409,42 +8409,51 @@ def _find_semantic(
             and access.is_indexable(vault_root, path)
         )
 
+    def ranks(path: str) -> bool:
+        if not admissible(path):
+            return False
+        if path not in bundle.ranking_pages:
+            return True
+        ranking_page = bundle.ranking_pages[path]
+        if ranking_page is None:
+            incomplete()
+            return False
+        return (
+            not _needs_corroboration(path)
+            or find_results.literal_tokens_present(ranking_page, query_norm)
+            or _supported_stems(ranking_page)
+        )
+
     def ranked_paths() -> Iterable[str]:
         for path, _score in bundle.in_order():
             if path in seen:
                 continue
             seen.add(path)
-            if not admissible(path):
-                continue
-            if path in bundle.ranking_pages:
-                ranking_page = bundle.ranking_pages[path]
-                if ranking_page is None:
-                    incomplete()
-                    continue
-                if (
-                    _needs_corroboration(path)
-                    and not find_results.literal_tokens_present(ranking_page, query_norm)
-                    and not _supported_stems(ranking_page)
-                ):
-                    continue
-            yield path
-
-    def ranked_pictures() -> Iterable[str]:
-        # `selected_page` drops the same paths; dropped there, they would first have taken a turn.
-        for path in ranked_paths():
-            if eligible_paths is None or path in eligible_paths:
+            if ranks(path):
                 yield path
 
     paths = ranked_paths()
-    on_pictures = None
-    if media_restricted and bundle.word_pages:
-        on_pictures = picture_words.WordsOnPictures(
-            picture_words.QueryWords.of(query),
-            bundle.word_pages,
-            lambda rel: bundle.ranking_pages.get(rel) if rel in bundle.ranking_pages else _page_of(rel),
-            _page_of,
-        )
-        paths = picture_words.alternate(ranked_pictures(), on_pictures.held, lambda: bundle.word_pages)
+    # The results that hold the query's words on the picture; only a search restricted to pictures has pages to check.
+    on_pictures: set[str] = set()
+    page_by_turns: Iterable[str] = ()
+    if bundle.word_pages:
+        # Only what the ranking lists counts, or the walk below would look for the rest to its end.
+        listed = {path for path, _score in bundle.fused}
+        if eligible_paths is not None:
+            listed &= eligible_paths
+        on_pictures = {
+            path for path in picture_words.holders(
+                query, bundle.word_pages,
+                lambda rel: bundle.ranking_pages.get(rel) if rel in bundle.ranking_pages else _page_of(rel),
+                _page_of,
+            ) if path in listed and ranks(path)
+        }
+    if on_pictures:
+        # `selected_page` drops the ineligible paths too; dropped there, they would first have taken a turn.
+        paths, walked = itertools.tee(path for path in ranked_paths() if path in listed)
+        page_by_turns = picture_words.by_turns(walked, on_pictures.__contains__, len(on_pictures))
+        if not may_rerank:
+            paths, page_by_turns = page_by_turns, ()
     extra_paths: set[str] = set()
     verified_transcripts: set[str] = set()
     timed_passages: set[str] = set()
@@ -8544,11 +8553,31 @@ def _find_semantic(
                     keyword_excerpt = _collapse(body[:EXCERPT_MAX_LEN]) if body else ""
             return rel_path, page, keyword_excerpt
 
-        for rel_path in paths:
-            if row := selected_page(rel_path):
-                selected.append(row)
-                if len(selected) >= target_n:
+        built_rows: dict[str, tuple[str, ParsedPage, str | None] | None] = {}
+
+        def select(ranking: Iterable[str], places: int) -> int:
+            """Select the first `places` results of `ranking` that have a page, and count those that are new."""
+            shown, before = 0, len(selected)
+            for rel_path in ranking:
+                if rel_path not in built_rows:
+                    built_rows[rel_path] = row = selected_page(rel_path)
+                    if row is not None:
+                        selected.append(row)
+                shown += built_rows[rel_path] is not None
+                if shown >= places:
                     break
+            return len(selected) - before
+
+        select(paths, target_n)
+        # A rerank scores the places that it scored without the turns, so no photo leaves its pool, and beside them
+        # the page that the turns alone would show. That brings at most half a page, rounded up, all of one kind.
+        brought = select(page_by_turns, limit)
+        rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates, beyond=brought)
+        brought_paths = {path for path, _page, _excerpt in selected[len(selected) - brought:]}
+        if brought and retrieval_trace is not None:
+            retrieval_trace.record_rerank_bound(
+                requested=rerank_max_candidates, effective=rerank_candidate_limit, hard_max=MAX_RERANK_CANDIDATES,
+            )
 
         selected_paths = {path for path, _page, _excerpt in selected}
         for rel_path in bundle.neutral_prefix:
@@ -8780,7 +8809,7 @@ def _find_semantic(
                     "reason": "auto_policy_not_allowed",
                 }
             else:
-                do_rerank = should_rerank(hits, query, config)
+                do_rerank = should_rerank([hit for hit in hits if hit.path not in brought_paths], query, config)
                 rerank_outcome = {
                     "decision": "pending" if do_rerank else "skipped",
                     "reason": "auto_policy_selected" if do_rerank else "auto_policy_declined",
@@ -8986,9 +9015,9 @@ def _find_semantic(
 
         built = {hit.path: hit for hit in hits}
         hits = [hit for hit in hits if hit.path not in extra_paths]
-        if on_pictures is not None:
-            # Again, because a rerank has its own order and a page dropped since then has left its turn empty.
-            hits = list(picture_words.alternate(hits, lambda hit: hit.path in on_pictures.holders, lambda: True))
+        if on_pictures:
+            # After the rerank, which has its own order, and after every page that dropped out and left its turn empty.
+            hits = list(picture_words.by_turns(hits, lambda hit: hit.path in on_pictures, len(on_pictures)))
         passage_preference = None
         if bundle.neutral_prefix:
             passages = {
@@ -9058,9 +9087,8 @@ def _find_semantic(
                 scorer_input_count=scorer_input_count,
                 unscored_tail_count=unscored_tail_count,
             )
-            if on_pictures is not None:
-                for path in (hit.path for hit in final_hits if hit.path in on_pictures.holders):
-                    retrieval_trace.evidence_by_id[path]["ordering_path"].append({"stage": "words_on_picture"})
+            for path in (hit.path for hit in final_hits if hit.path in on_pictures):
+                retrieval_trace.evidence_by_id[path]["ordering_path"].append({"stage": "words_on_picture"})
             if passage_preference in retrieval_trace.evidence_by_id:
                 retrieval_trace.evidence_by_id[passage_preference]["ordering_path"].append(
                     {"stage": "source_passage_preference"},

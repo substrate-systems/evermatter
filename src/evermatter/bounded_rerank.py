@@ -47,9 +47,12 @@ class NotRun:
     marker: Marker
 
 
-def candidate_limit(limit: int, requested: int | None = None) -> int:
-    """How many leading fused candidates a rerank scores for a page of `limit` hits."""
-    return min(3 * limit, requested or MAX_CANDIDATES)
+def candidate_limit(limit: int, requested: int | None = None, *, beyond: int = 0) -> int:
+    """How many leading fused candidates a rerank scores for a page of `limit` hits.
+
+    `beyond` counts the results of that page that the first `3 * limit` places lack (`picture_words`).
+    """
+    return min(3 * limit + beyond, requested or MAX_CANDIDATES)
 
 
 class _Slot:
