@@ -274,6 +274,7 @@ class LocalRuntimeActivation:
         self.media_replicas: threading.Thread | None = None
         self.review_pass: threading.Thread | None = None
         self.vault_backup: threading.Thread | None = None
+        self.receipt_warmup: threading.Thread | None = None
         self.upload_session_sweeper: threading.Thread | None = None
         self.claim_sweeper: threading.Thread | None = None
         self.graph_cleanup_attempted = False
@@ -440,6 +441,7 @@ class LocalRuntimeActivation:
             ("media replicas", self._start_media_replicas),
             ("review pass", self._start_review_pass),
             ("vault backup", self._start_vault_backup),
+            ("receipt history", self._start_receipt_warmup),
             ("import filer", self._start_import_filer),
             ("link acquirer", self._start_link_acquirer),
             ("source schedule", self._start_source_schedule),
@@ -805,6 +807,19 @@ class LocalRuntimeActivation:
         from . import review_pass
 
         self.review_pass = review_pass.start(vault_root)
+
+    def _start_receipt_warmup(self, vault_root: Path) -> None:
+        """Verify the receipt history ahead of the first delete or recovery, in the serving HTTP runtime only."""
+        if not self.serves_upload_sessions:
+            return
+        from .governance import receipts
+
+        thread = threading.Thread(
+            target=receipts.warm_kept_files, args=(vault_root, self._shutdown),
+            name="exomem-receipt-warmup", daemon=True,
+        )
+        thread.start()
+        self.receipt_warmup = thread
 
     def _resume_upload_sessions(self, vault_root: Path) -> None:
         """Resume interrupted uploads and own their expiry while serving HTTP."""

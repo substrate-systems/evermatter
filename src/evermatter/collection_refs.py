@@ -107,7 +107,7 @@ def unknown_title_refusal(
         return None
 
     def absent() -> bool:
-        matches, unread = _titled(vault_root, selector, profile)
+        matches, unread, _ = _titled(vault_root, selector, profile)
         return not matches and not unread
 
     return refusal if _read_on_declaration(vault_root, budget, absent, profile=profile) is True else None
@@ -174,7 +174,7 @@ class TitleAmbiguity(OpError):
 
 def resolve_collection(
     vault_root: Path, selector: str | None, *, profile: str, unserved: Callable[[], str | None] | None = None,
-    certain: bool = False,
+    certain: bool = False, unfinished: Callable[[str], str | None] | None = None,
 ) -> str | None:
     """The manifest path of the collection `selector` names by title; `selector` otherwise.
 
@@ -186,24 +186,35 @@ def resolve_collection(
     in a store this thread does not serve, so whether it carries the title is unknown here. With
     `certain`, it answers there even when one readable collection carries the title, because an
     unread one may carry it too.
+
+    A collection whose create or import has not finished carries its title too, so the call that names
+    it goes on as one that names its path, and hears that path's refusal. `unfinished` answers instead
+    of the path for such a collection, for a call that must do more first.
     """
     if selector is None or names_a_manifest(selector.strip()):
         return selector
-    matches, unread = _titled(vault_root, selector, profile)
+    matches, unread, being_made = _titled(vault_root, selector, profile)
     if len(matches) > 1:
-        # The refusal names these manifests, so each is recorded as released, as the inventory records it.
-        raise TitleAmbiguity(selector, record_governance.released_manifest_paths(vault_root, matches))
+        # The refusal names these manifests, so each is recorded as released, as the inventory records it. Path
+        # authorization refuses an unfinished collection's files, so discovery's own decision stands for those.
+        released = record_governance.released_manifest_paths(
+            vault_root, [path for path in matches if path not in being_made])
+        raise TitleAmbiguity(selector, sorted({*released, *being_made.intersection(matches)}))
     if unread and unserved is not None and (certain or not matches):
         return unserved()
+    if unfinished is not None and matches and matches[0] in being_made:
+        return unfinished(matches[0])
     return matches[0] if matches else selector
 
 
-def _titled(vault_root: Path, title: str, profile: str) -> tuple[list[str], int]:
-    """The manifest paths of the visible collections of `profile` that carry `title`, and how many more live in a store
-    this thread does not serve. Titles compare as the vault compares every title (`vault.title_key`)."""
+def _titled(vault_root: Path, title: str, profile: str) -> tuple[list[str], int, frozenset[str]]:
+    """The manifest paths of the visible collections of `profile` that carry `title`, how many more live in a store
+    this thread does not serve, and which paths name an unfinished collection. Titles compare as the vault compares
+    every title (`vault.title_key`)."""
     key = vault.title_key(title)
-    titles, unread = record_governance.visible_collection_titles(vault_root, semantic_profile=profile, title=title)
-    return sorted(path for found, path in titles if vault.title_key(found) == key), unread
+    titles, unread, being_made = record_governance.visible_collection_titles(
+        vault_root, semantic_profile=profile, title=title)
+    return sorted(path for found, path in titles if vault.title_key(found) == key), unread, being_made
 
 
 def row_id(profile: str, row: Mapping[str, Any]) -> str | None:
