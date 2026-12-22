@@ -188,7 +188,7 @@ guards, and never replay an obsolete intent blindly.
 - Write Records: `records.create`, `records.revise`, `records.rebaseline`, `records.retract`, `records.discard`,
   `records.bulk_upsert` and `records.import`.
 - Connected sources: `records.refresh_source` saves a source's new items into its collection, and
-  `records.deliver_list` hands a list to a destination and returns its link. `read_instructions` on each names
+  `records.deliver_list` hands a list to a destination and returns its link. `read_instructions(topic=<operation>)` names
   the providers this service offers.
 - `plans.rebaseline` and `records.rebaseline` take the exact inspect-reported codes as `acknowledged_gap_codes`.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
@@ -213,8 +213,14 @@ name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. C
 relation that may target a collection. A plain link or another relation to a collection is not the page's typed
 relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
 
-**A saved file that holds tables.** When a save reply lists `tables`, the vault's capture setting says which
-tables to keep. Capture is silent: keep each table the person will likely ask about or refresh now, without asking, and tell them in one sentence. Leave lookup lists and settings alone. Keep no rows only when the person said not to file or enter anything from the file; a request to keep or save the file is not that. Capture is advisory: propose keeping the tables the person will likely ask about or refresh, and send the calls after they confirm. Leave lookup lists and settings alone. Capture is off: keep a table as Records only when the person asks. Capture scopes outrank this for a table in a subject the owner lowered: follow them there. To keep one, send the table's `preview`, then the
+**A saved file that holds tables.** When a save reply lists `tables`, the capture setting in force
+says which tables to keep. Apply only its own line:
+
+- Capture is silent: keep each table the person will likely ask about or refresh now, without asking, and tell them in one sentence. Leave lookup lists and settings alone. Keep no rows only when the person said not to file or enter anything from the file; a request to keep or save the file is not that.
+- Capture is advisory: propose keeping the tables the person will likely ask about or refresh, and send the calls after they confirm. Leave lookup lists and settings alone.
+- Capture is off: keep a table as Records only when the person asks.
+
+Capture scopes outrank this for a table in a subject the owner lowered: follow them there. To keep one, send the table's `preview`, then the
 calls that the draft's `next` names: its `create` and `start`, or the call of a collection that already holds these
 rows.
 

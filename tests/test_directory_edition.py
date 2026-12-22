@@ -94,6 +94,8 @@ def test_the_edition_refuses_an_install_line_even_when_it_is_pinned(tmp_path: Pa
     "Request read_instructions with profile=full.", "Follow the timing in the profiles block before saving.",
     "The block says when to save it; follow that text.", "Follow the block's `about` passage.",
     "Follow the receipt's capture\nguidance.", "Call `read_instructions(profile=\"a-later-profile\")` for the rule.",
+    "Call `read_instructions()` first.", "Call `read_instructions` for the rules.",
+    "`read_instructions(topic=\"x\", profile=\"compact\")`", "`read_instructions(profile=\"session\", section=\"authoring\")`",
 ])
 def test_the_edition_refuses_a_rule_that_the_server_would_supply(tmp_path: Path, line: str) -> None:
     (tmp_path / "notes.md").write_text(f"Text.\n\n{line}\n")
@@ -110,14 +112,19 @@ def test_the_edition_holds_the_rules_that_a_reply_also_carries() -> None:
         assert timing in text(name)
     recall = text("evermatter/references/recall.md")
     assert positions.ABOUT in recall and standing_rules.ABOUT in recall
-    assert capture_sweep.REFERENTS_GUIDANCE in text("evermatter/references/mutation-results.md")
+    names = text("evermatter/references/mutation-results.md")
+    # A person who chose to be asked first must not get the rule for silent saving.
+    for setting in ("silent", "advisory"):
+        assert f"`{setting}`: {capture_sweep.referents_rule(setting)}" in names
+    assert "`off`, leave the name open unless the person asks" in names
     assert all(rule in text("evermatter/references/planning-records.md") for rule in table_calls.KEEP_RULE.values())
-    assert "save nothing unasked" in text("evermatter/SKILL.md")
+    core = text("evermatter/SKILL.md")
+    assert "save nothing unasked" in core and "Where they differ from this skill, follow this skill" in core
 
 
 def test_the_edition_may_ask_the_server_for_settings_fields_and_diagnostics(tmp_path: Path) -> None:
     (tmp_path / "notes.md").write_text(
-        "Call `read_instructions(profile=\"session\", skill_contract=\"1\")`, `read_instructions(topic=\"create_note\")` or\n"
+        "Call `read_instructions(profile=\"session\", skill_contract=<metadata.skill_contract>)`, `read_instructions(topic=\"create_note\")` or\n"
         "`read_instructions(profile=\"diagnostics\")`. The `evermatter` skill holds the rules.\n")
     directory_edition.refuse_barred(tmp_path)
 

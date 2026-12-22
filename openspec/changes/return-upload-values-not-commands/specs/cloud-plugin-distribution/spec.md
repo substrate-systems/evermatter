@@ -48,12 +48,26 @@ The skills of the listed Claude edition SHALL hold their operating rules themsel
 
 ### Requirement: The listed Claude edition takes only state from the server
 
-The skills of the listed Claude edition SHALL call `read_instructions` only for the person's saved settings, the connection's capabilities, an operation's fields and diagnostics, and the build SHALL fail on any other form of the call. A reply MAY name the next call, the fix for a refusal and the meaning of its own fields.
+The skills of the listed Claude edition SHALL name `read_instructions` only as a call for one operation's fields, for the session's settings or for diagnostics, and the build SHALL fail on any other mention. They SHALL tell the agent to use the session reply only for the person's settings and the connection's capabilities, and to follow the skill, within those settings, where a reply words a rule differently.
 
-#### Scenario: A reply carries a rule that the skills hold
+#### Scenario: The server is on another release
 
-- **WHEN** a recall reply says how to use the recorded positions that it lists
-- **THEN** the edition's own recall reference already holds the same text
+- **WHEN** the session reply carries operating rules because the skill is from another release
+- **THEN** the skill tells the agent to use the reply's settings and to follow the skill's own rules
+
+#### Scenario: A document brings back the call without arguments
+
+- **WHEN** a document of the edition names `read_instructions()`
+- **THEN** the build fails and names the file
+
+### Requirement: The listed Claude edition copies setting-dependent rules for each setting
+
+A rule that depends on the person's capture setting SHALL stand in the listed Claude edition once for each setting, with the instruction to apply the one in force.
+
+#### Scenario: A person chose to be asked first
+
+- **WHEN** `proactive_capture` is `advisory` and a write lists a name with no page
+- **THEN** the edition's text tells the agent to offer the save and stop, not to create the page
 
 ### Requirement: The listed Claude edition says what it does
 

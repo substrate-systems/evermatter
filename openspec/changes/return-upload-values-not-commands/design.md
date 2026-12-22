@@ -25,8 +25,7 @@ Every decision below follows from it. The invariant is that no server value reac
 This change fixes the verified upload and download cause only.
 
 - A directory may give more reasons than the commands in replies.
-- The plugin's probable blocker is the `read_instructions` and `read_page` wording. Each skill tells the agent to call `read_instructions` for its rules and to follow owner skills that it reads with `read_page`. The listing owner's batch handles that wording. It is not proven to be the blocker.
-- D5's pinned `uvx` command is an open question for Claude's rule (open question 5). The OpenAI install lint admits the pinned spelling, and that is no evidence that Claude does.
+- D8 covers the listed Claude edition's `read_instructions` and `read_page` wording. That this wording caused a refusal is not proven.
 - A connector-only agent with no skill gets no command and no route for a file on its disk on Cloud until the page in parts ships (D7).
 
 ## Goals
@@ -106,13 +105,13 @@ A cell with sessions off takes a file within one request's limit by the block's 
 
 ### D5. Pinned import commands, and the download gap
 
-Cloud imports name a pinned `uvx evermatter@<exomem-release>` command in skill text, with the folder that the person names. The server never returns it. Packaging fills `<exomem-release>` from `package_skills.release_version()`.
+The listed Claude edition names no import command and sends the person to their Home page (D8). In every other edition, Cloud imports name a pinned `uvx evermatter@<exomem-release>` command in skill text, with the folder that the person names. The server never returns it. Packaging fills `<exomem-release>` from `package_skills.release_version()`.
 
 Downloads leave the agent's hands in this change. A download reply drops `next_step` (`commands.py` near line 11857) and keeps `link` (near line 11863), which a Cloud cell with uploads on already sets. The skill gives the person that link and no command. Where a Cloud cell sets no link (uploads off or no app origin), the reply names the artifact and says that the person can open it in their own client. A personal server keeps its native MCP blob and HTTPS delivery unchanged, because neither carries a command. The image-view error says that images are not shown here and carries the `path` as data. The invariant: no server reply and no plugin text in this change carries a download command, and every value in an upload command is an address or a token.
 
 On Cloud, every agent loses its route to an original until a follow-up change, whether it runs on the person's machine or in a sandbox: no plugin text or reply names the download command any more, and only the person's browser `link` remains. Personal servers keep agent downloads. The gateway has a stateless HMAC ticket on its download route today (`cloud-download-ticket.ts`), for first-party browser logins only. The follow-up extends that ticket to the owner's MCP login and gives it its own two-pass credentials review. The cell does not check a download ticket, because the gateway is the layer that owns it.
 
-Reason: the directory allows a command in the plugin's own text where the server fills only a value. Whether the Claude directory's rule admits a pinned `uvx` command is open question 5.
+Reason: the directory allows a command in the plugin's own text where the server fills only a value. Claude's published checklist holds even a pinned launcher for a reviewer, so the listed Claude edition carries none.
 
 ### D6. Rollout order
 
@@ -132,23 +131,31 @@ Also deferred: the follow-up change that extends the gateway's download ticket t
 
 ### D8. What the listed Claude edition may take from the server
 
-The listed Claude edition is the shared skill with passages replaced at build time. Successive reviews each found one more passage that broke the edition's own claims, because each correction covered only the passages that somebody had named. So the edition is now defined by what it may hold, and the build refuses the rest.
+The listed Claude edition is the shared skill with passages replaced at build time. Successive reviews each found one more passage that broke the edition's own claims, because each correction covered only the passages that somebody had named. So this section fixes what the edition promises, and which part of the promise the build can prove.
 
-The server supplies state and never a rule. State is: the person's saved settings, what the connection offers, an operation's fields, diagnostics, the next call, the fix for a refusal, and the meaning of a reply's own fields. A rule on when to save or how to judge stands in the edition.
+**The promise.** The edition never sends the agent to fetch a rule. It holds the rules on when to save and how to judge. It uses the server's replies for state: the person's settings, what the connection offers, an operation's fields, diagnostics, the next call and the fix for a refusal.
 
-1. **Calls: a closed list.** `read_instructions` may appear with no argument, with `topic=`, or with `profile="session"` or `profile="diagnostics"`. The build refuses every other form, also one that does not exist today.
-2. **Rules that a reply repeats: copied from the code that serves them.** Goal timing, recorded positions, standing rules, open names and tables to keep each have one constant. The server's reply and the edition both read it, so they cannot drift apart. A test compares the built files with the constants.
-3. **Prose that points into a reply.** The build refuses the known phrasings. No pattern finds every phrasing, so the whole edition was read for this class once: each sentence that tells the agent to follow, obey or do what something says, and each mention of a served block. Five rules came out of that read, and they are the five of point 2. A later scaffold sentence with a new phrasing can still get past the build. The review of a scaffold change that touches this class covers it, and the damage is one sentence that a directory reviewer may question.
-4. **Installs, and commands of a program that the edition lacks:** the build refuses both classes over the whole package.
-5. **What the readme claims** is tested against the files: one script, no hook, and saving without being asked.
+**What it does not promise.** The server's replies are not free of rules. One server answers every client, also those without a skill. The session call returns the full compact contract when the skill and the server are from different releases, which is the usual case for a listed plugin, and some rule text even when they match. That reply may say that it goes before the skill. No check on the edition's text can change this. So the edition says which text goes first: where a reply's rules differ from the skill, the agent follows the skill, within the person's settings. The server still checks every write, so an old skill cannot get past a newer rule on what may be written.
+
+1. **Calls: a closed list.** The name `read_instructions` may stand in the edition only as one of three calls: `topic=` with one operation, `profile="session"` with the skill's release, or `profile="diagnostics"`. The build refuses every other mention, also the bare name and the call without arguments, which returns the compact contract.
+2. **Rules that a reply also carries: copied from the code that serves them.** Goal timing, recorded positions, standing rules, open names and tables to keep. A rule that depends on the capture setting is copied for each setting, with the instruction to apply the one in force. A test compares the built files with the source.
+3. **Prose that points into a reply.** The build refuses known phrasings only. The whole edition was read once for sentences that tell the agent to follow what a reply says; the five rules of point 2 came out of that read. A new phrasing in a later scaffold edit can pass the build. The review of such an edit has to catch it. If it does not, a directory version can be refused, which costs one submission round.
+4. **Installs, and commands of a program that the edition lacks:** the build refuses the named launchers and every command that starts with the program's name.
+5. **The readme** is tested against the files: one script, no hook, and saving without being asked.
 
 Alternatives:
 
-- **A hand-written skill for this edition.** It would need no rewrites, but every rule would live twice and drift. Rejected.
-- **The rules in the shared skill for every edition.** This is simpler and removes most rewrites. It changes the text that every client loads, while the other editions still need the server's compact text for clients without the skill. Deferred: it is the better end state, and it needs its own measurement.
-- **The shared text as it is, with an explanation in the readme.** Rejected: the directory's policy bars a plugin that takes its behavioural instructions from elsewhere.
+- **A server reply without rules for this edition.** This is the clean end state: state only, also across releases. It changes the reply contract, which stays fixed until 31 December, and the Cloud server has to run it before a plugin can depend on it. Next step after that date.
+- **`memory_settings` in place of the session call.** It returns the level and the save settings with none of the rule blocks. It does not return what the connection offers, and it is a tool that can also change settings, so a client may ask the person before each call. Rejected for now.
+- **A hand-written skill for this edition.** It needs no rewrites, but every rule would live twice and drift. Rejected.
+- **The copied rules in the shared skill for every edition.** This removes some rewrites. It changes the text that every client loads, so it needs its own measurement first. Deferred.
+- **The shared text as it is, with an explanation in the readme.** Rejected: the directory's policy bars a skill that directs the agent to pull behavioural instructions from an external source.
 
-What this costs: a scaffold edit that moves a replaced passage, or brings in a refused form, stops the build with the file and the passage named. The person who edits the scaffold pays with one line in `directory_edition.py`.
+What this costs:
+
+- A scaffold edit that moves a replaced passage, or brings in a refused form, stops the build with the file and the passage named. The person who edits the scaffold corrects `directory_edition.py`.
+- The edition describes a method that the person saved as their own preferences, and no longer says that it wins over the workflow. An agent may follow a saved method less closely. In single runs the agent read the method each time under both wordings; the runs are too few to compare how closely it then followed it.
+- An old listed skill keeps its own rules against a newer server until the directory takes a new version.
 
 ## Rulings of this change
 
@@ -199,7 +206,7 @@ The uploads owner keeps an installed end-to-end proof. These moves change what t
 
 ## Risks
 
-- **A directory may still refuse the block.** The block is code inside the plugin that uses server data. On 2026-12-22 Claude's directory refused the version before this change for code from outside the plugin, and named shipping the code in the plugin as the remedy; its checklist admits any text file. So the listed Claude edition ships the block as a script file, and the reply stays the same. Rejected: keeping the text form there. The directory allows a command written out in the plugin whose address and token the server fills in, and the script's run command is exactly that. The text form goes further, because the agent writes a long program to the person's home folder and runs it. The checklist's script checks cover hooks and MCP servers, and it says that a script which a skill only tells Claude to run is outside them. That the directory accepts the script is an inference until a version passes. If it does not, the listed edition loses the send route and keeps the rest.
+- **A directory may still refuse the block.** The block is code inside the plugin that uses server data. Claude's published checklist asks that a plugin runs only code that it ships, and it admits text files. So the listed Claude edition ships the block as a script file, and the reply stays the same. Rejected: keeping the text form there. The directory allows a command written out in the plugin whose address and token the server fills in, and the script's run command is exactly that. The text form goes further, because the agent writes a long program to the person's home folder and runs it. The checklist's script checks cover hooks and MCP servers, and it says that a script which a skill only tells Claude to run is outside them. That the directory accepts the script is an inference until a version passes. If it does not, the listed edition loses the send route and keeps the rest.
 - **A model may miscopy the block.** The agent copies it once into a private file. The run command checks that file's SHA-256 against the digest that packaging filled in, and runs nothing on a mismatch. After a plugin update the digest changes, the old copy fails the check, and the agent copies the block again. Task 7.3 measures how often a copy fails.
 - **Scale.** Absent in this change. A file within one request's limit makes no session and costs one request, as today. A larger file costs a create, parts and state reads, as today. The gateway's own pool and per-tenant limits already bound session traffic (`add-cloud-upload-sessions`, D7). Old debt, not changed here: every session create and every sweep scans the whole session store (`upload_sessions.py` near lines 877 to 890 and 516).
 - **A shape check may refuse a valid value.** A ticket format that grows would fail the block's check. Packaging fills the format from the server's token module, so one change updates both.
@@ -210,8 +217,7 @@ The uploads owner keeps an installed end-to-end proof. These moves change what t
 
 Nothing below is decided.
 
-1. Will the Claude directory accept running the block from the skill's `.md` by path, which avoids transcription?
+1. Will the Claude directory's safety scan accept the script that the listed edition ships? Only a submitted version can show it.
 2. Does the OpenAI submission admit scripts in skills?
 3. Does claude.ai's default egress reach Cloud?
 4. A bare MCP client with no skill gets only `files` and `page`. Is that enough?
-5. Does Claude's rule admit a pinned `uvx evermatter@<release>` command in skill text? The OpenAI lint is not evidence for it.

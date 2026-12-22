@@ -63,8 +63,9 @@ Use `read_instructions(profile="session", skill_contract=<metadata.skill_contrac
 when this session lacks the current `engagement` (including `envelope`) or active
 capability information. Reuse it until policy, connection, adapter, or returned
 vault configuration/registry state changes. The rules stand in this skill.
-That reply adds the person's saved settings and what this connection offers. If the server rejects the call,
-go on with these rules and save nothing unasked.
+Use that reply only for the person's saved settings and for what this connection offers. It can also word
+rules, for example when this skill is from another release. Where they differ from this skill, follow this
+skill, within the person's settings. If the server rejects the call, save nothing unasked.
 Use only the tools this connection lists, even when a workflow names another.
 Use `profile="diagnostics"` only when investigating compute, timing, reranking, or
 retrieval configuration.
@@ -168,7 +169,7 @@ or uncertainty changes materially; ordinary memory reads alone do not trigger re
 
 Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. When you confirm a save, name the vault shown in `user_summary`.
 If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
-Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
+Read the `store` block of `read_instructions(profile="session", skill_contract=<metadata.skill_contract>)` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
 Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
 Without a choice or default, check each connector's `store`; a connector you only read from is not a default. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
@@ -352,7 +353,7 @@ Partition durable material into reusable objects, resolve a canonical home for e
 
 ## What Evermatter does on its own
 
-Read the active **delegation envelope** in the `read_instructions` reply's `engagement.envelope`.
+Read the active **delegation envelope** in the session reply's `engagement.envelope`.
 Prominence sets participation; the envelope sets authority for each action class.
 
 Each class has a hard **ceiling** that no level, override or adaptation can raise.

@@ -36,7 +36,7 @@ category needs no registry write to author it.
 class there before a capture names it. The shipped classes are fixed; a vault overlay only adds.
 
 Counts describe the returned projection and its source. `counts="unavailable"` or an omitted count is unknown,
-not zero. A `read_instructions` summary is not the complete registry. Page through the inspection before you
+not zero. The session reply's summary is not the complete registry. Page through the inspection before you
 conclude that a key is absent.
 
 ## Propose and save

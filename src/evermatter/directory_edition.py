@@ -26,11 +26,11 @@ _INSTALL = re.compile(
     r"\b(?:uvx|npx|bunx|pipx)\s+\S|\b(?:pip3?|uv|npm|pnpm|yarn|brew|cargo|gem)\s+(?:tool\s+)?(?:install|add|run)\b"
     r"|\b(?:pnpm|yarn)\s+dlx\b|\bgit\s+clone\b|/plugin\s+(?:marketplace|install)\b"
 )
-#: A rule that the text has the agent take from the server. The first line is a closed list: a call may ask for a tool's
-#: fields, the session's settings or diagnostics, and any other form is refused. The rest are known phrases.
+#: A rule that the text has the agent take from the server. The first pattern is a closed list: the name stands only in a
+#: call for a tool's fields, for the session's settings or for diagnostics. The rest are known phrases.
 _SERVER_RULES = re.compile(
-    r"read_instructions\s*\((?!\s*(?:\)|topic=|profile=['\"](?:session|diagnostics)['\"]))"
-    r"|read_instructions\s+with\s+|\bportable\s+(?:\w+\s+)?contract\b|\bportable\s+rules\b"
+    r"read_instructions(?!\((?:topic=[^,()`]+|profile=\"session\", skill_contract=<metadata\.skill_contract>"
+    r"|profile=\"diagnostics\")\))|\bportable\s+(?:\w+\s+)?contract\b|\bportable\s+rules\b"
     r"|\btiming\s+in\s+the\s+profiles\s+block\b|\bfollow\s+that\s+text\b|\b(?:block|receipt)'s\s+(?:`about`|capture\s+guidance)"
 )
 #: A command of the Evermatter program, which this edition does not ship.
@@ -68,7 +68,17 @@ Run no command for an import, install nothing, and never upload a folder's files
 """
 #: Rules on when to save and how to judge that a reply also carries, copied from the code that serves them.
 _GOAL_TIMING = f"For a goal you offer as a profile line: {domain_profiles.GOAL_WAIT}{domain_profiles.GOAL_MOVE_ON}".rstrip()
-_KEEP_TABLES = " ".join((*table_calls.KEEP_RULE.values(), table_calls.CAPTURE_SCOPES_YIELD))
+_KEEP_TABLES = "\n".join(f"- {rule}" for rule in table_calls.KEEP_RULE.values())
+_OPEN_NAMES = (
+    f"When `proactive_capture` is `silent`: {capture_sweep.referents_rule('silent')}\n"
+    f"When it is `advisory`: {capture_sweep.referents_rule('advisory')}\n"
+    "When it is `off`, leave the name open unless the person asks. A subject that the person lowered takes the lower value."
+)
+_CANDIDATES = (
+    r"Check `read_instructions` on candidate connectors\.",
+    "Read the `store` block of `read_instructions(profile=\"session\", skill_contract=<metadata.skill_contract>)` on "
+    "candidate connectors.",
+)
 _CLOUD_FLOW = """1. Give the person the Home link from `open_import`. They add the files there. When the page says that
    the files do not fit, tell the person, and keep the source folder.
 """
@@ -102,8 +112,11 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
          r"loaded session rules\. The static skill\ncannot tell you a user's current overrides\. Generic MCP clients without "
          r"this skill\n"
          r"obtain their portable operating contract from compact `read_instructions`\.\n",
-         "The rules stand in this skill.\nThat reply adds the person's saved settings and what this connection offers. If "
-         "the server rejects the call,\ngo on with these rules and save nothing unasked.\n"),
+         "The rules stand in this skill.\nUse that reply only for the person's saved settings and for what this connection "
+         "offers. It can also word\nrules, for example when this skill is from another release. Where they differ from "
+         "this skill, follow this\nskill, within the person's settings. If the server rejects the call, save nothing unasked.\n"),
+        _CANDIDATES,
+        (r"in the `read_instructions` reply's", "in the session reply's"),
         (r"If the applicable local procedure\ncannot be read, obtain the portable compact contract; do not improvise a write\.",
          "If the applicable procedure\ncannot be read, do not improvise a write."),
         (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",
@@ -154,6 +167,7 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
         (r"; request read_instructions with profile=full for history guidance\.", "."),
     ),
     "references/vocabulary.md": (
+        (r"A `read_instructions` summary is", "The session reply's summary is"),
         (r"`read_instructions\(section='vocabulary'\)` gives the policy block, and `read_instructions\(topic='schema\.save'\)`\n",
          "`read_instructions(topic='schema.save')`\n"),
         (r"Current structural applicability comes from\n`semantic_authoring\.minimum_semantic_unit` in "
@@ -168,6 +182,7 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
         (r" On the owner's own machine, `evermatter project bind <project>`\n  inside the repository does the same\.", ""),
     ),
     "references/recall.md": (
+        (r"on a `read_instructions` reply means", "on the session reply means"),
         (r"follow the block's `about` passage\. An empty", f"judge as follows. {positions.ABOUT} An empty"),
         (r"Follow the block's `about` passage\. Apply a rule that settles the turn and\n  name its title and date; do not ask "
          r"the question again\. When `supersession` is `unchecked`, a later\n  change may not be shown\. A `partial` or "
@@ -175,11 +190,13 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "references/mutation-results.md": (
         (r"Resolve it first\.\nFor a stable name that is central to the text or recurring, follow the receipt's capture guidance\.\nOtherwise leave "
-         r"it open, so", f"{capture_sweep.REFERENTS_GUIDANCE}\nAn open name stays, so"),
+         r"it open, so", f"\n\n{_OPEN_NAMES}\n\nAn open name stays, so"),
     ),
     "references/planning-records.md": (
         (r"the section's `text` leads with which\ntables to keep under the vault's capture setting: follow it\.",
-         f"the vault's capture setting says which\ntables to keep. {_KEEP_TABLES}"),
+         "the capture setting in force\nsays which tables to keep. Apply only its own line:\n\n"
+         f"{_KEEP_TABLES}\n\n{table_calls.CAPTURE_SCOPES_YIELD}"),
+        (r"`read_instructions` on each names\n", "`read_instructions(topic=<operation>)` names\n"),
     ),
     # Commands of the local program, for an owner who runs a server.
     "references/vault-care.md": (
@@ -188,6 +205,9 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
         (r"with a new `--backup-to` file", "with a new backup file"),
     ),
     "references/engagement.md": (
+        (r"`read_instructions\(\)` reports the effective level under `engagement` for every client\. Use that\n",
+         "The session call in the core skill's \"Loading the tools\" reports the effective level under `engagement`. Use that\n"),
+        (r"on the first user turn after\n`read_instructions`, after", "on the first user turn after\nthe session call, after"),
         (r" When `engagement` carries `hook_cadence`,\n`evermatter prominence <level>` .*", ""),
     ),
     "references/write-scope.md": (
@@ -203,6 +223,7 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
 }
 #: The same for each workflow skill's opening lines.
 _WORKFLOW_REWRITES = (
+    _CANDIDATES,
     (r"load it; a client that cannot load it calls\n`read_instructions\(profile=\"compact\"\)` for the portable rules\.",
      "load it."),
     (r"the same file sits in the `evermatter` skill's folder, and `read_instructions\(section=\"authoring\"\)` serves it too\.",
@@ -212,6 +233,9 @@ _WORKFLOW_REWRITES = (
 )
 #: And for single workflow skills: a step that rests on a local command, and a rule that a reply carries.
 _SINGLE_REWRITES = {
+    "evermatter-media": (
+        (r"If `read_instructions` says this client's tool list", "If the session reply says this client's tool list"),
+    ),
     "evermatter-capture": (
         (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",
          _GOAL_TIMING),

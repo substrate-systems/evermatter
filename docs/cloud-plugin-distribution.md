@@ -37,7 +37,7 @@ this edition. The directory also refuses code or instructions from outside the p
 even a pinned package launcher. So `directory_edition.py` gives this edition its own text: the
 uploader ships as `skills/evermatter/scripts/upload-block.sh` and runs in place, imports go through
 the person's Home page, and no skill reads its rules from the server. The build fails when
-it names a package or plugin install, a rule that the server would supply or a command of a program that
+it names a package or plugin install, a call for the server's rules or a command of a program that
 it does not ship, and when a scaffold edit moves a passage that it rewrites.
 Its readme says what the plugin runs, reads, sends and writes: keep that section true when the uploader changes.
 
