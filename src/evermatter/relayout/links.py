@@ -5,6 +5,8 @@ shortest link text that Obsidian's rule resolves to that page's new path
 (`obsidian_links.link_form`). A link text that ends in a file extension other than `.md`
 names a file by its full name, so it resolves against the files that are not Markdown by the
 same rule, and its new text comes from the same link-form rule over those files after the move.
+A frontmatter link written as a path gets the new full path instead: the page graph reads a
+frontmatter link as written and resolves no short name there.
 A link that it leaves unresolved or ambiguous keeps its bytes and is counted. Each planned text
 is then resolved again under Obsidian's rule over the vault as it will be, and a text that does
 not reach its page is reported as a plan failure with what the rule made of it. Pages are
@@ -53,7 +55,8 @@ class LinkEdit:
     """A link whose text changes. `old` and `new` are the text between the brackets, alias included.
 
     `region` is `body` or `frontmatter`. `start` locates the first inner character in the page.
-    `full_path` says the new text is a full vault path because no shorter text is unique.
+    `full_path` says the new text is a full vault path: no shorter text is unique, or a frontmatter
+    link keeps a path.
     `recorded` says `new` is the exact text an audit recorded for this place, already written for its quoting.
     `unlinks` says the edit turns the whole link, brackets included, into plain text: `old` and `new` are then
     the link's whole text and `start` locates its first bracket, so the revert can find the plain text again.
@@ -256,8 +259,11 @@ class LinkRewriter:
         path = self._path_of_key.get(vault.split_wikilink_target(canonical)[0])
         return Target(Outcome.RESOLVED, path) if path is not None else Target(Outcome.UNRESOLVED)
 
-    def new_text(self, inner: str, target: Target) -> tuple[str, bool] | None:
-        """Find the target's link form in the destination namespace."""
+    def new_text(self, inner: str, target: Target, *, frontmatter: bool = False) -> tuple[str, bool] | None:
+        """Find the target's link form in the destination namespace.
+
+        `frontmatter` says the link sits in frontmatter, where a path stays a path.
+        """
         path = target.path or ""
         new_path = self._moved.get(path, path)
         if path not in self._moved and self.reaches(inner, path, attachment=target.attachment):
@@ -265,6 +271,9 @@ class LinkRewriter:
         form = (self._attachment_forms if target.attachment else self._forms).get(new_path)
         if form is None:
             return None
+        if frontmatter and "/" in vault.split_wikilink_target(inner)[0]:
+            full = obsidian_links.literal_page_text(new_path)
+            return obsidian_links.link_text(inner, full), "/" in full
         if not target.attachment and obsidian_links.names_attachment(form.text):
             if self._post_attachments.resolve(form.text).outcome is not obsidian_links.Resolution.UNRESOLVED:
                 # The attachment and its companion share a name. Keep the companion's Markdown extension.
@@ -438,7 +447,7 @@ class LinkRewriter:
                     return
                 counts.unchanged += 1
                 return
-            planned = self.new_text(inner, target)
+            planned = self.new_text(inner, target, frontmatter=region == "frontmatter")
             if planned is None:
                 counts.to_unmapped += 1
                 if restore is not None:

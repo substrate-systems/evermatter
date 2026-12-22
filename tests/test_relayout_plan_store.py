@@ -1451,16 +1451,20 @@ MOVED_SUMMARY, MOVED_SCAN = "Insights/Summary.md", "Insights/Scan.md"
 def _cite_a_classed_page(root: Path, variant: str) -> None:
     """A store-mode vault in which a page inherits a class from another one, and no scope selects a class yet.
 
-    The page cites it through a stored relationship or, in "link", through a frontmatter link that the relayout
-    rewrites.
+    The page cites it through a stored relationship or, in "link", through frontmatter links that the relayout
+    rewrites: one with a display text, and a list that also names a page which does not move.
     """
     (root / SCAN).parent.mkdir(parents=True, exist_ok=True)
     (root / SCAN).write_text(
         "---\ntitle: Scan\ntype: insight\nsensitivity: [health]\n---\n# Scan\n\n- [rule] Read it. ^read\n"
     )
-    sources = f'sources: ["[[{SCAN.removesuffix(".md")}]]"]\n' if variant == "link" else ""
+    links = ""
+    if variant == "link":
+        (root / "Glossary.md").write_text("# Glossary\n")  # outside the managed folder, so it stays
+        scan = SCAN.removesuffix(".md")
+        links = f'sources: ["[[{scan}|the scan]]"]\nrelated: ["[[{scan}]]", "[[Glossary]]"]\n'
     (root / SUMMARY).write_text(
-        f"---\ntitle: Summary\ntype: insight\n{sources}---\n# Summary\n\n- [rule] Keep it. ^keep\n"
+        f"---\ntitle: Summary\ntype: insight\n{links}---\n# Summary\n\n- [rule] Keep it. ^keep\n"
     )
     build_indexes(root)
     assert migrate_apply(root) == 0
@@ -1521,14 +1525,15 @@ def test_a_relayout_moves_a_pages_inherited_class_with_it(
     else:
         flags = _relayout_flags(vault, tmp_path, capsys)
 
-    assert b"Notes/Insights/Scan" not in (vault / MOVED_SUMMARY).read_bytes()
+    summary = (vault / MOVED_SUMMARY).read_bytes()
+    assert b"Notes/Insights/Scan" not in summary
+    if variant == "link":
+        assert b'sources: ["[[Insights/Scan|the scan]]"]' in summary
+        assert b'related: ["[[Insights/Scan]]", "[[Glossary]]"]' in summary
     assert sensitivity_lineage.page_classes(vault, MOVED_SUMMARY) == ("health",)
     lineage = sensitivity_lineage.compare_with_fresh(vault)
     assert (lineage["missing_count"], lineage["unproven_count"]) == (0, 0)
-    # The relayout writes the link as a bare name, which the page graph does not resolve in frontmatter, so
-    # --verify refuses that graph edge.
-    if variant != "link":
-        assert cli.main([*flags, "--verify"]) == 0, capsys.readouterr().err
+    assert cli.main([*flags, "--verify"]) == 0, capsys.readouterr().err
     restrict_external(vault, 'sensitivity: ["health"]')
     assert withheld_from_external(vault, [MOVED_SUMMARY, MOVED_SCAN]) == {MOVED_SUMMARY, MOVED_SCAN}
 

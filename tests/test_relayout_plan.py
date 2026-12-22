@@ -810,9 +810,9 @@ def test_pointer_fields_follow_their_files_and_ingested_into_follows_its_page(va
             SCAN_A,
             "ingested_into",
             f"[[{KB}/Notes/Research/Pricing/pricing-experiments]]",
-            "[[Pricing experiments]]",
+            "[[Research/Pricing experiments]]",
         ),
-        (PART_PAGE, "part_of", "../2026-05-02-long-article.md", "../2026-05-02-Long article.md"),
+        (PART_PAGE,"part_of", "../2026-05-02-long-article.md", "../2026-05-02-Long article.md"),
         (
             PART_SOURCE,
             "next_part",
