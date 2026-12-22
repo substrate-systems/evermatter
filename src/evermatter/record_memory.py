@@ -1731,9 +1731,9 @@ def value_refusal(
     binder's refusal of a row the snapshot does not hold and the writer's refusal of a stale id, also with `held`,
     `new_fields` or only `delete_fields`; a bound row then has its values checked as the plain update it stands for.
     A served save with `new_fields`, and no `references` or `held`, has its row checked as that save checks it before
-    it declares any field (`_refuse_row_save`), under the manifest that the fields make. A file-backed collection's edit by `item_id` is refused only for an undeclared field, and only once
-    its row is bound in the file snapshot (`collection_refs.file_row_binding`); the binder's refusals and every other
-    value refusal stay the replay's.
+    it declares any field (`_refuse_row_save`), under the manifest that the fields make. A file-backed collection's
+    edit by `item_id` is refused only for an undeclared field, and only once its row is bound in the file snapshot
+    (`collection_refs.file_row_binding`); the binder's refusals and every other value refusal stay the replay's.
     """
     from . import write_intake_kept
     from .collection_store import preview, record_inputs, timeline

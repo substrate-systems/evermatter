@@ -2093,13 +2093,13 @@ def _validate_append_body(manifest, body) -> None:
 def file_save_value_refusal(root, manifest, action, arguments, *, declared=None):
     """Check a plain file-backed Records write as far as its row-value validation.
 
-    `declared` is the manifest that the write will meet, parsed in memory, when the save declares fields first.
+    `declared` is the manifest that the write will meet, parsed in memory, when the save declares fields first: the
+    values are judged under it, and the stored row is read under the manifest in the file.
     """
     _validate_why(arguments.get("why"))
     hold = _validate_hold(True if arguments.get("hold") is None else arguments["hold"])
-    manifest, _, _ = _load_guarded_manifest(root, manifest)
-    if declared is not None:
-        manifest = declared
+    stored, _, _ = _load_guarded_manifest(root, manifest)
+    manifest = stored if declared is None else declared
     body = arguments.get("body")
     if action == "append":
         if manifest.storage.strategy == "dataset":
@@ -2116,14 +2116,14 @@ def file_save_value_refusal(root, manifest, action, arguments, *, declared=None)
     if body is not None:
         _validate_body(body)
     changes = arguments["changes"]
-    key = _validate_update_item_key(root, manifest, arguments.get("item_key"), changes)
+    key = _validate_update_item_key(root, stored, arguments.get("item_key"), changes)
     _refuse_excluded_authored_names(changes)
     if (arguments.get("refresh_presentation") is True
             and manifest.record_presentation is None and manifest.item_presentation is None):
         return None
-    record_governance.require_mutation_visibility(root, manifest)
+    record_governance.require_mutation_visibility(root, stored)
     changes, _ = coerce_supplied(manifest, changes)
-    target = _file_update_target(root, manifest, key, changes, (),
+    target = _file_update_target(root, stored, key, changes, (),
                                  arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
     try:
         _validate_values(manifest, target.values, written=target.changes)

@@ -307,6 +307,31 @@ def test_a_declared_field_adds_nothing_and_its_value_is_judged_by_the_row(file_v
     assert refused.value.code == "SCHEMA_FIELD_TYPE" and declared(file_vault)["f1"] == "string"
 
 
+@pytest.mark.parametrize("action", ["append", "update"])
+def test_a_row_its_save_refuses_declares_no_field_on_a_file_vault(file_vault, action):
+    """Defect: the fields committed before the row, so a row that its save then refused still declared them, and the
+    save was not reported as that refusal."""
+    file_create(file_vault, "Ledger")
+    commands.op_record_memory(file_vault, "append", collection="Ledger", item={"title": "first"}, why=WHY)
+    before = rows(file_vault)
+
+    def save(values, **arguments):
+        if action == "append":
+            return append(file_vault, item={"title": "second", **values}, **arguments)
+        return commands.op_record_memory(file_vault, "update", collection="Ledger", item_id=before[0]["id"],
+                                         changes=values, why=WHY, **arguments)
+
+    with pytest.raises(OpError) as refused:
+        save({"f1": True, "outside_claim": "x"}, new_fields=["outside_claim"])
+    assert "outside_claim" not in declared(file_vault)
+    assert rows(file_vault) == before
+    with pytest.raises(OpError) as committed:
+        save({"f1": True})
+
+    assert refused.value.code == committed.value.code == "SCHEMA_FIELD_TYPE"
+    assert refused.value.message == committed.value.message
+
+
 def test_a_field_typed_from_a_whole_number_takes_a_later_fraction(file_vault):
     file_create(file_vault, "Ledger")
 
