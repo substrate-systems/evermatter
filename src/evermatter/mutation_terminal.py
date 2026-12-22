@@ -63,6 +63,9 @@ _RECORD_RECEIPT_FIELDS = (
     "payload_hash",
     "outcome",
     "audit_correlation",
+    "named_item_hash",
+    # An edit by a stale id that the store applied to the row's current version names both ids.
+    "applied_to_current",
     # A Records append or update says when it took effect and where each changed field landed.
     "timeline",
     "continuity",

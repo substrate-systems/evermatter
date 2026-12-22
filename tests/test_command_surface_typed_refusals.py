@@ -528,6 +528,65 @@ def test_a_refusal_of_a_typed_note_tool_names_its_fields_as_the_tool_spells_them
     assert "old_string" not in no_op["message"] and "new_string" not in no_op["message"]
 
 
+def test_a_research_note_sent_one_project_in_the_plural_list_files_under_that_project(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Defect: a research note files by its one `project`; sent `projects` with that one key, it was refused as
+    missing the project it named, and the kept save could not be redeemed without rewriting it. Two keys still name
+    no single project, so that save keeps its refusal."""
+    vault, call = _serve(tmp_path, monkeypatch)
+    note = {"title": "Pump findings", "type": "research-note", "content": "## Observations\n\n- [finding] It holds.\n"}
+
+    saved = call("create_note", {**note, "projects": ["project-alpha"]})
+    refused = call("create_note", {**note, "title": "Valve findings", "projects": ["project-alpha", "project-beta"]})
+
+    assert "error" not in saved, saved
+    page = vault / "Knowledge Base/Notes/Research/Project Alpha/Pump findings.md"
+    assert "project: project-alpha" in page.read_text(encoding="utf-8")
+    assert any("was applied as project: project-alpha" in warning for warning in saved["warnings"])
+    assert refused["error"]["code"] == "INVALID_NOTE"
+    assert "(missing: ['project'])" in refused["error"]["message"]
+
+
+def test_a_recap_sent_one_line_as_text_instead_of_a_list_is_saved_as_that_line(tmp_path: Path, monkeypatch) -> None:
+    """Defect: a recap whose `decided`, `open` or `said` held one line as text was refused as not a list, and the
+    whole recap was lost with it, though the one line was plain."""
+    vault, call = _serve(tmp_path, monkeypatch)
+
+    saved = call("save_episode", {
+        "summary": "Planned the garden beds.", "subject": "garden beds",
+        "decided": "Raise the north bed first.", "open": "Which soil mix to buy.", "said": "The north bed floods.",
+    })
+
+    assert "error" not in saved, saved
+    recap = "\n".join(path.read_text(encoding="utf-8") for path in (vault / "Knowledge Base").rglob("*.md"))
+    for line in ("- Raise the north bed first.", "- Which soil mix to buy.", "- The north bed floods."):
+        assert line in recap
+
+
+def test_a_recap_section_sent_as_the_text_of_a_list_is_saved_as_its_items(tmp_path: Path, monkeypatch) -> None:
+    """Defect: a section sent as the JSON text or the Markdown text of a list was saved as one garbled line. Its items
+    are saved; text of several lines that is no list, or of a list that is no JSON, can mean one item or several, so it
+    is refused."""
+    vault, call = _serve(tmp_path, monkeypatch)
+
+    saved = call("save_episode", {
+        "summary": "Planned the garden beds.", "subject": "garden beds",
+        "worked_on": "- Measured the plot.\n- Drew the beds.", "decided": '["Raise the north bed.", "Buy soil."]',
+        "open": "- Which soil mix to buy.", "said": "2026. was a dry year.",
+    })
+    unclear = [call("save_episode", {"summary": "Planned the paths.", "subject": "garden paths", "decided": decided})
+               for decided in ("Lay the gravel\nUse the old stones", "['Lay the gravel', 'Use the old stones']")]
+
+    assert "error" not in saved, saved
+    recap = "\n".join(path.read_text(encoding="utf-8") for path in (vault / "Knowledge Base").rglob("*.md"))
+    lines = recap.splitlines()
+    for item in ("Measured the plot.", "Drew the beds.", "Raise the north bed.", "Buy soil.",
+                 "Which soil mix to buy.", "2026. was a dry year."):
+        assert f"- {item}" in lines, item
+    assert all("error" in reply for reply in unclear) and "Lay the gravel" not in recap
+
+
 def test_a_missing_or_blank_title_and_a_rejected_edit_each_name_their_argument(
     tmp_path: Path, monkeypatch,
 ) -> None:
