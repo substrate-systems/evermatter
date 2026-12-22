@@ -619,7 +619,7 @@ A refused recovery fails, because it commits nothing and the window never closes
 
 - Two copies of one snapshot serve the reads, one in store mode and one in file mode, both with complete vectors. Their starts run in pairs, one of each mode, on an otherwise idle machine. The mode that starts first alternates from pair to pair. Both starts of a pair read the same pages in the same order, and the first page rotates between pairs.
 - The run has 24 pairs. Each start reads every page once for the first cells and once more for the later cells.
-- Later searches and later reads: the store median is at or below the file median, over every later sample of those 24 pairs.
+- Later searches and later reads: the store median is at or below the file median, over every later sample of those 24 pairs, at least 192 in each mode.
 - First request, first search and first read: each start gives one value per cell. These are its first request after the warm-up, the median of its first searches and the median of its first reads. The pair difference is store minus file.
 - Each first cell has a margin: 100 ms for the first request and the first search, 25 ms for the first read. The interval is the two-sided 97.5 % confidence interval of the mean pair difference, from Student's t.
 - A first cell passes when its whole interval is at or below the margin. It fails when its whole interval is above the margin. Otherwise it is open.

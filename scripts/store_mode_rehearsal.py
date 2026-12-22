@@ -2616,6 +2616,8 @@ FIRST_PAIRS = 24
 EXTRA_PAIRS = 24
 #: The later rounds of every page in one start, after its first.
 LATER_ROUNDS = 1
+#: The samples of each later cell that a mode needs: eight pages in each of the first pairs.
+LATER_SAMPLES = 192
 FIRST_CELLS = ("first_request", "first_search", "first_read")
 #: How much slower store mode may be in a first cell, in milliseconds.
 FIRST_MARGINS_MS = {"first_request": 100.0, "first_search": 100.0, "first_read": 25.0}
@@ -2728,7 +2730,7 @@ def compare_reads(values: Sequence[Mapping[str, Any]], trial: int | None = None)
         rows = values[:FIRST_PAIRS]
         samples = {mode: spread([ms for row in rows for ms in row[mode][cell]]) for mode in MODES}
         store, files = samples["store"]["median"], samples["file"]["median"]
-        measured = complete and store is not None and files is not None
+        measured = complete and all(samples[mode]["n"] >= LATER_SAMPLES for mode in MODES)
         cells[cell] = {
             "store_median_ms": store,
             "file_median_ms": files,

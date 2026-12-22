@@ -1057,3 +1057,13 @@ def test_a_phase_whose_search_lane_stays_warming_is_reported_as_still_warming(va
 
     found = asyncio.run(warm_up())
     assert found["still_warming"] == [{"case": "c", "lanes": ["dataset_values"]}]
+
+
+def test_a_run_over_fewer_pages_than_the_read_rule_needs_never_passes():
+    record = _run_pairs()
+    assert _judged(record)[0] == "pass"
+    for pair in record["pairs"]:
+        for start in pair["starts"]:
+            start["calls"] = [call for call in start["calls"] if call["path"] != PAGES[0]["path"]]
+    verdict, reason = _judged(record)
+    assert verdict == "incomplete" and "later_search" in reason
