@@ -272,7 +272,8 @@ Pull requests, draft or ready, run the partial tier without its core and harness
 shards. A pull request runs the test modules that it adds or changes instead,
 and the repository-wide guard modules that `tests/pr_guard_modules.txt` lists:
 core modules on Python 3.11, the supported floor, and on 3.13, and harness
-modules on 3.11. A module belongs in that list when it guards an invariant that
+modules on 3.11. A pull request that changes `src/` also runs, on 3.11, the core
+tests that `scripts/test_change.py` finds most likely to break. A module belongs in that list when it guards an invariant that
 a change elsewhere can break, and it stays cheap. Docs-only pull requests narrow
 the tier to the tests that read docs. Every push to main runs all core and
 harness shards on Python 3.11. A failure that only those shards or the Full
