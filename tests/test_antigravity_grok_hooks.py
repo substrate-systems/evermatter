@@ -31,6 +31,10 @@ GROK_SESSION = "grok-session"
 SUBSTANTIVE = "We compared the two lamps and settled the finish. " + "x" * 400
 AGY_TOOL = "mcp_evermatter_evermatter_{}"
 GROK_TOOL = "evermatter__{}"
+OWN_TOOLS = {
+    "antigravity": ("--level-tools", "mcp_evermatter_", "--level-tools", "mcp_evermatter_evermatter_"),
+    "grok": ("--level-tools", "evermatter__"),
+}
 SAVED = json.dumps({"success": True, "data": {"saved_to_vault": True}})
 REFUSED = json.dumps({"error": {"code": "NOTE_INVALID", "message": "Nothing was saved."}})
 TYPED = "Compare the two lamps for me"
@@ -91,6 +95,8 @@ def _run(
     else:
         monkeypatch.delenv("EVERMATTER_RETRIEVE_INJECT", raising=False)
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+    if module is tool_result_hook:
+        flags = (*OWN_TOOLS[client], *flags)  # as the edition's command
     assert module.main(["--client", client, *flags]) == 0
     return capsys.readouterr().out.strip()
 
@@ -450,6 +456,33 @@ def test_a_short_grok_reply_is_not_a_counted_turn(grok: Grok) -> None:
     replies = [grok.turn(message="Done.") for _ in range(_k() + 3)]
 
     assert not any(_is_episode_ask(reply) for reply in replies if reply)
+
+
+@pytest.mark.parametrize("server", ["mcp_evermatter_work_", "mcp_evermatter_evermatter_work_"])
+def test_another_antigravity_server_never_changes_the_level(agy: Agy, server: str) -> None:
+    """The edition's matcher also starts the hook for a server whose name begins with the plugin's."""
+    agy.monkeypatch.delenv("EVERMATTER_PROMINENCE")
+    agy.tool("read_instructions", json.dumps(_engagement("light")))
+    event = _agy_tool("read_instructions", json.dumps(_engagement("maximal")))
+    event["toolCall"]["name"] = server + "read_instructions"
+
+    _run(tool_result_hook, "antigravity", event, agy.monkeypatch, agy.capsys)
+
+    assert hook._prominence() == "light"
+
+
+def test_another_grok_server_never_changes_the_level(grok: Grok, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Grok Build searches for the matcher in the name, so it starts the hook for `work-evermatter` too."""
+    monkeypatch.delenv("EVERMATTER_PROMINENCE")
+    grok.tool("read_instructions", json.dumps(_engagement("light")))
+    event = _grok_tool("read_instructions", json.dumps(_engagement("maximal")))
+    named = [key for key in ("toolName", "tool_name") if key in event]
+    assert named
+    event.update(dict.fromkeys(named, "work-evermatter__read_instructions"))
+
+    _run(tool_result_hook, "grok", event, monkeypatch, grok.capsys)
+
+    assert hook._prominence() == "light"
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ./scripts/evermatter_tool_result.py --client antigravity --activation-mode mcp --account-level",
+            "command": "python3 ./scripts/evermatter_tool_result.py --client antigravity --activation-mode mcp --account-level --level-tools mcp_evermatter_ --level-tools mcp_evermatter_evermatter_",
             "timeout": 5
           }
         ]

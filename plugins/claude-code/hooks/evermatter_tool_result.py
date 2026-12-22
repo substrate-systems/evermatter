@@ -219,15 +219,13 @@ def _own_connection(tool_name: str, args: argparse.Namespace) -> bool:
     """Whether the tool belongs to the connection whose level these hooks follow.
 
     A person can connect a second Evermatter, for work for example, and its account has a level of its own. A
-    plugin that carries its server names that server's tools (`--level-tools`). Without the option, the
-    connection is the one named exactly Evermatter, or Exomem as before; an install that has only the person's
-    own connectors (`--account-level`) also takes a claude.ai connector of that name. The matchers of
-    Antigravity and Grok Build name the plugin's server already, in those clients' own form.
+    plugin that carries its server gives the prefix of that server's tools (`--level-tools`), and the whole
+    name must match, because `mcp_evermatter_` also starts the tools of a server named `evermatter_work`.
+    Without the option, the connection is the one named exactly Evermatter, or Exomem as before; an install that
+    has only the person's own connectors (`--account-level`) also takes a claude.ai connector of that name.
     """
-    if args.client in ("antigravity", "grok"):
-        return True
     if args.level_tools:
-        return tool_name.startswith(args.level_tools)
+        return tool_name in {prefix + tool for prefix in args.level_tools for tool in _LEVEL_TOOLS}
     connector = "(?:claude_ai_)?" if args.account_level else ""
     return re.match(rf"mcp__{connector}(?:plugin_{_SERVER_KEY}_)?{_SERVER_KEY}__", tool_name, re.I) is not None
 
@@ -285,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     home.add_argument("--hook-home-env")
     # Only MCP activation mode stores a level, as only that mode's prompt hook fetches one.
     parser.add_argument("--activation-mode", choices=("mcp", "working-set"))
-    parser.add_argument("--level-tools")
+    parser.add_argument("--level-tools", action="append")
     parser.add_argument("--account-level", action="store_true")
     try:
         args = parser.parse_args(argv or [])

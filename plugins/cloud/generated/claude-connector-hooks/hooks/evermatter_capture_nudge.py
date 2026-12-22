@@ -492,7 +492,7 @@ def _delivery() -> str:
 
 #: The clients whose hook scripts run these hooks. Each mirror of `resolve_home` in
 #: `evermatter_continuation_checkpoint.py` reads the same four.
-_CLIENTS = ("claude", "codex", "antigravity", "grok")  # nosemgrep: ep-word-set -- the clients that run these hooks, a closed set that the installer accepts.
+_CLIENTS = ("claude", "codex", "antigravity", "grok")  # nosemgrep: ep-word-set -- the clients that run these hooks, a closed set that each edition's command names.
 #: The clients whose plugin registers no prompt hook that adds text: Antigravity recalls through its always-on
 #: rule, and Grok Build's `UserPromptSubmit` cannot add context.
 _NO_PROMPT_HOOK_CLIENTS = ("antigravity", "grok")

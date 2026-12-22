@@ -459,18 +459,24 @@ def _write_antigravity_hooks(root: Path, target: Path, definition: dict) -> None
     """
     _copy_hook_scripts(root, target / "scripts", _NO_TEXT_HOOK_STEMS)
 
+    server_tools = f"mcp_{definition['server_key']}_"
+    # The docs name a plugin's server after the plugin, and a server of the person's own after itself alone. The
+    # hook accepts both for this plugin until a real session records which one the client sends.
+    own_tools = (server_tools, f"mcp_{definition['name']}_{definition['server_key']}_")
+
     def handler(stem: str) -> dict:
         script = f"evermatter_{stem.replace('-', '_')}.py"
+        tail = "".join(f" --level-tools {prefix}" for prefix in own_tools) if stem == "tool-result" else ""
         return {
             "type": "command",
-            "command": f"python3 ./scripts/{script} --client antigravity {_NO_TEXT_HOOK_ARGUMENTS}",
+            "command": f"python3 ./scripts/{script} --client antigravity {_NO_TEXT_HOOK_ARGUMENTS}{tail}",
             "timeout": 5,
         }
 
     document = {
         "evermatter-tool-result": {
             "PostToolUse": [
-                {"matcher": f"mcp_{definition['name']}_.*", "hooks": [handler("tool-result")]}
+                {"matcher": f"{server_tools}.*", "hooks": [handler("tool-result")]}
             ]
         },
         "evermatter-capture": {"Stop": [handler("capture-nudge")]},
@@ -483,14 +489,16 @@ def _write_grok_hooks(root: Path, target: Path, definition: dict) -> None:
     runs the command through a shell and exports `GROK_PLUGIN_ROOT` and `GROK_PLUGIN_DATA`."""
     hooks = target / "hooks"
     _copy_hook_scripts(root, hooks, _NO_TEXT_HOOK_STEMS)
+    own_tools = f"{definition['server_key']}__"
 
     def handler(stem: str) -> dict:
         script = f"evermatter_{stem.replace('-', '_')}.py"
+        tail = f" --level-tools {own_tools}" if stem == "tool-result" else ""
         return {
             "type": "command",
             "command": (
                 f'python3 "$GROK_PLUGIN_ROOT/hooks/{script}" --client grok '
-                f"--hook-home-env GROK_PLUGIN_DATA {_NO_TEXT_HOOK_ARGUMENTS}"
+                f"--hook-home-env GROK_PLUGIN_DATA {_NO_TEXT_HOOK_ARGUMENTS}{tail}"
             ),
             "timeout": 5,
         }
@@ -499,7 +507,7 @@ def _write_grok_hooks(root: Path, target: Path, definition: dict) -> None:
         "hooks": {
             # Synchronous: its marks must land before the Stop hook reads them.
             "PostToolUse": [
-                {"matcher": f"{definition['server_key']}__.*", "hooks": [handler("tool-result")]}
+                {"matcher": f"{own_tools}.*", "hooks": [handler("tool-result")]}
             ],
             "Stop": [{"hooks": [handler("capture-nudge")]}],
             "UserPromptSubmit": [{"hooks": [handler("retrieve-nudge")]}],

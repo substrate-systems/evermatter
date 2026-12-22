@@ -294,6 +294,9 @@ def test_antigravity_edition_carries_the_server_the_rule_and_the_two_hooks(
             ROOT / "src/evermatter/_hooks" / script
         ).read_bytes()
         assert "--client antigravity --activation-mode mcp --account-level" in handler["command"]
+        assert handler["command"].endswith(
+            " --level-tools mcp_evermatter_ --level-tools mcp_evermatter_evermatter_"
+        ) == (script == "evermatter_tool_result.py")
     assert {path.name for path in (package / "scripts").iterdir()} >= {
         "evermatter_continuation_checkpoint.py",  # both hooks load it as a sibling
         "evermatter_retrieve_nudge.py",  # the Stop hook asks it whether a person typed the turn
@@ -379,8 +382,9 @@ def test_grok_edition_carries_the_server_the_skills_and_the_hooks(codex_build: P
         assert (package / "hooks" / script).read_bytes() == (
             ROOT / "src/evermatter/_hooks" / script
         ).read_bytes()
+        own = " --level-tools evermatter__" if script == "evermatter_tool_result.py" else ""
         assert handler["command"].endswith(
-            "--client grok --hook-home-env GROK_PLUGIN_DATA --activation-mode mcp --account-level"
+            f"--client grok --hook-home-env GROK_PLUGIN_DATA --activation-mode mcp --account-level{own}"
         )
         assert handler["command"].startswith('python3 "$GROK_PLUGIN_ROOT/hooks/')
     version = manifest["version"]

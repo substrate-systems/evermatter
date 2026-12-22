@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$GROK_PLUGIN_ROOT/hooks/evermatter_tool_result.py\" --client grok --hook-home-env GROK_PLUGIN_DATA --activation-mode mcp --account-level",
+            "command": "python3 \"$GROK_PLUGIN_ROOT/hooks/evermatter_tool_result.py\" --client grok --hook-home-env GROK_PLUGIN_DATA --activation-mode mcp --account-level --level-tools evermatter__",
             "timeout": 5
           }
         ]

@@ -54,14 +54,14 @@ A `PostToolUse` hook SHALL store the coding level as the `hook_cadence` record, 
 
 ### Requirement: Only the install's own connection teaches the level
 
-The hooks SHALL store a level only in MCP activation mode and only from the install's own Evermatter connection: the plugin's own server where a Claude, Antigravity or Grok edition carries one, else the connection named exactly Evermatter or Exomem. A save on any Evermatter connection SHALL count as a save.
+The hooks SHALL store a level only in MCP activation mode and only from the install's own Evermatter connection: the plugin's own server where a Claude, Antigravity or Grok edition carries one, else the connection named exactly Evermatter or Exomem. A save on any Evermatter connection whose results reach the hook SHALL count as a save.
 
 #### Scenario: A second connection has another level
 - **WHEN** the stored level is `off`, and a `read_instructions` result from another Evermatter connection, such as one named `evermatter-work`, names `balanced`
 - **THEN** `off` stays in force, and a successful save on that connection still counts as a save
 
 #### Scenario: A plugin follows its own server
-- **WHEN** a Claude edition that carries its server also sees a claude.ai connector named Evermatter
+- **WHEN** an edition that carries its server also gets results from another server, such as a claude.ai connector named Evermatter or a server named `evermatter_work` or `work-evermatter`
 - **THEN** only the results of the plugin's server store a level
 
 #### Scenario: An install outside MCP activation mode

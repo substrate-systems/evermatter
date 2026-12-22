@@ -768,7 +768,7 @@ def _record_hook_cadence(block) -> None:
 
 #: The clients whose hook scripts run these hooks. Each mirror of `resolve_home` in
 #: `evermatter_continuation_checkpoint.py` reads the same four.
-_CLIENTS = ("claude", "codex", "antigravity", "grok")  # nosemgrep: ep-word-set -- the clients that run these hooks, a closed set that the installer accepts.
+_CLIENTS = ("claude", "codex", "antigravity", "grok")  # nosemgrep: ep-word-set -- the clients that run these hooks, a closed set that each edition's command names.
 
 
 def _hook_client() -> str:
