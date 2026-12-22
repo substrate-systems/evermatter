@@ -36,7 +36,9 @@
               "CLAUDE_PLUGIN_DATA",
               "--activation-mode",
               "mcp",
-              "--account-level"
+              "--account-level",
+              "--level-tools",
+              "mcp__plugin_evermatter_evermatter__"
             ],
             "timeout": 5
           }

@@ -154,7 +154,10 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
                     ]
                     if event in {"Stop", "UserPromptSubmit", "PostToolUse"}:
                         # The account's level, never this machine's setting or the default.
-                        assert args[5:] == ["--activation-mode", "mcp", "--account-level"]
+                        own = ["--level-tools", "mcp__plugin_evermatter_evermatter__"]
+                        assert args[5:] == [
+                            "--activation-mode", "mcp", "--account-level", *(own if event == "PostToolUse" else [])
+                        ]
         for filename in (
             "evermatter_retrieve_nudge.py",
             "evermatter_capture_nudge.py",
@@ -462,8 +465,14 @@ def test_connector_edition_adds_hooks_to_an_existing_connection_without_a_server
             assert any(name.startswith("hooks/") for name in shared)
             assert any(name.startswith("skills/") for name in shared)
             assert shared <= names
-            for name in shared:
+            for name in shared - {"hooks/hooks.json"}:
                 assert connector.read(name) == hooked.read(name)
+            # The one difference: the hooked edition names its own server's tools, and this one has none.
+            registered, own = (json.loads(archive.read("hooks/hooks.json")) for archive in (connector, hooked))
+            arguments = own["hooks"]["PostToolUse"][0]["hooks"][0]["args"]
+            assert arguments[-2] == "--level-tools"
+            del arguments[-2:]
+            assert registered == own
         manifest = json.loads(connector.read(".claude-plugin/plugin.json"))
     marketplace = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text())
     listed = {entry["name"]: entry["source"] for entry in marketplace["plugins"]}

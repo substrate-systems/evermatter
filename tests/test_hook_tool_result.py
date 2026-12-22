@@ -37,7 +37,7 @@ def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(root))
     monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
     monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
-    for name in ("EVERMATTER_PROMINENCE", "EVERMATTER_CAPTURE_NUDGE_DISABLE"):
+    for name in ("EVERMATTER_PROMINENCE", "EVERMATTER_CAPTURE_NUDGE_DISABLE", "EVERMATTER_RETRIEVE_INJECT"):
         monkeypatch.delenv(name, raising=False)
     return root
 
@@ -84,6 +84,7 @@ def _post(
     session: str = SESSION,
     event: str = "PostToolUse",
     stdin: str | None = None,
+    flags: tuple[str, ...] = ("--activation-mode", "mcp"),
 ) -> subprocess.CompletedProcess[str]:
     payload = {
         "hook_event_name": event,
@@ -93,7 +94,7 @@ def _post(
         "tool_response": response,
     }
     done = subprocess.run(
-        [sys.executable, str(HOOKS / "evermatter_tool_result.py"), "--client", client],
+        [sys.executable, str(HOOKS / "evermatter_tool_result.py"), "--client", client, *flags],
         input=json.dumps(payload) if stdin is None else stdin,
         capture_output=True,
         text=True,
@@ -135,6 +136,48 @@ def test_a_claude_plugin_tool_name_is_read_too(state: Path) -> None:
 
     assert _levels() == ("light", "light")
     assert _stored(state)["source"] == "preference:context"
+
+
+PLUGIN = ("--activation-mode", "mcp", "--account-level", "--level-tools", "mcp__plugin_evermatter_evermatter__")
+CONNECTOR = ("--activation-mode", "mcp", "--account-level")
+LOCAL = ("--activation-mode", "mcp")
+
+
+@pytest.mark.parametrize(("flags", "own", "other"), [
+    (PLUGIN, "mcp__plugin_evermatter_evermatter__", "mcp__evermatter-work__"),
+    (PLUGIN, "mcp__plugin_evermatter_evermatter__", "mcp__claude_ai_Evermatter__"),
+    (CONNECTOR, "mcp__claude_ai_Evermatter__", "mcp__claude_ai_Evermatter_Work__"),
+    (CONNECTOR, "mcp__evermatter__", "mcp__evermatter-work__"),
+    (LOCAL, "mcp__evermatter__", "mcp__claude_ai_Evermatter__"),
+    (LOCAL, "mcp__exomem__", "mcp__exomem-work__"),
+])
+def test_a_second_connection_never_changes_the_level_and_its_saves_still_count(
+    state: Path, flags: tuple[str, ...], own: str, other: str,
+) -> None:
+    """A second account's default replaced a saved `off`, and the hooks spoke again."""
+    _post(other + "read_instructions", _blocks(_engagement("maximal")), flags=flags)
+    assert _stored(state) is None
+
+    _post(own + "read_instructions", _blocks(_engagement("light")), flags=flags)
+    _post(other + "read_instructions", _blocks(_engagement("maximal")), flags=flags)
+    assert _stored(state)["level"] == "light"
+
+    _post(other + "create_note", _blocks({"success": True, "path": "Notes/A.md"}), flags=flags)
+    assert _marks(state) == ["write"]
+
+
+@pytest.mark.parametrize("flags", [(), ("--activation-mode", "working-set")])
+def test_an_install_outside_mcp_activation_mode_stores_no_level(state: Path, flags: tuple[str, ...]) -> None:
+    _post(CODEX_TOOL.format("read_instructions"), _blocks(_engagement("maximal")), flags=flags)
+
+    assert _stored(state) is None
+
+
+def test_the_environment_can_select_mcp_activation_mode_too(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
+    _post(CODEX_TOOL.format("read_instructions"), _blocks(_engagement("maximal")), flags=())
+
+    assert _stored(state)["level"] == "maximal"
 
 
 def test_an_operator_environment_still_beats_a_stored_level(

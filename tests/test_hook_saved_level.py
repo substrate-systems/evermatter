@@ -411,7 +411,7 @@ def _reply(
 def _account_hook(script: str, env: dict[str, str], event: dict, *flags: str) -> dict:
     """One shipped hook, run as an account edition registers it."""
     done = subprocess.run(
-        [sys.executable, str(HOOKS / script), "--client", "codex", "--account-level", *flags],
+        [sys.executable, str(HOOKS / script), "--client", "codex", "--activation-mode", "mcp", "--account-level", *flags],
         input=json.dumps({"session_id": SESSION, **event}), capture_output=True, text=True, env=env, timeout=60,
         check=False, cwd=env["HOME"],
     )

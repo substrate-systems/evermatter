@@ -365,7 +365,9 @@ def _copy_hook_scripts(root: Path, directory: Path, stems: tuple[str, ...]) -> N
 _ACCOUNT_LEVEL_FLAG = "--account-level"
 
 
-def _write_hooks(root: Path, target: Path, provider: str, *, account_level: bool) -> None:
+def _write_hooks(
+    root: Path, target: Path, provider: str, *, account_level: bool, level_tools: str | None = None
+) -> None:
     """Register release-owned hooks without implementing provider behaviour.
 
     Claude takes the exec form and expands `CLAUDE_PLUGIN_ROOT` itself. Codex takes a shell command
@@ -402,6 +404,8 @@ def _write_hooks(root: Path, target: Path, provider: str, *, account_level: bool
             arguments.extend(("--activation-mode", "mcp"))
             if account_level:
                 arguments.append(_ACCOUNT_LEVEL_FLAG)
+        if stem == "tool-result" and level_tools:
+            arguments.extend(("--level-tools", level_tools))
         if codex:
             tail = " ".join(arguments)
             handler = {
@@ -442,7 +446,7 @@ def _write_hooks(root: Path, target: Path, provider: str, *, account_level: bool
 # turn ends. Neither client's plugin hooks add text before a turn, and the continuation checkpoint has no event to
 # run on. The capture hook loads the checkpoint script as its state library and the retrieve script for its test of
 # typed text, so both ship beside it. Grok Build also runs the retrieve script on each prompt, to mark a typed turn.
-_NO_TEXT_HOOK_STEMS = ("tool-result", "capture-nudge", "retrieve-nudge", "continuation-checkpoint")
+_NO_TEXT_HOOK_STEMS = ("tool-result", "capture-nudge", "retrieve-nudge", "continuation-checkpoint")  # nosemgrep: ep-word-set -- the file names of the hook scripts that these editions ship.
 _NO_TEXT_HOOK_ARGUMENTS = f"--activation-mode mcp {_ACCOUNT_LEVEL_FLAG}"
 
 
@@ -785,7 +789,9 @@ def build_packages(
                 else "Connect Evermatter to your assistant first, as a connector or a custom "
                 "MCP server for your Evermatter account or your own Evermatter server. "
                 "This edition adds lifecycle hooks and skills and bundles no MCP server, so "
-                "it uses the Evermatter connection your account already has. Install the "
+                "it uses the Evermatter connection your account already has. Name that connection "
+                "Evermatter: the hooks take your involvement level only from a connection with that "
+                "name, so a second one for another account does not change it. Install the "
                 "Evermatter plugin instead if you have not connected Evermatter. "
             )
             + "Then chat normally. "
@@ -860,8 +866,16 @@ def build_packages(
             elif provider == _GROK_EDITION:
                 _write_grok_hooks(root, target, definition)
             else:
+                # Claude Code names a plugin's tools after the plugin and its server.
+                own_tools = "mcp__plugin_{}_{}__".format(
+                    *(identity_override.get(key, definition[key]) for key in ("name", "server_key"))
+                )
                 _write_hooks(
-                    root, target, "codex" if provider == "codex" else "claude", account_level=not packaged
+                    root,
+                    target,
+                    "codex" if provider == "codex" else "claude",
+                    account_level=not packaged,
+                    level_tools=own_tools if provider == "claude" and bundles_server else None,
                 )
             with (target / "README.md").open("a", encoding="utf-8", newline="\n") as stream:
                 if provider == "antigravity":

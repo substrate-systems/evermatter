@@ -86,6 +86,10 @@ def _run(
     *flags: str,
 ) -> str:
     monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    if module is tool_result_hook:
+        monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")  # as `--activation-mode mcp` in both editions' commands
+    else:
+        monkeypatch.delenv("EVERMATTER_RETRIEVE_INJECT", raising=False)
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
     assert module.main(["--client", client, *flags]) == 0
     return capsys.readouterr().out.strip()

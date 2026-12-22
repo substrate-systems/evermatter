@@ -2092,7 +2092,7 @@ def _unlink_at(directory: _SecureDirectory, name: str) -> None:
 # one the next-turn reminder uses, so a sanitised session id never joins two sessions. `typed` is one idempotent
 # file (the prompt hook saw a typed person turn); `write` and `record` are one file per event, so parallel tool
 # calls lose none. The Stop hook takes them: it reads and deletes what it consumed.
-MARK_KINDS = ("typed", "write", "record")
+MARK_KINDS = ("typed", "write", "record")  # nosemgrep: ep-word-set -- the kinds of mark file these hooks write and read, a protocol of their state folder.
 MARK_TAKE_LIMIT = 256
 #: A mark whose session never reached a Stop would stay for good; the next take drops what is older than a day.
 MARK_MAX_AGE_SECONDS = 86400

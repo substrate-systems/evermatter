@@ -173,7 +173,9 @@ stores a default, a configuration or environment level, or an unavailable answer
 conversation context still names the saved coding level, under `preference`, and the hook reads it there. A
 `memory_settings` reply has no engagement block, so the hook stores the level that the call changed, once the
 reply shows that level in force for coding. A reset stores nothing, so the old level can hold for up to a
-day. It also records each successful write and episode record, so the
+day. Only a hook in MCP activation mode stores a level, and only from its own connection: the plugin's own
+server, or the connection named exactly Evermatter. A second connection, for a work account for example, does
+not change the level. It also records each successful write and episode record, so the
 capture hook sees a save that happened inside a Codex code-mode script. A Cloud plugin's hooks
 hold no service credential and cannot fetch the session context, so this is how a saved
 `maximal` reaches them.

@@ -10,7 +10,8 @@ the client hands this hook, never in transcript text:
    one-day expiry. A local install stores only a saved preference, because it reads its own configuration. A
    hook of a remote account (`--account-level`) also stores a level that the server reports from its default,
    its configuration or its environment. When the server could not read the saved preference, the reply stores
-   nothing and clears nothing, unless the server's environment sets the level.
+   nothing and clears nothing, unless the server's environment sets the level. Only the connection that this
+   install belongs to teaches the level (`_own_connection`): a second one can serve another account.
 2. The agent's writes. A successful Evermatter write or episode record leaves one append-only mark in
    the session state that the Stop hook reads and deletes, so a save made from a Codex code-mode cell,
    which a transcript shows only as `exec`, still quiets the capture reminder and resets the episode count.
@@ -35,6 +36,8 @@ _MAX_INPUT_BYTES = 8 * 1024 * 1024
 #: The two tools whose result may carry the saved level. A closed pair that the server fixes; a host adds its
 #: own prefix to the name, so the tail is matched.
 _LEVEL_TOOLS = ("read_instructions", "memory_settings")
+#: The names that the product gives an MCP server key.
+_SERVER_KEY = "(?:evermatter|exomem)"
 #: Only the coding context describes a hooked client; `evermatter.hook_cadence_carrier.block` serves the
 #: same context and no other.
 _CODING_CONTEXT = "coding"
@@ -212,6 +215,23 @@ def _proven_level(
     return None
 
 
+def _own_connection(tool_name: str, args: argparse.Namespace) -> bool:
+    """Whether the tool belongs to the connection whose level these hooks follow.
+
+    A person can connect a second Evermatter, for work for example, and its account has a level of its own. A
+    plugin that carries its server names that server's tools (`--level-tools`). Without the option, the
+    connection is the one named exactly Evermatter, or Exomem as before; an install that has only the person's
+    own connectors (`--account-level`) also takes a claude.ai connector of that name. The matchers of
+    Antigravity and Grok Build name the plugin's server already, in those clients' own form.
+    """
+    if args.client in ("antigravity", "grok"):
+        return True
+    if args.level_tools:
+        return tool_name.startswith(args.level_tools)
+    connector = "(?:claude_ai_)?" if args.account_level else ""
+    return re.match(rf"mcp__{connector}(?:plugin_{_SERVER_KEY}_)?{_SERVER_KEY}__", tool_name, re.I) is not None
+
+
 def _event(data: dict, client: str | None) -> tuple[str, object, object, bool, str]:
     """The tool name, input, response, a client-reported failure and the session key of one PostToolUse payload.
 
@@ -263,8 +283,9 @@ def main(argv: list[str] | None = None) -> int:
     home = parser.add_mutually_exclusive_group()
     home.add_argument("--hook-home")
     home.add_argument("--hook-home-env")
-    # Every installed hook command carries the mode; this hook behaves the same in each.
+    # Only MCP activation mode stores a level, as only that mode's prompt hook fetches one.
     parser.add_argument("--activation-mode", choices=("mcp", "working-set"))
+    parser.add_argument("--level-tools")
     parser.add_argument("--account-level", action="store_true")
     try:
         args = parser.parse_args(argv or [])
@@ -288,7 +309,11 @@ def _run(args: argparse.Namespace) -> int:
         args.hook_home = os.environ.get(args.hook_home_env)
         if not args.hook_home or not args.hook_home.strip():
             return 0  # An unavailable platform home must not fall back to a local profile.
-    for name, value in (("EVERMATTER_HOOK_CLIENT", args.client), ("EVERMATTER_HOOK_HOME", args.hook_home)):
+    for name, value in (
+        ("EVERMATTER_HOOK_CLIENT", args.client),
+        ("EVERMATTER_HOOK_HOME", args.hook_home),
+        ("EVERMATTER_RETRIEVE_INJECT", args.activation_mode),
+    ):
         if value is not None:
             os.environ[name] = value
     if conflicts and capture._skips_turn(conflicts, home_decided=args.hook_home is not None):
@@ -309,7 +334,9 @@ def _run(args: argparse.Namespace) -> int:
     core = capture._state_core()
     hook_home = capture._hook_home()
 
-    proven = None if errored else _proven_level(tool_name, tool_input, payloads, args.account_level)
+    mcp_mode = os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower() == "mcp"
+    teaches = mcp_mode and not errored and _own_connection(tool_name, args)
+    proven = _proven_level(tool_name, tool_input, payloads, args.account_level) if teaches else None
     if proven is not None:
         core.save_hook_cadence(hook_home, *proven, account=args.account_level)
 

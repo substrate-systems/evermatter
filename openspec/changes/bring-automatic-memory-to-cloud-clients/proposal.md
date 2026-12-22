@@ -34,4 +34,4 @@ When a person on Evermatter Cloud sets involvement to `maximal` and saving witho
 
 - `src/evermatter/cloud_plugins.py`, `plugins/cloud/definition.json`, `plugins/cloud/generated/`, the marketplace files, `README.md`, `docs/ai-assistant-guide.md`, `docs/cloud-plugin-distribution.md`, `src/evermatter/install_hook.py`.
 - `plugins/claude-code/hooks/evermatter_retrieve_nudge.py`, `evermatter_capture_nudge.py`, `evermatter_continuation_checkpoint.py`, `evermatter_tool_result.py` (the hook scripts shared by every edition), and `src/evermatter/command_surface.py` as the source of the listing tool lines.
-- Real-client proof against a Cloud test account, with only the shipped edition. The Antigravity CLI, Grok Build and one Claude Code session run before the merge. Codex runs on a subscription after its usage reset, before any setup text announces that edition.
+- Real-client proof against a Cloud test account, with only the shipped edition. The Antigravity CLI, Grok Build and one Claude Code session run before the merge. Codex runs on a subscription, before any setup text announces that edition.

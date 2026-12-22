@@ -10,7 +10,7 @@ Pick up projects in another conversation or across supported AI assistants conne
 
 ## Getting started
 
-Connect Evermatter to your assistant first, as a connector or a custom MCP server for your Evermatter account or your own Evermatter server. This edition adds lifecycle hooks and skills and bundles no MCP server, so it uses the Evermatter connection your account already has. Install the Evermatter plugin instead if you have not connected Evermatter. Then chat normally. When something is worth keeping, ask Evermatter to remember it; in a new chat, ask about what you saved or where you left off.
+Connect Evermatter to your assistant first, as a connector or a custom MCP server for your Evermatter account or your own Evermatter server. This edition adds lifecycle hooks and skills and bundles no MCP server, so it uses the Evermatter connection your account already has. Name that connection Evermatter: the hooks take your involvement level only from a connection with that name, so a second one for another account does not change it. Install the Evermatter plugin instead if you have not connected Evermatter. Then chat normally. When something is worth keeping, ask Evermatter to remember it; in a new chat, ask about what you saved or where you left off.
 
 For example:
 

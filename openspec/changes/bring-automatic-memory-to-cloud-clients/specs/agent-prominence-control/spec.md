@@ -52,6 +52,22 @@ A `PostToolUse` hook SHALL store the coding level as the `hook_cadence` record, 
 - **WHEN** Grok Build passes the result as its MCP output type with the text of a successful reply
 - **THEN** the hook reads the level from that text, and an error variant, a cut payload or another output type stores nothing
 
+### Requirement: Only the install's own connection teaches the level
+
+The hooks SHALL store a level only in MCP activation mode and only from the install's own Evermatter connection: the plugin's own server where a Claude, Antigravity or Grok edition carries one, else the connection named exactly Evermatter or Exomem. A save on any Evermatter connection SHALL count as a save.
+
+#### Scenario: A second connection has another level
+- **WHEN** the stored level is `off`, and a `read_instructions` result from another Evermatter connection, such as one named `evermatter-work`, names `balanced`
+- **THEN** `off` stays in force, and a successful save on that connection still counts as a save
+
+#### Scenario: A plugin follows its own server
+- **WHEN** a Claude edition that carries its server also sees a claude.ai connector named Evermatter
+- **THEN** only the results of the plugin's server store a level
+
+#### Scenario: An install outside MCP activation mode
+- **WHEN** a local install without that mode reads a result that names a saved level
+- **THEN** the hook stores no level
+
 ### Requirement: A hook of a remote account never guesses the level
 
 With an unknown level, a hook in an edition of a remote account SHALL NOT act at `balanced` or at the level in the configuration of the machine that it runs on. The prompt hook SHALL serve the level-neutral activation text, and the Stop hook SHALL ask for no save. The packaged self-hosted archive SHALL resolve the level as an install for a local vault does.
