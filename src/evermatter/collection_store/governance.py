@@ -2684,16 +2684,27 @@ class OperationAuthorization:
         if memo in self.summary_memo:
             return self.summary_memo[memo].complete
         selection = self._summary_policy_release(cid, head)
-        if not all(decision.level >= 6 for _subject, decision in selection.held):
-            return False
+        held_released = all(decision.level >= 6 for _subject, decision in selection.held)
         if selection.uniform_rows_complete is not None:
-            return selection.uniform_rows_complete
+            return selection.uniform_rows_complete and held_released
         # The first withheld row answers. The store's own passes ask this again after each commit, so a count of
         # every row here would hold the store thread for the whole collection each time.
-        return all(released for _row, released in self._decided_rows(cid, visit=self._bounded_visits()))
+        complete = held_released and all(
+            released for _row, released in self._decided_rows(cid, visit=self._bounded_visits()))
+        if not complete and self.conn.execute(
+            "SELECT 1 FROM items WHERE collection_id=? LIMIT 1 OFFSET ?", (cid, MAX_SUMMARY_ROW_DECISIONS),
+        ).fetchone() is not None:
+            raise self._summary_past_bound()  # Its caller must not read a bounded refusal as a missing collection.
+        return complete
 
     @staticmethod
-    def _bounded_visits(check: Callable[[], None] | None = None) -> Callable[[], None]:
+    def _summary_past_bound() -> collections.CollectionError:
+        return collections.CollectionError(
+            RELEASE_LIMIT, "summary rows vary by row-level policy past the bound",
+            {"max_row_decisions": MAX_SUMMARY_ROW_DECISIONS})
+
+    @classmethod
+    def _bounded_visits(cls, check: Callable[[], None] | None = None) -> Callable[[], None]:
         """A visit of one row whose policy can vary by row: SQLite's progress handler cannot bound these visits."""
         visited = 0
 
@@ -2703,9 +2714,7 @@ class OperationAuthorization:
                 check()
             visited += 1
             if visited > MAX_SUMMARY_ROW_DECISIONS:
-                raise collections.CollectionError(
-                    RELEASE_LIMIT, "summary rows vary by row-level policy past the bound",
-                    {"max_row_decisions": MAX_SUMMARY_ROW_DECISIONS})
+                raise cls._summary_past_bound()
 
         return visit
 
