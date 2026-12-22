@@ -524,3 +524,46 @@ def test_a_default_replaces_the_level_that_the_person_reset(tmp_path, monkeypatc
     _teach(env, _reply(monkeypatch, tmp_path))
 
     assert (_stored(tmp_path) or {}).get("level") == "balanced"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the private-group rule is Linux only")
+@pytest.mark.parametrize(
+    ("mode", "group", "kept"),
+    [(0o775, "private", True), (0o775, "shared", False), (0o777, "private", False)],
+    ids=["private group", "shared group", "everyone"],
+)
+def test_the_claude_edition_keeps_its_level_only_in_folders_that_nobody_else_can_write(
+    tmp_path, monkeypatch, mode, group, kept
+):
+    """Claude Code creates its plugin folders with the umask, so on many Linux systems they are 0775."""
+    own = os.getgid()
+    if not checkpoint._private_group_for_user(os.geteuid(), own):
+        pytest.skip("this account has no private group")
+    if group == "shared":
+        others = [gid for gid in os.getgroups() if gid != own]
+        if not others:
+            pytest.skip("this account is in no second group")
+        own = others[0]
+    data = tmp_path / "plugins" / "data"
+    data.mkdir(parents=True)
+    for folder in (data.parent, data):
+        os.chown(folder, -1, own)
+        folder.chmod(mode)
+    edition = Path(__file__).resolve().parents[1] / "plugins" / "cloud" / "generated" / "claude-hooks"
+    registered = json.loads((edition / "hooks" / "hooks.json").read_text("utf-8"))["hooks"]["PostToolUse"][0]["hooks"][0]
+    flags = [flag.replace("${CLAUDE_PLUGIN_ROOT}", str(edition)) for flag in registered["args"]]
+    event = {
+        "hook_event_name": "PostToolUse", "session_id": SESSION, "tool_input": {},
+        "tool_name": "mcp__plugin_evermatter_evermatter__read_instructions",
+        "tool_response": json.dumps(_reply(monkeypatch, tmp_path, surface="claude-code", contexts={"coding": "maximal"})),
+    }
+
+    done = subprocess.run(
+        [sys.executable, *flags], input=json.dumps(event), capture_output=True, text=True, timeout=60, check=False,
+        env={**_account_env(tmp_path), "CLAUDE_PLUGIN_DATA": str(data), "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    stored = checkpoint.stored_hook_cadence(data, account=True)
+    assert (stored or {}).get("level") == ("maximal" if kept else None)
+    assert (data / ".cache" / "exomem-nudge" / "hook_cadence").exists() is kept

@@ -12,10 +12,12 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
+from evermatter import commands, writer_lease
 from evermatter._hooks import evermatter_capture_nudge as capture_hook
 from evermatter._hooks import evermatter_continuation_checkpoint as core
 from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
@@ -273,3 +275,116 @@ def test_a_session_with_prominence_off_keeps_no_marks(
     _post(CODEX_TOOL.format("create_note"), _blocks({"success": True}), tool_input={"title": "a"})
 
     assert _marks(state) == []
+
+
+#: One turn that pushed, as each client writes it to its transcript.
+LANDINGS = {
+    "codex": (
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "Push the fix."}},
+        {"type": "response_item", "payload": {
+            "type": "function_call", "name": "exec_command", "arguments": json.dumps({"cmd": "git push"}), "call_id": "c"}},
+        {"type": "response_item", "payload": {
+            "type": "function_call_output", "call_id": "c", "output": "Process exited with code 0\nOutput:\n"}},
+    ),
+    "claude": (
+        {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Push the fix."}]}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "c", "name": "Bash", "input": {"command": "git push"}}]}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "c", "content": "ok"}]}},
+    ),
+}
+
+
+def _turn(tmp_path: Path, client: str, *flags: str) -> tuple[str, bool]:
+    """The text that a prompt gets, and whether the Stop after a turn that pushed asks for a save."""
+    env = {
+        **os.environ,
+        "EVERMATTER_SERVICE_ENV": str(tmp_path / "absent-service.env"),
+        "EVERMATTER_HOST": "127.0.0.1",
+        "EVERMATTER_REST_PORT": "1",
+        "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC": "0",
+        "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": "0",
+        "EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC": "0",
+        "EVERMATTER_EPISODE_ASK_TURNS": "0",
+    }
+    env.pop("EVERMATTER_REST_API_KEY", None)
+
+    def run(script: str, event: dict) -> dict:
+        done = subprocess.run(
+            [sys.executable, str(HOOKS / script), "--client", client, "--activation-mode", "mcp", *flags],
+            input=json.dumps({"session_id": SESSION, **event}), capture_output=True, text=True, env=env, timeout=60,
+            check=False, cwd=tmp_path,
+        )
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout) if done.stdout.strip() else {}
+
+    prompt = run("evermatter_retrieve_nudge.py", {
+        "hook_event_name": "UserPromptSubmit", "prompt": "Please look at how the depot ledger reconciles and report."})
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("\n".join(json.dumps(row) for row in LANDINGS[client]), encoding="utf-8")
+    stop = run("evermatter_capture_nudge.py", {
+        "hook_event_name": "Stop", "transcript_path": str(transcript),
+        "last_assistant_message": "Pushed the reconciliation fix for the depot ledger; every total agrees with the statement."})
+    return prompt.get("hookSpecificOutput", {}).get("additionalContext", ""), stop.get("decision") == "block"
+
+
+@pytest.mark.parametrize("client", ["codex", "claude"])
+@pytest.mark.parametrize(
+    ("level", "expired", "known"),
+    [("off", False, "off"), ("light", False, "light"), ("off", True, None), ("light", True, None), (None, False, None)],
+    ids=["off", "light", "expired off", "expired light", "no level"],
+)
+def test_an_account_hook_acts_only_at_a_level_that_it_knows(
+    state: Path, tmp_path: Path, client: str, level: str | None, expired: bool, known: str | None
+) -> None:
+    """Without a known level a guess could push a person who saved `off` or `light`, so the hook stays neutral."""
+    if level:
+        received = int(time.time()) - (core.HOOK_CADENCE_MAX_AGE_SECONDS + 60 if expired else 0)
+        record = {"level": level, "source": "preference", "received_at": received}
+        core.write_nudge_file(core.hook_cadence_path(state), json.dumps(record).encode())
+
+    text, asked = _turn(tmp_path, client, "--account-level")
+
+    if known == "off":
+        assert (text, asked) == ("", False)
+    elif known == "light":
+        assert text and not text.startswith(retrieve_hook.MCP_ACTIVATION_RULE)
+        assert asked
+    else:
+        assert text.startswith(retrieve_hook.MCP_ACTIVATION_RULE)
+        assert not asked
+
+
+@pytest.mark.parametrize("client", ["codex", "claude"])
+def test_a_local_install_without_the_flag_still_acts_at_its_own_default(state: Path, tmp_path: Path, client: str) -> None:
+    text, asked = _turn(tmp_path, client)
+
+    assert text and not text.startswith(retrieve_hook.MCP_ACTIVATION_RULE)
+    assert asked
+
+
+def test_the_servers_own_settings_replies_teach_the_coding_level(
+    state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+    from evermatter.init import init_vault
+
+    vault = tmp_path / "cell"
+    init_vault(vault)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
+    command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "memory_settings")
+
+    def change(**call: object) -> dict | None:
+        with request_scope(RequestPrincipal("principal:alice", surface="mcp")):
+            reply = writer_lease.invoke_command(command, vault, implicit_idempotency_scope="settings-session", **call)
+        _post(CODEX_TOOL.format("memory_settings"), _blocks(reply), tool_input=call, client="codex")
+        return _stored(state)
+
+    assert change(change={"involvement": "off"}, context="conversation") is None
+    coding = change(change={"involvement": "light"}, context="coding")
+    assert coding and (coding["level"], coding["source"]) == ("light", "preference:context")
+    everywhere = change(change={"involvement": "maximal"})
+    # The coding level saved just before still outranks a level saved for every context.
+    assert everywhere == coding
