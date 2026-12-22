@@ -8,8 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from collections.abc import Collection, Mapping
-from contextlib import closing
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,56 +58,6 @@ def derive_expected(vault_root: Path, path: Path) -> None:
         conn.execute("COMMIT")
     finally:
         conn.close()
-
-
-def rederive_expected(
-    vault_root: Path, path: Path, store_file: Path, rels: list[str], *, stored_bytes: Mapping[str, bytes] | None = None,
-) -> None:
-    """Derive the rows of the pages at ``rels`` in a ``derive_expected`` database again, from the pages that the
-    store at ``store_file`` holds.
-
-    A projected file can carry the managed relationships block, which no row of the store is derived from. The
-    caller has established that each of these files, without its block, is the page that the store holds.
-
-    ``stored_bytes`` maps each page of ``rels`` to those bytes and is for a comparison with a store that serves.
-    Such a store also holds what the pages alone do not give: the graph rows of its stored relationships, and
-    scope rows that read its sensitivity lineage. Both are derived here as well.
-    """
-    from . import derive
-
-    with closing(sqlite3.connect(path, isolation_level=None, uri=True)) as conn:
-        conn.execute("ATTACH DATABASE ? AS canonical", (store_file.resolve().as_uri() + "?mode=ro",))
-        conn.execute("CREATE TEMP VIEW store_pages AS SELECT * FROM canonical.store_pages")
-        conn.execute("BEGIN")
-        copied = _copy_relationships(conn) if stored_bytes is not None else ()
-        # Only the store holds the lineage tables.
-        derive.rederive_pages(conn, vault_root, rels, include_relationships=bool(copied), include_lineage=False)
-        for table in copied:
-            conn.execute(f"DROP TABLE main.{table}")
-        if stored_bytes is not None:
-            # Every row again: a page that inherits from one of these read its parent before this derivation.
-            for table in scope_sets.TABLES:
-                conn.execute(f"DELETE FROM main.{table}")
-            scope_sets.derive_files(vault_root, conn, stored_bytes=stored_bytes)
-        conn.execute("COMMIT")
-
-
-def _copy_relationships(conn: sqlite3.Connection) -> tuple[str, ...]:
-    """Copy the store's stored relationships beside the expected rows for the derivation to read, and name the
-    tables that it made. The caller drops them again, so the comparison does not cover them.
-    """
-    declared = conn.execute(
-        "SELECT type, name, sql FROM canonical.sqlite_master WHERE type IN ('table', 'index') AND sql IS NOT NULL "
-        "AND tbl_name IN ('store_unit_ids', 'store_relationships', 'graph_dependency_pass') ORDER BY type = 'index'"
-    ).fetchall()
-    for _kind, _name, statement in declared:
-        conn.execute(statement)
-    made = tuple(name for kind, name, _statement in declared if kind == "table")
-    for table in made:
-        # The receipts of unfinished dependency passes are not relationships: the table starts empty.
-        if table != "graph_dependency_pass":
-            conn.execute(f"INSERT INTO main.{table} SELECT * FROM canonical.{table}")
-    return made
 
 
 @dataclass(frozen=True, slots=True)

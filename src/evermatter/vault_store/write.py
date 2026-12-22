@@ -1181,13 +1181,10 @@ def commit(
         if layout_transfer is not None:
             from . import relayout_rows
 
-            # Read before the rekey: the rows are found under the paths that they have now.
-            related = relayout_rows.stored_relationship_sources(tx)
             relayout_rows.rekey(tx, layout_transfer.paths, layout_transfer.destination)
             page_paths = (
                 *(put.rel for put in change.puts), *(delete.rel for delete in change.deletes),
                 *(move.dst for move in change.moves if move.body is not None),
-                *(layout_transfer.paths.get(path, path) for path in related),
             )
         _enqueue(tx, audit.intents, revision, now)
         _enqueue_folders(tx, change.vacated_folders, revision, now)
