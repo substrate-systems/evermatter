@@ -209,7 +209,8 @@ def serving(
             reading = _read_before_save(Path(injected[0]), command.name, arguments)
     serving_token, preview_token = _SERVING.set(True), _PREVIEW.set(preview)
     try:
-        yield lambda result: _additions(command.name, request, reading, preview, result)
+        with write_intake.noticing_resend() as resend:
+            yield lambda result: _additions(command.name, request, reading, preview, result, resend.found)
     finally:
         _PREVIEW.reset(preview_token)
         _SERVING.reset(serving_token)
@@ -262,27 +263,18 @@ def _read_before_save(root: Path, command: str, arguments: Mapping[str, Any]) ->
 
 def _additions(
     command: str, request: Mapping[str, Any], reading: Reading | None, preview: _Preview | None, result: Any,
+    resent: bool,
 ) -> dict[str, Any] | None:
     if preview is not None:
         # The dispatcher merged a preview's list into its reply. A preview that it never read was not checked.
         return None if preview.taken else {"warnings": [UNCHECKED_WARNING]}
     if reading is None:
         return None
-    if _may_have_landed(result):
+    if resent or (isinstance(result, Mapping) and result.get("replayed") is True):
+        # An earlier send may have landed before the reading, which then holds this save's own rules. No comparison
+        # of texts can tell those from an earlier choice, because a save rewrites what it stores.
         reading = replace(reading, block=None)
     return reading.receipted_reply(command, request)
-
-
-def _may_have_landed(result: Any) -> bool:
-    """Whether an earlier send of this save may have landed before the reading, which could then hold its own rules.
-
-    Such a reply lists nothing and says that the subject was not checked: no comparison of texts can tell the save's
-    own rule from an earlier one, because a save rewrites what it stores. A direct save's retry says `replayed`. A
-    receipt of a queued save says `committed: false` until its commit is reached, and it is written after the reading.
-    """
-    if not isinstance(result, Mapping):
-        return False
-    return result.get("replayed") is True or ("queued_write" in result and result.get("committed") is not False)
 
 
 def read(root: Path, command: str, arguments: Mapping[str, Any]) -> Reading | None:

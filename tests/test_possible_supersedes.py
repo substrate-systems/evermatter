@@ -418,6 +418,32 @@ def test_a_retry_of_a_save_that_landed_lists_nothing_and_says_so(vault: Path) ->
     assert supersession_candidates.UNCHECKED_WARNING in retry["warnings"]
 
 
+@pytest.mark.parametrize(("resent", "committed"), [(False, None), (True, False)])
+def test_the_admission_and_not_the_reply_says_that_a_save_is_a_resend(
+    vault: Path, resent: bool, committed: bool | None,
+) -> None:
+    """The first reply of a slow save looked like a resend's and lost its list. A resend whose receipt was not
+    settled said `committed: false` after its save landed, and told the agent to supersede its own rule."""
+    _kiln_vault(vault)
+    surface = public_surface.public_surface()
+    command, leaf = surface.resolve(
+        "create_note", _decision_note("Kiln weekend firing", "Fire on any day.", domain="kilns"),
+        commands.PRODUCT_COMMANDS, strict=False, passthrough=frozenset(),
+    )
+    with (
+        principal.request_scope(principal.owner_principal(surface="mcp")), principal.invocation_scope(),
+        supersession_candidates.serving(command, (vault,), leaf, leaf) as additions,
+    ):
+        if resent:
+            write_intake._note_resend()
+        extra = additions({"queued_write": {"ref": "evermatter://write/1"}, "committed": committed})
+
+    if resent:
+        assert extra == {"warnings": [supersession_candidates.UNCHECKED_WARNING]}
+    else:
+        assert [item["line"] for item in extra["possible_supersedes"]] == [EARLIER]
+
+
 def test_the_time_limit_holds_for_a_save_that_carries_no_deadline(vault: Path, monkeypatch: Any) -> None:
     """The limit applied only under a request's own budget, so a slow read held the save for as long as it took."""
     save = _busy_subject(vault)
@@ -508,8 +534,11 @@ def test_a_save_queued_behind_a_long_write_returns_the_candidates_in_its_receipt
 
     with _Hold(holder, vault):
         receipt = _send(_command("remember"), vault, kwargs)
+        waiting = _send(_command("remember"), vault, kwargs)
 
     assert receipt["state"] == "queued"
+    assert "possible_supersedes" not in waiting
+    assert supersession_candidates.UNCHECKED_WARNING in waiting["warnings"]
     assert [item["line"] for item in receipt["possible_supersedes"]] == [EARLIER]
 
     # A retry of the save once it landed from the queue read its own rule and told the agent to supersede it.

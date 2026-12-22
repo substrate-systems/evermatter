@@ -38,7 +38,7 @@ Source, note and Evidence capture SHALL accept an optional subject domain, resol
 - **WHEN** a source captured with a domain is reclassified to another domain
 - **THEN** its `topics` hold the new domain in place of the old one, and its other topics stay
 - **AND** reverting the correction restores the old domain in both
-- **AND** a topic that was on the page before a correction made it the domain stays after a revert or a second correction
+- **AND** once a source has been corrected, a topic that no correction wrote stays after a revert or a further correction, also when it equals the source's domain
 
 #### Scenario: A near miss warns and still saves
 

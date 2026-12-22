@@ -907,6 +907,36 @@ def intake_replay_running() -> bool:
 _BACKGROUND: contextvars.ContextVar[bool] = contextvars.ContextVar("exomem_background_call", default=False)
 
 
+@dataclass(slots=True)
+class Resend:
+    """Whether the admission found an earlier send of the save that is being served."""
+
+    found: bool = False
+
+
+_RESEND: contextvars.ContextVar[Resend | None] = contextvars.ContextVar("exomem_intake_resend", default=None)
+
+
+@contextmanager
+def noticing_resend() -> Iterator[Resend]:
+    """Tell the caller whether the save served inside is a resend.
+
+    The admission says so. The reply cannot: an unsettled receipt says `committed: false` after its save landed, and
+    the first reply of a slow save has the same shape as a resend's.
+    """
+    resend = Resend()
+    token = _RESEND.set(resend)
+    try:
+        yield resend
+    finally:
+        _RESEND.reset(token)
+
+
+def _note_resend() -> None:
+    if (resend := _RESEND.get()) is not None:
+        resend.found = True
+
+
 def background_call_running() -> bool:
     """Whether this call runs under `background_call`: a drainer replay or a filer's save, which a handle of its own names.
 
@@ -3053,6 +3083,7 @@ class Admission:
                 except (OSError, sqlite3.Error, OpError, RuntimeError):
                     raise _scoped_retry_unavailable() from None
                 if claimed:
+                    _note_resend()
                     try:
                         return call()
                     except OpError as error:
@@ -3255,6 +3286,7 @@ class Admission:
         self, intake_id: str, state: str, *, checked_at: float, observed_open: str | None = None,
         during_admission: bool = False,
     ) -> dict[str, Any] | None:
+        _note_resend()
         if self.claim_only:
             # An authorization session reads no receipt: the earlier save's state answers (decision 4).
             answer = self._newest_answer(checked_at)
@@ -3834,6 +3866,7 @@ class Admission:
                 (self.origin, *_OPEN_STATES),
             ).fetchone()
             if row is not None:
+                _note_resend()
                 _refuse_unverified_resend(verified)
                 if not write_intake_access.row_matches(row, self.receipt_scopes):
                     raise _receipt_unavailable()

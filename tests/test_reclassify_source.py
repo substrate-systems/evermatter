@@ -1292,8 +1292,13 @@ def test_a_domain_is_corrected_without_touching_the_kind(
     # The new domain was a topic of the page already, so it is not the correction's to remove.
     ("travel", ["marine-biology", "travel"], ["marine-biology"], ["marine-biology", "travel"]),
     (None, ["marine-biology"], ["marine-biology"], ["marine-biology"]),
+    # The registry resolves both spellings to the domain, so the settings read both as it.
+    ("travel", ["Travel", "boats"], ["marine-biology", "boats"], ["Travel", "boats"]),
+    ("travel", ["travel", "Marine Biology"], ["Marine Biology"], ["Marine Biology", "travel"]),
+    # An undo gives back what the page held, and adds nothing that it did not.
+    ("travel", ["marine-biology"], ["marine-biology"], ["marine-biology"]),
     # A Source from before capture wrote `topics`, and one captured with no domain.
-    ("travel", [], [], []),
+    ("travel", [], ["marine-biology"], []),
     (None, [], ["marine-biology"], []),
 ])
 def test_a_corrected_domain_moves_in_the_topics_too_and_a_revert_moves_it_back(
@@ -1347,6 +1352,48 @@ def test_a_second_correction_keeps_the_topics_that_the_first_one_did_not_add(
         ).new_path
 
     assert _front(vault, path)["topics"] == corrected
+
+
+@pytest.mark.parametrize("undo", [True, False])
+def test_a_topic_set_after_an_earlier_release_corrected_the_domain_stays(
+    vault: Path, source_schema: schema_module.SourceSchema, undo: bool,
+) -> None:
+    """That release recorded no topics because it changed none, so the topic is the person's."""
+    captured = _capture(vault, source_schema, title="Kelp survey", domain="travel")
+    path = rc.reclassify(
+        vault, path=captured.path, domain="marine-biology", reason="the survey", today=TODAY,
+    ).new_path
+    page = vault / path
+    front, body, _ = rc.parse_frontmatter(page.read_text(encoding="utf-8"))
+    del front["moved_from"][-1]["topics"]
+    front["topics"] = ["marine-biology"]
+    page.write_text(f"---\n{yaml.safe_dump(front, sort_keys=False)}---\n{body}", encoding="utf-8")
+
+    if undo:
+        after = rc.revert(vault, path=path, reason="the trip after all", today=TODAY)
+        expected = ["marine-biology"]
+    else:
+        after = rc.reclassify(vault, path=path, domain="equipment", reason="the gear", today=TODAY)
+        expected = ["marine-biology", "equipment"]
+
+    assert _front(vault, after.new_path)["topics"] == expected
+
+
+def test_a_history_entry_with_malformed_topics_refuses_the_undo(
+    vault: Path, source_schema: schema_module.SourceSchema,
+) -> None:
+    captured = _capture(vault, source_schema, title="Kelp survey", domain="travel")
+    path = rc.reclassify(
+        vault, path=captured.path, domain="marine-biology", reason="the survey", today=TODAY,
+    ).new_path
+    page = vault / path
+    front, body, _ = rc.parse_frontmatter(page.read_text(encoding="utf-8"))
+    front["moved_from"][-1]["topics"] = ["travel"]
+    page.write_text(f"---\n{yaml.safe_dump(front, sort_keys=False)}---\n{body}", encoding="utf-8")
+
+    with pytest.raises(rc.ReclassifyError) as refused:
+        rc.revert(vault, path=path, reason="the trip after all", today=TODAY)
+    assert refused.value.code == "INVALID_HISTORY"
 
 
 def test_a_correction_that_does_not_change_the_projection_moves_nothing(
@@ -2059,7 +2106,8 @@ def test_a_legacy_source_is_previewed_moved_twice_and_reverted_through_the_opera
     }
     assert preview["refusals"] == []
     assert history == [
-        {"path": source, "kind": "other", "domain": None, "operation": ANY},
+        {"path": source, "kind": "other", "domain": None, "operation": ANY,
+         "topics": {"added": ["travel"], "removed": []}},
         {"path": first["path"], "kind": "dataset-export", "domain": "travel", "operation": ANY},
     ]
     assert second["path"].removesuffix(".md") in note_after_moves
@@ -2146,7 +2194,8 @@ def test_a_legacy_previous_path_is_kept_but_never_reverted_by_guessing(vault: Pa
     legacy_line = f"reclassified_from: {legacy_path}\n"
     assert legacy_line in (vault / moved.new_path).read_text(encoding="utf-8")
     assert _front(vault, moved.new_path)["moved_from"] == [
-        {"path": source, "kind": "other", "domain": None, "operation": ANY},
+        {"path": source, "kind": "other", "domain": None, "operation": ANY,
+         "topics": {"added": ["travel"], "removed": []}},
     ]
     reverted = rc.revert(vault, path=moved.new_path, reason="undo", today=TODAY)
     assert reverted.new_path == source
