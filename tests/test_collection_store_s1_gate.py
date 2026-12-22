@@ -889,17 +889,14 @@ def _until(predicate, seconds=10):
 def _published(found):
     """Wait until the coalesced publisher has carried the live head into the vault replica.
 
-    This proves the durable effect only: the publishing call returns a moment after it commits. The
-    publisher copies once per interval at most, so a head that just missed a copy waits for the next one.
+    This proves the durable effect only: the publishing call returns a moment after it commits.
     """
-    from evermatter.collection_store import runtime
-
     def done():
         meta = found.meta()
         head = json.loads(meta.get(schema.META_PUBLISHED_REPLICA_HEAD) or "null")
         return (schema.META_PENDING_REPLICA_PUBLICATION not in meta and head is not None
                 and str(head["commit_seq"]) == meta[schema.META_COMMIT_SEQ])
-    _until(done, runtime.PUBLISH_INTERVAL_SECONDS + 10)
+    _until(done)
 
 
 def _preserved(found):
