@@ -428,7 +428,7 @@
     }
   },
   "download_files": {
-    "description": "Get the original files of pages back out of memory. The reply gives a link or a command that saves each.",
+    "description": "Get the original files of pages back out of memory. The reply gives a link for each, which the person opens to download it.",
     "inputSchema": {
       "properties": {
         "pages": {
@@ -1583,7 +1583,7 @@
         },
         "upload": {
           "additionalProperties": false,
-          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. Excludes files, text and the options passages, adoption, archive and transcriptions.",
+          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. Excludes files, text and the options passages, adoption, archive and transcriptions.",
           "properties": {
             "path": {
               "description": "Absolute path, starting with /.",
@@ -1701,7 +1701,7 @@
         },
         "upload": {
           "additionalProperties": false,
-          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. Excludes files, content and the options passages, adoption, archive and transcriptions.",
+          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. Excludes files, content and the options passages, adoption, archive and transcriptions.",
           "properties": {
             "path": {
               "description": "Absolute path, starting with /.",
@@ -1931,7 +1931,7 @@
     }
   },
   "upload_files": {
-    "description": "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. Follow the reply to send it. Evidence with scope and category saves on arrival. One file: save_source or save_evidence with upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. Send each file with the skill's upload block and the reply's `send` values; a skill that expects a command in the reply is out of date; update the plugin. Evidence with scope and category saves on arrival. One file: save_source or save_evidence with upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "lane": {

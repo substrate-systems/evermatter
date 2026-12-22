@@ -174,7 +174,7 @@ def test_the_send_page_is_one_static_page_that_never_holds_a_ticket(upload_env):
         ticket = commands.op_transfer_artifact(
             vault, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
         )
-    page_url = next(step["url"] for step in ticket["next"] if step["step"] == "page")
+    page_url = ticket["page"]
     path, _, fragment = page_url.removeprefix("https://capture.example").partition("#")
     assert fragment == ticket["token"]
 

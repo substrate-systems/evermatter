@@ -999,9 +999,9 @@ job deadline, so that a hang is reported by pytest with its failure and timing
 evidence rather than terminated silently by the runner. That bound SHALL clear
 the worst session measured on this lane by at least 15%, so that runner
 variance does not turn a healthy shard into a failure. The bound SHALL NOT be
-derived from `.test_durations.json`: that file records Linux times, this lane
+derived from the test times that CI records: those are Linux times, this lane
 runs on Windows and macOS, and the ratio between the two is not constant across
-split counts, so no correction factor over the file predicts this lane.
+split counts, so no correction factor over them predicts this lane.
 
 Explanatory prose SHALL NOT appear inside a folded `run:` scalar in any
 workflow, because folding joins the lines and a `#` there is part of the command
@@ -1021,8 +1021,8 @@ rather than a comment.
 
 #### Scenario: The Linux durations file is refreshed
 
-- **WHEN** `.test_durations.json` is regenerated
-- **THEN** the check that sizes the cross-platform session bound reads nothing from that file
+- **WHEN** a Full run publishes new test times
+- **THEN** the check that sizes the cross-platform session bound reads nothing from them
 - **AND** its verdict does not change
 
 #### Scenario: A session genuinely hangs

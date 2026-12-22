@@ -36,7 +36,7 @@ CI SHALL run, for each pull request, draft or ready, the partial-tier jobs other
 - **AND** no Full job runs and no receipt is issued
 
 #### Scenario: Long jobs keep their cases
-- **WHEN** CI divides long-running Full work using measured case durations
+- **WHEN** CI divides long-running Full work over several jobs
 - **THEN** every collected case runs exactly once, apart from the single rerun of a failed case and the new-process run of a test that passed only on that rerun, which the rerun requirements allow, and the receipt retains observed timing, including queue time
 
 #### Scenario: Paired sampling spans runners

@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import jsonschema
 import yaml
 
-from . import client_config, package_skills, workflow_skills
+from . import client_config, package_skills, upload_block, workflow_skills
 from .vault_skills import DESCRIPTION_MAX_CHARS
 
 _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
@@ -238,10 +238,24 @@ def _refuse_former_name(package: Path) -> None:
         if not path.is_file():
             continue
         name = path.relative_to(package).as_posix()
-        text = (name + "\n" + path.read_bytes().decode("utf-8", "ignore")).lower()
+        text = path.read_bytes().decode("utf-8", "ignore")
+        if path.suffix == ".md":
+            # The upload block's wire tokens keep their original spelling (see upload_block.prose).
+            text = upload_block.prose(text)
+        text = (name + "\n" + text).lower()
         for former in ("exomem", "substratesystems.io"):
             if former in text:
                 raise ValueError(f"Public directory edition must not name {former}: {name}")
+
+
+def _refuse_mutable_install(package: Path, edition: str) -> None:
+    """Refuse a shipped document that installs or runs the package from a mutable source."""
+    for document in sorted(package.rglob("*.md")):
+        if _MUTABLE_EVERMATTER_INSTALL.search(document.read_text(encoding="utf-8", errors="replace")):
+            raise ValueError(
+                f"{edition} must not install code from a mutable source: "
+                + document.relative_to(package).as_posix()
+            )
 
 
 def _validate_openai(root: Path, package: Path) -> None:
@@ -266,14 +280,7 @@ def _validate_openai(root: Path, package: Path) -> None:
         raise ValueError("OpenAI public submission does not support lifecycle hooks")
     if any(declares(manifest, "apps") for manifest in manifests) or any(package.rglob(".app.json")):
         raise ValueError("OpenAI public submission does not support app references")
-    for document in package.rglob("*.md"):
-        if _MUTABLE_EVERMATTER_INSTALL.search(
-            document.read_text(encoding="utf-8", errors="replace")
-        ):
-            raise ValueError(
-                "OpenAI public submission must not install code from a mutable source: "
-                + document.relative_to(package).as_posix()
-            )
+    _refuse_mutable_install(package, "OpenAI public submission")
     _refuse_former_name(package)
     for stem, filename in (("plugin", "plugin.json"), ("mcp", "mcp.json")):
         schema = json.loads(
@@ -1071,6 +1078,8 @@ def build_packages(
                 (target / ".mcp.json").write_bytes(
                     _json_bytes({"mcpServers": {server_key: {"type": "http", "url": resource}}})
                 )
+            # Every Claude edition meets the install rule the reviewers apply, hooked or not.
+            _refuse_mutable_install(target, "Claude edition")
             if not hooked:
                 _validate_claude_directory(target, identity_override.get("max_text_bytes"))
         else:
@@ -1237,6 +1246,11 @@ def check_packages(root: Path, output: Path | None = None, *, published: bool = 
                 issues.append(f"missing: {CODEX_MARKETPLACE.as_posix()}")
             elif marketplace.read_bytes() != _codex_marketplace(_definition(root)):
                 issues.append(f"drift: {CODEX_MARKETPLACE.as_posix()}")
+        if output is None:
+            built = package_skills.render_shipped_markdown(
+                (package_skills._SKILL_SRC / "references" / upload_block.REFERENCE_NAME).read_text(encoding="utf-8")
+            )
+            issues.extend(f"upload block drift: {name}" for name in upload_block.stale_copies(root / "plugins", built))
         # Release recovery uploads each named archive; a name for a file the build does
         # not make would fail only when a release is cut.
         definition = _definition(root)
