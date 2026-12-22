@@ -2,7 +2,7 @@
 
 ### Requirement: Subject domain is an independent open vocabulary
 
-Source, note and Evidence capture SHALL accept an optional subject domain, resolved through the open-vocabulary rules of source kind and held independent of it; the three tools SHALL store it in the page's `topics`. Any valid kind and domain SHALL combine. A near miss of a registered key SHALL warn, naming the registered key, and still save. A capture with no domain SHALL be stored without one. Built-in domains SHALL be generic.
+Source, note and Evidence capture SHALL accept an optional subject domain, resolved through the open-vocabulary rules of source kind and held independent of it; the three tools SHALL store it in the page's `topics`. Any valid kind and domain SHALL combine. A near miss of a registered key SHALL warn, naming the registered key, and still save. A capture with no domain SHALL be stored without one. Correcting a source's domain SHALL correct it in `topics`. Built-in domains SHALL be generic.
 
 #### Scenario: A previously unseen meaningful domain is accepted
 
@@ -32,6 +32,12 @@ Source, note and Evidence capture SHALL accept an optional subject domain, resol
 
 - **WHEN** a capture sends a domain and its own `topics`
 - **THEN** the page's `topics` hold both, and the caller's topics are not overwritten
+
+#### Scenario: A corrected domain moves in the topics
+
+- **WHEN** a source captured with a domain is reclassified to another domain
+- **THEN** its `topics` hold the new domain in place of the old one, and its other topics stay
+- **AND** reverting the correction restores the old domain in both
 
 #### Scenario: A near miss warns and still saves
 

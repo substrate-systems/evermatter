@@ -968,15 +968,24 @@ def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
     with store_thread(root, startup_seconds=WARM_TIMEOUT_SECONDS, shutdown_seconds=120):
         run = projector.store_thread_runner(root)
 
+        deferred = 0
+
         def settle():
+            nonlocal deferred
             result = rederive.ADVANCED
+            deadline = time.monotonic() + WARM_TIMEOUT_SECONDS
 
             def tick(writer):
                 nonlocal result
                 result = sensitivity_lineage.settle(root, writer)
 
             while result == rederive.ADVANCED:
-                run(tick)
+                try:
+                    run(tick)
+                except projector.BoundaryBusy:
+                    # Requests go first, and background work tries again. The hold bar judges how long a hold lasts.
+                    deferred += 1
+                    assert time.monotonic() < deadline, ("the store thread never took the lineage batch", deferred)
 
         settle()
         with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
@@ -1000,7 +1009,8 @@ def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
     holds = watch.verdicts()
     assert len(holds) == 1, holds
     return {"layout": "class hub", "linked_pages": links, "publications": bar.min_samples,
-            "filtering_reads": dict(counts), "filtering_read_attempts": sum(counts.values()), **holds[0]}
+            "filtering_reads": dict(counts), "filtering_read_attempts": sum(counts.values()),
+            "deferred_batches": deferred, **holds[0]}
 
 
 def warm_half(root, half, cell):

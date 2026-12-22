@@ -81,7 +81,7 @@ A `create_note` or `add_observation` save whose category has the `standing` trai
 
 ### Requirement: The earlier-choice list neither delays a save nor reveals a withheld page
 
-The reading for `possible_supersedes` SHALL end within its own time limit, whether or not the call carries a deadline. A page that changed since the subject index was last brought up to date is part of the subject. A caller from whom a page could be withheld SHALL get the not-checked warning and no list, whatever the subject holds. A replay of a committed save SHALL NOT list that save's own rule.
+The reading for `possible_supersedes` SHALL end within its own time limit, whether or not the call carries a deadline. A page that changed since the subject index was last brought up to date is part of the subject. A caller from whom a page could be withheld SHALL get the not-checked warning and no list, whatever the subject holds. A retry of a save that has landed SHALL NOT list that save's own rule.
 
 #### Scenario: A slow reading ends with the warning
 
@@ -100,5 +100,5 @@ The reading for `possible_supersedes` SHALL end within its own time limit, wheth
 
 #### Scenario: A replayed save does not list itself
 
-- **WHEN** a client retries a committed save of a decision with the same key
-- **THEN** the replayed reply does not name that save's own rule in `possible_supersedes`
+- **WHEN** a client retries a save of a decision that has landed, directly or from the queue, also when its follow-up failed
+- **THEN** the reply does not name that save's own rule in `possible_supersedes`

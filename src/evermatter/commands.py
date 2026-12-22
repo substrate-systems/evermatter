@@ -7725,6 +7725,18 @@ def op_ask_memory(
             # The citations are decided under the purpose the search declared, as its hits were.
             with principal_module.declared_purpose_scope(purpose):
                 _cite_search_hits(vault_root, result["hits"])
+            # A listing without a query asks for the project's pages, not for matches a filter could hide.
+            if projects and query.strip() and continuation is None and not deep:
+                unfiled = _unfiled_matches_notice(vault_root, {
+                    "query": query, "types": types, "tags": tags, "speakers": speakers, "file_types": file_types,
+                    "exclude_file_types": exclude_file_types, "categories": categories, "kinds": kinds,
+                    "source_kinds": source_kinds, "domains": domains, "relations": relations,
+                    "relation_of": relation_of, "relation_direction": relation_direction, "filters": filters,
+                    "people": people, "result_level": result_level, "limit": limit, "scope": scope,
+                    "widen_outside_kb": widen_outside_kb, "purpose": purpose, "temporal": temporal,
+                }, exact=mode == "keyword")
+                if unfiled:
+                    result["notice"] = " ".join(sentence for sentence in (result.get("notice"), unfiled) if sentence)
             read_next_action.attach(result, search=True)
     return recall_timing_module.completed(result, trace)
 
@@ -7785,6 +7797,39 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     if envelope.get("dimension_check") or envelope.get("partial_coverage"):
         return _SEARCH_NOTICE_DIMENSION
     return None
+
+
+def _unfiled_matches_notice(vault_root: Path, request: Mapping[str, Any], *, exact: bool) -> str | None:
+    """The sentence that says how many matches a project filter left out only because they belong to no project.
+
+    A page without a project key never passes a project filter. The same search, without that filter and kept to
+    such pages, counts them, by the keyword reading alone and to the search's own limit: the count is exact only
+    for a keyword search that the limit did not cut, and otherwise a floor. Only a caller from whom nothing is
+    withheld gets a count, as `working_set.read_connections` gives its marks; any other caller learns that more
+    may exist. None when nothing is left out.
+    """
+    action = "search without the project filter to see them."
+    if egress_module.caller_restricted(vault_root, purpose=request.get("purpose")):
+        return f"More matches may belong to no project; {action}"
+    unfiled = {"page.project": {"$exists": False}}
+    filters = request.get("filters")
+    try:
+        # The probe's hits are counted, never shown, so they must not read as a search in the query log.
+        with query_log.unlogged():
+            probe = op_find(
+                vault_root, **{**request, "filters": {"$and": [filters, unfiled]} if filters else unfiled},
+                mode="keyword", graph=False, rerank=False, detail="compact",
+            )
+    except Exception:  # noqa: BLE001 - the count is advisory: a failed count says only that more may exist
+        log.debug("search: unfiled match count unavailable", exc_info=True)
+        return f"More matches may belong to no project; {action}"
+    hits = probe if isinstance(probe, list) else list(probe.get("hits") or ()) if isinstance(probe, Mapping) else []
+    count = len(hits)
+    if not count:
+        return None
+    if exact and count < int(request.get("limit") or 0):
+        return f"{count} more {'match belongs' if count == 1 else 'matches belong'} to no project; {action}"
+    return f"At least {count} more {'match belongs' if count == 1 else 'matches belong'} to no project; {action}"
 
 
 def _packet_leads(packet: dict[str, Any]) -> list[dict[str, Any]]:
@@ -7979,7 +8024,7 @@ def op_activate_context(
     repository: str | None = None,
     repositories: _TouchedRepositories = None,
 ) -> dict:
-    """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. records holds the newest rows it reached; for a header without rows, run its call.
+    """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Before you ask the person to choose, present a plan, change phase or stop, recall with that decision as the turn. Apply and cite a standing decision that settles a routine choice, say so before acting against one, and always ask about money, production, irreversible or public steps. records holds the newest rows it reached; for a header without rows, run its call.
 
     Args:
         turn: The current request to find context for, not the conversation.
@@ -11613,9 +11658,11 @@ def op_preserve_artifacts(
         # Refused at issue, as the arrival would refuse it, so a refused call never leaves a claim behind.
         evidence_title_module.capture_title(title, caption)
         try:
-            preserve_module.resolve_domain(vault_root, domain)
+            _topics, _registration, domain_warnings = preserve_module.resolve_domain(vault_root, domain)
         except preserve_module.PreserveError as e:
             raise ValueError(_leaf_error_message(e)) from e
+        # A near miss is named here: the agent rarely sees the reply that the file's arrival gets.
+        warnings = [*warnings, *domain_warnings]
         checked_sensitivity = _checked_sensitivity(vault_root, sensitivity)
         if type(raw_protection) is not bool:
             raise ValueError("INVALID_PRESERVE: raw_protection must be true or false")

@@ -1300,7 +1300,7 @@
     }
   },
   "recall_context": {
-    "description": "Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. records holds the newest rows it reached; for a header without rows, run its call.",
+    "description": "Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Before you ask the person to choose, present a plan, change phase or stop, recall with that decision as the turn. Apply and cite a standing decision that settles a routine choice, say so before acting against one, and always ask about money, production, irreversible or public steps. records holds the newest rows it reached; for a header without rows, run its call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

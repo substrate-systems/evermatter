@@ -350,12 +350,15 @@ SESSION_CONTEXT_BUDGET_SECONDS = 0.8
 SESSION_TIMEOUTS_BEFORE_BACKOFF = 2
 SESSION_FIRST_PAUSE_SECONDS = 60.0
 SESSION_BACKOFF_SECONDS = 600.0
+# The service's own activation budget for a recall. This script never imports the package, so it mirrors
+# `request_budget.ACTIVATION_DOOR_BUDGET_SECONDS`; `tests/test_native_session_context.py` pins the two together.
+ACTIVATION_DOOR_BUDGET_SECONDS = 6.0
 # The same fetch at `SessionStart` (`--session-start`) waits far longer: Claude Code holds the first prompt until a
 # synchronous SessionStart hook ends, and the fetch runs while the person types. Codex runs the hook after the first
 # prompt is submitted, so there that prompt waits for it. The value is the service's own
-# activation budget (`request_budget.ACTIVATION_DOOR_BUDGET_SECONDS`, 6 s) plus a second for discovery and transport,
+# activation budget plus a second for discovery and transport,
 # so the hook never abandons an answer the service delivers in its budget. It stays under `INJECT_BUDGET_SECONDS`.
-SESSION_START_BUDGET_SECONDS = 7.0
+SESSION_START_BUDGET_SECONDS = ACTIVATION_DOOR_BUDGET_SECONDS + 1.0
 # No back-off: the service's door bounds its answer near its own budget, so this budget caps a slow service, and a
 # shorter budget after a timeout would miss nearly every later fetch and keep the delivery off.
 
@@ -5826,7 +5829,6 @@ def _fetch_context(
             policy_text = f"{policy_text}\n{scopes_text}" if policy_text else scopes_text
         acknowledged = True
         if isinstance(packet.get("map"), dict):
-            render = _format_session_context if session_only else _format_map_with_slice
             if session_only:
                 # The whole hook context stays within the client's cap: the policy text, this block, the vocabulary
                 # delta appended below, and on a prompt the activation text and the lines `main` appends.
@@ -5837,7 +5839,9 @@ def _fetch_context(
                     - sum(_client_size(text) + 1 for text in (policy_text, delta_text) if text),
                 )
             else:
-                block, complete, stance_complete, map_shown = render(packet, render_cap, last_generation, last_stance)
+                block, complete, stance_complete, map_shown = _format_map_with_slice(
+                    packet, render_cap, last_generation, last_stance
+                )
             if generation_path is not None and overhead_path is not None:
                 try:
                     overhead = _map_render_overhead(packet["map"], packet.get("turn_slice"))
