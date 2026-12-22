@@ -178,10 +178,11 @@ _KB_WRITES = (
 #: A connected vault need not contain a readable copy of the shipped references.
 #: The hook is structural; it does not carry the doctrine.
 REMINDER_SHORT = (
-    "[Evermatter capture check] saving_without_asking in memory_settings governs unasked saves. "
-    "Rules from past save mistakes: "
+    "[Evermatter capture check] saving_without_asking in memory_settings governs saves. "
+    "Rules: "
     "no chat transcripts; edit_note or supersede_note what the user corrects or says failed, at once; "
-    "intent->Planning, outcome->Records; no transient code/test/CI. Nothing durable: end silently. "
+    "supersede replaced decisions/rules; "
+    "intent->Planning, outcome->Records; no transient code/test/CI. Nothing durable: stay silent. "
     "See read_instructions."
 )
 

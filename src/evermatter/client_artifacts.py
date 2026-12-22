@@ -26,6 +26,7 @@ from urllib.parse import urljoin, urlsplit
 from . import (
     duplicates,
     evidence_reuse,
+    evidence_title,
     memory_refs,
     request_budget,
     sensitivity_classes,
@@ -2606,6 +2607,8 @@ def preserve_artifacts(
     archive: str | None = None,
     description: str | None = None,
     sensitivity: Sequence[str] | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """Stage remote files first, then preserve each append-only artifact under a narrow guard.
 
@@ -2615,6 +2618,12 @@ def preserve_artifacts(
 
     `description` is one caption for every file in the call. Like a
     transcription, it is written only with a newly stored original.
+
+    `title` titles the page of a one-file call, else the first sentence of `description` does. Several files keep
+    their names, because one caption fits every file and one title would make the pages indistinguishable; a
+    `title` sent with several files is named in each stored file's warnings. `domain` is one subject domain for
+    every file; each new original's page holds its key in `topics`. Like the caption, neither is recorded on an
+    original that is already stored, and the outcome says so.
 
     `sensitivity` is one list of sensitivity classes for every file in the call, recorded on each new original's
     page. An original that is already stored keeps the classes its page holds, and the outcome names the
@@ -2639,15 +2648,18 @@ def preserve_artifacts(
             "Preserve the held zip with archive alone, or drop archive to keep the zip as one file.",
             details={"field": "archive", "accepted_form": "archive with scope, category and held files"},
         )
-    if (archive is not None or adoption is not None) and description is not None:
-        # Either would drop it silently: an adoption commits the handed file's own page,
-        # and a members preservation has no original page to carry a caption.
-        raise OpError(
-            "INVALID_PRESERVE",
-            "a caption is not accepted with an adoption or archive=members",
-            "Drop the caption, or save the file without adoption or archive.",
-            details={"field": "description"},
-        )
+    for field, label, supplied in (
+        ("description", "a caption", description), ("title", "`title`", title), ("domain", "`domain`", domain),
+    ):
+        if (archive is not None or adoption is not None) and supplied is not None:
+            # Either would drop it silently: an adoption commits the handed file's own page,
+            # and a members preservation has no original page to carry a caption, a title or a domain.
+            raise OpError(
+                "INVALID_PRESERVE",
+                f"{label} is not accepted with an adoption or archive=members",
+                f"Drop {label if field != 'description' else 'the caption'}, or save the file without adoption or archive.",
+                details={"field": field},
+            )
     # Before anything is staged: an unknown class refuses the whole call and nothing is fetched or written.
     declared_sensitivity = None if sensitivity is None else sensitivity_classes.validated(vault_root, sensitivity)
     if archive is not None and declared_sensitivity:
@@ -2663,6 +2675,10 @@ def preserve_artifacts(
         from .preserve import redact_capture_text
 
         _content, description, _text, caption_warnings = redact_capture_text(description=description)
+    # Before anything is staged: an over-long `title` refuses the whole call.
+    chosen_title = evidence_title.capture_title(title, description)
+    one_file = isinstance(files, list) and len(files) == 1
+    page_title = chosen_title if one_file else None
     if adoption is not None:
         if transcriptions:
             _refuse_transcriptions("transcriptions are not accepted with an adoption")
@@ -2790,6 +2806,8 @@ def preserve_artifacts(
                                 tracks=artifact.tracks,
                                 description=description,
                                 sensitivity=declared_sensitivity,
+                                title=page_title,
+                                domain=domain,
                                 **(
                                     {"text": transcription, "text_origin": "client"}
                                     if transcription
@@ -2813,11 +2831,12 @@ def preserve_artifacts(
                             "state": "not_recorded",
                             "reason": "the original was already preserved; its page is unchanged",
                         }
-                    if description is not None:
-                        outcomes[index]["caption"] = {
-                            "state": "not_recorded",
-                            "reason": "the original was already preserved; its page is unchanged",
-                        }
+                    for field, supplied in (("caption", description), ("title", title if one_file else None), ("domain", domain)):
+                        if supplied is not None:
+                            outcomes[index][field] = {
+                                "state": "not_recorded",
+                                "reason": "the original was already preserved; its page is unchanged",
+                            }
                     _add_citation(outcomes[index], held.duplicate.sidecar_path)
                     continue
                 payload = result.as_dict()
@@ -2856,6 +2875,13 @@ def preserve_artifacts(
                 if description is not None:
                     outcomes[index]["caption"] = {"state": "recorded", "page": payload.get("sidecar_path")}
                     outcomes[index]["warnings"] = [*caption_warnings, *outcomes[index]["warnings"]]
+                if title is not None and not one_file:
+                    # One title cannot tell several pages apart, so each keeps its file name; say so.
+                    outcomes[index]["warnings"] = [
+                        *outcomes[index]["warnings"],
+                        f"`title` names one file and this call saved {len(files)}, so each page keeps its file name. "
+                        "Save each file in its own call to title it.",
+                    ]
                 _add_citation(outcomes[index], payload.get("sidecar_path"))
                 if isinstance(payload.get("tables"), Mapping):
                     outcomes[index]["tables"] = payload["tables"]

@@ -147,6 +147,10 @@ class EditValidation:
         return value
 
 
+#: The refusal for an edit sent without its reason, shared by every edit writer that audits one.
+WHY_REQUIRED = "`why` must be one sentence on what the edit changes and why; edits without a rationale aren't auditable"
+
+
 @dataclass
 class EditError(Exception):
     code: str
@@ -276,7 +280,7 @@ def edit(
         )
     if not why or not why.strip():
         missing.append("why")
-        reasons.append("why is required — edits without rationale aren't auditable")
+        reasons.append(WHY_REQUIRED)
     if missing:
         raise EditError(
             code="INVALID_EDIT", missing=missing, reason="; ".join(reasons)
@@ -491,7 +495,7 @@ def revert(
     write records its own revision, so a revert can itself be reverted.
     """
     if not why or not why.strip():
-        raise EditError(code="INVALID_EDIT", missing=["why"], reason="why is required — edits without rationale aren't auditable")
+        raise EditError(code="INVALID_EDIT", missing=["why"], reason=WHY_REQUIRED)
     from . import compiled_history
 
     date_iso = _resolve_date_iso(semantic_transition_token, today or temporal.now())

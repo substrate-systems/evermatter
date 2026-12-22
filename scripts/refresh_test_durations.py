@@ -1,8 +1,7 @@
 """Refresh `.test_durations.json` (pytest-split timings) from real CI evidence.
 
-The durations file drives pytest-split's `least_duration` sharding in
-`.github/workflows/ci.yml`. A stale file skews the shards: when 42% of cases
-were unrecorded, pytest-split predicted 388 s for a shard that ran 970 s.
+The file tells the changed-test groups and the likely-tests choice what a test
+costs. No shard splits by it (`.github/workflows/ci.yml`).
 
 Two refresh routes, both from evidence rather than local runs:
 
@@ -18,11 +17,8 @@ run stores per-shard durations with `--store-durations` and uploads each as a
     gh run download <run-id> --pattern 'test-durations-*' --dir durations/
     uv run python scripts/refresh_test_durations.py apply durations/**/*.json
 
-The retrieval latency shards run in `.github/workflows/latency-measurements.yml`,
-so their `test-durations-latency-*` artifacts come from that workflow's runs.
-
-Neither route runs in CI against the repository: durations refresh is a
-reviewed local change, never an auto-commit from a workflow.
+CI's `test-times` job runs `apply` on a Full run of `main` and publishes the
+result as an artifact. It never commits the file.
 
 junit → node-id mapping: pytest writes `classname="tests.test_x[.Class...]"`
 and `name="test_y[param]"`. The node id is `tests/test_x.py::Class::test_y[param]`,
@@ -38,8 +34,8 @@ Privacy: a handful of parametrized node ids embed path-shaped *test data*
 (drive-letter paths, raw media byte strings) that the public-repository
 privacy gate (`scripts/validate-public-artifacts.py`) refuses in any checked-in
 file. Those entries are dropped on write, using the gate's own rules rather
-than a restated copy; pytest-split hands the affected cases the average
-recorded duration, which is noise at their measured size.
+than a restated copy; the affected cases then count as tests without a
+recorded time, which is noise at their measured size.
 """
 
 from __future__ import annotations
@@ -131,7 +127,7 @@ def _privacy_clean(durations: dict[str, float]) -> dict[str, float]:
         print(
             f"note: dropped {len(dropped)} entr{'y' if len(dropped) == 1 else 'ies'} "
             "whose parametrized node id trips the public-artifact privacy gate; "
-            "pytest-split will use the average duration for those cases",
+            "those cases then have no recorded time",
             file=sys.stderr,
         )
     return kept

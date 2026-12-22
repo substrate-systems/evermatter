@@ -135,7 +135,7 @@ def test_pr_tier_lanes_have_time_bounds_and_versioned_timing_evidence(
 
 
 @pytest.mark.parametrize("job_id,shards,tier", PR_TIER_JOBS)
-def test_pr_tier_lanes_use_duration_balanced_isolated_shards(
+def test_pr_tier_lanes_use_isolated_shards(
     job_id: str, shards: str, tier: str
 ) -> None:
     workflow = _workflow()
@@ -204,9 +204,8 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
     The file froze for two weeks once (#425): 42% of cases were unrecorded and
     pytest-split predicted 388 s for a shard that ran 970 s. Nightly/dispatch
     full runs now measure durations (`--store-durations`) and upload the
-    per-shard result as an artifact; `scripts/refresh_test_durations.py`
-    applies downloaded artifacts locally as a reviewed change. CI itself never
-    commits durations.
+    per-shard result as an artifact; the `test-times` job merges them with
+    `scripts/refresh_test_durations.py`. CI itself never commits durations.
     """
     job = _workflow()["jobs"][job_id]
     command = _run_step(job)["run"]
@@ -219,11 +218,6 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
     )
     assert durations_step["uses"] == "actions/upload-artifact@v4"
     assert durations_step["if"] == "${{ !cancelled() && needs.scope.outputs.full == 'true' }}"
-    # A shard that never finished its session still holds the baseline copy; uploading it would
-    # put cached values back as measured ones.
-    drop_step = job["steps"][job["steps"].index(durations_step) - 1]
-    assert drop_step["if"] == durations_step["if"]
-    assert 'cmp -s .test_durations.json "$EXOMEM_DURATIONS_PATH"' in drop_step["run"]
     assert durations_step["with"]["name"] == (
         f"test-durations-{tier}-py${{{{ matrix.python-version }}}}"
         "-shard-${{ matrix.shard }}"
@@ -231,6 +225,34 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
     assert durations_step["with"]["path"] == _run_step(job)["env"]["EXOMEM_DURATIONS_PATH"]
 
     assert (ROOT / "scripts/refresh_test_durations.py").is_file()
+
+
+def test_no_shard_splits_by_recorded_times() -> None:
+    """Shards that read different times would each skip tests that the other one skips too."""
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        if path.name == "cloud-cellctl.yml":
+            continue  # The live cluster suite has its own file, which no job writes.
+        text = path.read_text(encoding="utf-8")
+        assert ".test_durations.json" not in text.replace("cp .test_durations.json test-times.json", ""), path.name
+        paths = set(re.findall(r"--durations-path=(\S+)", text))
+        assert paths <= {'"$EXOMEM_DURATIONS_PATH"'}, path.name
+        writers = re.findall(r"^.*(?:cp|curl|download|>).*\$EXOMEM_DURATIONS_PATH.*$", text, re.MULTILINE)
+        assert not writers, path.name
+
+
+def test_a_full_main_run_publishes_the_merged_times_of_every_test_job() -> None:
+    jobs = _workflow()["jobs"]
+    publish = jobs["test-times"]
+    measuring = {name for name, job in jobs.items() for step in job.get("steps", [])
+                 if step.get("name") == "Upload refreshed test durations"}
+    assert measuring and set(publish["needs"]) == {"scope", *measuring}
+    download = next(step for step in publish["steps"] if "download-artifact" in step.get("uses", ""))
+    uploads = [step["with"]["name"] for name in measuring for step in jobs[name]["steps"]
+               if step.get("name") == "Upload refreshed test durations"]
+    assert all(name.startswith(download["with"]["pattern"].removesuffix("*")) for name in uploads)
+    # A failed shard must not stop the others' times, and only a run on main may publish.
+    assert publish["if"] == (
+        "${{ !cancelled() && needs.scope.outputs.full == 'true' && github.ref == 'refs/heads/main' }}")
 
 
 def test_harness_module_list_is_pinned_to_the_import_derivation() -> None:
@@ -1152,13 +1174,15 @@ def test_superseded_feedback_runs_cancel_and_one_stable_gate_covers_both_tiers()
     # quality is the shared engineering-practices check, kept out of the required gate so the
     # required checks stay unchanged; the merge guard reads it. The push-run
     # cancel is a best-effort saving that must not decide evidence, and the tracking
-    # issue and the merge queue verdict only report the gate's result.
+    # issue and the merge queue verdict only report the gate's result. Without new test times, the
+    # last published ones stay in use.
     assert set(gate["needs"]) == set(workflow["jobs"]) - {
         "gate",
         "release-evidence-landed",
         "cancel-superseded-push-run",
         "main-failing-issue",
         "merge-queue-verdict",
+        "test-times",
         "quality",
     }
     assert {"core-tests", "harness-tests"} <= set(gate["needs"])
