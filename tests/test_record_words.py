@@ -26,6 +26,7 @@ from evermatter.governance.principal import owner_principal, request_scope
 
 DATA = json.loads((Path(__file__).parent / "fixtures/record_words/cases.json").read_text(encoding="utf-8"))
 COLLECTIONS, CASES = DATA["collections"], DATA["cases"]
+WEAK = {"lexical_partial"}
 SPACE = uuid.UUID("7d0d5c1e-0000-4000-8000-000000000001")
 
 
@@ -73,7 +74,7 @@ def world(store, monkeypatch):  # noqa: F811
 
 def served(root: Path, case: dict) -> dict[str, dict]:
     """The block's entries by collection name, for the reach that the case states."""
-    leads = [lead(evidence=(route,), manifest=path(COLLECTIONS[name]["title"]), title=COLLECTIONS[name]["title"],
+    leads = [lead(evidence=(route,), match="partial" if route in WEAK else "resolved", manifest=path(COLLECTIONS[name]["title"]), title=COLLECTIONS[name]["title"],
                   ref=memory_refs.memory_ref(identity(name))) for name, route in case.get("reached", {}).items()]
     packet = packet_of(*leads)
     # Before the lookup exists, `for_packet` takes no turn; the cases then show what today's reach gives.
@@ -93,13 +94,11 @@ def fault(case: dict, entries: dict[str, dict]) -> str | None:
         if name not in entries:
             return f"{name} was not reached"
         keys = [row["key"] for row in entries[name].get("rows", [])]
-        first, every = want.get("first", []), want.get("all", [])
+        if "rows" in want and keys != want["rows"]:
+            return f"{name} gave {keys[:4]}, not {want['rows']} (state {entries[name]['state']})"
+        first = want.get("first", [])
         if keys[:len(first)] != first:
             return f"{name} began with {keys[:3]}, not {first} (state {entries[name]['state']})"
-        if missing := [key for key in every if key not in keys]:
-            return f"{name} left out {missing}"
-        if want.get("only_matching") and len(keys) != len(first or every):
-            return f"{name} added rows that hold none of the words: {keys}"
         if want.get("then_newest"):
             rest = keys[len(first):]
             if not rest or rest != sorted(rest, reverse=True):

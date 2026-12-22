@@ -1,11 +1,16 @@
 {
-  "about": "Invented collections, rows and turns for recall's word lookup inside Records rows. Engine-neutral: any engine that serves the records block must give the expected entries. `reached` lists the collections the packet already reached, with the route; every other collection must be reached by words or not at all.",
+  "about": "Invented collections, rows and turns for recall's word lookup inside Records rows. Engine-neutral: any engine that serves the records block must give the expected entries. `reached` lists the collections the packet already reached, with the route; every other collection must be reached by words or not at all. `rows` is the exact list in order; `first` is only its beginning. Rows of one collection come from one write, in the order given. A `reached` route of `lexical_partial` is a weak one.",
   "collections": {
     "gear": {
       "title": "Workshop gear",
       "key": ["item"],
       "fields": {"item": "string", "model": "string", "quantity": "integer", "notes": "string"},
-      "filler": {"count": 240, "item": "Bracket {n}", "model": "Plain steel {n}", "quantity": 1},
+      "filler": {
+        "count": 240,
+        "item": "Bracket {n}",
+        "model": "Plain steel {n}",
+        "quantity": 1
+      },
       "rows": [
         {"item": "Zorblex USB cable", "model": "Zorblex 3.2 blue", "quantity": 1, "notes": "Lent to the van on a trip."},
         {"item": "Interconnect for the van", "model": "Zorblex, length not known", "quantity": 1},
@@ -49,59 +54,96 @@
       "id": "brand-in-row-name",
       "why": "The commonest miss: only a row holds the name.",
       "turn": "do i already own a zorblex cable?",
-      "expect": {"gear": {"first": ["Zorblex USB cable"], "only_matching": true}},
+      "expect": {
+        "gear": {
+          "rows": ["Zorblex USB cable", "Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch", "Interconnect for the van"]
+        }
+      },
       "absent": ["loans", "books"]
     },
     {
       "id": "both-rows-of-a-brand",
       "why": "The brand stands in a name in one row and in the model field of another. Both answer the question.",
       "turn": "which Zorblex things do I have?",
-      "expect": {"gear": {"all": ["Zorblex USB cable", "Interconnect for the van"], "only_matching": true}},
+      "expect": {
+        "gear": {
+          "rows": ["Interconnect for the van", "Zorblex USB cable"]
+        }
+      },
       "absent": ["loans", "books"]
     },
     {
       "id": "plural-and-lower-case",
       "why": "People type plurals. Stems must meet.",
       "turn": "where are my zorblex cables",
-      "expect": {"gear": {"first": ["Zorblex USB cable"], "only_matching": true}}
+      "expect": {
+        "gear": {
+          "rows": ["Zorblex USB cable", "Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch", "Interconnect for the van"]
+        }
+      }
     },
     {
       "id": "model-only-name",
       "why": "The name stands only in a field that is not the key. One distinctive word in a short field that is no free note must be enough.",
       "turn": "what did I pay for the Halvard?",
-      "expect": {"gear": {"first": ["Bench lamp"], "only_matching": true}}
+      "expect": {
+        "gear": {
+          "rows": ["Bench lamp"]
+        }
+      }
     },
     {
       "id": "named-large-list-without-a-date",
       "why": "The list is reached by its title, holds more rows than the scan bound and has no date.",
       "turn": "Is there a Zorblex in the Workshop gear?",
       "reached": {"gear": "exact_alias"},
-      "expect": {"gear": {"first": ["Zorblex USB cable"]}}
+      "expect": {
+        "gear": {
+          "rows": ["Interconnect for the van", "Zorblex USB cable"]
+        }
+      }
     },
     {
       "id": "oldest-row-first",
       "why": "The person's name stands only in the oldest row of a dated list.",
       "turn": "Tool loans: did Quillon bring it back?",
       "reached": {"loans": "exact_alias"},
-      "expect": {"loans": {"first": ["2026-01-04 · Tile cutter"], "then_newest": true}}
+      "expect": {
+        "loans": {
+          "first": ["2026-01-04 · Tile cutter"],
+          "then_newest": true
+        }
+      }
     },
     {
       "id": "estonian",
       "why": "A name in another language, typed with a case ending that the stemmer does not remove, together with the exact brand.",
       "turn": "kus mu Tarmo puurvasar on?",
-      "expect": {"gear": {"first": ["Puurvasar"], "only_matching": true}}
+      "expect": {
+        "gear": {
+          "rows": ["Puurvasar"]
+        }
+      }
     },
     {
       "id": "unspaced-script",
       "why": "Japanese has no spaces between words.",
       "turn": "空調機はどこ？",
-      "expect": {"gear": {"first": ["空調機"], "only_matching": true}}
+      "expect": {
+        "gear": {
+          "rows": ["空調機"]
+        }
+      }
     },
     {
       "id": "accents-left-out",
       "why": "People type without accents.",
       "turn": "is the cafe grinder still fine?",
-      "expect": {"gear": {"first": ["Café grinder"], "only_matching": true}}
+      "expect": {
+        "gear": {
+          "rows": ["Café grinder"]
+        }
+      }
     },
     {
       "id": "word-in-many-rows",
@@ -128,7 +170,11 @@
       "id": "long-product-name",
       "why": "A shop's product name is long, and it is the row's key.",
       "turn": "do I own a Vantorre charger?",
-      "expect": {"gear": {"first": ["Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch"], "only_matching": true}}
+      "expect": {
+        "gear": {
+          "rows": ["Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch"]
+        }
+      }
     },
     {
       "id": "common-word-in-a-short-note",
@@ -141,13 +187,21 @@
       "id": "sentence-in-an-unspaced-script",
       "why": "The name is a small part of the sentence.",
       "turn": "冷蔵庫の保証書はどこにありますか",
-      "expect": {"gear": {"first": ["冷蔵庫"], "only_matching": true}}
+      "expect": {
+        "gear": {
+          "rows": ["冷蔵庫"]
+        }
+      }
     },
     {
       "id": "korean-two-characters",
       "why": "Two characters are a whole word in Korean.",
       "turn": "내 우산 어디 있어?",
-      "expect": {"gear": {"first": ["우산"], "only_matching": true}}
+      "expect": {
+        "gear": {
+          "rows": ["우산"]
+        }
+      }
     },
     {
       "id": "contraction",
@@ -168,7 +222,44 @@
       "why": "A weak route gives no rows by itself. Words then bring matching rows only.",
       "turn": "gear: where is the zorblex cable?",
       "reached": {"gear": "lexical_partial"},
-      "expect": {"gear": {"first": ["Zorblex USB cable"], "only_matching": true}}
+      "expect": {
+        "gear": {
+          "rows": ["Zorblex USB cable", "Vantorre PowerCore 26800 PD 45W portable charger with a USB-C cable and pouch", "Interconnect for the van"]
+        }
+      }
+    },
+    {
+      "id": "elided-article",
+      "why": "An article joined by an apostrophe must not hide the noun.",
+      "turn": "où est l'interconnect ?",
+      "expect": {
+        "gear": {
+          "rows": ["Interconnect for the van"]
+        }
+      }
+    },
+    {
+      "id": "case-ending-after-an-apostrophe",
+      "why": "Some languages join a case ending to a name with an apostrophe.",
+      "turn": "Halvard'in lambasi nerede?",
+      "expect": {
+        "gear": {
+          "rows": ["Bench lamp"]
+        }
+      }
+    },
+    {
+      "id": "pair-in-a-phrase",
+      "why": "One word of the pair is distinctive and stands only in a remark. The pair still reaches the row.",
+      "turn": "is the Quillon spare here yet?",
+      "expect": {
+        "gear": {
+          "rows": ["Bench lamp"]
+        },
+        "loans": {
+          "rows": ["2026-01-04 · Tile cutter"]
+        }
+      }
     }
   ]
 }

@@ -6,7 +6,7 @@
 
 #### Scenario: A turn names a collection
 
-- **WHEN** a turn names a Records collection exactly, by title or alias, the collection holds rows whose read is bounded, and no row holds a word of the turn
+- **WHEN** a turn names a Records collection exactly, by title or alias, the collection holds rows whose read is bounded, and no row matches by words
 - **THEN** the reply serves its newest rows with keys, state fields, dates, read time and the call that reads the rest
 
 #### Scenario: A collection is reached only through a weak route
@@ -101,8 +101,13 @@ For the unrestricted owner, `recall_context` SHALL compare the turn's words with
 
 #### Scenario: A chance word
 
-- **WHEN** one word of the turn stands only in a remark or in long text of a row, or in rows of more collections than the bound allows
+- **WHEN** one word of the turn stands only in a remark of more than four words or in long text of a row, or in rows of more collections than the bound allows
 - **THEN** no collection is reached by that word
+
+#### Scenario: A collection that the turn names
+
+- **WHEN** a turn names a collection exactly, and an older row of it holds a word of the turn that few of its rows hold
+- **THEN** that row comes first, also where the collection is too large to be read by date
 
 #### Scenario: A script without spaces
 
@@ -125,11 +130,16 @@ When the `records` block serves a row that matched by words, `user_summary` SHAL
 
 ### Requirement: The word lookup is honest about its coverage
 
-When the word index is behind, being built, missing or unreadable for a readable collection, `limits` SHALL say that words inside some Records were not checked and name the Records query. For collections that the index never covers, `limits` SHALL say so only when the recall found nothing. Recall SHALL NOT write the index or wait for it. A matching row SHALL be served only if its current released values still hold the words that matched.
+When the lookup was not done in full for a readable collection that the index covers, whatever the cause, `limits` SHALL say that words inside some Records were not checked and name the Records query. For collections that the index never covers, `limits` SHALL say so only when the recall found nothing. Recall SHALL NOT write the index or wait for it. A matching row SHALL be served only if its current released values still hold the words that matched.
 
 #### Scenario: A change that the index has not read
 
 - **WHEN** a collection changed after the index last read it
+- **THEN** the reply says that words inside some Records were not checked
+
+#### Scenario: The lookup was cut
+
+- **WHEN** the block's deadline ends the lookup, or the page counts cannot be read
 - **THEN** the reply says that words inside some Records were not checked
 
 #### Scenario: A collection that is never indexed

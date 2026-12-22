@@ -17,6 +17,7 @@ A person asks about something by its name, and the only place that holds the nam
 ### Modified Capabilities
 
 - `context-activation`: recall reaches Records collections by words inside their rows and serves the matching rows first.
+- `vault-skills`: a collection that only words reached does not displace the pointer at the skill catalogue.
 
 ## Impact
 
