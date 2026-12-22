@@ -8,14 +8,15 @@ list: what is common comes from counts of rows, collections and pages, and from 
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import groupby
 from typing import NamedTuple
 
-from . import bm25, working_set_index
+from . import bm25, text_scripts, working_set_index
 
 NAME, LABEL, PHRASE = "name", "label", "phrase"
 #: Signs that people type for an apostrophe and that `normalize` does not fold.
-_APOSTROPHES = str.maketrans({"\u00b4": "'", "`": "'"})
+_APOSTROPHES = str.maketrans(dict.fromkeys("\u00b4\u2018\u02bc`", "'"))
 NAME_WORDS, LABEL_WORDS, PHRASE_WORDS = 40, 4, 8
 #: Characters of an unspaced run that count as one word when a value's length is measured.
 RUN_CHARACTERS_PER_WORD = 3
@@ -24,7 +25,7 @@ CASED_CHARACTERS, UNCASED_CHARACTERS = 3, 2
 #: The shortest part of a word that an apostrophe splits.
 SPLIT_CHARACTERS = 4
 #: What one turn may look up: words, and stems over all words (a long unspaced sentence is one word of many stems).
-TURN_WORDS, TURN_STEMS = 32, 64
+TURN_WORDS, TURN_STEMS = 64, 256
 #: A stem is distinctive while at most this many rows and collections hold it.
 WORD_ROWS, WORD_COLLECTIONS = 25, 2
 #: At most this many collections are served because of words alone.
@@ -51,10 +52,19 @@ class Value:
 
 @dataclass(frozen=True)
 class Row:
+    """One row of the store. Its collection, number and last change identify it."""
+
     collection: str
     row_id: int
     changed: int
-    values: tuple[Value, ...]
+    values: tuple[Value, ...] = field(compare=False)
+
+
+class Turn(NamedTuple):
+    """The words that are looked up, and whether the turn held more than the bounds allow."""
+
+    words: tuple[Word, ...]
+    cut: bool
 
 
 class Match(NamedTuple):
@@ -93,37 +103,45 @@ def _long_enough(piece: str) -> bool:
     return len(piece) >= (CASED_CHARACTERS if cased else UNCASED_CHARACTERS)
 
 
-def words_of(texts: Iterable[str], stopwords: Collection[str]) -> tuple[Word, ...]:
-    """The different words of a turn that may find a row, in the order the person wrote them.
+def _segments(piece: str) -> Iterable[str]:
+    """The stretches of one piece with and without spaces between words, so "我的Zorblex线" gives the brand itself."""
+    return ("".join(part) for _unspaced, part in groupby(piece, key=text_scripts.is_scriptio_continua))
 
-    A stem belongs to the first word that has it, so a name that is said twice stays one word.
+
+def words_of(texts: Iterable[str], stopwords: Collection[str]) -> Turn:
+    """The different words of `texts` that may find a row, in the order the person wrote them.
+
+    What matters most comes first in `texts` (the caller's focus, then the turn), because the bounds cut the end.
     """
     words: list[Word] = []
     seen: set[str] = set()
-    for text in texts:
-        for token in working_set_index.tokens_of(text.translate(_APOSTROPHES)):
-            if token in stopwords:
+    room = TURN_STEMS
+    for piece in (piece for text in texts for token in working_set_index.tokens_of(text.translate(_APOSTROPHES))
+                  if token not in stopwords for piece in _pieces(token)):
+        for surface in _segments(piece):
+            if surface in stopwords or surface.isdecimal() or not _long_enough(surface):
                 continue
-            for piece in _pieces(token):
-                if piece in stopwords or piece.isdecimal():
-                    continue
-                units = bm25.token_units(piece, query=True)
-                for unit in units:
-                    surface = piece if len(units) == 1 else "".join(unit.stems)
-                    if not _long_enough(surface):
+            for unit in bm25.token_units(surface, query=True):
+                if unit.run:
+                    stems = bm25.run_content_stems(unit.stems)
+                    if any(stems == word.stems for word in words):
                         continue
-                    if unit.run:
-                        stems = tuple(stem for stem in bm25.run_content_stems(unit.stems) if stem not in seen)
-                        forms = set(stems)
-                    else:
-                        # The unaccented form of a word is the same word.
-                        forms = {stem for form in bm25.token_units(surface) for stem in form.stems} | set(unit.stems)
-                        stems = () if forms & seen else unit.stems
-                    stems = stems[:TURN_STEMS - sum(len(word.stems) for word in words)]
-                    if stems and len(words) < TURN_WORDS:
-                        seen |= forms
-                        words.append(Word(piece, stems, unit.run))
-    return tuple(words)
+                else:
+                    # The unaccented form of a word is the same word.
+                    stems = unit.stems
+                    forms = {stem for form in bm25.token_units(surface) for stem in form.stems}.union(stems)
+                    if forms & seen:
+                        continue
+                    seen |= forms
+                if not stems:
+                    continue
+                if len(words) == TURN_WORDS or not room:
+                    return Turn(tuple(words), True)
+                words.append(Word(surface, stems[:room], unit.run))
+                if len(stems) > room:
+                    return Turn(tuple(words), True)
+                room -= len(stems)
+    return Turn(tuple(words), False)
 
 
 def value_of(text: str, *, names_row: bool) -> Value | None:
@@ -147,27 +165,30 @@ def value_of(text: str, *, names_row: bool) -> Value | None:
 def shared(value: Value, word: Word) -> tuple[str, ...]:
     """The stems by which the value holds the word; none when it does not hold it.
 
-    A spaced word has one stem. Of two unspaced runs, more than half of the shorter must stand in the longer.
+    A spaced word has one stem. Of two unspaced runs, more than half of the shorter must stand in the longer, and a
+    value may hold the word in several runs: "空调（遥控器）".
     """
     if not word.run:
         return tuple(stem for stem in word.stems if stem in value.stems)
     asked = frozenset(word.stems)
-    for run in value.runs:
-        if 2 * len(asked & run) > min(len(asked), len(run)):
-            return tuple(stem for stem in word.stems if stem in run)
-    return ()
+    held = frozenset().union(*(run for run in value.runs if 2 * len(asked & run) > min(len(asked), len(run))))
+    return tuple(stem for stem in word.stems if stem in held)
 
 
 def matched_text(word: Word, stems: Collection[str]) -> str:
     """What to tell the person: the word, or the longest stretch of an unspaced run that the row holds."""
     if not word.run:
         return word.text
-    best = current = ""
-    for at in range(len(word.text) - 1):
-        pair = word.text[at:at + 2]
-        current = (current + pair[1] if current else pair) if pair in stems else ""
+    best = current = previous = ""
+    for stem in word.stems:
+        if stem not in stems:
+            current = previous = ""
+            continue
+        overlap = next((size for size in range(len(stem) - 1, 0, -1) if previous.endswith(stem[:size])), 0)
+        current = current + stem[overlap:] if overlap else stem
+        previous = stem
         best = max(best, current, key=len)
-    return best or word.text
+    return best
 
 
 def select(words: Sequence[Word], rows: Iterable[Row], *, uncommon: Collection[str] | None,
@@ -185,12 +206,12 @@ def select(words: Sequence[Word], rows: Iterable[Row], *, uncommon: Collection[s
     for row in rows:
         for value in row.values:
             tokens = value.stems.union(*value.runs)
-            spoken = [[stem for stem in word.stems if stem in tokens] for word in words]
-            for stems in spoken:
+            present = [[stem for stem in word.stems if stem in tokens] for word in words]
+            for stems in present:
                 for stem in stems:
                     of_stem[stem].add(row)
-            for at, stems in enumerate(spoken):
-                for later in spoken[at + 1:]:
+            for at, stems in enumerate(present):
+                for later in present[at + 1:]:
                     for pair in ((one, two) for one in stems for two in later):
                         of_pair.setdefault(pair, set()).add(row)
             by_word = {at: stems for at, word in enumerate(words) if (stems := shared(value, word))}
@@ -207,9 +228,24 @@ def select(words: Sequence[Word], rows: Iterable[Row], *, uncommon: Collection[s
             return False
         if value.kind != PHRASE and any(distinctive(stem) for stems in by_word.values() for stem in stems):
             return True
+        # A stem that both words have is one name said twice, and no pair.
         return any(one in uncommon and two in uncommon and len(of_pair[one, two]) <= WORD_ROWS
                    for at, stems in by_word.items() for other, later in by_word.items() if at < other
-                   for one in stems for two in later)
+                   for one in stems if one not in words[other].stems for two in later if two not in words[at].stems)
+
+    def spoken(row: Row) -> dict[int, set[str]]:
+        """The words that the row holds, each with its stems. A word that adds no stem to the earlier ones is left out."""
+        by_word: dict[int, set[str]] = {}
+        for _value, stems_of in held[row]:
+            for at, stems in stems_of.items():
+                by_word.setdefault(at, set()).update(stems)
+        known: set[str] = set()
+        kept = {}
+        for at in sorted(by_word):
+            if by_word[at] - known:
+                kept[at] = by_word[at]
+            known |= by_word[at]
+        return kept
 
     inside = {(stem, name): sum(row.collection == name for row in holding)
               for stem, holding in of_stem.items() for name in named}
@@ -223,11 +259,10 @@ def select(words: Sequence[Word], rows: Iterable[Row], *, uncommon: Collection[s
 
     def rank(row: Row) -> tuple[bool, int, int, int]:
         # Rows that the words find by themselves come first, so naming a collection never moves them down.
-        return not found[row], -len({at for _value, by_word in held[row] for at in by_word}), -row.changed, -row.row_id
+        return not found[row], -len(spoken(row)), -row.changed, -row.row_id
 
     def match(row: Row) -> Match:
-        parts = {at: matched_text(words[at], stems) for _value, by_word in held[row] for at, stems in by_word.items()}
-        return Match(row, tuple(parts[at] for at in sorted(parts)))
+        return Match(row, tuple(dict.fromkeys(matched_text(words[at], stems) for at, stems in spoken(row).items())))
 
     grouped: dict[str, list[Row]] = {}
     for row in sorted(found, key=rank):

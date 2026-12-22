@@ -36,7 +36,7 @@ def uncommon(case: dict, words):
 
 
 def found(turn: str, rows=ROWS, named=(), case=None) -> dict[str, list[str]]:
-    words = rules.words_of([turn], STOPWORDS)
+    words = rules.words_of([turn], STOPWORDS).words
     chosen = rules.select(words, rows, uncommon=uncommon(case or {}, words), named=named)
     return {name: [KEYS[match.row.collection, match.row.row_id] for match in matches]
             for name, matches in chosen.matches.items()}
@@ -63,18 +63,18 @@ def test_the_rules_alone():
                     rules.value_of(row.get("name", ""), names_row=True),
                     *(rules.value_of(text, names_row=False) for text in row.get("other", ()))) if value))
                 for row in case["rows"] for more in range(row.get("times", 1))]
-        words = rules.words_of([case["turn"]], STOPWORDS)
+        words, cut = rules.words_of([case.get("focus", ""), case["turn"]], STOPWORDS)
         got = rules.select(words, rows, uncommon=uncommon(case, words), named=case.get("named", ()))
         shown = {name: [match.row.row_id for match in matches] for name, matches in got.matches.items()}
         said = {name: {str(match.row.row_id): list(match.words) for match in matches} for name, matches in got.matches.items()}
-        if (list(shown.items()), got.omitted) != (list(case["expect"].items()), case.get("omitted", 0)) or said != case.get("words", said):
-            faults[case["id"]] = (shown, got.omitted, said if "words" in case else None)
+        if (list(shown.items()), got.omitted, cut) != (list(case["expect"].items()), case.get("omitted", 0), case.get("cut", False)) or said != case.get("words", said):
+            faults[case["id"]] = (shown, got.omitted, cut, said if "words" in case else None)
     assert not faults
 
 
 def test_which_words_of_a_turn_count():
     # A third entry adds the vault's own stop words, which are left out by their surface form.
-    got = [[turn, [word.text for word in rules.words_of([turn], STOPWORDS.union(*more))], *more]
+    got = [[turn, [word.text for word in rules.words_of([turn], STOPWORDS.union(*more)).words], *more]
            for turn, _words, *more in DATA["turns"]]
     assert got == DATA["turns"]
 
@@ -97,7 +97,7 @@ def generated(seed: int, most: int = 120):
         texts = [(" ".join(pick.choices(names, k=pick.choice((1, 2, 3, 6)))), at == 0) for at in range(pick.randint(1, 3))]
         rows.append(rules.Row(pick.choice("abcd"), number, pick.randint(1, 5),
                               tuple(rules.value_of(text, names_row=first) for text, first in texts)))
-    words = rules.words_of([" ".join(pick.sample(names, pick.randint(1, 4)))], STOPWORDS)
+    words = rules.words_of([" ".join(pick.sample(names, pick.randint(1, 4)))], STOPWORDS).words
     return pick, rows, words, {stem for word in words for stem in word.stems if pick.random() < 0.8}
 
 
@@ -151,6 +151,6 @@ def test_an_index_that_reads_one_row_past_each_bound_gives_the_same_result():
 
 
 def test_unreadable_page_counts_leave_only_the_collections_that_the_turn_names():
-    words = rules.words_of(["zorblex cable"], STOPWORDS)
+    words = rules.words_of(["zorblex cable"], STOPWORDS).words
     assert rules.select(words, ROWS, uncommon=None).matches == {}
     assert list(rules.select(words, ROWS, uncommon=None, named=["gear"]).matches) == ["gear"]

@@ -1,5 +1,5 @@
 {
-  "about": "Invented collections, rows and turns for recall's word lookup inside Records rows. Engine-neutral: any engine that serves the records block must give the expected entries, and no others, in this order. `rows` is the exact list; `first` is only its beginning. `reached` lists the collections that the packet already reached, with the route; `lexical_partial` is a weak one. `pages` gives the page counts: without it every word is uncommon, and null means that the counts cannot be read. Rows of one collection come from one write, in the order given, with the filler after them. `turns` gives the words of a turn that count (a third entry adds stop words), `page_caps` the page bound for a number of pages, `values` the class of a value (text, whether it names the row, class). `rule_cases` test the rules alone: rows with a collection, a number, the last change (1 when left out), a naming value and other values; `times` repeats a row under the next numbers.",
+  "about": "Invented collections, rows and turns for recall's word lookup inside Records rows. Engine-neutral: any engine that serves the records block must give the expected entries, and no others, in this order. `rows` is the exact list; `first` is only its beginning. `reached` lists the collections that the packet already reached, with the route; `lexical_partial` is a weak one. `pages` gives the page counts: without it every word is uncommon, and null means that the counts cannot be read. Rows of one collection come from one write, in the order given, with the filler after them. `turns` gives the words of a turn that count (a third entry adds stop words), `page_caps` the page bound for a number of pages, `values` the class of a value (text, whether it names the row, class). `rule_cases` test the rules alone: rows with a collection, a number, the last change (1 when left out), a naming value and other values; `times` repeats a row under the next numbers. In a rule case, `focus` is read before the turn, and `cut` says that the bounds left something out.",
   "collections": {
     "gear": {
       "title": "Workshop gear",
@@ -385,10 +385,6 @@
       ["state", "art"]
     ],
     [
-      "C盘满了怎么办",
-      ["c盘满了怎么办"]
-    ],
-    [
       "十二月",
       ["十二月"]
     ],
@@ -413,10 +409,6 @@
       []
     ],
     [
-      "waaq wabq wacq wadq waeq wafq wagq wahq waiq wajq wakq walq wamq wanq waoq wapq waqq warq wasq watq wauq wavq wawq waxq wayq wazq wbaq wbbq wbcq wbdq wbeq wbfq wbgq wbhq wbiq wbjq wbkq wblq wbmq wbnq",
-      ["waaq", "wabq", "wacq", "wadq", "waeq", "wafq", "wagq", "wahq", "waiq", "wajq", "wakq", "walq", "wamq", "wanq", "waoq", "wapq", "waqq", "warq", "wasq", "watq", "wauq", "wavq", "wawq", "waxq", "wayq", "wazq", "wbaq", "wbbq", "wbcq", "wbdq", "wbeq", "wbfq"]
-    ],
-    [
       "l'aube",
       ["aube"]
     ],
@@ -432,6 +424,42 @@
       "la casa-grande de Maria",
       ["maria"],
       ["la", "casa-grande"]
+    ],
+    [
+      "C盘满了怎么办",
+      ["盘满了怎么办"]
+    ],
+    [
+      "waaq wabq wacq wadq waeq wafq wagq wahq waiq wajq wakq walq wamq wanq waoq wapq waqq warq wasq watq wauq wavq wawq waxq wayq wazq wbaq wbbq wbcq wbdq wbeq wbfq wbgq wbhq wbiq wbjq wbkq wblq wbmq wbnq wboq wbpq wbqq wbrq wbsq wbtq wbuq wbvq wbwq wbxq wbyq wbzq wcaq wcbq wccq wcdq wceq wcfq wcgq wchq wciq wcjq wckq wclq wcmq wcnq wcoq wcpq wcqq wcrq wcsq wctq wcuq wcvq wcwq wcxq wcyq wczq wdaq wdbq",
+      ["waaq", "wabq", "wacq", "wadq", "waeq", "wafq", "wagq", "wahq", "waiq", "wajq", "wakq", "walq", "wamq", "wanq", "waoq", "wapq", "waqq", "warq", "wasq", "watq", "wauq", "wavq", "wawq", "waxq", "wayq", "wazq", "wbaq", "wbbq", "wbcq", "wbdq", "wbeq", "wbfq", "wbgq", "wbhq", "wbiq", "wbjq", "wbkq", "wblq", "wbmq", "wbnq", "wboq", "wbpq", "wbqq", "wbrq", "wbsq", "wbtq", "wbuq", "wbvq", "wbwq", "wbxq", "wbyq", "wbzq", "wcaq", "wcbq", "wccq", "wcdq", "wceq", "wcfq", "wcgq", "wchq", "wciq", "wcjq", "wckq", "wclq"]
+    ],
+    [
+      "12月25日に何をする",
+      ["日に何をする"]
+    ],
+    [
+      "我的Zorblex线在哪里",
+      ["我的", "zorblex", "线在哪里"]
+    ],
+    [
+      "iOSアプリ",
+      ["ios", "アプリ"]
+    ],
+    [
+      "haven‘t",
+      []
+    ],
+    [
+      "Sony'lerin nerede",
+      ["lerin", "nerede"]
+    ],
+    [
+      "да где он",
+      ["где"]
+    ],
+    [
+      "Größe XL",
+      ["grösse"]
     ]
   ],
   "values": [
@@ -775,16 +803,6 @@
       "expect": {}
     },
     {
-      "id": "long-run-is-cut",
-      "why": "Of one long run, the first 64 pairs of characters count.",
-      "turn": "怀怇怎怕怜怣怪怱怸怿恆恍恔恛恢恩恰恷恾悅悌悓悚悡您悯悶悽惄惋惒惙惠惧惮惵惼愃愊愑愘感愦愭愴愻慂慉慐慗慞慥慬慳慺憁憈憏憖憝憤憫憲憹懀懇",
-      "rows": [
-        {"in": "a", "id": 1, "name": "憹懀"},
-        {"in": "a", "id": 2, "name": "懀懇"}
-      ],
-      "expect": {"a": [ 1 ]}
-    },
-    {
       "id": "run-grammar-in-the-turn",
       "why": "Pairs that only carry Japanese grammar are not looked up beside a name.",
       "turn": "空調機はどこ",
@@ -849,6 +867,263 @@
         {"in": "b", "id": 2, "name": "Halvard"}
       ],
       "expect": {"a": [ 1 ], "b": [ 2 ]}
+    },
+    {
+      "id": "long-run-is-cut",
+      "why": "Of one long run, the first 256 pairs of characters count, and the rules say that they left some out.",
+      "turn": "怀怇怎怕怜怣怪怱怸怿恆恍恔恛恢恩恰恷恾悅悌悓悚悡您悯悶悽惄惋惒惙惠惧惮惵惼愃愊愑愘感愦愭愴愻慂慉慐慗慞慥慬慳慺憁憈憏憖憝憤憫憲憹懀懇懎懕懜懣懪懱懸懿戆戍戔戛戢戩戰户戾扅扌打扚扡扨扯扶扽抄抋抒抙抠抧抮抵押拃拊拑拘拟拦拭拴拻挂按挐挗挞挥挬挳挺捁捈捏捖捝捤捫捲捹掀掇掎掕掜掣措掱掸掿揆揍揔換揢揩揰揷揾搅搌搓搚搡搨搯搶搽摄摋摒摙摠摧摮摵摼撃撊撑撘撟撦播撴撻擂擉擐擗擞擥擬擳擺攁攈攏攖攝攤攫攲改敀敇敎敕敜散敪敱數敿斆斍斔斛斢斩新斷斾旅旌旓旚旡旨旯时旽昄昋昒昙映昧昮昵昼晃晊晑晘晟晦晭晴晻暂暉暐暗暞暥暬暳暺曁曈曏曖曝曤曫曲曹最朇",
+      "cut": true,
+      "rows": [
+        {"in": "a", "id": 1, "name": "曹最"},
+        {"in": "a", "id": 2, "name": "最朇"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "long-run-in-full",
+      "why": "256 pairs are no cut.",
+      "turn": "怀怇怎怕怜怣怪怱怸怿恆恍恔恛恢恩恰恷恾悅悌悓悚悡您悯悶悽惄惋惒惙惠惧惮惵惼愃愊愑愘感愦愭愴愻慂慉慐慗慞慥慬慳慺憁憈憏憖憝憤憫憲憹懀懇懎懕懜懣懪懱懸懿戆戍戔戛戢戩戰户戾扅扌打扚扡扨扯扶扽抄抋抒抙抠抧抮抵押拃拊拑拘拟拦拭拴拻挂按挐挗挞挥挬挳挺捁捈捏捖捝捤捫捲捹掀掇掎掕掜掣措掱掸掿揆揍揔換揢揩揰揷揾搅搌搓搚搡搨搯搶搽摄摋摒摙摠摧摮摵摼撃撊撑撘撟撦播撴撻擂擉擐擗擞擥擬擳擺攁攈攏攖攝攤攫攲改敀敇敎敕敜散敪敱數敿斆斍斔斛斢斩新斷斾旅旌旓旚旡旨旯时旽昄昋昒昙映昧昮昵昼晃晊晑晘晟晦晭晴晻暂暉暐暗暞暥暬暳暺曁曈曏曖曝曤曫曲曹最",
+      "rows": [
+        {"in": "a", "id": 1, "name": "曹最"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "stems-over-several-words",
+      "why": "The bound counts the stems of all words together.",
+      "turn": "怀怇怎怕怜怣怪怱怸怿恆恍恔恛恢恩恰恷恾悅悌悓悚悡您悯悶悽惄惋惒惙惠惧惮惵惼愃愊愑愘感愦愭愴愻慂慉慐慗慞慥慬慳慺憁憈憏憖憝憤憫憲憹懀懇懎懕懜懣懪懱懸懿戆戍戔戛戢戩戰户戾扅扌打扚扡扨扯扶扽抄抋抒抙抠抧抮抵押拃拊拑拘拟拦拭拴拻挂按挐挗挞挥挬挳挺捁捈捏捖捝捤捫捲捹掀掇掎掕掜掣措掱掸掿揆揍揔換揢揩揰揷揾搅搌搓搚搡搨搯搶搽摄摋摒摙摠摧摮摵摼撃撊撑撘撟撦播撴撻擂擉擐擗擞擥擬擳擺攁攈攏攖攝攤攫攲改敀敇敎敕敜散敪敱 數敿斆斍斔斛斢斩新斷斾旅旌旓旚旡旨旯时旽昄昋昒昙映昧昮昵昼晃晊晑晘晟晦晭晴晻暂暉暐暗暞暥暬暳暺曁曈曏曖曝曤曫曲曹最朇 zorblex",
+      "cut": true,
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "long-turn-is-cut",
+      "why": "The 65th word is left out, and the rules say so.",
+      "turn": "waaq wabq wacq wadq waeq wafq wagq wahq waiq wajq wakq walq wamq wanq waoq wapq waqq warq wasq watq wauq wavq wawq waxq wayq wazq wbaq wbbq wbcq wbdq wbeq wbfq wbgq wbhq wbiq wbjq wbkq wblq wbmq wbnq wboq wbpq wbqq wbrq wbsq wbtq wbuq wbvq wbwq wbxq wbyq wbzq wcaq wcbq wccq wcdq wceq wcfq wcgq wchq wciq wcjq wckq wclq zorblex",
+      "cut": true,
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "focus-before-a-long-turn",
+      "why": "What the caller names as the focus is read first.",
+      "turn": "waaq wabq wacq wadq waeq wafq wagq wahq waiq wajq wakq walq wamq wanq waoq wapq waqq warq wasq watq wauq wavq wawq waxq wayq wazq wbaq wbbq wbcq wbdq wbeq wbfq wbgq wbhq wbiq wbjq wbkq wblq wbmq wbnq wboq wbpq wbqq wbrq wbsq wbtq wbuq wbvq wbwq wbxq wbyq wbzq wcaq wcbq wccq wcdq wceq wcfq wcgq wchq wciq wcjq wckq wclq wcmq wcnq wcoq wcpq wcqq wcrq",
+      "focus": "Zorblex cable",
+      "cut": true,
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-in-two-parts",
+      "why": "Each part of the value holds a piece of the sentence. The common part comes first.",
+      "turn": "空调遥控器在哪里",
+      "words": {
+        "a": {"100": [ "遥控器" ], "101": [ "遥控器" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "空调", "times": 60},
+        {"in": "a", "id": 100, "name": "空调（遥控器）"},
+        {"in": "a", "id": 101, "name": "遥控器（空调）"}
+      ],
+      "expect": {"a": [ 101, 100 ]}
+    },
+    {
+      "id": "run-number-in-a-sentence",
+      "why": "A bare number inside a sentence is a bare number.",
+      "turn": "12月25日に何をする",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Size 12 boots"},
+        {"in": "a", "id": 2, "name": "Lamp 25"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "run-brand-in-a-sentence",
+      "why": "A brand in capital letters inside a sentence is a word of its own, and the reply names it alone.",
+      "turn": "我的Zorblex线在哪里",
+      "words": {
+        "a": {"1": [ "zorblex" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex USB cable"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-in-thai",
+      "why": "The reply names the part of the sentence.",
+      "turn": "กระเป๋าของฉันอยู่ที่ไหน",
+      "words": {
+        "a": {"1": [ "กระเป๋า" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "กระเป๋า"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-name-said-twice",
+      "why": "A second sentence with the same name does not hide the row, and the name counts once.",
+      "turn": "冷蔵庫の保証書はどこ 冷蔵庫はどこで買った",
+      "words": {
+        "a": {"1": [ "冷蔵庫" ], "2": [ "冷蔵庫" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫三菱製大型"},
+        {"in": "a", "id": 2, "name": "冷蔵庫"}
+      ],
+      "expect": {"a": [ 2, 1 ]}
+    },
+    {
+      "id": "run-name-said-twice-is-no-pair",
+      "why": "The same name in two sentences is no pair.",
+      "turn": "冷蔵庫はどこ 冷蔵庫の保証書は",
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫"},
+        {"in": "b", "id": 100, "name": "冷蔵庫"},
+        {"in": "c", "id": 200, "name": "冷蔵庫"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "run-common-pairs-in-other-rows",
+      "why": "Rows that share a pair of characters but not the word count against that pair.",
+      "turn": "空調機はどこ",
+      "rows": [
+        {"in": "a", "id": 1, "name": "空調機"},
+        {"in": "a", "id": 100, "name": "空調整理台帳番号", "times": 26},
+        {"in": "a", "id": 200, "name": "調機械工具店台帳", "times": 26}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "second-value-finds-the-row",
+      "why": "The first value holds only a common word. The second one names the thing.",
+      "turn": "zorblex cable",
+      "words": {
+        "a": {"1": [ "zorblex", "cable" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "Cable", "other": [ "Zorblex" ]},
+        {"in": "a", "id": 100, "name": "Cable", "times": 40}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "one-word-in-two-values",
+      "why": "A word counts once, however many values hold it.",
+      "turn": "zorblex halvard",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "other": [ "Zorblex 3" ], "changed": 1},
+        {"in": "a", "id": 2, "name": "Halvard", "changed": 2}
+      ],
+      "expect": {"a": [ 2, 1 ]}
+    },
+    {
+      "id": "accent-left-out",
+      "why": "People type without accents.",
+      "turn": "cafe",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Café"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "pair-of-the-first-and-third-word",
+      "why": "The words of a pair need not stand side by side.",
+      "turn": "kelvo mirdan hose",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Kelvo hose"},
+        {"in": "a", "id": 100, "name": "Kelvo tap", "times": 30},
+        {"in": "a", "id": 200, "name": "Hose clip", "times": 30}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "two-named-lists",
+      "why": "Named lists keep the order in which they were reached.",
+      "turn": "zorblex",
+      "named": ["c", "a"],
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex"},
+        {"in": "b", "id": 1, "name": "Zorblex"},
+        {"in": "c", "id": 1, "name": "Zorblex"}
+      ],
+      "expect": {"c": [ 1 ], "a": [ 1 ]}
+    },
+    {
+      "id": "named-list-beside-three-by-words",
+      "why": "A named list takes no place from the two that words may bring.",
+      "turn": "zorblex halvard mirdan kelvo",
+      "named": ["d"],
+      "omitted": 1,
+      "rows": [
+        {"in": "d", "id": 1, "name": "Zorblex"},
+        {"in": "b", "id": 1, "name": "Halvard"},
+        {"in": "a", "id": 1, "name": "Mirdan"},
+        {"in": "c", "id": 1, "name": "Kelvo"}
+      ],
+      "expect": {"d": [ 1 ], "a": [ 1 ], "b": [ 1 ]}
+    },
+    {
+      "id": "unreadable-counts-in-a-named-list",
+      "why": "Without page counts the list that the turn names is still looked at, also in remarks.",
+      "turn": "quillon",
+      "named": ["a"],
+      "pages": null,
+      "rows": [
+        {"in": "a", "id": 1, "name": "Lamp", "other": [ "Ask Quillon about a spare one" ]},
+        {"in": "b", "id": 1, "name": "Quillon"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-longest-part",
+      "why": "The reply names the longest part that the row holds, not the last.",
+      "turn": "空调遥控器在哪里",
+      "rows": [
+        {"in": "a", "id": 1, "name": "空调遥控器哪里"}
+      ],
+      "expect": {"a": [ 1 ]},
+      "words": {
+        "a": {"1": [ "空调遥控器" ]}
+      }
+    },
+    {
+      "id": "first-value-finds-the-row",
+      "why": "The first value names the thing. The second holds only a common word.",
+      "turn": "zorblex cable",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "other": [ "Cable" ]},
+        {"in": "a", "id": 100, "name": "Cable", "times": 40}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-name-said-twice-counts-once",
+      "why": "The same name in two sentences does not lift its row above a newer one.",
+      "turn": "冷蔵庫の保証書はどこ 冷蔵庫はどこで買った",
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫", "changed": 1},
+        {"in": "a", "id": 2, "name": "保証書", "changed": 2}
+      ],
+      "expect": {"a": [ 2, 1 ]}
+    },
+    {
+      "id": "words-count-not-pairs-of-characters",
+      "why": "A long name in an unspaced script is one word in the order too.",
+      "turn": "空調機はどこ zorblex",
+      "rows": [
+        {"in": "a", "id": 1, "name": "空調機", "changed": 1},
+        {"in": "a", "id": 2, "name": "Zorblex", "changed": 2}
+      ],
+      "expect": {"a": [ 2, 1 ]}
     }
   ],
   "page_caps": [

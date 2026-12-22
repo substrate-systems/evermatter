@@ -23,7 +23,7 @@
 
 ## 4. Proof and delivery
 
-- [ ] 4.1 Measure recall time, the pass and the file size at the bounds, before and after.
+- [ ] 4.1 Measure recall time, also for a turn that fills both word bounds, the pass and the file size at the bounds, before and after.
 - [ ] 4.2 Ask the case questions on two real models with and without the change, one draw for each case.
 - [ ] 4.3 Build the Rust side and run the same cases there.
 - [ ] 4.4 Merge both sides in one pull request after independent review and CI, then release and check the installed service.

@@ -139,7 +139,7 @@ When the lookup was not done in full for a readable collection that the index co
 
 #### Scenario: The lookup was cut
 
-- **WHEN** the block's deadline ends the lookup, or the page counts cannot be read
+- **WHEN** the block's deadline ends the lookup, the page counts cannot be read, or the message holds more words than the lookup takes
 - **THEN** the reply says that words inside some Records were not checked
 
 #### Scenario: A collection that is never indexed
