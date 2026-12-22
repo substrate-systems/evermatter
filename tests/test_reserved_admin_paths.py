@@ -349,6 +349,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         memory_refs,
         ownership_rotation,
         procedure_approval,
+        record_word_index,
         release_notes,
         review_state,
         served_context,
@@ -413,6 +414,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "procedure-approvals",
         "original-pool",
         "references-store",
+        "record-words",
         "refs-store",
         "review-state",
         "source-corrections",
@@ -481,6 +483,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         (release_notes.lock_path(root), "app-update-notices"),
         (served_context.sidecar_path(root), "served-context"),
         (brief_watermarks.sidecar_path(root), "brief-watermarks"),
+        (record_word_index.sidecar_path(root), "record-words"),
         (
             review_state.state_path(root).with_name(
                 f".{review_state.STATE_FILENAME}.abc123_4.tmp"

@@ -49,6 +49,7 @@ def _constructor_map():
         media_previews,
         memory_refs,
         ownership_rotation,
+        record_word_index,
         release_notes,
         review_state,
         served_context,
@@ -112,6 +113,7 @@ def _constructor_map():
         "app-update-notices": (release_notes.state_path,),
         "review-state": (review_state.state_path,),
         "brief-watermarks": (brief_watermarks.sidecar_path,),
+        "record-words": (record_word_index.sidecar_path,),
         "served-context": (served_context.sidecar_path,),
         "source-import-intents": (source_import._pending_path,),
         "voice-profile-store": (voice_profiles.voice_profiles_path,),
@@ -186,6 +188,7 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "source-import-intents",
     "voice-profile-store",
     "brief-watermarks",
+    "record-words",
     "write-intake-store",
 }
 
