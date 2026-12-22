@@ -1289,6 +1289,9 @@ def test_a_domain_is_corrected_without_touching_the_kind(
 @pytest.mark.parametrize(("captured_in", "topics", "corrected", "reverted"), [
     ("travel", None, ["marine-biology"], ["travel"]),
     ("travel", ["boats", "travel"], ["boats", "marine-biology"], ["boats", "travel"]),
+    # The new domain was a topic of the page already, so it is not the correction's to remove.
+    ("travel", ["marine-biology", "travel"], ["marine-biology"], ["marine-biology", "travel"]),
+    (None, ["marine-biology"], ["marine-biology"], ["marine-biology"]),
     # A Source from before capture wrote `topics`, and one captured with no domain.
     ("travel", [], [], []),
     (None, [], ["marine-biology"], []),
@@ -1320,6 +1323,30 @@ def test_a_corrected_domain_moves_in_the_topics_too_and_a_revert_moves_it_back(
     undone = rc.revert(vault, path=result.new_path, reason="the trip after all", today=TODAY)
     front = _front(vault, undone.new_path)
     assert (front.get("domain"), front.get("topics") or []) == (captured_in, reverted)
+
+
+@pytest.mark.parametrize(("topics", "corrected"), [
+    ("[travel]", ["equipment"]),
+    ("[marine-biology, travel]", ["marine-biology", "equipment"]),
+    # An entry that is no string stays as it is, and the correction goes through.
+    ("[{note: x}, travel]", [{"note": "x"}, "equipment"]),
+])
+def test_a_second_correction_keeps_the_topics_that_the_first_one_did_not_add(
+    vault: Path, source_schema: schema_module.SourceSchema, topics: str, corrected: list[object],
+) -> None:
+    captured = _capture(vault, source_schema, title="Kelp survey", domain="travel")
+    page = vault / captured.path
+    text = page.read_text(encoding="utf-8")
+    page.write_text(text.replace("topics: [travel]", f"topics: {topics}"), encoding="utf-8")
+    assert _front(vault, captured.path)["topics"] == yaml.safe_load(topics)
+
+    path = captured.path
+    for domain in ("marine-biology", "equipment"):
+        path = rc.reclassify(
+            vault, path=path, domain=domain, reason="a better subject", today=TODAY,
+        ).new_path
+
+    assert _front(vault, path)["topics"] == corrected
 
 
 def test_a_correction_that_does_not_change_the_projection_moves_nothing(

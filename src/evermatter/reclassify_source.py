@@ -110,6 +110,9 @@ EVENTS_FIELD = "classification_history"
 #: The optional history-entry and event key that records the pointer fields a repair
 #: changed, each with the value it recorded before (None when the field was absent).
 POINTER_KEY = "pointer"
+#: The event key that says whether the domain a correction sets was already a topic of the page,
+#: so a later correction or a revert keeps that topic (`_domain_was_topic`).
+TOPIC_KEY = "domain_was_topic"
 
 #: The form a prose mention of the source's path is reported under, beside the link forms.
 MENTION_FORM = "mention"
@@ -375,7 +378,7 @@ def _classification_events(
         }
         if legacy:
             record["legacy"] = legacy
-    event = {
+    event: dict[str, Any] = {
         "operation": operation,
         # The declared transform runs twice; allocate time before constructing it.
         "at": dt.datetime.now(dt.UTC).isoformat(),
@@ -387,32 +390,59 @@ def _classification_events(
         },
         "after": {"path": destination, "kind": kind, "domain": domain},
     }
+    if domain != _recorded(front, "domain"):
+        event[TOPIC_KEY] = domain in _topics(front)
     if pointer:
         event[POINTER_KEY] = dict(pointer)
     return {**record, "coverage": "retained-only", "events": [*record["events"], event]}
 
 
-def _corrected_topics(front: Mapping[str, Any], domain: str | None) -> list[str] | None:
+def _topics(front: Mapping[str, Any]) -> list[Any]:
+    """The page's topics as it states them; an entry that is not a string is kept as it is."""
+    stated = front.get("topics")
+    if isinstance(stated, str) and stated:
+        return [stated]
+    return list(stated) if isinstance(stated, list) else []
+
+
+def _domain_was_topic(front: Mapping[str, Any]) -> bool:
+    """Whether the page's domain was a topic of its own before a correction made it the domain.
+
+    The latest event that changed the domain says so. An event without the key is from a release
+    that never wrote a Source's domain in `topics`, so a topic there is the page's own.
+    """
+    history = front.get(EVENTS_FIELD)
+    for event in reversed(history["events"] if isinstance(history, dict) else []):
+        before, after = event.get("before"), event.get("after")
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            continue
+        if before.get("domain") != after.get("domain"):
+            own = event.get(TOPIC_KEY, True) is True
+            return own and after.get("domain") == _recorded(front, "domain")
+    return False
+
+
+def _corrected_topics(front: Mapping[str, Any], domain: str | None) -> list[Any] | None:
     """The page's topics once its domain is `domain`, or None when they stay as they are.
 
     Capture writes a Source's domain in `domain` and in `topics`, and the capture and recall
-    settings read `topics`, so a correction moves the domain in both. A page whose topics never
-    held its domain, as one captured before `topics` was written, keeps them, and every other
-    topic on the page stays. An empty list means that no topic is left.
+    settings read `topics`, so a correction moves the domain in both. A topic that was on the page
+    before a correction made it the domain stays when the domain moves on. A page whose topics never
+    held its domain, as one captured before `topics` was written, keeps them. An empty list means
+    that no topic is left.
     """
-    recorded = _recorded(front, "domain")
-    stated = front.get("topics")
-    if isinstance(stated, str) and stated:
-        stated = [stated]
-    topics = list(stated) if isinstance(stated, list) else []
+    recorded, topics = _recorded(front, "domain"), _topics(front)
     if domain == recorded or (recorded is None and "domain" in front):
         return None
-    if recorded is None:
-        return None if domain is None or domain in topics else [*topics, domain]
-    if recorded not in topics:
+    if recorded is not None and recorded not in topics:
         return None
-    moved = [domain if topic == recorded else topic for topic in topics]
-    return list(dict.fromkeys(topic for topic in moved if topic is not None))
+    place = len(topics)
+    if recorded is not None and not _domain_was_topic(front):
+        place = topics.index(recorded)
+        topics = [topic for topic in topics if topic != recorded]
+    if domain is not None and domain not in topics:
+        topics.insert(place, domain)
+    return topics
 
 
 def _rewrite_classification(
