@@ -460,6 +460,18 @@
     [
       "Größe XL",
       ["grösse"]
+    ],
+    [
+      "WH-1000XM4",
+      ["1000xm4"]
+    ],
+    [
+      "wi-fi and hi-fi",
+      []
+    ],
+    [
+      "葛󠄀城",
+      []
     ]
   ],
   "values": [
@@ -476,7 +488,8 @@
     ["one two three four five six seven eight", false, "phrase"],
     ["空調機の保証書と説明書", false, "label"],
     ["空調機の保証書と説明書です", false, "phrase"],
-    ["26800", false, "label"]
+    ["26800", false, "label"],
+    ["Halvard's old bench lamp", false, "phrase"]
   ],
   "rule_cases": [
     {
@@ -1124,6 +1137,81 @@
         {"in": "a", "id": 2, "name": "Zorblex", "changed": 2}
       ],
       "expect": {"a": [ 2, 1 ]}
+    },
+    {
+      "id": "run-stretches-that-do-not-meet",
+      "why": "The reply never joins two stretches into a word that the turn does not hold.",
+      "turn": "東京と京都の旅行",
+      "words": {
+        "a": {"1": [ "東京" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "東京 京都 新幹線"}
+      ],
+      "expect": {"a": [ 1 ]}
+    },
+    {
+      "id": "run-grammar-script-name-beside-kanji",
+      "why": "A known limit: a name in the script that also carries grammar is lost beside another script.",
+      "turn": "昨日買っためがねはどこ",
+      "rows": [
+        {"in": "a", "id": 1, "name": "めがね"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "pair-bound-over-all-collections",
+      "why": "The bound on a pair counts the rows of all collections together.",
+      "turn": "kelvo hose",
+      "rows": [
+        {"in": "a", "id": 1, "name": "Kelvo hose", "times": 13},
+        {"in": "b", "id": 1, "name": "Kelvo hose", "times": 13}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "named-list-over-the-bound-beside-another",
+      "why": "Each named list has its own bound.",
+      "turn": "zorblex",
+      "named": ["a", "c"],
+      "rows": [
+        {"in": "a", "id": 1, "name": "Zorblex", "times": 26},
+        {"in": "c", "id": 1, "name": "Zorblex"}
+      ],
+      "expect": {"c": [ 1 ]}
+    },
+    {
+      "id": "run-second-sentence-adds-a-word",
+      "why": "A second sentence that adds something counts as another word.",
+      "turn": "冷蔵庫はどこ 冷蔵庫の保証書は",
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫 保証書", "changed": 1},
+        {"in": "a", "id": 2, "name": "冷蔵庫", "changed": 2}
+      ],
+      "expect": {"a": [ 1, 2 ]}
+    },
+    {
+      "id": "run-shorter-name-second-is-no-pair",
+      "why": "The shorter name makes no pair in this order either.",
+      "turn": "冷蔵庫の保証書は 冷蔵庫はどこ",
+      "rows": [
+        {"in": "a", "id": 1, "name": "冷蔵庫保証書"},
+        {"in": "b", "id": 1, "name": "冷蔵庫保証書"},
+        {"in": "c", "id": 1, "name": "冷蔵庫保証書"}
+      ],
+      "expect": {}
+    },
+    {
+      "id": "run-only-the-passing-part",
+      "why": "A part of the value that shares too little adds nothing to the matched word.",
+      "turn": "空调遥控器在哪里",
+      "words": {
+        "a": {"1": [ "遥控器" ]}
+      },
+      "rows": [
+        {"in": "a", "id": 1, "name": "遥控器 空调整理台帳番号"}
+      ],
+      "expect": {"a": [ 1 ]}
     }
   ],
   "page_caps": [

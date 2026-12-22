@@ -185,7 +185,8 @@ def matched_text(word: Word, stems: Collection[str]) -> str:
             current = previous = ""
             continue
         overlap = next((size for size in range(len(stem) - 1, 0, -1) if previous.endswith(stem[:size])), 0)
-        current = current + stem[overlap:] if overlap else stem
+        # Two stretches can end and start with the same character without standing together in the turn.
+        current = joined if overlap and (joined := current + stem[overlap:]) in word.text else stem
         previous = stem
         best = max(best, current, key=len)
     return best

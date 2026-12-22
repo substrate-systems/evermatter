@@ -3,7 +3,7 @@
 ## 1. Cases first
 
 - [x] 1.1 Write the engine-neutral cases (collections, rows, turn, expected entries) and a Python runner. Show which fail on main.
-- [ ] 1.2 Add ordinary turns that name nothing in Records, in more than one language, and require no entry reached by words.
+- [ ] 1.2 Add ordinary turns that name nothing in Records, in more than one language, with a pasted link, a time and an ordinal, against a vault with many pages and one with few. Require no entry reached by words, and count those that remain before release.
 - [ ] 1.3 Test the summary, the limits and the next step of a recall that finds only a row, also when it runs out of time and when a weak route reached the collection too.
 
 ## 2. The index
