@@ -325,6 +325,19 @@ def unbindable_row_refusal(item_id: object, *, profile: str) -> OpError | None:
     return no_such_row(named)
 
 
+def stale_row(item_id: str, current: str, moved: Sequence[str] = ()) -> tuple[str, dict[str, Any]]:
+    """The reason and the details of the `STALE_ITEM` refusal of `item_id`, whose row now has the id `current`.
+
+    `moved` names what an edit by that id writes and a later change also wrote, where the store can tell.
+    """
+    if not moved:
+        return (f"id {item_id} is stale: the row has changed and now has id {current}. "
+                "Query it again and retry with the current id."), {"current_id": current}
+    return (f"id {item_id} is stale: a later change also wrote {', '.join(moved)}, which this edit writes, and the "
+            f"row now has id {current}. Query it again and retry with the current id."
+            ), {"current_id": current, "moved_fields": list(moved)}
+
+
 def bound_row(
     item_id: str, matches: Sequence[tuple[str, str]], snapshot: str | None, *, profile: str, stale_ok: bool = False
 ) -> dict[str, str]:
@@ -354,12 +367,8 @@ def bound_row(
     key, version = matches[0]
     current = page_ids.part_id(key, version)
     if current != item_id and not stale_ok:
-        raise OpError(
-            "STALE_ITEM",
-            f"id {item_id} is stale: the row has changed and now has id {current}. "
-            "Query it again and retry with the current id.",
-            details={"current_id": current},
-        )
+        reason, details = stale_row(item_id, current)
+        raise OpError(ROW_STALE, reason, details=details)
     return {"item_key": key, "expected_item_version": version, "expected_container_hash": snapshot}
 
 
@@ -410,18 +419,19 @@ ROW_STALE = "STALE_ITEM"
 
 
 def snapshot_row_refusal(
-    vault_root: Path, selector: str, item_id: str, *, profile: str
+    vault_root: Path, selector: str, item_id: str, *, profile: str, stale_ok: bool = False
 ) -> tuple[OpError | None, dict[str, str] | None]:
     """The refusal or the binding of `item_id` in the served snapshot, read by the store's binder.
 
     Run inside `decide_on_declaration`'s read. `(None, None)` where the binder cannot answer or its
-    refusal is not one the snapshot proves.
+    refusal is not one the snapshot proves. `stale_ok` binds a stale id, for a caller that holds the edit to the
+    version it names.
     """
     from .collection_store import preview
 
     try:
         named = row_reference(item_id, profile=profile)
-        bound = preview.bind_row(vault_root, selector, named, profile=profile)
+        bound = preview.bind_row(vault_root, selector, named, profile=profile, stale_ok=stale_ok)
     except OpError as error:
         return (error if error.code in (ROW_NOT_FOUND, ROW_STALE) else None), None
     return None, bound

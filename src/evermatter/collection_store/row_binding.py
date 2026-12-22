@@ -98,6 +98,56 @@ def readable_matches(writer, manifest, head: str) -> tuple[list[tuple[str, str]]
     ], snapshot
 
 
+def named_version(writer, row, item_id: str, *, written, body_given: bool, corrects: str | None) -> str | None:
+    """The older version of `row` that `item_id` names, for an edit by that id; None when it names the current one.
+
+    `row` is the stored row that the edit would change, and the other arguments are the merged edit: the fields it
+    writes, whether it gives a body and the write it corrects. An edit by a stale id applies only when nothing that
+    it writes moved since the version the id names: no later version recorded a value of a written field, current,
+    past or corrected, the given body is unchanged, and the row was not retracted in between. A correction that names
+    no field writes the fields of the write it corrects. Any other stale edit raises STALE_ITEM, which names the
+    current id and what moved. A version that the store does not keep, or that two versions could be, proves nothing.
+    """
+    from .. import collection_refs
+    from .. import structured_collections as collections
+    from . import timeline, typed_storage
+
+    conn, cid, key, row_id = writer.connection, row["collection_id"], row["item_key"], row["row_id"]
+    current = page_ids.part_id(key, writer._version(row))
+    if current == item_id:
+        return None
+
+    def stale(moved=()):
+        reason, details = collection_refs.stale_row(item_id, current, moved)
+        return collections.CollectionError(collection_refs.ROW_STALE, reason, details)
+
+    kept = [
+        (version, token) for version, digest in conn.execute(
+            "SELECT DISTINCT version_after,hash_after FROM audit_effects WHERE row_id=? AND version_after IS NOT NULL "
+            "AND hash_after IS NOT NULL", (row_id,))
+        if page_ids.part_id(key, token := tokens.item_version(cid, key, version, digest)) == item_id
+    ]
+    if len(kept) != 1:
+        raise stale()
+    (named, token), = kept
+    if conn.execute("SELECT 1 FROM audit_effects WHERE row_id=? AND effect='retract' AND version_before>=? LIMIT 1",
+                    (row_id, named)).fetchone() is not None:
+        raise stale()
+    try:
+        line = timeline.fold(*timeline.histories(conn, [row_id])[row_id])
+        body = typed_storage.version_values(conn, row_id, named)[1]
+    except (KeyError, ValueError, typed_storage.TypedStorageError):
+        raise stale() from None
+    points = line.recorded.values()
+    fields = set(written) or {point.field for point in points if corrects and point.transition_id == corrects}
+    moved = sorted({point.field for point in points if point.row_version > named} & fields)
+    if body_given and body != row["body"]:
+        moved.append("body")
+    if moved:
+        raise stale(moved)
+    return token
+
+
 def read_keyed_row(writer, collection, key, *, profile, columns):
     """One current row and its projected version, without counting or visiting its siblings."""
     from .. import (

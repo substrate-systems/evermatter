@@ -307,6 +307,87 @@ def test_a_declared_field_adds_nothing_and_its_value_is_judged_by_the_row(file_v
     assert refused.value.code == "SCHEMA_FIELD_TYPE" and declared(file_vault)["f1"] == "string"
 
 
+@pytest.mark.parametrize("action", ["append", "update"])
+def test_a_row_its_save_refuses_declares_no_field_on_a_file_vault(file_vault, action):
+    """Defect: the fields committed before the row, so a row that its save then refused still declared them, and the
+    save was not reported as that refusal."""
+    file_create(file_vault, "Ledger")
+    commands.op_record_memory(file_vault, "append", collection="Ledger", item={"title": "first"}, why=WHY)
+    before = rows(file_vault)
+
+    def save(values, **arguments):
+        if action == "append":
+            return append(file_vault, item={"title": "second", **values}, **arguments)
+        return commands.op_record_memory(file_vault, "update", collection="Ledger", item_id=before[0]["id"],
+                                         changes=values, why=WHY, **arguments)
+
+    with pytest.raises(OpError) as refused:
+        save({"f1": True, "outside_claim": "x"}, new_fields=["outside_claim"])
+    assert "outside_claim" not in declared(file_vault)
+    assert rows(file_vault) == before
+    with pytest.raises(OpError) as committed:
+        save({"f1": True})
+
+    assert refused.value.code == committed.value.code == "SCHEMA_FIELD_TYPE"
+    assert refused.value.message == committed.value.message
+
+
+@pytest.mark.parametrize("action", ["append", "update"])
+def test_a_held_resume_its_save_refuses_declares_no_field_on_a_file_vault(file_vault, action):
+    """Defect: the check before the fields skipped a resumed held candidate, so a resume that its save refused
+    declared its fields first."""
+    file_create(file_vault, "Ledger")
+    commands.op_record_memory(file_vault, "append", collection="Ledger", item={"title": "first"}, why=WHY)
+    before = rows(file_vault)
+
+    def save(values, **arguments):
+        if action == "append":
+            return append(file_vault, item={"title": "second", **values}, **arguments)
+        return commands.op_record_memory(file_vault, "update", collection="Ledger", item_id=before[0]["id"],
+                                         changes=values, why=WHY, **arguments)
+
+    with pytest.raises(OpError) as holding:
+        save({"f1": True})
+    held = holding.value.details["held"]["held_id"]
+    with pytest.raises(OpError) as refused:
+        save({"outside_claim": "x"}, held=held, new_fields=["outside_claim"])
+
+    assert (refused.value.code, refused.value.message) == (holding.value.code, holding.value.message)
+    assert "outside_claim" not in declared(file_vault)
+    assert rows(file_vault) == before
+    saved = save({"f1": "fixed", "outside_claim": "x"}, held=held, new_fields=["outside_claim"])
+    assert saved["added_fields"] == {"outside_claim": "string"}
+    assert {row["title"]: row.get("outside_claim") for row in rows(file_vault)}[
+        "second" if action == "append" else "first"] == "x"
+
+
+def test_an_edit_that_deletes_a_field_is_checked_as_its_save_merges_it_on_a_file_vault(file_vault):
+    """Defect: the check before the fields skipped an edit that deletes a field, so an edit that its save refused
+    declared its fields first."""
+    commands.op_record_memory(file_vault, "create", manifest_path=manifest_path().replace("Work", "Ledger"),
+                              manifest_text=records_manifest("Ledger", fields=3), why=WHY)
+    commands.op_record_memory(file_vault, "append", collection="Ledger", item={"title": "first", "f2": "two"}, why=WHY)
+    before = rows(file_vault)
+
+    def edit(changes, deleted, **arguments):
+        return commands.op_record_memory(file_vault, "update", collection="Ledger", item_id=rows(file_vault)[0]["id"],
+                                         changes=changes, delete_fields=deleted, why=WHY, **arguments)
+
+    for changes, deleted in (({"f1": True}, ["f2"]), ({"f1": "one"}, ["unknown"])):
+        with pytest.raises(OpError) as refused:
+            edit({**changes, "outside_claim": "x"}, deleted, new_fields=["outside_claim"])
+        assert "outside_claim" not in declared(file_vault)
+        assert rows(file_vault) == before
+        with pytest.raises(OpError) as committed:
+            edit(changes, deleted)
+        assert (refused.value.code, refused.value.message) == (committed.value.code, committed.value.message)
+
+    saved = edit({"outside_claim": "x"}, ["f2"], new_fields=["outside_claim"])
+    assert saved["added_fields"] == {"outside_claim": "string"}
+    (row,) = rows(file_vault)
+    assert row.get("outside_claim") == "x" and row.get("f2") is None
+
+
 def test_a_field_typed_from_a_whole_number_takes_a_later_fraction(file_vault):
     file_create(file_vault, "Ledger")
 

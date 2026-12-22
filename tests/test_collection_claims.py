@@ -1848,6 +1848,60 @@ def test_collection_coverage_lists_recent_observation_as_pending(tmp_path: Path)
     assert coverage["state"] == "complete"
 
 
+def test_a_listing_whose_page_comparison_runs_out_of_time_answers_and_names_what_it_did_not_measure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the listing compared every collection with pages and checked no deadline, so a slow comparison
+    ran far past the read's deadline and the read then failed as timed out. It now stops in time and names the
+    collections it did not compare, whose counts stay null rather than 0."""
+    import time
+
+    from evermatter import request_budget
+
+    first = _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
+    second = tmp_path / "Knowledge Base/Records/Renewals/_collection.md"
+    second.parent.mkdir(parents=True)
+    second.write_text(
+        first.read_text(encoding="utf-8")
+        .replace("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
+        .replace("Account status ledger", "Renewal ledger"),
+        encoding="utf-8",
+    )
+    (second.parent / "Entries").mkdir()
+    # A collection that declares no `claims.match` is never compared, so running out of time says nothing of it.
+    undeclared = tmp_path / "Knowledge Base/Records/Visits/_collection.md"
+    undeclared.parent.mkdir(parents=True)
+    undeclared.write_text(
+        _manifest()
+        .replace("11111111-1111-4111-8111-111111111111", "33333333-3333-4333-8333-333333333333")
+        .replace("Account status ledger", "Visit ledger"),
+        encoding="utf-8",
+    )
+    (undeclared.parent / "Entries").mkdir()
+    _write_observation(tmp_path)
+    due_state.reconcile(tmp_path, now=dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC))
+    real = due_state._observation_coverage
+
+    def slow(*args, **kwargs):
+        time.sleep(1.5)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(due_state, "_observation_coverage", slow)
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=2.0))
+    started = time.monotonic()
+    try:
+        inventory = record_governance.inventory_collections(tmp_path)
+    finally:
+        request_budget.reset_current(token)
+
+    assert time.monotonic() - started < 2.0
+    unknown = [row["collection_id"] for row in inventory["collections"] if row["unreflected"] is None]
+    unmeasured = [identity for identity in unknown if identity != "33333333-3333-4333-8333-333333333333"]
+    assert (len(unmeasured), len(unknown), len(inventory["collections"])) == (1, 2, 3)
+    assert inventory["coverage_not_measured"]["collection_ids"] == unmeasured
+    assert "ran out of time" in inventory["coverage_not_measured"]["next_action"]
+
+
 def test_stale_claims_projection_makes_coverage_unknown(tmp_path: Path) -> None:
     manifest = collections.load_manifest(
         tmp_path,

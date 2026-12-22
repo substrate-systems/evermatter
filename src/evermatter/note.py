@@ -702,6 +702,7 @@ def _legacy_note(
     )
     if err is not None:
         raise NoteError(code=err.code, missing=err.missing, reason=err.reason)
+    project = adjusted_arguments.get("project", project)
     projects = adjusted_arguments.get("projects", projects)
 
     # Two precisions from one clock read. `date_iso` is the bare day that
@@ -1136,6 +1137,10 @@ def _validate(
         missing.append("status")
         reasons.append(f"{note_type} status must be one of {list(definition.statuses)}, got {status!r}")
 
+    if adjust is not None and (named := _the_one_project(definition, project, projects)) is not None:
+        project, projects = named, None
+        adjust["project"], adjust["projects"] = named, None
+        reasons.append(f"{note_type} takes singular `project`; projects: [{named}] was applied as project: {named}")
     _partition_needs(
         note_type, definition, project=project, domain=domain, medium=medium, missing=missing, reasons=reasons
     )
@@ -1213,6 +1218,7 @@ def type_field_refusal(
     duration: str | None,
     severity: str | None,
     pattern_type: str | None,
+    projects: list[str] | None = None,
 ) -> NoteError | None:
     """The refusal that a note type's own field requirements give a new note, or None.
 
@@ -1221,6 +1227,7 @@ def type_field_refusal(
     """
     missing: list[str] = []
     reasons: list[str] = []
+    project = project or _the_one_project(definition, project, projects)
     _partition_needs(
         note_type, definition, project=project, domain=domain, medium=medium, missing=missing, reasons=reasons
     )
@@ -1231,6 +1238,18 @@ def type_field_refusal(
     if invalid is not None:
         return NoteError(invalid.code, invalid.missing, invalid.reason)
     return NoteError("INVALID_NOTE", missing, "; ".join(reasons)) if missing else None
+
+
+def _the_one_project(
+    definition: note_types.NoteType, project: str | None, projects: list[str] | None
+) -> str | None:
+    """The one key of a `projects` list sent to a type that files by the single `project`, or None.
+
+    One listed key names the project as plainly as `project` does; two or more name no single one.
+    """
+    if definition.project_field != "single" or project or not isinstance(projects, list) or len(projects) != 1:
+        return None
+    return projects[0] if isinstance(projects[0], str) and projects[0] else None
 
 
 def _partition_needs(
@@ -2290,6 +2309,7 @@ def note(
     )
     if err is not None:
         raise NoteError(err.code, err.missing, err.reason)
+    project = adjusted_arguments.get("project", project)
     projects = adjusted_arguments.get("projects", projects)
     if (
         type_definition is not None
