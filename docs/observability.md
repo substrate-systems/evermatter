@@ -420,6 +420,12 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `recall.working_set.carry.phrase`, `recall.working_set.carry.title` | An activation's retrieval carry, one span per rung inside `recall.working_set.carry`: the phrase rung, which names pages by a phrase of distinctive words, and the title rung, which lists pages whose title the turn says. Fields: `admitted` (the request's admitted pages), `stem_rows` (admitted catalogue rows its per-word rarity counts examined, summed over the words), `candidates` (rows its corroboration test examined), `stats_rebuilt` (1 when the rung rebuilt ranking statistics over the admitted pages instead of reusing them; summed over calls) and `pages_tokenized` (pages that rebuild tokenized: a full rebuild tokenizes every admitted page, an incremental one only the pages that changed). An owner whose configuration can withhold no page (no governance policy, collection-store marker or lifecycle marker) ranks on the catalogue's own statistics, so its `stats_rebuilt` stays 0. A restricted reader, and the owner under a governance policy, ranks on its admitted pages and rebuilds once per catalogue revision, whether or not any page is withheld. |
 | `recall.working_set.skills_held`, `recall.working_set.skills_live` | The owner's skills listing, split by how each unit's release verdict was reached. `skills_held` counts the units whose kept, page-local verdict from an earlier listing was reused because the release identity, the membership inputs, the unit, the page's stat and the catalogue signature all match (field `units`). `skills_live` counts the units decided afresh in one pass (field `units`): every refusal, every unit that links another page, every Records collection, every unit whose page cannot be read, and any unit whose input changed. A caller that is restricted records neither span: a file-mode caller other than the owner, or any caller while a bound collection writer serves the request. With an empty policy, an authorization session, or a policy, caller or connector boundary that cannot be named, `skills_held` is 0 and every unit is live. With a blocked policy, or an unresolved caller under a governance policy, neither span is recorded and every unit is withheld. |
 | `activation.request_snapshot`, `activation.subject_records_reserve`, `activation.subject_records`, `activation.sensed_model`, `activation.cite_leads`, `activation.owner_page`, `activation.vocabulary_delta`, `activation.registry_notice` | The activation carriers that run after the map is compiled, one span each, so a slow one is named instead of hiding in the call's remainder. Each span counts against the per-call name bound. |
+| `activation.agenda.withheld`, `activation.agenda.read` | The activation agenda block: deciding which plan pages the caller may not see, then reading the visible plans. |
+| `recall.working_set.heat_profile`, `recall.working_set.heat_release`, `recall.working_set.heat_marks` | The activation's heat lane: building the heat profile, deciding the release of its candidates, and reading the session's heat marks. |
+| `working_set.readiness.identity`, `working_set.readiness.anchors`, `working_set.readiness.registry`, `working_set.readiness.refresh` | The working-set readiness check: the index identity, the anchor set, the project registry and the index refresh it may start. |
+| `working_set.semantic.vectors`, `working_set.semantic.encode`, `working_set.semantic.bands` | The working set's semantic scores: loading the vectors, encoding the turn and banding the scores. |
+| `recall.working_set.catalogue_family` | Reading the catalogue family for the activation's digest. |
+| `release.policy`, `release.floor` | The release decision of an egress pass: reading the release policy, then applying the disclosure floor. |
 | `recall.working_set.lanes.<position>` | One activation role lane, named by its position, never by its role. Fields: `rows_read` (rows the lane's maintained-catalogue reads returned), `pages_parsed` (unit-parent pages it read from Markdown and parsed), `catalogue_ms` and `hydration_ms` (whole milliseconds inside those two reads, rounded down). The rest of the lane's duration is its own selection work. |
 | `runtime.gc` | Garbage-collection pauses inside one `recall_context` call: the duration is the pause time and `collections` the number of collections. A collection stops every thread, so the pauses counted are those inside the call's interval, whichever thread triggered them. Absent when no collection ran. |
 | `command.leaf`, `command.postfilter` | The dispatcher envelope, then the MCP surface's own work after the dispatcher returns (an issuance projection, the activation capture). The dispatcher envelope includes its command body, its terminal filter and disclosure receipt. The leaf records its duration on refusals as well as successes. |
@@ -427,7 +433,7 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `mutation.idempotency_claim` | Keyed claim attempts in the command body, including SQLite commit and close. Excludes capture queue waits, pending-replay polling, and the mutation operation. Wall and thread CPU totals aggregate repeated attempts. |
 | `command.refusal_floor` | A restricted caller's direct-read refusal, held to the fixed disclosure floor. `work_ms` is the refusal's work, from dispatch to the refusal, rounded up to whole milliseconds. `overrun` is 1 when that work alone ran past the floor, so the refusal completed late, and 0 otherwise. `deferred` is 1 when the MCP or REST surface waits out the floor after its own handling of the refusal; the span's duration is then near 0. Otherwise the dispatcher's thread waits, and the duration is that wait. Absent on successes and on owner refusals. |
 | `egress.cross_check`, `egress.scrub` | The terminal filter's withheld cross-check and credential scrub, beside `egress.artifact_gate`. The filter runs once per result, under `command.terminal_filter`. A raised error has no cross-check; its filter runs the gate and the scrub once per text value. |
-| `spans.overflow` | Every span recorded under a name past the per-call name bound, summed: how many and how long. Present only when a call ran out of names. `command.leaf` and `command.postfilter` keep two slots of the bound and are never summed here. |
+| `spans.overflow` | Every span recorded under a name past the per-call name bound, summed: how many and how long. Present only when a call ran out of names. `command.leaf`, `command.postfilter`, `command.body` and `command.terminal_filter` keep four slots of the bound and are never summed here, so their fields survive any number of other names. |
 | `egress.artifact_gate` | Artifact-gate construction and payload filtering, including failures. Fields report observed `thread_cpu_us`, measured `thread_cpu_calls`, and vault census `index_calls`. |
 | `egress.artifact_gate.tombstones` | Capture the lifecycle tombstone set once for this gate pass. Each later pass captures a fresh set. |
 | `egress.artifact_gate.index` | Build the artifact census and tombstone aliases for free-text references. `published_census` and `walked_census` count completed gates by source. The span count also includes gates that stopped early. |
@@ -511,9 +517,19 @@ Spans opened with `call_spans.span`, recall stage spans and intervals closed by
 `record_span_since` also carry `past_deadline_ms` when they end after their
 call's request deadline: the milliseconds they ran after that deadline.
 `command.leaf` shows the command's whole overrun. The innermost span with the
-largest value names the stage that kept running. Other recorded spans, such as
-`lexical.publication_wait`, never carry the field, so its absence there says
-nothing about the deadline.
+largest value names the stage that kept running.
+`command.body` carries `unspanned_ms`: the milliseconds of the body that none of
+its direct child spans covered, with overlapping children counted once. A child is
+a `call_spans.span`, a recall stage span, a `record_span_since` interval or a
+`record_span` that passes `covers=True` (`lexical.publication_wait`,
+`egress.artifact_gate`). Time inside any other recorded span reads as unspanned. A
+body with no children reports its whole duration. A body that ran more child
+intervals than it keeps carries `unspanned_unknown`, the number of such runs, and
+leaves their time out of `unspanned_ms`. `command.leaf` carries `outside_body_ms`:
+the leaf's milliseconds outside its `command.body`, the dispatcher's own share. A
+retried leaf counts each body once. Other recorded spans, such as
+`lexical.publication_wait`, never carry `past_deadline_ms`, so its absence there
+says nothing about the deadline.
 Nested stage measurements overlap; do not add them. These fields do not change
 public wall-time diagnostics. Outside MCP, recall does not sample this CPU clock.
 Missing CPU fields leave consumption unknown.

@@ -8925,11 +8925,14 @@ def _op_activate_context_body(
                 # No `timings` here: the snapshot would report its projection as
                 # a child of this span, and the table's stages must stay flat so
                 # they sum to no more than the total.
-                snapshot = find_module.FreshnessSnapshot(
-                    vault_root, require_live_recall=require_live_recall
-                )
-                freshness_key = snapshot.projection_key("kb")
-                lexical_freshness = snapshot.for_scope("kb")
+                # A store-mode projection reads catalogue rows that one request fills and others wait for; as in
+                # a search, the wait and the read end at this request's deadline (`lexstore._bounded_fill`).
+                with find_module.reading_within_budget():
+                    snapshot = find_module.FreshnessSnapshot(
+                        vault_root, require_live_recall=require_live_recall
+                    )
+                    freshness_key = snapshot.projection_key("kb")
+                    lexical_freshness = snapshot.for_scope("kb")
             except find_module.RetrievalIndexWarming as exc:
                 # A managed identity mismatch fails fast into the same typed
                 # warming/unavailable outcome a cold catalogue gets below — never a
@@ -8939,6 +8942,10 @@ def _op_activate_context_body(
                 if exc.status == "warming":
                     build_record_module.note_warming(build_record_module.WAITING_ON_RECALL_REGISTRY, site=exc.site)
                     return _abstain(working_set_runtime_module.WARMING)
+                if isinstance(exc, find_module.SearchDeadlineReached):
+                    # The deadline stopped the projection's read: the budget cut this stage, nothing is broken.
+                    request_budget_module.note_truncated("working_set.freshness")
+                    return _abstain(working_set_runtime_module.UNAVAILABLE, budget_caused=True)
                 return _abstain(working_set_runtime_module.UNAVAILABLE)
             except Exception:  # noqa: BLE001 - unavailable freshness never grants disclosure
                 # Abstain right here rather than continuing in a half-state:
