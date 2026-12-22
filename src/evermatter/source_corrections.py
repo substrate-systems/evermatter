@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from collections.abc import Callable, Mapping
+import os
+import time
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Annotated
+from pathlib import Path, PurePosixPath
+from typing import Annotated, Any, TypeVar
 
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from typing_extensions import TypedDict
@@ -27,6 +31,8 @@ class SourceCorrection(TypedDict):
 
 
 _CORRECTION = TypeAdapter(SourceCorrection)
+
+T = TypeVar("T")
 
 
 class SourceCorrectionUnavailable(ValueError):
@@ -251,32 +257,176 @@ def has_correction(root: Path, metadata: dict) -> bool:
         raise SourceCorrectionUnavailable from None
 
 
-def corrected_by(root: Path, sources: Mapping[str, str]) -> dict[str, dict[str, str]]:
-    """`{title, path}` of the page that now stands for each Source in `sources`, keyed by that Source's path.
+# --- Which page still speaks ------------------------------------------------------------------
+#
+# A Source with a receipt is answered from by no reply; its successor is, on its own words. This is
+# a second question beside "who may read" (`find.caller_admission`, a `keep` filter), and the two
+# never share a value: code reads any admission check as "a restricted caller", and the owner of a
+# vault with one receipt is still the owner.
 
-    `sources` maps the path of each Source on one page of results to its ref. One receipt lookup decides an
-    uncorrected Source; only a corrected one resolves its chain, and every chain is read under one release
-    filter built for the page. A Source with no successor, or whose chain the caller may not read or that
-    does not validate, is absent, as a page read of that chain refuses.
+
+@dataclass(frozen=True, slots=True)
+class Silence:
+    """The replaced Sources of one vault: false, and covering nothing, while no receipt exists."""
+
+    #: The memory ids that the receipts' file names state.
+    identities: frozenset[str] = frozenset()
+    #: Where the pages that hold those ids are.
+    pages: frozenset[str] = frozenset()
+    #: The folders beside those pages that hold the further parts and frames of the same original.
+    folders: frozenset[str] = frozenset()
+
+    def __bool__(self) -> bool:
+        return bool(self.identities)
+
+    def covers(self, path: str) -> bool:
+        """Whether the page at `path` is a replaced Source, or a part or frame of one."""
+        return path in self.pages or path.rpartition("/")[0] in self.folders
+
+    def covers_page(self, page: Any) -> bool:
+        """`covers` for a page already in hand: its own id also decides, wherever the page is by now."""
+        return bool(self.identities) and (
+            self.covers(page.rel_path) or memory_refs.read_identity(page.frontmatter).id in self.identities
+        )
+
+    def without(self, paths: Iterable[str]) -> frozenset[str]:
+        """`paths` less every covered one."""
+        return frozenset(path for path in paths if not self.covers(path))
+
+    def refill(
+        self, ranked: Callable[[int | None], list[T]], size: int | None, paths_of: Callable[[T], tuple[str, ...]],
+    ) -> list[T]:
+        """The first `size` rows of a ranking without the covered ones, or all of them for no `size`.
+
+        `ranked` gives the ranking's first rows to a depth. It is read once, and deeper only when a covered row
+        took a place in it, so a receipt costs nothing on a question that its Source does not match.
+        """
+        rows = ranked(size)
+        if not self:
+            return rows
+        depth, wanted = size, max(size or 0, len(rows))
+        while True:
+            kept = [row for row in rows if not any(map(self.covers, paths_of(row)))]
+            if depth is None or len(kept) == len(rows) or len(kept) >= wanted or len(rows) < depth:
+                return kept[:wanted]
+            depth = max(1, depth) * 2
+            rows = ranked(depth)
+
+
+NOTHING_REPLACED = Silence()
+
+#: A folder changed this short a time ago can change again without a new time stamp: list it again.
+_SETTLED_AFTER_NS = 2_000_000_000
+_REPLACED: dict[Path, tuple[tuple[int, int, int], frozenset[str]]] = {}
+_SILENCE: dict[Path, Silence] = {}
+_REQUEST: ContextVar[dict[Path, Silence] | None] = ContextVar("evermatter_replaced_sources", default=None)
+
+
+@contextmanager
+def one_request() -> Iterator[None]:
+    """Answer `silence` once for every consumer of one reply, so they agree and it costs one `stat`."""
+    if _REQUEST.get() is not None:
+        yield
+        return
+    token = _REQUEST.set({})
+    try:
+        yield
+    finally:
+        _REQUEST.reset(token)
+
+
+def replaced_identities(root: Path) -> frozenset[str]:
+    """The ids of the Sources that have a receipt, read from the receipts' file names alone.
+
+    A receipt that cannot be read still names its Source, so it still silences it. A vault without a
+    receipt costs one `stat`, and so does one whose receipts did not change.
     """
-    authorize: Callable[[str], bool] | None = None
-    found: dict[str, dict[str, str]] = {}
-    for path, ref in sources.items():
-        try:
-            entry, _guard = _receipt(root, ref)
-            if entry is None:
-                continue
-            authorize = authorize or _authorizer(root)
-            current = resolve_current(root, path, authorize_path=authorize)
-            metadata, _body, _marker = vault.parse_frontmatter(current.source)
-        except (OSError, ValueError, TypeError, KeyError, memory_refs.ReferenceError, reserved_paths.ReservedPathLeafError):
-            continue
-        if current.selected_path == current.requested_path:
-            continue
-        title = metadata.get("title")
-        found[path] = {"title": title if isinstance(title, str) and title else Path(current.selected_path).stem,
-                       "path": current.selected_path}
-    return found
+    folder = receipt_root(Path(root))
+    try:
+        now = folder.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return frozenset()
+    key = now.st_ino, now.st_mtime_ns, now.st_ctime_ns
+    known = _REPLACED.get(folder)
+    if known is not None and known[0] == key:
+        return known[1]
+    with os.scandir(folder) as entries:
+        names = [entry.name for entry in entries]
+    replaced = frozenset(
+        identity for name in names
+        if name.endswith(".json") and (identity := memory_refs.normalize_id(name.removesuffix(".json"))) is not None
+    )
+    if time.time_ns() - max(now.st_mtime_ns, now.st_ctime_ns) > _SETTLED_AFTER_NS:
+        _REPLACED[folder] = key, replaced
+    return replaced
+
+
+def silence(root: Path) -> Silence:
+    """The Sources of this vault that no reply may name or quote, because a successor replaced them.
+
+    The work follows the number of receipts, never the size of the vault. An equal answer is the same
+    object, so a consumer can keep what it derived from it.
+    """
+    root = Path(root)
+    request = _REQUEST.get()
+    if request is not None and (held := request.get(root)) is not None:
+        return held
+    identities = replaced_identities(root)
+    if not identities:
+        answer = NOTHING_REPLACED
+    else:
+        pages = frozenset(path for owners in _owners(root, identities).values() for path in owners)
+        answer = _SILENCE.get(root, NOTHING_REPLACED)
+        if (answer.identities, answer.pages) != (identities, pages):
+            answer = _SILENCE[root] = Silence(identities, pages, _folders_of(pages))
+    if request is not None:
+        request[root] = answer
+    return answer
+
+
+def speaking_path(root: Path, path: str) -> str:
+    """`path`, or for a replaced Source the page that speaks for it now, as a page read follows it.
+
+    Raises `SourceCorrectionUnavailable` when that page cannot be served to this caller.
+    """
+    return resolve_current(root, path).selected_path if silence(root).covers(path) else path
+
+
+def _owners(root: Path, identities: frozenset[str]) -> dict[str, tuple[str, ...]]:
+    """The pages that hold each replaced id.
+
+    The published owners answer. While they are behind, the pages that the reference sidecar and the last
+    answer name do, each checked against its own id. Only an offline reader then looks for the rest in every
+    page, as its own search walks them all; a served one leaves a page that it cannot place yet to the id
+    check that every hydrated page passes (`Silence.covers_page`).
+    """
+    owners = memory_refs.owners_by_id_without_walk(root, identities)
+    if owners is not None:
+        return owners
+    from . import find_corpus, readiness
+
+    last = _SILENCE.get(root, NOTHING_REPLACED).pages
+    placed: dict[str, tuple[str, ...]] = {}
+    for path in {*last, *memory_refs.recorded_owner_paths(root, identities)}:
+        page = find_corpus.CACHE.get(root / path, root)
+        identity = memory_refs.read_identity(page.frontmatter).id if page is not None else None
+        if identity in identities:
+            placed[identity] = *placed.get(identity, ()), path
+    unplaced = identities - placed.keys()
+    if unplaced and not readiness.runtime_managed():
+        placed.update(memory_refs.paths_for_ids_read_only(root, unplaced, serve_stale=True))
+    return placed
+
+
+def _folders_of(pages: Iterable[str]) -> frozenset[str]:
+    """The part and frame folders of the replaced pages, named from their paths alone."""
+    from . import extraction_parts, scene_frames
+
+    return frozenset(
+        folder.as_posix()
+        for page in map(PurePosixPath, pages)
+        for folder in (extraction_parts.folder_for(page), scene_frames.frames_dir_for(page.with_suffix("")))
+    )
 
 
 @dataclass(frozen=True, slots=True)

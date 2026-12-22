@@ -37,6 +37,7 @@ from . import (
     request_budget,
     reserved_paths,
     semantic_contract,
+    source_corrections,
     vault,
     vault_skills,
     writer_lease,
@@ -598,6 +599,10 @@ def resolve_page(
         named = f"have the file name \u201c{raw}\u201d"
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
+    if len(paths) > 1:
+        # A corrected Source shares its title with its replacement as a rule: the name means the page that speaks.
+        replaced = source_corrections.silence(root)
+        paths = [path for path in paths if not replaced.covers(path)] or paths
     if 1 < len(paths) <= _MAX_CANDIDATES_READ:
         paths = _current(root, paths) or paths
     if len(paths) > 1:
@@ -960,7 +965,8 @@ def name_released_reply(
             and any(isinstance(hit, Mapping) and "[[" in str(hit.get("excerpt", "")) for hit in hits)
         ):
             render = _title_link_renderer(root)
-        named = [_name_hit(root, hit, keep_paths=keep_paths, render=render) for hit in hits]
+        with source_corrections.one_request():
+            named = [_name_hit(root, hit, keep_paths=keep_paths, render=render) for hit in hits]
         return {**reply, "hits": named}
     candidates = reply.get("candidates")
     if isinstance(candidates, list):
