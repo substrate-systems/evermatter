@@ -4,12 +4,14 @@ A person who limits a search to pictures and types a word that is written on one
 
 ## What Changes
 
-- In a search restricted to pictures, a picture whose own text holds every word of the query as a whole word leads.
+- In a hybrid search restricted to pictures, a picture whose own text holds every word of the query as a whole word leads. Hybrid is the default mode; keyword and vector searches keep their order.
 - Such pictures and the other pictures take turns, so a photo that shows what the query describes stays near the top, however many pictures hold a common word.
 - When no picture holds the words, the order stays exactly as it is.
+- A rerank scores the pictures that it scored before and, beside them, at most half a page of the next results.
+- Pictures of equal similarity rank by path. Until now the size of the library decided.
 - The cases are JSON data that every engine can run.
 
-Scores, weights, the chance band and every search that is not restricted to pictures stay as they are.
+Scores, weights and the chance band stay as they are. So does every search that is not restricted to pictures, except between pictures of equal similarity.
 
 ## Capabilities
 
@@ -19,8 +21,9 @@ None.
 
 ### Modified Capabilities
 
-- `search-lane-relevance`: a search restricted to pictures gives an exact answer from a picture's own text the lead.
+- `search-lane-relevance`: a hybrid search restricted to pictures gives the lead to a picture whose own text holds the query's words, and equal similarities rank by path.
+- `find-recall-efficiency`: a picture search that takes turns may give the reranker up to half a page more than three times the limit.
 
 ## Impact
 
-A new module `picture_words.py`, the page walk of `find.py`, one collected map in `find_candidates.py`, and small text helpers in `bm25.py`, `preserve.py` and `media_readings.py`. No stored data, index, tool schema or setting changes. The native engine takes the same rule in the same pull request.
+A new module `picture_words.py`, the page walk of `find.py`, the pages to check in `find_candidates.py`, the sort of `clip_index.py`, the bound in `bounded_rerank.py`, and small text helpers in `bm25.py`, `preserve.py` and `media_readings.py`. No stored data, index, tool schema or setting changes. The native engine takes the same rule in the same pull request, once its code is on `main`.
