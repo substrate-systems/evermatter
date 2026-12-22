@@ -245,6 +245,48 @@ def test_recall_is_marked_partly_covered_until_the_drain_has_seen_every_page(sto
     assert not recall_migration.coverage_unchecked(stored) and "embeddings" not in degraded()
 
 
+def test_the_recall_job_embeds_the_files_that_the_store_does_not_own_and_leaves_the_drains_rows(
+    stored, encoder, monkeypatch
+):
+    # Defect: with the drain as the only builder, a file outside the store never got a vector after a restore.
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "vault")
+    outside = stored / "Elsewhere" / "Outside.md"
+    outside.parent.mkdir()
+    outside.write_text("---\ntitle: Outside\n---\n# Outside\n\nA lantern outside the store.\n", encoding="utf-8")
+    recall_migration.will_start(stored)
+    catch_up(stored)
+    drained = sidecar_state(stored)
+    assert recall_migration.coverage_unchecked(stored), "the file outside the store has no vector yet"
+
+    assert recall_migration.run(stored, threading.Event()) == "current"
+
+    assert not recall_migration.coverage_unchecked(stored)
+    assert any("lantern" in text for text in chunk_texts(stored, "Elsewhere/Outside.md"))
+    before = len(encoder.texts)
+    outside.unlink()
+    find.clear_cache()
+    assert recall_migration.run(stored, threading.Event()) == "current"
+    assert len(encoder.texts) == before
+    after = sidecar_state(stored)
+    assert tuple([row for row in rows if vectors.owned(row[0])] for rows in after) == drained
+    others = {row[0] for row in after[0] if not vectors.owned(row[0])}
+    assert others and all(rel.endswith("/_collection.md") for rel in others)
+
+
+def test_recall_stays_marked_while_the_drain_owes_a_backlog_but_not_for_a_few_failing_pages(stored, writer, encoder):
+    for number in range(vectors.OWED_RETRIES_PER_TURN + 1):
+        commit(writer, note(f"P{number}", "refused text"), f"Knowledge Base/Notes/P{number}.md")
+    encoder.refuse = "refused"
+    catch_up(stored)
+    assert recall_migration.coverage_unchecked(stored)
+    index_of(stored).purge_paths_if_present(["Knowledge Base/Notes/P0.md"])
+    assert not recall_migration.coverage_unchecked(stored)
+
+
 def test_before_the_drain_runs_the_vector_lane_leaves_out_the_edited_page_and_lexical_find_keeps_it(
     stored, writer, encoder
 ):

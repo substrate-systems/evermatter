@@ -156,18 +156,22 @@ def _withheld(vault_root: Path, index: EmbeddingIndex) -> Withheld:
     )
 
 
-def first_pass_due(vault_root: Path) -> bool:
-    """Whether the drain still has to compare every page of this store-mode vault with the sidecar.
+def coverage_due(vault_root: Path) -> bool:
+    """Whether the drain still has a first pass, or a backlog of failed pages, to work off.
 
     True from a restore, an import or a change of mode until one whole pass ends, because the cursor
-    moves only then. It reads the cursor and the audit trail, never the pages. An unreadable store
-    proves no coverage, so it counts as due.
+    moves only then. After it, true while more pages are owed than one retry turn takes: a few pages
+    that keep failing do not mark every answer for good. It reads the cursor, the audit trail and a
+    bounded number of stamps, never the pages. An unreadable store proves no coverage, so it counts
+    as due.
     """
     from .. import embeddings
 
     try:
         with embeddings.get_embedding_index(vault_root).store_record() as record:
             cursor = record.cursor()
+            if len(record.owed_paths(OWED_RETRIES_PER_TURN + 1)) > OWED_RETRIES_PER_TURN:
+                return True
         with read.snapshot(vault_root) as view:
             return _followed_seq(view, cursor) is None
     except Exception:  # noqa: BLE001 - `withheld` logs the same failure for the same query

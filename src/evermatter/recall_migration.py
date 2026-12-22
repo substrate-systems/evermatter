@@ -55,9 +55,10 @@ the job as starting when it commits to its workers (`will_start`), before it
 admits a request, so until the plan its recall is marked warming and a fresh
 vault's empty sidecar does not answer as complete.
 
-In store mode the store's own vector drain embeds a new, imported or restored
-vault into the serving sidecar, so this job plans no initial build. Recall is
-marked warming until the drain has compared every page once. The job still
+In store mode the store's own vector drain embeds the pages that the store owns
+into the serving sidecar, so this job plans no initial build. It embeds the other
+eligible files (a collection's manifest, or a note outside the store's folders)
+into that same sidecar. Recall is marked warming until both are done. The job still
 migrates a sidecar that another model wrote.
 """
 
@@ -308,7 +309,9 @@ def building_sidecar(vault_root: Path) -> Path | None:
 def coverage_unchecked(vault_root: Path) -> bool:
     """Whether nothing yet says that the serving sidecar covers the vault.
 
-    In store mode that holds until the store's drain has compared every page once.
+    In store mode that holds until the store's drain has compared every page once and this
+    process's job has embedded the files outside the store, and again while the drain owes a
+    backlog of failed pages.
     Otherwise it holds while this process's job has not yet planned and no active
     pointer says an earlier build covered the vault: on a fresh or imported vault
     the sidecar holds nothing, and the build has not begun. Read in constant time
@@ -318,7 +321,9 @@ def coverage_unchecked(vault_root: Path) -> bool:
 
     try:
         if vectors.in_store_mode(vault_root):
-            return vectors.first_pass_due(vault_root)
+            with _LOCK:  # the job's pass over the files outside the store ends the state "starting"
+                starting = (_STATUS.get(_key(vault_root)) or {}).get("state") == "starting"
+            return starting or vectors.coverage_due(vault_root)
     except Exception:  # noqa: BLE001 - an unknown mode proves no coverage; the lane withholds and logs it
         return True
     with _LOCK:
@@ -370,8 +375,12 @@ def _pass(
     plan_: MigrationPlan,
     *,
     should_stop: Callable[[], bool],
+    skip: Callable[[str], bool] = lambda _rel: False,
 ) -> tuple[bool, int]:
-    """One pass over the vault into the new sidecar: `(finished, paths encoded)`."""
+    """One pass over the vault into the new sidecar: `(finished, paths encoded)`.
+
+    A page that `skip` names is another writer's: the pass neither encodes it nor removes its rows.
+    """
     from . import access, embeddings, semantic_index
     from . import find as find_module
     from .embedding_index import expected_parent_state
@@ -465,6 +474,8 @@ def _pass(
         if not index_paths.is_embeddable_path(md):
             continue
         files_walked += 1
+        if skip(md.relative_to(vault_root).as_posix()):
+            continue
         page = find_module._CACHE.get(md, vault_root)
         if page is None or not access.is_indexable(vault_root, page.rel_path):
             continue
@@ -501,7 +512,8 @@ def _pass(
         _note_progress(vault_root, 0, 0.0, done=settled)
 
     for rel in sorted({rel for rel in stored if rel not in seen} | {rel for rel in stored_units if rel not in units_seen}):
-        shadow.delete_file(rel)
+        if not skip(rel):
+            shadow.delete_file(rel)
     return True, encoded_paths
 
 
@@ -708,8 +720,18 @@ def run(vault_root: Path, stop: threading.Event) -> str:
     plan_ = plan(vault_root)
     if plan_ is None:
         active = embeddings.get_embedding_index(vault_root)
-        # In store mode the serving sidecar's own cursor names every write it lacks, and the drain embeds those.
-        if active.identity is not None and _retirable(vault_root) and not _store_drain_builds(vault_root):
+        if _store_drain_builds(vault_root):
+            # The drain embeds the pages that the store owns, and its cursor names each write that the sidecar
+            # lacks. Files outside the store have no other builder.
+            from .vault_store import vectors
+
+            finished, _encoded = _pass(
+                vault_root, MigrationPlan(active.identity, active.identity, active.path),
+                should_stop=stop.is_set, skip=vectors.owned,
+            )
+            if not finished:
+                return "paused"
+        elif active.identity is not None and _retirable(vault_root):
             # A write can land in the old sidecar after the cutover's last
             # catch-up pass; if the process died between the pointer swap and
             # the pass after it, only the old sidecar holds it. One pass over

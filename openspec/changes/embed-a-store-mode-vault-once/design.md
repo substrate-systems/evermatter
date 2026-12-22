@@ -2,15 +2,20 @@
 
 The drain and the recall job predate each other's rules. The job asks whether the serving sidecar covers the vault and whether an active pointer names it. In store mode the drain never publishes a pointer, so the job builds again even after the drain has finished.
 
+The drain reads the store, so it never sees an eligible file that the store does not own: a collection's manifest, a note in a dot-folder, or a note outside the managed root when the index covers the whole vault.
+
 ## Decisions
 
-**The drain builds, the job does not.** The drain reads the bytes that the store holds and stamps each page with them, and recall serves only stamped pages. A sidecar that the job built has no stamps, so the drain would compare and stamp it again. The alternative, in which the job builds and the drain waits, needs a second writer of stamps.
+**The drain embeds stored pages.** It reads the bytes that the store holds and stamps each page with them, and recall serves only stamped pages. A sidecar that the job built has no stamps, so the drain would compare and stamp it again. The alternative, in which the job builds and the drain waits, needs a second writer of stamps.
 
-**The mark comes from the drain's cursor.** The cursor moves only when a whole first pass ends. "No cursor that the audit trail can follow" therefore means "not every page has been compared", and two indexed reads answer it. Pages that fail to encode stay owed after the pass and are withheld one by one, as before.
+**The job embeds the rest, into the same sidecar.** It walks the files at each start, skips by path each one that the store owns, and removes only rows of files that are gone and are not the store's. A change to such a file while the service runs is handled as before this change, and the next start embeds it at the latest.
 
-**No healing pass before the old sidecar goes.** After a migration from another model, the job runs one pass for writes that landed between the cutover and a stop. In store mode the serving sidecar's own cursor names those writes, and the drain embeds them.
+**The mark needs both builders.** The drain's cursor moves only when a whole first pass ends, so no usable cursor means that the pass is due. The job's state covers its own files. Both are constant-time reads.
+
+**A backlog keeps the mark, a few failing pages do not.** A page whose encode fails is owed, and the cursor moves past it. If the encoder fails for much of the vault, the pass ends with most pages missing, so the mark must stay. One damaged page must not mark every answer for good. The limit is what one retry turn takes.
 
 ## Risks
 
-- A change of mode now marks recall as warming while the drain compares every page. Those pages were already withheld, so the mark reports what was true before.
-- A half-built sidecar from an earlier version stays on disk until a pointer is published. Doctor reports it as left over.
+- The mark now also shows while the drain compares every page after a change of mode. Those pages were already withheld, so it reports what was true before.
+- In quiet mode the drain defers its work. Nothing is embedded then, and the mark stays until the owner ends quiet mode.
+- A half-built sidecar from an earlier version stays on disk until a pointer is published.

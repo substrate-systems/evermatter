@@ -498,7 +498,7 @@ def test_the_remigrated_store_row_shows_the_excused_rows_on_every_verdict(change
     [
         ({"left": [], "unresolved": []}, "pass", "1 queued scope rows settled"),
         ({"left": ["a.md"], "unresolved": []}, "fail", "1 pages still wait"),
-        ({"left": [], "unresolved": ["a.md"]}, "fail", "1 queued pages hold no resolved one"),
+        ({"left": [], "unresolved": ["a.md"]}, "incomplete", "1 queued pages left the queue without a resolved"),
         (None, "incomplete", "not checked after serving"),
     ],
 )

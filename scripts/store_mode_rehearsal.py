@@ -3070,7 +3070,8 @@ def remigrated_store_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
 
     The migration queues each page whose sensitivity moved, for the service to derive its scope row
     again. A queued page is work and no derived row, so it is judged after the last serve: the queue
-    must hold none of those pages and each page that was in it must hold a resolved row.
+    must hold none of those pages. A page that left it without a resolved row makes the row incomplete:
+    the service writes none for a page that it cannot place, and only a reader can tell that from a fault.
     """
     checked = report.get("after_migrate")
     if checked is None:
@@ -3092,15 +3093,17 @@ def remigrated_store_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
     if checked["integrity"] != "ok":
         found.append("the integrity check failed")
     settled = report.get("scope_queue_after_serving")
-    if settled is not None and (settled["left"] or settled["unresolved"]):
-        found.append(
-            f"after serving, {len(settled['left'])} pages still wait for a scope row and "
-            f"{len(settled['unresolved'])} queued pages hold no resolved one"
-        )
+    if settled is not None and settled["left"]:
+        found.append(f"after serving, {len(settled['left'])} pages still wait for a scope row")
     if found:
         return "fail", "; ".join([*found, excused])
     if checked["scope_rows_queued"] and settled is None:
         return "incomplete", "the scope rows queued by the migration were not checked after serving"
+    if settled is not None and settled["unresolved"]:
+        return "incomplete", (
+            f"{len(settled['unresolved'])} queued pages left the queue without a resolved scope row: read them, "
+            "because the service writes none for some pages by design"
+        )
     return "pass", f"{excused}; {len(checked['scope_rows_queued'])} queued scope rows settled in service"
 
 
