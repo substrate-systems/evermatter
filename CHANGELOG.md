@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.256.0](https://github.com/substrate-systems/evermatter/compare/v0.255.2...v0.256.0) (2026-12-22)
+
+
+### Features
+
+* **cloud:** one approval per platform upgrade, with a card, a plan and an attended run ([#4361](https://github.com/substrate-systems/evermatter/issues/4361)) ([753a2f8](https://github.com/substrate-systems/evermatter/commit/753a2f837263c51ebdaa2a958f9437e9b1513318))
+* **connected-sources:** refresh listening history on a schedule ([#4325](https://github.com/substrate-systems/evermatter/issues/4325)) ([0afcd21](https://github.com/substrate-systems/evermatter/commit/0afcd21a4d699a527f82bec686a176c4534827f6))
+
+
+### Bug Fixes
+
+* **cloud:** stop treating a dev-only cellctl lock change as a platform input ([#4366](https://github.com/substrate-systems/evermatter/issues/4366)) ([57fa61e](https://github.com/substrate-systems/evermatter/commit/57fa61e3f15a56d70b84034791a20269a240e95e))
+* **graph:** rebuild a graph whose sidecar is missing, and alarm on a stuck sync ([#4370](https://github.com/substrate-systems/evermatter/issues/4370)) ([a615bf8](https://github.com/substrate-systems/evermatter/commit/a615bf83ed6e8a6d5ab926cb65b0787f5b1f02ec))
+* **hooks:** checkpoint hooks keep session context and offer a ready declaration ([#4353](https://github.com/substrate-systems/evermatter/issues/4353)) ([32cc5e9](https://github.com/substrate-systems/evermatter/commit/32cc5e97b99acd490d19699dbf67ed1075a7ced8))
+* **hooks:** offer restore checkpoints only where they bound reads, and close task 6.26 ([#4368](https://github.com/substrate-systems/evermatter/issues/4368)) ([6bade38](https://github.com/substrate-systems/evermatter/commit/6bade38f9ad981d9ca9eda37093a5cbef81b2d16))
+* **import:** a stopped job's status shows no activity, even before its timings are dropped ([#4367](https://github.com/substrate-systems/evermatter/issues/4367)) ([1067e31](https://github.com/substrate-systems/evermatter/commit/1067e31981f480a819a86de387ac9293b48b33fc))
+* **intake:** refuse at the call what the replay refuses, with the direct call's next step ([#4349](https://github.com/substrate-systems/evermatter/issues/4349)) ([8b6ff69](https://github.com/substrate-systems/evermatter/commit/8b6ff6913d80dd26e1b5d577c3a3fb34d71d4687))
+* **records:** suggest a collection only by its declaration, and show a row's age and id in more replies ([#4358](https://github.com/substrate-systems/evermatter/issues/4358)) ([cd56b80](https://github.com/substrate-systems/evermatter/commit/cd56b8005d427a0922000a1f7be70951eda0368c))
+
+
+### Performance
+
+* **working-set:** background warm-ups and matrix catch-ups do less, and slow-call samples name short-lived threads ([#4365](https://github.com/substrate-systems/evermatter/issues/4365)) ([5d0bde9](https://github.com/substrate-systems/evermatter/commit/5d0bde90d1408cd74abef98329df12f311eae713))
+
 ## [0.255.2](https://github.com/substrate-systems/evermatter/compare/v0.255.1...v0.255.2) (2026-12-21)
 
 
