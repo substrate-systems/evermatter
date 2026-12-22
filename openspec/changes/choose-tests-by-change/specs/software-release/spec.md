@@ -32,6 +32,18 @@ The likely-tests job SHALL start no test after a fixed time limit that leaves th
 - **WHEN** the time limit passes while chosen tests still wait to start
 - **THEN** the job skips them, and passes when no test that ran has failed
 
+### Requirement: CI keeps the measured test times
+
+A Full run on `main` SHALL publish the merged times of its test jobs as one artifact, also when a test failed. No commit SHALL carry a measured test time. No shard SHALL split its tests by recorded times. A reader SHALL take the times only from a run on `main` whose head repository is this one.
+
+#### Scenario: The times cannot be fetched
+- **WHEN** a CI run finds no published times
+- **THEN** each test still runs in exactly one shard, and the likely-tests job charges every test as one without a recorded time
+
+#### Scenario: A shard of the Full run did not finish
+- **WHEN** a Full run on `main` publishes times without those of one shard
+- **THEN** the tests of that shard keep their last known times
+
 ### Requirement: A likely test may rerun once on a pull request
 
 The likely-tests job SHALL rerun a failed test once, on the first run attempt only. A test that passed only on its rerun SHALL also pass alone in a new process, or the job SHALL fail. A test that the pull request adds or changes SHALL NOT rerun.

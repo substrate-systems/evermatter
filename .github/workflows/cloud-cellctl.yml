@@ -398,7 +398,7 @@ jobs:
           uv run --frozen python -m pytest -q -s -rs -p no:cacheprovider \
             --junitxml="${RUNNER_TEMP}/live-k3s.xml" \
             --splits="$SUITE_SHARDS" --group="$SUITE_SHARD" \
-            --splitting-algorithm=least_duration --durations-path=.test_durations.json \
+            --splitting-algorithm=least_duration \
             -k "$selection" tests/test_k3s_integration.py \
             | tee "${RUNNER_TEMP}/live-k3s.txt"
           if grep -q '^SKIPPED \[' "${RUNNER_TEMP}/live-k3s.txt"; then

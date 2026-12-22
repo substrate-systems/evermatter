@@ -55,7 +55,7 @@ DOCS_MARKER = "reads_repository_docs"
 #: `$GITHUB_OUTPUT` or `$GITHUB_ENV`.
 _TEST_MODULE = re.compile(r"tests/(?:[A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+\.py")
 
-#: pytest-split's measured test durations, the same file the core shards split by.
+#: Recorded test times. They size the changed-test groups; no shard splits by them.
 _DURATIONS = Path(".test_durations.json")
 #: The modules that the harness tier runs; every other changed module is core.
 _HARNESS_MODULES = Path("tests/harness_modules.txt")
