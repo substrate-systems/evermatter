@@ -116,6 +116,15 @@ def test_a_doubtful_case_is_counted_again_until_it_clears_or_the_recounts_end(
     assert bool(_failures(report)) is fails
 
 
+def test_a_base_without_a_settled_count_is_counted_again_and_never_passes_in_silence() -> None:
+    """The comparison with the base falls away for such a case, so more work could pass unseen."""
+    report = _report(base=(1000, None), head=(1000, 1040))
+    assert judge.doubtful(report) == [CASE]
+    verdict = judge.judge(report, "", TODAY)
+    assert not verdict.failures
+    assert any("no settled count on the large vault" in note for note in verdict.notes)
+
+
 @pytest.mark.reads_repository_docs
 def test_the_list_of_commands_without_a_case_comes_from_the_scope_table_and_the_contract() -> None:
     """A command that only one of the two sources names must not drop out, and a read case must not cover a write."""

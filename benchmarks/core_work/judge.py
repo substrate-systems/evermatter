@@ -97,6 +97,8 @@ def judge_case(case: str, base: Mapping[str, Any] | None, head: Mapping[str, Any
             continue
         if old is not None and count > old[size]:
             fail(f"{case}: {count} steps on the {size} vault, over its ceiling of {old[size]}. {_ask(case, proposed)}")
+        if before is None and base is not None and not queue:
+            verdict.notes.append(f"{case}: the base has no settled count on the {size} vault, so only the limits of the case were checked.")
         if queue or before is None or approved:
             continue
         rise = count / before
@@ -150,11 +152,12 @@ def judge(report: Mapping[str, Any], body: str | None, today: date) -> Verdict:
 
 
 def doubtful(report: Mapping[str, Any]) -> list[str]:
-    """The cases that would fail or need a reason. The gate counts them once more before it says so."""
+    """The cases that would fail, need a reason or have no settled count. The gate counts them again before it says so."""
     base, head = report.get("base") or {}, report["head"]
     old, new = report["ceilings"]["base"], report["ceilings"]["head"]
     return [case for case in sorted(head)
-            if judge_case(case, base.get(case), head[case], old.get(case), old.get(case) or new.get(case), False, None, not base).failures]
+            if any(_count(arm[case], size) is None for arm in (base, head) if case in arm for size in SIZES)
+            or judge_case(case, base.get(case), head[case], old.get(case), old.get(case) or new.get(case), False, None, not base).failures]
 
 
 def lower(first: Mapping[str, Any] | None, second: Mapping[str, Any] | None) -> Mapping[str, Any] | None:

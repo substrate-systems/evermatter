@@ -2,11 +2,12 @@ The first switch of `move-the-evermatter-core-to-rust` waits for sections 1 to 3
 
 ## 1. Work counts in pull requests
 
-- [ ] 1.1 Count one read and one search case with Callgrind and with the `sys.monitoring` pair of D2, for Python and for the engine. Use both vault sizes, ten runs each, on two hosted runners. The small vault has 500 pages and the larger one 2,000.
+- [x] 1.1 Count one read and one search case with Callgrind and with the `sys.monitoring` pair of D2, for Python and for the engine. Use both vault sizes, ten runs each, on two hosted runners. The small vault has 500 pages and the larger one 2,000.
   - Proof: the report shows the spread, the runner-minutes, whether an added full table scan passes D1's limits, and whether the counted reply equals the normal one. It names the choice by D2's limits.
+  - Result: Callgrind for the engine. Python under Callgrind misses both limits, so Python uses `sys.monitoring` and the query plans.
 - [ ] 1.2 Add the check with its ceilings, and the CI job, for the scoreboard's read cases. The queue run checks ceilings and growth only.
   - Proof: four branches fail for the stated reason: a read that visits every page, an indexed query turned into a scan, a raised ceiling with a reason and no approval, and a timed poll added to a bound case. A comment-only branch and a branch with one added function call pass.
-- [ ] 1.3 List each sub-second command without a case, from the scope table.
+- [x] 1.3 List each sub-second command without a case, from the scope table. Each run of the check prints the list, and a longer list fails.
 - [ ] 1.4 Add the rule to `AGENTS.md` in the pull request that makes the check required.
 
 ## 2. The installed judge
