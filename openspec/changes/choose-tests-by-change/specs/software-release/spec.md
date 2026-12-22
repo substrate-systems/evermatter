@@ -2,7 +2,7 @@
 
 ### Requirement: A pull request that changes the product runs its likely tests
 
-For a pull request that changes a file under `src/`, CI SHALL run one more core job, on the supported floor Python, that runs the core tests which the change is most likely to break, within a fixed budget of recorded test seconds. The job SHALL run no test module that another job of the pull request runs, and SHALL keep real disk syncs. It is not a core shard, and the merge queue, pushes to main and the Full tier SHALL keep every shard.
+For a pull request that changes a file under `src/`, CI SHALL run one more core job, on the supported floor Python, that runs the core tests which the change is most likely to break, within a fixed budget of recorded test seconds. It is not a core shard, and the merge queue, pushes to main and the Full tier SHALL keep every shard.
 
 #### Scenario: A change breaks a test in another module
 - **WHEN** a pull request changes a file under `src/` and breaks a chosen test in a module that it does not change
@@ -11,6 +11,18 @@ For a pull request that changes a file under `src/`, CI SHALL run one more core 
 #### Scenario: A pull request changes nothing under src
 - **WHEN** a pull request changes only tests, documents, scripts or workflows
 - **THEN** no likely-tests job runs
+
+### Requirement: The likely-tests job leaves out what the other test jobs run
+
+The likely-tests job SHALL run no module that the pull request changes, no guard module, no harness module and no module that a serial timing job owns. It SHALL keep real disk syncs. A module that also runs in a job with another purpose, such as the Windows job, MAY run in both.
+
+#### Scenario: A likely module is a guard module
+- **WHEN** the change is tied to a guard module
+- **THEN** the likely-tests job leaves it out, because the changed-tests jobs run it
+
+#### Scenario: The choice is empty
+- **WHEN** no core test outside those modules is tied to the change
+- **THEN** the job runs no test and passes
 
 ### Requirement: A likely test may rerun once on a pull request
 

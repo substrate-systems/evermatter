@@ -222,6 +222,14 @@ def test_the_ci_job_leaves_out_what_other_jobs_run(monkeypatch):
     assert list(test_change.ci_choice("base", ["tests/test_own.py"], ["tests/test_guard.py"])) == ["tests/test_free.py"]
 
 
+def test_an_empty_ci_choice_never_opens_the_whole_tier(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(test_change, "likely_modules", lambda base, changed: [])
+    assert test_change.main(["--base", "HEAD", "--ci", str(tmp_path / "choice.json")]) == 0
+    environment = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    named = environment["EXOMEM_CHANGED_TESTS"].split()
+    assert named and not [name for name in named if (test_change.ROOT / name).exists()]
+
+
 def test_the_test_step_reads_the_choice_that_the_ci_job_writes(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(test_change, "likely_modules", lambda base, changed: ["tests/test_near.py"])
     choice = tmp_path / "choice.json"

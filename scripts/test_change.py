@@ -327,7 +327,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.ci:
             limits = ci_choice(base, changed, guard_modules())
             write_choice(args.ci, limits)
-            print(f"{_CHOICE_ENV}={args.ci}\nEXOMEM_CHANGED_TESTS={' '.join(limits)}\nPYTHONPATH={ROOT / 'scripts'}")
+            # An empty list would collect the whole tier; a name that no module has collects nothing.
+            modules = " ".join(limits) or "none"
+            print(f"{_CHOICE_ENV}={args.ci}\nEXOMEM_CHANGED_TESTS={modules}\nPYTHONPATH={ROOT / 'scripts'}")
             return 0
         limits = plan(likely_modules(base, changed), changed, guard_modules(), recorded_seconds(), budget)
         if any(path.startswith((TUI_TESTS, "src/evermatter/tui/")) for path in changed):

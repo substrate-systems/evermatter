@@ -41,11 +41,15 @@ Alternatives:
 
 ## The pull request job
 
-The job makes the same choice with a fixed budget, inside the job, so the scope job stays short and a rerun of the job chooses the same tests. It leaves out every module that another job of the pull request runs, so it repeats no work.
+**Why.** A pull request runs its own tests and the guard modules. A test elsewhere that it breaks fails first in the merge queue, after every shard has run, and takes the other pull requests of the batch out with it. A replay of the choice against past failed batches found a large part of those failures, at a small part of the runner time that the batches cost. The replay is an upper bound, because it counts a flaky test as found.
+
+**What.** The job makes the same choice with a fixed budget, inside the job, so the scope job stays short and a rerun of the job chooses the same tests. It leaves out the changed modules, the guard modules, the harness modules and the modules of the serial timing jobs, which other jobs of the pull request run. A few chosen modules also run in jobs with another purpose, such as the Windows job and the end-to-end jobs. The overlap stays, because leaving those modules out would lose their run on Linux.
+
+An empty choice runs no test and passes.
 
 It uses the shards' rerun flags and their fresh-process check. A pull request should not fail on a flaky test that it did not write, and a failure that repeats still blocks it.
 
-A miss costs what it costs today: the queue finds it. A wrong block costs one rerun of one job.
+**What an error costs.** A miss costs what it costs today: the queue finds it. A flaky test that fails twice costs a rerun of the job. A test that is already broken on main, or that depends on what runs beside it, fails on every attempt, because a rerun keeps the same merge commit and the same choice. The pull request then waits for the fix on main and a new run. The queue would have stopped it for the same broken test, but not always for an order-sensitive one.
 
 ## Undo
 
