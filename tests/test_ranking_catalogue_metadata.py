@@ -150,6 +150,12 @@ def test_public_recall_work_does_not_scale_with_unrelated_pages(
                 # The Source pages here are a backlog: the first call builds their due-state
                 # projection and the second reuses it, so the measured call is the third.
                 invoke()
+                # The first call finds the index behind and queues its build; a measured call
+                # that overtakes that build reads the index's stamp once more.
+                building = working_set_runtime._BUILDS.get(root.absolute())
+                if building is not None:
+                    building.join(timeout=120)
+                    assert not building.is_alive(), "the background build did not end"
                 working_set_runtime.reset_caches_for_tests(packets_only=True)
                 if pending_write:
                     from test_pending_recall_delta import _publish_change
