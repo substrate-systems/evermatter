@@ -22,7 +22,9 @@ test that reads these paths without the marker.
 `changed_tests` names the test modules that the pull request runs: those it adds
 or changes, plus the guard modules unless it is docs-only. Each changed-tests
 entry runs enough groups that each carries at most `_GROUP_SECONDS` of measured
-test time.
+test time. A pull request that changes `src/` also gets one likely-tests entry,
+shard 0 of the core matrix: `scripts/test_change.py --ci` picks its tests inside
+the job, from the other core modules that the change is most likely to break.
 
 Run from a merge checkout with at least two commits of history, naming what
 the calling job leaves out on a docs-only change. It writes `docs_only`,
@@ -53,19 +55,21 @@ DOCS_MARKER = "reads_repository_docs"
 #: `$GITHUB_OUTPUT` or `$GITHUB_ENV`.
 _TEST_MODULE = re.compile(r"tests/(?:[A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+\.py")
 
-#: pytest-split's measured test durations, the same file the core shards split by.
+#: Recorded test times. They size the changed-test groups; no shard splits by them.
 _DURATIONS = Path(".test_durations.json")
 #: The modules that the harness tier runs; every other changed module is core.
 _HARNESS_MODULES = Path("tests/harness_modules.txt")
 #: The modules that guard a repository-wide invariant, which a change elsewhere can break.
 #: A pull request that is not docs-only runs them whatever else it changes.
 _GUARD_MODULES = Path("tests/pr_guard_modules.txt")
-#: The measured test time one changed-tests group may carry. `--dist loadfile`
+#: The recorded test time that sizes one changed-tests group; the jobs then split by the number of tests. `--dist loadfile`
 #: can run one module's share on a single worker, so this stays below the core
 #: job's `--session-timeout` (1400 s) with room for one 180 s test and new tests.
 #: The harness tier caps a worker at 1320 s, which holds while no single harness
 #: module's measured share exceeds it; the full harness shards enforce the same bound.
 _GROUP_SECONDS = 1000
+#: The core-tests steps know the likely-tests entry by its shard, which no other entry uses.
+_LIKELY_TESTS = {"shard": 0, "splits": 1, "selection": "likely tests"}
 
 #: Repository layout, not vocabulary: these trees hold prose and specifications,
 #: and the package build never includes them (pyproject wheel and sdist inputs).
@@ -212,7 +216,8 @@ def job_matrices(
             )
         ]
 
-    return entries(core, runtimes, core_shards), entries(harness, floor, harness_shards)
+    likely = [{"python-version": python, **_LIKELY_TESTS} for python in floor if any(p.startswith("src/") for p in paths)]
+    return entries(core, runtimes, core_shards) + likely, entries(harness, floor, harness_shards)
 
 
 def main(omitted: str) -> int:

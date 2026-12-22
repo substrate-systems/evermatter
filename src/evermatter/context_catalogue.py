@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import heapq
 import json
 import logging
 import secrets
@@ -46,6 +47,7 @@ from . import (
     note_types,
     page_fields,
     recap_folder,
+    request_budget,
     reserved_paths,
     sidecar_store,
     source_taxonomy,
@@ -108,6 +110,10 @@ SQL_VARIABLE_CHUNK = 500
 
 #: Rows a whole-table read of a background fold takes between two yields to a request in flight.
 READ_BATCH_ROWS = 500
+
+#: Entries `entries_sharing` loads at a time. A reader that stops at its own cap or budget leaves the rest of the subject
+#: unloaded, so a subject larger than the cap costs the cap and one chunk, not the subject.
+SHARING_CHUNK = 64
 
 #: Most pages an inline update folds before leaving the rest to the background
 #: pass. A resource bound: a request thread folds a burst, not a vault.
@@ -630,6 +636,38 @@ class ContextCatalogue:
         return {str(row[0]) for row in _selected(
             conn, "SELECT e.path FROM declared_topics_raw t JOIN entries e ON e.entry_id = t.entry_id", "t.raw", values,
         )}
+
+    def entries_sharing(
+        self, accepts: Callable[[str], bool], *, projects: Iterable[str] = (), reached: Iterable[tuple[str, str]] = (),
+    ) -> Iterator[Entry] | None:
+        """The entries that declare a topic `accepts` takes, name one of `projects`, or are filed by a carrier in `reached`.
+
+        They come newest first (by `activity`), `SHARING_CHUNK` loaded at a time as the caller takes them, so a caller
+        that stops early never loads the rest of the subject. `reached` holds `(kind, match)` pairs as `reached_ids`
+        takes them. Each read uses an index (`raw`, `project_key`, `tag`) and the order comes from SQLite, so a lookup
+        costs its matches and not the catalogue. Every loop checks the request's budget. A relation to a page that joins
+        a topic, and a home, file nothing here. None when the catalogue is unreadable.
+        """
+        conn = self._connect()
+        if conn is None:
+            return None
+        values = []
+        for index, row in enumerate(conn.execute("SELECT DISTINCT raw FROM declared_topics_raw")):
+            # `accepts` resolves each spelling, so a vault with many distinct topics ends soon after its deadline.
+            if index % request_budget.CHECKPOINT_EVERY == 0:
+                request_budget.checkpoint()
+            if accepts(str(row[0])):
+                values.append(str(row[0]))
+        streams = [
+            *_newest(conn, "declared_topics_raw", "raw", values),
+            *_newest(conn, "entry_projects", "project_key", list(projects)),
+        ]
+        carried: list[str] = []
+        for kind, match in reached:
+            request_budget.checkpoint()
+            carried.extend(self.reached_ids(kind, match))
+        streams.extend(_newest(conn, None, "entry_id", carried))
+        return _loaded_newest_first(conn, heapq.merge(*streams, key=lambda row: row[0], reverse=True))
 
     def reached_ids(self, kind: str, match: str) -> list[str]:
         """The ids of the entries one carrier reaches: a project key, a folder (by `folder_reaches`) or a tag form."""
@@ -1738,6 +1776,49 @@ def _stored(conn: sqlite3.Connection, ids: list[str] | None = None, *, yielding:
     return [_Stored(*row) for row in _selected(conn, sql, "entry_id", ids, yielding=yielding)]
 
 
+def _newest(conn: sqlite3.Connection, table: str | None, column: str, keys: list[str]) -> list[Iterator[tuple[str, str]]]:
+    """One cursor per chunk of `keys`: the `(activity, entry_id)` of the entries that `table` files under them, newest first.
+
+    A `table` of None names the entries themselves, by `column` (`entry_id`). SQLite orders each chunk, and Python
+    takes only the rows a reader asks for.
+    """
+    cursors: list[Iterator[tuple[str, str]]] = []
+    for start in range(0, len(keys), SQL_VARIABLE_CHUNK):
+        chunk = keys[start : start + SQL_VARIABLE_CHUNK]
+        marks = ", ".join("?" * len(chunk))
+        if table is None:
+            sql = f"SELECT activity, entry_id FROM entries WHERE {column} IN ({marks}) ORDER BY activity DESC, entry_id"
+        else:
+            sql = (
+                f"SELECT e.activity, e.entry_id FROM {table} t JOIN entries e ON e.entry_id = t.entry_id "
+                f"WHERE t.{column} IN ({marks}) ORDER BY e.activity DESC, e.entry_id"
+            )
+        cursors.append(iter(conn.execute(sql, chunk)))
+    return cursors
+
+
+def _loaded_newest_first(conn: sqlite3.Connection, rows: Iterable[tuple[str, str]]) -> Iterator[Entry]:
+    """The entries of `rows`, newest first and each once, loaded `SHARING_CHUNK` at a time."""
+    seen: set[str] = set()
+    chunk: list[str] = []
+    for _activity, entry_id in rows:
+        if entry_id in seen:
+            continue
+        seen.add(entry_id)
+        chunk.append(entry_id)
+        if len(chunk) == SHARING_CHUNK:
+            yield from _loaded_chunk(conn, chunk)
+            chunk = []
+    if chunk:
+        yield from _loaded_chunk(conn, chunk)
+
+
+def _loaded_chunk(conn: sqlite3.Connection, ids: list[str]) -> list[Entry]:
+    request_budget.checkpoint()
+    # `_load` returns its entries by id; the chunk keeps the order of the read that named them.
+    return sorted(_load(conn, ids=ids), key=lambda entry: entry.activity, reverse=True)
+
+
 def _selected(
     conn: sqlite3.Connection, sql: str, column: str, keys: list[str] | None, *, yielding: bool = False,
     where: str = "", order_by: tuple[str, ...] = (),
@@ -2324,6 +2405,82 @@ def skill_rows_unconfirmed(vault_root: Path) -> bool:
     if marked and _managed():
         _schedule(Path(vault_root), "", "skill_rows_behind")
     return marked
+
+
+def unfolded(vault_root: Path, catalogue: ContextCatalogue) -> frozenset[str] | None:
+    """Every page whose stored row may be behind the vault, or None when they cannot be named. It folds nothing.
+
+    For a reader that must say when its rows do not cover the vault and cannot wait for a fold. The names are the
+    pending pages and what moved since this process's last fold. When they cannot be named, a managed runtime gets the
+    whole fold that makes the next answer possible.
+    """
+    root = Path(vault_root)
+    moved = _moved_since_fold(root)
+    if moved is None:
+        if _managed():
+            _schedule(root, "", "unfolded_not_named")
+        return None
+    return moved | catalogue.pending().keys()
+
+
+def _moved_since_fold(root: Path) -> frozenset[str] | None:
+    """The pages that the store's change log, or the file events, name after the last fold; None when neither can."""
+    key = root.absolute()
+    if find_corpus.store_serves(root):
+        from .collection_store import connection
+        from .vault_store import read
+
+        since = _STORE_POINTS.get(key)
+        if since is None:
+            return None
+        try:
+            with read.snapshot(root) as view:
+                named = view.pages_changed_since(since[0]) if _store_basis(root, view) == since[1] else None
+        except (connection.CollectionStoreError, sqlite3.Error):
+            log.debug("context catalogue could not read the store's change log", exc_info=True)
+            return None
+        return None if named is None else named[1]
+    checkpoint = _CHECKPOINTS.get(key)
+    if checkpoint is None or not _kb_delta_bridges(root):
+        return None
+    delta = freshness.delta_since(root, "kb", checkpoint)
+    if not delta.complete:
+        return None
+    return frozenset(
+        Path(path).relative_to(root).as_posix() if Path(path).is_absolute() else Path(path).as_posix()
+        for path in (*delta.changed, *delta.deleted)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Declared:
+    """What one page declares about its subject, read from the page itself as the fold reads it."""
+
+    path: str
+    ref: str | None
+    topics: tuple[str, ...]
+    projects: frozenset[str]
+    tags: tuple[str, ...]
+
+    def reached_by(self, kind: str, match: str) -> bool:
+        """Whether a carrier reaches the page, by the rules of `ContextCatalogue.reached_ids`."""
+        if kind == topic_carriers.KIND_PROJECT:
+            return match in self.projects
+        if kind == topic_carriers.KIND_TAG:
+            return match in self.tags
+        return folder_reaches(topic_carriers.fold_folder(match), self.path)
+
+
+def declared(vault_root: Path, path: str) -> Declared | None:
+    """The subject declarations of a page that is not folded yet; None when no page is there now."""
+    page = _read_page(Path(vault_root) / path, Path(vault_root))
+    if page is None:
+        return None
+    frontmatter = page.frontmatter if isinstance(page.frontmatter, dict) else {}
+    return Declared(
+        path, working_set_index._page_ref(frontmatter),  # noqa: SLF001 - activation's page-ref rule
+        _sorted_values(frontmatter.get("topics")), page_projects(frontmatter), page_tags(frontmatter),
+    )
 
 
 def reset_behind_for_tests() -> None:

@@ -261,6 +261,9 @@ class PublicSurface:
                     raise wire_refusal.refusal(
                         name, error, tool=tool, tools=self.tools, note_type=body.get("type"),
                     ) from None
+                if blank := _blank_required_title(tool, wire):
+                    selected = _selected_call(tool, wire, commands, translate=True)
+                    raise _blank_title_refusal(name, tool, blank)
                 try:
                     command_name, leaf = tool.translate(wire, _CONTEXT)
                 except Refusal as refusal:
@@ -520,6 +523,31 @@ class PublicSurface:
 
 def _ops_of(command: str):
     return operation_entries.register_operations(command)
+
+
+#: The one required text field of a typed save whose blank value the writers refuse after the call is kept
+#: (`INVALID_NOTE`, `INVALID_SOURCE`). A blank value says no more than an absent one, so it is refused the same way.
+_TITLE = "title"
+
+
+def _blank_required_title(tool: WireTool, wire: Mapping[str, Any]) -> list[str]:
+    """`[title]` when the tool requires a `title` and the call sent it empty or whitespace only."""
+    field = tool.model.model_fields.get(_TITLE)
+    value = wire.get(_TITLE)
+    return [_TITLE] if field is not None and field.is_required() and isinstance(value, str) and not value.strip() else []
+
+
+def _blank_title_refusal(name: str, tool: WireTool, blank: list[str]) -> Any:
+    """`MISSING_ARGUMENT` naming each blank required field, as the refusal of an absent one does."""
+    from .cli_ops import OpError
+
+    refusal = OpError(
+        "MISSING_ARGUMENT",
+        f"{name}: {wire_refusal.names(blank)} {'is' if len(blank) == 1 else 'are'} required, and the call sent it empty.",
+    )
+    refusal.remediation = None
+    refusal.writes = tool.effect == "write"
+    return refusal
 
 
 def _selected_call(

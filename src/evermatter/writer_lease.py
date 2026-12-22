@@ -4575,6 +4575,9 @@ class IdempotencyStore:
                 if held is not None:
                     return held
                 # One replacement: a terminal that a replacement meets again answers as unknown below.
+                from . import write_intake
+
+                write_intake.note_resend()  # the first send may have landed, so its rule may be in the reading
                 replace_unknown = True
                 continue
             if disposition == "pending":
@@ -5566,6 +5569,9 @@ class IdempotencyStore:
                 return disposition, stored
             remaining = deadline - self.monotonic()
             if remaining <= 0:
+                from . import write_intake
+
+                write_intake.note_resend()
                 raise OpError(
                     "MUTATION_ACKNOWLEDGEMENT_PENDING",
                     "an identical mutation is still executing; its commit outcome is not yet known",
@@ -11138,15 +11144,23 @@ def _busy_write_intake(
         The budget ends in the busy answer, built here while it is still current so the keeper above it keeps the
         input once (`save_answer.busy_answer`). A committed covered save closes a kept row of the same call.
         """
-        from . import save_answer
+        from . import save_answer, supersession_candidates
 
         admission = _answer_admission(command, injected, kwargs)
         scope = _answering_scope(command, injected, kwargs, admission) if save_answer.enabled() else None
+        # A save's list is read before the save runs or is queued, so it never holds the save itself and a busy-intake
+        # receipt carries it, and inside the answer budget, so the read spends its window. It is decided, filtered and
+        # receipted when taken. A preview's list is the dispatcher's, read in the preview's own request snapshot.
         if scope is None:
-            with _in_flight_listing(command, injected, kwargs):
+            with _in_flight_listing(command, injected, kwargs), supersession_candidates.serving(
+                command, injected, kwargs, _leaf_arguments(kwargs),
+            ) as extra:
                 result = _admitted(command, injected, kwargs, admission)
+                additions = extra(result)
         else:
-            with scope as budget:
+            with scope as budget, supersession_candidates.serving(
+                command, injected, kwargs, _leaf_arguments(kwargs),
+            ) as extra:
                 try:
                     result = _admitted(command, injected, kwargs, admission, budget=budget)
                 except OpError as error:
@@ -11154,10 +11168,11 @@ def _busy_write_intake(
                     if answer is None:
                         raise
                     raise answer from error
+                additions = extra(result)
         if admission is None or admission.claim_only:
             # An admitted save settles in `_admitted`, before its reply's `unsettled_writes` block is read.
             result = _settle_committed(command, injected, kwargs, admission, result, proof)
-        return result
+        return supersession_candidates.merge(result, additions)
 
     def _settle_committed(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], admission: Any,
                           result: Any, proof: _ResendCommit) -> Any:
@@ -12406,6 +12421,7 @@ def invoke_command(
     with ExitStack() as snapshot_scope, title_scope, ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
+        from . import supersession_candidates
         from .cli_ops import _AuditBudgetExhausted
         from .query_engine.runtime import current_deadline, current_queued_checkpoint
 
@@ -12532,6 +12548,8 @@ def invoke_command(
                 with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                     result = _invoke()
                 body_returned = True
+                # A save's preview reads its earlier standing choices in this request's snapshot.
+                candidates = supersession_candidates.read_preview(command.name, injected[0])
                 if detached:
                     records_proof = store_governance.records_query_release_proof(result)
                     if records_proof is None:
@@ -12560,6 +12578,9 @@ def invoke_command(
                     if retained_report is not None else nullcontext(),
                 ):
                     try:
+                        if candidates is not None:
+                            # Decided live inside the disclosure boundary, as a recall's block is in the filter below.
+                            result = candidates(result)
                         result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
                                             checkpoint=record_release_check or snapshot_check or checkpoint,
                                             reprove_aggregate=audit_checkpoint is not None)

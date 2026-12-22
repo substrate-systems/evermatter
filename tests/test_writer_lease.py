@@ -6872,13 +6872,16 @@ def test_the_same_call_after_a_kept_save_ended_unknown_commits_once_and_closes_i
 
 
 def test_a_covered_append_that_no_row_holds_runs_on_its_same_call_and_names_a_possible_second_copy(
-    vault: Path,
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Defect: with no row kept, the unknown claim held the call for good; now it runs, and the agent learns once that
     the note may hold the observation twice."""
     from test_write_intake_sweep import _save_and_die
 
-    from evermatter import write_intake_settle
+    from evermatter import write_intake, write_intake_settle
+
+    resends: list[bool] = []
+    monkeypatch.setattr(write_intake, "note_resend", lambda: resends.append(True))
 
     _save_and_die(vault, "canonical_commit_started", _OBSERVATION, tool="observe_memory")
 
@@ -6886,6 +6889,7 @@ def test_a_covered_append_that_no_row_holds_runs_on_its_same_call_and_names_a_po
 
     assert reply["user_summary"].count(write_intake_settle.SECOND_COPY[0]) == 1, reply
     assert _held_for(vault, _OBSERVATION) == 1
+    assert resends  # so its reply lists no earlier choices, which could be the first copy's own
 
 
 @pytest.mark.parametrize("later", ["within-the-window", "past-the-window", "after-the-prune"])

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -119,6 +122,19 @@ def test_short_memory_lowers_the_workers_and_not_the_choice(monkeypatch, capsys)
     assert listed[0] == listed[1]
 
 
+def test_a_rename_counts_as_both_paths(tmp_path):
+    def run(*args: str) -> None:
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "diff.renames=true")
+        subprocess.run(["git", "-C", str(tmp_path), *identity, *args], check=True, capture_output=True)
+
+    run("init", "-q")
+    (tmp_path / "old.py").write_text("value = 1\n" * 20)
+    run("add", ".")
+    run("commit", "-qm", "base")
+    run("mv", "old.py", "new.py")
+    assert test_change.changed_files("HEAD", tmp_path) == ["new.py", "old.py"]
+
+
 def test_every_way_to_edit_a_test_names_that_test(tmp_path):
     def run(*args: str) -> None:
         identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
@@ -209,3 +225,86 @@ def test_a_named_test_that_needs_the_tui_extra_is_refused_with_its_command(capsy
     with pytest.raises(SystemExit):
         test_change.main([named])
     assert test_change.TUI_COMMAND in capsys.readouterr().err
+
+
+def test_the_ci_job_leaves_out_what_other_jobs_run(monkeypatch):
+    order = ["tests/test_own.py", "tests/test_guard.py", "tests/test_timed.py", "tests/test_free.py"]
+    harness = next(line for line in (test_change.ROOT / "tests/harness_modules.txt").read_text().splitlines() if line.startswith("tests/"))
+    monkeypatch.setattr(test_change, "likely_modules", lambda base, changed: [*order, harness])
+    monkeypatch.setattr(test_change, "recorded_seconds", dict)
+    monkeypatch.setattr(test_change, "unrecorded_tests", lambda modules: {})
+    monkeypatch.setenv("EXOMEM_SERIAL_EXAMPLE_MODULE", "tests/test_timed.py")
+
+    assert list(test_change.ci_choice("base", ["tests/test_own.py"], ["tests/test_guard.py"])) == ["tests/test_free.py"]
+
+
+def test_the_ci_job_charges_a_test_without_a_time_more_than_a_local_run_does(tmp_path, monkeypatch):
+    order = [f"tests/test_new_{number}.py" for number in range(500)]
+    monkeypatch.setattr(test_change, "likely_modules", lambda base, changed: order)
+    monkeypatch.setattr(test_change, "recorded_seconds", dict)
+    monkeypatch.setattr(test_change, "unrecorded_tests", lambda modules: {
+        f"{module}::test_{number}": test_change.CI_UNRECORDED_SECONDS for module in modules for number in range(8)})
+    limits = test_change.ci_choice("base", [], [])
+    assert sum(limits.values()) <= test_change.CI_BUDGET_SECONDS + max(limits.values())
+
+    test_change.write_choice(tmp_path / "choice.json", limits, unrecorded=test_change.CI_UNRECORDED_SECONDS)
+    monkeypatch.setenv("EVERMATTER_TEST_CHOICE", str(tmp_path / "choice.json"))
+    items = [SimpleNamespace(nodeid=f"{order[0]}::test_{number}") for number in range(100)]
+    test_change.pytest_collection_modifyitems(SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None)), items)
+    assert 0 < len(items) * test_change.CI_UNRECORDED_SECONDS <= limits[order[0]]
+
+
+def test_the_ci_plan_counts_the_tests_without_a_time_in_a_partly_recorded_module(tmp_path, monkeypatch):
+    (tmp_path / "test_mixed.py").write_text(
+        "def test_known(): ...\ndef helper(): ...\nclass TestNew:\n    def test_new(self): ...\n")
+    monkeypatch.setattr(test_change, "recorded_seconds", lambda: {"test_mixed.py::test_known[case]": 0.1})
+    assert test_change.unrecorded_tests(["test_mixed.py"], root=tmp_path) == {
+        "test_mixed.py::TestNew::test_new": test_change.CI_UNRECORDED_SECONDS}
+
+
+def test_the_ci_job_skips_what_it_has_no_time_for(tmp_path):
+    (tmp_path / "test_late.py").write_text("def test_late():\n    assert False\n")
+    scripts = str(test_change.ROOT / "scripts")
+    for limit, outcome in (("0", "1 skipped"), ("600", "1 failed")):
+        summary = tmp_path / f"summary-{limit}"
+        environment = {**os.environ, "PYTHONPATH": scripts, "EVERMATTER_TEST_CHOICE_LIMIT": limit,
+                       "GITHUB_STEP_SUMMARY": str(summary)}
+        environment.pop("EVERMATTER_TEST_CHOICE", None)
+        command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "test_change", "-n", "1", "--rootdir", str(tmp_path), str(tmp_path)]
+        run = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True)
+        assert outcome in run.stdout, run.stdout + run.stderr
+        assert summary.exists() == (limit == "0")
+    assert "left 1 chosen tests" in (tmp_path / "summary-0").read_text(encoding="utf-8")
+
+
+def test_the_ci_limit_ends_the_tests_before_the_session_timeout():
+    workflow = (test_change.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    core = workflow.split("\n  core-tests:", 1)[1].split("\n  harness-tests:", 1)[0]
+    session = int(core.split("--session-timeout=", 1)[1].split()[0])
+    # The last test may run into its own timeout, and once more on its rerun.
+    assert test_change.CI_LIMIT_SECONDS + 2 * 180 < session
+
+
+def test_an_empty_ci_choice_never_opens_the_whole_tier(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(test_change, "likely_modules", lambda base, changed: [])
+    assert test_change.main(["--base", "HEAD", "--ci", str(tmp_path / "choice.json")]) == 0
+    environment = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    named = environment["EXOMEM_CHANGED_TESTS"].split()
+    assert named and not [name for name in named if (test_change.ROOT / name).exists()]
+
+
+def test_the_test_step_reads_the_choice_that_the_ci_job_writes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(test_change, "likely_modules", lambda base, changed: ["tests/test_near.py"])
+    monkeypatch.setattr(test_change, "unrecorded_tests", lambda modules: {})
+    choice = tmp_path / "choice.json"
+    assert test_change.main(["--base", "HEAD", "--ci", str(choice)]) == 0
+    environment = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    items = [SimpleNamespace(nodeid=f"{module}::test_a") for module in ("tests/test_near.py", "tests/test_far.py")]
+    config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None))
+
+    test_change.pytest_collection_modifyitems(config, items)
+
+    assert environment["EXOMEM_CHANGED_TESTS"] == "tests/test_near.py"
+    assert [item.nodeid for item in items] == ["tests/test_near.py::test_a"]
