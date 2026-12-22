@@ -1,0 +1,271 @@
+"""Run the tests that a change is most likely to break, in about two minutes.
+
+    uv run python scripts/test_change.py              # the branch against origin/main, uncommitted work included
+    uv run python scripts/test_change.py --list       # show the choice and run nothing
+    uv run python scripts/test_change.py tests/test_x.py::test_y   # run exactly these, all cases
+
+The choice starts with the changed test modules and the short tests of the guard
+modules in `tests/pr_guard_modules.txt`. Next come the modules that earlier
+commits changed together with the same source files, and those that use the rare
+names on the changed source lines. Each module gets a share of the time, and
+runs the cheapest case of each test function first.
+
+It is a fast local answer, not merge evidence: CI and the merge queue run the
+rest. The run does not wait for disk syncs (`NOSYNC_SOURCE`); CI does.
+Workers follow free memory, at most four.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections import Counter, defaultdict
+from collections.abc import Iterable
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MAX_WORKERS = 4
+#: Free memory that one worker needs before the run adds it.
+WORKER_BYTES = 2 * 1024**3
+#: The share of the budget that one module may take: a changed test module, and any other.
+CHANGED_SHARE = 0.25
+MODULE_SHARE = 0.02
+#: Guard tests up to this long always run; CI runs all of them on each pull request.
+GUARD_SECONDS = 1.0
+#: Seconds charged where `.test_durations.json` records nothing.
+UNRECORDED_SECONDS = 0.5
+UNRECORDED_MODULE_SECONDS = 3.0
+#: Recorded CI seconds that one worker gets through in a second, without disk syncs.
+CI_SECONDS_PER_SECOND = 1.25
+LOCAL_DURATIONS = "durations.json"
+#: Preloaded so that a run does not wait for the disk. A killed process still leaves its written
+#: data to the kernel, so only a power cut would differ.
+NOSYNC_SOURCE = """
+#include <fcntl.h>
+int fsync(int fd) { return fcntl(fd, F_GETFD) < 0 ? -1 : 0; }
+int fdatasync(int fd) { return fcntl(fd, F_GETFD) < 0 ? -1 : 0; }
+"""
+_CHOICE_ENV = "EVERMATTER_TEST_CHOICE"
+_TEST_MODULE = re.compile(r"tests/(?:\w+/)*test_\w+\.py")
+_WORD = re.compile(r"[A-Za-z_]\w{3,}")
+
+
+def git(*args: str, root: Path = ROOT) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), *args], capture_output=True, check=True, encoding="utf-8", errors="replace"
+    ).stdout
+
+
+def _words(text: str) -> set[str]:
+    return set(_WORD.findall(text))
+
+
+def changed_files(base: str, root: Path = ROOT) -> list[str]:
+    tracked = git("diff", "--name-only", base, root=root).splitlines()
+    return sorted({*tracked, *git("ls-files", "--others", "--exclude-standard", root=root).splitlines()})
+
+
+def rank(
+    changed: Iterable[str],
+    changed_lines: str,
+    history: Iterable[list[str]],
+    modules: dict[str, set[str]],
+) -> list[str]:
+    """Test modules, the likeliest to break first.
+
+    `history` holds the files of each earlier commit, `modules` the words of each test module.
+    """
+    source = {path for path in changed if path.startswith("src/")}
+    score: Counter[str] = Counter({module: 1000.0 for module in changed if module in modules})
+
+    together: Counter[tuple[str, str]] = Counter()
+    commits: Counter[str] = Counter()
+    for files in history:
+        tests = [path for path in files if path in modules]
+        # A commit that changes many modules says little about each of them.
+        for path in source.intersection(files) if tests else ():
+            commits[path] += 1
+            for module in tests:
+                together[path, module] += 1 / math.log2(2 + len(tests))
+    for (path, module), weight in together.items():
+        score[module] += weight / (3 + commits[path])
+
+    used_by = Counter(word for words in modules.values() for word in words)
+    names = _words(changed_lines) | {Path(path).stem for path in source}
+    names = {word for word in names if 0 < used_by[word] < 60 and ("_" in word or word != word.lower())}
+    for module, words in modules.items():
+        score[module] += 0.15 * math.sqrt(sum(1 / used_by[word] for word in names & words))
+    return [module for module, value in sorted(score.items(), key=lambda item: (-item[1], item[0])) if value > 0]
+
+
+def cheapest_first(items: Iterable[str], seconds: dict[str, float], limit: float) -> tuple[set[str], float]:
+    """The ids of one module that fit the limit, one case per function before any second case."""
+    functions: dict[str, list[tuple[float, str]]] = defaultdict(list)
+    for item in items:
+        functions[item.split("[")[0]].append((seconds.get(item, UNRECORDED_SECONDS), item))
+    cases = [(turn, *case) for group in functions.values() for turn, case in enumerate(sorted(group))]
+    chosen: set[str] = set()
+    spent = 0.0
+    for _turn, cost, item in sorted(cases):
+        if spent + cost <= limit:
+            spent += cost
+            chosen.add(item)
+    return chosen, spent
+
+
+def plan(
+    order: list[str], changed: Iterable[str], guards: Iterable[str], seconds: dict[str, float], budget: float
+) -> dict[str, float]:
+    """The seconds each module may take: changed modules first, then short guards, then rank order."""
+    recorded: dict[str, list[str]] = defaultdict(list)
+    for item in seconds:
+        recorded[item.split("::")[0]].append(item)
+    own = set(changed)
+    limits: dict[str, float] = {}
+    left = budget
+    for guard in guards:
+        short = [item for item in recorded[guard] if seconds[item] <= GUARD_SECONDS]
+        limits[guard] = cheapest_first(short, seconds, math.inf)[1]
+        left -= limits[guard]
+    for module in order:
+        if left <= 0:
+            break
+        limit = budget * (CHANGED_SHARE if module in own else MODULE_SHARE)
+        limits[module] = max(limit, limits.get(module, 0))
+        left -= cheapest_first(recorded[module], seconds, limit)[1] or UNRECORDED_MODULE_SECONDS
+    return {module: limit for module, limit in limits.items() if limit > 0}
+
+
+def pytest_collection_modifyitems(config, items) -> None:  # noqa: ANN001
+    """Loaded with `-p test_change`: keep the chosen items only."""
+    if not (raw := os.environ.get(_CHOICE_ENV)):
+        return
+    limits = json.loads(Path(raw).read_text(encoding="utf-8"))
+    seconds = recorded_seconds()
+    modules: dict[str, list[str]] = defaultdict(list)
+    for item in items:
+        modules[item.nodeid.split("::")[0]].append(item.nodeid)
+    chosen = {
+        item for module, ids in modules.items() for item in cheapest_first(ids, seconds, limits.get(module, 0))[0]
+    }
+    dropped = [item for item in items if item.nodeid not in chosen]
+    config.hook.pytest_deselected(items=dropped)
+    items[:] = [item for item in items if item.nodeid in chosen]
+
+
+def cache() -> Path:
+    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "evermatter-tests"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def recorded_seconds() -> dict[str, float]:
+    """CI's recorded times, and over them the times that earlier runs of this command measured here."""
+    seconds: dict[str, float] = {}
+    for path in (ROOT / ".test_durations.json", cache() / LOCAL_DURATIONS):
+        with contextlib.suppress(FileNotFoundError, json.JSONDecodeError):
+            seconds |= json.loads(path.read_text(encoding="utf-8"))
+    return seconds
+
+
+def likely_modules(base: str, changed: list[str]) -> list[str]:
+    # These measure time on a quiet machine, so a shared one gives them no meaning.
+    measured = (ROOT / ".github/workflows/latency-measurements.yml").read_text(encoding="utf-8")
+    skipped = set(_TEST_MODULE.findall(measured)) - set(changed)
+    modules = {
+        path: _words((ROOT / path).read_text(encoding="utf-8"))
+        for path in git("ls-files", "-co", "--exclude-standard", "tests").splitlines()
+        if _TEST_MODULE.fullmatch(path) and path not in skipped and (ROOT / path).is_file()
+    }
+    log = git("log", "--first-parent", "--no-merges", "--format=%x01", "--name-only", base, "--", "src", "tests")
+    history = [block.replace("src/exomem/", "src/evermatter/").split("\n") for block in log.split("\x01")[1:]]
+    diff = git("diff", "-U0", base, "--", "src")
+    lines = [line[1:] for line in diff.splitlines() if line[:1] in "+-" and line[:3] not in ("+++", "---")]
+    # A hunk header names the function that the lines stand in.
+    lines += re.findall(r"^@@ .*? @@(.*)", diff, re.MULTILINE)
+    lines += [(ROOT / path).read_text(encoding="utf-8") for path in changed if path.startswith("src/")
+              and path.endswith(".py") and (ROOT / path).is_file() and not git("ls-files", path)]
+    return rank(changed, "\n".join(lines), history, modules)
+
+
+def workers() -> int:
+    try:
+        meminfo = Path("/proc/meminfo").read_text(encoding="ascii")
+        free = int(re.search(r"^MemAvailable:\s+(\d+) kB", meminfo, re.MULTILINE)[1]) * 1024
+    except (OSError, TypeError):
+        return 2
+    return max(1, min(MAX_WORKERS, os.cpu_count() or 1, free // WORKER_BYTES))
+
+
+def nosync_library() -> str | None:
+    """The compiled preload library, or None where this machine cannot build one."""
+    compiler = shutil.which("cc")
+    if not sys.platform.startswith("linux") or compiler is None:
+        return None
+    library = cache() / f"nosync-{hashlib.sha256(NOSYNC_SOURCE.encode()).hexdigest()[:16]}.so"
+    if not library.exists():
+        partial = library.with_suffix(f".{os.getpid()}")
+        build = [compiler, "-O2", "-shared", "-fPIC", "-x", "c", "-", "-o", str(partial)]
+        subprocess.run(build, input=NOSYNC_SOURCE, text=True, check=True)
+        partial.replace(library)
+    return str(library)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("tests", nargs="*", help="run exactly these test ids instead of a choice")
+    parser.add_argument("--base", default="origin/main", help="compare with the merge base of this ref")
+    parser.add_argument("--minutes", type=float, default=2, help="how long the run may take (default 2)")
+    parser.add_argument("--workers", type=int, help=f"at most this many workers (default {MAX_WORKERS}, less when memory is short)")
+    parser.add_argument("--list", action="store_true", help="print the chosen modules and stop")
+    args = parser.parse_args(argv)
+
+    count = min(workers(), max(1, args.workers or MAX_WORKERS))
+    limits: dict[str, float] = {}
+    if not args.tests:
+        base = git("merge-base", args.base, "HEAD").strip()
+        changed = changed_files(base)
+        budget = args.minutes * 60 * count * CI_SECONDS_PER_SECOND
+        guards = (ROOT / "tests/pr_guard_modules.txt").read_text(encoding="utf-8").splitlines()
+        limits = plan(likely_modules(base, changed), changed, guards, recorded_seconds(), budget)
+        if args.list:
+            print("\n".join(limits))
+            return 0
+
+    scratch = Path(tempfile.mkdtemp(prefix="evt-"))
+    (scratch / "state").mkdir()
+    environment = {**os.environ, "TMPDIR": str(scratch), "XDG_STATE_HOME": str(scratch / "state")}
+    if limits:
+        choice = scratch / "choice.json"
+        choice.write_text(json.dumps(limits), encoding="utf-8")
+        environment[_CHOICE_ENV] = str(choice)
+        environment["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT / "scripts"), os.environ.get("PYTHONPATH")]))
+    selected = args.tests or list(limits)
+    if library := nosync_library():
+        environment["LD_PRELOAD"] = " ".join(filter(None, [library, os.environ.get("LD_PRELOAD")]))
+    else:
+        print("No C compiler here, so this run waits for disk syncs and takes longer.")
+
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", str(count), "--dist", "worksteal",
+               "-o", "timeout=180", "--store-durations", "--durations-path", str(cache() / LOCAL_DURATIONS), *(["-p", "test_change"] if limits else []), *selected]
+    print(f"{len(selected)} test modules or ids, {count} workers", flush=True)
+    code = subprocess.run(command, cwd=ROOT, env=environment).returncode
+    if code:
+        print(f"Test files kept in {scratch}")
+    else:
+        shutil.rmtree(scratch, ignore_errors=True)
+    print("CI and the merge queue run the tests that this run left out, with disk syncs on.")
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
