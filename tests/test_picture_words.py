@@ -246,3 +246,21 @@ def test_the_two_kinds_take_turns_and_the_longer_one_ends_the_list(ranked: str, 
 )
 def test_a_text_holds_a_query_only_word_by_word(query: str, text: str, held: bool) -> None:
     assert picture_words.QueryWords.of(query).held_by(text) is held
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        f"{preserve.SIDECAR_PRESERVED_NOTES_SENTINEL}\n## Preserved notes\n\nAsk the harbour office",
+        "## Preserved notes\n\nAsk the harbour office",
+        f"## Artifact\n\n- Original filename: `Harbour.jpg`\n- SHA-256: `{SHA256}`",
+        preserve.SIDECAR_PRESERVED_NOTES_SENTINEL,
+        "",
+    ],
+)
+def test_a_stored_page_gives_the_same_own_text_as_its_file(after: str) -> None:
+    page = f"# Pier\n\n## Extracted text\n\nBerth 4\n\n{after}\n"
+
+    own = picture_words.own_text(page.strip().lower())
+
+    assert own.strip() == preserve.extracted_text(page).strip().lower() == "berth 4"
