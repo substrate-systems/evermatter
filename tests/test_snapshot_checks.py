@@ -176,6 +176,26 @@ def test_a_stated_version_the_snapshot_shows_changed_is_refused_at_once_with_the
     assert refused.value.kept is not None
 
 
+def test_a_stale_id_whose_row_moved_only_in_other_fields_queues_behind_a_busy_store(service, monkeypatch):
+    """Defect: a busy edit by an id that a change to other fields made stale was refused at once, though the save
+    applies it to the row's current version (`rebase_row`)."""
+    root = service.root
+    view = call(root, "record_memory", action="query", collection=CID)
+    (row,) = view["rows"]
+    call(root, "record_memory", action="update", collection=CID, item_key=ROW, changes={"title": "Retitled"},
+         expected_container_hash=view["snapshot"], expected_item_version=row["item_version"], why="retitle it")
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                item_key=OTHER, why="record another row"):
+            receipt = _busy_save(root, "record_memory", action="update", collection=CID, item_id=row["id"],
+                                 changes={"count": 3}, why="count it")
+    finally:
+        write_intake.stop(root)
+
+    assert receipt["state"] == "queued"
+
+
 def test_a_stated_version_queues_when_a_save_in_flight_edits_the_row(service, monkeypatch):
     """The save in flight moves the row's version, so the current id that a refusal would name is
     not known yet."""

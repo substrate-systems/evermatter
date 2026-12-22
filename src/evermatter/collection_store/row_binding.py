@@ -98,6 +98,37 @@ def readable_matches(writer, manifest, head: str) -> tuple[list[tuple[str, str]]
     ], snapshot
 
 
+def moved_fields(writer, manifest, key: str, named_id: str) -> tuple[str, frozenset[str], bool] | None:
+    """For a stale row id of `key`: the version it names, the fields that differ between it and the current
+    version, and whether the body differs.
+
+    None where the store keeps no version whose id is `named_id`, so nothing proves what the caller saw.
+    """
+    from . import typed_storage
+
+    cid = manifest.collection_id
+    found = writer.connection.execute(
+        "SELECT row_id,row_version FROM items WHERE collection_id=? AND item_key=?", (cid, key)).fetchone()
+    if found is None:
+        return None
+    row_id, current = found
+    named = next((
+        (version, token) for version, digest in writer.connection.execute(
+            "SELECT DISTINCT version_after,hash_after FROM audit_effects WHERE row_id=? AND version_after IS NOT NULL "
+            "AND hash_after IS NOT NULL", (row_id,))
+        if page_ids.part_id(key, token := tokens.item_version(cid, key, version, digest)) == named_id
+    ), None)
+    if named is None:
+        return None
+    try:
+        then, then_body = typed_storage.version_values(writer.connection, row_id, named[0])
+        now, now_body = typed_storage.version_values(writer.connection, row_id, current)
+    except typed_storage.TypedStorageError:
+        return None
+    moved = frozenset(name for name in then.keys() | now.keys() if then.get(name) != now.get(name))
+    return named[1], moved, then_body != now_body
+
+
 def read_keyed_row(writer, collection, key, *, profile, columns):
     """One current row and its projected version, without counting or visiting its siblings."""
     from .. import (

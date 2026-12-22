@@ -258,6 +258,7 @@ def record_memory(
     """
     if action != "find_title":
         collection = collection_refs.resolve_collection(vault_root, collection, profile="records")
+    rebased: dict[str, str] | None = None
     if item_id is not None:
         reads_history = action == "history"
         if reads_history:
@@ -268,11 +269,24 @@ def record_memory(
         from .collection_store import preview
 
         item_id = collection_refs.row_reference(item_id, profile="records")
-        # A reader guards no write, so the id names its row at any version.
-        bound = preview.bind_row(vault_root, str(collection), item_id, stale_ok=reads_history) or collection_refs.bind_item(
-            lambda **kw: record_memory(vault_root, "query", **kw),
-            collection=str(collection), item_id=item_id, profile="records", stale_ok=reads_history,
-        )
+        try:
+            # A reader guards no write, so the id names its row at any version.
+            bound = preview.bind_row(
+                vault_root, str(collection), item_id, stale_ok=reads_history,
+            ) or collection_refs.bind_item(
+                lambda **kw: record_memory(vault_root, "query", **kw),
+                collection=str(collection), item_id=item_id, profile="records", stale_ok=reads_history,
+            )
+        except OpError as stale:
+            if stale.code != collection_refs.ROW_STALE or action != "update" or not changes:
+                raise
+            bound = preview.rebase_row(
+                vault_root, str(collection), item_id, changes=changes, body_given=body is not None,
+            )
+            if bound is None:
+                raise
+            rebased = {"named_id": item_id, "applied_id": stale.details["current_id"],
+                       "named_item_version": bound["named_item_version"]}
         item_key = bound["item_key"]
         if not reads_history:
             expected_item_version, expected_container_hash = (
@@ -381,9 +395,12 @@ def record_memory(
             values[carried_key], conversions = _converted(vault_root, manifest, values[carried_key])
         with (
             record_inputs.guards_rebound() if item_id is not None else nullcontext(),
+            record_inputs.named_version(rebased["named_item_version"]) if rebased else nullcontext(),
             _rows_unconfirmed(action, on_reject),
         ):
             selected, result = preview.dispatch(vault_root, "records", action, values)
+        if rebased and isinstance(result, dict):
+            result = {**result, "applied_to_current": _applied_to_current(rebased)}
         if conversions and isinstance(result, dict):
             # Each line names the value as the writer gave it, so the stored number traces to its source.
             result = {**result, "conversions": list(conversions)}
@@ -1487,6 +1504,15 @@ def validate_arguments(action: object, arguments: Mapping[str, Any]) -> None:
         _require_row_guards(action, values)
 
 
+def _applied_to_current(rebased: Mapping[str, str]) -> dict[str, str]:
+    """What the reply says of an edit that named an older version of its row and was applied to the current one."""
+    return {
+        "named_id": rebased["named_id"], "applied_id": rebased["applied_id"],
+        "message": f"The row changed since {rebased['named_id']}, but not in the fields this edit changes, "
+                   f"so the edit was applied to its current version {rebased['applied_id']}.",
+    }
+
+
 def _require_item_id_alone(action: object, values: Mapping[str, Any]) -> None:
     """item_id names the row an update or retract writes, in place of item_key and both guards."""
     if action not in {"update", "retract"} or any(
@@ -1697,6 +1723,11 @@ def value_refusal(
             else:
                 refused, bound = collection_refs.snapshot_row_refusal(
                     root, selector, item_id, profile="records")
+                if refused is not None and refused.code == collection_refs.ROW_STALE and preview.rebase_row(
+                    root, selector, collection_refs.row_reference(item_id, profile="records"), changes=values,
+                    body_given=arguments.get("body") is not None,
+                ) is not None:
+                    return None  # The save applies this edit to the row's current version (`rebase_row`).
                 if refused is not None or bound is None:
                     return refused
                 call.update(bound)

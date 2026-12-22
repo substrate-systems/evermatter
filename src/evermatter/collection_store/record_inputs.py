@@ -147,6 +147,27 @@ def guards_rebound():
         _GUARDS_REBOUND.reset(token)
 
 
+_NAMED_VERSION: ContextVar[str | None] = ContextVar("record_named_version", default=None)
+
+
+@contextmanager
+def named_version(version: str):
+    """Mark the update in this block as named by the caller at `version`, an older version than the one it edits.
+
+    The update's receipt keeps it beside the version the edit was applied to, so history says what the caller saw.
+    """
+    token = _NAMED_VERSION.set(version)
+    try:
+        yield
+    finally:
+        _NAMED_VERSION.reset(token)
+
+
+def named_item_version() -> str | None:
+    """The older version that the caller named for the update in this block, or None (`named_version`)."""
+    return _NAMED_VERSION.get()
+
+
 def recheck_snapshot(writer, candidate):
     """Reauthorize and compare canonical data in the controller's fresh final snapshot."""
     row, manifest, declared = writer._collection(candidate.collection)

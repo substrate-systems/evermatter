@@ -189,3 +189,32 @@ def test_json_text_with_another_key_is_refused_with_the_form_that_names_a_row(st
             _edit(store, json.dumps({"id": KEY, "item_version": "v1"}), "Renamed")
     assert refused.value.code == "INVALID_ARGUMENT"
     assert "Name the row by its `id`" in refused.value.message
+
+
+def test_an_edit_by_a_stale_id_applies_when_only_other_fields_moved_and_history_keeps_both_versions(store):
+    """Defect: an edit by an id that a later change to other fields made stale was refused, though it meant the same
+    on the current version, and the save was lost. It now applies to the current version; the receipt and history keep
+    the version the caller named beside the one it was applied to. A change to the same field still refuses."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        (row,) = record_memory(store.root, "query", collection=CID, columns=["title", "item_version"])["rows"]
+        named = page_ids.part_id(KEY, row["item_version"])
+        moved = record_memory(store.root, "update", collection=CID, item_id=named, changes={"count": 2},
+                              why="recount")
+
+        applied = record_memory(store.root, "update", collection=CID, item_id=named,
+                                changes={"title": "Renamed"}, why="rename")
+        with pytest.raises(OpError) as conflicting:
+            record_memory(store.root, "update", collection=CID, item_id=named, changes={"count": 3}, why="recount")
+        (after,) = record_memory(store.root, "query", collection=CID, columns=["title", "count"])["rows"]
+        latest = record_memory(store.root, "history", collection=CID, item_key=KEY)["revisions"][0]
+
+    assert (after["title"], after["count"]) == ("Renamed", 2)
+    assert applied["applied_to_current"]["named_id"] == named
+    assert applied["applied_to_current"]["applied_id"] == page_ids.part_id(KEY, moved["after_item_hash"])
+    assert page_ids.part_id(KEY, applied["named_item_hash"]) == named
+    assert applied["before_item_hash"] == moved["after_item_hash"]
+    assert (latest["named_item_hash"], latest["before_item_hash"]) == (
+        applied["named_item_hash"], moved["after_item_hash"])
+    assert conflicting.value.code == "STALE_ITEM"
