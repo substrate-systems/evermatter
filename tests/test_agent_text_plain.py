@@ -238,7 +238,7 @@ def test_every_agent_text_identifier_resolves(upload_env):  # noqa: F811
     upload_reply = _upload_reply_fields(upload_env)
     for name, wire in public_tools.TOOLS.items():
         allowed = _tool_allowed(name, wire, ctx)
-        if name in ("save_source", "save_evidence"):
+        if name in ("save_source", "save_evidence", "upload_files"):
             allowed |= upload_reply
         bad += _check(_wire_texts(wire), allowed, name)
     for command, public in public_surface.PASSTHROUGH_COMMANDS.items():

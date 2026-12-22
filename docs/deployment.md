@@ -2280,13 +2280,11 @@ after its last part.
 For a large file on the personal HTTP listener, call `upload_files` with the
 lane, the file's `expected_sha256`, its exact `size_bytes` and its `filename`.
 This works on every lane: `source`, `evidence` with or without a destination,
-and `import`. Above the single-request limit, the reply describes a resumable
-upload. Its `next` steps `open`, `send` and `check` give the curl lines that
-send the file in parts from a POSIX shell, such as a chat client's sandbox. Run
-the `send` line again after an interruption: it reads the server's offset and
-goes on from there. When the server refuses a part, the `send` line prints the
-HTTP status and the server's answer and exits with an error. For a `source` or
-`evidence` upload, you can instead save
+and `import`. The reply carries `send` with the upload address and the ticket, and no command. The
+skill's upload block sends the file, in one request or, above the single-request limit, in parts from a
+POSIX shell, such as a chat client's sandbox. Run the block again after an interruption: it reads the
+server's offset and goes on from there. When the server refuses a part, the block prints the server's answer
+and exits with a non-zero code. For a `source` or `evidence` upload, you can instead save
 that reply privately as a handoff file and run
 `evermatter attach --handoff-file handoff.json original.bin`, which does the same.
 A client that has only a native Windows shell uses `evermatter attach`.
@@ -2351,13 +2349,14 @@ A deployment behind Cloudflare Access must let `HEAD`, `PATCH`, `GET` and
 `DELETE` requests to `/upload/sessions/*` through without an Access login.
 These requests carry only the session secret. The requests that carry their own
 upload credential — `POST /upload` and `POST /upload/sessions` — also pass
-without an Access login. On a personal server, `save_source` and `save_evidence`
-also need `GET /upload/sessions/sender` to pass without an Access login. Their
-upload command fetches the sender script from this route, which carries no secret.
+without an Access login. A line that an earlier release issued also needs
+`GET /upload/sessions/sender` to pass without an Access login on a personal server: it fetches the sender
+script from this route, which carries no secret. This release keeps the route and its digest pin for those
+lines, and no reply points to them. A follow-up change removes them after every cell runs this release.
 
-Evermatter Cloud uses an inline sender. Curl 7.84.0 or later can read the
-gateway's upload verdict. If the verdict is unreadable, use the status lookup
-the sender gives you.
+On Evermatter Cloud, the gateway serves both the sender route and every session route, and then the cells
+move to replies that carry values only. A line issued before a cell moves still works. The upload block needs
+curl 7.55.0 or later, for `-H @file`, which keeps the ticket and the session secret out of the command line.
 
 The owner REST key and the static upload token keep working on the public path.
 Their use on a Cloudflare-transited request is logged as
