@@ -467,8 +467,18 @@ class SemanticWriteError(ValueError):
             compact = None
             rich = None
             remediation = definition["remediation"]
+        # Every other blocking finding names its own fix too, so that one corrected call can pass.
+        others = dict.fromkeys(
+            finding.remediation for finding in self.validation_findings
+            if finding is not primary and finding.severity == "error" and finding.remediation
+            and finding.remediation not in remediation
+        )
+        if others:
+            remediation = " ".join((remediation, "Also:", *others))
         payload: dict[str, Any] = {
-            "code": primary.code,
+            # The finding keys are the authoring contract's lowercase names, which `findings` keeps; the reply's
+            # own code takes the upper-case form that every other refusal code has.
+            "code": primary.code.upper(),
             "message": primary.detail or definition["when"],
             "remediation": remediation,
             "findings": [finding.as_dict() for finding in self.validation_findings],
@@ -1658,6 +1668,34 @@ def _origin_commit_guards(
         return prepared.required_guards(root, writes)
     except provenance.OriginError as error:
         raise SemanticWriteError(error.code, error.reason) from error
+
+
+class SharedFileMoved(SemanticWriteError):
+    """`STALE_SEMANTIC_WRITE` that proves only a shared file moved: the batch wrote nothing, and the page and its
+    Sources held.
+
+    The writer runs such a write again under the same request (`writer_lease._moved_planned_write`).
+    """
+
+
+def _refuse_shared_file_moved(
+    root: Path,
+    own: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...],
+    shared: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...],
+    error: vault.PathGuardError,
+) -> None:
+    """Raise `SharedFileMoved` for a refused batch when its `own` page and Sources held and a shared guard moved.
+
+    Both checks need positive evidence: a refusal with no moved guard (a full disk, a read-only
+    folder) is no race. A page or a cited Source that changed must keep its refusal, since a re-run
+    would apply the caller's change to text the caller never saw.
+    """
+    if vault.any_guard_changed(root, own) or not vault.any_guard_changed(root, shared):
+        return
+    raise SharedFileMoved(
+        "STALE_SEMANTIC_WRITE",
+        "a concurrent write updated a shared auxiliary during commit; retry the operation",
+    ) from error
 
 
 def _recheck_origin_guards(root: Path, guards: tuple[vault.PathGuard, ...]) -> None:
@@ -3171,17 +3209,14 @@ def _commit_existing_locked(
     except vault.PathGuardError as error:
         _recheck_origin_guards(root, origin_guards)
         if error.code != "PATH_VARIANT_EXISTS":
+            own = (preflight.primary_guard, *source_guards)
+            shared = (*required_guards, *preflight.read_dependency_guards, *relationship_guards)
             vault.refuse_busy_if_planned_write_moved(
                 root,
-                (
-                    preflight.primary_guard,
-                    *required_guards,
-                    *origin_guards,
-                    *preflight.read_dependency_guards,
-                    *source_guards,
-                ),
+                (*own, *shared, *origin_guards),
                 (write for write in writes if write is not primary_write),
             )
+            _refuse_shared_file_moved(root, own, shared, error)
         raise
     try:
         catalog_publication.publish_markdown_batch(catalog_target)

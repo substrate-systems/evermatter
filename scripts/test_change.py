@@ -126,6 +126,14 @@ def rank(
     for (path, module), weight in together.items():
         score[module] += weight / (3 + commits[path])
 
+    # The module named after a changed file tests it, even when its name is too common a word to count below.
+    named = {
+        f"test_{name}.py" for path in map(Path, source) if path.suffix == ".py" for name in (path.stem, f"{path.parent.name}_{path.stem}")
+    }
+    for module in modules:
+        if Path(module).name in named:
+            score[module] += 10.0
+
     used_by = Counter(word for words in modules.values() for word in words)
     names = _words(changed_lines) | {Path(path).stem for path in source}
     names = {word for word in names if 0 < used_by[word] < 60 and ("_" in word or word != word.lower())}

@@ -600,6 +600,21 @@ def test_a_redeem_refused_with_overrides_records_only_the_declared_fields(
     assert saved["overrides_not_kept"]
 
 
+def test_a_redeem_refused_for_an_override_that_is_no_field_names_that_key(vault: Path, monkeypatch) -> None:
+    """Defect: a redeem whose override keys were none of the tool's fields stored "The save was refused. Correct the
+    input" and named nothing, so the next agent resent the same wrong key."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+    reply = _mcp_call(mcp, "manage_memory", _redeem(ref, {"colour_choice": "green", "a key with words": "x"}))
+    assert reply["error"]["code"] == "INVALID_ARGUMENT"
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        stored = write_intake.read(vault, ref=ref)["queued_write"]["error"]
+
+    assert "`colour_choice`" in stored["message"] and "not a field of add_record" in stored["message"]
+    assert "1 other key" in stored["message"] and "words" not in str(stored) and "green" not in str(stored)
+    assert stored["overrides_unknown"] == ["colour_choice"] and stored["remediation"]
+
+
 def test_a_refused_redeem_does_not_store_a_validator_escaped_override(vault, monkeypatch):
     """Observation validation renders invalid tags with repr, which can retain an escaped override."""
     from test_observe_memory import PAGE, _page_source, _write_page

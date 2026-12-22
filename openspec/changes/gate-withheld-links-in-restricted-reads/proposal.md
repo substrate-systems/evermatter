@@ -134,6 +134,7 @@ The gate needs the census of the vault's files for an answer that holds a refere
 - A typed query compares the stored `item_key` in a filter and in the order of its rows, where the collection gives the caller an `item_key`. The key of an imported row spells its natural key, so a caller can test a text field of that key piece by piece.
 - A caller that sends a whole guess learns that it is right: a complete `item_key`, a `unit`, a `tag` or a value that is looked up by its exact text, and a text whose hash is `content_hash`.
 - Positions and lengths count stored characters, so they show how long a marked passage is.
+- A list of collections stops comparing them with pages when half of its time is spent. The time spent on a withheld page's observations counts, so under load `coverage_not_measured` can name a collection sooner than in a vault without that page.
 
 ## Capabilities
 

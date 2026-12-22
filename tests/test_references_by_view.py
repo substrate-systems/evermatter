@@ -31,7 +31,7 @@ from test_derived_identifier_egress import (
 )
 from test_derived_identifier_egress import granted_writer as granted_writer
 
-from evermatter import commands, extraction_parts, find, page_names
+from evermatter import commands, extraction_parts, find, page_ids, page_names
 from evermatter.cli_ops import OpError
 from evermatter.governance import egress
 from evermatter.governance.principal import owner_principal, request_scope
@@ -303,6 +303,11 @@ _GUESSED = {
     "find": {"query": "probe", "scope": "Notes/Withheld"},
     "overview": {"path": WITHHELD_DIR},
 }
+#: A page answers to its stored id without a scheme, and to the head of its short id.
+_BARE_IDS = (_ID, page_ids.id_head(_ID, ""))
+for _guess in _BARE_IDS:
+    _GUESSED[f"read_memory {_guess}"] = {"path": _guess}
+    _GUESSED[f"connect_memory {_guess}"] = {"operation": "context", "path": _guess}
 _COMMANDS = {"browse-file": "browse_memory", "transfer-name": "transfer_artifact",
              "connect-links": "connect_memory", "connect-suggest": "connect_memory"}
 
@@ -313,7 +318,7 @@ def test_a_guessed_path_argument_answers_the_same_whether_the_page_is_withheld_o
 
     wrong = {}
     for label, kwargs in _GUESSED.items():
-        answers = _ask(vaults, audience, _COMMANDS.get(label, label), **kwargs)
+        answers = _ask(vaults, audience, _COMMANDS.get(label, label.partition(" ")[0]), **kwargs)
         try:
             _same(answers, label)
         except AssertionError as error:
@@ -323,6 +328,22 @@ def test_a_guessed_path_argument_answers_the_same_whether_the_page_is_withheld_o
     sent = _ask(vaults, audience, "transfer_artifact", **_GUESSED["transfer_artifact"])["B"]
     assert sent["artifacts"][0]["page"] == f"{WITHHELD_DIR}/quiet-otter.md"
     assert f"{WITHHELD_DIR}/quiet-otter.md" in sent["outcome"]
+
+
+@pytest.mark.usefixtures("granted_writer")
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_an_edit_by_the_bare_id_of_a_withheld_page_answers_as_for_an_absent_page(tmp_path: Path, audience: str) -> None:
+    vaults = _twins(tmp_path, _filler(), WITHHELD, audience)
+
+    for guess in _BARE_IDS:
+        for preview in (True, False):
+            refused = _same({variant: _call(
+                vault, _writer(audience), "edit_memory", path=guess, why="Edit the page.", validate_only=preview,
+                operation={"kind": "replace_string", "old_string": "Withheld", "new_string": "Other"},
+            ) for variant, vault in vaults.items()}, guess)
+            assert "NOT_FOUND" in _text(refused), refused
+            _tells_nothing(refused, guess, ("quiet", "otter", "Hidden Draft"))
+    assert b"Withheld body text." in page_bytes(vaults["A"], f"{WITHHELD_DIR}/{NAME}.md")
 
 
 @pytest.mark.parametrize("audience", AUDIENCES)

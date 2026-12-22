@@ -336,8 +336,9 @@ def _with_window_fields(
     write whose item the plan would take once the fields are declared. The item is judged first, under the revised
     manifest parsed in memory (`planning.require_valid_item`), so a bad date, another undeclared field or any other
     value the write refuses adds nothing. The fields commit before the row, as `new_fields` does for Records, so a
-    row refused later (a stale guard, or another item it names) leaves the optional pair declared. A manifest that
-    cannot be edited in place refuses the write, naming both fields.
+    row refused later (a stale guard, or another item it names) leaves the optional pair declared, and the write ends
+    as that refusal: the fields are a preparatory step (`writer_lease.mutation_step`). A manifest that cannot be
+    edited in place refuses the write, naming both fields.
     """
     supplied = values.get("item") if action == "add" else values.get("changes") if action == "update" else None
     if not isinstance(supplied, Mapping) or all(supplied.get(name) is None for name in planning.WINDOW_FIELDS):
@@ -365,7 +366,7 @@ def _with_window_fields(
     guards = plan_memory(vault_root, "validate", collection=values["collection"], manifest_text=revised_text)[
         "lifecycle_guards"
     ]
-    with writer_lease.mutation_step("fields"):
+    with writer_lease.mutation_step("fields", preparatory=True):
         revised = plan_memory(
             vault_root, "revise", collection=values["collection"], manifest_text=revised_text,
             why=values["why"], **guards,

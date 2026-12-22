@@ -24,7 +24,7 @@ from pydantic_core import PydanticCustomError
 
 from . import prominence, sensitivity_classes, serving_vault, vault_skills
 from .context_refs import parse_ref
-from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS
+from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS, recap_items
 from .evidence_title import MAX_TITLE_CHARS
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
 from .memory_refs import REF_PREFIX
@@ -1037,15 +1037,19 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
     return "preserve_evidence", _leaf_call(wire, "options", ctx, "preserve_evidence", "save_evidence", leaf)
 
 
+#: A recap section: one line per item. Text that plainly holds its items is taken as them.
+RecapLines = Annotated[list[str], BeforeValidator(recap_items)]
+
+
 class SaveEpisode(Wire):
     # Every bound comes from `episode_capture`: a wire bound below the writer's would refuse a valid recap.
     summary: str = Field(description="One short line.")
     episode: str | None = Field(default=None, description="The episode value from an earlier save in this conversation; omit the first time.")
     subject: str = Field(max_length=MAX_SUBJECT_CHARS, description="What this session was about, in a few words.")
-    worked_on: list[str] | None = Field(default=None, description="What was worked on, one item per line.")
-    decided: list[str] | None = Field(default=None, max_length=MAX_DECIDED, description="What was decided, one item per line.")
-    open: list[str] | None = Field(default=None, description="What was left open.")
-    said: list[str] | None = Field(default=None, description="Facts the person stated, one per line.")
+    worked_on: RecapLines | None = Field(default=None, description="What was worked on, one item per line.")
+    decided: RecapLines | None = Field(default=None, max_length=MAX_DECIDED, description="What was decided, one item per line.")
+    open: RecapLines | None = Field(default=None, description="What was left open.")
+    said: RecapLines | None = Field(default=None, description="Facts the person stated, one per line.")
     about: list[str] | None = Field(default=None, max_length=MAX_ABOUT_ENTRIES, description=f"{REF_PREFIX}<id> page refs only; not project: anchors or map refs.")
     client: str | None = None
     sensitivity: list[str] | None = Field(

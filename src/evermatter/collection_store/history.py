@@ -603,6 +603,7 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
                 "operation": txn["profile_operation"] or txn["operation"], "why": txn["why"],
                 "transition_id": txn["transition_id"], "before_item_hash": receipt.get("before_item_hash"),
                 "after_item_hash": receipt.get("after_item_hash"),
+                **({"named_item_hash": receipt["named_item_hash"]} if "named_item_hash" in receipt else {}),
                 "prior": {"values": values, "body": body, "payload_hash": effect[2]},
                 **timeline.revision(line, txn["txn_id"], txn["committed_at"], stated.get(txn["txn_id"])),
                 "binding": None, "actor": {"audience": txn["actor"]}}
