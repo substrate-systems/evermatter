@@ -1,71 +1,146 @@
+## MODIFIED Requirements
+
+### Requirement: Recall serves current rows of the collections a turn reaches
+
+`recall_context` SHALL serve a bounded `records` block with released rows, read time and `query_records` call of each strongly reached collection: rows that hold the turn's words first, then the newest. A collection reached only through a weak route (a lexical partial, an ambiguous, carried or named match, a related lead or a skills-block turn item) SHALL get a header and the call. Store-held collections SHALL be read without a collection writer.
+
+#### Scenario: A turn names a collection
+
+- **WHEN** a turn names a Records collection exactly, by title or alias, and the collection holds rows whose read is bounded
+- **THEN** the reply serves its newest rows with keys, state fields, dates, read time and the call that reads the rest
+
+#### Scenario: A collection is reached only through a weak route
+
+- **WHEN** a collection reaches the turn only as a lexical partial, an ambiguous, carried or named match, a related lead or a skills-block turn item
+- **THEN** the reply serves the collection's header and the call that reads it, without rows
+
+#### Scenario: The collection is store-held
+
+- **WHEN** the reached collection is held in the collection store
+- **THEN** recall serves its rows without binding a collection writer
+
+### Requirement: A turn-resolved Entity's link to a collection is a strong route
+
+A Records collection SHALL be strongly reached when the turn reaches it by exact title or alias, a claims match, a resolved anchor, a method fit or words inside its rows, or when the page of an Entity that the turn resolves links to it. A link from any other served lead SHALL stay weak, and its entry SHALL be a header with the call.
+
+#### Scenario: A resolved Entity links the collection
+
+- **WHEN** the turn resolves an Entity page, and that page links to a Records collection
+- **THEN** the collection is strongly reached, and its entry carries rows
+
+#### Scenario: A link from another lead stays weak
+
+- **WHEN** a served lead that is not a turn-resolved Entity page links to a Records collection
+- **THEN** the collection's entry is a header with the call
+
+### Requirement: A cut Records read gives the records_query next step
+
+When the entry of a collection reached strongly, and not by words alone, carries no rows or fewer than exist, `next_action.state` SHALL be `records_query`, unless `index_warming`, `ambiguous`, `method_reset`, `task_refresh`, `refresh_cut` or `review_due` applies. `records_query` SHALL take precedence over `method_selected`, `skill_check` and every later state. A surface that cannot call the Records query SHALL get no records move.
+
+#### Scenario: A budget cut of task context still comes first
+
+- **WHEN** a strongly reached collection's rows are cut and the budget also cut task context
+- **THEN** `next_action.state` is `task_refresh`
+
+#### Scenario: A surface without the Records query
+
+- **WHEN** a strongly reached collection's rows are cut on a surface that cannot call the Records query
+- **THEN** `next_action` carries no records move
+
+#### Scenario: A collection reached by words alone gives no move
+
+- **WHEN** the only strongly reached collection was reached by words inside its rows, and its entry shows fewer rows than the collection holds
+- **THEN** `next_action` is the one that the same turn gets without that entry
+
+### Requirement: The records_query move carries the full call
+
+The `records_query` move's `tool` and `args` SHALL hold the surface's full Records query call: the collection and, when the read reached the rows, the read's columns and order. Rows that the entry put first by words need not lead that call. It SHALL leave the page size to the query. Its `say` SHALL tell the agent to run the call before it says what the collection records. While a strong reach exists, the activation SHALL keep the next action's full room until the `records` block is charged.
+
+#### Scenario: Rows cut by the block's bound give the query
+
+- **WHEN** a strongly reached collection's rows exceed the block's bound and the catalogue is listed on the same turn
+- **THEN** `next_action.state` is `records_query`, and its `args`, run as given, return the rows the entry would have shown, then the rows it left out, with the same columns, subject to the query’s row size limit
+
+#### Scenario: A selected row exceeds the query limit
+
+- **WHEN** the first selected store row exceeds the page limit before recall shortens its values
+- **THEN** recall reports the read as unavailable and says to request fewer columns
+- **AND** a query that reaches an oversized row at the start of any page reports the size limit
+
+#### Scenario: An oversized row follows the preview
+
+- **WHEN** a selected row beyond the preview exceeds the query limit
+- **THEN** the lead describes paging without promising every row will fit
+- **AND** the query returns the preceding rows and a continuation before reporting the size limit on the next page
+
 ## ADDED Requirements
 
 ### Requirement: Recall reaches a collection by words inside its rows
 
-For the unrestricted owner, `recall_context` SHALL compare the turn's words with the rows of store-held Records collections. It SHALL reach a collection when a distinctive word of the turn stands in a value that names one of its rows, or when one row holds two of the turn's words and one is distinctive. A word SHALL be distinctive only within declared bounds on the collections, rows and pages that hold it, never by a word list.
+For the unrestricted owner, `recall_context` SHALL compare the turn's words with the short text values of rows in store-held Records collections. A value SHALL be short by its number of words, whatever its field. A collection SHALL be reached when a short value holds a distinctive word of the turn, or two of its words that few rows hold together. Whether a word is distinctive SHALL follow from how many rows, collections and pages hold it, never from a word list.
 
 #### Scenario: Only a row holds the name
 
-- **WHEN** the turn asks about an item by its brand, and no title, alias or claim of a collection matches but one row's name holds the brand
-- **THEN** the `records` block serves that row with its collection and says which words matched
+- **WHEN** the turn asks about an item by its brand, and the brand stands only in one row's name
+- **THEN** the `records` block serves that row and says which words matched
 
-#### Scenario: A common word reaches nothing
+#### Scenario: The name stands in another field
 
-- **WHEN** the only word of the turn that rows hold stands in rows of more collections than the bound allows
+- **WHEN** the brand stands only in a short value of a field that is not the row's key
+- **THEN** the row is served in the same way, and the matching value is shown
+
+#### Scenario: A common brand with a second word
+
+- **WHEN** more rows than the bound hold the brand, and one row's value holds the brand and another word of the turn
+- **THEN** that row is served
+
+#### Scenario: A chance word
+
+- **WHEN** a word of the turn stands only in long text of a row, or in rows of more collections than the bound allows
 - **THEN** no collection is reached by that word
 
-#### Scenario: A chance word in a long note
+### Requirement: A row found by its words counts as something found
 
-- **WHEN** one distinctive word of the turn stands only in a free-text field of a row and no other word of the turn stands in that row
-- **THEN** the collection is not reached by words
+When the `records` block serves a row that matched by words, `user_summary` SHALL name the collection among what memory found and SHALL NOT say that nothing matched. The entry SHALL say that its rows matched by words and were not checked for relevance. A collection reached by words alone SHALL get matching rows only, and no entry when none passes release.
 
-### Requirement: Rows that hold the turn's words come first
+#### Scenario: The row is the only thing found
 
-In a collection that the turn reached, the entry SHALL serve the rows that hold the turn's words before its newest rows, whatever the collection's size and whether or not it has a date to order by. An entry reached only by words SHALL serve matching rows only. The entry SHALL say that these rows matched by words and were not checked for relevance.
-
-#### Scenario: A large collection without a date
-
-- **WHEN** the turn names a collection above the scan bound with no date field, and one row holds another word of the turn
-- **THEN** the entry serves that row instead of reporting that the collection is too large
-
-#### Scenario: An old row that the turn names
-
-- **WHEN** the turn names a collection ordered by date, and a word of the turn stands only in its oldest row
-- **THEN** that row is served first and the newest rows fill the remaining places
+- **WHEN** a matching row is all that a recall finds
+- **THEN** `user_summary` says that memory found it, and never that nothing matched
 
 ### Requirement: The word lookup is honest about its coverage
 
-When the word index is building, behind the store, missing or unreadable, `limits` SHALL say that words inside Records were not fully checked and name the Records query. Recall SHALL NOT wait for the index. A served row SHALL pass the same release as every other Records row and SHALL still hold the words in its current released values.
+When the lookup could not check a readable collection in full, `limits` SHALL say that words inside some Records were not checked and name the Records query. This holds for an index that is behind, being built, missing or unreadable, and for a collection that is too large, kept in files or derived. Recall SHALL NOT wait for a build. A matching row SHALL be served only if its current released value still holds the word.
 
-#### Scenario: A row saved a moment ago
+#### Scenario: A large change that the index has not read
 
-- **WHEN** a row was saved after the index last read the store
-- **THEN** the reply says that words inside Records were not fully checked
+- **WHEN** a collection changed after the index last read it, and the change is too large to read during the recall
+- **THEN** the reply says that words inside some Records were not checked
 
 #### Scenario: A row changed since it was indexed
 
 - **WHEN** an indexed row no longer holds the word, or was retracted
 - **THEN** recall does not serve it as a match
 
+#### Scenario: A collection arrives by import or restore
+
+- **WHEN** a collection's rows were replaced by an import, or the store was restored from a copy
+- **THEN** the index reads that collection again before it counts as checked
+
 ### Requirement: The word lookup tells a restricted caller nothing
 
-A caller other than the unrestricted owner SHALL get the `records` block without the word lookup. The reply SHALL be the same whether or not a row that the caller may not read holds a word of the turn.
+A caller other than the unrestricted owner SHALL get the reply that the lookup's absence would give. The reply SHALL be the same whether or not a row that the caller may not read holds a word of the turn.
 
 #### Scenario: A hidden row holds the word
 
 - **WHEN** a restricted caller's turn holds a word that stands only in a row withheld from that caller
 - **THEN** the reply equals the reply for the same vault without that row
 
-### Requirement: The word index is derived and leaves with its rows
+### Requirement: The word index is derived
 
-The word index SHALL be a separate file that recall can lose without losing a fact. It SHALL follow the store's change log, so a row saved by any writer reaches it, and no save SHALL wait for it. When data is erased from the store, the erase SHALL remove the index file before it reports that the data is gone.
+The word index SHALL be a separate file that holds word stems and row numbers of current rows only. Losing it SHALL lose no fact, and no save SHALL wait for it. A retracted or changed row's old words SHALL leave it when the index next reads the collection.
 
 #### Scenario: The file is deleted
 
 - **WHEN** the index file is deleted while the service runs
-- **THEN** recall works, says that words inside Records were not fully checked, and the index is built again
-
-#### Scenario: Erased data
-
-- **WHEN** a source whose words stand in an indexed row is erased
-- **THEN** no index file that holds those words remains when the erase reports success
+- **THEN** recall works, says that words inside some Records were not checked, and the index is built again

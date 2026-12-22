@@ -6,11 +6,11 @@ A person asks about something by its name, and the only place that holds the nam
 
 ## What Changes
 
-- Recall looks up the words of the turn in the rows of store-held Records collections, through a derived word index.
-- A collection is reached when one of its rows is named by a distinctive word of the turn, or holds two of the turn's words with one of them distinctive. The `records` block serves the matching rows and says which words matched.
-- In a collection that the turn reached another way, rows that hold the turn's words come before the newest rows. They are read by row, so the size of the collection no longer matters.
-- The index is a separate file that can be deleted and rebuilt. A background worker keeps it current from the store's own change log. No write waits for it.
-- When the index is behind, building or missing, the reply says that words inside Records were not fully checked and names the call that checks.
+- Recall looks up the words of the turn in the short text values of store-held Records rows, through a derived word index.
+- A collection is reached when a row holds a distinctive word of the turn, in whatever field, or two of its words that few rows hold together. The `records` block serves the matching rows and says which words matched. The summary counts them as found.
+- In a collection that the turn reached another way, rows that hold the turn's words come before the newest rows, also where the collection is too large to be read by date.
+- The index is a separate file that can be deleted and rebuilt. No save waits for it, and no standing worker maintains it.
+- When a collection could not be checked, the reply says that words inside some Records were not checked and names the call that checks.
 
 ## Capabilities
 
@@ -20,12 +20,13 @@ A person asks about something by its name, and the only place that holds the nam
 
 ## Impact
 
-The change adds one module for the index and one worker. It changes how `records_digest` chooses collections and rows, and adds an optional row list to `records_rows`. It changes no stored row, no manifest and no tool schema. An older release ignores the index file.
+The change adds one module for the index. It changes how `records_digest` chooses collections and rows, what `recall_summary` counts as found, and adds a read by row id to `records_rows`. The Rust engine needs the same change in the same delivery. No stored row, manifest or tool schema changes. An older release ignores the index file.
 
-Only the unrestricted owner gets the lookup. Every other caller gets the block as it is today.
+Only the unrestricted owner gets the lookup. Every other caller gets today's reply.
 
 Out of scope, each a possible next step:
 
 - `search_memory` still does not search rows and still says so.
-- Collections kept in files are not indexed. The reply names them as unchecked, as it does today.
+- Collections kept in files, derived collections and collections above the row bound are not indexed. The reply says that they were not checked.
+- Long text in rows is not searched.
 - Matching by meaning. The lookup compares words and their stems only.
