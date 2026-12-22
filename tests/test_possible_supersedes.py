@@ -396,22 +396,26 @@ def test_changes_that_cannot_be_named_make_the_subject_partly_checked_and_never_
     assert supersession_candidates.PARTIAL_WARNING in held["warnings"]
 
 
-def test_a_replayed_save_lists_the_earlier_rule_and_never_its_own(vault: Path) -> None:
-    """The retry of a committed save read its subject after the commit, and told the agent to supersede its own rule."""
+def test_a_retry_of_a_save_that_landed_lists_nothing_and_says_so(vault: Path) -> None:
+    """A retry read its subject after the commit and told the agent to supersede its own rule, also when the save had
+    rewritten a link in it, so that its text no longer matched."""
     _kiln_vault(vault)
     surface = public_surface.public_surface()
+    page = next(vault.rglob("*.md")).stem
     command, leaf = surface.resolve(
-        "create_note", _decision_note("Kiln weekend firing", "Fire the kiln on any day.", domain="kilns"),
+        "create_note", _decision_note("Kiln weekend firing", f"Fire per [[{page}]] on any day.", domain="kilns"),
         commands.PRODUCT_COMMANDS, strict=False, passthrough=frozenset(),
     )
     leaf["idempotency_key"] = "kiln-rule-1"
     with principal.request_scope(principal.owner_principal(surface="mcp")):
-        invoke_command(command, vault, **leaf)
+        first = invoke_command(command, vault, **leaf)
         lexstore.ensure_fresh(vault)
-        replay = invoke_command(command, vault, **leaf)
+        retry = invoke_command(command, vault, **leaf)
 
-    assert replay["replayed"] is True
-    assert [item["line"] for item in replay["possible_supersedes"]] == [EARLIER]
+    assert [item["line"] for item in first["possible_supersedes"]] == [EARLIER]
+    assert retry["replayed"] is True
+    assert "possible_supersedes" not in retry
+    assert supersession_candidates.UNCHECKED_WARNING in retry["warnings"]
 
 
 def test_the_time_limit_holds_for_a_save_that_carries_no_deadline(vault: Path, monkeypatch: Any) -> None:
@@ -508,7 +512,7 @@ def test_a_save_queued_behind_a_long_write_returns_the_candidates_in_its_receipt
     assert receipt["state"] == "queued"
     assert [item["line"] for item in receipt["possible_supersedes"]] == [EARLIER]
 
-    # The retry of a save that landed from the queue read its own rule and told the agent to supersede it.
+    # A retry of the save once it landed from the queue read its own rule and told the agent to supersede it.
     ref = receipt["queued_write"]["ref"]
     _wait_for_state(vault, ref, "applied")
     lexstore.ensure_fresh(vault)
@@ -519,4 +523,5 @@ def test_a_save_queued_behind_a_long_write_returns_the_candidates_in_its_receipt
     landed_with_a_failed_follow_up = _send(_command("remember"), vault, kwargs)
     for resend, state in ((landed, "applied"), (landed_with_a_failed_follow_up, "failed")):
         assert resend["queued_write"] == {**resend["queued_write"], "ref": ref, "state": state}
-        assert [item["line"] for item in resend["possible_supersedes"]] == [EARLIER]
+        assert "possible_supersedes" not in resend
+        assert supersession_candidates.UNCHECKED_WARNING in resend["warnings"]

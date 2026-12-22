@@ -92,8 +92,6 @@ class Save:
     projects: tuple[str, ...] = ()
     #: The page the save lands on, as the call names it, when it lands on an existing one.
     page: str | None = None
-    #: The save's own standing rules, one line each as the list shows them.
-    rules: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,10 +106,8 @@ class Reading:
     whole: bool
     #: A save's decisions while it read, which its reply's receipt records; a preview's are in the dispatcher's own.
     decided: egress.DisclosureCollector | None = None
-    #: The save's own rules, which a retry of it must not list.
-    own: tuple[str, ...] = ()
 
-    def reply(self, command: str, request: Mapping[str, Any], *, replayed: bool = False) -> dict[str, Any] | None:
+    def reply(self, command: str, request: Mapping[str, Any]) -> dict[str, Any] | None:
         """The reply keys for the save, after the checks a recall's block passes at terminal egress; None when it adds nothing.
 
         The pinned block is decided again for the caller (`standing_rules.guard_block`), recording each decision in
@@ -120,12 +116,12 @@ class Reading:
         subject with no earlier choice. It raises only what the dispatcher converts, such as a spent read budget.
         """
         try:
-            return self._reply(command, request, replayed)
+            return self._reply(command, request)
         except Exception:  # noqa: BLE001 - an aid on a save must not fail the save it rides on
             log.warning("possible supersessions unavailable", exc_info=True)
             return {"warnings": [UNCHECKED_WARNING]}
 
-    def receipted_reply(self, command: str, request: Mapping[str, Any], *, replayed: bool = False) -> dict[str, Any] | None:
+    def receipted_reply(self, command: str, request: Mapping[str, Any]) -> dict[str, Any] | None:
         """`reply` for a save, in a disclosure boundary of its own whose receipt records each unit that it decides.
 
         A save's dispatcher holds no disclosure boundary, and a queued save never reaches it, so the reply holds its
@@ -137,7 +133,7 @@ class Reading:
             with egress.disclosure_boundary(self.root, command) as collector:
                 if self.decided is not None:
                     collector.adopt(self.decided)
-                extra = self.reply(command, request, replayed=replayed)
+                extra = self.reply(command, request)
                 if not (isinstance(extra, Mapping) and KEY in extra):
                     # Nothing was shown, so the receipt must not claim the reading's releases.
                     collector.discard_release_outcomes()
@@ -147,15 +143,13 @@ class Reading:
             log.warning("possible supersessions unavailable", exc_info=True)
             return {"warnings": [UNCHECKED_WARNING]}
 
-    def _reply(self, command: str, request: Mapping[str, Any], replayed: bool) -> dict[str, Any] | None:
+    def _reply(self, command: str, request: Mapping[str, Any]) -> dict[str, Any] | None:
         if self.block is None:
             return {"warnings": [UNCHECKED_WARNING]}
         guarded = standing_rules.guard_block(self.root, self.caller, self.block)
         if guarded.get("state") == "unavailable":
             return {"warnings": [UNCHECKED_WARNING]}
-        listed = [_candidate(item) for item in guarded.get("items", ())]
-        # A retry may be read after its save committed, so the subject may already hold the save's own rules.
-        found = [item for item in listed if not (replayed and item["line"] in self.own)][:MAX_CANDIDATES]
+        found = [_candidate(item) for item in guarded.get("items", ())][:MAX_CANDIDATES]
         # A block cut at its rows, or whose one rule did not fit its room, names less than the subject holds.
         left_out = guarded.get("state") == "partial" or (not found and (guarded.get("overflow_refs") or guarded.get("omitted")))
         extra: dict[str, Any] = {KEY: found} if found else {}
@@ -275,16 +269,21 @@ def _additions(
         return None if preview.taken else {"warnings": [UNCHECKED_WARNING]}
     if reading is None:
         return None
-    return reading.receipted_reply(command, request, replayed=_sent_before(result))
+    if _may_have_landed(result):
+        reading = replace(reading, block=None)
+    return reading.receipted_reply(command, request)
 
 
-def _sent_before(result: Any) -> bool:
-    """Whether the call may be a retry of a save that has landed, so its subject may already hold its own rules.
+def _may_have_landed(result: Any) -> bool:
+    """Whether an earlier send of this save may have landed before the reading, which could then hold its own rules.
 
-    A direct save's retry says `replayed`. A resend of a queued save says so in no field of its own, whether it
-    landed, landed with a failed follow-up or is landing now, so any reply about a queued save counts.
+    Such a reply lists nothing and says that the subject was not checked: no comparison of texts can tell the save's
+    own rule from an earlier one, because a save rewrites what it stores. A direct save's retry says `replayed`. A
+    receipt of a queued save says `committed: false` until its commit is reached, and it is written after the reading.
     """
-    return isinstance(result, Mapping) and (result.get("replayed") is True or "queued_write" in result)
+    if not isinstance(result, Mapping):
+        return False
+    return result.get("replayed") is True or ("queued_write" in result and result.get("committed") is not False)
 
 
 def read(root: Path, command: str, arguments: Mapping[str, Any]) -> Reading | None:
@@ -302,7 +301,7 @@ def read(root: Path, command: str, arguments: Mapping[str, Any]) -> Reading | No
             # Before the subject is touched, so neither the reply nor its time depends on a page that is withheld.
             return Reading(root, None, None, False)
         reading = _read(root, save)
-        return None if reading is None else replace(reading, own=save.rules)
+        return reading
     except Exception:  # noqa: BLE001 - an aid on a save must not fail the save it rides on
         log.warning("possible supersessions unavailable", exc_info=True)
         return Reading(root, None, None, False)
@@ -354,7 +353,7 @@ def _standing_save(
             return None
         topics = [*_listed(arguments.get("topics")), *_listed(arguments.get("domain"))]
         projects = [*_listed(arguments.get("project")), *_listed(arguments.get("projects"))]
-        return Save("\n".join([title, *rules]), tuple(topics), tuple(projects), rules=tuple(map(_line, rules)))
+        return Save("\n".join([title, *rules]), tuple(topics), tuple(projects))
     if command == OBSERVE:
         operation = arguments.get("operation", "add")
         content, category, path = arguments.get("content"), arguments.get("category"), arguments.get("path")
@@ -372,7 +371,7 @@ def _standing_save(
         rules = [unit.content for unit in units if standing_rules.is_rule(registry, unit)]
         if not rules:
             return None
-        return Save(content, page=path, rules=tuple(map(_line, rules)))
+        return Save(content, page=path)
     return None
 
 
@@ -505,11 +504,6 @@ def _subject_pages(
                 return leads, False
             leads[entry.path] = entry.ref or entry.path
         return leads, whole
-
-
-def _line(text: str) -> str:
-    """A rule as the list shows it: one line of the unit's bounded text."""
-    return " ".join(working_set.bounded_text(text).split())
 
 
 def _cut(line: str) -> str:
