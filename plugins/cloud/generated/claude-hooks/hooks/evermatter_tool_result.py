@@ -130,6 +130,13 @@ def _grok_payloads(response: object) -> tuple[list[dict], bool]:
     return ([payload], False) if payload else ([], True)
 
 
+#: What each client writes before the path of the file that holds a reply it cut.
+_CUT_NOTICE = {
+    "antigravity": r"\AThe tool's output was truncated\b[^\n]*?\bfile://",
+    "grok": r"\[MCP output truncated: [^\]\n]*? written to: ",
+}
+
+
 def _kept_reply(data: dict, client: str | None, response: object) -> dict | None:
     """The whole reply that the client kept in a file when it cut the text it hands the hooks, else None.
 
@@ -148,10 +155,11 @@ def _kept_reply(data: dict, client: str | None, response: object) -> dict | None
         return None
     if not isinstance(folder, str) or not os.path.isabs(folder) or not isinstance(text, str):
         return None
-    named = re.search(re.escape(folder) + r"/[\w./-]+\.(?:txt|json)\b", text)
+    # Only the client's own notice counts. A whole reply can name a file too, such as the one that a save refused.
+    named = re.search(_CUT_NOTICE[client] + "(" + re.escape(folder) + r"/[\w./-]+\.(?:txt|json))\b", text)
     if named is None:
         return None
-    path = Path(named[0]).resolve()
+    path = Path(named[1]).resolve()
     if not path.is_relative_to(Path(folder).resolve()) or path.stat().st_size > _MAX_INPUT_BYTES:
         return None
     return _leading_object(path.read_text(encoding="utf-8")) or None

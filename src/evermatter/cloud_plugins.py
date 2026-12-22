@@ -846,9 +846,16 @@ def build_packages(
             + (directory_edition.WHAT_RUNS if provider == "claude" and not hooked else "")
             + _disclosures(definition)
             + "## Surface support\n\n"
-            "Skills and the remote MCP connector carry the portable operating contract. "
             + (
-                "Trusted lifecycle hooks support Codex. Hooks request native MCP activation "
+                "The skills carry the operating rules. This public directory package contains skills, one upload "
+                "script and a remote MCP connection, without lifecycle hooks.\n\n"
+                if provider == "claude" and not hooked
+                else "Skills and the remote MCP connector carry the portable operating contract. "
+            )
+            + (
+                ""
+                if provider == "claude" and not hooked
+                else "Trusted lifecycle hooks support Codex. Hooks request native MCP activation "
                 "rather than injecting a context packet.\n\n"
                 if provider == "codex"
                 else "An always-on rule and lifecycle hooks support the Antigravity CLI and App. "
@@ -1081,7 +1088,7 @@ def build_packages(
             _refuse_mutable_install(target, "Claude edition")
             if not hooked:
                 _validate_claude_directory(target, identity_override.get("max_text_bytes"))
-                directory_edition.refuse_installs(target)
+                directory_edition.refuse_barred(target)
         else:
             from .cloud_plugin_evals import directory_cases
 

@@ -18,8 +18,7 @@ live value; the table describes the levels and is not a request to change one.
 Only an explicit user request to change the setting authorizes a `memory_settings`
 `change` or `reset`. Call `memory_settings` with nothing first; it shows the settings and
 guards the change itself. Recall, capture, reading instructions,
-installation and missing hooks never authorize a change. When `engagement` carries `hook_cadence`,
-`evermatter prominence <level>` (CLI only) sets the client's reminders in a local install, only while no saved level reaches its hooks, and never changes the saved level.
+installation and missing hooks never authorize a change.
 A remote-account plugin takes the level from the account.
 
 ## Proactive retrieval

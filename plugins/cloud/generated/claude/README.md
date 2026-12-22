@@ -24,10 +24,11 @@ MCP tool arguments, including user turns sent to `recall_context`, reach the aut
 
 ## What runs, reads and sends
 
-- **Runs:** one script, `skills/evermatter/scripts/upload-block.sh`, and only when you ask the assistant to keep a file
-  and the client allows the command. It needs `sh` and `curl`. The plugin has no hooks, installs nothing and downloads
-  no code.
-- **Reads:** the file that you name. The script reads no password, key or token from your machine.
+- **Runs:** one script, `skills/evermatter/scripts/upload-block.sh`, when the assistant keeps a file and the client
+  allows the command. It keeps a file because you ask, or, while silent saving is on in your Evermatter settings,
+  without being asked: a file that you share, such as a receipt, or one that it makes for you. The script needs `sh`
+  and `curl`. The plugin has no hooks, installs nothing and downloads no code.
+- **Reads:** the file that it keeps. The script reads no password, key or token from your machine.
 - **Sends:** that file, over HTTPS, to the Evermatter address that your signed-in connection gave for it, with a ticket
   that works for that upload only. Everything else goes through the MCP connection.
 - **Writes:** a private folder in your system's temporary folder, so that a cut upload can resume. The script removes
@@ -62,7 +63,7 @@ Evermatter starts no recording. It transcribes the audio that a person saves, an
 
 ## Surface support
 
-Skills and the remote MCP connector carry the portable operating contract. This public directory package contains skills and a remote MCP connection, without lifecycle hooks.
+The skills carry the operating rules. This public directory package contains skills, one upload script and a remote MCP connection, without lifecycle hooks.
 
 ## Release notes
 

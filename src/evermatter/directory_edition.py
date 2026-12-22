@@ -24,7 +24,18 @@ from . import upload_block
 # nosemgrep: ep-word-search, ep-lexical-intent -- closed set of package launchers for a submission lint, not a vocabulary.
 _INSTALL = re.compile(
     r"\b(?:uvx|npx|bunx|pipx)\s+\S|\b(?:pip3?|uv|npm|pnpm|yarn|brew|cargo|gem)\s+(?:tool\s+)?(?:install|add|run)\b"
-    r"|\bgit\s+clone\b|/plugin\s+(?:marketplace|install)\b"
+    r"|\b(?:pnpm|yarn)\s+dlx\b|\bgit\s+clone\b|/plugin\s+(?:marketplace|install)\b"
+)
+#: A rule that the text has the agent fetch from the server. Settings, a tool's fields and diagnostics may come from it.
+_SERVER_RULES = re.compile(
+    r"read_instructions[^\n`]*(?:\bsection=|\bprofile=['\"]?(?:compact|full)\b)|\bportable\s+(?:\w+\s+)?contract\b|\bportable\s+rules\b"
+)
+#: A command of the Evermatter program, which this edition does not ship.
+_OWN_PROGRAM = re.compile(r"(?m)(?:`|^\s*)(?:evermatter|exomem)\s+[a-z][\w-]*")
+_BARRED = (
+    ("must install nothing", _INSTALL),
+    ("must carry its own rules", _SERVER_RULES),
+    ("must name no command of a program that it does not ship", _OWN_PROGRAM),
 )
 
 _SET_UP = """## The script
@@ -60,10 +71,11 @@ _CLOUD_FLOW = """1. Give the person the Home link from `open_import`. They add t
 #: The readme's account of what the edition does on the person's machine, which the directory checks against the files.
 WHAT_RUNS = """## What runs, reads and sends
 
-- **Runs:** one script, `skills/evermatter/scripts/upload-block.sh`, and only when you ask the assistant to keep a file
-  and the client allows the command. It needs `sh` and `curl`. The plugin has no hooks, installs nothing and downloads
-  no code.
-- **Reads:** the file that you name. The script reads no password, key or token from your machine.
+- **Runs:** one script, `skills/evermatter/scripts/upload-block.sh`, when the assistant keeps a file and the client
+  allows the command. It keeps a file because you ask, or, while silent saving is on in your Evermatter settings,
+  without being asked: a file that you share, such as a receipt, or one that it makes for you. The script needs `sh`
+  and `curl`. The plugin has no hooks, installs nothing and downloads no code.
+- **Reads:** the file that it keeps. The script reads no password, key or token from your machine.
 - **Sends:** that file, over HTTPS, to the Evermatter address that your signed-in connection gave for it, with a ticket
   that works for that upload only. Everything else goes through the MCP connection.
 - **Writes:** a private folder in your system's temporary folder, so that a cut upload can resume. The script removes
@@ -80,9 +92,16 @@ def _section(heading: str) -> str:
 #: For each file of the core skill: the pattern of a passage and the text that takes its place, each found exactly once.
 _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
     "SKILL.md": (
-        (r" The static skill\ncannot tell you a user's current overrides\. Generic MCP clients without this skill\n"
+        (r"(?s)Inspect the exposed `read_instructions` schema: if it lacks\n`skill_contract`, .*?marks compact fallback, not "
+         r"loaded session rules\. The static skill\ncannot tell you a user's current overrides\. Generic MCP clients without "
+         r"this skill\n"
          r"obtain their portable operating contract from compact `read_instructions`\.\n",
-         " The rules stand in\nthis skill. That reply adds the person's saved settings and what this connection offers.\n"),
+         "The rules stand in this skill.\nThat reply adds the person's saved settings and what this connection offers. If "
+         "the server rejects the call,\ngo on with these rules.\n"),
+        (r"If the applicable local procedure\ncannot be read, obtain the portable compact contract; do not improvise a write\.",
+         "If the applicable procedure\ncannot be read, do not improvise a write."),
+        (r"A skill's result carries a `skill` block: how to follow the skill, and the skills its steps link\.",
+         "A skill's result carries a `skill` block, which names the skills that its steps link."),
         (r"If a required reference cannot be read, obtain the portable contract through\n`read_instructions`; do not "
          r"improvise a mutation whose rules remain unavailable\.",
          "If a required reference cannot be read, do not improvise a mutation whose rules remain unavailable."),
@@ -118,6 +137,42 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
     "references/importing.md": (
         (_section("Cloud prerequisites"), _CLOUD_IMPORT),
         (r"(?ms)^1\. Send the files to the server\..*?(?=^2\. Wait until the import)", _CLOUD_FLOW),
+    ),
+    # Rules that other editions read from the server. The write itself is checked there in every edition.
+    "references/semantic-authoring.md": (
+        (r"obtain `read_instructions\(profile='compact', section='authoring'\)` and read "
+         r"`semantic_authoring\.minimum_semantic_unit` for current structural applicability and the status-class rule\. Apply",
+         "apply"),
+        (r"; request read_instructions with profile=full for history guidance\.", "."),
+    ),
+    "references/vocabulary.md": (
+        (r"`read_instructions\(section='vocabulary'\)` gives the policy block, and `read_instructions\(topic='schema\.save'\)`\n",
+         "`read_instructions(topic='schema.save')`\n"),
+        (r"Current structural applicability comes from\n`semantic_authoring\.minimum_semantic_unit` in "
+         r"`read_instructions\(section='authoring'\)`\.",
+         "\"Exact applicability\" in\n[the authoring contract](semantic-authoring.md) says which pages need a semantic unit."),
+    ),
+    # Commands of the local program, for an owner who runs a server.
+    "references/vault-care.md": (
+        (r" The CLI-only command is\n`evermatter collections export [^`]*`, run with the service stopped\.", ""),
+        (r"\nThe CLI-only command is `evermatter collections cutover [^`]*`, run with the\nservice stopped\. ", "\n"),
+        (r"with a new `--backup-to` file", "with a new backup file"),
+    ),
+    "references/engagement.md": (
+        (r" When `engagement` carries `hook_cadence`,\n`evermatter prominence <level>` .*", ""),
+    ),
+    "references/write-scope.md": (
+        (r" `evermatter personalize` \(CLI only\) .*", ""),
+    ),
+    "references/audit-checks.md": (
+        (r"; `evermatter store-mode status` names them on the host\.", "."),
+    ),
+    "references/profiles.md": (
+        (r" On the owner's own machine, `evermatter project bind <project>`\n  inside the repository does the same\.", ""),
+    ),
+    "project-keys.yaml": (
+        (r"the environment wins, and\n# `evermatter doctor` shows the style in force and where it came from\.",
+         "the environment\n# wins."),
     ),
 }
 #: The same for each workflow skill's opening lines.
@@ -165,14 +220,19 @@ def shape_skills(skills: Path, core: str) -> None:
             _rewrite(path, f"{path.parent.name}/SKILL.md", _WORKFLOW_REWRITES + extra)
 
 
-def refuse_installs(package: Path) -> None:
-    """Refuse a directory package that names a package install or launcher, pinned or not."""
+def refuse_barred(package: Path) -> None:
+    """Refuse a directory package that installs something, takes a rule from the server or names a command it lacks.
+
+    The rewrites above only know the passages that they name. This reads the whole package, so a new passage of the
+    scaffold cannot bring one of the three back.
+    """
     for path in sorted(package.rglob("*")):
         if path.suffix.lower() not in (".md", ".txt", ".json", ".yaml", ".yml", ".sh") or not path.is_file():
             continue
-        found = _INSTALL.search(path.read_text(encoding="utf-8"))
-        if found:
-            raise ValueError(
-                f"Claude directory edition must install nothing: {path.relative_to(package).as_posix()} "
-                f"holds {found.group(0)!r}"
-            )
+        text = path.read_text(encoding="utf-8")
+        for rule, pattern in _BARRED:
+            found = pattern.search(text)
+            if found:
+                raise ValueError(
+                    f"Claude directory edition {rule}: {path.relative_to(package).as_posix()} holds {found.group(0)!r}"
+                )

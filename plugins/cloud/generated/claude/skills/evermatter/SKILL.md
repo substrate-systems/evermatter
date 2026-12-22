@@ -62,11 +62,9 @@ Do not preload the mutation/media catalogue for recall.
 Use `read_instructions(profile="session", skill_contract=<metadata.skill_contract>)` once
 when this session lacks the current `engagement` (including `envelope`) or active
 capability information. Reuse it until policy, connection, adapter, or returned
-vault configuration/registry state changes. Inspect the exposed `read_instructions` schema: if it lacks
-`skill_contract`, request `read_instructions(profile='compact')` directly. Otherwise request session;
-if the server rejects the session profile or argument, request compact once.
-`session_profile_unavailable` marks compact fallback, not loaded session rules. The rules stand in
-this skill. That reply adds the person's saved settings and what this connection offers.
+vault configuration/registry state changes. The rules stand in this skill.
+That reply adds the person's saved settings and what this connection offers. If the server rejects the call,
+go on with these rules.
 Use only the tools this connection lists, even when a workflow names another.
 Use `profile="diagnostics"` only when investigating compute, timing, reranking, or
 retrieval configuration.
@@ -111,8 +109,8 @@ the only installed skill.
 Ground what you say in memory. Before you recommend a purchase or say what the person owns, has ordered or has decided, check their Records with query_records and read the newest notes on it; a newer outcome, such as an order, beats an earlier recommendation. When memory says it could not check something, check it with the tool it names, or tell the person what was not checked; an incomplete search never means they have none. A price, stock level or offer from memory holds only for its date: give the date, or check a live source in this turn, and save a price only from a source you read in this turn, with its date.
 
 Before the first operation, load live state as "Loading the tools" says, and honor
-`engagement.envelope` and `available_product_tools`. If the applicable local procedure
-cannot be read, obtain the portable compact contract; do not improvise a write.
+`engagement.envelope` and `available_product_tools`. If the applicable procedure
+cannot be read, do not improvise a write.
 
 A file that shows a row of one of the person's collections is saved with its row, and a standing choice (a decision or rule that holds until replaced) that replaces an earlier one is superseded: the capture workflow and [supersession](references/supersession.md#a-standing-choice) give the steps.
 
@@ -194,7 +192,7 @@ A routing skill is an owner skill that holds a pick-by-problem table. Its descri
 the table covers, and each row names one problem and the sources to read first. Its body tells the agent
 to name the matched row, read that row's sources first, and answer without the table when no row fits.
 
-A skill's result carries a `skill` block: how to follow the skill, and the skills its steps link. When you follow a skill, read each linked skill with `read_page` when you reach its step. A file a skill bundles is named by a path relative to the skill's folder, and a linked skill is a wiki link; the two are different.
+A skill's result carries a `skill` block, which names the skills that its steps link. When you follow a skill, read each linked skill with `read_page` when you reach its step. A file a skill bundles is named by a path relative to the skill's folder, and a linked skill is a wiki link; the two are different.
 
 A note that a skill produces lists the steps that ran only when the skill's done check asks for it. Keep step lists out of Records rows: a collection rejects fields it does not declare.
 

@@ -652,6 +652,25 @@ def test_a_grok_call_that_proves_no_save_leaves_no_mark(
     assert core.take_nudge_marks(tmp_path / "state", "grok", GROK_SESSION) == []
 
 
+@pytest.mark.parametrize("client", sorted(KEPT))
+def test_a_refused_save_that_names_a_file_leaves_no_mark(
+    grok: Grok, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, client: str
+) -> None:
+    # A whole reply can name a file of the conversation's folder. Without the client's cut notice, that file is no reply.
+    folder = tmp_path / "conversation-1"
+    folder.mkdir()
+    (folder / "draft.json").write_text(SAVED)
+    refusal = json.dumps({"error": {"code": "NOTE_INVALID", "message": f"Nothing was saved: {folder}/draft.json is no page."}})
+    if client == "grok":
+        event, session = {**_grok_tool("save_episode", refusal), "transcriptPath": str(folder / "updates.jsonl")}, GROK_SESSION
+    else:
+        event, session = {**_agy_tool("save_episode", refusal), "artifactDirectoryPath": str(folder)}, ROOT
+
+    _run(tool_result_hook, client, event, monkeypatch, grok.capsys)
+
+    assert core.take_nudge_marks(tmp_path / "state", client, session) == []
+
+
 @pytest.mark.parametrize(
     "prompt",
     [

@@ -39,7 +39,7 @@ The listed Claude edition SHALL name no package install, package launcher or plu
 
 ### Requirement: The listed Claude edition carries its own rules
 
-The skills of the listed Claude edition SHALL hold their operating rules themselves. They SHALL NOT tell the agent to read those rules from the server when a skill or a reference is missing. They MAY call `read_instructions` for the person's saved settings, the connection's capabilities and an operation's fields.
+The skills of the listed Claude edition SHALL hold their operating rules themselves. They SHALL NOT tell the agent to read a rule from the server, also not when a skill or a reference is missing, and SHALL NOT name a command of a program that the edition does not ship. The build SHALL fail when a file of the edition does either. They MAY call `read_instructions` for the person's saved settings, the connection's capabilities and an operation's fields.
 
 #### Scenario: A reference cannot be read
 
@@ -48,7 +48,7 @@ The skills of the listed Claude edition SHALL hold their operating rules themsel
 
 ### Requirement: The listed Claude edition says what it does
 
-The readme of the listed Claude edition SHALL say what the plugin runs, reads, sends and writes on the person's machine. Its skills SHALL describe a method that the person saved as the person's own preferences, used within the current request.
+The readme of the listed Claude edition SHALL say what the plugin runs, reads, sends and writes on the person's machine, and when it does so without being asked. Its skills SHALL describe a method that the person saved as the person's own preferences, used within the current request.
 
 #### Scenario: A reviewer compares the readme with the files
 

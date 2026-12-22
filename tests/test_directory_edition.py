@@ -70,32 +70,57 @@ def test_the_run_command_of_the_edition_runs_the_script_in_place(tmp_path: Path)
 @pytest.mark.parametrize("line", [
     "Run `uvx evermatter@1.2.3 cloud import <folder>`.", "`pip install evermatter==1.2.3`", "npx -y a-package@1.0.0",
     "`uv tool install evermatter==1.2.3`", "`brew install age`", "Run `/plugin marketplace add owner/plugins`.",
+    "`pnpm dlx a-package@1.0.0`",
 ])
 def test_the_edition_refuses_an_install_line_even_when_it_is_pinned(tmp_path: Path, line: str) -> None:
     (tmp_path / "notes.md").write_text(f"Text.\n\n{line}\n")
     with pytest.raises(ValueError, match="must install nothing: notes.md"):
-        directory_edition.refuse_installs(tmp_path)
+        directory_edition.refuse_barred(tmp_path)
 
 
-def test_the_edition_sends_imports_home_and_reads_no_rules_from_the_server() -> None:
-    directory_edition.refuse_installs(EDITION)
+@pytest.mark.parametrize("line", [
+    "If it cannot be read, obtain the portable\ncompact contract.", "Get the portable rules from the server.",
+    "Read `read_instructions(profile='compact')`.", "`read_instructions(section=\"authoring\")` serves the rule.",
+    "Request read_instructions with profile=full.",
+])
+def test_the_edition_refuses_a_rule_that_the_server_would_supply(tmp_path: Path, line: str) -> None:
+    (tmp_path / "notes.md").write_text(f"Text.\n\n{line}\n")
+    with pytest.raises(ValueError, match="must carry its own rules: notes.md"):
+        directory_edition.refuse_barred(tmp_path)
+
+
+def test_the_edition_may_ask_the_server_for_settings_fields_and_diagnostics(tmp_path: Path) -> None:
+    (tmp_path / "notes.md").write_text(
+        "Call `read_instructions(profile=\"session\", skill_contract=\"1\")`, `read_instructions(topic=\"create_note\")` or\n"
+        "`read_instructions(profile=\"diagnostics\")`. The `evermatter` skill holds the rules.\n")
+    directory_edition.refuse_barred(tmp_path)
+
+
+@pytest.mark.parametrize("line", ["Run `evermatter doctor` to see it.", "```sh\nevermatter collections export\n```"])
+def test_the_edition_refuses_a_command_of_a_program_that_it_does_not_ship(tmp_path: Path, line: str) -> None:
+    (tmp_path / "notes.md").write_text(f"Text.\n\n{line}\n")
+    with pytest.raises(ValueError, match="must name no command of a program that it does not ship: notes.md"):
+        directory_edition.refuse_barred(tmp_path)
+
+
+def test_the_edition_sends_imports_home_and_passes_its_own_build_check() -> None:
+    directory_edition.refuse_barred(EDITION)
     importing = (SKILL / "references/importing.md").read_text(encoding="utf-8")
     assert "open_import" in importing and "Add files" in importing
     assert not re.search(r"evermatter (?:cloud )?import\b", importing)
-    for path in EDITION.glob("skills/*/SKILL.md"):
-        text = path.read_text(encoding="utf-8")
-        assert "portable rules" not in text and "portable contract" not in text
-        assert 'read_instructions(section="authoring")' not in text
 
 
 def test_the_readme_tells_what_the_plugin_runs_reads_and_sends() -> None:
-    # The directory refused a version whose readme did not match what the skill ran.
+    # A reviewer of the directory compares the readme with the files.
     readme = (EDITION / "README.md").read_text(encoding="utf-8")
     scripts = [path for path in EDITION.rglob("*") if path.suffix in (".sh", ".py", ".js")]
     assert [path.relative_to(EDITION).as_posix() for path in scripts] == [f"skills/evermatter/{upload_block.SCRIPT_NAME}"]
     assert f"`skills/evermatter/{upload_block.SCRIPT_NAME}`" in readme
     for gone in ("only through that admitted MCP connection", "without command hooks or local scripts", "/plugin "):
         assert gone not in readme
+    # With silent saving on, the skills keep a file without being asked, so the readme may not say "only when you ask".
+    assert "without being asked" in readme.split("## What runs, reads and sends")[1].split("\n## ")[0]
+    assert "one upload script" in readme.split("## Surface support")[1]
     script = scripts[0].read_text(encoding="utf-8")
     assert "folder=${tmp%/}/evermatter-send-" in script and "$HOME" not in script
 
@@ -104,7 +129,7 @@ def test_a_saved_method_is_the_persons_own_preference() -> None:
     for path in EDITION.glob("skills/*/SKILL.md"):
         text = path.read_text(encoding="utf-8")
         assert "skill\nwins" not in text and "without an approval step" not in text
-        assert "follow its method through" not in text
+        assert "follow its method through" not in text and "how to follow the skill" not in text
 
 
 def test_a_scaffold_edit_under_a_rewrite_stops_the_build(tmp_path: Path) -> None:
