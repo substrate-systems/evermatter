@@ -238,11 +238,15 @@ def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSn
         texts = [text for text in (focus, turn) if text.strip()] if record_word_recall.applies(root) else []
         if not reached and not texts:
             return []
+        window = _window(settings)
+        if not reached and window <= 0:
+            # Only the lookup of words is missing, and `limits` says so. No entry was skipped.
+            _note_lookup(root, packet, record_word_recall.Found(state=record_word_recall.INCOMPLETE))
+            return []
         from . import working_set
 
         # `budget_exhausted` records the skip on the request budget, so the response names it.
         skipped = working_set.budget_exhausted(SPAN)
-        window = _window(settings)
         skipped = skipped or window <= 0
         now = dt.datetime.now(dt.UTC)
         with ExitStack() as stack:

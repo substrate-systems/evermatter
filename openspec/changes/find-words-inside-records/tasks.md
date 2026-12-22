@@ -20,6 +20,7 @@
 - [x] 3.2 Read matching rows by row id through the governed reader, check them again, and put them first.
 - [x] 3.3 Count them as found, state the matched words, give the call that returns every match, state the missing coverage, correct the sentence about newest rows, and leave the next step alone.
 - [x] 3.4 Keep the reply of every caller but the unrestricted owner unchanged.
+- [x] 3.5 Say in the shipped skill what an entry found by words is, and add the user note.
 
 ## 4. Proof and delivery
 
