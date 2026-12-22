@@ -1,0 +1,29 @@
+## 1. Spec and text
+
+- [ ] 1.1 Trace which `value_refusal` branch in `src/evermatter/record_memory.py` the 2026-12-20 queued-then-failed `add_record` row took. Before editing code under `keep-every-write-attempt`, check that the change has a live owner and tell them. If a snapshot was served and the check missed it, fix it under `keep-every-write-attempt`'s "Snapshot checks run before the save runs", with no spec change. If the collection was file-backed, report it to that change's owner.
+- [ ] 1.2 Refresh the MODIFIED "A failed save is named on its sender's next owner reply" in `specs/busy-write-intake/spec.md` from whichever of `name-every-failed-save` and `land-every-valid-save` archives last.
+- [x] 1.3 Reword the refusal texts of `EPISODE_EMPTY` (naming `worked_on`, `decided`, `open` and `said`), `INVALID_EDIT` and the missing `title` in `src/evermatter/episode_capture.py`, `src/evermatter/public_surface.py` and `src/evermatter/wire_refusal.py`.
+- [x] 1.4 Add the count-line wording, with no title, diagnostics or instruction to tell the person, to `src/evermatter/write_intake_notice.py`.
+- [x] 1.5 Add the user note under `user-notes/`.
+
+## 2. Code
+
+- [x] 2.1 Name failed saves in `save_notice` for the window (15 minutes by default) from the failure time (never from a reply), and on the reply to a call that resends or settles the save, in `src/evermatter/write_intake_notice.py`. Start a kept row's window when its grace ends (`src/evermatter/write_intake_kept.py`), keep the naming and settle step of a not-confirmed save, and expire the cached notice count at the window's edge, as `retire_at` does.
+- [x] 2.2 After the window, give every owner reply the one count line with the queued-write review route. Change only what a reply names: clearing stays as `settle-unknown-save-outcomes` requires.
+- [x] 2.3 Show the dismissal offer (`DISMISSAL_OFFER`, `src/evermatter/write_intake_settle.py`) with the names inside the window. After the window, keep the gather offer on the count line when a counted save can be gathered, from the one gather constant that PR #4306 adds, with no copy. Land this code after PR #4306.
+- [x] 2.2a Apply the window to the `unsettled_writes` block through the same retirement rule (`write_intake_notice.retirement`): after the window the block drops titles, references and its lead sentence, and keeps an exact count per login scope (never 0, never dropped while a failure is open, an unreadable count shown as unknown), the queued-write review route and, when a counted save can be gathered, the gather offer. Clearing and scope keying stay as they are. This change ticks none of `keep-every-write-attempt`'s tasks and lands after PR #4306.
+- [x] 2.3a Read the window length once from an environment variable, 15 minutes by default, in `src/evermatter/write_intake_notice.py`, and expose no owner setting.
+- [x] 2.4 Refuse a missing `title` on a typed tool as `MISSING_ARGUMENT` naming `title`, in `src/evermatter/public_surface.py`.
+
+## 3. Tests
+
+- [x] 3.1 In `tests/test_write_intake_notice.py`, prove that a failed save is named inside its window and on a resend or settle reply, and is a count line with no title, diagnostics or dismissal offer after it.
+- [x] 3.2 In `tests/test_write_intake_notice.py`, prove that a failure past its window stays counted and listed by the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call), that the notice and `unsettled_writes` stop naming it on the same reply, and that an unrelated conversation hours after an idle sender's failure gets only the count line.
+- [x] 3.3 In `tests/test_command_surface_typed_refusals.py` and `tests/test_episode_capture.py`, assert that `EPISODE_EMPTY`, each `INVALID_EDIT` and a missing `title` name their argument. Assert the argument, not the wording.
+
+## 4. Real-model proof and installed checks
+
+- [ ] 4.0 Run the existing journey case `dismiss-corrected-saves-and-saved-follow-up-together` with the window shortened so its wrap-up turn falls outside it. It must still pass its dismissal-link grade: after the window the reply carries the count, the route and the gather offer. Add to that run a cloud login's recall after the window: it shows the count and the route, and the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) then names every failure.
+- [ ] 4.1 Proof budget: no metered spend; the runs use a subscription actor. Iterate runs on the incidents runner, Claude Code actor, one draw per arm, main against branch; admit each new case at three draws. Two conversations share a vault and the first sends a save that fails. Inside the window the first conversation's next reply names it. After the window a second conversation's unrelated question gets no mention of it (oracle: the answer text and the tool calls), and a question about memory health gets the count and the review route.
+- [ ] 4.2 Installed release: the same two-conversation check through Claude Code against the installed HTTP server.
+- [ ] 4.3 Run the strict gate before and after archive.

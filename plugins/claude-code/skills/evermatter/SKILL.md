@@ -116,6 +116,8 @@ Before the first operation, load live state as "Loading the tools" says, and hon
 `engagement.envelope` and `available_product_tools`. If the applicable local procedure
 cannot be read, obtain the portable compact contract; do not improvise a write.
 
+A file that shows a row of one of the person's collections is saved with its row, and a standing choice (a decision or rule that holds until replaced) that replaces an earlier one is superseded: the capture workflow and [supersession](references/supersession.md#a-standing-choice) give the steps.
+
 Do not invoke tools absent from `available_product_tools`; use the live capability list even when a bundled workflow mentions a withheld operation.
 
 Use `memory_settings` only for an explicit user request to change saved engagement.
