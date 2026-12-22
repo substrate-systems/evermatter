@@ -1,12 +1,14 @@
 """Fetch the test times that CI measured, and merge the times of a Full run into them.
 
-No commit holds a measured time. The `test-times` job of a Full run on `main` (`ci.yml`) merges the
-times of its test jobs into the last published ones and publishes the result as an artifact:
+No commit holds a measured time of the tests under `tests/`. The `test-times` job of a Full run on
+`main` (`ci.yml`) merges the times of the test jobs that passed into the last published ones and
+publishes the result as an artifact:
 
-    python3 scripts/refresh_test_durations.py test-times.json test-times/*/*.json
+    python3 scripts/refresh_test_durations.py test-times.json test-times
 
 `scripts/ci_change_scope.py` and `scripts/test_change.py` read that artifact through `recorded_times`.
-The times only size an estimate, so a reader without them goes on.
+The times only size an estimate, so a reader without them goes on. The job stops instead when it
+cannot read the last ones, because its artifact would replace them.
 """
 
 from __future__ import annotations
@@ -33,10 +35,14 @@ COPY_SECONDS = 24 * 3600
 REQUEST_SECONDS = 20
 
 
+class NoTimes(ValueError):
+    """There is an answer or a file, and it holds no usable test times."""
+
+
 def valid_times(raw: bytes) -> dict[str, float]:
-    """The times in a file, or a ValueError unless each test id has a finite, non-negative number."""
+    """The times in a file, or `NoTimes` unless each test id has a finite, non-negative number."""
     if len(raw) > MAX_BYTES:
-        raise ValueError("the file is too large")
+        raise NoTimes("the file is too large")
     try:
         times = json.loads(raw)
         valid = isinstance(times, dict) and all(
@@ -47,7 +53,7 @@ def valid_times(raw: bytes) -> dict[str, float]:
     except (ValueError, OverflowError, RecursionError):
         valid = False
     if not valid:
-        raise ValueError("the file does not hold test times")
+        raise NoTimes("the file does not hold test times")
     return times
 
 
@@ -74,14 +80,14 @@ def _get(path: str) -> bytes:
     return done.stdout
 
 
-def published_times() -> bytes:
-    """The file in the newest usable artifact."""
+def published_times() -> dict[str, float]:
+    """The times in the newest usable artifact, or `NoTimes` when GitHub answers and has none."""
     artifact = newest(json.loads(_get(f"?name={ARTIFACT}&per_page=100"))["artifacts"])
     if artifact is None:
-        raise LookupError("no Full run on main has published any")
+        raise NoTimes("no Full run on main has published any")
     with zipfile.ZipFile(io.BytesIO(_get(f"/{artifact['id']}/zip"))) as archive:
         with archive.open(f"{ARTIFACT}.json") as file:
-            return file.read(MAX_BYTES + 1)
+            return valid_times(file.read(MAX_BYTES + 1))
 
 
 def recorded_times(copy: Path) -> dict[str, float]:
@@ -94,8 +100,7 @@ def recorded_times(copy: Path) -> dict[str, float]:
     except (OSError, ValueError):
         pass  # No copy, or a broken one.
     try:
-        raw = published_times()
-        times = valid_times(raw)
+        times = published_times()
     except Exception as error:  # noqa: BLE001 - an estimate never fails its reader, whatever GitHub or gh answers.
         use = "this run uses its last copy" if kept else "each test counts as one without a recorded time"
         # Not on stdout, which carries the readers' results.
@@ -104,7 +109,7 @@ def recorded_times(copy: Path) -> dict[str, float]:
     try:
         copy.parent.mkdir(parents=True, exist_ok=True)
         partial = copy.with_suffix(f".{os.getpid()}")
-        partial.write_bytes(raw)
+        partial.write_text(json.dumps(times), encoding="utf-8")
         partial.replace(copy)
     except OSError:
         pass  # A sandbox may refuse the folder. The next run fetches again.
@@ -124,14 +129,22 @@ def merged(last: dict[str, float], measured: dict[str, float], root: Path = ROOT
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("output", type=Path, help="the file to publish")
-    parser.add_argument("measured", nargs="+", type=Path, help="the times that each test job measured")
+    parser.add_argument("measured", type=Path, help="the folder with the times that each test job measured")
     args = parser.parse_args(argv)
     measured: dict[str, float] = {}
-    for path in args.measured:
+    for path in sorted(args.measured.rglob("*.json")):
         measured |= valid_times(path.read_bytes())
     if not measured:
-        raise SystemExit("the test jobs measured no times")
-    times = merged(recorded_times(args.output), measured)
+        print("No test job passed with new times, so the last published ones stay in use.")
+        return 0
+    try:
+        last = published_times()
+    except NoTimes as error:
+        print(f"This run starts a new list: {error}")
+        last = {}
+    except Exception as error:  # Publishing now would drop the times of the tests that did not run.
+        raise SystemExit(f"::error::The last test times could not be read, so this run publishes none: {error}") from error
+    times = merged(last, measured)
     args.output.write_text(json.dumps(times, indent=0, sort_keys=True) + "\n", encoding="utf-8")
     print(f"{len(times)} test times, {len(measured)} of them new")
     return 0

@@ -37,7 +37,7 @@ CI SHALL run, for each pull request, draft or ready, the partial-tier jobs other
 
 #### Scenario: Long jobs keep their cases
 - **WHEN** CI divides long-running Full work over several jobs
-- **THEN** every collected case runs exactly once and the receipt retains observed timing, including queue time
+- **THEN** every collected case runs exactly once, apart from the single rerun of a failed case and the new-process run of a test that passed only on that rerun, which the rerun requirements allow, and the receipt retains observed timing, including queue time
 
 #### Scenario: Paired sampling spans runners
 - **WHEN** CI partitions paired recall cases across runners
@@ -100,7 +100,7 @@ The likely-tests job SHALL start no test after a fixed time limit that leaves th
 
 ### Requirement: CI keeps the measured test times
 
-A Full run on `main` SHALL publish the merged times of its test jobs as one artifact, also when a test failed. No commit SHALL add or refresh a measured test time. No shard of the tests under `tests/` SHALL split them by recorded times. A reader SHALL take the times only from a run on `main` whose head repository is this one.
+A Full run on `main` SHALL merge the times of the test jobs that passed into the last published ones and publish the result as one artifact. It SHALL publish nothing when it cannot read the last ones. No commit SHALL add or refresh a measured test time. No shard of the tests under `tests/` SHALL split them by recorded times. A reader SHALL take the times only from a run on `main` whose head repository is this one.
 
 #### Scenario: The times cannot be fetched
 - **WHEN** a CI run finds no published times
@@ -114,9 +114,14 @@ A Full run on `main` SHALL publish the merged times of its test jobs as one arti
 #### Scenario: The published file is damaged
 - **WHEN** the file is too large, or is not a list of test ids with finite, non-negative numbers
 - **THEN** a reader goes on as if no times were published
+- **AND** the next Full run on `main` starts a new list
 
-#### Scenario: A shard of the Full run did not finish
-- **WHEN** a Full run on `main` publishes times without those of one shard
+#### Scenario: The publishing job cannot read the last times
+- **WHEN** GitHub does not answer the request of the publishing job for the last times
+- **THEN** that job fails and publishes nothing, so the last artifact stays in use
+
+#### Scenario: A shard of the Full run did not pass
+- **WHEN** a test fails in one shard of a Full run on `main`, or the shard does not finish
 - **THEN** the tests of that shard keep their last known times
 - **AND** a test whose function no longer exists loses its time
 

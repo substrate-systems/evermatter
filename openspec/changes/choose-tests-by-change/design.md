@@ -59,27 +59,34 @@ It uses the shards' rerun flags and their fresh-process check. A pull request sh
 
 The live cluster suite (`cloud-cellctl.yml`) is not part of this. It has few and very long tests, and its own small file, `infra/cellctl/.test_durations.json`, which no job writes. Its shards read the same committed copy, so none can lose a test. An even split put two tests on one cluster that do not run together: the first leaves its admission bindings behind.
 
-**CI keeps the times.** A Full run on `main` merges the times of its test jobs into the last published ones and publishes the result as one artifact, `test-times`. Three readers stay, and each decides alone, so a missing or different copy changes an estimate and never loses a test that must run:
+**CI keeps the times.** A Full run on `main` merges the times of the test jobs that passed into the last published ones and publishes the result as one artifact, `test-times`. Three readers stay, and each decides alone, so a missing or different copy changes an estimate and never loses a test that must run:
 
 - the first job of a pull request run, for the number of changed-test groups;
 - the likely-tests job;
 - the local command.
 
-**The fetch** is `recorded_times` in `scripts/refresh_test_durations.py`, and the publishing job uses it too. It asks GitHub through `gh`, which CI's runners have.
+**The fetch** is `recorded_times` in `scripts/refresh_test_durations.py`. It asks GitHub through `gh`, which CI's runners have.
 
 - It takes the newest artifact of a run on `main` whose head repository is this one, because a fork can have a branch and an artifact of the same name.
 - It accepts only a file of limited size that maps test ids to finite, non-negative numbers.
 - It keeps the file in the user's cache folder for a day, because the Full tier runs every night. When a later fetch fails, the old copy stays in use.
-- Without any times, it says so in one line, and each test counts as a test without a recorded time. No job fails for it.
+- Without any times, it says so in one line, and each test counts as a test without a recorded time. No reader fails for it.
 - In CI, the three jobs that fetch hold `actions: read` and `contents: read` and nothing else. The likely-tests job is an entry of the core test matrix, so each entry holds them. GitHub has no permission for a single entry.
 
 The likely-tests job and a local run write the times next to the choice, so each test worker reads the same ones.
 
 **Without times** the cost stays bounded, but it is higher. Each changed test module counts as a full changed-tests group, up to the number of shards, and a local run takes every guard test for a short one.
 
-**The merge** keeps the last known time of a test that did not run, for example because its shard did not finish. A test drops out when its file is gone or when no file under `tests/` defines its function. A case whose parameters changed stays until its function goes. If the file ever passes the size limit, it counts as absent, and the next Full run starts a new list.
+**The merge** keeps the last known time of each test without a new one. A test drops out when its file is gone or when no file under `tests/` defines its function. A case whose parameters changed stays until its function goes.
 
-**What this changes in the rule of round 1.** The choice is a function of the commit, the change, the budget and the copy of CI's times. The same commit can choose differently after a new Full run. A time measured on the machine still never steers the choice, so a failing test that turned slow stays in it.
+- **A failed test.** pytest-split adds up a failed attempt and its rerun, so a failing test would get a time that is too high and could leave the choice. A test job therefore uploads its times only after its tests passed. One case remains: a test that failed once and passed on its rerun has a time that is too high until the next Full run.
+- **A failed fetch.** The new artifact takes the place of the last one, so the publishing job fails and publishes nothing when it cannot read the last times. It starts a new list only when GitHub answers and there is no usable file: no artifact, or one whose file is damaged or too large.
+- **Where a person sees it.** The job is outside the CI gate, so the Full run stays green and GitHub sends no message. The page of the run shows the job "publish the measured test times" as failed, with the reason, and the last artifact stays the newest one.
+- **No passed test job.** The job then publishes nothing and passes.
+- **Two runs.** Full runs on `main` queue, so two cannot publish at once.
+- **Expiry.** An artifact expires after 90 days, which matters only when publishing fails during all that time.
+
+**What this changes in the rule of round 1.** The choice is a function of the commit, the change, the budget and the copy of CI's times. The same commit can choose differently after a new Full run. A time measured on the machine still never steers the choice, and CI publishes no time of a failed test, so a failing test that turned slow stays in it.
 
 **Until a test has a time**, the job charges it more than a local run does, in the plan of the budget and in each module. The job also starts no test after a fixed time, and its summary names the number of tests that it left out.
 
@@ -91,3 +98,5 @@ Alternatives:
 ## Undo
 
 Revert the pull request that added the part. The job can go without the command, and nothing in the merge queue uses either.
+
+Do not revert the part "Test times". A revert brings the committed file back, and without that file the earlier `scripts/ci_change_scope.py` crashes. The safe undo is one line: `recorded_times` in `scripts/refresh_test_durations.py` returns `{}` at once. Every reader then goes on without times. The tests that expect times go in the same commit.

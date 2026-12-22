@@ -140,21 +140,52 @@ def test_the_published_times_keep_a_test_that_did_not_run_and_drop_one_that_is_g
         f"{here}::test_new": 6.0}
 
 
-def test_the_publishing_job_goes_on_without_earlier_times(tmp_path, monkeypatch, capsys):
-    _publish(monkeypatch, b"{}")
-    for number in (1, 2):
-        (tmp_path / f"{number}.json").write_text(json.dumps({f"tests/test_x.py::test_{number}": number}))
+def _measured(folder: Path, *measured: dict[str, float]) -> Path:
+    """The folder of a publishing job that downloaded one artifact for each of these."""
+    for number, seconds in enumerate(measured):
+        (folder / "measured" / f"job-{number}").mkdir(parents=True)
+        (folder / "measured" / f"job-{number}" / "test-durations.json").write_text(json.dumps(seconds))
+    return folder / "measured"
+
+
+@pytest.mark.parametrize("published", ["none", "damaged"])
+def test_the_publishing_job_starts_a_list_when_github_has_no_usable_one(tmp_path, monkeypatch, published):
+    _publish(monkeypatch, b"[]", *([_artifact(1, 1)] if published == "damaged" else []))
+    folder = _measured(tmp_path, {"tests/test_x.py::test_1": 1}, {"tests/test_x.py::test_2": 2})
     output = tmp_path / "test-times.json"
 
-    assert times.main([str(output), str(tmp_path / "1.json"), str(tmp_path / "2.json")]) == 0
+    assert times.main([str(output), str(folder)]) == 0
 
     assert times.valid_times(output.read_bytes()) == {"tests/test_x.py::test_1": 1, "tests/test_x.py::test_2": 2}
 
 
-def test_a_run_that_measured_nothing_publishes_nothing(tmp_path, monkeypatch):
-    _publish(monkeypatch, b'{"t.py::a": 1}', _artifact(1, 1))
-    (tmp_path / "empty.json").write_text("{}")
+@pytest.mark.parametrize("fault", ["listing", "listing content", "download", "download content"])
+def test_the_publishing_job_publishes_nothing_when_it_cannot_read_the_last_times(tmp_path, monkeypatch, fault):
+    """Catches a failed request that drops the last known time of every test that did not run."""
+    _publish(monkeypatch, b'{"tests/test_x.py::test_1": 1}', _artifact(1, 1))
+    answer = times._get
 
-    with pytest.raises(SystemExit):
-        times.main([str(tmp_path / "test-times.json"), str(tmp_path / "empty.json")])
+    def get(path: str) -> bytes:
+        if path.startswith("?") == fault.startswith("listing"):
+            if fault.endswith("content"):
+                return b"<html>"
+            raise OSError("no network")
+        return answer(path)
+
+    monkeypatch.setattr(times, "_get", get)
+    output = tmp_path / "test-times.json"
+
+    with pytest.raises(SystemExit, match="publishes none"):
+        times.main([str(output), str(_measured(tmp_path, {"tests/test_x.py::test_2": 2}))])
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("measured", [(), ({},)], ids=["no job", "no test"])
+def test_a_run_without_new_times_publishes_nothing_and_does_not_fail(tmp_path, monkeypatch, capsys, measured):
+    _publish(monkeypatch, b'{"tests/test_x.py::test_1": 1}', _artifact(1, 1))
+    folder = _measured(tmp_path, *measured)
+
+    assert times.main([str(tmp_path / "test-times.json"), str(folder)]) == 0
+
     assert not (tmp_path / "test-times.json").exists()
+    assert "stay in use" in capsys.readouterr().out

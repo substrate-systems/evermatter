@@ -215,7 +215,6 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
         step for step in job["steps"] if step.get("name") == "Upload refreshed test durations"
     )
     assert durations_step["uses"] == "actions/upload-artifact@v4"
-    assert durations_step["if"] == "${{ !cancelled() && needs.scope.outputs.full == 'true' }}"
     assert durations_step["with"]["name"] == (
         f"test-durations-{tier}-py${{{{ matrix.python-version }}}}"
         "-shard-${{ matrix.shard }}"
@@ -236,7 +235,7 @@ def test_no_shard_splits_by_recorded_times() -> None:
         assert paths <= {'"$EXOMEM_DURATIONS_PATH"'}, path.name
         writers = re.findall(r"^.*(?:cp|curl|download|>).*\$EXOMEM_DURATIONS_PATH.*$", text, re.MULTILINE)
         assert not writers, path.name
-    assert not (ROOT / ".test_durations.json").exists(), "no commit holds a measured test time"
+    assert not (ROOT / ".test_durations.json").exists(), "no commit holds a measured time of these tests"
 
 
 def test_a_full_main_run_publishes_the_merged_times_of_every_test_job() -> None:
@@ -249,12 +248,21 @@ def test_a_full_main_run_publishes_the_merged_times_of_every_test_job() -> None:
     uploads = [step["with"]["name"] for name in measuring for step in jobs[name]["steps"]
                if step.get("name") == "Upload refreshed test durations"]
     assert all(name.startswith(download["with"]["pattern"].removesuffix("*")) for name in uploads)
+    for name in measuring:
+        steps = jobs[name]["steps"]
+        at, step = next((at, step) for at, step in enumerate(steps) if step.get("name") == "Upload refreshed test durations")
+        # pytest-split adds up a failed attempt and its rerun, so a job with a failed test uploads no times:
+        # without a status function, a condition holds only after every earlier step passed.
+        assert step["if"] == "${{ needs.scope.outputs.full == 'true' }}", name
+        assert [other for other in steps[:at] if other.get("name", "").startswith("Run tests")], name
     # A failed shard must not stop the others' times, and only a run on main may publish.
     assert publish["if"] == (
         "${{ !cancelled() && needs.scope.outputs.full == 'true' && github.ref == 'refs/heads/main' }}")
     # The readers look for this name, and for a file of the same name inside.
     upload = next(step["with"] for step in publish["steps"] if "upload-artifact" in step.get("uses", ""))
     assert (upload["name"], upload["path"]) == ("test-times", "test-times.json")
+    # Without any passing test job there is no file, which is no fault of this job.
+    assert upload["if-no-files-found"] == "warn"
 
 
 def test_each_job_that_fetches_the_test_times_may_read_artifacts_and_write_nothing() -> None:

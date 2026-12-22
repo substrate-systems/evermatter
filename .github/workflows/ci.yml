@@ -162,9 +162,9 @@ jobs:
           path: test-results/junit-core-${{ matrix.python-version }}-serial.xml
           if-no-files-found: warn
       - name: Upload refreshed test durations
-        # Timings from a shard with a failing test are still timings; uploading only on success
-        # leaves every test that a red run measured without a duration.
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
+        # these times, the test-times job keeps the last known ones.
+        if: ${{ needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-serial
@@ -343,9 +343,9 @@ jobs:
           path: test-results/junit-core-${{ matrix.python-version }}-shard-${{ matrix.shard }}*.xml
           if-no-files-found: warn
       - name: Upload refreshed test durations
-        # Timings from a shard with a failing test are still timings; uploading only on success
-        # leaves every test that a red run measured without a duration.
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
+        # these times, the test-times job keeps the last known ones.
+        if: ${{ needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
@@ -504,9 +504,9 @@ jobs:
           path: test-results/junit-harness-${{ matrix.python-version }}-shard-${{ matrix.shard }}*.xml
           if-no-files-found: warn
       - name: Upload refreshed test durations
-        # Timings from a shard with a failing test are still timings; uploading only on success
-        # leaves every test that a red run measured without a duration.
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
+        # these times, the test-times job keeps the last known ones.
+        if: ${{ needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-harness-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
@@ -1254,15 +1254,16 @@ jobs:
         with:
           pattern: test-durations-*
           path: test-times
-      - name: Merge the times of all test jobs into the last published ones
+      - name: Merge the times of the test jobs that passed into the last published ones
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/refresh_test_durations.py test-times.json test-times/*/*.json
+        run: python3 scripts/refresh_test_durations.py test-times.json test-times
       - uses: actions/upload-artifact@v4
         with:
           name: test-times
           path: test-times.json
-          if-no-files-found: error
+          # No test job passed, so the last published times stay in use.
+          if-no-files-found: warn
 
   # Engineering-practices quality check (https://github.com/Artexis10/engineering-practices):
   # fails on dead code a pull request adds and posts the Quality report. It informs
