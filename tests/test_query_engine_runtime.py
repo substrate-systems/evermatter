@@ -107,7 +107,7 @@ def test_admission_identity_scan_uses_index_without_external_sort(store):
     for sql in scans:
         plan = [row[3] for row in store.connection.execute("EXPLAIN QUERY PLAN " + sql)]
         assert not any("TEMP B-TREE" in step for step in plan), plan
-        assert any("USING INDEX sqlite_autoindex_item_rows_1" in step for step in plan), plan
+        assert any("SEARCH item_rows USING INDEX" in step for step in plan), plan
 
 
 def values(admitted):
