@@ -2088,7 +2088,7 @@ def _save_on_arrival(
             result = preserve(
                 scope=destination["scope"], category=destination["category"],
                 files=[handle], description=destination.get("description"),
-                **{key: destination[key] for key in ("sensitivity", "raw_protection")
+                **{key: destination[key] for key in ("sensitivity", "raw_protection", "title", "domain")
                    if destination.get(key) is not None},
             )
         except (OpError, ValueError, OSError) as exc:

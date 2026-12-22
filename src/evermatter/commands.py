@@ -120,6 +120,7 @@ from . import episode_memory as episode_memory_module
 from . import episode_nudge as episode_nudge_module
 from . import episode_workflow as episode_workflow_module
 from . import epistemic_graph as epistemic_graph_module
+from . import evidence_title as evidence_title_module
 from . import evolution as evolution_module
 from . import find as find_module
 from . import find_corpus as find_corpus_module
@@ -5395,17 +5396,31 @@ def op_edit(
         )
         if on
     ]
+    # A refusal names each field as the typed tool that serves the call spells it (`row` for `row_key`).
+    from .capabilities import active_field as _f
+
     if len(active) > 1:
-        raise ValueError(f"INVALID_EDIT: one edit mode at a time; got {', '.join(active)}")
+        raise ValueError(f"INVALID_EDIT: one edit mode at a time; got {', '.join(f'`{_f(n)}`' for n in active)}")
     if retire_units is not None and (not isinstance(retire_units, list) or any(
         not isinstance(reference, str) or not reference for reference in retire_units
     )):
         raise ValueError("INVALID_EDIT: retire_units must list exact unit references")
     if retire_units and (row_key is not None or field is not None):
-        raise ValueError("INVALID_EDIT: retire_units applies to body edits")
+        raise ValueError(
+            "INVALID_EDIT: `retire_units` goes with an edit of the body; "
+            f"send it without `{_f('row_key') if row_key is not None else _f('field')}`"
+        )
     retired = tuple(retire_units or ())
-    if revision is not None and (new_body is not None or tags is not None or old_string is not None or heading is not None):
-        raise ValueError("INVALID_EDIT: a revert restores a whole revision; send it without other edits")
+    other_edits = [
+        name for name, given in (
+            ("new_body", new_body), ("tags", tags), ("old_string", old_string), ("heading", heading),
+        ) if given is not None
+    ]
+    if revision is not None and other_edits:
+        raise ValueError(
+            f"INVALID_EDIT: `{_f('revision')}` restores a whole revision; send it without "
+            + ", ".join(f"`{_f(name)}`" for name in other_edits)
+        )
     try:
         if revision is not None:
             result = edit_module.revert(
@@ -5437,7 +5452,7 @@ def op_edit(
             )
         elif row_key is not None:
             if take is None:
-                raise ValueError("INVALID_EDIT: row_key mode requires `take`")
+                raise ValueError(f"INVALID_EDIT: `{_f('row_key')}` needs `{_f('take')}`, the new text of that row")
             result = set_take_module.set_take(
                 vault_root,
                 path=path,
@@ -6062,6 +6077,8 @@ def op_preserve(
     description: str | None = None,
     raw_protection: bool = False,
     sensitivity: Sequence[str] | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """Capture a TEXT artifact to Evidence/<scope>/<category>/.
 
@@ -6087,6 +6104,8 @@ def op_preserve(
             is written alongside the artifact with frontmatter and the
             description under `## Description`.
         sensitivity: Optional sensitivity classes the page records; the text is kept in full either way.
+        title: Optional page title; else the first sentence of `description`, else `Evidence: <filename>`.
+        domain: Optional subject domain; the page's `topics` hold its registered key.
 
     Returns:
         {path, sidecar_path, warnings}.
@@ -6102,6 +6121,8 @@ def op_preserve(
     )
     content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
     digest, redaction_warnings = text.digest, text.warnings
+    # A text save is one file: the title is the caller's, else the caption's first sentence.
+    page_title = evidence_title_module.capture_title(title, description)
     # The same lookup the batch command uses, under this command's mutation hold, which also covers the write
     # below: Evidence is append-only, so the same bytes in any family are one fact, and reporting the copy that is
     # already there, with the requested family added to its page, beats adding a second copy that no later
@@ -6110,7 +6131,7 @@ def op_preserve(
 
     held = evidence_reuse.reuse(
         vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
-        filename=filename, description=description, sensitivity=sensitivity,
+        filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
     )
     duplicate = held.duplicate
     if duplicate is not None:
@@ -6146,6 +6167,8 @@ def op_preserve(
             description=description,
             raw_protection=raw_protection,
             sensitivity=sensitivity,
+            title=page_title,
+            domain=domain,
         )
     except preserve_module.PreserveError as e:
         raise ValueError(_leaf_error_message(e)) from e
@@ -11541,6 +11564,8 @@ def op_preserve_evidence(
     description: str | None = None,
     raw_protection: bool = False,
     sensitivity: Sequence[str] | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """Preserve text as append-only proof.
 
@@ -11556,6 +11581,8 @@ def op_preserve_evidence(
         description: Sidecar description.
         raw_protection: Keep the original owner-only until a whole-artifact release.
         sensitivity: Sensitivity classes you judge it to carry, such as identity, health or financial. Keep it in full.
+        title: One line, at most <MAX_TITLE_CHARS> characters, that says what it is; else the first sentence of the description.
+        domain: The subject domain, an open key such as meals; it lands in the page's topics.
     """
     return op_preserve(
         vault_root,
@@ -11566,6 +11593,8 @@ def op_preserve_evidence(
         description=description,
         raw_protection=raw_protection,
         sensitivity=sensitivity,
+        title=title,
+        domain=domain,
     )
 
 
@@ -11581,6 +11610,8 @@ def op_preserve_artifacts(
     description: str | None = None,
     sensitivity: Sequence[str] | None = None,
     upload: dict | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """Preserve client file handles as append-only Evidence.
 
@@ -11600,6 +11631,9 @@ def op_preserve_artifacts(
         upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's send line
             moves it once; the file is saved with these arguments as it arrives. Excludes files, adoption,
             archive and transcriptions.
+        title: The page title for a one-file call, one line of at most <MAX_TITLE_CHARS> characters; else the first
+            sentence of the description. Several files keep their file names.
+        domain: The subject domain, an open key such as meals; each new original's page holds it in topics.
     """
     from . import client_artifacts
     from . import due_state as due_state_module
@@ -11618,6 +11652,18 @@ def op_preserve_artifacts(
             if reason is not None:
                 raise ValueError(f"INVALID_PRESERVE: {reason}")
         _content, caption, _text, warnings = preserve_module.redact_capture_text(description=description)
+        # The hold keeps the title as it keeps the caption, so neither holds a card number or a credential.
+        title, title_warnings = preserve_module.redacted_title(title) if title else (title, [])
+        warnings = [*warnings, *title_warnings]
+        # Refused at issue, as the arrival would refuse it, so a refused call never leaves a claim behind.
+        evidence_title_module.capture_title(title, caption)
+        try:
+            _topics, _registration, domain_warnings = preserve_module.resolve_domain(vault_root, domain)
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
+        # A near miss is named here: the agent rarely sees the reply that the file's arrival gets.
+        # A new key registers only when the file arrives, so this reply does not say that it is registered.
+        warnings = [*warnings, *(line for line in domain_warnings if not line.startswith("NEW_DOMAIN:"))]
         checked_sensitivity = _checked_sensitivity(vault_root, sensitivity)
         if type(raw_protection) is not bool:
             raise ValueError("INVALID_PRESERVE: raw_protection must be true or false")
@@ -11633,6 +11679,8 @@ def op_preserve_artifacts(
             save={"command": "preserve_artifacts",
                   "arguments": {"scope": scope, "category": category,
                                 **({"description": caption} if caption else {}),
+                                **({"title": title} if title else {}),
+                                **({"domain": domain} if domain else {}),
                                 **({"sensitivity": checked_sensitivity} if checked_sensitivity else {}),
                                 **({"raw_protection": True} if raw_protection else {})}})
         if warnings:
@@ -11653,6 +11701,8 @@ def op_preserve_artifacts(
             archive=archive,
             description=description,
             sensitivity=sensitivity,
+            title=title,
+            domain=domain,
         )
     _note_committed_artifact_targets(result)
     # No batch deltas: Evidence blobs author no predictions, questions,
@@ -11661,6 +11711,12 @@ def op_preserve_artifacts(
     # channel — a first qualifying response, and change-only deltas from
     # elsewhere in the conversation.
     return _carrying_batch_advisories(vault_root, result)
+
+
+# The title bound lives in `evidence_title`; the tool text reads it so it never states another bound.
+for _titled in (op_preserve_evidence, op_preserve_artifacts):
+    _titled.__doc__ = (_titled.__doc__ or "").replace("<MAX_TITLE_CHARS>", str(evidence_title_module.MAX_TITLE_CHARS))
+del _titled
 
 
 #: The most pages one download call takes; the public tool's schema states the same bound.

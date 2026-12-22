@@ -1321,7 +1321,7 @@ def test_a_blank_title_is_refused_before_the_fetch(upload_env, origin, monkeypat
 
     reply = _save(upload_env, monkeypatch, tmp_path, {"title": "   ", "url": origin.url("/article")})
 
-    assert "Title is empty (missing: ['title'])" in reply["error"]["message"]
+    assert "`title` is required" in reply["error"]["message"]
     assert origin.requests == []
 
 

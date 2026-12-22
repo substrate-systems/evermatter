@@ -68,8 +68,9 @@ def test_a_single_file_is_pointed_to_files_by_name_and_gets_no_retry(build) -> N
     error = _session(build(), scenario)["error"]
 
     assert "retry" not in error, "a refusal never offers a call for the agent to follow"
-    assert "The nearest field is `files`." in error["message"], error
+    # `save_evidence` also declares `title`, a second close spelling of `file`; the pointer names `files` first.
     assert error["candidates"][0] == "files", error
+    assert all(f"`{name}`" in error["message"] for name in error["candidates"]), "the message names each candidate"
     assert str(HANDLE) not in str(error), "the caller's value is not echoed"
 
 

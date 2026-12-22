@@ -208,6 +208,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     from .governance.principal import effective_principal
 
     intake_id = _intake_id(ref)
+    write_intake.touched(intake_id)
     _check_arguments(decision, outcome, why)
     if settles_immediately(decision, outcome):
         return _settle_now(Path(vault_root), intake_id, outcome, why)
@@ -630,6 +631,7 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
     from . import write_intake
 
     intake_id = _intake_id(ref)
+    write_intake.touched(intake_id)
     if outcome not in (LANDED, NOT_LANDED):
         raise OpError(
             "INVALID_ARGUMENT",
