@@ -1561,3 +1561,57 @@ def test_a_page_that_changed_with_a_shared_file_keeps_its_staleness_refusal(
     assert len(identities) == 1
     assert "Theirs." in page.read_text(encoding="utf-8")
     assert "Mine." not in page.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("operation", ["remember_draft", "edit_memory"])
+def test_a_write_whose_cited_source_moved_during_its_commit_keeps_its_staleness_refusal(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    """Defect: a moved Source counted as a shared file, so the write was run again and saved over a Source that its
+    caller never read. A Source is the write's own basis (`hosted-mutation-safety`), in a creation as in an edit."""
+    from dataclasses import replace
+
+    manager = _standalone_manager(vault.parent / "state")
+    source = vault / "Knowledge Base" / "cited-source.md"
+    source.write_text("first\n", encoding="utf-8")
+    attempts: list[int] = []
+
+    def moved_guard():
+        attempts.append(1)
+        _, guard = vault_module.read_guarded_text(vault, source)
+        if len(attempts) == 1:
+            source.write_text("a different text\n", encoding="utf-8")
+        return guard
+
+    if operation == "remember_draft":
+        page = vault / "Knowledge Base/Notes/Insights/source-race.md"
+        command = _remember_command()
+        kwargs = dict(TODAY_KWARGS, title="Source race", slug="source-race", status="draft")
+        before = None
+        real_creation = semantic_writes._commit_structural
+
+        def racing_creation(root, planned, **options):
+            (item,) = planned
+            plan = item.closure_plan
+            plan = replace(plan, required_guards=(*plan.required_guards, moved_guard()))
+            return real_creation(root, (replace(item, closure_plan=plan),), **options)
+
+        monkeypatch.setattr(semantic_writes, "_commit_structural", racing_creation)
+    else:
+        rel = "Knowledge Base/Notes/Insights/source-race.md"
+        page = _write_existing_page(vault, rel, page_id="00000000-0000-4000-8000-0000000000e5")
+        command, before = _edit_memory_command(), page.read_text(encoding="utf-8")
+        kwargs = {"path": rel, "why": "source race", "new_body": "After.", "expected_hash": content_hash(before)}
+        real_commit = semantic_writes._commit_existing_locked
+
+        def racing_commit(root, *, source_guards, **options):
+            return real_commit(root, source_guards=(*source_guards, moved_guard()), **options)
+
+        monkeypatch.setattr(semantic_writes, "_commit_existing_locked", racing_commit)
+
+    with pytest.raises(Exception) as refused:  # noqa: B017 - the tool layer chooses the error type
+        manager.invoke(command, (vault,), kwargs, idempotency_key="source-race-key")
+
+    assert "STALE_SEMANTIC_WRITE" in str(getattr(refused.value, "code", "")) + str(refused.value)
+    assert len(attempts) == 1
+    assert (page.read_text(encoding="utf-8") if page.exists() else None) == before
