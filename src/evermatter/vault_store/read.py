@@ -851,7 +851,7 @@ def rows_lag(vault_root: Path, paths: Collection[str]) -> bool:
     if not mode.store_mode_for_reads(vault_root):
         return False
     with snapshot(vault_root) as view:
-        return derivation.lagging_pages(view.connection, view.revision, paths)
+        return bool(derivation.pending_paths(view.connection, list(paths)))
 
 
 def request_held_back_file(vault_root: Path, file_name: str) -> bool:

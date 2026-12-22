@@ -29,7 +29,7 @@ def first_sentence(text: str | None) -> str | None:
 
     A sentence ends at `.`, `!` or `?` that is followed by white space or the end, or at a blank line, once at least
     `_MIN_SENTENCE_WORDS` words precede the mark. A decimal point, a dotted abbreviation, a one-word heading, a `.` after
-    a short capitalised word and a `.` before a lower-case word do not end it. A closing `.` is dropped.
+    a short capitalised word or a day number, and a `.` before a lower-case word or between a short word and a number, do not end it. A closing `.` is dropped.
     """
     if text is None or not text.strip():
         return None
@@ -58,7 +58,10 @@ def first_sentence(text: str | None) -> str | None:
 def _may_abbreviate(word: str, rest: str) -> bool:
     """Whether a `.` after `word` may mark an abbreviation, by the shape of the words around it and no list of them."""
     bare = word.lstrip("([\"'")
-    return rest[:1].islower() or (bare[:1].isupper() and len(bare) <= _MAX_ABBREVIATION_CHARS)
+    if bare.isdigit():
+        return len(bare) <= 2  # a day number, as in "3. Mai"
+    # Before a number ("no. 4512") a short word may be an abbreviation in lower case too.
+    return rest[:1].islower() or (len(bare) <= _MAX_ABBREVIATION_CHARS and (bare[:1].isupper() or rest[:1].isdigit()))
 
 
 def capture_title(title: str | None, description: str | None) -> str | None:

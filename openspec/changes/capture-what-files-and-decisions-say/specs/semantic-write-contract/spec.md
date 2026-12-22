@@ -23,7 +23,7 @@ The agent SHALL save a standing choice and read `possible_supersedes` in the rep
 
 ### Requirement: A save of a standing choice lists the earlier ones still in force
 
-A `create_note` or `add_observation` save whose category has the `standing` trait SHALL list up to three in-force `standing` units on pages sharing a domain, project or topic, as `possible_supersedes`: the caller's admitted view, through the egress filter, strongest match first, with a reference and one line each. A non-empty list SHALL come with a `next_action` that says what to do with it. A reading that did not cover the subject SHALL say so in `warnings`, never as an empty list.
+A `create_note` or `add_observation` save whose category has the `standing` trait SHALL list up to three in-force `standing` units on pages sharing a domain, project or topic, as `possible_supersedes`, to a caller from whom nothing can be withheld: through the egress filter, strongest match first, with a reference and one line each. A non-empty list SHALL come with a `next_action` that says what to do with it. A reading that did not cover the subject SHALL say so in `warnings`, never as an empty list.
 
 #### Scenario: A newer decision lists the older one
 

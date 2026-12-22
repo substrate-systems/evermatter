@@ -26,7 +26,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -461,10 +461,9 @@ def pending_paths(conn: Connection, paths: list[str]) -> set[str]:
     found: set[str] = set()
     for start in range(0, len(paths), read.KEYS_PER_QUERY):
         batch = paths[start : start + read.KEYS_PER_QUERY]
-        found.update(rel for (rel,) in conn.execute(
-            f"SELECT path FROM store_derivation_queue WHERE path IN ({', '.join('?' * len(batch))})",
-            batch,
-        ))
+        found.update(rel for (rel,) in _queue_rows(
+            conn, f"SELECT path FROM store_derivation_queue WHERE path IN ({', '.join('?' * len(batch))})", tuple(batch),
+        ) or ())
     return found
 
 
@@ -562,15 +561,6 @@ def holds_back(conn: Connection, revision: int) -> bool:
         (revision,),
     )
     return bool(rows)
-
-
-def lagging_pages(conn: Connection, revision: int, paths: Collection[str]) -> bool:
-    """Whether the derived rows of any page in ``paths`` may lag an acknowledged write at or below ``revision``.
-
-    A failed intent counts, as in ``holds_back_file``: its page's rows are as missing as a waiting one's.
-    """
-    rows = _queue_rows(conn, "SELECT path FROM store_derivation_queue WHERE revision <= ?", (revision,))
-    return any(path in paths for (path,) in rows or ())
 
 
 def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
