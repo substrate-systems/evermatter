@@ -89,6 +89,8 @@ def from_snapshot(writer, name, collection, arguments):
         action, collection, public, arguments["request_id"])
     if replay is not None:
         return None, replay
+    if (declared_now := _DECLARING.get()) is not None and declared_now.collection_id == manifest.collection_id:
+        manifest = declared_now
     writer._rows_writable(manifest, action, timeline_given=timeline.given(public))
     prepare = append if name == "append_record" else update
     candidate = prepare(writer, row, manifest, declared, {**arguments, **deepcopy(public)})
@@ -166,6 +168,24 @@ def named_row(key: str, item_id: str):
         yield
     finally:
         _NAMED_ROW.reset(token)
+
+
+# The manifest that a check of a row save reads in place of its collection's stored one (`declaring`).
+_DECLARING: ContextVar[collections.CollectionManifest | None] = ContextVar("record_declaring", default=None)
+
+
+@contextmanager
+def declaring(manifest: collections.CollectionManifest):
+    """Prepare each row save of `manifest`'s collection in this block under `manifest`, which is not stored.
+
+    A save that declares fields before its row (`new_fields`) checks the row under the manifest that its fields make,
+    parsed in memory, before it declares any. Only a check that reads a candidate's refusal runs inside this block.
+    """
+    token = _DECLARING.set(manifest)
+    try:
+        yield
+    finally:
+        _DECLARING.reset(token)
 
 
 def recheck_snapshot(writer, candidate):

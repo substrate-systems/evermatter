@@ -2090,11 +2090,16 @@ def _validate_append_body(manifest, body) -> None:
             )
 
 
-def file_save_value_refusal(root, manifest, action, arguments):
-    """Check a plain file-backed Records write as far as its row-value validation."""
+def file_save_value_refusal(root, manifest, action, arguments, *, declared=None):
+    """Check a plain file-backed Records write as far as its row-value validation.
+
+    `declared` is the manifest that the write will meet, parsed in memory, when the save declares fields first.
+    """
     _validate_why(arguments.get("why"))
     hold = _validate_hold(True if arguments.get("hold") is None else arguments["hold"])
     manifest, _, _ = _load_guarded_manifest(root, manifest)
+    if declared is not None:
+        manifest = declared
     body = arguments.get("body")
     if action == "append":
         if manifest.storage.strategy == "dataset":

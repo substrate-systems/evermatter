@@ -1125,7 +1125,10 @@ def _with_new_fields(
     The addition is the ordinary `revise` (its guards, its audit event, the store's own writer for a store
     collection), under the bounds of `automatic_collection`. A field the collection already declares adds nothing, and
     the row's own validation judges its value, so a replay of the call, or a second call with the same row, writes only the row. The fields
-    commit before the row, and a failure of the row leaves them declared; the retry adds nothing twice.
+    commit before the row, so the row is checked first under the manifest they make (`_refuse_row_save`): a row that
+    its save refuses declares no field. A refusal that only the row's commit sees leaves them declared, and the save
+    ends as that refusal, not as saved: the fields are a preparatory step (`writer_lease.mutation_step`), and the retry
+    adds nothing twice.
     """
     current = cache(lambda: _current_manifest(vault_root, values["collection"], action))
     carried = _validate_new_fields(
@@ -1137,9 +1140,7 @@ def _with_new_fields(
     manifest, text, store_created = current()
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names}, vault_root, targets)
     if added:
-        # The fields commit before the row, so an edit whose stale id refuses it is refused before they do.
-        if action == "update":
-            _refuse_stale_edit(vault_root, manifest, values)
+        _refuse_row_save(vault_root, action, values, (manifest, text, store_created), added)
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
         except CollectionError as refusal:
@@ -1148,7 +1149,7 @@ def _with_new_fields(
                 _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal),
             ) from refusal
         revision = _field_revision(vault_root, manifest, text, added, values["why"])
-        with writer_lease.mutation_step("fields"):
+        with writer_lease.mutation_step("fields", preparatory=True):
             revised = record_memory(vault_root, "revise", **revision)
         # The revise moved the container hash. A caller's guard that named the hash it revised from now names the
         # revised one, and a guard from an older state stays and refuses the write as stale.
@@ -1158,12 +1159,51 @@ def _with_new_fields(
     return {**reply, "automatic": True, "added_fields": added} if added else reply
 
 
-def _refuse_stale_edit(vault_root: Path, manifest: Any, values: Mapping[str, Any]) -> None:
-    """Refuse an edit whose stale id does not apply (`row_binding.named_version`), as its save would, writing nothing."""
-    from .collection_store import preview
+def _declared_with(
+    vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: Mapping[str, Any],
+) -> structured_collections.CollectionManifest | None:
+    """The manifest that adding `added` makes, as the revise writes it, parsed in memory; nothing is written.
 
-    refused = preview.row_save_refusal(vault_root, "records", "update", dict(values), released_manifest=manifest)
-    if refused is not None and refused.code == collection_refs.ROW_STALE:
+    None where the fields cannot be added in place, which the revise itself refuses.
+    """
+    from .collection_store import unit_declarations
+
+    try:
+        revised = unit_declarations.with_unit_keys(vault_root, automatic_collection.with_added_fields(text, added))
+        return structured_collections.parse_manifest_bytes(vault_root, manifest.path, revised.encode("utf-8"))
+    except CollectionError:
+        return None
+
+
+def _refuse_row_save(
+    vault_root: Path, action: str, values: Mapping[str, Any], current: tuple[Any, str, bool | None],
+    added: Mapping[str, Any],
+) -> None:
+    """Refuse, before `added` is declared, whatever the row's own save refuses once it is, writing nothing.
+
+    The row is checked as its save checks it, under the manifest with `added` declared: an edit by a stale id that does
+    not apply (`row_binding.named_version`), a value, or any other refusal of the row's preparation. A store collection
+    is read at the store's last commit; a file collection is checked as far as its row values, for a call that resumes
+    no held candidate and deletes no field. `current` is the manifest, its text and the store-created flag
+    (`_current_manifest`).
+    """
+    from .collection_store import preview, record_inputs
+
+    manifest, text, store_created = current
+    declared = _declared_with(vault_root, manifest, text, added)
+    if declared is None:
+        return
+    if store_created is not None:
+        with record_inputs.declaring(declared):
+            refused = preview.row_save_refusal(vault_root, "records", action, dict(values), released_manifest=manifest)
+    elif values.get("held") is None and not values.get("delete_fields"):
+        try:
+            refused = records.file_save_value_refusal(vault_root, manifest, action, values, declared=declared)
+        except CollectionError as error:
+            refused = error
+    else:
+        return
+    if refused is not None:
         raise refused
 
 
@@ -1690,9 +1730,10 @@ def value_refusal(
     own first refusal for an undeclared or missing required field, and an edit by `item_id` gets the
     binder's refusal of a row the snapshot does not hold and the writer's refusal of a stale id, also with `held`,
     `new_fields` or only `delete_fields`; a bound row then has its values checked as the plain update it stands for.
-    A file-backed collection's edit by `item_id` is refused only for an undeclared field, and only once its row is
-    bound in the file snapshot (`collection_refs.file_row_binding`); the binder's refusals and every other value
-    refusal stay the replay's.
+    A served save with `new_fields`, and no `references` or `held`, has its row checked as that save checks it before
+    it declares any field (`_refuse_row_save`), under the manifest that the fields make. A file-backed collection's edit by `item_id` is refused only for an undeclared field, and only once
+    its row is bound in the file snapshot (`collection_refs.file_row_binding`); the binder's refusals and every other
+    value refusal stay the replay's.
     """
     from . import write_intake_kept
     from .collection_store import preview, record_inputs, timeline
@@ -1710,10 +1751,14 @@ def value_refusal(
     # nosemgrep: ep-word-set -- closed facade fields of modes that prepare another writer call.
     plain = all(arguments.get(name) is None for name in ("held", "new_fields", "new_collection"))
     has_values = plain and isinstance(values, Mapping) and bool(values)
-    if not (has_values or plain and named) and (action != "update" or arguments.get("item_id") is None):
+    # nosemgrep: ep-word-set -- closed facade fields that `new_fields` is not checked beside here.
+    declares = action in ("append", "update") and arguments.get("new_fields") is not None and all(
+        arguments.get(name) is None for name in ("held", "new_collection", "references"))
+    if not (has_values or plain and named or declares) and (action != "update" or arguments.get("item_id") is None):
         return None  # The other facade modes prepare a different writer call; of one, only a stale id is checked here.
     # Off on a Cloud cell until its gateway confirms the person's decision: a refusal keeps its input, and only that decision closes the kept row.
     snapshot_checks = write_intake_kept.person_parts_on()
+    declares = declares and snapshot_checks
     item_id = arguments.get("item_id")
     if item_id is not None and (not snapshot_checks or type(item_id) is not str):
         return None
@@ -1749,9 +1794,17 @@ def value_refusal(
             except CollectionError as error:
                 by_declaration = True
                 return error
-        if not has_values and (item_id is None or not served):
+        if not (has_values or declares and served) and (item_id is None or not served):
             return None
         expected = records.supplied_value_refusal(manifest, values) if has_values else None
+        declared: Any = None
+        checked: Mapping[str, Any] | None = values if has_values else None
+        if declares and served:
+            declared, checked = _declared_by_call(root, action, arguments, manifest)
+            if declared is not None:
+                expected = records.supplied_value_refusal(declared, checked)
+            elif item_id is None:
+                return None
         # `new_fields` and its references are the facade's own; the writer's call has no such arguments.
         call = {name: value for name, value in arguments.items()
                 if name not in ("action", "item_id", "new_fields", "references")}
@@ -1789,18 +1842,18 @@ def value_refusal(
             return None
         else:
             call["collection"] = selector
-            with named_row:
+            with named_row, record_inputs.declaring(declared) if declared is not None else nullcontext():
                 first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
         if first is None or first.code == collection_refs.ROW_STALE:
             return first
-        if not has_values:
+        if checked is None:
             return None
         # The check of a file-backed collection reads its manifest as the store writer's preview reads a served one.
         # An undeclared field is the declaration's only when the call carries it: a file update's check reads the
         # merged row, so a stored row's own undeclared field is the row's, and an open save may still change it.
         if snapshot_checks and first.code in records.DECLARATION_FIELD_CODES:
             by_declaration = first.code in records.DECLARED_NAME_CODES and (
-                served or first.details.get("field") in values)
+                served or first.details.get("field") in checked)
             return route(first, manifest, served)
         if expected is None or (first.code, first.reason) != (expected.code, expected.reason):
             return None
@@ -1821,6 +1874,26 @@ def value_refusal(
     kind = collection_refs.DeclaredValueError if by_declaration else OpError
     # The direct call's remediation for the same refusal: its own, else the code's (`OpError` fills it in).
     return kind(refusal.code, reason, collection_remediation(refusal), details=details)
+
+
+def _declared_by_call(
+    vault_root: Path, action: str, arguments: Mapping[str, Any], manifest: Any,
+) -> tuple[Any, Mapping[str, Any] | None]:
+    """The manifest that a busy save's `new_fields` make, and the values its row carries, read in the busy check's
+    store snapshot; `(None, None)` where the save refuses before its row is checked, which its replay answers.
+
+    The save resumes no held candidate, so its row carries the call's own `item` or `changes`. A field the collection
+    declares already adds nothing.
+    """
+    current, text, _created = _served_manifest(vault_root, manifest)
+    names = arguments["new_fields"]
+    try:
+        carried = _validate_new_fields(action, arguments, names, None)
+        added = automatic_collection.fields_to_add(current, {name: carried[name] for name in names}, vault_root)
+    except (CollectionError, OpError):
+        return None, None
+    declared = _declared_with(vault_root, current, text, added) if added else current
+    return (None, None) if declared is None else (declared, carried)
 
 
 def _manifest_create_exclusion(

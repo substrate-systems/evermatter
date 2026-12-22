@@ -262,6 +262,7 @@ _ACTIVE_MUTATION_COMMITTED: ContextVar[bool] = ContextVar(
 )
 _ACTIVE_REQUESTED_COMMIT: ContextVar[bool] = ContextVar("exomem_active_requested_commit", default=False)
 _ACTIVE_MUTATION_STEP: ContextVar[bool] = ContextVar("exomem_active_mutation_step", default=False)
+_ACTIVE_PREPARATORY_STEP: ContextVar[bool] = ContextVar("exomem_active_preparatory_step", default=False)
 _ACTIVE_MUTATION_PROTOCOL: ContextVar[tuple[str | None, str | None, str | None, bool] | None] = ContextVar(
     "exomem_active_mutation_protocol", default=None
 )
@@ -1755,8 +1756,11 @@ def mark_active_mutation_committed(*, requested: bool = False) -> None:
     """Mark that the current canonical writer crossed its durable commit boundary.
 
     A commit inside a `mutation_step` is the command's own only when ``requested`` says so, as when a new
-    collection's create commits the call's first row in its transaction.
+    collection's create commits the call's first row in its transaction. A commit inside a preparatory step marks
+    nothing (`mutation_step`).
     """
+    if _ACTIVE_PREPARATORY_STEP.get() and not requested:
+        return
     if _ACTIVE_MUTATION_TRACE.get() is not None:
         _ACTIVE_MUTATION_COMMITTED.set(True)
         if requested or not _ACTIVE_MUTATION_STEP.get():
@@ -8167,6 +8171,7 @@ class LeaseManager:
             commit_token = _ACTIVE_MUTATION_COMMITTED.set(False)
             requested_token = _ACTIVE_REQUESTED_COMMIT.set(False)
             step_token = _ACTIVE_MUTATION_STEP.set(False)
+            preparatory_token = _ACTIVE_PREPARATORY_STEP.set(False)
             manager_token = _ACTIVE_LEASE_MANAGER.set(self)
             from .governance.principal import effective_principal
             from .source_result_custody import carry_result
@@ -8284,6 +8289,7 @@ class LeaseManager:
                 _ACTIVE_POST_TERMINAL_FANOUT.reset(post_terminal_token)
                 _ACTIVE_POST_TERMINAL_HOUSEKEEPING.reset(housekeeping_token)
                 _ACTIVE_LEASE_MANAGER.reset(manager_token)
+                _ACTIVE_PREPARATORY_STEP.reset(preparatory_token)
                 _ACTIVE_MUTATION_STEP.reset(step_token)
                 _ACTIVE_REQUESTED_COMMIT.reset(requested_token)
                 _ACTIVE_MUTATION_COMMITTED.reset(commit_token)
@@ -10941,12 +10947,16 @@ def step_request_id(request_id: str, step: str) -> str:
 
 
 @contextmanager
-def mutation_step(step: str) -> Iterator[None]:
+def mutation_step(step: str, *, preparatory: bool = False) -> Iterator[None]:
     """Run an earlier store transaction of a command that commits more than one, under `<request id>:<step>`.
 
     The store keeps one transaction per request identity, so a command's extra transactions each take a
     derived one. The command's own identity stays on its last transaction, which a retry replays.
     Outside a mutation it changes nothing.
+
+    A `preparatory` step only readies the command's own write, and running it again adds nothing, as the fields
+    that a save declares before its row. Its commit is not the command's: until the command's own write commits,
+    an error is that write's refusal, with nothing committed that a retry could repeat, and a reply is no saved one.
     """
     trace = _ACTIVE_MUTATION_TRACE.get()
     if trace is None:
@@ -10954,9 +10964,11 @@ def mutation_step(step: str) -> Iterator[None]:
         return
     token = _ACTIVE_MUTATION_TRACE.set((step_request_id(trace[0], step), trace[1], trace[2]))
     step_token = _ACTIVE_MUTATION_STEP.set(True)
+    preparatory_token = _ACTIVE_PREPARATORY_STEP.set(preparatory)
     try:
         yield
     finally:
+        _ACTIVE_PREPARATORY_STEP.reset(preparatory_token)
         _ACTIVE_MUTATION_STEP.reset(step_token)
         _ACTIVE_MUTATION_TRACE.reset(token)
 
