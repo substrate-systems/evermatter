@@ -332,8 +332,9 @@ def _passing_report():
         "rollback": {"files_differing": [], "stored_pages": 3},
         "after_migrate": {
             "differences": [], "block_page_bodies_differ": [], "integrity": "ok",
-            "explained": {"block_pages": 4, "stored_relationship_edges": 2},
+            "explained": {"block_pages": 4, "stored_relationship_edges": 2}, "scope_rows_queued": ["a.md"],
         },
+        "scope_queue_after_serving": {"left": [], "unresolved": []},
         "relationships_before": _SIDE,
         "relationships_after": _SIDE,
         "relationship_retirements_exported": None,
@@ -490,6 +491,22 @@ def test_the_remigrated_store_row_shows_the_excused_rows_on_every_verdict(change
     assert found[0] == verdict and reason in found[1], found
     if verdict == "fail":
         assert "6 rows excused" in found[1]
+
+
+@pytest.mark.parametrize(
+    ("settled", "verdict", "reason"),
+    [
+        ({"left": [], "unresolved": []}, "pass", "1 queued scope rows settled"),
+        ({"left": ["a.md"], "unresolved": []}, "fail", "1 pages still wait"),
+        ({"left": [], "unresolved": ["a.md"]}, "fail", "1 queued pages hold no resolved one"),
+        (None, "incomplete", "not checked after serving"),
+    ],
+)
+def test_the_scope_rows_that_a_migration_queues_are_judged_after_serving(settled, verdict, reason):
+    report = _passing_report()
+    report["scope_queue_after_serving"] = settled
+    found = rehearsal.remigrated_store_verdict(report)
+    assert found[0] == verdict and reason in found[1], found
 
 
 @pytest.mark.parametrize(

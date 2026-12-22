@@ -1051,6 +1051,7 @@ with tempfile.TemporaryDirectory() as scratch:
                 body_differs.append(path)
         explained = {"block_pages": 0, "stored_relationship_edges": 0}
         differences = []
+        queued = []
         conn.execute("ATTACH DATABASE ? AS expected", (str(expected),))
         try:
             for found in comparison.differences:
@@ -1059,6 +1060,11 @@ with tempfile.TemporaryDirectory() as scratch:
                     key = composite.split("|", 1)[0]
                     if found.table == "graph_edges" and key.startswith("stored:") and only_stored(conn, found.table, key):
                         explained["stored_relationship_edges"] += 1
+                        continue
+                    if found.table == "scope_set_queue" and conn.execute(
+                        "SELECT 1 FROM main.scope_set_queue WHERE path = ?", (composite,)
+                    ).fetchone():
+                        queued.append(composite)  # work for the next service, judged after it has run
                         continue
                     page = page_of(conn, found.table, key)
                     if page in blocked and page not in body_differs:
@@ -1081,7 +1087,27 @@ print(json.dumps({
     "tables": len(comparison.tables), "differences": differences, "explained": explained,
     "pages_with_a_relationships_block": len(blocked), "block_page_bodies_differ": body_differs,
     "integrity": integrity, "pages": pages, "store_bytes": size, "mtime_differs_on": drift,
+    "scope_rows_queued": queued,
 }))
+"""
+
+#: The pages queued for a new scope row that the service has not settled: still queued, or a page
+#: that the store holds without a resolved row for its present bytes. Read after the last serve.
+_SCOPE_QUEUE_CHILD = """
+import json, sys
+from pathlib import Path
+from evermatter.collection_store import connection
+paths = json.load(sys.stdin)
+conn = connection.open_reader(connection.store_path(Path(sys.argv[1])), governed=False)
+try:
+    queue = {path for (path,) in conn.execute("SELECT path FROM scope_set_queue")}
+    unresolved = [path for path in paths if conn.execute(
+        "SELECT 1 FROM store_pages p WHERE p.path = ? AND NOT EXISTS (SELECT 1 FROM page_scope_set s "
+        "WHERE s.path = p.path AND s.sha256 = p.sha256 AND s.state = 'resolved')", (path,)).fetchone()]
+finally:
+    conn.close()
+print(json.dumps({"queued_before": len(paths), "left": sorted(queue & set(paths)),
+                  "queued_by_later_saves": len(queue - set(paths)), "unresolved": unresolved}))
 """
 
 #: Merges each folder spelled two ways that differ only by case into its canonical spelling, with
@@ -3041,12 +3067,16 @@ def remigrated_store_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
     holds it. Every other difference fails, and so does a page with a block whose stored body is not
     its file without the managed block. The rule excuses every derived row of such a page, so the reason
     names how many rows it excused, on a pass too. The integrity check must also be ok.
+
+    The migration queues each page whose sensitivity moved, for the service to derive its scope row
+    again. A queued page is work and no derived row, so it is judged after the last serve: the queue
+    must hold none of those pages and each page that was in it must hold a resolved row.
     """
     checked = report.get("after_migrate")
     if checked is None:
         skipped = (report.get("options") or {}).get("table_diff") is False
         return "incomplete", "the whole-table diff was skipped" if skipped else "the whole-table diff did not finish"
-    fields = ("differences", "block_page_bodies_differ", "integrity", "explained")
+    fields = ("differences", "block_page_bodies_differ", "integrity", "explained", "scope_rows_queued")
     if missing := [field for field in fields if field not in checked]:
         return "incomplete", f"the whole-table diff lacks {', '.join(missing)}"
     excused = f"{sum(checked['explained'].values())} rows excused by the explained-difference rule"
@@ -3061,9 +3091,17 @@ def remigrated_store_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
         )
     if checked["integrity"] != "ok":
         found.append("the integrity check failed")
+    settled = report.get("scope_queue_after_serving")
+    if settled is not None and (settled["left"] or settled["unresolved"]):
+        found.append(
+            f"after serving, {len(settled['left'])} pages still wait for a scope row and "
+            f"{len(settled['unresolved'])} queued pages hold no resolved one"
+        )
     if found:
         return "fail", "; ".join([*found, excused])
-    return "pass", excused
+    if checked["scope_rows_queued"] and settled is None:
+        return "incomplete", "the scope rows queued by the migration were not checked after serving"
+    return "pass", f"{excused}; {len(checked['scope_rows_queued'])} queued scope rows settled in service"
 
 
 #: The fields of a `_RELATIONSHIPS_CHILD` snapshot that the comparison reads.
@@ -3905,6 +3943,11 @@ class Acceptance(Rehearsal):
                 entry["detail"] = {k: v for k, v in caught.items() if k != "samples"}
         with self.step("store mode: governed recovery window") as entry:
             self.report["recovery_store"] = entry["detail"] = await self.recovery_window("store-recovery", True)
+        if self.report.get("after_migrate"):
+            with self.step("the scope rows that the re-migration queued are settled") as entry:
+                self.report["scope_queue_after_serving"] = entry["detail"] = rig.child(
+                    _SCOPE_QUEUE_CHILD, self.report["after_migrate"]["scope_rows_queued"]
+                )
 
     def conclude(self) -> dict[str, Any]:
         """The only judge: each D19 criterion's verdict and reason, and each task's verdict from them.
