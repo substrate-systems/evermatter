@@ -42,6 +42,10 @@ env:
 jobs:
   scope:
     runs-on: ubuntu-latest
+    # `actions` reads the test times that a Full run on main published.
+    permissions:
+      actions: read
+      contents: read
     outputs:
       full: ${{ steps.scope.outputs.full }}
       release: ${{ steps.scope.outputs.release }}
@@ -66,6 +70,7 @@ jobs:
         run: python3 scripts/merge_queue.py tested
       - id: docs-scope
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           FULL: ${{ steps.scope.outputs.full }}
           QUEUE_TESTED: ${{ steps.queue.outputs.tested }}
@@ -191,6 +196,10 @@ jobs:
     if: ${{ needs.scope.outputs.release != 'true' && needs.scope.outputs.core_matrix != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # `actions` is for the likely-tests entry, which reads the published test times.
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -270,6 +279,8 @@ jobs:
       - name: Choose the other tests that the change is likely to break
         # HEAD is the pull request's merge commit and HEAD^1 its base.
         if: matrix.shard == 0
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/test_change.py --base HEAD^1 --ci "$RUNNER_TEMP/test-choice.json" >> "$GITHUB_ENV"
       - name: Run tests (core tier — BM25/keyword, server media extraction off)
         env: *core-test-env
@@ -1233,16 +1244,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
+    # `actions` reads the last published times.
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: test-durations-*
           path: test-times
-      - name: Merge the times of all test jobs
-        run: |
-          python3 scripts/refresh_test_durations.py apply test-times/*/*.json
-          cp .test_durations.json test-times.json
+      - name: Merge the times of all test jobs into the last published ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/refresh_test_durations.py test-times.json test-times/*/*.json
       - uses: actions/upload-artifact@v4
         with:
           name: test-times

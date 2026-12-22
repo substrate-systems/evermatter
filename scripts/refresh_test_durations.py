@@ -1,197 +1,140 @@
-"""Refresh `.test_durations.json` (pytest-split timings) from real CI evidence.
+"""Fetch the test times that CI measured, and merge the times of a Full run into them.
 
-The file tells the changed-test groups and the likely-tests choice what a test
-costs. No shard splits by it (`.github/workflows/ci.yml`).
+No commit holds a measured time. The `test-times` job of a Full run on `main` (`ci.yml`) merges the
+times of its test jobs into the last published ones and publishes the result as an artifact:
 
-Two refresh routes, both from evidence rather than local runs:
+    python3 scripts/refresh_test_durations.py test-times.json test-times/*/*.json
 
-`from-junit` — rebuild the file from the junit XML artifacts a CI run uploads
-(`core-*/harness-*-junit`, previously `lean-*-junit`)::
-
-    uv run python scripts/refresh_test_durations.py from-junit path/to/*.xml
-
-`apply` — merge one or more downloaded durations artifacts (the nightly full
-run stores per-shard durations with `--store-durations` and uploads each as a
-`test-durations-*` artifact)::
-
-    gh run download <run-id> --pattern 'test-durations-*' --dir durations/
-    uv run python scripts/refresh_test_durations.py apply durations/**/*.json
-
-CI's `test-times` job runs `apply` on a Full run of `main` and publishes the
-result as an artifact. It never commits the file.
-
-junit → node-id mapping: pytest writes `classname="tests.test_x[.Class...]"`
-and `name="test_y[param]"`. The node id is `tests/test_x.py::Class::test_y[param]`,
-recovered by walking the dotted classname against the filesystem to find the
-module file (so `tests.scripts.test_startup_benchmark` maps to
-`tests/scripts/test_startup_benchmark.py`, and anything after the module file
-is a class path). Parametrized ids pass through byte-for-byte in `name`;
-xfail/skipped cases keep their recorded time. Collection-level module skips
-(`classname=""`) have no per-test node id and are dropped — pytest-split never
-sees those items either.
-
-Privacy: a handful of parametrized node ids embed path-shaped *test data*
-(drive-letter paths, raw media byte strings) that the public-repository
-privacy gate (`scripts/validate-public-artifacts.py`) refuses in any checked-in
-file. Those entries are dropped on write, using the gate's own rules rather
-than a restated copy; the affected cases then count as tests without a
-recorded time, which is noise at their measured size.
+`scripts/ci_change_scope.py` and `scripts/test_change.py` read that artifact through `recorded_times`.
+The times only size an estimate, so a reader without them goes on.
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import math
+import os
+import re
+import subprocess
 import sys
-import xml.etree.ElementTree as ET
+import time
+import zipfile
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-DURATIONS_PATH = REPO_ROOT / ".test_durations.json"
-
-_SRC_PATH = REPO_ROOT / "src"
-if str(_SRC_PATH) not in sys.path:
-    sys.path.insert(0, str(_SRC_PATH))
-
-from evermatter.public_artifact_privacy import _scan_text  # noqa: E402
-
-
-class MappingError(RuntimeError):
-    """A junit case id could not be mapped unambiguously to a pytest node id."""
+ROOT = Path(__file__).resolve().parents[1]
+ARTIFACT = "test-times"
+#: The largest file that counts as test times, far above what the suite needs.
+MAX_BYTES = 32 * 1024**2
+#: How long a fetched copy serves without a new request. The Full tier runs every night.
+COPY_SECONDS = 24 * 3600
+#: No request may hold up a job or a local run for longer than this.
+REQUEST_SECONDS = 20
 
 
-def _node_id(classname: str, name: str, repo_root: Path) -> str | None:
-    """Map a junit (classname, name) pair to a pytest node id.
-
-    Returns None for entries that are not test cases (module-level collection
-    skips carry an empty classname). Raises MappingError when no module file
-    on disk matches the dotted classname.
-    """
-    if not classname:
-        return None
-    parts = classname.split(".")
-    for split in range(len(parts), 0, -1):
-        module = repo_root.joinpath(*parts[:split]).with_suffix(".py")
-        if module.is_file():
-            rel = module.relative_to(repo_root).as_posix()
-            class_path = parts[split:]
-            return "::".join([rel, *class_path, name])
-    raise MappingError(f"no module file found for junit classname {classname!r}")
-
-
-def durations_from_junit(paths: list[Path], repo_root: Path = REPO_ROOT) -> dict[str, float]:
-    durations: dict[str, float] = {}
-    dropped = 0
-    for path in paths:
-        root = ET.parse(path).getroot()
-        for case in root.iter("testcase"):
-            node = _node_id(case.get("classname", ""), case.get("name", ""), repo_root)
-            if node is None:
-                dropped += 1
-                continue
-            durations[node] = durations.get(node, 0.0) + float(case.get("time", "0") or 0.0)
-    if dropped:
-        print(
-            f"note: dropped {dropped} module-level collection-skip entries "
-            "(no per-test node id exists for those)",
-            file=sys.stderr,
+def valid_times(raw: bytes) -> dict[str, float]:
+    """The times in a file, or a ValueError unless each test id has a finite, non-negative number."""
+    if len(raw) > MAX_BYTES:
+        raise ValueError("the file is too large")
+    try:
+        times = json.loads(raw)
+        valid = isinstance(times, dict) and all(
+            # `true` is an int in Python.
+            "::" in test and type(seconds) in (int, float) and math.isfinite(seconds) and seconds >= 0
+            for test, seconds in times.items()
         )
-    return durations
+    except (ValueError, OverflowError, RecursionError):
+        valid = False
+    if not valid:
+        raise ValueError("the file does not hold test times")
+    return times
 
 
-def _load(path: Path) -> dict[str, float]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict) or not all(
-        isinstance(k, str) and isinstance(v, (int, float)) for k, v in payload.items()
-    ):
-        raise SystemExit(f"{path} is not a pytest-split durations mapping")
-    return {k: float(v) for k, v in payload.items()}
+def newest(artifacts: list[dict]) -> dict | None:
+    """The newest usable artifact of a run on this repository's `main`.
 
-
-def _privacy_clean(durations: dict[str, float]) -> dict[str, float]:
-    """Drop entries whose serialized node id the privacy gate would refuse.
-
-    Judged against the exact text that would land in the checked-in file
-    (`json.dumps` escaping included), with the gate's own content rules, so
-    this cannot drift from what `validate-public-artifacts.py --repository`
-    enforces.
+    A fork can have a branch `main` and an artifact of the same name, and a pull request can upload one too.
     """
+    own = [
+        artifact for artifact in artifacts
+        if artifact["name"] == ARTIFACT and not artifact["expired"] and artifact["size_in_bytes"] <= MAX_BYTES
+        and (run := artifact["workflow_run"]) and run["head_branch"] == "main"
+        and run["head_repository_id"] == run["repository_id"]
+    ]
+    return max(own, key=lambda artifact: artifact["created_at"], default=None)
+
+
+def _get(path: str) -> bytes:
+    # gh fills in the repository of this checkout.
+    done = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/actions/artifacts{path}"], cwd=ROOT,
+                          capture_output=True, timeout=REQUEST_SECONDS)
+    if done.returncode:
+        raise OSError(" ".join(done.stderr.decode(errors="replace").split())[:200])
+    return done.stdout
+
+
+def published_times() -> bytes:
+    """The file in the newest usable artifact."""
+    artifact = newest(json.loads(_get(f"?name={ARTIFACT}&per_page=100"))["artifacts"])
+    if artifact is None:
+        raise LookupError("no Full run on main has published any")
+    with zipfile.ZipFile(io.BytesIO(_get(f"/{artifact['id']}/zip"))) as archive:
+        with archive.open(f"{ARTIFACT}.json") as file:
+            return file.read(MAX_BYTES + 1)
+
+
+def recorded_times(copy: Path) -> dict[str, float]:
+    """CI's times: from `copy` while it is new, else fetched into it, else the old copy, else none."""
     kept: dict[str, float] = {}
-    dropped: list[str] = []
-    for node, seconds in durations.items():
-        if _scan_text(json.dumps(node), ".test_durations.json"):
-            dropped.append(node)
-        else:
-            kept[node] = seconds
-    if dropped:
-        print(
-            f"note: dropped {len(dropped)} entr{'y' if len(dropped) == 1 else 'ies'} "
-            "whose parametrized node id trips the public-artifact privacy gate; "
-            "those cases then have no recorded time",
-            file=sys.stderr,
-        )
-    return kept
+    try:
+        kept = valid_times(copy.read_bytes())
+        if time.time() - copy.stat().st_mtime < COPY_SECONDS:
+            return kept
+    except (OSError, ValueError):
+        pass  # No copy, or a broken one.
+    try:
+        raw = published_times()
+        times = valid_times(raw)
+    except Exception as error:  # noqa: BLE001 - an estimate never fails its reader, whatever GitHub or gh answers.
+        use = "this run uses its last copy" if kept else "each test counts as one without a recorded time"
+        # Not on stdout, which carries the readers' results.
+        print(f"No new test times from CI, so {use}: {error}", file=sys.stderr)
+        return kept
+    try:
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        partial = copy.with_suffix(f".{os.getpid()}")
+        partial.write_bytes(raw)
+        partial.replace(copy)
+    except OSError:
+        pass  # A sandbox may refuse the folder. The next run fetches again.
+    return times
 
 
-def _write(durations: dict[str, float]) -> None:
-    durations = _privacy_clean(durations)
-    DURATIONS_PATH.write_text(
-        json.dumps(dict(sorted(durations.items())), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-    print(f"wrote {len(durations)} durations to {DURATIONS_PATH}")
+def merged(last: dict[str, float], measured: dict[str, float], root: Path = ROOT) -> dict[str, float]:
+    """The measured times, plus the last ones of the tests that still exist and did not run."""
+    # A class can inherit a test from another module, so the name may stand in any of them.
+    names = {name for path in (root / "tests").rglob("*.py")
+             for name in re.findall(r"def (test\w*)", path.read_text(encoding="utf-8", errors="replace"))}
+    kept = {test: seconds for test, seconds in last.items()
+            if (root / test.split("::")[0]).is_file() and test.split("[")[0].split("::")[-1] in names}
+    return kept | measured
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    junit = sub.add_parser("from-junit", help="rebuild durations from junit XML artifacts")
-    junit.add_argument("paths", nargs="+", type=Path, help="junit XML files")
-    junit.add_argument(
-        "--merge",
-        action="store_true",
-        help="merge over the existing file instead of replacing it",
-    )
-
-    apply_cmd = sub.add_parser("apply", help="merge downloaded durations artifacts")
-    apply_cmd.add_argument("paths", nargs="+", type=Path, help="durations JSON files")
-    apply_cmd.add_argument(
-        "--prune",
-        action="store_true",
-        help="drop node ids absent from every provided artifact",
-    )
-
+    parser.add_argument("output", type=Path, help="the file to publish")
+    parser.add_argument("measured", nargs="+", type=Path, help="the times that each test job measured")
     args = parser.parse_args(argv)
-
-    if args.command == "from-junit":
-        fresh = durations_from_junit(args.paths)
-        if not fresh:
-            raise SystemExit("no test cases found in the provided junit files")
-        if args.merge:
-            merged = _load(DURATIONS_PATH) if DURATIONS_PATH.is_file() else {}
-            merged.update(fresh)
-            _write(merged)
-        else:
-            _write(fresh)
-        return 0
-
-    if args.command == "apply":
-        union: dict[str, float] = {}
-        for path in args.paths:
-            union.update(_load(path))
-        if not union:
-            raise SystemExit("the provided durations artifacts are empty")
-        if args.prune:
-            _write(union)
-        else:
-            merged = _load(DURATIONS_PATH) if DURATIONS_PATH.is_file() else {}
-            merged.update(union)
-            _write(merged)
-        return 0
-
-    raise AssertionError("unreachable")
+    measured: dict[str, float] = {}
+    for path in args.measured:
+        measured |= valid_times(path.read_bytes())
+    if not measured:
+        raise SystemExit("the test jobs measured no times")
+    times = merged(recorded_times(args.output), measured)
+    args.output.write_text(json.dumps(times, indent=0, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"{len(times)} test times, {len(measured)} of them new")
+    return 0
 
 
 if __name__ == "__main__":

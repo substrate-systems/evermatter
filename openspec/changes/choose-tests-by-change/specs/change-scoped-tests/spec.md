@@ -12,6 +12,11 @@ The repository SHALL provide one command that compares the working tree with the
 - **WHEN** a chosen test fails and takes far longer than its recorded time
 - **THEN** the next run for the same change chooses it again
 
+#### Scenario: CI's test times cannot be fetched
+- **WHEN** the machine has no network or no signed-in `gh`, or CI has published no times
+- **THEN** the command uses the last copy that it fetched, or else counts each test as one without a recorded time
+- **AND** it says so in one line and runs the chosen tests
+
 ### Requirement: The budget never drops an edited test or a short guard test
 
 A local run without named tests SHALL include at least one case of each test under `tests/`, except in a module that needs an extra, whose function the change adds or edits, and every short test of the declared guard modules, whatever the budget says. It SHALL decide which tests are edited from the changed lines and the syntax tree of the test file.
