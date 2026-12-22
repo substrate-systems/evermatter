@@ -176,6 +176,22 @@ def test_a_stated_version_the_snapshot_shows_changed_is_refused_at_once_with_the
     assert refused.value.kept is not None
 
 
+def test_an_edit_by_an_id_made_stale_by_another_field_lands_on_the_served_store_and_says_so(service):
+    """The served write path keeps what the leaf says of the applied edit, and the receipt's named version."""
+    root = service.root
+    view = call(root, "record_memory", action="query", collection=CID)
+    (row,) = view["rows"]
+    moved = call(root, "record_memory", action="update", collection=CID, item_id=row["id"],
+                 changes={"title": "Retitled"}, why="retitle it")
+
+    applied = call(root, "record_memory", action="update", collection=CID, item_id=row["id"],
+                   changes={"count": 3}, why="count it")
+
+    assert applied["applied_to_current"]["named_id"] == row["id"]
+    assert applied["applied_to_current"]["applied_id"] == moved["id"]
+    assert page_ids.part_id(ROW, applied["named_item_hash"]) == row["id"]
+
+
 def test_a_stale_id_whose_row_moved_only_in_other_fields_queues_behind_a_busy_store(service, monkeypatch):
     """Defect: a busy edit by an id that a change to other fields made stale was refused at once, though the save
     applies it to the row's current version (`rebase_row`)."""

@@ -1087,6 +1087,7 @@ egress.register_projector(
         "outcome",
         "audit_correlation",
         "named_item_hash",
+        "applied_to_current",
         "continuity",
         "acknowledged_gap_codes",
         "gap_fingerprint",
