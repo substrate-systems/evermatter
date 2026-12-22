@@ -479,6 +479,15 @@ def test_a_vocabulary_notice_is_told_only_when_the_reply_carries_it(
     assert delivered == (["told"] if told else [])
 
 
+def test_a_notice_that_comes_once_outlives_the_map(vault: Path, reply_text) -> None:
+    """The map fills whatever room it gets, so in a large memory a notice behind it would never have arrived."""
+    block = {"entries": [{"registry": "relations", "key": "studio.fires", "label": "fires"}]}
+
+    reply = json.loads(reply_text(_packet(vocabulary_delta=block)))
+
+    assert "map" in reply["omitted"] and reply["vocabulary_delta"] == block
+
+
 @pytest.mark.parametrize("size, told", ((500, False), (2500, False), (8000, True)))
 def test_a_request_to_record_that_was_cut_comes_again(
     vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch, size: int, told: bool,

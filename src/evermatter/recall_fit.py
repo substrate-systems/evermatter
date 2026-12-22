@@ -25,10 +25,12 @@ _OWN, _ONE, _GONE = "own", "one", "gone"
 #: The optional blocks in the order they yield, first to go first. A block that this names nowhere goes before all of
 #: them. What rides on every call goes before what the turn reached: the owner reads the first again on any call.
 _STEPS: tuple[tuple[str, str], ...] = (
-    ("owner_page", _GONE), ("later_turns", _GONE), ("related", _GONE), ("anchors", _GONE), ("vocabulary_delta", _GONE),
-    ("learning", _GONE), ("domain_registers", _GONE), ("skills", _OWN), ("map", _GONE), ("stance", _GONE),
-    ("episode_due", _GONE), ("capture_policy", _GONE), ("domain_profiles", _GONE), ("relevant_due_refs", _GONE),
-    ("skills", _ONE), ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), ("task_context", _GONE),
+    ("owner_page", _GONE), ("later_turns", _GONE), ("related", _GONE), ("anchors", _GONE), ("learning", _GONE),
+    ("domain_registers", _GONE), ("skills", _OWN), ("map", _GONE), ("stance", _GONE),
+    # These two come once, not on every call: behind the map, which fills any room, neither would ever arrive.
+    ("vocabulary_delta", _GONE), ("episode_due", _GONE),
+    ("capture_policy", _GONE), ("domain_profiles", _GONE), ("relevant_due_refs", _GONE), ("skills", _ONE),
+    ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), ("task_context", _GONE),
     ("skills", _GONE), ("standing_rules", _GONE), ("ambiguity", _GONE), ("turn_slice", _GONE),
 )
 #: The blocks that hold what this turn reached.

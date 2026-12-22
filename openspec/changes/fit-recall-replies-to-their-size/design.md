@@ -29,9 +29,9 @@ The limit is the clamped `max_chars` less the room for what the transport adds a
 First to go first:
 
 1. a block that the order does not name;
-2. the owner page, later-turns hint, related pages, anchors, vocabulary notice, learning, domain registers;
+2. the owner page, later-turns hint, related pages, anchors, learning, domain registers;
 3. the general skills list, which becomes the turn's own items and a count;
-4. the map, the standing preferences, the episode advice, the saving policy, the topic profiles, the due references;
+4. the map, the standing preferences, the vocabulary notice, the episode advice, the saving policy, the topic profiles, the due references;
 5. the turn's own skills, down to one;
 6. the rows, the positions, the leads;
 7. the last own skill;
@@ -39,7 +39,7 @@ First to go first:
 
 The fit drops whole blocks until the rest fits, then puts back what still fits, the most wanted first: a block's items from the front, whole blocks where a large one left room. The last block dropped thus comes back shortened from its end, never cut inside an item. Rows shorten by whole collections, so a sum never stands beside part of its rows.
 
-This keeps the order of an earlier reviewed draft, with three changes. The preferences, episode advice and saving policy move ahead of the profiles and rows, because they ride on every call and the policy is one large block. The skills yield in three stages, for decision 4. Putting blocks back is new: the policy is one block that cannot be shortened, so cutting it can leave more room than the blocks that went before it needed.
+This keeps the order of an earlier reviewed draft, with four changes. The preferences, episode advice and saving policy move ahead of the profiles and rows, because they ride on every call and the policy is one large block. The vocabulary notice moves behind the map: it comes once, and the map fills whatever room it gets, so a large memory would never have received the notice. The skills yield in three stages, for decision 4. Putting blocks back is new: the policy is one block that cannot be shortened, so cutting it can leave more room than the blocks that went before it needed.
 
 ### 4. The turn's own skills
 
