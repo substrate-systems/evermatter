@@ -24,6 +24,14 @@ The likely-tests job SHALL run no module that the pull request changes, no guard
 - **WHEN** no core test outside those modules is tied to the change
 - **THEN** the job runs no test and passes
 
+### Requirement: The likely-tests job never fails for lack of time
+
+The likely-tests job SHALL start no test after a fixed time limit that leaves the running tests room to end before the session timeout. It SHALL report each test that it leaves out this way as skipped, with the reason. A test without a recorded time SHALL count against the budget at more than a local run charges for it.
+
+#### Scenario: The chosen tests are slower than their recorded times
+- **WHEN** the time limit passes while chosen tests still wait to start
+- **THEN** the job skips them, and passes when no test that ran has failed
+
 ### Requirement: A likely test may rerun once on a pull request
 
 The likely-tests job SHALL rerun a failed test once, on the first run attempt only. A test that passed only on its rerun SHALL also pass alone in a new process, or the job SHALL fail. A test that the pull request adds or changes SHALL NOT rerun.
