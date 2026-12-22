@@ -880,41 +880,6 @@ def bind_row(
     return collection_refs.bound_row(item_id, *found, profile=profile, stale_ok=stale_ok)
 
 
-def rebase_row(
-    vault_root: Path, collection: str, item_id: str, *, changes: Mapping[str, Any], body_given: bool,
-    profile: str = "records",
-) -> dict[str, str] | None:
-    """The binding at the row's current version for an edit by `item_id`, a stale id of that row, or None.
-
-    The edit applies to the current version only when none of the fields it `changes`, nor the body it
-    gives, differs between the version `item_id` names and the current one: then the caller's edit means
-    the same on either. ``named_item_version`` is the version the caller named, for the edit's receipt.
-    None leaves the stale refusal standing: no served store, a row the binder cannot read by key, a version
-    the store no longer keeps, or a field the edit changes that moved since.
-    """
-    writer = _row_reader(vault_root, collection)
-    if writer is None:
-        return None
-    from .. import collection_refs
-    from .row_binding import moved_fields, readable_matches
-
-    writer._require_operation_context()
-    writer._facade_profile = profile
-    with writer.read_collection(collection, facade_profile=profile) as manifest:
-        found = readable_matches(writer, manifest, collection_refs.id_head(item_id))
-        if found is None or len(found[0]) != 1 or found[1] is None:
-            return None
-        (key, version), snapshot = found[0][0], found[1]
-        moved = moved_fields(writer, manifest, key, item_id)
-    if moved is None:
-        return None
-    named, fields, body_moved = moved
-    if fields & set(changes) or (body_given and body_moved):
-        return None
-    return {"item_key": key, "expected_item_version": version, "expected_container_hash": snapshot,
-            "named_item_version": named}
-
-
 def _row_reader(vault_root: Path, collection: str):
     """The writer that may answer a point read of this collection."""
     binding = _BOUND.get()

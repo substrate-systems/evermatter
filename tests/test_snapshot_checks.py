@@ -194,7 +194,7 @@ def test_an_edit_by_an_id_made_stale_by_another_field_lands_on_the_served_store_
 
 def test_a_stale_id_whose_row_moved_only_in_other_fields_queues_behind_a_busy_store(service, monkeypatch):
     """Defect: a busy edit by an id that a change to other fields made stale was refused at once, though the save
-    applies it to the row's current version (`rebase_row`)."""
+    applies it to the row's current version."""
     root = service.root
     view = call(root, "record_memory", action="query", collection=CID)
     (row,) = view["rows"]
@@ -210,6 +210,36 @@ def test_a_stale_id_whose_row_moved_only_in_other_fields_queues_behind_a_busy_st
         write_intake.stop(root)
 
     assert receipt["state"] == "queued"
+
+
+@pytest.mark.parametrize("arguments, code", [
+    ({"changes": {"colour": "red"}}, "SCHEMA_UNKNOWN_FIELD"),
+    ({"changes": {"count": "not a number"}}, "SCHEMA_FIELD_TYPE"),
+    ({"changes": {"title": "Third title"}}, "STALE_ITEM"),
+    ({"changes": {"title": "Third title", "colour": "red"}, "new_fields": ["colour"]}, "STALE_ITEM"),
+])
+def test_a_busy_edit_by_a_stale_id_gets_the_refusal_that_the_save_would_get(service, monkeypatch, arguments, code):
+    """Defect: a busy edit by a stale id that the save could apply was queued without a check of its values, so a value
+    that the commit refuses was reported as accepted."""
+    root = service.root
+    (row,) = call(root, "record_memory", action="query", collection=CID)["rows"]
+    call(root, "record_memory", action="update", collection=CID, item_id=row["id"], changes={"title": "Retitled"},
+         why="retitle it")
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                item_key=OTHER, why="record another row"):
+            with pytest.raises(OpError) as busy:
+                _busy_save(root, "record_memory", action="update", collection=CID, item_id=row["id"], why="edit it",
+                           **arguments)
+            assert _queued(root) == []
+    finally:
+        write_intake.stop(root)
+    with pytest.raises(OpError) as committed:
+        call(root, "record_memory", action="update", collection=CID, item_id=row["id"], why="edit it", **arguments)
+
+    assert busy.value.code == committed.value.code == code
+    assert busy.value.message == committed.value.message
 
 
 def test_a_stated_version_queues_when_a_save_in_flight_edits_the_row(service, monkeypatch):

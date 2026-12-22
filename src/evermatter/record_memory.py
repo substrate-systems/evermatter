@@ -18,6 +18,7 @@ from . import (
     measurement_units,
     memory_refs,
     operation_entries,
+    page_ids,
     query_data,
     record_currency,
     record_governance,
@@ -258,7 +259,7 @@ def record_memory(
     """
     if action != "find_title":
         collection = collection_refs.resolve_collection(vault_root, collection, profile="records")
-    rebased: dict[str, str] | None = None
+    named_row: AbstractContextManager[None] = nullcontext()
     if item_id is not None:
         reads_history = action == "history"
         if reads_history:
@@ -266,27 +267,19 @@ def record_memory(
         else:
             _require_item_id_alone(action, {"item_key": item_key, "expected_container_hash": expected_container_hash,
                                             "expected_item_version": expected_item_version})
-        from .collection_store import preview
+        from .collection_store import preview, record_inputs
 
         item_id = collection_refs.row_reference(item_id, profile="records")
-        try:
-            # A reader guards no write, so the id names its row at any version.
-            bound = preview.bind_row(
-                vault_root, str(collection), item_id, stale_ok=reads_history,
-            ) or collection_refs.bind_item(
-                lambda **kw: record_memory(vault_root, "query", **kw),
-                collection=str(collection), item_id=item_id, profile="records", stale_ok=reads_history,
-            )
-        except OpError as stale:
-            if stale.code != collection_refs.ROW_STALE or action != "update" or not changes:
-                raise
-            bound = preview.rebase_row(
-                vault_root, str(collection), item_id, changes=changes, body_given=body is not None,
-            )
-            if bound is None:
-                raise
-            rebased = {"named_id": item_id, "applied_id": stale.details["current_id"],
-                       "named_item_version": bound["named_item_version"]}
+        # A reader guards no write, so the id names its row at any version. The store holds an update to the version
+        # that a stale id names (`record_inputs.named_row`).
+        bound = preview.bind_row(
+            vault_root, str(collection), item_id, stale_ok=reads_history or action == "update")
+        if bound is not None and action == "update":
+            named_row = record_inputs.named_row(bound["item_key"], item_id)
+        bound = bound or collection_refs.bind_item(
+            lambda **kw: record_memory(vault_root, "query", **kw),
+            collection=str(collection), item_id=item_id, profile="records", stale_ok=reads_history,
+        )
         item_key = bound["item_key"]
         if not reads_history:
             expected_item_version, expected_container_hash = (
@@ -385,7 +378,8 @@ def record_memory(
         if action == "save_view":
             return _save_view(vault_root, values)
         if new_fields is not None:
-            return _with_new_fields(vault_root, action, values, new_fields, new_collection, references)
+            with named_row:
+                return _with_new_fields(vault_root, action, values, new_fields, new_collection, references)
         if automatic_collection.creates_from_row(action, collection, new_collection):
             return _append_creating(vault_root, values, new_collection)
         conversions: tuple[str, ...] = ()
@@ -395,12 +389,12 @@ def record_memory(
             values[carried_key], conversions = _converted(vault_root, manifest, values[carried_key])
         with (
             record_inputs.guards_rebound() if item_id is not None else nullcontext(),
-            record_inputs.named_version(rebased["named_item_version"]) if rebased else nullcontext(),
+            named_row,
             _rows_unconfirmed(action, on_reject),
         ):
             selected, result = preview.dispatch(vault_root, "records", action, values)
-        if rebased and isinstance(result, dict):
-            result = {**result, "applied_to_current": _applied_to_current(rebased)}
+        if isinstance(result, dict) and result.get("named_item_hash") is not None:
+            result = {**result, "applied_to_current": _applied_to_current(result)}
         if conversions and isinstance(result, dict):
             # Each line names the value as the writer gave it, so the stored number traces to its source.
             result = {**result, "conversions": list(conversions)}
@@ -1134,6 +1128,9 @@ def _with_new_fields(
     manifest, text, store_created = current()
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names}, vault_root, targets)
     if added:
+        # The fields commit before the row, so an edit whose stale id refuses it is refused before they do.
+        if action == "update":
+            _refuse_stale_edit(vault_root, manifest, values)
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
         except CollectionError as refusal:
@@ -1150,6 +1147,15 @@ def _with_new_fields(
             values = {**values, "expected_container_hash": revised["after_container_hash"]}
     reply = record_memory(vault_root, action, **values)
     return {**reply, "automatic": True, "added_fields": added} if added else reply
+
+
+def _refuse_stale_edit(vault_root: Path, manifest: Any, values: Mapping[str, Any]) -> None:
+    """Refuse an edit whose stale id does not apply (`row_binding.named_version`), as its save would, writing nothing."""
+    from .collection_store import preview
+
+    refused = preview.row_save_refusal(vault_root, "records", "update", dict(values), released_manifest=manifest)
+    if refused is not None and refused.code == collection_refs.ROW_STALE:
+        raise refused
 
 
 def _unknown_field_route(
@@ -1504,12 +1510,14 @@ def validate_arguments(action: object, arguments: Mapping[str, Any]) -> None:
         _require_row_guards(action, values)
 
 
-def _applied_to_current(rebased: Mapping[str, str]) -> dict[str, str]:
+def _applied_to_current(receipt: Mapping[str, Any]) -> dict[str, str]:
     """What the reply says of an edit that named an older version of its row and was applied to the current one."""
+    named, applied = (page_ids.part_id(receipt["item_key"], receipt[version])
+                      for version in ("named_item_hash", "before_item_hash"))
     return {
-        "named_id": rebased["named_id"], "applied_id": rebased["applied_id"],
-        "message": f"The row changed since {rebased['named_id']}, but not in the fields this edit changes, "
-                   f"so the edit was applied to its current version {rebased['applied_id']}.",
+        "named_id": named, "applied_id": applied,
+        "message": f"The row changed since {named}, but not in what this edit writes, "
+                   f"so the edit was applied to its current version {applied}.",
     }
 
 
@@ -1660,24 +1668,26 @@ def value_refusal(
     A declared value's refusal is checked on every cell. Where the snapshot checks run
     (`write_intake_kept.person_parts_on`), a collection that the store serves also gets the writer's
     own first refusal for an undeclared or missing required field, and an edit by `item_id` gets the
-    binder's refusal of a row the snapshot does not hold or a version it shows changed; a bound row
-    then has its values checked as the plain update it stands for. A file-backed collection's edit by `item_id` is
+    binder's refusal of a row the snapshot does not hold and the writer's refusal of a stale id, also with `held` or
+    `new_fields`; a bound row then has its values checked as the plain update it stands for. A file-backed collection's edit by `item_id` is
     refused only for an undeclared field, and only once its row is bound in the file snapshot
     (`collection_refs.file_row_binding`); the binder's refusals and every other value refusal stay the replay's.
     """
     from . import write_intake_kept
-    from .collection_store import preview, timeline
+    from .collection_store import preview, record_inputs, timeline
 
     action = arguments.get("action")
     if action == "create":
         return _manifest_create_exclusion(vault_root, arguments, budget)
     values = arguments.get("item") if action == "append" else arguments.get("changes") if action == "update" else None
     collection = arguments.get("collection")
-    if not isinstance(values, Mapping) or not values or type(collection) is not str:
+    if type(collection) is not str:
         return None
     # nosemgrep: ep-word-set -- closed facade fields of modes that prepare another writer call.
-    if any(arguments.get(name) is not None for name in ("held", "new_fields", "new_collection")):
-        return None  # These facade modes prepare a different writer call.
+    plain = isinstance(values, Mapping) and bool(values) and all(
+        arguments.get(name) is None for name in ("held", "new_fields", "new_collection"))
+    if not plain and (action != "update" or arguments.get("item_id") is None):
+        return None  # The other facade modes prepare a different writer call; of one, only a stale id is checked here.
     # Off on a Cloud cell until its gateway confirms the person's decision: a refusal keeps its input, and only that decision closes the kept row.
     snapshot_checks = write_intake_kept.person_parts_on()
     item_id = arguments.get("item_id")
@@ -1706,11 +1716,15 @@ def value_refusal(
 
     def decide(selector, manifest):
         nonlocal by_declaration
-        expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest, action), values)
+        record_governance.require_records_profile(manifest, action)
+        expected = records.supplied_value_refusal(manifest, values) if plain else None
         served = preview.selected_writer(root, manifest) is not None
-        call = dict(arguments)
-        del call["action"]
-        call.pop("item_id", None)
+        if not (plain or served):
+            return None
+        # `new_fields` and its references are the facade's own; the writer's call has no such arguments.
+        call = {name: value for name, value in arguments.items()
+                if name not in ("action", "item_id", "new_fields", "references")}
+        named_row: AbstractContextManager[None] = nullcontext()
         file_call = arguments
         if item_id is not None:
             if not served:
@@ -1722,15 +1736,13 @@ def value_refusal(
                 del file_call["item_id"]
             else:
                 refused, bound = collection_refs.snapshot_row_refusal(
-                    root, selector, item_id, profile="records")
-                if refused is not None and refused.code == collection_refs.ROW_STALE and preview.rebase_row(
-                    root, selector, collection_refs.row_reference(item_id, profile="records"), changes=values,
-                    body_given=arguments.get("body") is not None,
-                ) is not None:
-                    return None  # The save applies this edit to the row's current version (`rebase_row`).
+                    root, selector, item_id, profile="records", stale_ok=True)
                 if refused is not None or bound is None:
                     return refused
                 call.update(bound)
+                # The save holds the edit to the version that a stale id names, and so does this check of it.
+                named_row = record_inputs.named_row(
+                    bound["item_key"], collection_refs.row_reference(item_id, profile="records"))
         if not served:
             if timeline.given(arguments):
                 return None  # The facade's timeline refusal precedes every file-backed write.
@@ -1746,8 +1758,11 @@ def value_refusal(
             return None
         else:
             call["collection"] = selector
-            first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
-        if first is None:
+            with named_row:
+                first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
+        if first is None or first.code == collection_refs.ROW_STALE:
+            return first
+        if not plain:
             return None
         # The check of a file-backed collection reads its manifest as the store writer's preview reads a served one.
         # An undeclared field is the declaration's only when the call carries it: a file update's check reads the

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from .. import context_refs, origin_bindings, planning, provenance, record_formats, records
 from .. import structured_collections as collections
-from . import connection, edit_back, link_values, related_pages, timeline, views
+from . import connection, edit_back, link_values, related_pages, row_binding, timeline, views
 
 
 @dataclass
@@ -45,6 +45,8 @@ class PreparedRecord:
     link_notes: dict = field(default_factory=dict)
     related_notes: dict = field(default_factory=dict)
     timeline: timeline.Write | None = None
+    # The older version that the caller named for this update (`named_row`), for the receipt.
+    named_version: str | None = None
     # Each exact type conversion that the write's own values took, for its reply.
     coerced: list = field(default_factory=list)
 
@@ -147,25 +149,23 @@ def guards_rebound():
         _GUARDS_REBOUND.reset(token)
 
 
-_NAMED_VERSION: ContextVar[str | None] = ContextVar("record_named_version", default=None)
+# The key and the id of the row that a request's update names by `item_id`, which can be stale.
+_NAMED_ROW: ContextVar[tuple[str, str] | None] = ContextVar("record_named_row", default=None)
 
 
 @contextmanager
-def named_version(version: str):
-    """Mark the update in this block as named by the caller at `version`, an older version than the one it edits.
+def named_row(key: str, item_id: str):
+    """Mark the update of the row `key` in this block as named by `item_id`, at the version that the id carries.
 
-    The update's receipt keeps it beside the version the edit was applied to, so history says what the caller saw.
+    `update` then holds the whole merged edit to that version (`row_binding.named_version`), so the save, a resumed
+    candidate and a busy check decide a stale id alike. The id is no argument of the leaf: it would change the
+    request's identity.
     """
-    token = _NAMED_VERSION.set(version)
+    token = _NAMED_ROW.set((key, item_id))
     try:
         yield
     finally:
-        _NAMED_VERSION.reset(token)
-
-
-def named_item_version() -> str | None:
-    """The older version that the caller named for the update in this block, or None (`named_version`)."""
-    return _NAMED_VERSION.get()
+        _NAMED_ROW.reset(token)
 
 
 def recheck_snapshot(writer, candidate):
@@ -307,6 +307,10 @@ def update(writer, row, manifest, declared, arguments):
         raise collections.CollectionError("INVALID_RECORD_CHANGES", "changes must be a non-empty object")
     if refresh and manifest.record_presentation is None and manifest.item_presentation is None:
         raise collections.CollectionError("INVALID_RECORD_PRESENTATION", "collection has no presentation recipe")
+    named = _NAMED_ROW.get()
+    named_version = row_binding.named_version(
+        writer, before, named[1], written=(*changes, *delete_fields), body_given=body is not None, corrects=corrects,
+    ) if named is not None and named[0] == key else None
     records._refuse_excluded_authored_names(changes)
     coerce = planning.coerce_supplied if declared.kind == "intended" else records.coerce_supplied
     changes, coerced = coerce(manifest, changes)
@@ -340,7 +344,7 @@ def update(writer, row, manifest, declared, arguments):
     candidate = PreparedRecord("update_record", manifest.collection_id, arguments, manifest,
         views.store_identity(writer.connection), writer._container(row), key, final, final_body, before,
         resumed, resumed, {}, changes=dict(changes), delete_fields=tuple(delete_fields), prior_values=old_values,
-        supplied_body=body)
+        supplied_body=body, named_version=named_version)
     candidate.coerced = coerced
     try:
         candidate.values = writer._validate(manifest, declared, key, final, before=old_values, operation=operation,
