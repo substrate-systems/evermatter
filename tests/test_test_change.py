@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
 
 _SPEC = importlib.util.spec_from_file_location(
@@ -93,3 +94,42 @@ def test_a_module_that_needs_the_tui_extra_is_never_chosen():
 
     assert (test_change.ROOT / "tests/tui/test_viewmodels.py").is_file()
     assert not [module for module in chosen if module.startswith("tests/tui/")]
+
+
+def test_an_edited_test_runs_even_when_it_costs_more_than_its_module_may_take():
+    diff = "\n".join([
+        "+++ b/tests/test_kills.py",
+        "@@ -10 +10 @@ def test_slow_edited(case):",
+        "+    assert case",
+        "@@ -40,0 +41,2 @@ def test_untouched_above():",
+        "+async def test_added():",
+    ])
+    ids = [f"tests/test_kills.py::{name}" for name in ("test_slow_edited[a]", "test_slow_edited[b]", "Group::test_added", "test_far")]
+    seconds = dict(zip(ids, (90.0, 80.0, 70.0, 60.0), strict=True))
+
+    edited = test_change.edited_tests(diff)
+
+    assert test_change.choose(ids, {"tests/test_kills.py": 5.0}, [], seconds, edited) == {ids[1], ids[2]}
+
+
+def test_short_memory_lowers_the_workers_and_not_the_choice(monkeypatch, capsys):
+    monkeypatch.setattr(test_change, "likely_modules", lambda base, changed: [f"tests/test_{number}.py" for number in range(500)])
+    listed = []
+    for free in (1, 2):
+        monkeypatch.setattr(test_change, "workers", lambda wanted, free=free: free)
+        assert test_change.main(["--base", "HEAD", "--list"]) == 0
+        listed.append(capsys.readouterr().out)
+
+    assert listed[0] == listed[1]
+
+
+def test_a_test_file_that_git_does_not_track_yet_counts_as_edited(tmp_path):
+    run = lambda *args: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True)  # noqa: E731
+    run("init", "-q")
+    run("commit", "-q", "--allow-empty", "-m", "base")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_new.py").write_text("def test_first():\n    pass\n")
+
+    diff = test_change.diff_of_tests("HEAD", test_change.changed_files("HEAD", tmp_path), tmp_path)
+
+    assert test_change.edited_tests(diff) == {"tests/test_new.py::test_first"}

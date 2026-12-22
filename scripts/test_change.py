@@ -4,16 +4,17 @@
     uv run python scripts/test_change.py --list       # show the choice and run nothing
     uv run python scripts/test_change.py tests/test_x.py::test_y   # run exactly these, all cases
 
-The choice starts with the changed test modules and the short tests of the guard
-modules in `tests/pr_guard_modules.txt`. Next come the modules that earlier
+The choice starts with the edited tests, the changed test modules and the short
+tests of the guard modules in `tests/pr_guard_modules.txt`. Next come the modules that earlier
 commits changed together with the same source files, and those that use the rare
 names on the changed source lines. Each module gets a share of the time, and
 runs the cheapest case of each test function first. The choice depends only on
-the commit, the change and the budget, never on what an earlier run measured.
+the commit, the change and the budget, never on what an earlier run measured or
+on the free memory.
 
 It is a fast local answer, not merge evidence: CI and the merge queue run the
 rest. The run does not wait for disk syncs (`NOSYNC_SOURCE`); CI does.
-Workers follow free memory, at most four.
+Fewer workers run when memory is short, and the run then takes longer.
 """
 
 from __future__ import annotations
@@ -33,7 +34,8 @@ from collections.abc import Iterable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MAX_WORKERS = 4
+#: Few enough for a machine that other work shares.
+DEFAULT_WORKERS = 2
 #: Free memory that one worker needs before the run adds it.
 WORKER_BYTES = 2 * 1024**3
 #: The share of the budget that one module may take: a changed test module, and any other.
@@ -59,6 +61,7 @@ int fdatasync(int fd) { return fcntl(fd, F_GETFD) < 0 ? -1 : 0; }
 """
 _CHOICE_ENV = "EVERMATTER_TEST_CHOICE"
 _TEST_MODULE = re.compile(r"tests/(?:\w+/)*test_\w+\.py")
+_TEST_FUNCTION = re.compile(r"(?:async )?def (test_\w+)")
 _WORD = re.compile(r"[A-Za-z_]\w{3,}")
 
 
@@ -147,22 +150,53 @@ def plan(
     return limits
 
 
-def choose(ids: Iterable[str], limits: dict[str, float], guards: Iterable[str], seconds: dict[str, float]) -> set[str]:
-    """The chosen ids: what fits each module's seconds, and every short test of a guard module."""
+def edited_tests(diff: str) -> set[str]:
+    """`module::function` for each test that a diff without context lines adds or edits."""
+    edited: set[str] = set()
+    module = ""
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            module = line[6:]
+        elif line.startswith(("@@", "+")) and (found := _TEST_FUNCTION.search(line)):
+            # A hunk header names the function that the changed lines stand in.
+            edited.add(f"{module}::{found[1]}")
+    return edited
+
+
+def diff_of_tests(base: str, changed: Iterable[str], root: Path = ROOT) -> str:
+    """The change to the tests, with a file that git does not track yet as added lines."""
+    diff = [git("diff", "-U0", base, "--", "tests", root=root)]
+    for path in changed:
+        if _TEST_MODULE.fullmatch(path) and (root / path).is_file() and not git("ls-files", path, root=root):
+            diff += [f"+++ b/{path}", *(f"+{line}" for line in (root / path).read_text(encoding="utf-8").splitlines())]
+    return "\n".join(diff)
+
+
+def choose(
+    ids: Iterable[str], limits: dict[str, float], guards: Iterable[str], seconds: dict[str, float],
+    edited: Iterable[str] = (),
+) -> set[str]:
+    """The chosen ids: what fits each module's seconds, and whatever its cost, one case of each
+    edited test and every short test of a guard module."""
     modules: dict[str, list[str]] = defaultdict(list)
     for item in ids:
         modules[item.split("::")[0]].append(item)
     chosen = {item for module, own in modules.items() for item in cheapest_first(own, seconds, limits.get(module, 0))[0]}
     short = {item for guard in guards for item in modules[guard] if seconds.get(item, UNRECORDED_SECONDS) <= GUARD_SECONDS}
-    return chosen | short
+    cases: dict[str, list[str]] = defaultdict(list)
+    for module, own in modules.items():
+        for item in own:
+            cases[f"{module}::{item.split('[')[0].split('::')[-1]}"].append(item)
+    first = {min(cases[test], key=lambda item: seconds.get(item, UNRECORDED_SECONDS)) for test in edited if cases[test]}
+    return chosen | short | first
 
 
 def pytest_collection_modifyitems(config, items) -> None:  # noqa: ANN001
     """Loaded with `-p test_change`: keep the chosen items only."""
     if not (raw := os.environ.get(_CHOICE_ENV)):
         return
-    limits = json.loads(Path(raw).read_text(encoding="utf-8"))
-    chosen = choose([item.nodeid for item in items], limits, guard_modules(), recorded_seconds())
+    choice = json.loads(Path(raw).read_text(encoding="utf-8"))
+    chosen = choose([item.nodeid for item in items], choice["limits"], guard_modules(), recorded_seconds(), choice["edited"])
     dropped = [item for item in items if item.nodeid not in chosen]
     config.hook.pytest_deselected(items=dropped)
     items[:] = [item for item in items if item.nodeid in chosen]
@@ -204,13 +238,14 @@ def likely_modules(base: str, changed: list[str]) -> list[str]:
     return rank(changed, "\n".join(lines), history, modules)
 
 
-def workers() -> int:
+def workers(wanted: int) -> int:
+    """At most `wanted`, and fewer when memory or processors are short."""
     try:
         meminfo = Path("/proc/meminfo").read_text(encoding="ascii")
         free = int(re.search(r"^MemAvailable:\s+(\d+) kB", meminfo, re.MULTILINE)[1]) * 1024
     except (OSError, TypeError):
-        return 2
-    return max(1, min(MAX_WORKERS, os.cpu_count() or 1, free // WORKER_BYTES))
+        free = wanted * WORKER_BYTES
+    return max(1, min(wanted, os.cpu_count() or 1, free // WORKER_BYTES))
 
 
 def nosync_library() -> str | None:
@@ -232,16 +267,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("tests", nargs="*", help="run exactly these test ids instead of a choice")
     parser.add_argument("--base", default="origin/main", help="compare with the merge base of this ref")
     parser.add_argument("--minutes", type=float, default=2, help="how long the run may take (default 2)")
-    parser.add_argument("--workers", type=int, help=f"at most this many workers (default {MAX_WORKERS}, less when memory is short)")
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="at most this many workers (default %(default)s)")
     parser.add_argument("--list", action="store_true", help="print the chosen modules and stop")
     args = parser.parse_args(argv)
 
-    count = min(workers(), max(1, args.workers or MAX_WORKERS))
+    wanted = max(1, args.workers)
+    count = workers(wanted)
     limits: dict[str, float] = {}
+    changed: list[str] = []
     if not args.tests:
         base = git("merge-base", args.base, "HEAD").strip()
         changed = changed_files(base)
-        budget = args.minutes * 60 * count * CI_SECONDS_PER_SECOND
+        budget = args.minutes * 60 * wanted * CI_SECONDS_PER_SECOND
         limits = plan(likely_modules(base, changed), changed, guard_modules(), recorded_seconds(), budget)
         if any(path.startswith((TUI_TESTS, "src/evermatter/tui/")) for path in changed):
             print(f"This run leaves out {TUI_TESTS}: uv run --extra tui --group tui-dev python -m pytest {TUI_TESTS}")
@@ -254,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     environment = {**os.environ, "TMPDIR": str(scratch), "XDG_STATE_HOME": str(scratch / "state")}
     if limits:
         choice = scratch / "choice.json"
-        choice.write_text(json.dumps(limits), encoding="utf-8")
+        edited = sorted(edited_tests(diff_of_tests(base, changed)))
+        choice.write_text(json.dumps({"limits": limits, "edited": edited}), encoding="utf-8")
         environment[_CHOICE_ENV] = str(choice)
         environment["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT / "scripts"), os.environ.get("PYTHONPATH")]))
     selected = args.tests or list(limits)
@@ -266,12 +304,16 @@ def main(argv: list[str] | None = None) -> int:
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", str(count), "--dist", "worksteal",
                "-o", "timeout=180", *(["-p", "test_change"] if limits else []), *selected]
     print(f"{len(selected)} test modules or ids, {count} workers", flush=True)
+    if count < wanted:
+        print("Memory or processors are short, so this run takes longer than planned.", flush=True)
     code = subprocess.run(command, cwd=ROOT, env=environment).returncode
     if code:
         print(f"Test files kept in {scratch}")
     else:
         shutil.rmtree(scratch, ignore_errors=True)
     print("CI and the merge queue run the tests that this run left out, with disk syncs on.")
+    if own := [module for module in changed if module in limits]:
+        print(f"A changed test module may have run in part. To run all of it: uv run python scripts/test_change.py {' '.join(own)}")
     return code
 
 

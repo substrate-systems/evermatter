@@ -48,11 +48,6 @@ config is a gate failure unless listed above.
 - `uv run python scripts/test_change.py` green
 - <benchmark command> meets <threshold>
 
-On Windows and macOS, append `--ignore=tests/test_latency_gate.py`. CI runs that
-file on ubuntu only (see cross-platform.yml); it builds an 8k-page fixture and
-times out elsewhere. If it is your only failure, you are green -- say so in
-RESULT.md and do not spend the lane chasing it.
-
 ## Deliverable
 Commit to the current branch (do not push). Write .task/RESULT.md with a
 summary, acceptance-command output, and any new dependency you believe is
