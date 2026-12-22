@@ -21,6 +21,7 @@ from evermatter import (
     client_config,
     cloud_plugin_tools,
     cloud_plugins,
+    directory_edition,
     install_hook,
     package_skills,
     workflow_skills,
@@ -524,7 +525,9 @@ def test_claude_directory_validation_rejects_hooks_and_scripts(
 def test_every_claude_edition_refuses_an_unpinned_install_and_admits_the_pinned_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
 ) -> None:
-    # Public-skill reviewers reject a mutable install in any edition; the Claude ones carried no such check.
+    # Public-skill reviewers reject a mutable install in any edition; the Claude ones carried no such check. The
+    # directory edition refuses the pinned form too: tests/test_directory_edition.py.
+    monkeypatch.setattr(cloud_plugins, "_EDITIONS", {"claude-hooks": cloud_plugins._EDITIONS["claude-hooks"]})
     real = cloud_plugins.skill_files
     key = "evermatter/references/importing.md"
 
@@ -809,15 +812,14 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
     )
     assert release["profile"] == "product-cloud"
     for name in ("evermatter", *(str(item["name"]) for item in workflow_skills.list_skills())):
-        for provider in ("claude", "openai"):
-            # The directory edition links the core skill's references instead of copying them.
-            payload = package_skills.skill_payload(
-                name, shared_references=provider == "claude" and name != "evermatter"
-            )
-            for relative, content in payload.items():
-                assert (
-                    tmp_path / provider / "skills" / name / relative
-                ).read_bytes() == content.encode()
+        for relative, content in package_skills.skill_payload(name).items():
+            assert (tmp_path / "openai/skills" / name / relative).read_bytes() == content.encode()
+        # The directory edition links the core skill's references instead of copying them. It rewrites the files that
+        # `directory_edition` names and keeps the bytes of every other one.
+        rewritten = {"SKILL.md", *(directory_edition._REWRITES if name == "evermatter" else ())}
+        for relative, content in package_skills.skill_payload(name, shared_references=name != "evermatter").items():
+            same = (tmp_path / "claude/skills" / name / relative).read_bytes() == content.encode()
+            assert same is (relative not in rewritten), f"{name}/{relative}"
     for provider in ("claude", "openai"):
         with zipfile.ZipFile(tmp_path / f"{provider}.zip") as archive:
             assert all(
@@ -914,13 +916,13 @@ def test_gemini_archive_carries_the_cloud_address_release_and_every_skill(
         names = set(archive.namelist())
         manifest = json.loads(archive.read("gemini-extension.json"))
         pages = {name: archive.read(name).decode() for name in names if name.endswith(".md")}
-        claude = zipfile.ZipFile(tmp_path / "claude.zip")
+        other = zipfile.ZipFile(tmp_path / "openai.zip")
         core = "skills/evermatter/SKILL.md"
-        assert archive.read(core) == claude.read(core)
+        assert archive.read(core) == other.read(core)
     assert manifest["mcpServers"] == {"evermatter": {"type": "http", "url": definition["resource"]}}
     assert manifest["version"] == release
     assert {name.split("/")[1] for name in names if name.startswith("skills/")} == {
-        name.split("/")[1] for name in claude.namelist() if name.startswith("skills/")
+        name.split("/")[1] for name in other.namelist() if name.startswith("skills/")
     }
     # The archive's runnable commands name the release, never the fill-in placeholder.
     assert package_skills.RELEASE_PLACEHOLDER not in "".join(pages.values())
@@ -1157,7 +1159,7 @@ def test_a_changed_protocol_constant_reaches_the_block_in_every_edition(
     monkeypatch.setattr(upload_sessions, "PART_BYTES", old_part // 2)
     cloud_plugins.build_packages(ROOT, tmp_path / "after")
 
-    editions = ["claude", "claude-hooks", "claude-connector-hooks", "openai", "gemini"]
+    editions = ["claude-hooks", "claude-connector-hooks", "openai", "gemini"]
     for edition in editions:
         copies = sorted((tmp_path / "after" / edition).rglob("upload-block.md"))
         assert copies, edition
@@ -1168,3 +1170,5 @@ def test_a_changed_protocol_constant_reaches_the_block_in_every_edition(
             assert f"PART={old_part}\n" not in text
             assert upload_block.digest(text) in text
             assert upload_block.digest(old) not in text
+    script = (tmp_path / "after/claude/skills/evermatter" / upload_block.SCRIPT_NAME).read_text(encoding="utf-8")
+    assert f"PART={old_part // 2}\n" in script and f"PART={old_part}\n" not in script
