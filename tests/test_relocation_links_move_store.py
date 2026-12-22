@@ -238,11 +238,15 @@ def _observed(title: str, finding: str) -> str:
 
 
 def _withheld_linker(
-    served: Path, writer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: ANN001, F811
+    served: Path,  # noqa: F811
+    writer,  # noqa: ANN001, F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    withheld: str = "Notes/Insights/Tide chart.md",
 ) -> tuple[object, dict[str, str], dict[str, object]]:
-    """A client whose connector withholds one insight relocates an inbox note that the withheld
-    insight and one note it can see both link, in a store-mode vault; it can also see a note
-    elsewhere in the project."""
+    """A client whose connector withholds one insight (`withheld`, a scope's path pattern)
+    relocates an inbox note that the withheld insight and one note it can see both link, in a
+    store-mode vault; it can also see a note elsewhere in the project."""
     from granted_writer import grant_writer
 
     inbox = f"{AREA}/Inbox"
@@ -268,8 +272,7 @@ def _withheld_linker(
     scopes = served / "Knowledge Base/_Governance/scopes"
     scopes.mkdir(parents=True, exist_ok=True)
     (scopes / "withheld.yaml").write_text(
-        f"governance_version: 1\nid: {withheld_scope}\nname: Withheld\n"
-        'paths: ["Notes/Insights/Tide chart.md"]\n',
+        f'governance_version: 1\nid: {withheld_scope}\nname: Withheld\npaths: ["{withheld}"]\n',
         encoding="utf-8",
     )
     client = grant_writer(
@@ -337,7 +340,7 @@ def test_a_store_mode_census_pause_beside_a_withheld_linker_never_names_counts_o
     assert paused["phase"] == "executing", paused
     assert "refused_steps" not in paused
     assert str(paused["user_summary"]).startswith(
-        "A page this connection cannot see needs repair; the vault owner's audit names it. "
+        "A page this connection cannot see needs repair by the vault owner. "
         "The run waits until then, and resume goes on after the repair; 0 of 1 pages moved so far"
     ), paused["user_summary"]
     assert _text(served, paths["page"]) is not None
@@ -406,6 +409,175 @@ def test_a_store_mode_busy_vault_beside_a_withheld_linker_never_names_counts_or_
     _nothing_withheld(served, proposed["run_id"], *replies)
     assert _link(_landed(served, proposed["run_id"])) in _text(served, paths["seen"])
     assert _text(served, paths["hidden"]) == hidden
+
+
+def test_a_store_mode_commit_refused_at_every_read_by_pages_the_caller_cannot_see_holds_then_refuses(
+    served, writer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Right before each commit of a call, another session stores a new withheld page that links
+    the moved note, so the store refuses the commit, which binds the pages that link the note;
+    the cause still holds 15 minutes after it first held the step.
+
+    It catches a step refused for good at once on a change it cannot show its caller, one held as
+    busy without end, which a client retries forever, and a reply or receipt that names a withheld
+    page.
+    """
+    client, paths, proposed = _withheld_linker(
+        served, writer, tmp_path, monkeypatch, withheld="Notes/Insights/Tide chart*.md"
+    )
+    real = move_file._commit_in_store
+    added: list[str] = []
+
+    def linked_meanwhile(*arguments, **keywords):  # noqa: ANN002, ANN003, ANN202 - the leaf's own signature
+        added.append(f"Knowledge Base/Notes/Insights/Tide chart {len(added) + 2}.md")
+        _put(
+            writer,
+            {
+                added[-1]: (
+                    f"---\nexomem_id: {uuid.uuid4()}\ntype: insight\nstatus: active\n"
+                    f"created: 2026-04-03\nsources: []\n---\n\n# Tide chart\n\nSee {_link(paths['page'])}.\n"
+                )
+            },
+        )
+        return real(*arguments, **keywords)
+
+    monkeypatch.setattr(move_file, "_commit_in_store", linked_meanwhile)
+    with principal.request_scope(client):
+        held = _apply(served, proposed)
+    monkeypatch.setattr(move_file, "_commit_in_store", real)
+
+    assert len(added) == relocation_step.GUARD_RETRIES + 1
+    assert held["phase"] == "executing" and held["next_action"] == "resume", held
+    assert "refused_steps" not in held
+    assert held["stopped"]["code"] == "RELOCATE_VAULT_CHANGED", held["stopped"]
+    assert held["stopped"]["reason"] == "the vault changed under this step; resume goes on"
+
+    since = curation._pending_since
+    monkeypatch.setattr(
+        curation,
+        "_pending_since",
+        lambda state, step_id: None
+        if (found := since(state, step_id)) is None
+        else (found[0] + relocation_step.PENDING_LIMIT_SECONDS, found[1]),
+    )
+    with principal.request_scope(client):
+        refused = curation.resume(served, run_id=proposed["run_id"], plan_id=proposed["plan_id"])
+
+    assert refused["phase"] == "completed", refused
+    assert str(refused["user_summary"]).startswith("0 of 1 pages moved, 1 refused"), refused["user_summary"]
+    [row] = refused["refused_steps"]["shown"]
+    assert row["code"] == "RELOCATE_VAULT_CHANGED", row
+    receipts = curation.CurationStore(served).reconstruct(str(proposed["run_id"]))["receipts"]
+    for shown in (held, refused, receipts):
+        assert "Tide chart" not in json.dumps(shown, default=str), shown
+    assert _text(served, paths["page"]) is not None
+
+
+def _damage(writer, rel: str, body: bytes) -> None:  # noqa: ANN001, F811
+    """Another session stores bytes at `rel` that are not UTF-8 text."""
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "Damage a page.",
+            puts=(write.PagePut(rel, body.replace(b"What buoy", b"What \xff buoy")),),
+        ),
+    )
+
+
+def test_a_store_mode_moved_page_that_is_not_text_pauses_the_run_until_it_is_repaired(
+    served, writer  # noqa: F811
+) -> None:
+    """A store-mode vault stores the page that the plan moves as bytes that are not UTF-8 text
+    after the plan is sealed.
+
+    It catches a step that fails or refuses its move for a page that a repair makes readable,
+    which leaves that page at its old path for good.
+    """
+    with principal.library_scope():
+        pages = _buoy_pages(writer)
+        proposed = _propose(served, [pages["note"]])
+        landed = _landed(served, proposed["run_id"])
+        repaired = _text(served, pages["note"])
+        _damage(writer, pages["note"], repaired.encode("utf-8"))
+        paused = _apply(served, proposed)
+        _put(writer, {pages["note"]: repaired})
+        result = _to_the_end(
+            served,
+            proposed,
+            lambda: curation.resume(served, run_id=proposed["run_id"], plan_id=proposed["plan_id"]),
+        )
+
+    assert paused["phase"] == "executing" and paused["next_action"] == "resume", paused
+    assert "refused_steps" not in paused
+    summary = str(paused["user_summary"])
+    assert summary.startswith(f"Repair {pages['note']}: it is not UTF-8 text."), summary
+    assert result["phase"] == "completed", result
+    assert str(result["user_summary"]).startswith("1 of 1 pages moved."), result["user_summary"]
+    assert _text(served, pages["note"]) is None
+    assert _link(landed) in _text(served, pages["overview"])
+
+
+def test_a_store_mode_undo_of_a_page_whose_regions_do_not_rebuild_it_takes_the_changed_page_path(
+    served, writer  # noqa: F811
+) -> None:
+    """In a store-mode vault, a page links the moved note on the line above a link to the name the
+    note moves to, so its rewrite's regions do not rebuild it by position; nothing changes it
+    after the move.
+
+    It catches a record that keeps the page's full previous bytes for its undo, and an undo that
+    rebuilds it by position under regions that do not rebuild it.
+    """
+    with principal.library_scope():
+        pages = _buoy_pages(writer)
+        landing = f"{AREA}/Buoy reading 1.md"
+        twins = "Knowledge Base/Notes/Insights/Buoy twins.md"
+        _put(
+            writer,
+            {
+                twins: (
+                    f"---\nexomem_id: {uuid.uuid4()}\ntype: insight\nstatus: active\n"
+                    f"created: 2026-04-03\nsources: []\n---\n\n# Buoy twins\n\n"
+                    f"- {_link(pages['note'])}\n- {_link(landing)}\n"
+                )
+            },
+        )
+        proposed = _propose(served, [pages["note"]])
+        run_id = str(proposed["run_id"])
+        assert _landed(served, run_id) == landing
+        applied = _to_the_end(served, proposed, lambda: _apply(served, proposed))
+        undo = curation.propose_compensation(served, run_id=run_id)
+        assert undo.get("sealed") is not False, undo
+        undone = curation.apply_compensation(
+            served,
+            run_id=run_id,
+            plan_id=undo["plan_id"],
+            expected_plan_fingerprint=undo["plan_fingerprint"],
+            why="Undo the relocation.",
+        )
+        while undone["phase"] == "executing":
+            undone = curation.resume(served, run_id=run_id, plan_id=undo["plan_id"])
+
+    assert applied["phase"] == "completed", applied
+    assert undone["phase"] == "compensated", undone
+    base = curation.CurationStore(served).compensation_root(run_id)
+    receipts = [
+        receipt
+        for entry in sorted(base.iterdir())
+        if entry.is_dir()
+        for receipt in curation.CompensationStore(served, run_id, entry.name).reconstruct(run_id)["receipts"]
+    ]
+    unrestored = {
+        page
+        for receipt in receipts
+        if receipt.get("outcome") in curation.COMMITTED_OUTCOMES
+        for page in (receipt.get("effect") or {}).get("unrestored") or ()
+    }
+    assert unrestored == {twins}, receipts
+    assert "before_text" not in json.dumps(receipts) and "# Buoy twins" not in json.dumps(receipts)
+    text = _text(served, twins)
+    assert text.count(_link(pages["note"])) == 2 and _link(landing) not in text
+    assert _text(served, pages["note"]) is not None
 
 
 def test_a_store_mode_call_whose_store_deadline_passed_starts_no_further_step(

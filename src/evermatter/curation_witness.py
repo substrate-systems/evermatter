@@ -151,5 +151,10 @@ def render_with_after(content: str, after: list[dict[str, Any]]) -> str:
 
 
 def mark_consumed(state: PendingWitness | None) -> None:
+    """The batch committed the witness, and so the step's write: a later wait of the step's call
+    for the boundary is no longer capped by its deadline (`writer_lease.note_call_committed`)."""
     if state is not None:
+        from . import writer_lease
+
         state.consumed = True
+        writer_lease.note_call_committed()

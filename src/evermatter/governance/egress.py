@@ -10778,6 +10778,45 @@ def session_grant_paths(vault_root: Path, basis: ReleaseBasis) -> frozenset[str]
     return frozenset(named)
 
 
+def session_view(vault_root: Path) -> tuple[str | None, str] | None:
+    """The caller's purpose and active session grants, without the session that holds them.
+
+    The grants come as one digest, empty when the caller has none: it has no verified session, or
+    the session holds no active grant. Two sessions whose grants name the same pages, under the
+    same scopes, at the same level and purpose, give one digest. The purpose is the one the
+    caller's release decisions use, the session's own included. None when either cannot be read,
+    or the caller's release basis is withheld, so that a value kept per view never takes an
+    unread state for an empty one.
+    """
+    who = effective_principal()
+    if who.verified_authorization_session is None:
+        return who.purpose, ""
+    basis = release_basis(vault_root)
+    if basis.withheld:
+        return None
+    rows: list[list[Any]] = []
+    try:
+        with _read_session_grants(vault_root, basis) as authority:
+            if authority is None:
+                return None
+            connection, context, now = authority
+            index = authorization_session_authority.read_session_grant_index(
+                connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
+                policy_fingerprint=basis.policy.fingerprint, now=now,
+            )
+    except _UNREADABLE_SESSION_GRANTS:
+        return None
+    if index is None:
+        return None
+    for path, held in index.by_path.items():
+        for membership, grant in held:
+            rows.append([path, membership.fingerprint, sorted(membership.scope_ids), grant.ceiling, grant.purpose])
+    if not rows:
+        return basis.purpose, ""
+    digest = hashlib.sha256(json.dumps(sorted(rows), separators=(",", ":"), default=str).encode()).hexdigest()
+    return basis.purpose, digest
+
+
 @contextmanager
 def _read_session_grants(vault_root: Path, basis: ReleaseBasis):
     context = basis.who.verified_authorization_session

@@ -6805,6 +6805,63 @@ class _RenewalStop(threading.Event):
 _PUBLICATION_CANCELLED = "the publication step was cancelled"
 
 
+@dataclass
+class _CallDeadline:
+    """The deadline of a write under `call_deadline`, and whether the write has committed."""
+
+    deadline: float
+    committed: bool = False
+
+
+#: The deadline that caps this call's waits for the boundary before its write commits
+#: (`call_deadline`); None outside such a call.
+_CALL_DEADLINE: ContextVar[_CallDeadline | None] = ContextVar("writer_lease_call_deadline", default=None)
+
+
+@contextmanager
+def call_deadline(deadline: float | None) -> Iterator[None]:
+    """Cap each wait for the boundary that starts before this write's commit at `deadline`.
+
+    For a write inside a call whose caller stops waiting at a deadline (a curation step and its
+    leaf): a wait that starts before the write commits ends there, refused as busy, and nothing
+    was written; that covers the step's own bookkeeping before its leaf and the leaf's own guard.
+    Once the write has committed (`note_call_committed`), no later wait in the scope is capped, so
+    the write settles its record, as a save under the answer budget does once it holds the
+    boundary (`save_answer.note_started`). The value is reset on every exit. None caps nothing.
+    """
+    if deadline is None:
+        yield
+        return
+    token = _CALL_DEADLINE.set(_CallDeadline(deadline))
+    try:
+        yield
+    finally:
+        _CALL_DEADLINE.reset(token)
+
+
+def under_call_deadline() -> bool:
+    """Whether this thread runs inside `call_deadline`, which then decides each wait's cap."""
+    return _CALL_DEADLINE.get() is not None
+
+
+def note_call_committed() -> None:
+    """The write under `call_deadline` has committed: no later wait in its scope is capped.
+
+    A curation step's batch calls this once it has committed the step's witness
+    (`curation_witness.mark_consumed`). Outside `call_deadline` it does nothing.
+    """
+    held = _CALL_DEADLINE.get()
+    if held is not None:
+        held.committed = True
+
+
+def _call_deadline_seconds() -> float | None:
+    held = _CALL_DEADLINE.get()
+    if held is None or held.committed:
+        return None
+    return max(0.0, held.deadline - time.monotonic())
+
+
 class LeaseManager:
     def __init__(
         self,
@@ -7543,7 +7600,8 @@ class LeaseManager:
         `reuse_operation_grant` lets a collection-store write keep the grant that its operation's
         outer guard holds. Every other guard acquires. `acquire_seconds` caps the wait for the
         boundary, for a call that stops when its caller stops waiting for it; a save under the
-        answer budget is capped by that budget too, and the shorter cap holds.
+        answer budget is capped by that budget too, and so is a wait under `call_deadline` that
+        starts before the call's write has committed. The shortest cap holds.
 
         A save the write intake can queue refuses at its call's first write guard once the call's
         deadline has passed, with nothing saved, and the intake queues it so its client hears back.
@@ -7568,7 +7626,11 @@ class LeaseManager:
             advance_generation=True,
             # A save under the answer budget waits for its first take of the boundary no longer than W.
             acquire_seconds=min(
-                (cap for cap in (acquire_seconds, save_answer.acquire_seconds()) if cap is not None),
+                (
+                    cap
+                    for cap in (acquire_seconds, save_answer.acquire_seconds(), _call_deadline_seconds())
+                    if cap is not None
+                ),
                 default=None,
             ),
         ) as mutation:

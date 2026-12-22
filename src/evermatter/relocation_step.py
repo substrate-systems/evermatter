@@ -16,6 +16,7 @@ import difflib
 import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
@@ -44,7 +45,7 @@ PENDING: Final[str] = "pending"
 CONTEXT_CHARS: Final[int] = 40
 #: What a paused step says when the page to repair is one the caller cannot see.
 HIDDEN_REPAIR: Final[str] = (
-    "A page this connection cannot see needs repair; the vault owner's audit names it"
+    "A page this connection cannot see needs repair by the vault owner"
 )
 #: Why a page that is not UTF-8 text cannot be read.
 NOT_TEXT: Final[str] = "it is not UTF-8 text"
@@ -97,17 +98,52 @@ def retired_shape(plan: Mapping[str, Any]) -> bool:
     return plan.get("derived_by") is not None and plan.get("derived_by") != SHAPE
 
 
-def ceiling_key(root: Path) -> str:
-    """The caller's connector ceiling as one digest; a ceiling that cannot be read has its own."""
-    from .governance import connector_boundary
+def run_key(root: Path) -> str | None:
+    """The view a relocation run is sealed under, as one digest; None when it cannot be read.
+
+    The audience, the purpose, the connector ceiling (the denied scopes and the read view), the
+    registry assignment, and the session's grants (`egress.session_view`, empty when none) decide
+    which pages a caller sees and writes. The authorization session and the configuration
+    revision are left out, so a run outlives a login and a configuration edit that leaves those
+    alone. Only a caller under the same key applies or resumes the run, and a caller whose key
+    cannot be read is refused: an unread input is never hashed into a shared key.
+    """
+    from .governance import connector_boundary, egress
     from .governance.principal import effective_principal
 
-    key = connector_boundary.ceiling_identity(Path(root), effective_principal())
+    root = Path(root)
+    who = effective_principal()
+    try:
+        bound, _revision, assignment = connector_boundary.admission_identity(root, who)
+    except connector_boundary.UNDECIDED:
+        return None
+    view = egress.session_view(root)
+    if view is None:
+        return None
+    purpose, grants = view
+    identity = {
+        "audience": who.audience_id,
+        "purpose": purpose,
+        "ceiling": list(bound.key()),
+        "assignment": assignment,
+        "grants": grants,
+    }
     return hashlib.sha256(
-        json.dumps(
-            None if key is None else list(key), sort_keys=True, separators=(",", ":"), default=str
-        ).encode()
+        json.dumps(identity, sort_keys=True, separators=(",", ":"), default=str).encode()
     ).hexdigest()
+
+
+def proposer() -> dict[str, str | None]:
+    """Who proposed a run, as a refusal names it to a caller that sees the whole vault."""
+    from .governance.principal import effective_principal
+
+    who = effective_principal()
+    binding = who.client_binding
+    return {
+        "audience": who.audience_id,
+        "connector": None if binding is None else str(binding.client_id),
+        "surface": who.surface,
+    }
 
 
 def span_pairs(text: str, old: str, new: str) -> list[list[str]]:
@@ -173,12 +209,13 @@ def _trimmed(a: str, b: str, line: int) -> dict[str, Any]:
 def restore(
     text: str, recorded: Sequence[Mapping[str, Any]], *, forward: bool = False
 ) -> tuple[str, int, int]:
-    """Put back each recorded region whose after text is still found with its context.
+    """Put back each recorded region whose after text occurs exactly once with its context.
 
-    A region is found by its text and the text around it, wherever its line now stands; one whose
-    text or context someone changed is not found. `forward` applies the regions instead, from their
-    before text to their after text, as a resumed move finishes them. It returns the text, the
-    regions applied and the regions not found.
+    A region is found by its text and the text around it, wherever its line now stands. One whose
+    text or context someone changed is not found, and neither is one whose framed text occurs more
+    than once, since nothing tells which occurrence the step wrote. `forward` applies the regions
+    instead, from their before text to their after text, as a resumed move finishes them. It
+    returns the text, the regions applied and the regions not found.
     """
     done = missed = 0
     for region in recorded:
@@ -186,8 +223,9 @@ def restore(
         if forward:
             find, put = put, find
         framed = f"{region['prefix']}{find}{region['suffix']}"
-        if (find or region["prefix"] or region["suffix"]) and framed in text:
-            text = text.replace(framed, f"{region['prefix']}{put}{region['suffix']}", 1)
+        first = text.find(framed) if (find or region["prefix"] or region["suffix"]) else -1
+        if first >= 0 and text.find(framed, first + 1) < 0:
+            text = f"{text[:first]}{region['prefix']}{put}{region['suffix']}{text[first + len(framed):]}"
             done += 1
         else:
             missed += 1
@@ -207,6 +245,42 @@ def rebuild(after: str, recorded: Sequence[Mapping[str, Any]]) -> str:
             raise ValueError("the page does not hold the recorded rewrite")
         lines[line] = text[:at] + str(region["before"]) + text[at + len(region["after"]) :]
     return "".join(lines)
+
+
+def advance(before: str, recorded: Sequence[Mapping[str, Any]]) -> str:
+    """The bytes a step wrote, from the page's bytes before it and its regions, by position.
+
+    A region's `line` and `at` place it in the bytes before the step, so this holds exactly for a
+    page that still holds those bytes. It raises `ValueError` where a region's text is not there.
+    """
+    starts = [0]
+    for line in before.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    text = before
+    for region in sorted(recorded, key=lambda item: (item["line"], item["at"]), reverse=True):
+        line = int(region["line"])
+        if line >= len(starts):
+            raise ValueError("the recorded region lies past the page's end")
+        offset = starts[line] + int(region["at"])
+        if text[offset : offset + len(region["before"])] != region["before"]:
+            raise ValueError("the page does not hold the recorded text")
+        text = text[:offset] + str(region["after"]) + text[offset + len(region["before"]) :]
+    return text
+
+
+def undo_text(text: str, row: Mapping[str, Any]) -> tuple[str, bool]:
+    """The text an undo writes from a linking page's text, and whether every region went back.
+
+    A page that holds the bytes the step wrote, under rows that rebuild exactly, is rebuilt by
+    position (`rebuild`). Any other page, a not-exact one included, gets back only the regions
+    whose framed text occurs exactly once (`restore`).
+    """
+    recorded = list(row.get("regions") or ())
+    if row.get("exact") is True and vault.content_hash(text) == row.get("after_hash"):
+        with suppress(ValueError):
+            return rebuild(text, recorded), True
+    restored, _done, missed = restore(text, recorded)
+    return restored, not missed
 
 
 def _relative(root: Path, path: Path) -> str:
@@ -262,26 +336,36 @@ class Reads:
 
 
 def unreadable(reads: Reads, paths: Iterable[str]) -> None:
-    """Hold the move for a linking page that it could not read.
+    """Hold the move for a linking page that it could not read (`hold_unreadable`).
 
-    A page that cannot be decoded or that fails its path guard (a symlinked page) pauses the step
-    until someone repairs it: the vault's census refuses every later move too, so refusing this
-    one would buy nothing. Any other read error may clear by itself, so it holds the step under
-    the pending limit. Only pages the caller sees are read, so the page named is one it sees.
+    Only pages the caller sees are read, so the page named is one it sees.
     """
     for rel in sorted(set(paths) & set(reads.errors)):
-        error = reads.errors[rel]
-        if isinstance(error, (UnicodeDecodeError, PathGuardError)):
-            cause = (
-                NOT_TEXT
-                if isinstance(error, UnicodeDecodeError)
-                else "it fails its path guard, for example as a filesystem link"
-            )
-            raise StepPending("RELOCATE_LINKER_UNREADABLE", repair_reason(rel, cause), repair=rel)
-        raise StepPending(
-            "RELOCATE_LINKER_UNREADABLE",
-            f"the linking page {rel} could not be read ({type(error).__name__}); resume retries it",
+        hold_unreadable(
+            rel, reads.errors[rel], shown=True, code="RELOCATE_LINKER_UNREADABLE", what="the linking page"
         )
+
+
+def hold_unreadable(rel: str, error: BaseException, *, shown: bool, code: str, what: str) -> None:
+    """Hold the step for a page it must read and could not: the moved page or a linking page.
+
+    A page that cannot be decoded or that fails its path guard (a symlinked page) pauses the step
+    until someone repairs it (`repair`), which never counts toward the pending limit: the vault's
+    census refuses every later move too, so refusing this one would buy nothing. Any other read
+    error may clear by itself, so it holds the step under the pending limit. The page is named
+    only when the caller sees it (`shown`).
+    """
+    if isinstance(error, (UnicodeDecodeError, PathGuardError)):
+        if not shown:
+            raise StepPending(code, HIDDEN_REPAIR, repair="")
+        cause = (
+            NOT_TEXT
+            if isinstance(error, UnicodeDecodeError)
+            else "it fails its path guard, for example as a filesystem link"
+        )
+        raise StepPending(code, repair_reason(rel, cause), repair=rel)
+    named = f"{what} {rel}" if shown else "a page this step reads"
+    raise StepPending(code, f"{named} could not be read ({type(error).__name__}); resume retries it")
 
 
 def field_state(frontmatter: Mapping[str, Any] | None, name: str) -> dict[str, Any]:
@@ -396,7 +480,7 @@ def verifier(
     reads: Reads,
     planned: Planned,
     undo: bool,
-    restored: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    restored: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> Callable[..., Callable[[], None]]:
     """The leaf's `ReferrerProof.verify` for a move step: every check the step makes at step time.
 
@@ -438,12 +522,14 @@ def verifier(
             if item.append_only:
                 expected = spans.get(item.path)
                 if undo:
-                    recorded = (restored or {}).get(item.path) or ()
-                    restored_text, _done, missed = restore(text, recorded)
-                    pairs = [[str(row["after"]), str(row["before"])] for row in recorded]
+                    # The same text the undo's leaf rewrites the page from (`undo_text`), which
+                    # must put back every region the move wrote here.
+                    row = (restored or {}).get(item.path) or {}
+                    restored_text, whole = undo_text(text, row)
+                    pairs = [[str(region["after"]), str(region["before"])] for region in row.get("regions") or ()]
                     matches = (
                         expected is not None
-                        and not missed
+                        and whole
                         and span_digest(item.path, pairs) == expected
                         and item.content == restored_text
                     )
@@ -522,24 +608,27 @@ def inbound_paths(root: Path, target: str) -> set[str] | None:
 def intent_pages(planned: Planned) -> list[dict[str, Any]]:
     """Each linking page the step writes, as its intent record names it.
 
-    A page's regions are its reverse delta. Before the record is written, its previous bytes are
-    rebuilt from its after bytes and those regions, as the undo rebuilds them (`restore`), and
-    checked against its before hash. A rewrite that this does not rebuild, such as one that leaves
-    two identical link texts on the page, keeps the page's full previous bytes too
-    (`before_text`), so a wrong delta loses nothing.
+    A page's regions are its reverse delta, and the record keeps no other bytes of the page. Before
+    the record is written, the page's previous bytes are rebuilt from its after bytes and those
+    regions by position (`rebuild`) and compared with the bytes the step read. A page whose regions
+    do not rebuild them is flagged not exact (`exact` false): its undo never rebuilds it by
+    position and puts back only what it finds once (`undo_text`).
     """
     rows = []
     for rel, (before, after, append_only) in sorted(planned.pages.items()):
         changed = regions(before, after)
-        row: dict[str, Any] = {
-            "path": rel,
-            "before_hash": vault.content_hash(before),
-            "after_hash": vault.content_hash(after),
-            "append_only": append_only is not None,
-            "regions": changed,
-        }
-        rebuilt, _done, missed = restore(after, changed)
-        if missed or vault.content_hash(rebuilt) != row["before_hash"]:
-            row["before_text"] = before
-        rows.append(row)
+        try:
+            exact = rebuild(after, changed) == before
+        except ValueError:
+            exact = False
+        rows.append(
+            {
+                "path": rel,
+                "before_hash": vault.content_hash(before),
+                "after_hash": vault.content_hash(after),
+                "append_only": append_only is not None,
+                "regions": changed,
+                "exact": exact,
+            }
+        )
     return rows
