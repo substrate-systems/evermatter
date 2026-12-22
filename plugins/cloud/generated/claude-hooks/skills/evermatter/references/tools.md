@@ -96,9 +96,10 @@ import keep the `upload_files` sequence below.
 2. Send the file with the upload block, which [upload-block](upload-block.md) holds with its run command. The
    reply carries `send.url` and `send.ticket` and no command. Copy the block once to a private file,
    then run the run command with those two values in single quotes and the file's absolute path.
-   Add the lane and the file name only for an `upload_files` call. Repeat the `outcome` of the answer that the
-   block prints, and name no step. If the block exits 3, say that Evermatter could not be reached. If it
-   exits 4, say that this server cannot take a file this large yet. If the outcome is unknown or an earlier
+   Add the lane and the file name only for a call that takes a lane: `upload_files`, or `transfer_artifact` with
+   `upload`. Repeat the `outcome` of the answer that the block prints, and name no step. If the block exits 3, say
+   that Evermatter could not be reached. If it exits 4, the server refused every route the upload has: say that
+   this server cannot take a file this large yet. A refusal on exit 1 names its own remedy: follow that. If the outcome is unknown or an earlier
    attempt may have saved the file, read `inspect_memory(operation="uploads.status",
    arguments={"status": "<diagnostics.status>"})` before you answer. Do not measure or hash the file
    yourself, and leave the file's hash and size out of the answer.
@@ -114,7 +115,8 @@ A held upload works on a personal server and on Evermatter Cloud.
 2. Read the file's SHA-256, exact size in bytes, and name without its folder.
 3. Call `upload_files` with `expected_sha256`, `size_bytes`, `filename`, and the lane from step 1.
    For proof, include `scope` and `category` to save on arrival and skip step 6.
-   If the service refuses the file name, retry without `size_bytes` or `filename`.
+   If the service refuses the file name, retry without `size_bytes` or `filename`. A ticket with no `size_bytes`
+   keeps the default one-request limit: for a larger file, give `size_bytes` and the name again.
    For several files, call once with `uploads`: up to eight items, each with `filename`, `size_bytes` and
    `expected_sha256`. Give no top-level `filename` or `size_bytes` with it. Lane, `scope` and `category`
    apply to all. The reply lists one ticket per file in `tickets`, in the order given, or issues none

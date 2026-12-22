@@ -322,13 +322,13 @@ def test_a_file_whose_parts_are_refused_goes_in_one_request(upload_env, monkeypa
 
 
 @needs_shell
-@pytest.mark.parametrize("refusal", ["no-parts", "session-limit"])
+@pytest.mark.parametrize("refusal", ["no-parts", "not-the-owner", "session-limit"])
 def test_a_file_above_the_servers_limit_exits_4_when_parts_cannot_take_it(upload_env, monkeypatch, tmp_path, refusal):  # noqa: F811
     file = tmp_path / "large.bin"
     file.write_bytes(_payload(40 * KIB))
 
     with _personal(upload_env, monkeypatch, tmp_path, block_one=16 * KIB, server_one=24 * KIB) as server:
-        status = {"no-parts": 404, "session-limit": 413}[refusal]
+        status = {"no-parts": 404, "not-the-owner": 403, "session-limit": 413}[refusal]
         server.wire.answers["POST", upload_sessions.SESSIONS_PATH] = (status, {}, b'{"outcome":"Not kept: too large."}')
         rc, output = server.sandbox.send(server.save(file), file)
 
@@ -336,6 +336,23 @@ def test_a_file_above_the_servers_limit_exits_4_when_parts_cannot_take_it(upload
     # The block prints the answer that ended the send: the create's own, or the one request's 413 after a 404.
     assert _body(output)["outcome"].startswith("Not "), output
     assert not _stored(server.vault, file.read_bytes())
+
+
+@needs_shell
+def test_a_resumable_ticket_whose_create_answers_413_exits_4(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    """The server refused the only route a resumable ticket has, so the block exits 4 with the create's own answer."""
+    file = tmp_path / "large.bin"
+    file.write_bytes(_payload(1024 * KIB))
+
+    with _personal(upload_env, monkeypatch, tmp_path, server_one=256 * KIB, part=512 * KIB) as server:
+        reply = server.files(file, lane="evidence")
+        assert reply["send"]["ticket"].startswith(upload_handoff.RESUMABLE_PREFIX), reply
+        server.wire.answers["POST", upload_sessions.SESSIONS_PATH] = (413, {}, b'{"outcome":"Not kept: too large."}')
+        rc, output = server.sandbox.send(reply, file, "evidence", file.name)
+
+    assert rc == TOO_LARGE, output
+    assert _body(output) == {"outcome": "Not kept: too large."}, output
+    assert server.wire.log == [("POST", upload_sessions.SESSIONS_PATH)], server.wire.log
 
 
 # What the block checks before it runs and before a byte moves.
@@ -629,6 +646,53 @@ def test_a_ticket_with_a_lane_opens_no_session_on_any_upload_path(upload_env, mo
 
     assert rc == TOOK, output
     assert server.wire.log == [("POST", "/upload")], server.wire.log
+
+
+def _sizeless_reply(upload_env, monkeypatch, tmp_path, path, file):  # noqa: F811
+    """The reply of a call that issues a ticket with a lane and no declared size: the ticket keeps the default limit."""
+    digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    if path == "upload_files":
+        return _ask(upload_env, monkeypatch, tmp_path, "upload_files", {"lane": "evidence", "expected_sha256": digest})
+    # The call that `read_instructions` gives for a local client's file.
+    with principal.request_scope(upload_env[1]):
+        return commands.op_transfer_artifact(
+            upload_env[0], operation="upload", lane="evidence", hold=True, expected_sha256=digest)
+
+
+@needs_shell
+@pytest.mark.parametrize("path", ["upload_files", "transfer_artifact"])
+def test_a_ticket_with_a_lane_and_no_size_prints_the_servers_413_and_exits_1(upload_env, monkeypatch, tmp_path, path):  # noqa: F811
+    """Defect: exit 4 told the person that the server cannot take a file, when asking again with a size sends it."""
+    file = tmp_path / "large.bin"
+    file.write_bytes(_payload(40 * KIB))
+
+    with _personal(upload_env, monkeypatch, tmp_path, server_one=16 * KIB, block_one=64 * KIB, part=16 * KIB) as server:
+        reply = _sizeless_reply(upload_env, monkeypatch, tmp_path, path, file)
+        assert not reply["send"]["ticket"].startswith(upload_handoff.RESUMABLE_PREFIX), reply
+        rc, output = server.sandbox.send(reply, file, "evidence", file.name)
+
+    assert rc == NOT_KEPT, output
+    # The server's own body, which names the remedy; the block adds no sentence of its own.
+    assert "size_bytes" in output and "cannot take" not in output, output
+    assert _body(output)["code"] == "TOO_LARGE", output
+    assert server.wire.log == [("POST", "/upload")], server.wire.log
+    assert not _stored(server.vault, file.read_bytes())
+
+
+@needs_shell
+def test_a_save_bound_ticket_with_a_lane_wrongly_added_prints_the_servers_413_and_exits_1(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    """A lane in the run command picks the one-request route, so a limit below the file is the server's own answer."""
+    file = tmp_path / "large.bin"
+    file.write_bytes(_payload(40 * KIB))
+
+    with _personal(upload_env, monkeypatch, tmp_path, server_one=16 * KIB, block_one=64 * KIB, part=16 * KIB) as server:
+        reply = _ask(upload_env, monkeypatch, tmp_path, "save_evidence", {
+            "scope": "Test", "category": "Audio", "upload": {"path": str(file)}})
+        rc, output = server.sandbox.send(reply, file, "evidence", file.name)
+
+    assert rc == NOT_KEPT, output
+    assert _body(output)["code"] == "TOO_LARGE" and "cannot take" not in output, output
+    assert not _stored(server.vault, file.read_bytes())
 
 
 @needs_shell

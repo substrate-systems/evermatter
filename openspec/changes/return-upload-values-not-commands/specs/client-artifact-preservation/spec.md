@@ -130,9 +130,9 @@ The block SHALL open a session only for a ticket whose claim may open one: a res
 - **THEN** each goes in one request and the block makes no session create
 - **AND** a file of a `save_source` or `save_evidence` with `upload` goes in parts and is saved
 
-### Requirement: Only a 413 after refused parts is final
+### Requirement: Only a refusal of every route ends in the distinct code
 
-When the create is refused with 404 or 403, the block SHALL send the file in one request with the same ticket, and the server's own limit SHALL decide. A 413 after that refusal SHALL be final, and so SHALL a 413 to the one request of a ticket with a lane. The block SHALL then print the body, exit with a distinct code that the skill names, and the skill SHALL say "this server cannot take a file this large yet". No file that the server can take in parts SHALL end in that code.
+The block SHALL exit with the distinct code that the skill names only when the server refused every route the ticket has: a resumable ticket whose create answers 413, and a ticket with no lane whose one-request send answers 413 after the create was refused with 404 or 403. It SHALL print the body, and the skill SHALL say "this server cannot take a file this large yet". No file that the server can take in parts SHALL end in that code.
 
 #### Scenario: A login that cannot open parts
 
@@ -145,11 +145,30 @@ When the create is refused with 404 or 403, the block SHALL send the file in one
 - **WHEN** the create answers 404 because the cell has sessions off, and the file is above the gateway's limit
 - **THEN** the block tries one request, and the gateway answers 413 before the cell sees the file
 
-#### Scenario: A 413 is final
+#### Scenario: A 413 after refused parts is final
 
-- **WHEN** the one-request send answers 413 after the create was refused, or to a ticket with a lane
+- **WHEN** the one-request send of a ticket with no lane answers 413 after the create was refused with 403 or 404
 - **THEN** the block prints the body, exits with the distinct code, and tries nothing else
 - **AND** the skill says "this server cannot take a file this large yet"
+
+#### Scenario: A create that answers 413
+
+- **WHEN** the session create of a resumable ticket answers 413
+- **THEN** the block prints the body and exits with the distinct code
+
+### Requirement: A 413 to a ticket with a lane exits 1 with the server's body
+
+The block SHALL print the body of a 413 to the one request of a ticket with a lane and exit 1, and SHALL NOT exit with the distinct code. A ticket issued with no size keeps the default limit, and the body names the remedy.
+
+#### Scenario: A ticket issued with no size
+
+- **WHEN** `upload_files` or `transfer_artifact` with `upload` issued a ticket with a lane and no size, and the file is above its limit
+- **THEN** the block prints the server's body and exits 1, and says nothing of a server that cannot take the file
+
+#### Scenario: A lane added to a save-bound ticket
+
+- **WHEN** an agent adds a lane to the run command of a save-bound ticket, and the file is above the server's limit
+- **THEN** the block prints the server's body and exits 1, and says nothing of a server that cannot take the file
 
 ### Requirement: The run command checks the block's digest
 
@@ -335,7 +354,7 @@ A Cloud cell that does not serve upload sessions SHALL take a file within one re
 
 - **WHEN** an agent sends a file above one request's limit to that cell
 - **THEN** the block tries one request, after parts that a save-bound ticket tries first and gets 404 for, and the gateway answers 413 with its `outcome`
-- **AND** the cell sees no byte, the ticket stays usable, and the block exits with the distinct code
+- **AND** the cell sees no byte, the ticket stays usable, and the block exits with the distinct code after refused parts
 
 ### Requirement: An older skill is told to update
 

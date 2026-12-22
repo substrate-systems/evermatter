@@ -30,7 +30,7 @@ Check every value that you copy from the reply before you run anything. Do not r
 `-._:/[]`. Ask for a new reply instead.
 
 ```sh
-( f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 377ce081b679e026c0c90afe25e3aa8a9299eed4f778b2114b2e8649bb8dcb6d*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 20d9a6a67225ba7082df14853123767ad6a3631a5a762bc26ca2958ce405f634*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are the reply's `send.url` and `send.ticket`. The ticket sits in the `T=` word, so the
@@ -59,9 +59,13 @@ repeat that sentence.
 | 1 | The file is not kept, or the server refused it, or whether it was saved is not known yet. |
 | 2 | The block stopped before any byte moved: a value, the file, the private folder or a tool failed its check. |
 | 3 | `curl` could not reach Evermatter. Say so and try again later. |
-| 4 | This server cannot take a file this large yet. Tell the person so, in those words. |
+| 4 | The server refused every route this upload has. Tell the person that this server cannot take a file this large yet. |
 | 5 | The run command found that the block differs from this text. Copy it again, once. |
 
+- On exit 1 with the server's own refusal of a file that is too large, repeat its `outcome`: it names the change to
+  make. A ticket that `upload_files` issued with no `size_bytes` keeps the default one-request limit, and the
+  refusal then says to ask `upload_files` again with the file's `size_bytes` and name, which gets a ticket for parts.
+  Exit 4 is only for a server that refused every route the upload has.
 - On exit 1 with "Whether it was saved is not known yet.", read `inspect_memory` with `operation` `uploads.status`
   and the `status` name from the reply's `diagnostics`.
 - Run the same command again with the same values to resume a send that was cut. The block keeps a private record
@@ -87,12 +91,13 @@ An import into Evermatter Cloud runs this pinned command on the person's machine
 # Evermatter's upload block. The skill copies this text to a private file and runs it as
 #   T='TICKET' sh -c "$s" evermatter 'URL' 'FILE' ['LANE' ['NAME']]
 # URL and TICKET are the reply's `send` values. The ticket arrives in the environment, so no argument holds it.
-# The caller's own LANE and NAME follow the path on a call to upload_files.
+# The caller's own LANE and NAME follow the path on a call that takes a lane.
 # Packaging fills each value in the assignments below from the one module that owns the constant. The block parses
 # no JSON. It prints the server's answer as it is, and its own exits print one plain sentence. The ticket and the
 # session secret reach curl only through mode-600 header files.
 # Exit: 0 the server took the file, 1 not kept or not known, 2 stopped before any byte moved,
-# 3 could not reach Evermatter, 4 this server cannot take a file this large yet.
+# 3 could not reach Evermatter, 4 the server refused every route the ticket has: this server cannot take a file this
+# large yet.
 u=$1 f=$2 lane=$3 name=$4
 t=${T-}
 unset T
@@ -212,9 +217,11 @@ one_request() {
   # The status is the exit signal: 201 is a save and 202 holds or keeps the file; the body's outcome says which.
   case ${c%% *} in
     201|202) reply t.r 1; exit 0 ;;
+    # A ticket with a lane has no other route, so its 413 is the server's own answer, and it names what to change.
     # A save-bound ticket that gets a 413: the limit of this server is lower than the packaged one, so go in parts.
-    # Any other 413, and a 413 after parts were refused, is final.
+    # A 413 after parts were refused is final: the server refused every route, so the block exits 4.
     413)
+      [ -z "$lane_route" ] || { reply t.r 1; exit 1; }
       [ -z "$no_parts" ] || { reply t.r 1; exit 4; }
       cp t.r t.r413 2>/dev/null || :
       parts ;;
@@ -381,14 +388,16 @@ printf 'Authorization: Bearer %s\n' "$t" >t.auth
 
 # The ticket's own shape picks the route, because only some tickets may open a session. A resumable ticket goes in
 # parts. A plain ticket with a lane (upload_files, an import, transfer_artifact) is never save-bound, so its claim
-# opens no session: it goes in one request, whatever the size, and its 413 is final. The server sends a file that is too
-# large for one request through the resumable prefix. A plain ticket with no lane is save-bound: parts above the
-# packaged limit, and parts after a 413 while parts are not refused.
+# opens no session: it goes in one request, whatever the size. Its 413 exits 1 with the server's answer, which names
+# the remedy, because a ticket issued with no size keeps the default limit. The server sends a file that is too large
+# for one request through the resumable prefix. A plain ticket with no lane is save-bound: parts above the packaged
+# limit, and parts after a 413 while parts are not refused. Exit 4 is only for a refusal of every route the ticket has.
 no_parts=
+lane_route=
 if [ -f state ] || [ -n "$parts_only" ]; then
   parts
 elif [ -n "$lane" ]; then
-  no_parts=1
+  lane_route=1
   one_request
 elif [ "$s" -gt "$ONE" ]; then
   parts

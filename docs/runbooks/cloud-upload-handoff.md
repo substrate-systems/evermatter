@@ -176,8 +176,9 @@ Emptying `cloudGateway.uploadSessions.cellIds` turns the gateway's session
 routes off at once. A listed cell keeps its session switch until cellctl
 re-renders it: up to one day with upgrade windows on, and never while a manual
 entry holds it. Until then, the block finds no session route on the gateway: it sends a file within
-one request's limit in one request, and a file above the gateway's limit is refused with the "this server
-cannot take a file this large yet" answer and keeps nothing. Steps 4 to 6 of
+one request's limit in one request, and a file above the gateway's limit is refused and keeps nothing. A
+save-bound file ends in the "this server cannot take a file this large yet" answer (exit 4); a ticket with a lane
+ends in the gateway's own refusal (exit 1). Steps 4 to 6 of
 [When the session switch stays on a cell](#when-the-session-switch-stays-on-a-cell)
 end that window at once, at the cost of one pod restart outside the window.
 
