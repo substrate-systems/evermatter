@@ -53,6 +53,7 @@ UNRECORDED_MODULE_SECONDS = 3.0
 CI_SECONDS_PER_SECOND = 1.25
 #: Its tests need the `tui` extra, and one of its modules stops a run that lacks it.
 TUI_TESTS = "tests/tui/"
+TUI_COMMAND = f"uv run --extra tui --group tui-dev python -m pytest {TUI_TESTS}"
 #: Preloaded so that a run does not wait for the disk. A killed process still leaves its written
 #: data to the kernel, so only a power cut would differ.
 NOSYNC_SOURCE = """
@@ -271,12 +272,15 @@ def nosync_library() -> str | None:
     compiler = shutil.which("cc")
     if not sys.platform.startswith("linux") or compiler is None:
         return None
-    library = cache() / f"nosync-{hashlib.sha256(NOSYNC_SOURCE.encode()).hexdigest()[:16]}.so"
-    if not library.exists():
-        partial = library.with_suffix(f".{os.getpid()}")
-        build = [compiler, "-O2", "-shared", "-fPIC", "-x", "c", "-", "-o", str(partial)]
-        subprocess.run(build, input=NOSYNC_SOURCE, text=True, check=True)
-        partial.replace(library)
+    try:
+        library = cache() / f"nosync-{hashlib.sha256(NOSYNC_SOURCE.encode()).hexdigest()[:16]}.so"
+        if not library.exists():
+            partial = library.with_suffix(f".{os.getpid()}")
+            build = [compiler, "-O2", "-shared", "-fPIC", "-x", "c", "-", "-o", str(partial)]
+            subprocess.run(build, input=NOSYNC_SOURCE, text=True, check=True)
+            partial.replace(library)
+    except (OSError, subprocess.CalledProcessError):
+        return None  # A sandbox may refuse the cache folder, and a compiler may lack its headers.
     return str(library)
 
 
@@ -289,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="print the chosen modules and stop")
     args = parser.parse_args(argv)
 
+    if any(os.path.normpath(item).startswith(TUI_TESTS.rstrip("/")) for item in args.tests):
+        parser.error(f"{TUI_TESTS} needs the tui extra: {TUI_COMMAND}")
     wanted = max(1, args.workers)
     count = workers(wanted)
     limits: dict[str, float] = {}
@@ -299,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
         budget = args.minutes * 60 * wanted * CI_SECONDS_PER_SECOND
         limits = plan(likely_modules(base, changed), changed, guard_modules(), recorded_seconds(), budget)
         if any(path.startswith((TUI_TESTS, "src/evermatter/tui/")) for path in changed):
-            print(f"This run leaves out {TUI_TESTS}: uv run --extra tui --group tui-dev python -m pytest {TUI_TESTS}")
+            print(f"This run leaves out {TUI_TESTS}: {TUI_COMMAND}")
         if args.list:
             print("\n".join(limits))
             return 0
@@ -317,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     if library := nosync_library():
         environment["LD_PRELOAD"] = " ".join(filter(None, [library, os.environ.get("LD_PRELOAD")]))
     else:
-        print("No C compiler here, so this run waits for disk syncs and takes longer.")
+        print("This machine cannot build the library that skips disk syncs, so this run waits for them and takes longer.")
 
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", str(count), "--dist", "worksteal",
                "-o", "timeout=180", *(["-p", "test_change"] if limits else []), *selected]

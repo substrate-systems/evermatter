@@ -14,7 +14,7 @@ The repository SHALL provide one command that compares the working tree with the
 
 ### Requirement: The budget never drops an edited test or a short guard test
 
-The command SHALL run at least one case of each test that the change adds or edits, and every short test of the declared guard modules, whatever the budget says. It SHALL decide which tests are edited from the changed lines and the syntax tree of the test file.
+The command SHALL run at least one case of each test under `tests/` whose function the change adds or edits, and every short test of the declared guard modules, whatever the budget says. It SHALL decide which tests are edited from the changed lines and the syntax tree of the test file.
 
 #### Scenario: An edited test costs more than the budget
 - **WHEN** a change edits one test whose committed time is over the module's share of the budget
@@ -26,7 +26,7 @@ The command SHALL run at least one case of each test that the change adds or edi
 
 ### Requirement: The command says what it left out
 
-The command SHALL state that CI and the merge queue run the remaining tests, and SHALL name the changed test modules that it chose, with the command that runs them in full. It SHALL NOT choose a module that needs an extra outside the default environment, and SHALL print the command for such modules when the change touches their code.
+The command SHALL state that CI and the merge queue run the remaining tests, and SHALL name the changed test modules that it chose, with the command that runs them in full. It SHALL NOT choose a module that needs an extra outside the default environment, SHALL refuse such a module when it is named, and SHALL print the command for it in both cases, also when the change touches its code.
 
 #### Scenario: A change touches the terminal interface
 - **WHEN** a change edits a file under `src/evermatter/tui/`
@@ -36,6 +36,6 @@ The command SHALL state that CI and the merge queue run the remaining tests, and
 
 The command SHALL let tests run without waiting for disk syncs, and SHALL still run them, with syncs, where the machine cannot build the preload library. CI and the merge queue SHALL keep real disk syncs.
 
-#### Scenario: No C compiler
-- **WHEN** the command runs on a machine without a C compiler
+#### Scenario: The preload library cannot be built
+- **WHEN** the machine has no C compiler, the build fails or the cache folder cannot be written
 - **THEN** it says so and runs the chosen tests with disk syncs

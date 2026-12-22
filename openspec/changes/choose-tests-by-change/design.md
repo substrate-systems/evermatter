@@ -5,9 +5,9 @@
 | Round | Case that failed | Rule | How it holds on every path |
 |---|---|---|---|
 | 1 | A failing test that turned slow dropped out of the next choice, because the command read times measured on the machine. | The choice is a function of the commit, the change and the budget. | The only time source is the committed `.test_durations.json`. Free memory sets the number of workers and nothing else. |
-| 1, 2 | `tests/tui/` stopped the run; the worker brief named an option that the command refuses. | Every command that the repository tells someone to run ends in a test result on every platform it names. | Modules that need an extra are never chosen, and the command prints how to run them. The brief, the gate and the guides name the command without options. |
+| 1, 2 | `tests/tui/` stopped the run; the worker brief named an option that the command refuses. | Every command that the repository tells someone to run ends in a test result on every platform it names. | Modules that need an extra are never chosen and are refused by name; both ways, the command prints how to run them. When the library that skips disk syncs cannot be built, the tests run with syncs. The brief, the gate and the guides name the command without options. |
 | 1 | Short guard tests and small changed modules were dropped when the budget ran out. | Some tests run whatever the budget says: each short guard test, and one case of each edited test. | `choose` adds both sets after the budgeted choice, so no budget rule can remove them. |
-| 3 | An edited test was not recognised, because git cuts a long function name and names the wrong function for a decorator. | "Edited" is decided from the syntax tree of the file, not from text that git prints for people. | `edited_tests` maps the changed line numbers to the tests that `ast` finds, decorators and classes included. |
+| 3 | An edited test was not recognised, because git cuts a long function name and names the wrong function for a decorator. | "Edited" is decided from the syntax tree of the file, not from text that git prints for people. | `edited_tests` maps the changed line numbers to the tests that `ast` finds, function decorators and tests in classes included. |
 | 4 | A store test got a longer wait, with a cause that no trace supported. | A test change next to a product fault names the cause that a trace or a log shows, and it does not lengthen a shared wait. | See the next section. |
 
 ## Order-sensitive tests
@@ -19,7 +19,7 @@ Two store tests failed this way. The logs of the failed queue run and a local tr
 - The ownership test shortens that interval for itself, as other tests of the same store do. `_published` keeps its short wait, so every other caller still notices this delay.
 - The pack test calls again while the answer says that the install is paused. The product documents that contract, and the helper `finished` exists for it.
 
-The long retry is a store defect. It is reported to the owner of the store and gets its own change with its own test. This change does not touch product code.
+The long retry is a store defect. Issue #4237 shows the same refusal on another path. The defect is reported to the owner of the store and gets its own change with its own test. This change does not touch product code.
 
 Alternatives:
 
@@ -30,6 +30,7 @@ Alternatives:
 ## Limits that stay
 
 - The choice is a likelihood. The command says that CI and the queue run the rest, and names the changed modules that ran in part.
+- An edit to a fixture, a helper, a constant or a class decorator marks no test as edited. The module still runs within its share.
 - One case of an edited parametrized test is sure to run, not each case.
 - Without disk syncs, a run cannot show a delay that only a slow disk causes. CI keeps its real syncs, and so does a named test in a plain `pytest` run.
 

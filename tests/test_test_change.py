@@ -6,6 +6,8 @@ import importlib.util
 import subprocess
 from pathlib import Path
 
+import pytest
+
 _SPEC = importlib.util.spec_from_file_location(
     "test_change_script", Path(__file__).resolve().parents[1] / "scripts" / "test_change.py"
 )
@@ -183,3 +185,23 @@ def test_untouched():
     module.write_text(before)
     (tmp_path / "tests/test_new.py").write_text("def test_first():\n    pass\n")
     assert edited("", "") == {"tests/test_new.py::test_first"}
+
+
+@pytest.mark.parametrize("fault", ("build", "cache"))
+def test_a_library_that_cannot_be_built_leaves_the_syncs_on(tmp_path, monkeypatch, fault):
+    compiler = tmp_path / "cc"
+    compiler.write_text("#!/bin/sh\nexit 1\n")
+    compiler.chmod(0o755)
+    monkeypatch.setattr(test_change.sys, "platform", "linux")
+    monkeypatch.setattr(test_change.shutil, "which", lambda _name: str(compiler))
+    blocked = tmp_path / "file"
+    blocked.write_text("")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path if fault == "build" else blocked))
+    assert test_change.nosync_library() is None
+
+
+@pytest.mark.parametrize("named", ("tests/tui", "./tests/tui/test_app_shell.py::test_x"))
+def test_a_named_test_that_needs_the_tui_extra_is_refused_with_its_command(capsys, named):
+    with pytest.raises(SystemExit):
+        test_change.main([named])
+    assert test_change.TUI_COMMAND in capsys.readouterr().err
