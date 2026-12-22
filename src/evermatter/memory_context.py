@@ -216,7 +216,9 @@ def _canonical_path(vault_root: Path, path: str, keep: Any) -> str:
     except get_page.GetError as exc:
         raise ValueError(f"{exc.code}: {exc.reason}") from exc
     except source_corrections.SourceCorrectionUnavailable:
-        raise ValueError(f"NOT_FOUND: file does not exist: {get_page.missing_path_for(path)}") from None
+        raise ValueError(
+            f"NOT_FOUND: file does not exist: {get_page.missing_path_for(path)}"
+        ) from None
     if keep is not None and not keep(canonical_path):
         raise ValueError(f"NOT_FOUND: file does not exist: {get_page.missing_path_for(path)}")
     return canonical_path

@@ -11164,7 +11164,8 @@ class EpistemicGraphIndex:
                     # A missing referrer can clear an edit. Display reports lag on refusal.
                     view = GraphView(
                         self.vault_root, conn, keep=keep, resolver=resolver,
-                        check=check, exact=True, replaced=source_corrections.silence(self.vault_root),
+                        check=check, exact=True,
+                        replaced=source_corrections.silence(self.vault_root),
                     )
                     return read(view)
                 except GraphSnapshotUnavailable:
@@ -11261,7 +11262,9 @@ class EpistemicGraphIndex:
         def _path_allowed(rel_path: str) -> bool:
             allowed = allowed_paths.get(rel_path)
             if allowed is None:
-                allowed = not replaced.covers(rel_path) and _recall_path_allowed(self.vault_root, rel_path)
+                allowed = not replaced.covers(rel_path) and _recall_path_allowed(
+                    self.vault_root, rel_path
+                )
                 allowed_paths[rel_path] = allowed
             return allowed
 
@@ -11555,7 +11558,9 @@ class EpistemicGraphIndex:
                 from .published_admission import admission_of
                 from .vault_store import read as store_read
 
-                allowed = not replaced.covers(rel_path) and _recall_path_allowed(self.vault_root, rel_path)
+                allowed = not replaced.covers(rel_path) and _recall_path_allowed(
+                    self.vault_root, rel_path
+                )
                 if allowed and keep is not None:
                     offered = admission_of(keep)
                     allowed = (
@@ -11801,7 +11806,9 @@ class EpistemicGraphIndex:
         conn = self._open_read_snapshot()
         if conn is None:
             return RelationEdgeResult(status="warming")
-        view = GraphView(self.vault_root, conn, replaced=source_corrections.silence(self.vault_root))
+        view = GraphView(
+            self.vault_root, conn, replaced=source_corrections.silence(self.vault_root)
+        )
         try:
             meaning = _relation_meaning(view, anchor=None, registry_scope=registry_scope)
             if meaning is None:
@@ -14607,7 +14614,9 @@ def suggest_relations(
     if replaced:
         candidates = [
             item for item in candidates
-            if not any(replaced.covers(_page_rel(str(item.get(end) or ""))) for end in ("from", "to"))
+            if not any(
+                replaced.covers(_page_rel(str(item.get(end) or ""))) for end in ("from", "to")
+            )
         ]
     if path and candidates:
         candidates = _without_settled_generics(vault_root, _page_rel(path), registry, candidates)
@@ -17912,9 +17921,9 @@ class GraphView:
         from .vault_store import read as store_read
 
         self.vault_root = Path(vault_root)
-        #: For a view that answers a reader: the replaced Sources, of which it serves no node, unit or edge.
-        #: Not part of `keep`, which would make the owner a restricted reader. A view that writes or indexes
-        #: reads them all.
+        #: For a view that answers a reader: the replaced Sources, of which it serves no node,
+        #: unit or edge. Not part of `keep`, which would make the owner a restricted reader.
+        #: A view that writes or indexes reads them all.
         self.replaced = replaced
         self.conn = conn
         if exact:
@@ -18185,7 +18194,7 @@ class GraphView:
         return registry.has(str(edge.get("relation_type") or ""), behaviour)
 
     def serve(self, row: dict[str, Any]) -> dict[str, Any] | None:
-        """A stored node as this operation serves it; None when it is no unit here, or a replaced Source's."""
+        """A stored node as this operation serves it; None for no unit, or a replaced Source's."""
         path = str(row.get("path") or "")
         if self.replaced.covers(path):
             return None
@@ -18270,7 +18279,9 @@ class GraphView:
                         vault_module.PathGuard.capture(self.vault_root, rel, leaf_policy="absent")
                     except (OSError, vault_module.PathGuardError):
                         continue
-                if self.replaced.covers(rel) or self.seed_keep is not None and not self.seed_keep(rel):
+                if self.replaced.covers(rel):
+                    continue
+                if self.seed_keep is not None and not self.seed_keep(rel):
                     continue
                 if len(candidates) == UNIT_PARENT_REF_MAX_CANDIDATES:
                     overflow = True

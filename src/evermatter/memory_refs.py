@@ -1539,9 +1539,10 @@ def owners_by_id_without_walk(
 
 
 def recorded_owner_paths(vault_root: Path, ids: Iterable[str]) -> frozenset[str]:
-    """The pages that the reference sidecar last recorded for `ids`, without building or refreshing it.
+    """The pages the reference sidecar last recorded for `ids`, without building or refreshing it.
 
-    A hint, never a decision: the sidecar can be missing or behind, so a caller checks each page's own id.
+    A hint, never a decision: the sidecar can be missing or behind, so a caller checks each
+    page's own id.
     """
     wanted = _normalized_reference_ids(ids)
     conn = ReferenceIndex(vault_root)._current_readonly_connection() if wanted else None
@@ -1551,7 +1552,9 @@ def recorded_owner_paths(vault_root: Path, ids: Iterable[str]) -> frozenset[str]
         return frozenset(
             str(path)
             for start in range(0, len(wanted), REFS_QUERY_CHUNK)
-            for _identity, path in _query_indexed_owners(conn, list(wanted[start : start + REFS_QUERY_CHUNK]))
+            for _identity, path in _query_indexed_owners(
+                conn, list(wanted[start : start + REFS_QUERY_CHUNK])
+            )
         )
 
 
