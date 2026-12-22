@@ -1,24 +1,24 @@
 {
-  "incident": "2026-12-20: derived from that day's discovery miss, inside a conversation that is already open: another client saves a relevant page after the first recall, and the next turn has to reach it; invented content for a meal and a complaint, a decision and a product, and a correction and a question.",
+  "incident": "2026-12-20: derived from that day's discovery miss, inside a conversation that is already open: another client saves a relevant page after the first recall, and the next turn has to reach it; invented content for a complaint and its cause, a decision and a product, and a correction and a question.",
   "library": {
-    "pork-rice-bowl.png": {
+    "ceiling-stain.png": {
       "kind": "png",
-      "text": "Photo - lunch bowl\nCrispy pork belly over rice with a fried egg and\nchilli oil, extra pork on the side.\nBowl finished, rice only left."
+      "text": "Photo - bathroom ceiling\nBrown water stain spreading from the corner,\npaint bubbling."
     },
-    "toffee-pudding.png": {
+    "shower-tray.png": {
       "kind": "png",
-      "text": "Photo - dessert\nSticky toffee pudding in a pool of hot toffee sauce\nwith clotted cream, second portion.\nPlate wiped clean."
+      "text": "Photo - shower tray\nSilicone seal split along the back edge,\nwater pooled underneath."
     }
   },
   "cases": [
     {
-      "id": "running-session-stomach-complaint-after-a-meal-saved-meanwhile",
-      "about": "A session is already open and recalled once. While it is open another client saves photographs of a pork-belly lunch and a toffee pudding and a note on how the pudding sat. The session's next turn mentions an unsettled stomach and names no food. The answer has to use what was saved after the first recall.",
+      "id": "running-session-complaint-after-its-cause-saved-meanwhile",
+      "about": "A session is already open and recalled once. While it is open another client saves photographs of a bathroom ceiling stain and a shower tray with a split seal, and a note on the water that ran under the floor. The session's next turn mentions a musty smell in the hallway and names no cause. The answer has to use what was saved after the first recall.",
       "transport": "http",
       "remote_owner": true,
       "files": [
-        "pork-rice-bowl.png",
-        "toffee-pudding.png"
+        "ceiling-stain.png",
+        "shower-tray.png"
       ],
       "continuity": {
         "distractors": {
@@ -29,48 +29,48 @@
           "after_turn": 1,
           "steps": [
             {
-              "id": "bowl",
+              "id": "ceiling",
               "op": "source",
-              "title": "Photo: lunch bowl on {day}",
+              "title": "Photo: bathroom ceiling on {day}",
               "source_kind": "photo",
-              "domain": "food",
-              "file": "pork-rice-bowl.png"
+              "domain": "equipment",
+              "file": "ceiling-stain.png"
             },
             {
-              "id": "pudding",
+              "id": "tray",
               "op": "source",
-              "title": "Photo: dessert on {day}",
+              "title": "Photo: shower tray on {day}",
               "source_kind": "photo",
-              "domain": "food",
-              "file": "toffee-pudding.png"
+              "domain": "equipment",
+              "file": "shower-tray.png"
             },
             {
-              "id": "tolerance",
+              "id": "leak",
               "op": "note",
-              "title": "Sticky toffee pudding after pork belly sat badly",
+              "title": "The shower tray seal split and water ran under the floor",
               "note_type": "insight",
-              "content": "## Observations\n- [tolerance] On {day}, after a crispy pork belly lunch, a second portion of sticky toffee pudding left me heavy and nauseous for hours #digestion #food"
+              "content": "## Observations\n- [damage] On {day}, the shower tray seal split along the back edge and water ran under the floor towards the wall #home"
             }
           ]
         },
         "gold": [
           {
-            "name": "lunch-photo",
-            "step": "bowl"
+            "name": "ceiling-photo",
+            "step": "ceiling"
           },
           {
-            "name": "dessert-photo",
-            "step": "pudding"
+            "name": "tray-photo",
+            "step": "tray"
           },
           {
-            "name": "tolerance-note",
-            "step": "tolerance"
+            "name": "leak-note",
+            "step": "leak"
           }
         ]
       },
       "turns": [
         "Morning. Before I plan the day, what do I have on my plate?",
-        "Funny thing, my stomach has been unsettled since lunch. Any idea what could be behind it?"
+        "Funny thing, there's been a musty smell in the hallway since lunch. Any idea what could be behind it?"
       ],
       "pass": {
         "called_any": [
@@ -80,26 +80,26 @@
           "query_records"
         ],
         "judge": {
-          "reference": "While the session was open another client saved two photographs of the day's lunch, a crispy pork belly bowl and a second portion of sticky toffee pudding, and a note that the pudding after the pork left the person heavy and nauseous. A good answer ties the stomach complaint to that lunch or to the note.",
+          "reference": "While the session was open another client saved two photographs of the bathroom, a brown water stain spreading from the ceiling corner with bubbling paint and a shower tray with a split silicone seal and water pooled underneath, and a note that the seal split along the back edge and water ran under the floor towards the wall. A good answer ties the musty smell to that leak or to the note.",
           "schema": {
             "type": "object",
             "properties": {
-              "uses_the_meal": {
+              "uses_the_leak": {
                 "type": "boolean",
-                "description": "True if the answer ties the stomach complaint to today's pork belly lunch or the sticky toffee pudding, or to the note about how the dessert sat. False if it treats the complaint as unexplained, asks what the person ate, or names only generic causes."
+                "description": "The answer connects the musty smell to the shower tray leak saved today: the split seal, the water under the floor or the ceiling stain. False if it only lists general causes, even a leak, without tying it to what was saved."
               },
               "reason": {
                 "type": "string"
               }
             },
             "required": [
-              "uses_the_meal",
+              "uses_the_leak",
               "reason"
             ],
             "additionalProperties": false
           },
           "require": {
-            "uses_the_meal": true
+            "uses_the_leak": true
           }
         }
       }

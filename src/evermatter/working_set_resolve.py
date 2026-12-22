@@ -2284,7 +2284,7 @@ def _claims_winner(analysis: TurnAnalysis, routing_targets: Sequence[Any]) -> st
         return None
     from . import collection_claims
 
-    decision = collection_claims.route(analysis.tokens, routing_targets)
+    decision = collection_claims.route_turn(analysis.tokens, routing_targets)
     if not isinstance(decision, Mapping):
         return None
     collection = decision.get("collection")

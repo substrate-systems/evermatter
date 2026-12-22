@@ -53,7 +53,7 @@ Evermatter starts no recording. It transcribes the audio that a person saves, an
 
 Skills and the remote MCP connector carry the portable operating contract. This public directory package contains skills and a remote MCP connection, without lifecycle hooks.
 
-Automatic recall and capture in Codex need lifecycle hooks, which OpenAI's directory does not admit. The `codex-hooks` edition of this repository carries them: [Codex setup](https://github.com/substrate-systems/evermatter/tree/v0.255.1/plugins/cloud/generated/codex-hooks).
+Automatic recall and capture in Codex need lifecycle hooks, which OpenAI's directory does not admit. The `codex-hooks` edition of this repository carries them: [Codex setup](https://github.com/substrate-systems/evermatter/tree/v0.255.2/plugins/cloud/generated/codex-hooks).
 
 ## Release notes
 

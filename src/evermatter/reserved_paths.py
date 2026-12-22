@@ -2659,7 +2659,10 @@ def _note_machinery(vault_root: Path, rels: Iterable[str]) -> None:
 
 
 def _note_skills(vault_root: Path, source: object, destination: object, arrived: list[str]) -> None:
-    """Fold the skill pages a move took away and placed, so a recall lists them at their new place, or not at all."""
+    """Fold the skill pages a move took away and placed, so a recall lists them at their new place, or not at all.
+
+    Also brings the activation index and what mirrors it to the move (`schedule_after_write`).
+    """
     from . import context_catalogue
 
     source_rel = Path(os.fspath(source)).as_posix().rstrip("/")
@@ -2670,6 +2673,9 @@ def _note_skills(vault_root: Path, source: object, destination: object, arrived:
         for rel in arrived
     ]
     context_catalogue.fold_written_skills(vault_root, [*arrived, *departed])
+    from . import working_set_runtime
+
+    working_set_runtime.schedule_after_write(vault_root)
 
 
 def _refuse_stored_pages(
@@ -4833,6 +4839,15 @@ def _replay_identity_changes(
 #: The warming component a write or read names while the private-identity inventory is cold here.
 IDENTITY_WARMING_COMPONENT = "reserved_identity"
 IDENTITY_WARMING_MESSAGE = "the private path check is still running"
+
+
+def is_identity_warming(error: BaseException) -> bool:
+    """Whether ``error`` is the refusal of a read that met the private-identity inventory still building."""
+    return (
+        isinstance(error, OpError)
+        and error.code == "MUTATION_WARMING"
+        and error.details.get("warming_component") == IDENTITY_WARMING_COMPONENT
+    )
 
 
 def _builds_in_background_only(vault_key: str) -> bool:

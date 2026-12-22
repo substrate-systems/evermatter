@@ -1274,7 +1274,7 @@ def test_media_worker_startup_reconciles_media_missed_while_service_was_stopped(
         def stop(self) -> None:
             calls.append(("stop", None))
 
-        def scan_pending(self) -> int:
+        def scan_pending(self, stop=None) -> int:
             calls.append(("scan_pending", None))
             return 0
 
@@ -1340,7 +1340,7 @@ def test_media_startup_reconciles_after_worker_start_failure(
         def stop(self) -> None:
             events.append("stop")
 
-        def scan_pending(self) -> int:
+        def scan_pending(self, stop=None) -> int:
             pytest.fail("failed worker must not scan pending sidecars")
 
     monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _vault: Worker())

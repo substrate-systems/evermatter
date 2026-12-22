@@ -11,7 +11,7 @@ Pick up projects in another conversation or across supported AI assistants conne
 ## Getting started
 
 1. Remove any older Evermatter entry from your Grok Build MCP settings, so Grok Build holds one connection.
-2. Run `grok plugin install substrate-systems/evermatter@v0.255.1#plugins/cloud/generated/grok --trust`.
+2. Run `grok plugin install substrate-systems/evermatter@v0.255.2#plugins/cloud/generated/grok --trust`.
 3. Enable the plugin. Grok Build leaves a new plugin off until you enable it in `/plugins`.
 4. Sign in to your Evermatter account when Grok Build asks. Check the account shown on the sign-in page before approving access.
 
@@ -76,6 +76,6 @@ The hooks learn the involvement level of your Evermatter account when the assist
 
 ## Updating
 
-1. Run `grok plugin install substrate-systems/evermatter@v0.255.1#plugins/cloud/generated/grok --trust`, or with the tag of a newer release if one exists.
+1. Run `grok plugin install substrate-systems/evermatter@v0.255.2#plugins/cloud/generated/grok --trust`, or with the tag of a newer release if one exists.
 2. Check in `/plugins` that the plugin is still enabled.
 

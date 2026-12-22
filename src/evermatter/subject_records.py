@@ -5,8 +5,9 @@ is cited by, the number those rows sum, the field whose values split the sums, t
 rows, and up to four more fields each newest row carries. When a turn's resolved anchor is cited through that
 field, and the turn holds one of the collection's declared claims, the activation packet carries one entry for
 the pair under `subject_records`: a sentence that says it, the sums by state and in total, how many rows have no
-measure or no date, and the newest rows. The entry hangs off the turn slice's anchors, so it survives a request
-whose task context ran out of time, and it is charged before the anchors' own citations.
+measure or no date, and the newest rows, each with its age as a query row carries it (`row_ages.mark_rows`). The
+entry hangs off the turn slice's anchors, so it survives a request whose task context ran out of time, and it is
+charged before the anchors' own citations.
 
 Whether a ledger applies depends on the vault and the turn alone: an anchor the turn names, and a collection the
 caller may read that declares `subject` and holds a claim of the turn. Once one does, the block says what it could
@@ -22,7 +23,8 @@ not read is left out of every sum and count, so the entry never says it exists. 
 caller may not read makes the entry `unavailable`, and a link index still building makes it `warming`; neither
 carries a number, so an unknown total never reads as zero. A pair past the cap, or one the packet has no room
 for, stays as an `omitted` stub, and the block counts every pair it left out. Each served pair costs one bounded
-probe and two statements over its cited rows: one grouped aggregate and one bounded read of the newest rows.
+probe, two statements over its cited rows (one grouped aggregate and one bounded read of the newest rows) and one
+primary-key read of when those newest rows last changed.
 Nothing here knows a field name or a state value: the declaration names them.
 """
 
@@ -42,6 +44,7 @@ from typing import Any, NamedTuple
 
 from . import (
     collection_claims,
+    measurement_units,
     memory_refs,
     page_citations,
     record_governance,
@@ -55,11 +58,12 @@ from .collection_store import (
     native_numbers,
     native_operands,
     reference_index,
+    row_ages,
     typed_storage,
 )
 from .collection_store.native_projections import NativeProjectionPlan
 from .collection_store.query_indexes import ScalarProjection
-from .query_engine import reductions, reference_resolution, runtime
+from .query_engine import reductions, reference_resolution, runtime, sql_views
 from .query_engine.errors import QueryError
 from .query_engine.scalars import (
     BOOLEAN_TAG,
@@ -177,7 +181,7 @@ def reserve(vault_root: Path, turn: str | None, room: int) -> int:
 
 
 def _attach(packet: dict[str, Any], block: Block) -> dict[str, set[tuple[str, str]]]:
-    """Charge what fits of ``block`` to the packet: each entry in full, then without `newest`, then as a stub.
+    """Charge what fits of ``block`` to the packet: each entry's fullest form that fits (`_forms`), else a stub.
 
     `omitted` counts the pairs the block carries no numbers for: each stub names one, and a pair with no room
     even for its stub is counted alone. Nothing is attached when the block holds neither an entry nor a state of
@@ -194,30 +198,64 @@ def _attach(packet: dict[str, Any], block: Block) -> dict[str, set[tuple[str, st
     if spent > room:
         log.debug("subject records: no room for %d entries", len(block.entries))
         return {}
-    kept, omitted, listed = [], 0, {}
-    for entry, cites in zip(block.entries, block.cites, strict=True):
-        fitted = next((form for form in _forms(entry) if spent + _size(form) <= room), None)
+    # The sums and newest rows first, for every entry; saved views then share the room left, in order, and never cost
+    # a newest row.
+    placed, omitted, listed = [], 0, {}
+    for entry in block.entries:
+        groups = _forms(entry)
+        shape = next((number for number, group in enumerate(groups) if spent + _size(group[-1]) <= room), None)
+        fitted = groups[shape][-1] if shape is not None else None
         if fitted is None or fitted["state"] == "omitted":
             omitted += 1
         if fitted is not None:
-            kept.append(fitted)
             spent += _size(fitted)
-            if fitted["state"] == "ready" and fitted.get("newest"):
-                listed.setdefault(fitted["anchor"]["ref"], set()).add(cites)
+        placed.append((groups, fitted, shape))
+    kept = []
+    for (groups, fitted, shape), cites in zip(placed, block.cites, strict=True):
+        if fitted is None:
+            continue
+        viewed = next((form for form in groups[shape][:-1] if spent - _size(fitted) + _size(form) <= room), None)
+        if viewed is not None:
+            spent += _size(viewed) - _size(fitted)
+            fitted = viewed
+        kept.append(fitted)
+        if fitted["state"] == "ready" and fitted.get("newest"):
+            listed.setdefault(fitted["anchor"]["ref"], set()).add(cites)
     served = {**block.state, "entries": kept, "omitted": omitted}
     packet["subject_records"] = served
     context_views.count_attached(packet, len('"subject_records":,') + len(_compact(served)))
     return listed
 
 
-def _forms(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    """An entry's forms from the fullest to the smallest: itself, its sums without `newest`, and its stub."""
+def _forms(entry: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    """An entry's forms, one group per shape: itself, its sums without `newest`, and its stub. Each group holds that
+    shape with its saved views from the fullest form to the smallest (`sql_views.recalled_forms`), then with only
+    their count (`sql_views.without_views`).
+    """
     if entry["state"] == "omitted":
-        return [entry]
-    forms = [entry]
+        return [[entry]]
+    viewed = [{**entry, **members} for members in sql_views.recalled_forms(entry)] if entry.get("views") else []
+    shapes = [viewed + [sql_views.without_views(entry)]]
     if "newest" in entry:
-        forms.append({key: value for key, value in entry.items() if key != "newest"})
-    return [*forms, _stub(entry, _NO_ROOM)]
+        shapes.append([_without_newest(form) for form in shapes[0]])
+    # The stub keeps the count of the entry's saved views, so it never reads as a ledger with none.
+    left = sql_views.recalled_count(entry)
+    return [*shapes, [{**_stub(entry, _NO_ROOM), **({"views_left": left} if left else {})}]]
+
+
+def _without_newest(form: Mapping[str, Any]) -> dict[str, Any]:
+    """``form`` without its newest rows, and without the unit of each field that only those rows served."""
+    measure = form["measure"]["field"]
+    # `row_ages` speaks of the newest rows alone, so it leaves with them.
+    out = {key: value for key, value in form.items() if key not in ("newest", "row_ages")}
+    for member in ("units", "unresolved_units"):
+        if member in out:
+            kept = {name: unit for name, unit in out[member].items() if name == measure}
+            if kept:
+                out[member] = kept
+            else:
+                del out[member]
+    return out
 
 
 def _stub(entry: Mapping[str, Any], reason: str) -> dict[str, Any]:
@@ -461,7 +499,7 @@ class _Reader:
                     return None  # every row that cites the anchor is withheld: the anchor reads as one nothing cites
                 known = [group["sum"] for group in groups if group["sum"] is not None]
                 total = _exact(sum(known), max(group["places"] for group in groups)) if known else None
-                newest = self._newest(lookup, subject, cells, citing) if subject.recent else []
+                newest, said = self._newest(lookup, subject, cells, citing) if subject.recent else ([], {})
         # SQLite's own errors (an integer sum past int64, an interrupted statement) carry no query error code.
         except (QueryError, ValueError, OverflowError, sqlite3.Error) as error:
             log.debug("subject records: %s unreadable for this request: %s", lookup.collection_id, error)
@@ -482,7 +520,15 @@ class _Reader:
                                if subject.order is not None else {})}
         if subject.recent:
             entry["newest"] = newest
-        entry["summary"] = _summary(entry, subject)
+            entry.update(said)
+        # The sums and the newest values are read in each field's own unit, and a saved view computes over these rows.
+        served = (subject.measure, *(name for row in newest for name in row["values"]))
+        entry |= measurement_units.shown(self.root, {name: fields[name].unit for name in dict.fromkeys(served)
+                                                     if fields[name].unit is not None})
+        views, members = sql_views.recalled_members(
+            sql_views.recalled(self.root, self.session.authorization, lookup.manifest), head["collection"]["ref"])
+        entry |= members
+        entry["summary"] = " ".join(part for part in (_summary(entry, subject), views) if part)
         return entry
 
     def _aggregate(self, cells: _Cells, citing: tuple[str, str, dict[str, Any]]) -> list[dict[str, Any]] | None:
@@ -524,25 +570,34 @@ class _Reader:
                 group["sum"] = _exact(total if group["sum"] is None else group["sum"] + total, group["places"])
         return list(merged.values())
 
-    def _newest(self, lookup, subject, cells: _Cells, citing: tuple[str, str, dict[str, Any]]) -> list[dict[str, Any]]:
-        """The ``recent`` newest rows: their refs and the declared fields this caller may read, from one bounded statement."""
+    def _newest(self, lookup, subject, cells: _Cells,
+                citing: tuple[str, str, dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        """The ``recent`` newest rows, from one bounded statement, and what the entry says once about their ages.
+
+        Each row holds its ref, the declared fields this caller may read, and its age as a query row carries it.
+        """
         rows_from, keep, parameters = citing
         names = tuple(dict.fromkeys(name for name in (subject.order, subject.measure, *subject.show)
                                     if name is not None and lookup.plan.admits_path(name)))
         columns, source, decode, _ = reductions.scan_parts(self.session, lookup.collection_id, lookup.layout, names)
-        sql = (f"SELECT i.item_key,{','.join(columns)} FROM {rows_from} CROSS JOIN {source} "  # noqa: S608
+        sql = (f"SELECT i.row_id,i.item_key,{','.join(columns)} FROM {rows_from} CROSS JOIN {source} "  # noqa: S608
                f"{cells.order_join} WHERE i.row_id=r.row_id AND {keep} ORDER BY {cells.newest_first} LIMIT :recent")
         with closing(self.session.connection.execute(
                 sql, parameters | cells.parameters | {"recent": subject.recent})) as cursor:
             found = cursor.fetchall()
         self.session.charge_visits(len(found))
         rows = []
-        for item_key, *cells_of_row in found:
+        for _, item_key, *cells_of_row in found:
             values = decode(tuple(cells_of_row))
             # Only a Records collection declares `subject`, so each row is a record ref.
             rows.append({"ref": structured_collections.record_ref(lookup.collection_id, item_key),
                          "values": {name: values.get(name) for name in names}})
-        return rows
+        # The row does not show its link to the anchor, so a caller from whom egress can hold a link back reads the
+        # age as withheld.
+        said, _ = row_ages.mark_rows(self.session, [row_ages.Shown(
+            self.session.full_fields(lookup.collection_id), [row_id for row_id, *_ in found], rows,
+            [row["values"] for row in rows])])
+        return rows, said
 
 
 def _decimal_places(value: str) -> str:
@@ -600,13 +655,18 @@ def _summary(entry: Mapping[str, Any], subject) -> str:
         return found if isinstance(found, str) else json.dumps(found, ensure_ascii=False)
 
     measure, total = subject.measure, entry["total"]
+    unit = entry.get("units", {}).get(measure)
+
+    def amount(found):
+        return value(found) + (f" {unit}" if unit is not None else "")
+
     sentence = (f"{entry['anchor']['title'] or entry['anchor']['ref']} in {entry['collection']['title']}: "
-                + (f"{measure} sums to {value(total['sum'])}" if total["sum"] is not None else f"no {measure} is known")
+                + (f"{measure} sums to {amount(total['sum'])}" if total["sum"] is not None else f"no {measure} is known")
                 + f" over {rows(total['rows'])}")
     if entry.get("by_state"):
         sentence += " (" + ", ".join(
             (f"{value(group['state'])} " if group["state"] is not None else f"no {subject.state} ")
-            + (value(group["sum"]) if group["sum"] is not None else f"no known {measure}")
+            + (amount(group["sum"]) if group["sum"] is not None else f"no known {measure}")
             + f" over {rows(group['rows'])}" for group in entry["by_state"]) + ")"
     for field, n in ((measure, entry["unknown"]["measure"]), (subject.order, entry["unknown"].get("order", 0))):
         if n:

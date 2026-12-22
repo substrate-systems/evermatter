@@ -3320,18 +3320,26 @@ def _records_routing_from_terms(
     *,
     require_visible_claims: bool = False,
 ) -> dict[str, Any] | None:
-    """Route authored terms through visible projected claims, naming the collection's capture method.
+    """Route a page by the visible collections' declarations, naming the winner's capture method.
 
     Advisory; fail open. `require_visible_claims` raises where a fault would leave the route unknown,
     for a caller that marks it (`_routing_outcome`).
     """
     from . import capture_method, collection_claims, due_state
+    from .collection_store import runtime as store_runtime
 
     try:
-        targets = due_state.routing_targets(
-            vault_root, projected=True, require_visible_claims=require_visible_claims
+        # A save that no request binds to the store, as in a file vault, still routes to the store's
+        # collections: the store's own writer decides them, under this caller's release, as a bound save's
+        # route does. The route is owed to the save, so it may open an idle store's writer.
+        targets = store_runtime.read_served(
+            vault_root,
+            lambda: due_state.routing_targets(
+                vault_root, projected=True, require_visible_claims=require_visible_claims
+            ),
+            queue=True,
         )
-        routed = collection_claims.route(terms, targets, facets=facets)
+        routed = collection_claims.route_page(terms, facets, targets)
     except Exception:  # noqa: BLE001 -- routing advice never breaks a commit
         if require_visible_claims:
             raise
@@ -3391,8 +3399,8 @@ def _records_routing_for_delivery(
 ) -> dict[str, Any] | None:
     """Suppress a routed advisory when its review family is quiet or off.
 
-    Given the written `state`, a strong route of a failure-shaped observation
-    also carries the prominence-driven `disposition` (see `records_disposition`).
+    Given the written `state`, a route that carries `matched_predicates` also
+    carries the prominence-driven `disposition` (see `records_disposition`).
     An edit (`created=False`) carries one only while the page is still unfiled.
     """
     if routing is None:
@@ -3445,9 +3453,8 @@ def _frontmatter_strings(frontmatter: Any, *names: str) -> list[str]:
 def _records_routing_facets(state: Any) -> dict[str, list[str]]:
     """The page facets `claims.match` predicates test: type, category, project, tags.
 
-    `category` is the page's own `category` plus the categories of its units,
-    so a note that records a `[failure]` unit is failure-shaped even when its
-    `type` says otherwise. `project` reads both `project` and `projects`.
+    `category` is the page's own `category` plus the categories of its units.
+    `project` reads both `project` and `projects`.
     """
     frontmatter = getattr(state, "frontmatter", None) or {}
     document = getattr(state, "document", None)

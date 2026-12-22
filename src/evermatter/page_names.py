@@ -28,6 +28,7 @@ from typing import Any
 from . import (
     call_spans,
     capabilities,
+    context_refs,
     find,
     find_corpus,
     lifecycle_statuses,
@@ -84,8 +85,18 @@ def read_identity(root: Path, rel_path: str) -> PageIdentity | None:
         return None
     try:
         raw = (Path(root) / rel_path).read_bytes()
+    except OSError:
+        return None
+    return identity_from_bytes(root, rel_path, raw)
+
+
+def identity_from_bytes(root: Path, rel_path: str, raw: bytes) -> PageIdentity | None:
+    """`read_identity` for a page's bytes, such as a stored page's, instead of its file."""
+    if not rel_path.endswith(".md"):
+        return None
+    try:
         text = raw.decode("utf-8")
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError:
         return None
     digest = vault.content_hash(text)
     frontmatter, body, _ = vault.parse_frontmatter(text.replace("\r\n", "\n").replace("\r", "\n"))
@@ -150,13 +161,59 @@ class PageLookupDeadline(find.RetrievalIndexWarming):
         )
 
 
+def non_page_reference_refusal(value: object) -> ValueError | None:
+    """The `INVALID_REFERENCE` refusal for a reference that names no page, else None.
+
+    A page parameter takes a path, a title, a memory ref (`memory/`), or a `vault/` or `source/` ref that
+    names a path; those are the only reference namespaces that `memory_refs.resolve_identifier` answers
+    with a page. Any other reference, such as the one a queued save answers with, names something else,
+    and passing it on would only end as a note that does not exist. The refusal names what the caller passed
+    and the input that names a note.
+    """
+    raw = str(value or "").strip()
+    if not memory_refs.names_reference(raw):
+        return None
+    # The namespaces this lookup resolves to a page; they are fixed by `memory_refs.resolve_identifier`.
+    page_namespaces = (memory_refs.NAMESPACE, context_refs.VAULT, context_refs.SOURCE)
+    if any(context_refs.parse_ref(raw, namespace) is not None for namespace in page_namespaces):
+        # `read_page` answers a unit as `<note ref>#<anchor>`: the note is the part before the `#`.
+        unit_rest = context_refs.parse_ref(raw, memory_refs.NAMESPACE) or ""
+        note_id = memory_refs.normalize_id(unit_rest.partition("#")[0]) if "#" in unit_rest else None
+        if note_id is not None:
+            return ValueError(
+                f"INVALID_REFERENCE: {raw!r} is a reference to one unit of a note, not to the note. "
+                f"Remediation: Name the note by its reference {memory_refs.memory_ref(note_id)}, its title or its path."
+            )
+        return None
+    from . import write_intake
+
+    held = context_refs.parse_ref(raw, write_intake.NAMESPACE) is not None
+    what = (
+        "a queued save's reference, not a note"
+        if held else "a reference to something other than a note"
+    )
+    step = (
+        " A queued save has no note until it is applied: wait until its receipt says it is applied, "
+        "then use the note reference or path that the applied receipt gives."
+        if held else ""
+    )
+    return ValueError(
+        f"INVALID_REFERENCE: {raw!r} is {what}. "
+        "Remediation: Name the note by its reference "
+        f"{memory_refs.REF_PREFIX}<id> (read_page returns it), its title or its path.{step}"
+    )
+
+
 def resolve_reference(root: Path, value: str, *, serve_stale: bool = False) -> str:
     """Resolve a path or memory ref to the page a caller may see, as every page parameter did.
 
     A command that goes on to write from the answer keeps the default. A read passes `serve_stale`,
     so the lookup answers from the identity projection even while the watcher publishes an outside
-    edit, rather than scanning the vault.
+    edit, rather than scanning the vault. A reference that names no page is refused first
+    (`non_page_reference_refusal`).
     """
+    if (refusal := non_page_reference_refusal(value)) is not None:
+        raise refusal
     classification = reserved_paths.classify_logical(value)
     if classification.invalid_code == "UNSAFE_NAME":
         # A syntax refusal answers the caller's spelling without consulting whether a file exists.

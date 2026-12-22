@@ -8,13 +8,15 @@ Data is invented.
 from __future__ import annotations
 
 import datetime as dt
+from types import SimpleNamespace
 
 from test_collection_store_legacy_import import CONTEXT, _capture, _connection, _items
 from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
 
-from evermatter import record_currency
+from evermatter import collection_refs, page_ids, record_currency
 from evermatter.collection_store import legacy_import, row_ages
+from evermatter.query_engine import runtime
 
 UTC_DAY = record_currency.Day(dt.date(2027, 3, 1), dt.UTC)
 DATES = frozenset({"renews_on"})
@@ -69,6 +71,18 @@ def test_a_legacy_row_states_the_note_only_when_its_checkpoint_proves_it(tmp_pat
     after, before = "2026-10-20", "2026-09-20"
     assert record_currency.notes((("renews_on", after),), DATES, age.changed, UTC_DAY)
     assert record_currency.notes((("renews_on", before),), DATES, age.changed, UTC_DAY) == ()
+
+
+def test_a_typed_pages_reserve_covers_all_that_its_largest_row_gains():
+    """The failure this catches: a page whose rows each grow past their reserve, so the whole reply is refused."""
+    fields = {"renews_on": SimpleNamespace(type="date", references=None)}
+    row = {"renews_on": "2027-02-10"}
+    before = runtime.wire_bytes(row)
+    imported = row_ages.Age(KEY, "v1", "2027-01-05T09:00:00.000000Z", row_ages.AT_OR_BEFORE)
+    record_currency.mark([row], [imported], fields, UTC_DAY)
+    collection_refs.place_row_id(row, page_ids.part_id(KEY, "v1"), declared=fields)
+    assert {"changed", "changed_basis", "date_passed", "id"} < set(row)
+    assert runtime.wire_bytes(row) - before <= row_ages.reserve_bytes(fields, row_id=True)
 
 
 def test_a_written_row_carries_its_commit_time_as_an_exact_last_change(store):

@@ -1,6 +1,8 @@
 """Optional passage residency preserves current ranking under bounded memory."""
 
 import gc
+import re
+import sqlite3
 import threading
 
 import numpy as np
@@ -431,3 +433,43 @@ def test_streaming_load_releases_each_blob_before_fetching_the_next(resident, mo
     assert loaded.matrix.nbytes + peak_bytes <= passage_matrix.ceiling()
     assert passage_matrix._BUDGET.used_bytes == loaded.matrix.nbytes
     assert live_bytes == 0
+
+
+def test_a_catch_up_carries_the_path_bytes_it_charges_without_summing_the_table(resident, monkeypatch):
+    """The catch-up summed every row's path bytes for its budget charge. The figure it carries instead must
+    stay what the table holds, or the next replacement is charged for the wrong amount of metadata."""
+    put(resident, "aa.md", [[1, 0]] * 3)
+    put(resident, "bb.md", [[0, 1]] * 2)
+    put(resident, "cc/long-path-name.md", [[1, 1]])
+    prepare(resident)
+    assert resident._cache.passage_admitted
+    monkeypatch.setattr(resident, "_start_matrix_catch_up", lambda: None)
+    statements = []
+    connect = resident._connect
+
+    def traced(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(resident, "_connect", traced)
+    full_loads = []
+    load_all_rows = resident._load_all_rows
+    monkeypatch.setattr(resident, "_load_all_rows", lambda *a, **k: full_loads.append(1) or load_all_rows(*a, **k))
+
+    # A shrink, an insert of a path whose bytes outnumber its characters, and a removal.
+    for write in (
+        lambda: put(resident, "aa.md", [[1, 0]]),
+        lambda: put(resident, "ab-\u00fc.md", [[1, 1]] * 2),
+        lambda: resident.purge_paths_if_present(["bb.md"]),
+    ):
+        write()
+        prepare(resident)
+        with sqlite3.connect(resident.path) as conn:
+            stored = conn.execute(
+                "SELECT COALESCE(SUM(length(CAST(file_path AS BLOB))), 0), COUNT(*) FROM chunks"
+            ).fetchone()
+        assert (resident._cache.path_bytes, len(resident._cache.metadata)) == stored
+
+    assert full_loads == [], "a change took the full load, not the catch-up"
+    assert [q for q in statements if "FROM chunks" in q and not re.search(r"WHERE|LIMIT", q)] == []

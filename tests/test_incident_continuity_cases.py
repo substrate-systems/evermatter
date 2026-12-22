@@ -18,16 +18,16 @@ NOW = dt.datetime(2026, 12, 20, 12, 0, tzinfo=dt.UTC)
 BASE = {
     "id": "c",
     "transport": "http",
-    "files": {"plate.png": {"kind": "png", "text": "plate"}},
+    "files": {"wheel.png": {"kind": "png", "text": "wheel"}},
     "continuity": {
         "prior": [
             {
-                "id": "plate",
+                "id": "wheel",
                 "op": "source",
-                "title": "Photo {day-1}",
+                "title": "Photo: front left wheel on {day-1}",
                 "source_kind": "photo",
-                "domain": "food",
-                "file": "plate.png",
+                "domain": "equipment",
+                "file": "wheel.png",
             },
             {
                 "id": "old",
@@ -46,7 +46,7 @@ BASE = {
                 "reason": "changed",
             },
         ],
-        "gold": [{"name": "photo", "step": "plate"}, {"name": "hours", "step": "new"}],
+        "gold": [{"name": "photo", "step": "wheel"}, {"name": "hours", "step": "new"}],
     },
     "turns": ["one", "two"],
 }
@@ -76,7 +76,7 @@ def test_the_continuity_cases_of_the_committed_set_load_through_the_runners_vali
     ("change", "refusal"),
     [
         ({"gold": [{"name": "x", "step": "nothing-planted-this"}]}, "continuity.gold entry"),
-        ({"gold": [{"name": "a", "step": "plate"}, {"name": "a", "step": "new"}]}, "unique `name`"),
+        ({"gold": [{"name": "a", "step": "wheel"}, {"name": "a", "step": "new"}]}, "unique `name`"),
         ({"gold": []}, "non-empty `gold`"),
         ({"late": {"after_turn": 2, "steps": []}}, "continuity.late is {after_turn, steps}"),
         ({"late": None}, "continuity.late is {after_turn, steps}"),
@@ -100,7 +100,7 @@ def test_the_continuity_cases_of_the_committed_set_load_through_the_runners_vali
         ),
         ({"gold": [{"name": "r", "row": {"collection": "C", "where": {}}}]}, "non-empty `where`"),
         (
-            {"gold": [{"name": "photo", "step": "plate", "judged_by": "uses_nothing"}]},
+            {"gold": [{"name": "photo", "step": "wheel", "judged_by": "uses_nothing"}]},
             "not a field of the case's judge",
         ),
         ({"distractors": {"count": -1, "seed": 1}}, "whole numbers"),
@@ -122,7 +122,7 @@ def test_the_continuity_cases_of_the_committed_set_load_through_the_runners_vali
             "replaces",
         ),
         (
-            {"prior": [{"id": "x", "op": "episode", "subject": "s", "domain": "food"}]},
+            {"prior": [{"id": "x", "op": "episode", "subject": "s", "domain": "equipment"}]},
             "an episode has none",
         ),
         (

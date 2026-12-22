@@ -177,6 +177,7 @@ _KB_WRITES = (
     "manage_memory:records.refresh_source",
     "manage_memory:records.retract",
     "manage_memory:records.revise",
+    "manage_memory:records.save_view",
     "save_episode",
     "save_evidence",
     "save_source",

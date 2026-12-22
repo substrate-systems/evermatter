@@ -1241,9 +1241,10 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         assert retried["sync"] == {"state": "unavailable", "reason": cause}
 
 
-def claimed_work(root):
-    """The store's Work collection, revised to claim a census of quokkas, so the QUOKKA save
-    routes to it. The due-state projection is reconciled after the revise."""
+def claimed_work(root, match=None, method=None):
+    """The store's Work collection, revised to declare the pages that hold a finding, so the
+    QUOKKA save routes to it, and `method` as its capture method. The due-state projection is
+    reconciled after the revise."""
     import yaml
     from test_collection_store_writer import manifest_path
 
@@ -1258,7 +1259,9 @@ def claimed_work(root):
     front, body, _ = vault_module.parse_frontmatter((root / path).read_text(), strict=True)
     guards = call(root, "record_memory", action="inspect", collection=path)["lifecycle_guards"]
     manifest = "---\n" + yaml.safe_dump(
-        {**front, "claims": {"terms": ["quokka", "census"]}}, sort_keys=False
+        {**front, "claims": {"terms": ["quokka", "census"], "match": match or {"category": ["finding"]}},
+         **({"capture": {"method": method}} if method else {})},
+        sort_keys=False,
     ) + "---\n" + body
     call(root, "record_memory", action="revise", collection=path, why="declared routing",
          manifest_text=manifest, **guards)
@@ -1266,6 +1269,36 @@ def claimed_work(root):
         server.call(lambda: due_state.reconcile(root))
     semantic_contract.warm_corpus_context(root)
     return path
+
+
+def test_a_store_vault_route_and_inspection_name_a_capture_method_the_store_holds(stored, monkeypatch):
+    """A method page the store holds has no file. Each reader of the declaration must still find it.
+
+    Defect: the lookup asked the disk, and the route asked the store's writer outside its
+    authorization scope, so the route dropped the method and inspection reported it unavailable.
+    """
+    from evermatter import capture_method, memory_refs
+    from evermatter import vault as vault_module
+
+    worker_writes(monkeypatch)
+    with store_thread(stored):
+        page = call(stored, "remember", title="Quokka census method", status="active",
+                    summary="How a census is logged.", idempotency_key="census-method",
+                    content="## Observations\n\n- [technique] Count at dawn, then name the nearest site.\n")
+        assert not (stored / page["path"]).exists()
+        frontmatter, _, _ = vault_module.parse_frontmatter(
+            read.owned_bytes(stored, page["path"]).decode(), strict=True)
+        ref = memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id)
+        work = claimed_work(stored, method=ref)
+        saved = call(stored, "remember", **QUOKKA, idempotency_key="census-routed")
+        inspected = call(stored, "record_memory", action="inspect", collection=work)
+        located = capture_method.locate(stored, ref)
+
+    assert saved["records_routing"]["collection"] == work
+    assert saved["records_routing"]["method"] == {"title": "Quokka census method", "read_ref": ref}
+    assert "CAPTURE_METHOD_UNAVAILABLE" not in json.dumps(inspected)
+    # The turn finds a declared method through this lookup.
+    assert located == page["path"]
 
 
 @pytest.mark.parametrize("caller", ["owner", "restricted"])
@@ -1283,7 +1316,13 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
     from granted_writer import grant_writer
     from test_collection_store_s1_gate import _until
 
-    from evermatter import due_state, memory_refs, semantic_contract, write_advice
+    from evermatter import (
+        due_state,
+        memory_refs,
+        records_disposition,
+        semantic_contract,
+        write_advice,
+    )
     from evermatter import vault as vault_module
     from evermatter.collection_store.preview import bound_writer
     from evermatter.governance.principal import effective_principal
@@ -1335,6 +1374,8 @@ def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
             reply = writer_lease.invoke_command(command, stored, **arguments)
             replay = writer_lease.invoke_command(command, stored, **arguments)
             ((run, on_store, bound, seen),) = runs
+            # The save asked its one question about the page; the second run must be free to ask it.
+            records_disposition._asked_path(stored).unlink(missing_ok=True)
             expected = server.call(
                 lambda: {slot: advice.inside() for slot, advice in run.collector.entries.items()},
                 read_only=True, wake_maintenance=False,
@@ -1642,7 +1683,7 @@ def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
     monkeypatch.setattr(runtime, "_TERMINAL_SNAPSHOT_OPEN_SECONDS", 1.0)
     monkeypatch.setattr(runtime, "PUBLISH_SETTLE_SECONDS", 3600)
     monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 3600)
-    # The description names the census that the Work collection claims.
+    # The scope is the tag that the Work collection declares.
     arguments = {
         "scope": "fauna", "category": "counts", "filename": "census.txt",
         "content": "Quokkas counted: 41.\n", "description": "Quokka census tally",
@@ -1653,7 +1694,7 @@ def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
     )
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
-        work = claimed_work(stored)
+        work = claimed_work(stored, {"tags": ["fauna"]})
         # The collection's revise also runs advice. Only the save's run is checked.
         runs.clear()
         deltas.clear()
@@ -3919,6 +3960,78 @@ def test_a_recovery_only_reconcile_can_settle_is_not_proven_again_at_every_sweep
     while next(turns):
         pass
     assert len(proofs) == 2
+
+
+def test_an_error_that_ends_the_recovery_proof_is_not_retried_at_every_sweep(stored, service, monkeypatch):
+    """Defect: an error that ended the proof itself, as a conflict copy of the receipts does, parked no page, so
+    every idle poll read and verified the whole receipt history again for the same staged recovery."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    from evermatter.governance import receipts
+    from evermatter.vault_store import governed
+
+    install_encoder(monkeypatch)
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    [item] = tombstones(stored)[0]["manifest"]
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    catch_up(stored)
+    proofs = []
+    prove = receipts.RecoveryEvidence.__init__
+
+    def counted(self, *args, **kwargs):
+        proofs.append(1)
+        prove(self, *args, **kwargs)
+
+    monkeypatch.setattr(receipts.RecoveryEvidence, "__init__", counted)
+    monkeypatch.setattr(receipts, "_conflicted_evidence", lambda _directory: True)
+    parked: dict = {}
+    sweeps, failures = 5, 0
+    for _ in range(sweeps):
+        try:
+            for more in governed.recovery_turns(stored, threading.Event(), 8, parked):
+                if not more:
+                    break  # a whole sweep finished
+        except receipts.ReceiptError:
+            failures += 1
+    assert (len(proofs), failures) == (1, 1), f"{sweeps} sweeps built {len(proofs)} proofs"
+    assert lifecycle.is_tombstoned(stored, BETA)
+
+
+def test_a_busy_store_leaves_a_ready_recovery_for_the_next_sweep_without_backing_it_off(
+    stored, service, monkeypatch
+):
+    """Defect: a busy store parked the ready pages as a failed proof does, so under contention a recovered page
+    stayed hidden for up to the park cap after its indexes were ready."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    from evermatter.vault_store import governed, projector
+
+    install_encoder(monkeypatch)
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    [item] = tombstones(stored)[0]["manifest"]
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    catch_up(stored)
+
+    def busy(_root, *, operation="vault_store_bookkeeping"):
+        def runner(_work):
+            raise projector.BoundaryBusy(f"{operation}: the store thread did not take it in time")
+        return runner
+
+    monkeypatch.setattr(projector, "store_thread_runner", busy)
+    parked: dict = {}
+    for more in governed.recovery_turns(stored, threading.Event(), 8, parked):
+        if not more:
+            break  # a whole sweep finished
+    assert parked == {}
+    assert lifecycle.is_tombstoned(stored, BETA)
 
 
 def test_a_hold_that_lapses_between_the_recovery_record_and_its_terminal_still_serves_the_page(

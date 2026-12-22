@@ -626,7 +626,8 @@ def rollback_route(vault_root):
         _ProducerSession.bind(session, manager)
         _bind_fence_client(session, fence_client)
         session.runtime(retire=False)
-        with closing(connection.open_reader(session.path)) as reader:
+        # As in _require_no_pending_migration: open_store below migrates a store that an earlier release wrote.
+        with closing(connection.open_head_reader(session.path)) as reader:
             pending = authority.pending_create(reader)
         if pending is None:
             opened = open_store(session, manager, fence_client=fence_client)
@@ -747,7 +748,8 @@ def _route_step(root):
         return "adopt-replica", owner.adopt_replica_preview(root, recorded=_coordinator_head())
     adopt = owner.adopt_local_preview(root, recorded=_coordinator_head())
     if adopt["preview"]["state"] == "in_sync":
-        with closing(connection.open_reader(connection.store_path(root))) as local:
+        with closing(connection.open_reader(connection.store_path(root),
+                                            oldest=schema.OWNER_PREVIEW_SCHEMA_VERSION)) as local:
             reconcile = owner.reconcile_plan(root, local)[0]
         if reconcile["preview"]["sources"]:
             return "reconcile", reconcile
@@ -1164,7 +1166,8 @@ def _require_no_pending_migration(root):
     """Refuse an owner step on a store an unfinished migration or export owns, at its preview as at its apply."""
     path = connection.store_path(root)
     if path.exists():
-        with closing(connection.open_reader(path)) as reader:
+        # The head reader reads the pending intent of a store that an earlier release wrote, before it migrates.
+        with closing(connection.open_head_reader(path)) as reader:
             intent = authority.pending_create(reader)
         if intent is not None and intent["kind"] == authority.MIGRATE:
             raise migration_pending(intent)
@@ -1172,10 +1175,14 @@ def _require_no_pending_migration(root):
             raise export_pending()
 
 
+ADOPTION_REQUIRED = "COLLECTION_STORE_ADOPTION_REQUIRED"
+RETIRED = "COLLECTION_STORE_RETIRED"
+
+
 def adoption_required():
     """The refusal for a routed vault whose coordinator never enrolled its store (a copy or a new coordinator)."""
     return CollectionStoreError(
-        "COLLECTION_STORE_ADOPTION_REQUIRED",
+        ADOPTION_REQUIRED,
         "this coordinator never enrolled this vault's collection store, as when the vault was copied or its "
         "coordinator replaced; "
         + _owner_step(f"continuing it is the owner's offline step: run {ADOPTION_COMMAND}"))
@@ -1186,7 +1193,7 @@ def unenrolled(fence):
     if fence.generation == 0:
         return adoption_required()
     return CollectionStoreError(
-        "COLLECTION_STORE_RETIRED",
+        RETIRED,
         f"the coordinator retired this vault's collection store at fence generation {fence.generation}, so "
         "the store marker on this host is stale; this host serves the vault again once its export to files "
         "reaches this host")
@@ -1195,6 +1202,9 @@ def unenrolled(fence):
 COORDINATION_REQUIRED = "COLLECTION_STORE_COORDINATION_REQUIRED"
 COORDINATION_SETUP = ("configure the single-host writer-lease coordinator, as docs/deployment.md describes under "
                       "\"Single-host writer lease\"")
+#: The refusals of opening the store that no retry clears: each waits on a step that only the owner takes.
+#: RETIRED is not one: it clears by itself once the vault's export reaches this host.
+OWNER_ONLY_REFUSALS = frozenset({ADOPTION_REQUIRED, COORDINATION_REQUIRED})
 
 
 def coordination_required(operation):

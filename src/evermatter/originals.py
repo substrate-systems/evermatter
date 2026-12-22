@@ -103,6 +103,12 @@ def stored_reference(value: object) -> StoredObject | None:
 #: eviction. An older release ignores it, so a downgrade reads the pointer alone.
 REPLICAS = "replicas"
 
+#: The sidecar keys that the custody writers own (`media_store._prepare_edit`): where the original's bytes are kept,
+#: never what they hold. Media extraction neither reads nor writes them, so a custody write that lands while an
+#: extraction runs leaves its result current (`media_worker._basis_version_or_none`). A custody edit can change no
+#: other key, so a new custody key must join this set before any writer can set it.
+CUSTODY_FIELDS = frozenset({"stored_object", REPLICAS, "original_retirement_meta"})  # nosemgrep: ep-word-set -- closed descriptor keys that the custody writers own, not vocabulary.
+
 
 def replica_references(value: object) -> tuple[StoredObject, ...]:
     """The well-formed entries of a sidecar's `replicas` list, in written order. Any other value lists none.

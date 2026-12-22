@@ -667,7 +667,7 @@ MANIFEST_TEXT_FIELD = "manifest_text"
 #: The fields whose value, other than null, can change what a collection declares: a manifest's
 #: whole text, the fields a row save adds and the collection a row save starts.
 # nosemgrep: ep-word-set -- closed tool-schema field names.
-DECLARATION_FIELDS = (MANIFEST_TEXT_FIELD, "new_fields", "new_collection")
+DECLARATION_FIELDS = (MANIFEST_TEXT_FIELD, "new_fields", "new_collection", "references")
 _MANIFEST_REVISION_FIELDS = (
     "collection", MANIFEST_TEXT_FIELD, "expected_manifest_hash", "expected_container_hash", "why",
 )
@@ -675,6 +675,9 @@ _REBASELINE_FIELDS = (
     "collection", "expected_manifest_hash", "expected_container_hash",
     "acknowledged_gap_codes", "why",
 )
+#: A saved SQL view: its collection, its name, its statement and what it reports (`query_engine.sql_views`).
+# nosemgrep: ep-word-set -- the argument names of the `records.save_view` operation, a closed set its wire schema fixes.
+_SAVE_VIEW_FIELDS = ("collection", "name", "sql", "description")
 
 #: A refusal names the other operations that take a refused field only for this many refused fields.
 _TAKERS_FOR_AT_MOST = 2
@@ -746,7 +749,7 @@ RECORDS = CommandOperations(
             "append", CHANGE_RECORDS,
             (
                 "collection", "item", "why", "item_key", "expected_container_hash", "body",
-                "delivery", "held", "hold", "new_collection", "new_fields", "effective_at",
+                "delivery", "held", "hold", "new_collection", "new_fields", "references", "effective_at",
             ),
             ("collection", "why"), effect="write", outcome_verb="saved", accepted_before_dispatch=True,  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
             custody=_custody("append", "collection", "item_key", profile="records", values="item", pins=("expected_container_hash",)),
@@ -755,7 +758,7 @@ RECORDS = CommandOperations(
             "update", CHANGE_RECORDS,
             (
                 "collection", "item_id", "item_key", "changes", "expected_container_hash",
-                "expected_item_version", "why", "refresh_presentation", "held", "hold", "new_fields",
+                "expected_item_version", "why", "refresh_presentation", "held", "hold", "new_fields", "references",
                 "effective_at", "corrects",
             ),
             # `item_id` stands for the key and both guards; the leaf asks for them when it is absent.
@@ -800,6 +803,11 @@ RECORDS = CommandOperations(
 
             custody=_custody("update", "collection", guard=_MANIFEST_GUARD, binding="collection", profile="records"),
         ),
+        # A save is a revise that the server drafts from the view, so it reads its guards itself; it can replace a view.
+        _entry(
+            "save_view", CHANGE_RECORDS, (*_SAVE_VIEW_FIELDS, "automatic"), _SAVE_VIEW_FIELDS,
+            effect="write", destructive=True, outcome_verb="saved",
+        ),
         # A start replaces the values of rows it re-imports; cancelling a job removes nothing.
         _entry(
             "import", CHANGE_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_REQUIRED,
@@ -814,7 +822,7 @@ RECORDS = CommandOperations(
         # A refresh fetches from a connected source, then preserves and imports through its own keyed writes, so it
         # holds no writer boundary and never queues (`commands.invocation_dispatches_write`).
         _entry(
-            "refresh_source", CHANGE_RECORDS, ("connection",), ("connection",),
+            "refresh_source", CHANGE_RECORDS, ("connection", "schedule"), ("connection",),
             effect="write", destructive=True, outcome_verb="saved", queues_when_busy=False, open_world=True,
         ),
         # A delivery hands a list to a destination and writes nothing in the vault.

@@ -676,9 +676,19 @@ class ReadSession:
         plan = self._field_plans.get(collection_id)
         return plan is not None and plan.manifest.semantic_profile == "records"
 
+    def owns(self, collection_id: str) -> bool:
+        """Whether the caller reads an admitted collection as its owner, so that its row ids name the stored version."""
+        plan = self._field_plans.get(collection_id)
+        return plan is not None and plan.owner
+
     @property
     def vault_root(self) -> Path:
         return self._root
+
+    @property
+    def authorization(self):
+        """The session's read authorization, for a release decision a reader makes beside the engine's own."""
+        return self._authorization
 
     def lookup_values(self, collection_id: str, row_id: int, fields) -> dict:
         """The named top-level values of one row of a collection admitted for lookup, under its field plan."""

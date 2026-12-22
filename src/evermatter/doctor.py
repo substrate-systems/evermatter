@@ -286,10 +286,14 @@ def check_graph_recovery_age(vault_root: Path | None) -> DoctorCheck:
             details=details,
         )
     checkpoint = graph_sync.read_checkpoint(vault_root)
+    # The clock is the graph drain's record. A drain that stopped leaves it behind when the graph
+    # recovers some other way, so a clock means something only while recovery is still required.
+    recovering = graph_sync.status(vault_root)["state"] == "recovery_required"
     age = graph_sync.recovery_age_seconds(vault_root)
     clock_state = graph_sync.recovery_clock_state(vault_root)
     env_switches = [name for name in _GRAPH_KILL_SWITCHES if os.environ.get(name, "").strip()]
     details["recovery_checkpoint"] = checkpoint is not None
+    details["recovery_required"] = recovering
     details["recovery_age_s"] = None if age is None else round(age, 1)
     details["recovery_clock"] = clock_state
     details["graph_kill_switches"] = env_switches
@@ -311,7 +315,7 @@ def check_graph_recovery_age(vault_root: Path | None) -> DoctorCheck:
             "then let the graph drain complete.",
             details=details,
         )
-    if clock_state == "corrupt":
+    if recovering and clock_state == "corrupt":
         # An unreadable clock is its own failure, never a zero-age warning.
         # Reported as "just now" it would hold the age permanently below the
         # bound below, so the alarm could never fire again.
@@ -325,7 +329,7 @@ def check_graph_recovery_age(vault_root: Path | None) -> DoctorCheck:
             "observation republishes the clock atomically.",
             details=details,
         )
-    if age is not None and age > RECOVERY_AGE_FAIL_SECONDS:
+    if recovering and age is not None and age > RECOVERY_AGE_FAIL_SECONDS:
         return _check(
             "write_path.graph_recovery",
             "fail",
@@ -337,12 +341,23 @@ def check_graph_recovery_age(vault_root: Path | None) -> DoctorCheck:
             "graph_sync status returns to current.",
             details=details,
         )
-    if age is not None:
+    if recovering and age is not None:
         return _check(
             "write_path.graph_recovery",
             "warn",
             f"Graph synchronization requires recovery ({age / 60.0:.1f} min so far).",
             "Normal for a short window; investigate if it persists.",
+            details=details,
+        )
+    if recovering:
+        # Recovery with no clock: a pass here would report a stuck sync as healthy. The running
+        # service's graph drain records the start, and the bound above then applies.
+        return _check(
+            "write_path.graph_recovery",
+            "warn",
+            "Graph synchronization requires recovery, but no start time is recorded, so how "
+            "long it has lasted is unproven.",
+            "Start the Evermatter service, then run doctor again.",
             details=details,
         )
     return _check(
