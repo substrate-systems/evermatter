@@ -313,7 +313,7 @@ def test_every_guide_shows_the_packaged_learning_instruction() -> None:
 
     differing = [
         (guide, name)
-        for name in ("SKILLS_INSTRUCTION", "LEARNING_INSTRUCTION")
+        for name in ("SKILLS_INSTRUCTION", "DECISION_INSTRUCTION", "LEARNING_INSTRUCTION")
         for guide in guides
         if f"```text\n{getattr(prominence, name)}\n```" not in (root / guide).read_text(encoding="utf-8")
     ]
@@ -331,11 +331,18 @@ def test_the_assistant_instructions_data_follows_the_package_and_the_guide() -> 
     """
     root = Path(__file__).resolve().parents[1]
     data = json.loads((root / "docs" / "assistant-instructions.json").read_text(encoding="utf-8"))
-    texts = {"skills": prominence.SKILLS_INSTRUCTION, "learning": prominence.LEARNING_INSTRUCTION}
+    texts = {
+        "skills": prominence.SKILLS_INSTRUCTION,
+        "decision": prominence.DECISION_INSTRUCTION,
+        "learning": prominence.LEARNING_INSTRUCTION,
+    }
 
     assert set(data["before_level"]) == set(prominence.CANON)
     for level, parts in data["before_level"].items():
-        assert "\n\n".join(texts[part] for part in parts) == prominence.user_instruction(level), level
+        # The hosted paste is setup's text without the decision instruction: ChatGPT's two fields are full with the
+        # other instructions and the level block, and the recall tool's description carries the request there.
+        hosted = prominence.user_instruction(level).replace("\n\n" + prominence.DECISION_INSTRUCTION, "")
+        assert "\n\n".join(texts[part] for part in parts) == hosted, level
 
     guide = (root / "docs" / "prominence.md").read_text(encoding="utf-8")
     places = guide.split("Paste it into:", 1)[1].split("\n\n", 2)[1]

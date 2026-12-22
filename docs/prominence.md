@@ -252,11 +252,25 @@ at every level, Off included: it asks for nothing until a recall has listed a sk
 My Evermatter keeps skills: my written procedures for tasks I repeat, such as writing a message in my name, so that you do them my way. When Evermatter has listed a skill in this conversation whose description fits what I ask, on this turn or an earlier one, read it and follow it before you write anything I will see. If you cannot read it, tell me before you go on.
 ```
 
+### The decision instruction — paste it after the skills instruction at Balanced and Maximal
+
+Your recorded decisions answer questions an assistant would otherwise ask you again. This instruction asks it to
+look them up before it asks you to choose, shows you a plan, moves the work on or stops, and to keep asking you
+about money, live systems, permanent steps and anything made public. Paste it after the skills instruction where
+the field has room, as claude.ai's does. ChatGPT's two fields are already full with the other instructions and the
+level block, so leave it out there: Evermatter's recall tool tells ChatGPT the same once the
+ChatGPT app refreshes its tool list. `evermatter setup` offers the
+same text for Claude Code and Codex. Leave it out at Light and Off: those levels recall only when you ask.
+
+```text
+I record my decisions in Evermatter so that you do not have to ask me again. Before you ask me to choose, present a plan, move the work to a new phase or stop, recall what Evermatter holds on that decision. When one of my decisions settles a routine choice that can be undone, and I have not said I am reconsidering it, apply it and tell me which decision you applied and its date. When what you plan goes against one, tell me before you act. Always ask me about spending money, changing production systems, steps that cannot be undone and anything made public.
+```
+
 ### The learning instruction — paste it after the skills instruction at Balanced and Maximal
 
 The level blocks state policy. This instruction is your own request to recall
 before a task and to save what the task establishes. Paste it ahead of the
-Balanced or Maximal block, after the skills instruction. With either block it is longer than one 1,500-character
+Balanced or Maximal block, after the skills instruction and any decision instruction. With either block it is longer than one 1,500-character
 field, so on ChatGPT give it a field of its own. `evermatter setup` offers the same
 text for Claude Code and Codex. Leave it out at Light and Off: those levels save
 only when you ask.

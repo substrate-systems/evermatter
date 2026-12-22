@@ -673,6 +673,22 @@ def evicted(vault: Path, path: str | Path) -> bool:
     return not is_note_path(Path(path).as_posix()) and original_state(vault, path).state == "evicted"
 
 
+def names_stored_copy(vault: Path, relative: str) -> bool:
+    """Whether this original's own companion names a stored copy, whichever store this process selected.
+
+    `original_state` calls an absent original evicted only through the selected store. A vault restored without
+    that store, or served with another one, still holds the pointer that a later selection needs.
+    """
+    from .vault import FrontmatterError
+
+    try:
+        found = bound_companion(vault, relative)
+    except (UnicodeError, FrontmatterError):
+        return False
+    return (found is not None and binary_binding(found[1]) is not None
+            and stored_reference(found[1].get("stored_object")) is not None)
+
+
 def companion_paths(relative: str) -> tuple[str, ...]:
     """Every path a companion of this original may have; preserve owns the layout, legacy Source forms included."""
     from .governance.raw_protection import marked

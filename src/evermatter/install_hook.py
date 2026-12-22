@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -104,14 +105,15 @@ _CONTINUATION_EVENTS = {
 # prompt once synchronous SessionStart hooks end. Codex runs them after the prompt is submitted and waits for them.
 SESSION_START_FLAG = "--session-start"
 _SESSION_START_CLIENTS = ("claude", "codex")
-# Above the hook's 7 s session-start budget, with room for the interpreter start.
-SESSION_START_TIMEOUT = 10
 # The retrieve hook's repository-switch entry (`_repository_switch_item`). Claude only: its `if` filter starts the
 # hook for a `cd` alone, and a client without one would start an interpreter after every tool call.
 REPOSITORY_SWITCH_FLAG = "--repository-switch"
 _REPOSITORY_SWITCH_CLIENTS = ("claude",)
-# Retrieve entries with one job of their own. The flag keeps each from replacing another on a shared event.
-_OWN_JOB_FLAGS = {"session_start": SESSION_START_FLAG, "repository_switch": REPOSITORY_SWITCH_FLAG}
+# Each flag marks one entry of the retrieve script with a job of its own, which shares its script and event with
+# other entries.
+_FLAG_KINDS = {"session_start": SESSION_START_FLAG, "repository_switch": REPOSITORY_SWITCH_FLAG}
+# What an entry's client timeout adds to its hook's own budget: the interpreter start and the imports.
+_ENTRY_STARTUP_ROOM_SECONDS = 3
 DEFAULT_CLIENT = "claude"
 SUPPORTED_CLIENTS = ("claude", "codex")
 SUPPORTED_ACTIVATION_MODES = ("mcp", "working-set")
@@ -630,6 +632,23 @@ def _refresh_items(
     return items
 
 
+def _entry_timeout(budget_seconds: float) -> int:
+    """An entry's client timeout: the hook's own budget, rounded up, plus the interpreter's start."""
+    return math.ceil(budget_seconds) + _ENTRY_STARTUP_ROOM_SECONDS
+
+
+def _flagged_item(
+    kind: str, event: str, budget_seconds: float, hook_dir: Path, client: str, home: Path, script: str, wrapper: str
+) -> dict:
+    """A retrieve-hook entry told apart from the others by its flag (`_is_matching_entry`), timed from its budget."""
+    item = _nudge_item(script, wrapper, event, hook_dir, client, home, "mcp", _entry_timeout(budget_seconds))
+    item.update(kind=kind, activation_mode="mcp")
+    item["command"] += f" {_FLAG_KINDS[kind]}"
+    if item.get("commandWindows"):
+        item["commandWindows"] += f" {_FLAG_KINDS[kind]}"
+    return item
+
+
 def _session_start_item(
     hook_dir: Path,
     client: str,
@@ -642,12 +661,11 @@ def _session_start_item(
 
     Separate from the refresh entry on the same event: each entry keeps one job (`_is_matching_entry`).
     """
-    item = _nudge_item(script, wrapper, "SessionStart", hook_dir, client, home, "mcp", SESSION_START_TIMEOUT)
-    item.update(kind="session_start", activation_mode="mcp")
-    item["command"] += f" {SESSION_START_FLAG}"
-    if item.get("commandWindows"):
-        item["commandWindows"] += f" {SESSION_START_FLAG}"
-    return item
+    from ._hooks import evermatter_retrieve_nudge as retrieve
+
+    return _flagged_item(
+        "session_start", "SessionStart", retrieve.SESSION_START_BUDGET_SECONDS, hook_dir, client, home, script, wrapper
+    )
 
 
 def _repository_switch_item(
@@ -692,10 +710,12 @@ def _has_client_arg(command: str, client: str) -> bool:
 def _is_matching_entry(hook: dict, item: dict) -> bool:
     command = f"{hook.get('command', '')} {hook.get('commandWindows', '')}"
     if item.get("kind") != "continuation":
-        # Entries with their own job share the retrieve script and an event with the refresh entries; their flags
-        # keep them from replacing each other. Prompt and refresh entries still replace each other.
-        own_job = next((kind for kind, flag in _OWN_JOB_FLAGS.items() if flag in command.split()), None)
-        if own_job != (item["kind"] if item.get("kind") in _OWN_JOB_FLAGS else None):
+        # Entries with their own job share the retrieve script, and an event, with the refresh and prompt entries;
+        # each flag keeps them from replacing one another. Prompt and refresh entries still replace each other. Only
+        # the script name and the flag decide, never the other arguments, so an entry installed under another hook
+        # home or mode is still found.
+        tokens = command.split()
+        if any((flag in tokens) != (item.get("kind") == kind) for kind, flag in _FLAG_KINDS.items()):
             return False
         # Closed installed script names distinguish retrieval from capture on shared events.
         stem = Path(item["script"]).stem.removeprefix("evermatter_")
@@ -2834,6 +2854,10 @@ def _runs_as(command: object, item: dict, field: str) -> bool:
 def _is_refresh_entry(hook: dict, expected: list[dict]) -> bool:
     if hook.get("type") != "command" or not isinstance(hook.get("command"), str):
         return False
+    # A flagged entry is ours by script and flag, whatever hook home or mode its other arguments name: an entry
+    # installed under other arguments is the one a mode switch has to remove, and the whole argv would miss it.
+    if any(item.get("kind") in _FLAG_KINDS and _is_matching_entry(hook, item) for item in expected):
+        return True
     fields = [field for field in ("command", "commandWindows") if field in hook]
     # A field the expected item does not render (a Windows command, off Windows) cannot decide ownership.
     return any(

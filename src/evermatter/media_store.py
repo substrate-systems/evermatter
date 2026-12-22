@@ -1103,7 +1103,7 @@ def managed_event(vault: Path, path: Path) -> str | None:
         # A pooled filing keeps no file at its logical path, with or without a media store: no file is no outside delete.
         return SUPPRESS
     if originals.binding_for(vault) is None:
-        return None
+        return _absent_but_stored(vault, path, relative)
     store = MediaJobStore(vault, create=False)
     if store.path.exists():
         conn = store._connect(readonly=True)
@@ -1118,7 +1118,18 @@ def managed_event(vault: Path, path: Path) -> str | None:
     snapshot = original_state(vault, path)
     if snapshot.state == "evicted" or cache_matches(vault, path, snapshot=snapshot):
         return SUPPRESS
-    return None
+    return _absent_but_stored(vault, path, relative)
+
+
+def _absent_but_stored(vault: Path, path: Path, relative: str) -> str | None:
+    """``SUPPRESS`` for an absent file whose companion names a copy in a store that is not selected here.
+
+    A vault restored or started without its media store has no file for any evicted original. Reading that as
+    outside deletes would drop the records of all of them.
+    """
+    if os.path.lexists(path) or not originals.names_stored_copy(vault, relative):
+        return None
+    return SUPPRESS
 
 
 # A note or an original that is not a plain file (a symlink, a hard link or a reserved name) is not a binding to
