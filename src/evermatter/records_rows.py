@@ -28,6 +28,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import math
 import os
 from collections.abc import Sequence
 from contextlib import closing
@@ -40,6 +41,7 @@ from . import (
     item_keys,
     measurement_units,
     page_ids,
+    query_data,
     record_currency,
     record_word_index,
     record_words,
@@ -109,12 +111,12 @@ class Row(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class Matched:
-    """The rows that hold words of the turn: how many, which words, and the filter that returns them."""
+    """The rows that hold words of the turn: how many, which words, and the filters that return them."""
 
     rows: int
     words: tuple[str, ...]
-    where: dict[str, Any] | None
-    #: Whether `where` returns every one of the rows.
+    where: tuple[dict[str, Any], ...]
+    #: Whether `where` returns every one of the rows, on one page.
     whole: bool
     #: The date field that the call orders by, or None for the query's own order.
     order: str | None = None
@@ -125,7 +127,7 @@ class Read:
     """What one collection's read found. A header or unavailable read carries a reason and no rows.
 
     ``total`` is the exact number of rows the caller may read, or None when it was not counted (`more_than` then
-    says how far a bounded count got). ``fields_left`` counts the readable fields no row shows.
+    says how far a bounded count got). ``fields_left`` counts the readable fields that a row does not show.
     """
 
     state: str
@@ -252,12 +254,14 @@ def read_matching(session, collection_id: str, found: Sequence[record_words.Matc
     """
     lookup = session.admit_lookup(collection_id, visit_rows=False)
     manifest, plan = lookup.manifest, lookup.plan
-    if manifest.semantic_profile != "records" or not lookup.uniform or lookup.source is not derived_rows.STORE:
+    if manifest.semantic_profile != "records" or lookup.source is not derived_rows.STORE:
         return None
-    key_parts = _key_parts(session, lookup)
+    key_parts = _key_parts(session, lookup) if lookup.uniform else None
     if key_parts is None:
-        return None
-    shown, _left = _shown(manifest, plan, key_parts)
+        # The words did find rows here. Saying nothing would read as "no row holds them".
+        return Read(HEADER, manifest.title, KEY_NOT_SHOWN if lookup.uniform else ROWS_NOT_READ)
+    shown, beyond = _shown(manifest, plan, key_parts)
+    fields_left = 0
     # The two sides must read the same fields the same way, or a row would be found by a value that is not checked.
     named = {name: names_row for name, names_row in record_word_index.indexable_fields(manifest) if plan.admits_path(name)}
     best = found[:MATCHES_READ]
@@ -283,6 +287,7 @@ def read_matching(session, collection_id: str, found: Sequence[record_words.Matc
         if len(held) < rows:
             matching = [name for name in by_field if name not in key_parts]
             fields = tuple(dict.fromkeys((*matching, *shown)))[:max(MAX_FIELDS, len(matching))]
+            fields_left = max(fields_left, len(shown) + beyond - len(fields))
             held.append(_row(collection_id, record | {"item_key": typed_rows.decode_item_key(lookup.layout, current[0])},
                              key_parts, fields, not key_parts))
     if not held:
@@ -294,7 +299,7 @@ def read_matching(session, collection_id: str, found: Sequence[record_words.Matc
     matched = Matched(len(row_ids) + unread, tuple(said), *_filter_of(manifest, key_parts, records, more=unread > 0), order)
     fields = manifest.schema.fields
     return Read(READY, manifest.title, rows=_aged(session, lookup, held, row_ids[:len(held)], whole=ages is None),
-                engine=True, ages=ages, dates=record_currency.date_fields(fields), matched=matched,
+                fields_left=fields_left, engine=True, ages=ages, dates=record_currency.date_fields(fields), matched=matched,
                 **_units(session.vault_root, fields, shown))
 
 
@@ -311,26 +316,29 @@ def _words_by_field(record: dict[str, Any], named: dict[str, bool],
     return out
 
 
-def _filter_of(manifest, key_parts: tuple[str, ...], records: Sequence[dict[str, Any]], *, more: bool) -> tuple[dict | None, bool]:
-    """A filter that returns these rows by a part of their key, and whether it returns every row that was found.
+def _filter_of(manifest, key_parts: tuple[str, ...], records: Sequence[dict[str, Any]], *,
+               more: bool) -> tuple[tuple[dict[str, Any], ...], bool]:
+    """Filters that return these rows by their key, and whether one page of them holds every row that was found.
 
-    The query engine searches text only in fields with a declared index, and a key names a row in every collection. A
-    key of several parts can return more rows than were found, never fewer. ``more`` says that rows were left unread.
+    The query engine searches text only in fields with a declared index, and a key names a row in every collection.
+    Each part of the key has its own filter, so a key of several parts can return more rows than were found, never
+    fewer. ``more`` says that rows were left unread.
     """
-    fields = manifest.schema.fields
-    part = next((name for name in key_parts if fields[name].type == "string"), next(iter(key_parts), None))
-    if part is None:
-        return None, False
-    values, room = [], NAMES_CHARS
-    for value in dict.fromkeys(record[part] for record in records):
-        room -= len(str(value))
+    values: dict[str, dict[Any, None]] = {part: {} for part in key_parts}
+    room, named = NAMES_CHARS, 0
+    for record in records:
+        new = [part for part in key_parts if record[part] not in values[part]]
+        room -= sum(len(str(record[part])) for part in new)
         if room < 0:
             break
-        values.append(value)
-    if not values:
-        return None, False
-    whole = not more and len(values) == len({record[part] for record in records})
-    return {"column": part, "op": "in", "value": values}, whole
+        for part in new:
+            values[part][record[part]] = None
+        named += 1
+    if not key_parts or not named:
+        return (), False
+    returned = math.prod(len(chosen) for chosen in values.values())
+    return tuple({"column": part, "op": "in", "value": list(chosen)} for part, chosen in values.items()), (
+        not more and named == len(records) and returned <= query_data.DEFAULT_LIMIT)
 
 
 def with_matches(base: Read | None, matching: Read | None, *, rows: int) -> Read | None:
@@ -338,7 +346,7 @@ def with_matches(base: Read | None, matching: Read | None, *, rows: int) -> Read
 
     A collection whose newest rows could not be read serves its matching rows alone.
     """
-    if base is None or matching is None:
+    if base is None or matching is None or matching.state != READY:
         return base
     if base.state not in (READY, PARTIAL):
         return replace(matching, views=base.views)

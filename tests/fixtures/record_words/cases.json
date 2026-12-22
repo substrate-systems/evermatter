@@ -72,6 +72,22 @@
       "rows": [
         {"part": "Kelvo hose adapter", "stock": 1}
       ]
+    },
+    "spares": {
+      "title": "Spare list",
+      "key": ["maker", "code"],
+      "fields": {"maker": "string", "code": "string", "label": "string", "measure_1": "string", "measure_2": "string", "measure_3": "string", "measure_4": "string", "measure_5": "string", "measure_6": "string", "measure_7": "string", "measure_8": "string", "measure_9": "string", "measure_10": "string", "measure_11": "string", "measure_12": "string", "measure_13": "string", "measure_14": "string", "measure_15": "string", "measure_16": "string", "measure_17": "string", "measure_18": "string", "place": "string"},
+      "filler": [
+        {
+          "count": 200,
+          "maker": "Acme",
+          "code": "K{n}",
+          "label": "Plain part {n}"
+        }
+      ],
+      "rows": [
+        {"maker": "Acme", "code": "K5000", "label": "Quandrel strap", "measure_1": "plain", "place": "Tamsin", "measure_2": "plain", "measure_3": "plain", "measure_4": "plain", "measure_5": "plain", "measure_6": "plain", "measure_7": "plain", "measure_8": "plain", "measure_9": "plain", "measure_10": "plain", "measure_11": "plain", "measure_12": "plain", "measure_13": "plain", "measure_14": "plain", "measure_15": "plain", "measure_16": "plain", "measure_17": "plain", "measure_18": "plain"}
+      ]
     }
   },
   "ordinary": {

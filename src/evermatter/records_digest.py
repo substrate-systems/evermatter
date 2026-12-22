@@ -645,11 +645,11 @@ def _read_all(root: Path, jobs: Sequence[Reach], reads: runtime.SharedSnapshot |
                 for job in jobs:
                     if job not in held:
                         files.append(job)
-                    elif held[job] in served:
+                    elif held[job] in served and held[job] not in found.matches:
                         out[job] = Read(records_rows.HEADER, job.title, _SERVED_ABOVE)
                     else:
                         try:
-                            out[job] = _read_held(session, held[job], job, settings, found)
+                            out[job] = _read_held(session, held[job], job, settings, found, above=held[job] in served)
                         except QueryError as error:
                             out[job] = _refused(error, job)
         except QueryError as error:
@@ -670,15 +670,18 @@ def _read_all(root: Path, jobs: Sequence[Reach], reads: runtime.SharedSnapshot |
 
 
 def _read_held(session, collection_id: str, job: Reach, settings: _Settings,
-               found: record_word_recall.Found) -> Read | None:
+               found: record_word_recall.Found, *, above: bool = False) -> Read | None:
     """A store-held collection's rows: those that hold words of the turn first, then the newest; only the former for a
-    collection that nothing else reached."""
+    collection that nothing else reached, or whose sums stand `above` in `subject_records`."""
     matching = None
     if collection_id in found.matches:
         matching = records_rows.read_matching(session, collection_id, found.matches[collection_id], found.words,
                                               rows=settings.rows)
     if not job.named:
         return matching
+    if above:
+        return replace(matching, reason=_SERVED_ABOVE) if matching is not None and matching.state == records_rows.READY \
+            else Read(records_rows.HEADER, job.title, _SERVED_ABOVE)
     newest = records_rows.read_store(session, collection_id, rows=settings.rows, scan_rows=settings.scan_rows)
     return records_rows.with_matches(newest, matching, rows=settings.rows)
 
@@ -749,7 +752,7 @@ def _arguments(item: _Item, *, columns: bool = False) -> dict[str, Any]:
     read, arguments = item.read, {"action": "query", "collection": item.reach.selector}
     if item.reach.route == WORDS and read is not None and read.matched is not None:
         order, where = read.matched.order, read.matched.where
-        return arguments | ({"filters": [where]} if where else {}) | ({"sort_by": order, "descending": True} if order else {})
+        return arguments | ({"filters": list(where)} if where else {}) | ({"sort_by": order, "descending": True} if order else {})
     chosen = list(read.select) if read is not None and read.select and (columns or read.last_change) else None
     if read is not None and read.order is not None and read.rows:
         if read.engine:
@@ -998,9 +1001,11 @@ def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now
 
 def _was_cut(item: _Item, fitted: Mapping[str, Any] | None) -> bool:
     """Whether a strong reach's entry shows no rows or fewer rows than its collection holds for the caller."""
-    if fitted is None or "rows" not in fitted:
+    if item.read is not None and item.read.reason == _SERVED_ABOVE:
         # A collection whose sums `subject_records` already serves is not cut: the ledger answers it above.
-        return not (item.read is not None and item.read.reason == _SERVED_ABOVE)
+        return False
+    if fitted is None or "rows" not in fitted:
+        return True
     return bool(fitted.get("truncated"))
 
 

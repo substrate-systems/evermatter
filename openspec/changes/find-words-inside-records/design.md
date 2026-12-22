@@ -65,10 +65,10 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
 
 ### The reply
 
-11. **The governed read stays the authority.** The index gives row ids. `records_rows` reads those rows through the same admission, field plan and release as today. The current released values must still hold the words that made the row match, or the row is dropped. With no row left there is no entry. Each matching field is among the fields that a row shows.
+11. **The governed read stays the authority.** The index gives row ids. `records_rows` reads those rows through the same admission, field plan and release as today. The current released values must still hold the words that made the row match, or the row is dropped. With no row left there is no entry. Each matching field is among the fields that a row shows, and `left_out` counts the fields that a row does not show. When the words found rows that the entry may not show, it stands without rows, because leaving it out would say that nothing matched.
 
 12. **What the agent is told.** An entry reached by words says: "3 rows hold words of this message (zorblex, cable). They were not checked for relevance." `user_summary` counts it as found.
-   - The call of an entry reached by words returns every matching row. The query engine searches text only in fields that a declared index holds, so the call asks for the rows by name: `in` on a part of the natural key, a text part where the key has one. A key of several parts can return more rows, never fewer.
+   - The call of an entry reached by words returns every matching row. The query engine searches text only in fields that a declared index holds, so the call asks for the rows by name: `in` on each part of the natural key. A key of several parts can return more rows, never fewer, and when these could fill more than one page, the entry does not promise the whole.
    - The names in a call hold at most 600 characters, so that the reply can repeat it. The best ranked rows are kept, and the entry says that the call leaves rows out. A key that cannot be shown gives the collection's plain call, and the entry says that too.
    - Its order is the date order where a declared index leads with that date, else the query's default order.
    - At most 50 matching rows of a collection are read and checked. The entry counts further ones as the index gave them.
@@ -84,7 +84,7 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
 
 15. **Only the unrestricted owner.** What is distinctive depends on counts over all rows. So the lookup runs only for a caller that `records_rows.edits_whole` accepts. Everyone else gets today's reply unchanged.
 
-16. **Where it runs.** With the block's own reads, after the packet's reach is known. A collection that only words reached never gives the next step, so it needs no room reserved. The lookup may use half of the block's time, so that the rows it finds can still be read. How far it came stands in `generation.record_words`. The `anchors` packet mode, which exists for rollback, is unchanged.
+16. **Where it runs.** With the block's own reads, after the packet's reach is known. A collection that only words reached never gives the next step, so it needs no room reserved. The lookup in the index ends at two fifths of the block's time and the choice among its rows at half, so that the chosen rows can still be read. A choice that comes too late gives nothing, because a count of part of the rows can be too low; the lookup is then incomplete. A collection whose sums `subject_records` already serves shows its matching rows, and no others. How far it came stands in `generation.record_words`. The `anchors` packet mode, which exists for rollback, is unchanged.
 
 17. **Pages are counted last.** Counting the pages that hold a stem costs more than the rest of the lookup, so only the stems that some indexed row holds are counted. A message that no row shares a word with costs no count.
 

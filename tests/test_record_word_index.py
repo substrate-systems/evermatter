@@ -280,6 +280,27 @@ def test_a_restored_store_is_read_again(world, tmp_path):
         agrees(world, "kelvo halvo zordan")
 
 
+def test_damage_inside_the_file_is_repaired_without_a_new_row(world, monkeypatch):
+    """A pass reads the list of collections and finds nothing to do. Only a lookup meets the damaged part."""
+    gear = declare(world, "gear")
+    fill(world, gear, GEAR)
+    assert index.run_pass(world.root)
+
+    def damaged(*_args):
+        error = sqlite3.DatabaseError("database disk image is malformed")
+        error.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "_lookup", damaged)
+        assert index.offered(world.root, words("kelvo")).behind == (gear,)
+    world.reads.clear()
+    assert index.run_pass(world.root) and world.reads == [(gear, None)]
+    agrees(world, "kelvo zordan")
+    world.reads.clear()
+    assert index.run_pass(world.root) and not world.reads, "the repair is done once"
+
+
 @pytest.mark.parametrize("harm", ["deleted", "damaged", "other version", "other rules", "other store"])
 def test_a_lost_or_strange_file_offers_nothing_and_is_built_again(world, harm):
     """The file is derived. Trusting a file of other rules, or failing on a damaged one, would cost a recall reply."""
@@ -439,6 +460,17 @@ def test_a_pass_that_fails_leaves_the_next_start_working(starts, monkeypatch):
     index.start(starts.root)
     assert ended(starts)
     assert index.request_pass(starts.root) and ended(starts) and len(starts.begun) == 2
+
+
+def test_a_thread_that_cannot_start_does_not_end_the_passes(starts, monkeypatch):
+    def refused(_thread):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", refused)
+        index.start(starts.root)
+        assert not index.request_pass(starts.root)
+    assert index.request_pass(starts.root) and ended(starts) and len(starts.begun) == 1
 
 
 def test_a_stopped_service_starts_no_pass(starts, monkeypatch):

@@ -104,6 +104,40 @@ def the_call_returns_every_matching_row(world, _patch, turn):
 
 
 @check()
+def every_part_of_a_key_is_in_the_call(world, _patch):
+    # Two hundred rows share the maker, so a call by the maker alone would show a page without the row that was found.
+    packet, _cuts = recalled(world, "where is the quandrel?")
+    entry = entry_of(packet, "spares")
+    assert "Read them whole with" in entry["summary"]
+    assert [row["label"] for row in query(world, entry)] == ["Quandrel strap"], entry["summary"]
+
+
+@check("where is the quandrel?", "is there a tamsin at the back?")
+def a_row_says_how_many_of_its_fields_are_left_out(world, _patch, turn):
+    # The second turn finds the row by a field that the row would not show otherwise. It takes another field's place.
+    entry = entry_of(recalled(world, turn)[0], "spares")
+    row, = entry["rows"]
+    fields = len(COLLECTIONS["spares"]["fields"]) - len(COLLECTIONS["spares"]["key"])
+    assert len(row["values"]) < fields and entry.get("left_out", {}).get("fields") == fields - len(row["values"]), entry
+
+
+@check()
+def a_row_is_shown_beside_sums_that_stand_above(world, monkeypatch):
+    monkeypatch.setattr(records_digest, "_served_ids", lambda packet: frozenset({identity("gear")}))
+    packet, cuts = recalled(world, CABLE)
+    assert entry_of(packet, "gear")["rows"] and "could not read them" not in packet["user_summary"]
+    named, cuts = recalled(world, "workshop gear: " + CABLE, reached("gear"))
+    assert entry_of(named, "gear")["matched"]["rows"] == 3 and not cuts, "the sums above answer for the collection"
+
+
+@check()
+def rows_that_may_not_be_shown_are_never_called_missing(world, monkeypatch):
+    monkeypatch.setattr(records_rows, "_key_parts", lambda session, lookup: None)
+    packet, _cuts = recalled(world, CABLE)
+    assert packet["user_summary"].startswith("Memory found rows in Workshop gear") and "could not read them" in packet["user_summary"]
+
+
+@check()
 def a_named_collection_puts_the_matching_row_first_and_keeps_its_own_call(world, _patch):
     turn = "tool loans: who has the tile cutter?"
     packet, cuts = recalled(world, turn, reached("loans"))
@@ -249,8 +283,8 @@ def test_the_call_names_as_many_rows_as_fit_and_says_when_some_are_left_out(worl
         found = [Match(Row(identity("gear"), row, 1, ()), ("bracket",)) for row in rows]
         some = records_rows.read_matching(session, identity("gear"), found, words, rows=5).matched
         few = records_rows.read_matching(session, identity("gear"), found[:7], words, rows=5).matched
-    assert some.rows == 60 and not some.whole and len("".join(some.where["value"])) <= records_rows.NAMES_CHARS
-    assert few.rows == 7 and few.whole and len(few.where["value"]) == 7
+    assert some.rows == 60 and not some.whole and len("".join(some.where[0]["value"])) <= records_rows.NAMES_CHARS
+    assert few.rows == 7 and few.whole and len(few.where[0]["value"]) == 7
 
 
 def test_a_text_field_that_refers_to_another_row_is_not_indexed():

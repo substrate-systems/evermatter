@@ -7,9 +7,9 @@ list: what is common comes from counts of rows, collections and pages, and from 
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
-from itertools import groupby
+from itertools import combinations, groupby
 from typing import NamedTuple
 
 from . import bm25, text_scripts, working_set_index
@@ -192,52 +192,59 @@ def matched_text(word: Word, stems: Collection[str]) -> str:
     return best
 
 
+class Late(Exception):
+    """The caller's time ran out before the rows were judged. There is no part of a result: a count could be too low."""
+
+
 def select(words: Sequence[Word], rows: Iterable[Row], *, uncommon: Collection[str] | None,
-           named: Collection[str] = ()) -> Selection:
+           named: Collection[str] = (), late: Callable[[], bool] = lambda: False) -> Selection:
     """The rows that the words find.
 
     `uncommon` holds the stems that few enough pages hold (`page_cap`), or None when the page counts could not be
     read. `named` holds the collections that the turn reached by another strong route. Every bound counts the rows
     that hold a stem, or two stems in one value, so an index can answer it by reading one row more than the bound.
+    `late` is asked before each row, and `Late` is raised once it says yes.
     """
     rows = list(rows)
-    held: dict[Row, list[tuple[Value, dict[int, tuple[str, ...]]]]] = {}
-    of_stem: dict[str, set[Row]] = {stem: set() for word in words for stem in word.stems}
-    of_pair: dict[tuple[str, str], set[Row]] = {}
-    for row in rows:
+    few = frozenset(uncommon or ())
+    places: dict[str, list[int]] = {}
+    for at, word in enumerate(words):
+        for stem in word.stems:
+            places.setdefault(stem, []).append(at)
+    # Rows stand here by their number: a row's own hash covers every stem of every value.
+    held: dict[int, list[tuple[Value, dict[int, tuple[str, ...]]]]] = {}
+    of_stem: dict[str, set[int]] = {stem: set() for stem in places}
+    of_pair: dict[tuple[str, str], set[int]] = {}
+    for number, row in enumerate(rows):
+        if late():
+            raise Late
         for value in row.values:
-            tokens = value.stems.union(*value.runs)
-            present = [[stem for stem in word.stems if stem in tokens] for word in words]
-            for stems in present:
-                for stem in stems:
-                    of_stem[stem].add(row)
-            for at, stems in enumerate(present):
-                for later in present[at + 1:]:
-                    for pair in ((one, two) for one in stems for two in later):
-                        of_pair.setdefault(pair, set()).add(row)
-            by_word = {at: stems for at, word in enumerate(words) if (stems := shared(value, word))}
+            present = value.stems.union(*value.runs) & places.keys()
+            for stem in present:
+                of_stem[stem].add(number)
+            for pair in combinations(sorted(present & few), 2):
+                of_pair.setdefault(pair, set()).add(number)
+            by_word = {at: stems for at in sorted({at for stem in present for at in places[stem]})
+                       if (stems := shared(value, words[at]))}
             if by_word:
-                held.setdefault(row, []).append((value, by_word))
-
-    def distinctive(stem: str) -> bool:
-        return stem in uncommon and len(of_stem[stem]) <= WORD_ROWS and len(
-            {row.collection for row in of_stem[stem]}) <= WORD_COLLECTIONS
+                held.setdefault(number, []).append((value, by_word))
+    distinctive = {stem for stem in few & places.keys() if len(of_stem[stem]) <= WORD_ROWS
+                   and len({rows[number].collection for number in of_stem[stem]}) <= WORD_COLLECTIONS}
 
     def reaches(value: Value, by_word: dict[int, tuple[str, ...]]) -> bool:
         """Whether this value alone finds its row, whatever else the turn reached."""
-        if uncommon is None:
-            return False
-        if value.kind != PHRASE and any(distinctive(stem) for stems in by_word.values() for stem in stems):
+        if value.kind != PHRASE and any(stem in distinctive for stems in by_word.values() for stem in stems):
             return True
+        pairing = [(at, uncommon_ones) for at, stems in by_word.items() if (uncommon_ones := [s for s in stems if s in few])]
         # A stem that both words have is one name said twice, and no pair.
-        return any(one in uncommon and two in uncommon and len(of_pair[one, two]) <= WORD_ROWS
-                   for at, stems in by_word.items() for other, later in by_word.items() if at < other
+        return any(len(of_pair[min(one, two), max(one, two)]) <= WORD_ROWS
+                   for (at, stems), (other, later) in combinations(pairing, 2)
                    for one in stems if one not in words[other].stems for two in later if two not in words[at].stems)
 
-    def spoken(row: Row) -> dict[int, set[str]]:
+    def spoken(number: int) -> dict[int, set[str]]:
         """The words that the row holds, each with its stems. A word that adds no stem to the earlier ones is left out."""
         by_word: dict[int, set[str]] = {}
-        for _value, stems_of in held[row]:
+        for _value, stems_of in held[number]:
             for at, stems in stems_of.items():
                 by_word.setdefault(at, set()).update(stems)
         known: set[str] = set()
@@ -248,27 +255,30 @@ def select(words: Sequence[Word], rows: Iterable[Row], *, uncommon: Collection[s
             known |= by_word[at]
         return kept
 
-    inside = {(stem, name): sum(row.collection == name for row in holding)
+    inside = {(stem, name): sum(rows[number].collection == name for number in holding)
               for stem, holding in of_stem.items() for name in named}
-    found: dict[Row, bool] = {}
-    for row, values in held.items():
-        if any(reaches(value, by_word) for value, by_word in values):
-            found[row] = True
-        elif row.collection in named and any(inside[stem, row.collection] <= WORD_ROWS
-                                             for _value, by_word in values for stems in by_word.values() for stem in stems):
-            found[row] = False
+    #: The matching rows, each with its place in the order and the words that it holds.
+    found: dict[int, tuple[tuple[bool, int, int, int], dict[int, set[str]]]] = {}
+    for number, values in held.items():
+        if late():
+            raise Late
+        row = rows[number]
+        alone = any(reaches(value, by_word) for value, by_word in values)
+        if alone or row.collection in named and any(inside[stem, row.collection] <= WORD_ROWS for _value, by_word in values
+                                                    for stems in by_word.values() for stem in stems):
+            said = spoken(number)
+            # Rows that the words find by themselves come first, so naming a collection never moves them down.
+            found[number] = (not alone, -len(said), -row.changed, -row.row_id), said
 
-    def rank(row: Row) -> tuple[bool, int, int, int]:
-        # Rows that the words find by themselves come first, so naming a collection never moves them down.
-        return not found[row], -len(spoken(row)), -row.changed, -row.row_id
+    def match(number: int) -> Match:
+        return Match(rows[number], tuple(dict.fromkeys(
+            matched_text(words[at], stems) for at, stems in found[number][1].items())))
 
-    def match(row: Row) -> Match:
-        return Match(row, tuple(dict.fromkeys(matched_text(words[at], stems) for at, stems in spoken(row).items())))
-
-    grouped: dict[str, list[Row]] = {}
-    for row in sorted(found, key=rank):
-        grouped.setdefault(row.collection, []).append(row)
-    by_words = sorted((name for name in grouped if name not in named), key=lambda name: (rank(grouped[name][0])[:3], name))
+    grouped: dict[str, list[int]] = {}
+    for number in sorted(found, key=lambda number: found[number][0]):
+        grouped.setdefault(rows[number].collection, []).append(number)
+    by_words = sorted((name for name in grouped if name not in named),
+                      key=lambda name: (found[grouped[name][0]][0][:3], name))
     served = [name for name in named if name in grouped] + by_words[:REACHED_BY_WORDS]
-    return Selection({name: tuple(match(row) for row in grouped[name]) for name in served},
+    return Selection({name: tuple(match(number) for number in grouped[name]) for name in served},
                      len(by_words[REACHED_BY_WORDS:]))

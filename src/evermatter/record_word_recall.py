@@ -29,8 +29,9 @@ log = logging.getLogger(__name__)
 # readable collection is never covered.
 # nosemgrep: ep-word-set -- the closed states of this lookup
 COMPLETE, INCOMPLETE, UNCOVERED = "complete", "incomplete", "uncovered"
-#: The share of the block's time that the lookup may take, so that the rows it finds can still be read.
-SHARE = 0.5
+#: The shares of the block's time by which the lookup in the index, and then the choice among its rows, must end. The
+#: rest reads the chosen rows. The choice has time of its own, so a lookup that was cut can still give what it found.
+LOOKUP_SHARE, SHARE = 0.4, 0.5
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,8 @@ def find(root: Path, texts: Sequence[str], *, named: Collection[str], store, sec
     """The rows that the words of `texts` find, the first text first. `named` holds the ids of the collections that the
     turn reached by another strong route, and `store` is the request's open store connection. A failure of the lookup is
     an incomplete one, never the request's."""
-    until = time.monotonic() + seconds * SHARE
+    started = time.monotonic()
+    until, end = started + seconds * LOOKUP_SHARE, started + seconds * SHARE
     turn = record_words.words_of(texts, activation_conventions.load_conventions(root).conventions.stopwords)
     if not turn.words:
         return Found()
@@ -66,7 +68,8 @@ def find(root: Path, texts: Sequence[str], *, named: Collection[str], store, sec
 
     try:
         offer = record_word_index.offered(root, turn.words, named, uncommon=counted, deadline=until, store=store)
-        chosen = record_words.select(offer.words, offer.rows, uncommon=uncommon, named=named)
+        chosen = record_words.select(offer.words, offer.rows, uncommon=uncommon, named=named,
+                                     late=lambda: time.monotonic() >= end)
     except Exception:  # noqa: BLE001 - an optional lookup never breaks an activation
         log.debug("the words of the turn were not looked up in Records", exc_info=True)
         return Found(state=INCOMPLETE)

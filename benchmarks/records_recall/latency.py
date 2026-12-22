@@ -40,10 +40,13 @@ PATH = "Knowledge Base/Records/Depot Stock/_collection.md"
 EVIDENCE = "Knowledge Base/Evidence/depot-import.md"
 TITLE = "Depot stock"
 # A page lead and no collection is the turn most recalls are; the link lookup reads that page for Records links.
+HELD = [f"v{a}{b}quor" for a in "abcdefgh" for b in "ijklmnop"]
 TURNS = {"recall_strong": TITLE, "recall_weak": "check the depot", "recall_page": "percentage-based feature flag rollout",
          "recall_none": "What are the Cargo Sled constraints?", "recall_word_hit": "where did the zorblex end up",
          "recall_words_common": "please check whether the sled is fine",
-         "recall_words_full": "check the sled " + " ".join(f"w{a}{b}quor" for a in "abcdefgh" for b in "ijklmnop")}
+         "recall_words_full": "check the sled " + " ".join(f"w{a}{b}quor" for a in "abcdefgh" for b in "ijklmnop"),
+         # A long message whose every word some row holds: the most work for the choice among the rows.
+         "recall_words_held": "check the sled " + " ".join(HELD[:61])}
 QUERY = {"version": 1, "order_by": [{"field": "observed_on", "direction": "desc"}]}
 BATCH, ASSETS = 500, 50
 MANIFEST = (
@@ -81,8 +84,14 @@ def _collection(number: int) -> tuple[str, str, str]:
 def _row(number: int, collection: int = 0) -> dict:
     """Fifty assets observed once a day each, so the natural key (day, asset) never repeats."""
     day = date(2020, 1, 1) + timedelta(days=number // ASSETS)
+    note = f"check {number}"
+    if number % 4000 == 7 and not collection:
+        note += " zorblex"
+    if number % 40 == 3:
+        # Each of these words stands in few rows, and each row holds two of them.
+        note += f" {HELD[number // 40 % len(HELD)]} {HELD[number // 7 % len(HELD)]}"
     return {"observed_on": day.isoformat(), "asset": f"sled-{number % ASSETS}",
-            "state": ("in depot", "out", "repair")[number % 3], "note": f"check {number}" + (" zorblex" if number % 4000 == 7 and not collection else "")}
+            "state": ("in depot", "out", "repair")[number % 3], "note": note}
 
 
 def build(args: argparse.Namespace) -> None:

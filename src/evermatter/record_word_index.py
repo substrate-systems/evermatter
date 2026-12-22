@@ -114,16 +114,25 @@ def sidecar_path(vault_root: Path) -> Path:
     return state_paths.vault_state_dir(vault_root) / SIDECAR_NAME
 
 
+#: The vaults whose file a lookup found damaged, until a pass drops the file.
+_DAMAGED: set[Path] = set()
+
+
 def reset(vault_root: Path) -> None:
     """Drop the file; the next pass builds it again."""
     base = sidecar_path(vault_root)
     for suffix in ("", "-wal", "-shm"):
         with contextlib.suppress(OSError):
             Path(f"{base}{suffix}").unlink()
+    _DAMAGED.discard(Path(vault_root).resolve())
 
 
 def _error_code(error: sqlite3.Error) -> int:
     return getattr(error, "sqlite_errorcode", 0) & 0xFF
+
+
+def _is_damage(error: sqlite3.Error) -> bool:
+    return _error_code(error) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
 
 
 @contextlib.contextmanager
@@ -264,6 +273,8 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
     if not path.exists() or not runtime.admitted(root):
         return False
     complete = True
+    if root in _DAMAGED:
+        reset(root)
     try:
         with foreground_priority.bulk(stop=stop), closing(connection.open_reader(path)) as store, \
                 closing(_open(root)) as index:
@@ -285,7 +296,7 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
     except foreground_priority.BulkCancelled:
         return False
     except sqlite3.DatabaseError as error:
-        if _error_code(error) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        if _is_damage(error):
             reset(root)
         log.warning("the word index pass ended early", exc_info=True)
         return False
@@ -396,9 +407,15 @@ def request_pass(vault_root: Path) -> bool:
         if passes.asked is None:
             passes.asked = time.monotonic()
         if passes.thread is None:
-            passes.thread = threading.Thread(
+            thread = threading.Thread(
                 target=owner_local_thread(_run), args=(passes,), name="exomem-record-word-index", daemon=True)
-            passes.thread.start()
+            try:
+                thread.start()
+            except RuntimeError:
+                # The process has no thread to spare. The pass stays asked for, and the next request tries again.
+                log.warning("the word index pass could not start", exc_info=True)
+                return False
+            passes.thread = thread
         return True
 
 
@@ -465,8 +482,11 @@ def offered(vault_root: Path, words: Sequence[Word], named: Collection[str] = ()
                     present = _present(index, dict.fromkeys(stem for word in words for stem in word.stems), deadline)
                     uncommon = uncommon(present) if present else ()
                 rows, looked_up = _lookup(index, held, words, named, uncommon, deadline)
-    except sqlite3.Error:
+    except sqlite3.Error as error:
         log.debug("the word index could not be read", exc_info=True)
+        if _is_damage(error):
+            # A pass that has no changed row to read would not meet the damage, so it is told.
+            _DAMAGED.add(root)
         held, rows, looked_up = {}, (), len(words)
     # The store is read after the index, so a commit in between can only make a collection look behind. So does a
     # caller's reader whose snapshot is older than the index.
