@@ -85,8 +85,18 @@ def read_identity(root: Path, rel_path: str) -> PageIdentity | None:
         return None
     try:
         raw = (Path(root) / rel_path).read_bytes()
+    except OSError:
+        return None
+    return identity_from_bytes(root, rel_path, raw)
+
+
+def identity_from_bytes(root: Path, rel_path: str, raw: bytes) -> PageIdentity | None:
+    """`read_identity` for a page's bytes, such as a stored page's, instead of its file."""
+    if not rel_path.endswith(".md"):
+        return None
+    try:
         text = raw.decode("utf-8")
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError:
         return None
     digest = vault.content_hash(text)
     frontmatter, body, _ = vault.parse_frontmatter(text.replace("\r\n", "\n").replace("\r", "\n"))

@@ -174,6 +174,9 @@ def _proved_create_absent(root: Path, custody: operation_entries.Custody, leaf: 
 def _check(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> Verdict:
     if custody.profile is None or custody.values is None:
         return "unknown"
+    # A row read shows a field that the row never held and one that holds null alike, so no read proves a deletion landed.
+    if custody.deletes and leaf.get(custody.deletes):
+        return "unknown"
     sent = leaf.get(custody.values)
     if not isinstance(sent, Mapping) or not sent:
         return "unknown"

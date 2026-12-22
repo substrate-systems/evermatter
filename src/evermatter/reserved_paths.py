@@ -2659,7 +2659,10 @@ def _note_machinery(vault_root: Path, rels: Iterable[str]) -> None:
 
 
 def _note_skills(vault_root: Path, source: object, destination: object, arrived: list[str]) -> None:
-    """Fold the skill pages a move took away and placed, so a recall lists them at their new place, or not at all."""
+    """Fold the skill pages a move took away and placed, so a recall lists them at their new place, or not at all.
+
+    Also brings the activation index and what mirrors it to the move (`schedule_after_write`).
+    """
     from . import context_catalogue
 
     source_rel = Path(os.fspath(source)).as_posix().rstrip("/")
@@ -2670,6 +2673,9 @@ def _note_skills(vault_root: Path, source: object, destination: object, arrived:
         for rel in arrived
     ]
     context_catalogue.fold_written_skills(vault_root, [*arrived, *departed])
+    from . import working_set_runtime
+
+    working_set_runtime.schedule_after_write(vault_root)
 
 
 def _refuse_stored_pages(
