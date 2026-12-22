@@ -39,8 +39,8 @@ follows the verdicts. ``--release-candidate`` names the version that the install
 the product backup does, so the same ``accept`` command runs on it.
 
 The read rule needs ``--embeddings``: both copies hold complete vectors before the first pair. In
-store mode the drain embeds only the pages that the store owns, so one served start with the recall
-job on embeds the files outside the store; the job is off in every other start. The run then compares
+store mode the drain embeds only the pages that the store owns, so the second served start has the
+recall job on and embeds the files outside the store; the job is off in every other. The run compares
 the paths that hold vectors in the two sidecars, and no pair starts when they differ. ``--pages``
 below 8 can never pass the rule and is refused without ``--trial-pairs``. The
 report is written after every start, so a stopped run keeps its finished pairs, and
@@ -3908,10 +3908,11 @@ class Acceptance(Rehearsal):
             seconds = round(time.monotonic() - started, 1)
             stop = await served.stop()
         after = await asyncio.to_thread(self.vector_paths, self.rig)
+        if second := sorted({*after["sidecars"]} - {*before["sidecars"], before["serving"]}):
+            raise RuntimeError(f"the recall job built a second vector sidecar: {', '.join(second)}")
         return {
             "job": job,
             "files_encoded": len(encoded_by_job(before, after)),
-            "serving_before": before["serving"],
             "sidecars_before": before["sidecars"],
             "sidecars_after": after["sidecars"],
             "seconds": seconds,
@@ -4072,11 +4073,13 @@ class Acceptance(Rehearsal):
         if not self.args.embeddings:
             raise RuntimeError("the read rule compares two copies with complete vectors: add --embeddings")
         record = self.report["reads_paired"]
-        preparation = record["preparation"] = {}
-        # Also embeds what was written since the drain last caught up, such as planted pages.
-        job = preparation["store_job"] = await self.embed_outside_store("pairs-store-vectors")
-        if second := sorted({*job["sidecars_after"]} - {*job["sidecars_before"], job["serving_before"]}):
-            raise RuntimeError(f"the recall job built a second vector sidecar: {', '.join(second)}")
+        # Pages written since the drain last caught up, such as planted ones, are embedded now.
+        caught = await self.catch_up_vectors("pairs-store-vectors")
+        if not caught["caught_up"]:
+            raise RuntimeError("the vector drain did not catch up within --embed-bound")
+        preparation = record["preparation"] = {
+            "store_catch_up": {key: value for key, value in caught.items() if key != "samples"}
+        }
         if len(record["pairs"]) >= pairs_owed(record):
             return  # the earlier run finished its pairs
         files = await self.file_copy()
@@ -4378,6 +4381,10 @@ class Acceptance(Rehearsal):
                 entry["detail"] = {k: v for k, v in caught.items() if k != "samples"}
                 if not caught["caught_up"]:
                     raise RuntimeError("the vector drain did not catch up within --embed-bound")
+            # Ahead of every other served session too: a door reconcile embeds these files itself,
+            # and the count of the files that the job encoded would then say nothing.
+            with self.step("store mode: the recall job embeds the files outside the store", fatal=True) as entry:
+                entry["detail"] = self.report["store_job"] = await self.embed_outside_store("store-job")
         with self.step("stored relationships before the rollback", fatal=True) as entry:
             before = rig.child(_RELATIONSHIPS_CHILD, None, args.long_step_seconds)
             if args.plant_relationships and not (before["relationships"] and before["orphans"]):
@@ -4529,7 +4536,7 @@ def reads_summary(report: Mapping[str, Any]) -> list[str]:
     if record.get("disk_bytes"):
         lines.append(f"- Disk bytes of the two copies — {record['disk_bytes']}")
     preparation = record.get("preparation") or {}
-    if job := preparation.get("store_job"):
+    if job := report.get("store_job"):
         lines.append(
             f"- Recall job on the store-mode copy — ended {job['job']['ended']}, encoded {job['files_encoded']} "
             f"files outside the store; vector sidecars {job['sidecars_before']} before and "

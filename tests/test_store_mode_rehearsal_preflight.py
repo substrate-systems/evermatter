@@ -630,13 +630,9 @@ _CAUGHT_UP = {"caught_up": True, "parked": 0}
 _INDEXED = {"scanned": 8, "files_to_embed": 0, "unit_parents_to_embed": 0}
 _HELD = {"chunks": {"a.md": [1, 1.0]}, "units": {"a.md": [1, 1.0]}}
 _SERVING = ".embeddings.sqlite"
-_JOB = {
-    "job": {"ended": "current"}, "files_encoded": 2, "serving_before": _SERVING,
-    "sidecars_before": [_SERVING], "sidecars_after": [_SERVING],
-}
 
 
-def _paired(layout, store, files, *, held=None, job=_JOB, **changes):
+def _paired(layout, store, files, *, held=None, **changes):
     """An acceptance run whose copies answer as given, and the labels of the starts it makes."""
     run = _acceptance(layout, _accept_args(**changes))
     run.read_cases = PAGES
@@ -647,9 +643,8 @@ def _paired(layout, store, files, *, held=None, job=_JOB, **changes):
     )
     rig = SimpleNamespace(layout=second, cli_json=lambda *a, **k: files, close=lambda: closed.append(True))
 
-    async def embed(label):
-        served.append(label)
-        return job
+    async def catch_up(label):
+        return {"caught_up": True}
 
     async def file_copy():
         interpreter = {"vault_state_dir": str(second.scratch / "state" / "v")}
@@ -661,7 +656,7 @@ def _paired(layout, store, files, *, held=None, job=_JOB, **changes):
         number = int(label.split("-")[1]) if label.startswith("pair-") else 0
         return _start(number, label.rsplit("-", 1)[1], pages, repeats, _even)
 
-    run.embed_outside_store, run.file_copy, run.read_start = embed, file_copy, read_start
+    run.catch_up_vectors, run.file_copy, run.read_start = catch_up, file_copy, read_start
     run.vectors_now = lambda: store
     held = held or {"store": _HELD, "file": _HELD}
     run.vector_paths = lambda used: held["store" if used is run.rig else "file"]
@@ -683,18 +678,32 @@ def test_no_pair_starts_unless_both_copies_hold_complete_vectors(layout, store, 
     run, served, closed = _paired(layout, store, files)
     with pytest.raises(RuntimeError, match=why):
         asyncio.run(run.paired_reads())
-    assert served == ["pairs-store-vectors", "settle-store", "settle-file"] and closed
-    assert run.report["reads_paired"]["pairs"] == []
+    assert served == ["settle-store", "settle-file"] and run.report["reads_paired"]["pairs"] == [] and closed
+
+
+def test_no_pair_starts_while_the_drain_is_behind(layout):
+    run, served, _ = _paired(layout, _CAUGHT_UP, _INDEXED)
+
+    async def behind(label):
+        return {"caught_up": False}
+
+    run.catch_up_vectors = behind
+    with pytest.raises(RuntimeError, match="the vector drain did not catch up"):
+        asyncio.run(run.paired_reads())
+    assert served == []
 
 
 def test_complete_copies_run_their_pairs_and_the_report_holds_them(layout):
     layout.out.mkdir()
-    # A copy that had no sidecar file yet: the serving one that appears is not a second one.
-    run, served, closed = _paired(layout, _CAUGHT_UP, _INDEXED, job={**_JOB, "sidecars_before": []})
+    run, served, closed = _paired(layout, _CAUGHT_UP, _INDEXED)
+    run.report["store_job"] = {
+        "job": {"ended": "current"}, "files_encoded": 2,
+        "sidecars_before": [_SERVING], "sidecars_after": [_SERVING],
+    }
     asyncio.run(run.paired_reads())
 
-    assert served[:5] == ["pairs-store-vectors", "settle-store", "settle-file", "pair-01-store", "pair-01-file"]
-    assert len(served) == 51 and closed
+    assert served[:4] == ["settle-store", "settle-file", "pair-01-store", "pair-01-file"]
+    assert len(served) == 50 and closed
     written = json.loads((layout.out / "report.json").read_text())
     assert len(written["reads_paired"]["pairs"]) == 24 and written["reads_compared"]["later_read"]["verdict"] == "pass"
     summary = "\n".join(rehearsal.reads_summary(written))
@@ -721,19 +730,10 @@ def test_a_path_with_vectors_in_one_copy_alone_stops_the_pairs_and_the_counts_ar
     assert record["pairs"] == []
 
 
-def test_a_second_sidecar_from_the_job_stops_the_pairs(layout):
-    second = ".embeddings.0123456789abcdef.sqlite"
-    job = {**_JOB, "sidecars_after": [second, _SERVING]}
-    run, served, _ = _paired(layout, _CAUGHT_UP, _INDEXED, job=job)
-
-    with pytest.raises(RuntimeError, match=f"built a second vector sidecar: {second}"):
-        asyncio.run(run.paired_reads())
-
-    assert served == ["pairs-store-vectors"]
-    assert run.report["reads_paired"]["preparation"]["store_job"] == job
-
-
-def _job_start(layout, monkeypatch, *, ends, caught_up=(False, True), alive=True, stale=None, embed_bound=30.0):
+def _job_start(
+    layout, monkeypatch, *, ends, caught_up=(False, True), alive=True, stale=None, embed_bound=30.0,
+    sidecars=([_SERVING], [_SERVING]),
+):
     """`embed_outside_store` against a served start that answers ``ends`` a moment after its warm-up."""
     run = _acceptance(layout, _accept_args(embed_bound=embed_bound))
     run.rig.env = {"HOME": "h", rehearsal.REEMBED_ENV: "off"}
@@ -775,8 +775,13 @@ def _job_start(layout, monkeypatch, *, ends, caught_up=(False, True), alive=True
         "units": {".d/note.md": [2, 2.0]},
         "outside": [".d/note.md", "Records/_collection.md", "old.md"],
     }
-    readings = iter([old, new])
-    run.vector_paths = lambda rig: {"serving": _SERVING, "sidecars": [_SERVING], **next(readings)}
+    readings = iter(zip(sidecars, (old, new), strict=True))
+
+    def vector_paths(rig):
+        names, held = next(readings)
+        return {"serving": _SERVING, "sidecars": names, **held}
+
+    run.vector_paths = vector_paths
     run.warm, run.vectors_now = warm, vectors_now
     monkeypatch.setattr(rehearsal, "Served", Start)
     monkeypatch.setattr(rehearsal, "JOB_POLL_SECONDS", 0.01)
@@ -812,6 +817,58 @@ def test_the_job_start_refuses_to_go_on_without_a_current_job_and_a_drained_stor
     run, _, _ = _job_start(layout, monkeypatch, **start)
     with pytest.raises(RuntimeError, match=why):
         asyncio.run(run.embed_outside_store("start"))
+
+
+def test_a_second_sidecar_from_the_job_start_stops_the_run(layout, monkeypatch):
+    second = ".embeddings.0123456789abcdef.sqlite"
+    run, _, _ = _job_start(layout, monkeypatch, ends="current", sidecars=([_SERVING], [second, _SERVING]))
+    with pytest.raises(RuntimeError, match=f"built a second vector sidecar: {second}$"):
+        asyncio.run(run.embed_outside_store("start"))
+
+
+def test_the_serving_sidecar_of_a_copy_that_had_no_file_yet_is_not_a_second_one(layout, monkeypatch):
+    run, _, _ = _job_start(layout, monkeypatch, ends="current", sidecars=([], [_SERVING]))
+    assert asyncio.run(run.embed_outside_store("start"))["sidecars_after"] == [_SERVING]
+
+
+def test_the_job_start_comes_before_every_served_session_but_the_drains(layout):
+    """A door reconcile embeds the same files, and the job's count would then say nothing."""
+    run = _acceptance(layout, _accept_args(embeddings=True, plant_relationships=True))
+    layout.out.mkdir()
+    layout.vault.mkdir(parents=True, exist_ok=True)
+
+    async def adopt():
+        return {}
+
+    async def catch_up(label):
+        return {"caught_up": True}
+
+    async def job(label):
+        return {"files_encoded": 2}
+
+    def child(program, *args, **kwargs):
+        if program == rehearsal._RELATIONSHIPS_CHILD:
+            raise RuntimeError("the run is stopped here")
+        if program == rehearsal._SAMPLE_CHILD:
+            return {"chosen": [{}] * 9, "pages": 9, "eligible": 9}
+        return {"after": []}
+
+    run.rig.start_coordinator = lambda: None
+    run.rig.store_json = lambda name: {"mode": "store", "registry": "current"}
+    run.rig.child = child
+    run.install_stage, run.adopt_store = dict, adopt
+    run.same_sequence, run.vectors_now = lambda: None, lambda: {"embeddable_pages": 9}
+    run.catch_up_vectors, run.embed_outside_store = catch_up, job
+
+    with pytest.raises(rehearsal.Abort):
+        asyncio.run(run.run())
+
+    assert [step["step"] for step in run.steps][-3:] == [
+        "store mode: the vector drain catches up",
+        "store mode: the recall job embeds the files outside the store",
+        "stored relationships before the rollback",
+    ]
+    assert run.report["store_job"] == {"files_encoded": 2}
 
 
 @pytest.mark.parametrize("ends", ["current", "failed"])
