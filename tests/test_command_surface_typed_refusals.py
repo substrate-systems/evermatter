@@ -524,3 +524,39 @@ def test_a_refusal_of_a_typed_note_tool_names_its_fields_as_the_tool_spells_them
     })["error"]
     assert "`new_text` equals `old_text`" in no_op["message"]
     assert "old_string" not in no_op["message"] and "new_string" not in no_op["message"]
+
+
+def test_a_research_note_sent_one_project_in_the_plural_list_files_under_that_project(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Defect: a research note files by its one `project`; sent `projects` with that one key, it was refused as
+    missing the project it named, and the kept save could not be redeemed without rewriting it. Two keys still name
+    no single project, so that save keeps its refusal."""
+    vault, call = _serve(tmp_path, monkeypatch)
+    note = {"title": "Pump findings", "type": "research-note", "content": "## Observations\n\n- [finding] It holds.\n"}
+
+    saved = call("create_note", {**note, "projects": ["project-alpha"]})
+    refused = call("create_note", {**note, "title": "Valve findings", "projects": ["project-alpha", "project-beta"]})
+
+    assert "error" not in saved, saved
+    page = vault / "Knowledge Base/Notes/Research/Project Alpha/Pump findings.md"
+    assert "project: project-alpha" in page.read_text(encoding="utf-8")
+    assert any("was applied as project: project-alpha" in warning for warning in saved["warnings"])
+    assert refused["error"]["code"] == "INVALID_NOTE"
+    assert "(missing: ['project'])" in refused["error"]["message"]
+
+
+def test_a_recap_sent_one_line_as_text_instead_of_a_list_is_saved_as_that_line(tmp_path: Path, monkeypatch) -> None:
+    """Defect: a recap whose `decided`, `open` or `said` held one line as text was refused as not a list, and the
+    whole recap was lost with it, though the one line was plain."""
+    vault, call = _serve(tmp_path, monkeypatch)
+
+    saved = call("save_episode", {
+        "summary": "Planned the garden beds.", "subject": "garden beds",
+        "decided": "Raise the north bed first.", "open": "Which soil mix to buy.", "said": "The north bed floods.",
+    })
+
+    assert "error" not in saved, saved
+    recap = "\n".join(path.read_text(encoding="utf-8") for path in (vault / "Knowledge Base").rglob("*.md"))
+    for line in ("- Raise the north bed first.", "- Which soil mix to buy.", "- The north bed floods."):
+        assert line in recap

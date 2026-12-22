@@ -289,6 +289,9 @@ def _line(value: Any, name: str, *, position: int | None = None, maximum: int | 
 def _lines(value: Any, name: str, *, count: int | None = None, maximum: int | None = None) -> tuple[str, ...]:
     if value is None:
         return ()
+    if isinstance(value, str):
+        # One line sent as text is the one-item list it plainly means; the tool's own schema accepts the same.
+        value = [value]
     if not isinstance(value, (list, tuple)):
         raise _error("EPISODE_INVALID", f"{name} must be a list of strings")
     if count is not None and len(value) > count:

@@ -18549,7 +18549,7 @@ def _new_note_refusal(
             return note_module.type_field_refusal(
                 note_type, definition, project=leaf["project"], domain=leaf["domain"], medium=leaf["medium"],
                 started=leaf["started"], duration=leaf["duration"], severity=leaf["severity"],
-                pattern_type=leaf["pattern_type"],
+                pattern_type=leaf["pattern_type"], projects=leaf.get("projects"),
             )
 
         def profile() -> Any:
