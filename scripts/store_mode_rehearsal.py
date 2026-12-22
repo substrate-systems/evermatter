@@ -267,10 +267,16 @@ class Settings:
 
 @dataclasses.dataclass(frozen=True)
 class Vectors:
-    """The vector backend on, on the CPU, from a model cache that the run never downloads into."""
+    """The vector backend on, from a model cache that the run never downloads into.
+
+    A service embeds on the CPU, and its own model is slow there on a large vault. The recovery check
+    compares two waits on one drain, so a smaller `model` answers it, and answers it more strictly:
+    the ordinary lag that bounds the recovery is shorter.
+    """
 
     model_cache: Path
     cpu_threads: int | None = None
+    model: str | None = None
 
 
 def child_env(
@@ -328,6 +334,9 @@ def child_env(
         env["HF_HUB_OFFLINE"] = "1"
         if vectors.cpu_threads is not None:
             env["EVERMATTER_CPU_THREADS"] = str(vectors.cpu_threads)
+        if vectors.model is not None:
+            env["EVERMATTER_RECALL_MODEL"] = vectors.model
+            env["EVERMATTER_EMBED_BACKEND"] = "torch"
     return env
 
 
@@ -3074,6 +3083,7 @@ class Acceptance(Rehearsal):
             "options": {
                 "embeddings": bool(args.embeddings),
                 "cpu_threads": args.cpu_threads,
+                "embed_model": args.embed_model or "the product's default",
                 "pages_read": args.pages,
                 "repeats": args.repeats,
                 "starts": args.starts,
@@ -4236,7 +4246,7 @@ def accept_command(args: argparse.Namespace) -> int:
     for directory, folders, names in os.walk(read["state stage"]):
         if any(Path(directory, name).is_symlink() for name in (*folders, *names)):
             raise Refusal("The restored state stage contains a link. Use a self-contained backup.")
-    vectors = Vectors(read["model cache"], args.cpu_threads) if args.embeddings else None
+    vectors = Vectors(read["model cache"], args.cpu_threads, args.embed_model) if args.embeddings else None
     settings = Settings(
         args.coordinator_port or free_port(), secrets.token_hex(16), secrets.token_hex(16)
     )
@@ -4441,6 +4451,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     accept.add_argument("--model-cache", metavar="DIR", help="HF_HOME that holds the served model")
     accept.add_argument("--cpu-threads", type=at_least(1), default=None, help="the model's threads")
+    accept.add_argument(
+        "--embed-model",
+        metavar="NAME",
+        help="embed with this cached model through torch instead of the product's default",
+    )
     accept.add_argument("--pages", type=at_least(1), default=8, help="pages read (default 8)")
     accept.add_argument(
         "--repeats", type=at_least(1), default=9, help="later requests of each page (default 9)"
