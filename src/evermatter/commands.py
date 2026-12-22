@@ -2422,7 +2422,7 @@ def op_bootstrap(
                     if profile != "compact"
                     else {}
                 ),
-                "cloud": "no blob; the reply carries a signed-in `link` for the person when it has one, and otherwise names the artifact for the person to open in their own client; it carries no command",
+                "cloud": "no blob; the reply carries a signed-in `link` for the person when it has one, and otherwise says it has no link to give; it carries no command",
             },
         },
         "performance_profiles": {
