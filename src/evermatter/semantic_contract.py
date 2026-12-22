@@ -6805,13 +6805,16 @@ def _activation_candidate(state: SemanticPageState) -> activation_manifest.Activ
     )
 
 
-def _resolver_dependency_keys(root: Path, path: str, title: str) -> set[str]:
-    """Every key under which a wikilink can reach one page.
+def _resolver_dependency_keys(root: Path, entries: Mapping[str, str]) -> set[str]:
+    """Every key under which a wikilink can reach one of these pages, given each path's title.
 
-    Read from the resolver's own maps, so the keys are the ones resolution
+    One resolver serves the batch. It holds one title for each path, so a page's old and new title need
+    a call each. Read from the resolver's own maps, so the keys are the ones resolution
     uses, in the spelling `_dependency_fold` gives every link key.
     """
-    resolver = vault.WikilinkResolver.from_entries(root, ((path, title),))
+    if not entries:
+        return set()
+    resolver = vault.WikilinkResolver.from_entries(root, entries.items())
     keys = {
         _dependency_fold(key)
         for keys in (resolver.full_paths, resolver.kb_stripped, resolver.stems, resolver.titles)
@@ -6819,7 +6822,7 @@ def _resolver_dependency_keys(root: Path, path: str, title: str) -> set[str]:
     }
     # Step 6 reaches a page through its basename under Obsidian's name key, which differs from a casefold when
     # the two spellings normalise differently.
-    keys.add(obsidian_links.basename_key(path))
+    keys.update(obsidian_links.basename_key(path) for path in entries)
     return keys
 
 
@@ -6938,10 +6941,11 @@ def _context_with_page_delta(
     # A link resolves differently only through a key one of these pages held or
     # holds; and a link into a page reads that page's anchors and type.
     keys: set[str] = set()
-    for path in delta:
-        for page in (old.get(path), pages.get(path)):
-            if page is not None:
-                keys |= _resolver_dependency_keys(base.vault_root, page.path, page.title)
+    for states in (old, pages):
+        changed = (states.get(path) for path in delta)
+        keys |= _resolver_dependency_keys(
+            base.vault_root, {page.path: page.title for page in changed if page is not None}
+        )
     if prior_claims is not None:
         from . import prior_claims as claims_module
 
@@ -6951,10 +6955,10 @@ def _context_with_page_delta(
             base.prior_claims if base.prior_claims is not None
             else claims_module.current(base.vault_root)
         )
-        for prior in claims_module.changed_priors(before, prior_claims, delta):
-            keys |= _resolver_dependency_keys(
-                base.vault_root, prior.removesuffix(".md") + ".md", ""
-            )
+        keys |= _resolver_dependency_keys(base.vault_root, {
+            prior.removesuffix(".md") + ".md": ""
+            for prior in claims_module.changed_priors(before, prior_claims, delta)
+        })
     dependent = {
         identity
         for key in keys

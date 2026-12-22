@@ -5366,15 +5366,15 @@ def plan_anchor_lifecycle(
     return plan.writes, (*guards, *plan.required_guards), require_bindings
 
 
-def _corpus_with_recovery_states(
+def _corpus_with_states(
     base: semantic_contract.SemanticCorpusContext,
     states: list[semantic_contract.SemanticPageState],
     *,
     removed_paths: frozenset[str] = frozenset(),
 ) -> semantic_contract.SemanticCorpusContext:
-    """`base` with the recovered pages in place of their Trash entries.
+    """`base` with these pages added or replaced, and `removed_paths` (a recovery's Trash entries) gone.
 
-    It re-derives only what those pages reach, so the cost follows the recovery and not the vault.
+    It re-derives only what those pages reach, so the cost follows the change and not the vault.
     """
     return base.with_pages(
         {**dict.fromkeys(removed_paths), **{state.path: state for state in states}},
@@ -5472,12 +5472,13 @@ def preflight_recovery(
                 status_basis=status_basis,
             )
         )
-    prior_corpus = _corpus_with_recovery_states(
+    prior_corpus = _corpus_with_states(
         before_corpus,
         prior_states,
         removed_paths=frozenset(item.trash_path for item in bound_entries),
     )
-    after_corpus = _corpus_with_recovery_states(
+    in_place = all(item.original_path == item.restore_path for item in bound_entries)
+    after_corpus = prior_corpus if in_place else _corpus_with_states(
         before_corpus,
         after_states,
         removed_paths=frozenset(item.trash_path for item in bound_entries),
@@ -6837,7 +6838,7 @@ def _judge_batch(
 
     A verdict that blocks refuses the batch, so two creations that conflict commit alone.
     """
-    combined = _corpus_with_recovery_states(root, before, list(states.values()), registry=before.registry)
+    combined = _corpus_with_states(before, list(states.values()))
     contracts = memory_schema.load_saved_contracts(root)
     results = [
         _structural_result(
