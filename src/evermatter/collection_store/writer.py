@@ -66,6 +66,7 @@ from . import (
     reference_declarations,
     reference_index,
     references,
+    removed_fields,
     rollups,
     schema,
     source_dependencies,
@@ -3986,11 +3987,13 @@ class CollectionWriter:
         if declared.kind == "intended":
             planning.require_planning_profile(proposed)
         newly_required = records._newly_required(current, proposed)
+        removal = removed_fields.Removal(current, proposed, planning=declared.kind == "intended")
         plans = {
-            key: self._validate(proposed, declared, key, values, operation="revise", validate_graph=False,
-                                written=newly_required)
+            key: self._validate(proposed, declared, key, removal.admit(key, values), operation="revise",
+                                validate_graph=False, written=newly_required)
             for key, values in typed_storage.collection_values(self.connection, current.collection_id)
         }
+        removal.refuse()
         for name in declared.validators:
             types.named_validator(name).validate(proposed, plans, write=None)
         metadata = governance.manifest_metadata(

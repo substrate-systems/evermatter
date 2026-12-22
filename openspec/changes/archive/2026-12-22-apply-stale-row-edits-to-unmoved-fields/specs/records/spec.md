@@ -44,6 +44,21 @@ What a stale edit writes SHALL include the changes of the held candidate that it
 - **WHEN** a caller records a past value of `count` by a stale id, and a later change recorded another past value of `count`
 - **THEN** the edit is refused `STALE_ITEM`, though the current value of `count` is the same in both versions
 
+### Requirement: A stale edit counts a removed field as written and as moved
+A field that a stale edit removes SHALL count as a field that it writes, also when the held candidate that it resumes carries the removal. A field that a later version removed SHALL count as moved.
+
+#### Scenario: A stale edit removes a field that moved
+- **WHEN** a caller removes `count` from a row by an id that a later change to the row's `count` made stale
+- **THEN** the edit is refused `STALE_ITEM` and names `count`, and the later value of `count` stays
+
+#### Scenario: A later change removed the field that a stale edit sets
+- **WHEN** a caller sets `count` by a stale id, and a later change removed `count` from the row
+- **THEN** the edit is refused `STALE_ITEM` and names `count`, and the row still has no `count`
+
+#### Scenario: A busy save only removes a field that moved
+- **WHEN** the store is busy and a caller sends an update by a stale id that only removes a field that moved
+- **THEN** the save is refused `STALE_ITEM` at the call and is not queued
+
 ### Requirement: A busy save checks a stale edit as the commit does
 A busy save SHALL check an update by a stale id as it checks one by the current id. An update that the commit would refuse for its id or for a value SHALL be refused at the call, and an update that the commit would apply SHALL be queued.
 

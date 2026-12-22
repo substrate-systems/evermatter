@@ -111,6 +111,7 @@ def record_memory(
     body: str | None = None,
     delivery: records.ArtifactDelivery | None = None,
     changes: dict[str, Any] | None = None,
+    delete_fields: list[str] | None = None,
     expected_item_version: str | None = None,
     refresh_presentation: bool | None = None,
     held: str | None = None,
@@ -177,6 +178,8 @@ def record_memory(
         delivery: Optional receipt-gated artifact-delivery validation envelope
             for append. The caller still authors every mapped item field.
         changes: Targeted changes for update.
+        delete_fields: update only: declared field names to remove from the item, each optional. A
+            required field cannot be removed, and a name the schema does not declare refuses.
         expected_item_version: Exact current item version for update.
         refresh_presentation: Guardedly rebuild the managed Markdown presentation during update.
         held: Reference to a held candidate. On append or update it resumes that
@@ -316,6 +319,7 @@ def record_memory(
         "body": body,
         "delivery": delivery,
         "changes": changes,
+        "delete_fields": delete_fields,
         "expected_item_version": expected_item_version,
         "refresh_presentation": refresh_presentation,
         "held": held,
@@ -621,18 +625,21 @@ def record_memory(
             )
         assert collection is not None
         assert item_key is not None
-        assert changes is not None or refresh_presentation is True or held is not None
+        assert changes is not None or delete_fields is not None or refresh_presentation is True or held is not None
         assert expected_container_hash is not None
         assert expected_item_version is not None
         assert why is not None
         manifest = record_governance.require_records_profile(
             record_governance.resolve_collection_for_mutation(vault_root, collection), action
         )
+        deleted = () if delete_fields is None else tuple(delete_fields)
+        records.require_declared_deletions(manifest, deleted)
         return records.update_record(
             vault_root,
             manifest,
             item_key=item_key,
             changes={} if changes is None else changes,
+            delete_fields=deleted,
             expected_container_hash=expected_container_hash,
             expected_item_version=expected_item_version,
             why=why,
@@ -1065,7 +1072,9 @@ def _resumed_carried(
     own = carried if isinstance(carried, Mapping) else {}
     if values.get("held") is None or all(name in own for name in names):
         return carried
-    return records._apply_held_overrides(held_values(), own)
+    if action == "append":
+        return records._apply_held_overrides(held_values(), own)
+    return records.resumed_update_fields(held_values(), (), own, values.get("delete_fields") or ())[0]
 
 
 def _validate_new_fields(
@@ -1583,11 +1592,14 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     if (
         action == "update"
         and values["changes"] is None
+        and values["delete_fields"] is None
         and values["refresh_presentation"] is not True
         and values["held"] is None
         and values["corrects"] is None
     ):
-        _invalid_arguments("update requires changes, held, corrects, or refresh_presentation=true")
+        _invalid_arguments("update requires changes, delete_fields, held, corrects, or refresh_presentation=true")
+    if action == "update" and values["delete_fields"] is not None:
+        _validate_delete_fields(values["delete_fields"], values["changes"])
     if action in {"append", "update"} and values["hold"] is False and values["held"] is not None:
         # A resume that refuses again rewrites its held file in place, so
         # declining the hold would leave the previous attempt's diagnostics
@@ -1631,6 +1643,14 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
                            "remove " + ", ".join(sorted(supplied - {"collection", "item_key"})))
 
 
+def _validate_delete_fields(names: Any, changes: Any) -> None:
+    """Refuse a deletion list that is not field names, or that also sets the field it deletes."""
+    if not isinstance(names, list) or not names or not all(isinstance(name, str) and name for name in names):
+        _invalid_arguments("delete_fields must be a non-empty list of field names")
+    if isinstance(changes, Mapping) and (both := sorted(set(names) & set(changes))):
+        _invalid_arguments("delete_fields and changes both name " + ", ".join(both) + "; send one or the other")
+
+
 def _validate_timeline(values: Mapping[str, Any]) -> None:
     """Refuse a timeline query's other arguments and its shape before any collection is read."""
     from .collection_store import timeline_query
@@ -1668,10 +1688,11 @@ def value_refusal(
     A declared value's refusal is checked on every cell. Where the snapshot checks run
     (`write_intake_kept.person_parts_on`), a collection that the store serves also gets the writer's
     own first refusal for an undeclared or missing required field, and an edit by `item_id` gets the
-    binder's refusal of a row the snapshot does not hold and the writer's refusal of a stale id, also with `held` or
-    `new_fields`; a bound row then has its values checked as the plain update it stands for. A file-backed collection's edit by `item_id` is
-    refused only for an undeclared field, and only once its row is bound in the file snapshot
-    (`collection_refs.file_row_binding`); the binder's refusals and every other value refusal stay the replay's.
+    binder's refusal of a row the snapshot does not hold and the writer's refusal of a stale id, also with `held`,
+    `new_fields` or only `delete_fields`; a bound row then has its values checked as the plain update it stands for.
+    A file-backed collection's edit by `item_id` is refused only for an undeclared field, and only once its row is
+    bound in the file snapshot (`collection_refs.file_row_binding`); the binder's refusals and every other value
+    refusal stay the replay's.
     """
     from . import write_intake_kept
     from .collection_store import preview, record_inputs, timeline
@@ -1680,13 +1701,16 @@ def value_refusal(
     if action == "create":
         return _manifest_create_exclusion(vault_root, arguments, budget)
     values = arguments.get("item") if action == "append" else arguments.get("changes") if action == "update" else None
+    deleted = arguments.get("delete_fields") if action == "update" else None
+    # A malformed list is the facade's refusal (`_validate_delete_fields`), which runs before the intake.
+    named = [*deleted] if isinstance(deleted, list | tuple) and all(type(name) is str for name in deleted) else []
     collection = arguments.get("collection")
     if type(collection) is not str:
         return None
     # nosemgrep: ep-word-set -- closed facade fields of modes that prepare another writer call.
-    plain = isinstance(values, Mapping) and bool(values) and all(
-        arguments.get(name) is None for name in ("held", "new_fields", "new_collection"))
-    if not plain and (action != "update" or arguments.get("item_id") is None):
+    plain = all(arguments.get(name) is None for name in ("held", "new_fields", "new_collection"))
+    has_values = plain and isinstance(values, Mapping) and bool(values)
+    if not (has_values or plain and named) and (action != "update" or arguments.get("item_id") is None):
         return None  # The other facade modes prepare a different writer call; of one, only a stale id is checked here.
     # Off on a Cloud cell until its gateway confirms the person's decision: a refusal keeps its input, and only that decision closes the kept row.
     snapshot_checks = write_intake_kept.person_parts_on()
@@ -1717,10 +1741,17 @@ def value_refusal(
     def decide(selector, manifest):
         nonlocal by_declaration
         record_governance.require_records_profile(manifest, action)
-        expected = records.supplied_value_refusal(manifest, values) if plain else None
         served = preview.selected_writer(root, manifest) is not None
-        if not (plain or served):
+        # The declaration alone decides a deleted name, as the commit's own check does (`require_declared_deletions`).
+        if plain and named and (served or not timeline.given(arguments)):
+            try:
+                records.require_declared_deletions(manifest, named)
+            except CollectionError as error:
+                by_declaration = True
+                return error
+        if not has_values and (item_id is None or not served):
             return None
+        expected = records.supplied_value_refusal(manifest, values) if has_values else None
         # `new_fields` and its references are the facade's own; the writer's call has no such arguments.
         call = {name: value for name, value in arguments.items()
                 if name not in ("action", "item_id", "new_fields", "references")}
@@ -1762,7 +1793,7 @@ def value_refusal(
                 first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
         if first is None or first.code == collection_refs.ROW_STALE:
             return first
-        if not plain:
+        if not has_values:
             return None
         # The check of a file-backed collection reads its manifest as the store writer's preview reads a served one.
         # An undeclared field is the declaration's only when the call carries it: a file update's check reads the

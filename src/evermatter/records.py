@@ -2184,9 +2184,9 @@ def update_record(
         if resumed is None:
             changes = overrides
         else:
-            changes = _apply_held_overrides(_held_mapping(resumed.candidate, "changes"), overrides)
+            changes, delete_fields = resumed_update_fields(
+                _held_mapping(resumed.candidate, "changes"), _held_delete_fields(resumed), overrides, delete_fields)
             _refuse_excluded_authored_names(changes)
-            delete_fields = delete_fields or _held_delete_fields(resumed)
             body = _resumed_update_body(resumed, body)
         if refresh_presentation and (
             manifest.record_presentation is None and manifest.item_presentation is None
@@ -5212,6 +5212,38 @@ def _refuse_excluded_authored_names(names: object) -> None:
     raise collections.CollectionError(vault.EXCLUDED_FIELD_CODE, reason, details={"field": field})
 
 
+def require_declared_deletions(manifest: collections.CollectionManifest, delete_fields: Iterable[str]) -> None:
+    """Refuse a deletion of a name that the collection does not declare or that it requires.
+
+    The one check of every route: the file leaf, the store's update input and a busy save's snapshot check
+    (`record_memory.value_refusal`), so a name that the commit refuses is refused at the call, queue or not. Each
+    name echoed back came from the caller, so the listing is bounded, and `field` is left out when a name is too long
+    to quote whole.
+    """
+    names = list(delete_fields)
+    fields = manifest.schema.fields
+    unknown = [name for name in names if name not in fields]
+    if unknown:
+        optional = [name for name, spec in fields.items() if not spec.required]
+        raise collections.CollectionError(
+            "INVALID_RECORD_CHANGES",
+            f"delete_fields names fields the collection does not declare: {collections.listed_within(unknown)}",
+            {**_quotable_field(unknown[0]),
+             "remediation": "Name only declared optional fields: " + collections.listed_within(optional)})
+    if required := [name for name in names if fields[name].required]:
+        raise collections.CollectionError(
+            "INVALID_RECORD_CHANGES",
+            f"delete_fields names required fields: {collections.listed_within(required)}",
+            {"field": required[0],
+             "remediation": f"A required field cannot be deleted: make {required[0]} optional with a revise first,"
+                            " then delete it."})
+
+
+def _quotable_field(name: str) -> dict[str, str]:
+    """`{"field": name}`, or nothing when `name` is past the listing budget a refusal echoes."""
+    return {"field": name} if len(name.encode("utf-8")) <= collections.LISTED_BUDGET else {}
+
+
 def _refuse_store_only_features(manifest: collections.CollectionManifest) -> None:
     """A file collection is one view per row; summary rows, row references and a class floor live only in a store collection."""
     if (refusal := store_only_refusal(manifest)) is not None:
@@ -5949,6 +5981,19 @@ def _apply_held_overrides(
         else:
             merged[name] = value
     return merged
+
+
+def resumed_update_fields(
+    held_changes: Mapping[str, Any], held_deletions: Iterable[str],
+    changes: Mapping[str, Any], delete_fields: Iterable[str],
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """The changes and deletions of a resumed update, where the call's own names win over the held candidate's.
+
+    A field that the call deletes loses the held value, and a field that the call sets is no longer deleted.
+    """
+    own = tuple(delete_fields)
+    merged = _apply_held_overrides({name: value for name, value in held_changes.items() if name not in own}, changes)
+    return merged, own or tuple(name for name in held_deletions if name not in merged)
 
 
 def _held_mapping(candidate: Mapping[str, Any], name: str) -> dict[str, Any]:

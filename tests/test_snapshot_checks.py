@@ -134,6 +134,54 @@ def test_a_save_in_flight_that_adds_the_field_lets_a_save_that_uses_it_queue(
     assert receipt["state"] == "queued"
 
 
+@pytest.mark.parametrize(("changes", "deleted", "field"), [
+    pytest.param({"count": 3}, ["colour"], "colour", id="an undeclared name beside a change"),
+    pytest.param({}, ["colour"], "colour", id="an undeclared name alone"),
+    pytest.param({}, ["title"], "title", id="a required name alone"),
+    pytest.param({"count": 3}, ["title"], "title", id="a required name beside a change"),
+])
+def test_a_deletion_the_commit_refuses_is_refused_at_once_beside_a_save_in_flight(
+        service, monkeypatch, changes, deleted, field):
+    """Defect: a delete_fields name that the collection does not declare, or that it requires, queued
+    behind a busy store and failed only at its replay, with or without a change beside it."""
+    root = service.root
+    (row,) = call(root, "record_memory", action="query", collection=CID)["rows"]
+    call_arguments = {"action": "update", "collection": CID, "item_id": row["id"], "changes": changes or None,
+                      "delete_fields": deleted, "why": "remove a column"}
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                why="record another row"):
+            with pytest.raises(OpError) as busy:
+                _busy_save(root, "record_memory", **call_arguments)
+            assert _queued(root) == []
+    finally:
+        write_intake.stop(root)
+    with pytest.raises(OpError) as committed:
+        _busy_save(root, "record_memory", **call_arguments)
+
+    assert busy.value.kept is not None
+    assert busy.value.details["field"] == field
+    assert (busy.value.code, busy.value.message, busy.value.remediation) == (
+        committed.value.code, committed.value.message, committed.value.remediation)
+
+
+def test_a_deletion_of_a_declared_optional_field_queues_beside_a_save_in_flight(service, monkeypatch):
+    """The check refuses only what the declaration proves: a declared optional name still saves."""
+    root = service.root
+    (row,) = call(root, "record_memory", action="query", collection=CID)["rows"]
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                why="record another row"):
+            receipt = _busy_save(root, "record_memory", action="update", collection=CID, item_id=row["id"],
+                                 delete_fields=["count"], why="remove a column")
+    finally:
+        write_intake.stop(root)
+
+    assert receipt["state"] == "queued"
+
+
 @pytest.mark.parametrize("spelling", ["row id", "json text"])
 def test_an_edit_of_a_row_the_snapshot_lacks_is_refused_at_once_and_kept(
         service, monkeypatch, spelling):

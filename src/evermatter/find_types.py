@@ -1090,7 +1090,9 @@ class FindTimings:
         t0 = time.perf_counter()
         cpu = call_spans.cpu_started()
         try:
-            yield
+            # Covers its share of `command.body`; a stage's own uncovered time is not reported.
+            with call_spans.covering():
+                yield
         finally:
             t1 = time.perf_counter()
             ledger_fields = (

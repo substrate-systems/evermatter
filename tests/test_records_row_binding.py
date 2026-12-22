@@ -253,6 +253,60 @@ def test_a_held_edit_resumed_by_a_stale_id_is_refused_when_a_field_it_holds_move
     assert (after["title"], after["count"]) == ("Allowed", 7)
 
 
+def test_an_edit_by_a_stale_id_that_removes_a_field_is_refused_only_when_that_field_moved(store):
+    """A removed field is a written field: its removal must not take a value that another session wrote since."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _, first = _seen(store)
+        _update(store, first, changes={"count": 7})
+        with pytest.raises(OpError) as stale:
+            _update(store, first, delete_fields=["count"])
+        kept, second = _seen(store)
+        _update(store, second, changes={"title": "Renamed"})
+        applied = _update(store, second, delete_fields=["count"])
+        after, _ = _seen(store)
+
+    assert (stale.value.code, stale.value.details["moved_fields"]) == ("STALE_ITEM", ["count"])
+    assert kept["count"] == 7
+    assert applied["applied_to_current"]["named_id"] == second
+    assert (after["title"], after.get("count")) == ("Renamed", None)
+
+
+def test_an_edit_by_a_stale_id_is_refused_when_a_later_change_removed_the_field(store):
+    """A field that a later version removed moved, though that version holds no value of it."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _, named = _seen(store)
+        _update(store, named, delete_fields=["count"])
+        for arguments in ({"changes": {"count": 3}}, {"changes": {"title": "Renamed"}, "delete_fields": ["count"]}):
+            with pytest.raises(OpError) as stale:
+                _update(store, named, **arguments)
+            assert (stale.value.code, stale.value.details["moved_fields"]) == ("STALE_ITEM", ["count"])
+        after, _ = _seen(store)
+
+    assert (after["title"], after.get("count")) == ("Allowed", None)
+
+
+def test_a_held_removal_resumed_by_a_stale_id_is_refused_when_the_field_moved(store):
+    """The held candidate's removals are part of the merged edit, as its changes are."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _, named = _seen(store)
+        with pytest.raises(OpError) as invalid:
+            _update(store, named, changes={"title": 7.5}, delete_fields=["count"])
+        held = invalid.value.details["held"]["held_id"]
+        _update(store, named, changes={"count": 7})
+        with pytest.raises(OpError) as stale:
+            _update(store, named, changes={"title": "Renamed"}, held=held)
+        after, _ = _seen(store)
+
+    assert (stale.value.code, stale.value.details["moved_fields"]) == ("STALE_ITEM", ["count"])
+    assert (after["title"], after["count"]) == ("Allowed", 7)
+
+
 def test_a_past_dated_edit_by_a_stale_id_is_refused_when_a_later_change_wrote_the_field_at_a_past_time(store):
     """Defect: the check compared current values only, so a past value that another session recorded after the id was
     read was overwritten in the row's timeline, and a resend of the same edit was recorded twice."""

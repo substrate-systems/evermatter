@@ -1566,6 +1566,7 @@ def _timed_barrier(barrier, timeout: float):
                 "lexical.publication_wait",
                 (time.perf_counter() - started) * 1000.0,
                 {"timeout_ms": int(timeout * 1000), "acquired": acquired},
+                covers=True,
             )
             yield
     finally:
@@ -1574,6 +1575,7 @@ def _timed_barrier(barrier, timeout: float):
                 "lexical.publication_wait",
                 (time.perf_counter() - started) * 1000.0,
                 {"timeout_ms": int(timeout * 1000), "acquired": acquired},
+                covers=True,
             )
 # A watcher may land another large batch while a completed build is waiting for
 # the publication barrier. Catch that generation up outside the barrier, prove

@@ -512,11 +512,15 @@ Hosted clients usually cannot use local filesystem hooks or load the repo's
 Claude Code skill. To set one up:
 
 1. Connect Evermatter through the remote MCP or connector support the client offers.
-2. Paste the skills instruction below into the account-level or project-level custom instructions, then the learning instruction after it.
+2. Paste the skills instruction below into the account-level or project-level custom instructions, then the decision instruction where the field has room (ChatGPT's has none), then the learning instruction.
 3. If the client has no loaded Evermatter skill, add the instruction block above after them.
 
 ```text
 My Evermatter keeps skills: my written procedures for tasks I repeat, such as writing a message in my name, so that you do them my way. When Evermatter has listed a skill in this conversation whose description fits what I ask, on this turn or an earlier one, read it and follow it before you write anything I will see. If you cannot read it, tell me before you go on.
+```
+
+```text
+I record my decisions in Evermatter so that you do not have to ask me again. Before you ask me to choose, present a plan, move the work to a new phase or stop, recall what Evermatter holds on that decision. When one of my decisions settles a routine choice that can be undone, and I have not said I am reconsidering it, apply it and tell me which decision you applied and its date. When what you plan goes against one, tell me before you act. Always ask me about spending money, changing production systems, steps that cannot be undone and anything made public.
 ```
 
 ```text
