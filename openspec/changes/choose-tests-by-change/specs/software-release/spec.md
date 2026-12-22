@@ -34,7 +34,7 @@ The likely-tests job SHALL start no test after a fixed time limit that leaves th
 
 ### Requirement: CI keeps the measured test times
 
-A Full run on `main` SHALL publish the merged times of its test jobs as one artifact, also when a test failed. No commit SHALL carry a measured test time. No shard SHALL split its tests by recorded times. A reader SHALL take the times only from a run on `main` whose head repository is this one.
+A Full run on `main` SHALL publish the merged times of its test jobs as one artifact, also when a test failed. No commit SHALL add or refresh a measured test time. No shard of the tests under `tests/` SHALL split them by recorded times. A reader SHALL take the times only from a run on `main` whose head repository is this one.
 
 #### Scenario: The times cannot be fetched
 - **WHEN** a CI run finds no published times

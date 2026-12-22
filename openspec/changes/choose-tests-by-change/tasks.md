@@ -13,5 +13,5 @@
 
 ## 3. Test times from CI
 
-- [x] 3.1 Split the shards of every workflow by the number of tests, and publish the merged test times of each Full run on `main` as the artifact `test-times`
+- [x] 3.1 Split the shards of the tests under `tests/` by the number of tests, and publish the merged test times of each Full run on `main` as the artifact `test-times`
 - [ ] 3.2 After the first such artifact, make the CI jobs, `scripts/ci_change_scope.py` and `scripts/test_change.py` fetch it, make the publishing job merge into the previous artifact, delete `.test_durations.json`, and correct the scenarios in the `software-release` and `install-readiness` specs that name measured durations or the file

@@ -230,6 +230,8 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
 def test_no_shard_splits_by_recorded_times() -> None:
     """Shards that read different times would each skip tests that the other one skips too."""
     for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        if path.name == "cloud-cellctl.yml":
+            continue  # The live cluster suite has its own file, which no job writes.
         text = path.read_text(encoding="utf-8")
         assert ".test_durations.json" not in text.replace("cp .test_durations.json test-times.json", ""), path.name
         paths = set(re.findall(r"--durations-path=(\S+)", text))
@@ -244,6 +246,10 @@ def test_a_full_main_run_publishes_the_merged_times_of_every_test_job() -> None:
     measuring = {name for name, job in jobs.items() for step in job.get("steps", [])
                  if step.get("name") == "Upload refreshed test durations"}
     assert measuring and set(publish["needs"]) == {"scope", *measuring}
+    download = next(step for step in publish["steps"] if "download-artifact" in step.get("uses", ""))
+    uploads = [step["with"]["name"] for name in measuring for step in jobs[name]["steps"]
+               if step.get("name") == "Upload refreshed test durations"]
+    assert all(name.startswith(download["with"]["pattern"].removesuffix("*")) for name in uploads)
     # A failed shard must not stop the others' times, and only a run on main may publish.
     assert publish["if"] == (
         "${{ !cancelled() && needs.scope.outputs.full == 'true' && github.ref == 'refs/heads/main' }}")

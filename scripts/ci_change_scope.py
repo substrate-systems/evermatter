@@ -62,7 +62,7 @@ _HARNESS_MODULES = Path("tests/harness_modules.txt")
 #: The modules that guard a repository-wide invariant, which a change elsewhere can break.
 #: A pull request that is not docs-only runs them whatever else it changes.
 _GUARD_MODULES = Path("tests/pr_guard_modules.txt")
-#: The measured test time one changed-tests group may carry. `--dist loadfile`
+#: The recorded test time that sizes one changed-tests group; the jobs then split by the number of tests. `--dist loadfile`
 #: can run one module's share on a single worker, so this stays below the core
 #: job's `--session-timeout` (1400 s) with room for one 180 s test and new tests.
 #: The harness tier caps a worker at 1320 s, which holds while no single harness

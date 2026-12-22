@@ -55,7 +55,9 @@ It uses the shards' rerun flags and their fresh-process check. A pull request sh
 
 **Why.** The choice, the changed-test groups and every shard read recorded test times from a committed file. A measured time does not belong in a commit of this repository, so the file could not be refreshed. New tests then had no time, the job took them for cheap, and it ran into its session timeout with no broken test.
 
-**Shards read no times.** Every workflow splits its shards by the number of tests. A replay against the times of a Full run gave a shorter slowest shard this way than with the outdated file. Fresh times would split better still, but then all shards of a run need the same copy, also when one job runs again, and two different copies would lose tests without an error. No shard needs that risk to stay inside its session timeout.
+**Shards of the repository's suite read no times.** They split by the number of tests. A replay against the times of a Full run gave a shorter slowest shard this way than with the outdated file. Fresh times would split better still, but then all shards of a run need the same copy, also when one job runs again, and two different copies would lose tests without an error. No shard needs that risk to stay inside its session timeout.
+
+The live cluster suite (`cloud-cellctl.yml`) is not part of this. It has few and very long tests, and its own small file, `infra/cellctl/.test_durations.json`, which no job writes. Its shards read the same committed copy, so none can lose a test. An even split put two tests on one cluster that do not run together: the first leaves its admission bindings behind.
 
 **CI keeps the times.** A Full run on `main` merges the times of its test jobs and publishes them as one artifact, `test-times`. Three readers stay, and each decides alone, so a missing or different copy changes an estimate and never loses a test that must run:
 
