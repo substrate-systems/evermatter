@@ -1045,87 +1045,135 @@ jobs:
           # The conformance scoreboard's public half: fails if a matched case regresses or a governance diff appears.
           EVERMATTER_READ_ENGINE_BINARY="$PWD/.venv/bin/evermatter-read" PYTHONPATH=benchmarks .venv/bin/python -m read_conformance --compare benchmarks/read_conformance/baseline.json
 
-  # Counts what each core case does at the base and at the head (benchmarks/core_work/README.md). Neither this job nor
-  # `core-work` is in the required gate yet: the pull request that adds the rule to AGENTS.md puts both there.
+  # Counts what each core case does at the head, at the base and at the last release (benchmarks/core_work/README.md).
+  # A push to main counts only a release that no cache holds yet: every pull request can read main's caches. Neither
+  # this job nor `core-work` is in the required gate yet: the pull request that adds the rule to AGENTS.md puts both there.
   core-work-count:
     needs: scope
     name: core work count
-    if: needs.scope.outputs.core_work == 'true' || inputs.queue != ''
+    if: needs.scope.outputs.core_work == 'true' || inputs.queue != '' || github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    # A release that cannot be counted must not turn main red.
+    continue-on-error: ${{ github.event_name == 'push' }}
     outputs:
-      counted: ${{ steps.revisions.outputs.counted }}
+      counted: ${{ steps.revisions.outputs.heads }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with: *setup-uv-inputs
-      # The checker, the cases and the ceilings come from the base, so a pull request cannot change what judges it.
-      - name: Prepare the base revision
+      # The checker and the cases come from the base, so a pull request cannot change what judges it.
+      - name: Find the base and the last release
         id: revisions
         env:
+          GH_TOKEN: ${{ github.token }}
           QUEUE: ${{ inputs.queue }}
         run: |
           base=HEAD^1
+          if test "$GITHUB_EVENT_NAME" = push; then base=HEAD; fi
           if test -n "$QUEUE"; then git fetch --quiet --depth=1 origin main; base=FETCH_HEAD; fi
-          git worktree add --quiet --detach "$RUNNER_TEMP/base" "$base"
-          if ! test -f "$RUNNER_TEMP/base/benchmarks/core_work/ceilings.json"; then
+          base=$(git rev-parse "$base")
+          if ! git cat-file -e "$base:benchmarks/core_work/gate.py"; then
             echo "::notice::The base revision does not count core work yet, so this pull request, which introduces the check, is not counted."
             exit 0
           fi
-          uv sync --frozen --python 3.13 --project "$RUNNER_TEMP/base"
-          python="$RUNNER_TEMP/base/.venv/bin/python"
-          if ! cmp -s uv.lock "$RUNNER_TEMP/base/uv.lock" || ! cmp -s pyproject.toml "$RUNNER_TEMP/base/pyproject.toml"; then
-            uv sync --frozen --python 3.13
-            python="$PWD/.venv/bin/python"
-          fi
-          echo "head_python=$python" >> "$GITHUB_OUTPUT"
-          echo "counted=true" >> "$GITHUB_OUTPUT"
-      - name: Build the engine of both revisions
-        id: engines
-        if: steps.revisions.outputs.counted == 'true' && needs.scope.outputs.native == 'true'
-        timeout-minutes: 12
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          git fetch --quiet --depth=1 origin "refs/tags/$tag"
+          release=$(git rev-parse 'FETCH_HEAD^{commit}')
+          counter=$(git rev-parse "$base:benchmarks/core_work" "$base:benchmarks/read_conformance" | sha256sum | cut -c1-16)
+          {
+            echo "base=$base"
+            echo "tag=$tag"
+            echo "release=$release"
+            echo "key=core-work-$release-$counter"
+            if test "$GITHUB_EVENT_NAME" != push; then echo "heads=true"; fi
+          } >> "$GITHUB_OUTPUT"
+      # The counts of a release never change, so they are counted once. They are in no log and in no artifact.
+      - name: Restore the counts of the last release
+        id: kept
+        if: steps.revisions.outputs.base
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/core-work-release.json
+          key: ${{ steps.revisions.outputs.key }}
+      - name: Install uv
+        if: steps.revisions.outputs.heads || (steps.revisions.outputs.base && steps.kept.outputs.cache-hit != 'true')
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
+      - name: Install Valgrind
+        if: steps.revisions.outputs.base && (steps.kept.outputs.cache-hit != 'true' || (steps.revisions.outputs.heads && needs.scope.outputs.native == 'true'))
+        timeout-minutes: 9
+        run: bash scripts/ci-apt-install.sh valgrind
+      - name: Prepare each revision
+        id: arms
+        if: steps.revisions.outputs.heads || (steps.revisions.outputs.base && steps.kept.outputs.cache-hit != 'true')
+        env:
+          BASE: ${{ steps.revisions.outputs.base }}
+          RELEASE: ${{ steps.revisions.outputs.release }}
+          HEADS: ${{ steps.revisions.outputs.heads }}
+          KEPT: ${{ steps.kept.outputs.cache-hit }}
+          NATIVE: ${{ needs.scope.outputs.native }}
         run: |
-          bash scripts/ci-apt-install.sh valgrind
+          git worktree add --quiet --detach "$RUNNER_TEMP/base" "$BASE"
+          uv sync --frozen --python 3.13 --project "$RUNNER_TEMP/base"
+          arms="" engines=""
+          if test -n "$HEADS"; then
+            ln -s "$PWD" "$RUNNER_TEMP/head"
+            arms="base head"
+            if test "$NATIVE" = true; then engines="base head"; fi
+          fi
+          if test "$KEPT" != true; then
+            git worktree add --quiet --detach "$RUNNER_TEMP/release" "$RELEASE"
+            arms="$arms release"
+            engines="$engines release"
+          fi
           options=""
-          for arm in base head; do
-            root=$PWD
-            if test "$arm" = base; then root="$RUNNER_TEMP/base"; fi
+          for arm in $arms; do
+            root="$RUNNER_TEMP/$arm" python="$RUNNER_TEMP/base/.venv/bin/python"
+            if ! cmp -s "$root/uv.lock" "$RUNNER_TEMP/base/uv.lock" || ! cmp -s "$root/pyproject.toml" "$RUNNER_TEMP/base/pyproject.toml"; then
+              uv sync --frozen --python 3.13 --project "$root"
+              python="$root/.venv/bin/python"
+            fi
+            options="$options --$arm $root --$arm-python $python"
+          done
+          for arm in $engines; do
+            root="$RUNNER_TEMP/$arm"
             test -f "$root/native/read-engine/Cargo.toml" || continue
             cargo build --release --locked --manifest-path "$root/native/read-engine/Cargo.toml" --target-dir "$RUNNER_TEMP/target-$arm"
             options="$options --$arm-engine $RUNNER_TEMP/target-$arm/release/evermatter-read"
           done
           echo "options=$options" >> "$GITHUB_OUTPUT"
       - name: Count the work of each core case
-        if: steps.revisions.outputs.counted == 'true'
+        if: steps.arms.outputs.options
         env:
           PYTHONPATH: ${{ runner.temp }}/base/benchmarks
-          BASE_OPTION: ${{ inputs.queue == '' && format('--base {0}/base', runner.temp) || '' }}
-          ENGINES: ${{ steps.engines.outputs.options }}
-          HEAD_PYTHON: ${{ steps.revisions.outputs.head_python }}
+          OPTIONS: ${{ steps.arms.outputs.options }}
+          HEADS: ${{ steps.revisions.outputs.heads }}
+          TAG: ${{ steps.revisions.outputs.tag }}
         run: |
+          how=(release)
+          if test -n "$HEADS"; then how=(count --release-name "$TAG" --report "$RUNNER_TEMP/core-work.json"); fi
           # The vault builds wait on synced writes, so they run in memory.
-          # shellcheck disable=SC2086 # both options are lists of words
-          "$RUNNER_TEMP/base/.venv/bin/python" -m core_work.gate count $BASE_OPTION --head "$PWD" --head-python "$HEAD_PYTHON" \
-            $ENGINES --work /dev/shm/core-work --report "$RUNNER_TEMP/core-work.json"
+          # shellcheck disable=SC2086 # the options are a list of words
+          "$RUNNER_TEMP/base/.venv/bin/python" -m core_work.gate "${how[@]}" $OPTIONS \
+            --release-counts "$RUNNER_TEMP/core-work-release.json" --work /dev/shm/core-work
+      # The report holds ratios and no counts.
       - uses: actions/upload-artifact@v4
-        if: steps.revisions.outputs.counted == 'true'
+        if: steps.revisions.outputs.heads
         with:
           name: core-work-${{ github.run_attempt }}
           path: ${{ runner.temp }}/core-work.json
           retention-days: 14
       # The product's own error stands in these logs, above the last lines that the failed step prints.
       - uses: actions/upload-artifact@v4
-        if: ${{ failure() && steps.revisions.outputs.counted == 'true' }}
+        if: ${{ failure() && steps.arms.outputs.options }}
         with:
           name: core-work-logs-${{ github.run_attempt }}
-          path: /dev/shm/core-work/*.log
+          path: /dev/shm/core-work/**/*.log
           retention-days: 14
 
-  # Judges the counts by the pull request body as it is now. After an edit of the body, run only this job again.
+  # Judges the report by the pull request body as it is now. After an edit of the body, run only this job again.
   core-work:
     needs: core-work-count
     name: core work
@@ -1142,24 +1190,26 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: core-work-[0-9]*
-          path: ${{ runner.temp }}/counts
-      - name: Judge the counts
+          path: ${{ runner.temp }}/reports
+      - name: Judge the report
         env:
           GH_TOKEN: ${{ github.token }}
           QUEUE: ${{ inputs.queue }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: |
+          base=HEAD^1 how=()
+          members=$PULL_REQUEST
           if test -n "$QUEUE"; then
             git fetch --quiet --depth=1 origin main
-            git worktree add --quiet --detach "$RUNNER_TEMP/base" FETCH_HEAD
-            how=(--queue)
-          else
-            git worktree add --quiet --detach "$RUNNER_TEMP/base" HEAD^1
-            gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
-            how=(--body-file "$RUNNER_TEMP/body.md")
+            base=FETCH_HEAD how=(--queue)
+            members=$(grep -oE '[0-9]+@' <<< "$QUEUE" | tr -d @)  # the queue names each pull request as number@head
           fi
-          report=$(find "$RUNNER_TEMP/counts" -name core-work.json | sort -V | tail -1)  # of the newest attempt
-          PYTHONPATH="$RUNNER_TEMP/base/benchmarks" python3 -m core_work.gate judge --report "$report" "${how[@]}"
+          git worktree add --quiet --detach "$RUNNER_TEMP/base" "$base"
+          for member in $members; do
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$member" --jq '.body // ""'
+          done > "$RUNNER_TEMP/bodies.md"
+          report=$(find "$RUNNER_TEMP/reports" -name core-work.json | sort -V | tail -1)  # of the newest attempt
+          PYTHONPATH="$RUNNER_TEMP/base/benchmarks" python3 -m core_work.gate judge --report "$report" --body-file "$RUNNER_TEMP/bodies.md" "${how[@]}"
 
   capabilities:
     needs: scope

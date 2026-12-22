@@ -20,26 +20,34 @@ The conformance scoreboard has public cases for page read, records query, recall
 
 ## Decisions
 
-### D1. A pull request is compared with its base in one job
+### D1. A pull request is compared with its base and with the last release in one job
 
-The job runs each core case at the base revision and at the head, on the same runner, on two vaults. One vault is four times the size of the other. Background passes are off.
+The job runs each core case at the base revision and at the head, on the same runner, on two vaults. One vault is four times the size of the other. Background passes are off. It also has the counts of the last release.
 
 | Result at the head | Effect |
 |---|---|
 | Up to 2% more work than the base | passes |
-| 2% to 10% more, and under the ceiling | passes when the pull request body states the reason |
-| More than 10%, or over the case's ceiling | fails without the owner's approval |
-| Growth between the vaults over the case's bound | fails |
+| 2% to 10% more | passes when the pull request body states the reason |
+| More than 10% more | fails without the owner's approval |
+| More than 20% more work than the last release, when the head adds more than 1% to its base | fails without the owner's approval |
+| More than 5% more work on the larger vault, and 5% more than on the smaller one | fails without the owner's approval |
+| A new walk of a whole table | fails without the owner's approval |
 | A case whose repeated counts differ by more than 0.5% at the head, and not at the base | fails |
-| A case that the head removes | fails |
+| A case that the head removes, or that its engine no longer serves | fails without the owner's approval |
 
-- **Trusted parts.** The checker, the cases and the ceilings come from the base revision, as in `user-note.yml`. A pull request can add a case, and the job then runs it from the head.
-- **Ceilings.** A ceiling is the count at the time the case is armed, plus 10%. It stops many small rises from adding up. The piece that finishes a command sets its ceilings again.
-- **The owner's approval.** The pull request body names the case, the new ceiling and the date of the approval. An agent can write that line, so this is a rule and not a lock. The independent review checks the approval itself. An approval step on the hosting service is no stronger, because an agent can hold the owner's login there. A signature from a key that only the owner can touch replaces the line if the rule is ever broken.
-- **Merge queue.** A queue run holds several pull requests and has no body. It checks the ceilings and the growth bounds only.
+- **No stored count.** The job counts every revision that it compares, so no file holds a count and none goes stale. A pull request cannot raise a limit, because there is none to raise. The log, the report and each failure name the case and the ratio, and never the count.
+- **The last release.** This comparison stops many small rises from adding up. Its limit is wider than the first, because the release has its own vaults and often its own runner. The 1% keeps the check from blaming a pull request for work that an earlier one brought with approval. Two releases can follow each other within hours, so a creep that is slower than that passes, and D3 has to find it.
+- **Counting the release once.** The counts of a release do not change. The CI cache keeps them under the release's commit and the checker's version. A push to `main` fills the cache, because every pull request can read a cache of `main`. A pull request counts the release itself only when the cache is still empty.
+- **A release that the checker cannot count.** The job warns and compares with the base only. A pull request cannot repair a release. This holds for each release from before the read engine's client, which the checker needs.
+- **Trusted parts.** The checker and the cases come from the base revision, as in `user-note.yml`. A pull request can add a case, and the job then runs it from the head. The module that asks the engine comes from the revision whose engine it asks, because the request changes together with the engine.
+- **The engine.** The engine declines page reads on a flat vault for now. So its cases also run on a nested store vault with the same pages and rows, which it serves for page reads and for records. When it serves page reads on the flat vaults too, the nested vault can go. The verdict names each kind of case that the engine does not serve.
+- **The owner's approval.** The pull request body names the case, the most work that the owner allows as a ratio, and the date of the approval. The ratio bounds the head against its base and against the last release. An agent can write that line, so this is a rule and not a lock. The independent review checks the approval itself. An approval step on the hosting service is no stronger, because an agent can hold the owner's login there. A signature from a key that only the owner can touch replaces the line if the rule is ever broken.
+- **Merge queue.** A queue run compares the whole batch with `main` and with the last release, and reads the approvals from the body of each member. It asks for no reason, because each member stated its own.
 - **Missing cases.** The scope table of `move-the-evermatter-core-to-rust` lists the sub-second commands. The job lists each one without a case. That list can only get shorter, and a command needs its cases before it moves to the core.
 
-A wrong failure costs the author of a pull request a sentence, or the owner a decision above 10%.
+A wrong failure costs the author of a pull request a sentence, or the owner a decision.
+
+Alternative rejected: **a ceiling for each case in a file.** The file publishes counts from a real run. Someone must raise it for each approved rise and lower it for each gain, and a ceiling that nobody lowers lets a gain disappear unnoticed.
 
 ### D2. The count must see SQL and native code
 

@@ -9,15 +9,15 @@ Keep each sub-second command under its latency bar: bound its work in every pull
 ### Requirement: A pull request cannot add much work unnoticed
 
 A check SHALL count the work of each core case at the base and at the head of a pull request, on two vault sizes. The count SHALL include work inside SQLite. The check SHALL fail in each of these cases:
-- a count exceeds the case's ceiling, or rises by more than 10%;
-- growth between the sizes exceeds the case's bound;
-- a count rises above the tolerance, and the pull request states no reason;
+- the work rises by more than 10% over the base, or a query starts to walk a whole table;
+- the work grows more with the vault than it does at the base;
+- the work rises above the tolerance, and the pull request states no reason;
 - the pull request removes a case.
 
 #### Scenario: A pass starts to walk the whole vault
 
 - **WHEN** a pull request makes a core read visit every page
-- **THEN** the check fails, and names the case and the counts
+- **THEN** the check fails, and names the case and how many times the work of the base it does
 
 #### Scenario: A lookup becomes a full scan
 
@@ -34,23 +34,60 @@ A check SHALL count the work of each core case at the base and at the head of a 
 - **WHEN** a case gives one count at the base and different counts at the head
 - **THEN** the check fails
 
+### Requirement: The engine's own work counts
+
+The check SHALL count the work of the engine for each case that the engine serves, for page reads and for records. It SHALL fail a pull request whose engine no longer serves a case that the base's engine serves. It SHALL name each kind of case that the engine does not serve.
+
+#### Scenario: The engine gets slower
+
+- **WHEN** a pull request makes the engine do 15% more work for a page that it serves, and Python does the same as before
+- **THEN** the check fails, and names the engine's case
+
+### Requirement: Many small rises do not add up
+
+The check SHALL also compare the head with the last release, with a wider limit of 20%. It SHALL fail a pull request that adds work to a case above that limit. It SHALL NOT fail a pull request that adds no work to such a case. When the last release cannot be counted, the check SHALL say so.
+
+#### Scenario: A slow creep
+
+- **WHEN** each of several pull requests since the last release added a little work to a case, and the next one takes the case above the wider limit
+- **THEN** the check fails that pull request, and names the case, the release and the ratio
+
+#### Scenario: A pull request after an approved rise
+
+- **WHEN** the owner approved a rise of 30% that is on `main` and in no release, and another pull request leaves the case as it is
+- **THEN** the check passes
+
+### Requirement: No count is stored or published
+
+The check SHALL count each revision that it compares. The repository SHALL hold no count and no limit for a single case. The public log, the report and each failure SHALL give ratios only. The counts of the last release MAY stay in the CI cache under the release's commit.
+
+#### Scenario: A case fails
+
+- **WHEN** a case does more work than its limit allows
+- **THEN** the public log names the case and the ratio, and holds no count
+
 ### Requirement: A pull request cannot weaken its own check
 
-The checker, the existing cases and the ceilings SHALL come from the base revision.
+The checker and the existing cases SHALL come from the base revision.
 
 #### Scenario: A pull request edits the checker
 
 - **WHEN** a pull request changes the checker so that every case passes
 - **THEN** the base revision's checker still judges that pull request
 
-### Requirement: Only the owner raises a ceiling
+### Requirement: Only the owner allows a slower case
 
-The check SHALL fail a pull request that raises a ceiling, loosens a growth bound or adds more than 10% work, unless the pull request names the owner's approval. The independent review MUST confirm that approval.
+A case SHALL do more work than its limits allow only when the pull request names the owner's approval: the case, the ratio that the owner allows, and the date. The ratio SHALL bound the head against its base and against the last release. The independent review MUST confirm that approval.
 
-#### Scenario: A pull request raises a ceiling and only explains it
+#### Scenario: A pull request only explains a large rise
 
-- **WHEN** a pull request raises a ceiling and states a reason, and names no approval
-- **THEN** the check fails, and names the case, the old value and the new one
+- **WHEN** a pull request adds 12% work to a case and states a reason, and names no approval
+- **THEN** the check fails, and gives the line to add after the owner's approval
+
+#### Scenario: A case does more than the owner allowed
+
+- **WHEN** the approval allows 1.25 times the work, and the case does 1.30 times
+- **THEN** the check fails, and names both ratios
 
 ### Requirement: A core command without a case is visible
 

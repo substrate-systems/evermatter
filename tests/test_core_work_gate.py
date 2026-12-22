@@ -16,54 +16,62 @@ from core_work import gate, judge
 REPOSITORY = Path(__file__).resolve().parent.parent
 TODAY = date(2026, 1, 31)
 CASE = "read-title"
+ENGINE_CASE = f"{CASE}{judge.ENGINE}-nested"
 
 
 def _row(count: int | None, scans: dict[str, dict[str, int]] | None = None) -> dict[str, Any]:
-    return {"count": count, "counts": [count] * 5 if count else [100, 140, 190], "scans": scans or {}, "command": "read_memory", "tool": "read_page"}
+    return {"op": "read", "count": count, "counts": [count] * 5 if count else [31000, 40300, 52700], "scans": scans or {},
+            "command": "read_memory", "tool": "read_page"}
 
 
-def _case(count: int) -> dict[str, dict[str, Any]]:
-    return {size: _row(count) for size in judge.SIZES}
+def _case(small: int | None, large: int | None, scans: dict[str, dict[str, int]] | None = None) -> dict[str, dict[str, Any]]:
+    return {"small": _row(small, scans), "large": _row(large, scans)}
 
 
-def _report(base: Any = (1000, 1000), head: Any = (1000, 1000), *, limits: dict[str, Any] | None = None,
-            head_limits: dict[str, Any] | None = None, scans: dict[str, dict[str, int]] | None = None, **changes: Any) -> dict[str, Any]:
-    old = {CASE: limits or {"small": 1100, "large": 1100, "growth": 1.05}}
-    return {
-        "base": {CASE: dict(zip(judge.SIZES, map(_row, base), strict=True))},
-        "head": {CASE: {size: _row(count, scans) for size, count in zip(judge.SIZES, head, strict=True)}},
-        "ceilings": {"base": old, "head": {CASE: head_limits} if head_limits else old},
-        "removed": [], "missing": {"base": ["create_note"], "head": ["create_note"]}, "unplanned": {}, **changes,
-    }
+ONE = (31000, 31000)
 
 
-def _failures(report: dict[str, Any], body: str | None = "") -> list[str]:
-    return judge.judge(report, body, TODAY).failures
+def _report(base: Any = ONE, head: Any = ONE, release: Any = ONE, *, case: str = CASE, scans: dict[str, dict[str, int]] | None = None,
+            **changes: Any) -> dict[str, Any]:
+    """A report as the gate writes it, from the counts of one case. None for an arm is a case that the arm does not have."""
+    arms = [{case: _case(*counts)} if counts else {} for counts in (base, None, release)]
+    arms[1] = {case: _case(*head, scans)} if head else {}
+    return {"release": "v1.2.3", "cases": judge.compare(*arms), "removed": [], "unserved": [], "unplanned": {},
+            "missing": {"base": ["create_note"], "head": ["create_note"]}, **changes}
 
 
-RAISED = {"small": 1400, "large": 1400, "growth": 1.05}
-APPROVED = f"Core work approval: {CASE} 1400 2026-01-30"
+def _failures(report: dict[str, Any], body: str = "", queue: bool = False) -> list[str]:
+    return judge.judge(report, body, TODAY, queue).failures
+
+
+REASON = "Core work: the reply now lists its links"
+
+
+def _approval(allowed: str, case: str = CASE, day: str = "2026-01-30") -> str:
+    return f"Core work approval: {case} {allowed} {day}"
 
 
 @pytest.mark.parametrize(
     ("report", "body", "said"),
     [
-        (_report(head=(1050, 1050)), "Some prose.", "Core work: <reason>"),
-        (_report(limits=RAISED, head=(1120, 1120)), "Core work: the reply now lists its links", "12.0% more work"),
-        (_report(base=(1090, 1090), head=(1105, 1105)), "Core work: a small and reasoned rise", "over its ceiling of 1100"),
-        (_report(head=(1000, 1080)), "Core work: the reply now lists its links", "grows 1.08 times"),
-        (_report(head=(1000, None)), "", "does not repeat on the large vault (100, 140, 190)"),
+        (_report(head=(32550, 32550)), "Some prose.", "5.0% more work than the base on the large vault. Do less work, or state why"),
+        (_report(head=(34720, 34720)), REASON, "1.12 times the base's work on the small vault"),
+        (_report(base=(36800, 36800), head=(37300, 37300)), REASON, "1.20 times the work of v1.2.3, the last release"),
+        (_report(head=(31000, 33480)), REASON, "grows 1.08 times from the small vault to the large one, and 1.00 times at the base"),
+        (_report(head=(31000, None)), "", "do not repeat on the large vault (the highest is 1.70 times the lowest)"),
         (_report(scans={"store.sqlite:pages": {"rows": 2014, "walks": 1}}), "", "walks the whole table store.sqlite:pages"),
-        (_report(head_limits=RAISED), "Core work: the ceiling was too tight", "loosens its limits (small 1100 -> 1400"),
-        (_report(head_limits={"small": 1100, "large": 1100, "growth": 3.0}), "", "growth 1.05 -> 3.0"),
-        (_report(head=(1300, 1300), head_limits=RAISED), f"Core work approval: {CASE} 1500 2026-01-30", "names the ceiling 1500"),
-        (_report(head=(1300, 1300), head_limits=RAISED), f"Core work approval: {CASE} 1400 2026-02-30", "loosens its limits"),
+        (_report(head=(40300, 40300)), REASON, f"`Core work approval: {CASE} 1.35x <date>`"),
+        (_report(head=(40300, 40300)), _approval("1.25x"), "allows 1.25 times"),
+        (_report(base=(36000, 36000), head=(40300, 40300)), _approval("1.15x"), "allows 1.15 times"),
+        (_report(head=(40300, 40300)), _approval("1.35x", day="2026-02-30"), "1.30 times the base's work"),
         (_report(removed=["read-alias"]), "", "read-alias: this pull request removes the case"),
+        (_report(case=ENGINE_CASE, head=(35650, 35650)), REASON, f"{ENGINE_CASE}: 1.15 times the base's work"),
+        (_report(case=ENGINE_CASE, head=None), REASON, "the engine no longer serves this case on the large and the small vault"),
         (_report(missing={"base": [], "head": ["pin_memory"]}), "", "pin_memory: a new sub-second command has no case"),
     ],
-    ids=["unexplained rise", "reason for a loud rise", "slow creep over the ceiling", "growth", "timed poll", "lost index",
-         "raised ceiling, only explained", "loosened growth bound", "approval of another number", "approval on no real date",
-         "removed case", "new command without a case"],
+    ids=["unexplained rise", "loud rise with a reason only", "slow creep since the release", "growth with the vault", "timed poll",
+         "lost index", "the line to ask for", "more than the owner allowed", "allowed over the base, and not over the release",
+         "approval on no real date", "removed case", "slower engine", "engine that stops serving", "new command without a case"],
 )
 def test_a_pull_request_that_adds_work_or_weakens_the_check_fails_by_name(report: dict[str, Any], body: str, said: str) -> None:
     failures = _failures(report, body)
@@ -73,54 +81,106 @@ def test_a_pull_request_that_adds_work_or_weakens_the_check_fails_by_name(report
 @pytest.mark.parametrize(
     ("report", "body"),
     [
-        (_report(head=(1019, 1019)), ""),
-        (_report(head=(1050, 1050)), "Core work: the reply now lists its links"),
-        (_report(head=(1300, 1300), head_limits=RAISED), APPROVED),
+        (_report(head=(31600, 31600)), ""),
+        (_report(head=(32550, 32550)), REASON),
+        (_report(head=(40300, 40300)), _approval("1.35x")),
+        (_report(case=ENGINE_CASE, head=(40300, 40300)), _approval("1.35x", ENGINE_CASE)),
+        (_report(base=(40300, 40300), head=(40450, 40300)), ""),
         (_report(scans={"store.sqlite:schema_version": {"rows": 1, "walks": 1}}), ""),
-        (_report(base=(None, 1000), head=(None, 1000)), ""),
+        (_report(base=(33700, 31000), head=(31000, 31000)), ""),
+        (_report(base=(None, 31000), head=(None, 31000)), ""),
+        (_report(base=None, release=None), ""),
         (_report(removed=["read-alias"]), "Core work approval: read-alias removed 2026-01-30"),
+        (_report(case=ENGINE_CASE, head=None), _approval("removed", ENGINE_CASE)),
     ],
-    ids=["one more call", "reasoned rise", "approved ceiling", "look at a one-row table", "unsteady at the base too", "approved removal"],
+    ids=["one more call", "reasoned rise", "approved rise", "approved rise of the engine", "after an approved rise merged",
+         "look at a one-row table", "noise on the small vault of the base", "unsteady at the base too", "new case", "approved removal", "approved return to Python"],
 )
 def test_a_pull_request_that_stays_within_the_rules_is_not_held_up(report: dict[str, Any], body: str) -> None:
     assert _failures(report, body) == []
 
 
-def test_a_queue_run_has_no_body_and_holds_only_the_limits_at_its_head() -> None:
-    """An approved raise must not fail again in the queue, and three small rises together must still meet the ceiling."""
-    report = {**_report(head=(1300, 1300), head_limits=RAISED), "base": {}}
-    assert _failures(report, None) == []
-    assert any("over its ceiling" in failure for failure in _failures({**_report(head=(1200, 1200)), "base": {}}, None))
+def test_a_queue_run_asks_for_no_reason_and_still_meets_the_limits() -> None:
+    """Three small rises were each stated in their own pull request, and together they must still not pass as one loud rise."""
+    assert _failures(_report(head=(32550, 32550)), "", queue=True) == []
+    assert _failures(_report(head=(35650, 35650)), f"{REASON}\n\n{REASON}", queue=True)
+    assert _failures(_report(head=(40300, 40300)), f"Some prose.\n\n{_approval('1.35x')}", queue=True) == []
 
 
-@pytest.mark.parametrize(("later", "rounds", "fails"), [([1200, 1001], 2, False), ([1200, 1190, 1200, 1000], gate.RECOUNTS, True)],
+def test_the_public_part_of_a_run_holds_no_count() -> None:
+    """The report is an artifact and the verdict is a log, and both are public."""
+    counts = {"31000", "31800", "36900", "40300", "52700"}
+    for report in (_report((31800, 31000), (36900, 40300)), _report(head=(None, 40300)), _report(base=(None, 31000))):
+        verdict = judge.judge(report, _approval("1.10x"), TODAY)
+        said = json.dumps([report, verdict.failures, verdict.notes])
+        assert not [count for count in counts if count in said], said
+
+
+class _Counting:
+    """Stands in for the product: `counts` gives the next head count of the case, among cases that never move."""
+
+    counts: Any = None
+    trusted: dict[str, dict[str, Any]] = {CASE: {"op": "read"}}
+    unplanned: dict[str, str] = {}
+    settle = gate.Counting.settle
+    start = staticmethod(lambda arm: None)
+
+    def __init__(self, home: Path, arms: list[gate.Arm], work: Path) -> None:
+        self.arms = arms
+
+    def everywhere(self, only: frozenset[str] | None = None) -> dict[str, Any]:
+        others = {} if only else {f"other-{number}": _case(*ONE) for number in range(3)}
+        return {arm.name: {CASE: _case(*[next(self.counts)] * 2) if arm.name != "base" else _case(*ONE), **others} for arm in self.arms}
+
+
+@pytest.fixture
+def counting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> type[_Counting]:
+    (tmp_path / gate.CASES).parent.mkdir(parents=True)
+    (tmp_path / gate.CASES).write_text(json.dumps({"id": CASE}), encoding="utf-8")
+    monkeypatch.setattr(gate, "Counting", _Counting)
+    monkeypatch.setattr(gate, "missing", lambda *_: [])
+    return _Counting
+
+
+def _arm(name: str, root: Path) -> gate.Arm:
+    return gate.Arm(name, root, Path(sys.executable), None)
+
+
+@pytest.mark.parametrize(("later", "rounds", "fails"), [([37200, 31040], 2, False), ([37200, 36900, 37200, 31000], gate.RECOUNTS, True)],
                          ids=["an accident", "a real rise"])
 def test_a_doubtful_case_is_counted_again_until_it_clears_or_the_recounts_end(
-        later: list[int], rounds: int, fails: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        later: list[int], rounds: int, fails: bool, counting: type[_Counting], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The product's caches move a count between two processes of one revision, so one recount can repeat the accident."""
-    counts = iter([1200, *later])
-
-    class Counting:
-        trusted, cases, unplanned = {CASE: {}}, {"head": {CASE: {}}}, {}
-
-        def __init__(self, *_: Any) -> None: ...
-
-        def everywhere(self, only: frozenset[str] | None = None) -> dict[str, Any]:
-            others = {} if only else {f"other-{number}": _case(1000) for number in range(3)}
-            return {"base": {CASE: _case(1000), **others}, "head": {CASE: _case(next(counts)), **others}}
-
-    monkeypatch.setattr(gate, "Counting", Counting)
-    monkeypatch.setattr(gate, "missing", lambda *_: [])
-    report = gate.count(tmp_path, [gate.Arm(name, tmp_path, tmp_path, None) for name in ("base", "head")], tmp_path)
+    monkeypatch.setattr(counting, "counts", iter([37200, *later]))
+    report = gate.count(tmp_path, _arm("base", tmp_path), _arm("head", tmp_path), {}, "v1.2.3", tmp_path)
     assert report["counted_again"] == [[CASE]] * rounds
     assert bool(_failures(report)) is fails
 
 
+def test_the_release_is_counted_once_and_a_release_that_cannot_be_counted_is_said(
+        counting: type[_Counting], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Counting it in every run would double the job. A pull request cannot repair a release, and must hear that nothing compared it."""
+    monkeypatch.setattr(counting, "counts", iter([31000]))
+    kept, arm = tmp_path / "kept.json", _arm("release", tmp_path)
+    first = gate.release_counts(tmp_path, arm, kept, tmp_path)
+    assert first[CASE] == {"small": {"count": 31000}, "large": {"count": 31000}}
+    assert gate.release_counts(tmp_path, arm, kept, tmp_path) == first
+
+    def fails(*_: Any) -> None:
+        raise gate.GateError("no such module")
+
+    monkeypatch.setattr(counting, "everywhere", fails)
+    assert gate.release_counts(tmp_path, arm, tmp_path / "none.json", tmp_path) == {}
+    assert not (tmp_path / "none.json").exists()
+    assert "could not be counted" in capsys.readouterr().out
+    assert any("nothing compared the head with it" in note for note in judge.judge({**_report(), "release": None}, "", TODAY).notes)
+
+
 def test_a_base_without_a_settled_count_is_counted_again_and_never_passes_in_silence() -> None:
     """The comparison with the base falls away for such a case, so more work could pass unseen."""
-    report = _report(base=(1000, None), head=(1000, 1040))
-    assert judge.doubtful(report) == [CASE]
-    verdict = judge.judge(report, "", TODAY)
+    base, head = {CASE: _case(31000, None)}, {CASE: _case(31000, 32300)}
+    assert judge.doubtful(base, head, {}) == [CASE]
+    verdict = judge.judge(_report(base=(31000, None), head=(31000, 32300)), "", TODAY)
     assert not verdict.failures
     assert any("no settled count on the large vault" in note for note in verdict.notes)
 
@@ -128,7 +188,7 @@ def test_a_base_without_a_settled_count_is_counted_again_and_never_passes_in_sil
 @pytest.mark.reads_repository_docs
 def test_the_list_of_commands_without_a_case_comes_from_the_scope_table_and_the_contract() -> None:
     """A command that only one of the two sources names must not drop out, and a read case must not cover a write."""
-    counted = {CASE: _row(1), "records": {"command": "record_memory", "tool": "query_records"}}
+    counted = [_row(1), {"command": "record_memory", "tool": "query_records"}]
     listed = gate.missing(REPOSITORY, counted)
     assert {"create_note", "remember", "search_memory", "record_memory (writes)"} <= {*listed}
     assert not {"read_memory", "read_page", "record_memory", "record_memory (reads)"} & {*listed}
