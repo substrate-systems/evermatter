@@ -392,3 +392,21 @@ def test_a_resumed_held_candidate_that_its_save_accepts_adds_its_field(service, 
     title = "Later" if fixed["action"] == "append" else "Fixed"
     (row,) = [row for row in _rows(root) if row["title"] == title]
     assert row["colour"] == "red"
+
+
+@pytest.mark.parametrize("case", list(HELD))
+def test_a_busy_resumed_held_candidate_its_save_refuses_fails_at_replay_with_no_field_declared(service, monkeypatch, case):
+    """The busy check leaves a resume to its replay, which checks the row with the held candidate merged before it
+    declares the field."""
+    root = service.root
+    holding, resume, _fixed = _held_calls(root, case)
+    before, declared = _rows(root), _manifest_hash(root)
+
+    outcome = _queued_outcome(service, monkeypatch, root, resume)
+
+    assert outcome["state"] == "failed"
+    assert outcome["error"]["code"] == holding.code
+    assert outcome.get("committed") is not True
+    assert outcome["arguments"]["new_fields"] == ["colour"]
+    assert _rows(root) == before
+    assert _manifest_hash(root) == declared
