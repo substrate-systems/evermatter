@@ -13,12 +13,11 @@ restricted caller:
 
 The restricted answers must not name a withheld page, and where the withheld
 page cannot change what the caller may see, the answers must be identical.
-The cases run for a verified principal, the audience a remote login gets. One
-test per kind of door runs for the `external` audience too, and so does each
-test found to be the only guard of its own release filter. A rule matches the
-audience by equality alone (`decisions._rule_matches`); those tests catch a
-change that reads the name's form in the rules or in the restricted-caller
-check, not one in every filter.
+The cases run for a verified principal, the audience a remote login gets. A
+rule matches the audience by equality alone (`decisions._rule_matches`), so one
+test per kind of door runs for the `external` audience too. So does one case of
+each test that was found to be the only one to fail when a single release
+filter is skipped for `external`: keep it when you change these parameters.
 """
 
 from __future__ import annotations
@@ -460,7 +459,7 @@ _CONTEXT_SURFACES: dict[str, dict[str, Any]] = {
 }
 
 
-@pytest.mark.parametrize("audience", ONE_AUDIENCE)
+@pytest.mark.parametrize("audience", AUDIENCES)
 def test_restricted_context_reads_as_if_the_withheld_page_were_absent(
     tmp_path: Path, audience: str
 ) -> None:
@@ -544,7 +543,7 @@ def test_relation_proposals_read_as_if_the_withheld_page_were_absent(
     assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
 
 
-@pytest.mark.parametrize("audience", ONE_AUDIENCE)
+@pytest.mark.parametrize("audience", AUDIENCES)
 def test_relation_recurrence_reads_as_if_the_withheld_page_were_absent(
     tmp_path: Path, audience: str
 ) -> None:
@@ -647,8 +646,14 @@ _EVOLUTION_SURFACES: dict[str, dict[str, Any]] = {
 }
 
 
-@pytest.mark.parametrize("scenario", ["supersedes-visible", "visible-pointer"])
-@pytest.mark.parametrize("audience", ONE_AUDIENCE)
+@pytest.mark.parametrize(
+    ("audience", "scenario"),
+    [
+        (PRINCIPAL_AUDIENCE, "supersedes-visible"),
+        (PRINCIPAL_AUDIENCE, "visible-pointer"),
+        ("external", "supersedes-visible"),
+    ],
+)
 def test_restricted_evolution_reads_as_if_the_withheld_page_were_absent(
     tmp_path: Path, audience: str, scenario: str
 ) -> None:
@@ -1451,8 +1456,10 @@ _WRITE_DOORS: dict[str, tuple[str, dict[str, Any]]] = {
 }
 
 
-@pytest.mark.parametrize("door", sorted(_WRITE_DOORS))
-@pytest.mark.parametrize("audience", ONE_AUDIENCE)
+@pytest.mark.parametrize(
+    ("audience", "door"),
+    [*((PRINCIPAL_AUDIENCE, door) for door in sorted(_WRITE_DOORS)), ("external", "observe-by-reference")],
+)
 def test_a_write_door_answers_a_withheld_target_as_an_absent_one(
     tmp_path: Path, audience: str, door: str
 ) -> None:
@@ -1480,7 +1487,7 @@ _WITHHELD_BYTES = f"{KB}/Sources/Withheld/secret.json"
 
 
 @pytest.mark.usefixtures("granted_writer")
-@pytest.mark.parametrize("audience", ONE_AUDIENCE)
+@pytest.mark.parametrize("audience", AUDIENCES)
 def test_a_withheld_raw_file_reads_as_absent_to_the_pointer_audit_and_repair(
     tmp_path: Path, audience: str
 ) -> None:
@@ -1648,8 +1655,9 @@ _FOLDERS = {
 
 
 @pytest.mark.usefixtures("granted_writer")
-@pytest.mark.parametrize("recursive", [True, False])
-@pytest.mark.parametrize("audience", ONE_AUDIENCE)
+@pytest.mark.parametrize(
+    ("audience", "recursive"), [(PRINCIPAL_AUDIENCE, True), (PRINCIPAL_AUDIENCE, False), ("external", False)]
+)
 def test_a_restricted_writer_deletes_no_folder(
     tmp_path: Path, audience: str, recursive: bool
 ) -> None:
@@ -2179,7 +2187,7 @@ def _stable(value: Any) -> Any:
 _REVIEW_MODES = ("attention", "activation", "relation-debt", "stale", "contradiction")
 
 
-@pytest.mark.parametrize("audience", ONE_AUDIENCE)
+@pytest.mark.parametrize("audience", AUDIENCES)
 def test_restricted_review_ranks_read_as_if_the_withheld_page_were_absent(
     tmp_path: Path, audience: str
 ) -> None:
@@ -3271,7 +3279,7 @@ def _relation_review_calls(ref: str) -> dict[str, tuple[str, dict[str, Any]]]:
     }
 
 
-@pytest.mark.parametrize("audience", ONE_AUDIENCE)
+@pytest.mark.parametrize("audience", AUDIENCES)
 def test_relation_review_is_the_owners_under_a_governed_policy(
     tmp_path: Path, audience: str
 ) -> None:
