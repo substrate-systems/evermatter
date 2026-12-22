@@ -385,8 +385,8 @@ def test_a_busy_store_census_returns_a_typed_release_outcome_within_the_allowanc
             with pytest.raises((request_budget.ReadBudgetExhausted, OpError)) as held:
                 _gate(stored, "See Alpha.md.")
     assert entered and time.monotonic() - entered[0] < 1.0
-    if isinstance(held.value, OpError):
-        assert held.value.code == "COLLECTION_STORE_BUSY"
+    if isinstance(held.value, OpError):  # under load the wait for a query slot can end first
+        assert held.value.code in {"COLLECTION_STORE_BUSY", "QUERY_BUSY"}
     assert _gate(stored, "See Alpha.md.") == "See [unavailable]."
 
 

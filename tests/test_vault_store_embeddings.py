@@ -41,6 +41,7 @@ from evermatter import (
     memory_refs,
     picture_terms,
     readiness,
+    recall_migration,
     recall_space,
     runtime_resources,
     semantic_drain,
@@ -209,6 +210,107 @@ def test_the_first_pass_stamps_every_embeddable_page_once_and_then_goes_quiet(st
     assert index_of(stored).store_cursor() is not None
     assert first.embedded == len(stamps) and encoded_by_first_pass > 0
     assert (second.embedded, second.purged, len(encoder.texts)) == (0, 0, encoded_by_first_pass)
+
+
+@pytest.mark.parametrize("drained_first", [False, True], ids=["empty-sidecar", "stamped-sidecar"])
+def test_a_restored_store_mode_vault_embeds_each_page_once_in_one_sidecar(
+    stored, encoder, monkeypatch, drained_first
+):
+    # Defect: the recall job planned an initial build of its own beside the drain, so a restored vault was embedded
+    # twice at the same time. It did so too when the drain had finished, because no pointer named the sidecar.
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    if drained_first:
+        catch_up(stored)
+    assert recall_migration.run(stored, threading.Event()) == "current"
+    catch_up(stored)
+    with sqlite3.connect(index_of(stored).path) as sidecar:
+        # Counted against the rows, not for repeats: two pages may hold the same text.
+        rows = sum(
+            sidecar.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            for table in ("chunks", "semantic_unit_vectors")
+        )
+    assert encoder.texts and len(encoder.texts) == rows
+    sidecars = [path.name for path in index_of(stored).path.parent.glob("*embeddings*.sqlite")]
+    assert sidecars == [index_of(stored).path.name]
+    assert index_paths.active_sidecar_name(stored) is None
+
+
+def test_recall_is_marked_partly_covered_until_the_drain_has_seen_every_page(stored, encoder):
+    def degraded() -> list[str]:
+        out: list[str] = []
+        find.find(stored, query="harbour pilot", mode="vector", graph=False, rerank=False, degraded_out=out)
+        return out
+
+    assert recall_migration.coverage_unchecked(stored)
+    vectors.drain(stored, pages=1)
+    assert recall_migration.coverage_unchecked(stored) and "embeddings" in degraded()
+    catch_up(stored)
+    assert not recall_migration.coverage_unchecked(stored) and "embeddings" not in degraded()
+
+
+def test_the_recall_job_embeds_the_files_that_the_store_does_not_own_and_leaves_the_drains_rows(
+    stored, encoder, monkeypatch
+):
+    # Defect: with the drain as the only builder, a file outside the store never got a vector after a restore.
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "vault")
+    outside = stored / "Elsewhere" / "Outside.md"
+    outside.parent.mkdir()
+    outside.write_text("---\ntitle: Outside\n---\n# Outside\n\nA lantern outside the store.\n", encoding="utf-8")
+    recall_migration.will_start(stored)
+    catch_up(stored)
+    drained = sidecar_state(stored)
+    assert recall_migration.coverage_unchecked(stored), "the file outside the store has no vector yet"
+
+    assert recall_migration.run(stored, threading.Event()) == "current"
+
+    assert not recall_migration.coverage_unchecked(stored)
+    assert any("lantern" in text for text in chunk_texts(stored, "Elsewhere/Outside.md"))
+    before = len(encoder.texts)
+    outside.unlink()
+    find.clear_cache()
+    assert recall_migration.run(stored, threading.Event()) == "current"
+    assert len(encoder.texts) == before
+    after = sidecar_state(stored)
+    assert tuple([row for row in rows if vectors.owned(row[0])] for rows in after) == drained
+    others = {row[0] for row in after[0] if not vectors.owned(row[0])}
+    assert others and all(rel.endswith("/_collection.md") for rel in others)
+
+
+@pytest.mark.parametrize("ends, marked", [("failed", True), ("disabled", False)])
+def test_a_failed_recall_job_keeps_the_mark_and_a_switched_off_one_does_not(stored, encoder, monkeypatch, ends, marked):
+    # Defect: a job that stopped on an error cleared the mark, although files outside the store had no vectors.
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    catch_up(stored)
+    if ends == "failed":
+        monkeypatch.setattr(recall_migration, "_pass", lambda *args, **kwargs: 1 / 0)
+    else:
+        monkeypatch.setenv("EVERMATTER_RECALL_REEMBED", "off")
+    recall_migration.will_start(stored)
+
+    recall_migration._run_logged(stored, threading.Event())
+
+    assert recall_migration.status(stored)["state"] == ends
+    assert recall_migration.coverage_unchecked(stored) is marked
+
+
+def test_recall_stays_marked_while_the_drain_owes_a_backlog_but_not_for_a_few_failing_pages(stored, writer, encoder):
+    for number in range(vectors.OWED_RETRIES_PER_TURN + 1):
+        commit(writer, note(f"P{number}", "refused text"), f"Knowledge Base/Notes/P{number}.md")
+    encoder.refuse = "refused"
+    catch_up(stored)
+    assert recall_migration.coverage_unchecked(stored)
+    index_of(stored).purge_paths_if_present(["Knowledge Base/Notes/P0.md"])
+    assert not recall_migration.coverage_unchecked(stored)
 
 
 def test_before_the_drain_runs_the_vector_lane_leaves_out_the_edited_page_and_lexical_find_keeps_it(

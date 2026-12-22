@@ -740,7 +740,7 @@ def collect_candidates(
                         listed_scorer = score_listed
                 # Rows that the store does not vouch for answer nothing: that is no proved miss.
                 unproved = bool(incomplete) and not chunk_hits
-                if unproved and degraded_out is not None:
+                if unproved and degraded_out is not None and "embeddings" not in degraded_out:
                     degraded_out.append("embeddings")
                 best_per_file: dict[str, tuple[float, str | ChunkRef]] = {}
                 for fp, _idx, ctext, score in chunk_hits:
