@@ -2023,6 +2023,23 @@ def test_the_replica_watch_does_not_open_the_replica_while_publication_holds_it(
     assert publisher.signature is not None
 
 
+def test_a_due_copy_that_meets_a_running_publication_is_tried_again_at_once(runtime, monkeypatch):
+    # Defect: the publisher took the running publication for a failed one and paused for the whole publish
+    # interval, so a new collection or a pack install waited about a minute for a copy that could start at once.
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    _create(runtime)
+    runtime.record_admission(runtime.manager._fencing_token)
+    publisher = runtime._publisher
+    publisher.due_now()
+    with replica._alone(runtime.root, time.monotonic() + 5):
+        publisher.tick()
+        assert publisher.dirty is not None and publisher.urgent
+        assert publisher.retry - time.monotonic() < store_runtime.WATCH_SECONDS
+    publisher.retry = None
+    publisher.tick()
+    assert publisher.dirty is None and runtime.replica_current()
+
+
 def test_a_publication_that_starts_while_the_replica_watch_hashes_waits_for_it_and_publishes(runtime, monkeypatch):
     # The watch once held the publication's own serial lock while it hashed, so a coalesced
     # publication that started then gave up its whole window as "another publication is running".

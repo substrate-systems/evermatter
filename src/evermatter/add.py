@@ -2041,7 +2041,10 @@ def _render_source(
     lines.append(f"title: {yaml_scalar(title.strip())}")
     lines.append(f"source_type: {source_type}")
     if domain:
+        # `domain` places the Source and `find_types` reads it; `topics` is what the capture and recall settings
+        # read (`vocabulary_topics.page_domain_origins`). Dropping either leaves a reader with no domain.
         lines.append(f"domain: {domain}")
+        lines.append("topics: " + yaml_flow_list([domain]))
     if projects:
         lines.append("projects: " + yaml_flow_list(projects))
     lines.append(f"captured: {date_iso}")

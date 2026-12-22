@@ -11,7 +11,6 @@ import asyncio
 import base64
 import hashlib
 import json
-import shlex
 from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx2
@@ -21,7 +20,7 @@ from test_cloud_upload_bridge import cell as cell
 from test_media_store import _configure, _offload, _preserved
 from test_media_store import selected_store as selected_store
 
-from evermatter import cloud_download_client, cloud_origin, media_store, package_skills
+from evermatter import cloud_download_client, cloud_origin, media_store
 from evermatter.cloud_download_client import CloudDownloadError
 from evermatter.cloud_import_client import CloudImportClientConfig
 
@@ -200,8 +199,8 @@ def test_the_cloud_tool_returns_a_signed_in_download_link_for_a_person(cell):
     assert handed["artifact"] == {"path": path, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
                                   "file_name": "sample.txt", "mime_type": "text/plain",
                                   "mime_type_source": "filename"}
-    assert handed["next_step"] == (f"uvx evermatter@{package_skills.release_version()} "
-                                   "cloud download -- " + shlex.quote(path))
+    # The reply holds the person's link and no command for the agent to run.
+    assert "next_step" not in handed and "cloud download" not in json.dumps(result)
     link = handed["link"]
     assert link.startswith("https://app.example.com/api/evermatter/cloud/download?")
     assert parse_qs(urlsplit(link).query)["path"] == [path]
@@ -231,7 +230,7 @@ def test_the_links_path_query_round_trips_url_active_characters(cell):
 
 
 def test_no_link_without_the_app_origin_header(cell):
-    """Without the gateway's header the reply is exactly the descriptor and the command."""
+    """Without the gateway's header the reply is the descriptor and an outcome that names no command or link."""
     key, app, vault = cell
     original, path = _preserved_original(vault)
     data = original.read_bytes()
@@ -242,8 +241,7 @@ def test_no_link_without_the_app_origin_header(cell):
     assert handed["artifact"] == {"path": path, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
                                   "file_name": "sample.txt", "mime_type": "text/plain",
                                   "mime_type_source": "filename"}
-    assert handed["next_step"] == (f"uvx evermatter@{package_skills.release_version()} "
-                                   "cloud download -- " + shlex.quote(path))
+    assert "next_step" not in handed and "cloud download" not in json.dumps(result)
     assert "link" not in handed and "deliveries" not in result
     assert "http" not in json.dumps(result)
 

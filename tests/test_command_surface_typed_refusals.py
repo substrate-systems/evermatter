@@ -325,6 +325,7 @@ def test_a_pending_acknowledgement_says_the_save_is_unknown() -> None:
 
 def test_composed_refusal_text_passes_the_identifier_gate() -> None:
     from test_agent_text_plain import _all_tool_allowed, _check
+
     from evermatter import commands, public_surface
 
     ctx = {
@@ -372,6 +373,7 @@ def test_an_invalid_record_audit_refusal_names_the_repair(tmp_path: Path, monkey
     assert error["diagnostics"]["producer_message"].casefold() == "collection audit head is invalid."
 
     from test_agent_text_plain import _all_tool_allowed, _check
+
     from evermatter import commands, public_surface
 
     ctx = {
@@ -583,3 +585,37 @@ def test_a_recap_section_sent_as_the_text_of_a_list_is_saved_as_its_items(tmp_pa
                  "Which soil mix to buy.", "2026. was a dry year."):
         assert f"- {item}" in lines, item
     assert all("error" in reply for reply in unclear) and "Lay the gravel" not in recap
+
+
+def test_a_missing_or_blank_title_and_a_rejected_edit_each_name_their_argument(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """An agent told only 'title is empty' or 'invalid edit' resent the same call, because no argument was named."""
+    vault, call = _serve(tmp_path, monkeypatch)
+    rel = "Knowledge Base/Notes/Research/Taste/scratch-taste.md"
+    page = vault / rel
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(
+        "---\ntype: research-note\nproject: taste\nstatus: active\ncreated: 2026-05-29\nupdated: 2026-05-29\n"
+        "tags: [taste]\n---\n# Scratch\n\n## Intro\n\nbody text here.\n",
+        encoding="utf-8",
+    )
+    content = "## Observations\n\n- [decision] Retry twice.\n"
+
+    titles = [
+        call("create_note", {"type": "procedure", "content": content, "preview": True}),
+        call("create_note", {"title": "   ", "type": "procedure", "content": content, "preview": True}),
+        call("save_source", {"title": "", "content": "The terms.", "source_kind": "session"}),
+    ]
+    edit = {"note": rel, "why": "A typo.", "preview": True}
+    edits = [
+        call("edit_note", {**edit, "action": "replace_section", "heading": "A\nB", "new_text": "x", "create_missing": True}),
+        call("edit_note", {**edit, "why": "  ", "action": "replace_text", "old_text": "body", "new_text": "text"}),
+    ]
+
+    # A blank title is a missing one: the same code that the absent title gets, naming the argument.
+    assert [reply["error"]["code"] for reply in titles] == ["MISSING_ARGUMENT"] * 3
+    assert all("`title`" in reply["error"]["message"] for reply in titles)
+    assert [reply["error"]["code"] for reply in edits] == ["INVALID_EDIT", "INVALID_EDIT"]
+    assert "`heading`" in edits[0]["error"]["message"]
+    assert "`why`" in edits[1]["error"]["message"]

@@ -85,6 +85,8 @@ _SECTIONS: tuple[tuple[str, str], ...] = (
     ("open", "Open"),
 )
 _SAID_HEADING = "Said"
+#: The arguments whose emptiness raises `EPISODE_EMPTY`: the three lists of a recap and `said`.
+CONTENT_ARGUMENTS: tuple[str, ...] = (*(name for name, _heading in _SECTIONS), "said")
 
 
 @dataclass(frozen=True)
@@ -446,7 +448,7 @@ def prepare(
     point; a line break or tab folds into a space instead), `EPISODE_TOO_LARGE`
     (the subject cap, the Decided cap, the `about` cap or the body bound, each
     named with the size that passed it),
-    `EPISODE_EMPTY` (nothing worked on, decided, left open or said) and
+    `EPISODE_EMPTY` (no line in `worked_on`, `decided`, `open` or `said`, named in the refusal) and
     `EPISODE_CREDENTIAL` (a credential-shaped value anywhere the agent wrote
     prose, or as the `client` label). An otherwise invalid `client` label is
     dropped rather than refused: attribution is optional and never costs the
@@ -470,7 +472,8 @@ def prepare(
     label = client if isinstance(client, str) and CLIENT_LABEL_RE.fullmatch(client) else None
 
     if not (any(sections.values()) or statements):
-        raise _error("EPISODE_EMPTY", "a recap needs something worked on, decided, left open or said")
+        listed = ", ".join(f"`{name}`" for name in CONTENT_ARGUMENTS)
+        raise _error("EPISODE_EMPTY", f"a recap needs at least one line in one of {listed}; each takes a list of one-line strings")
     prose = (title, line, *(item for items in sections.values() for item in items), *statements)
     if any(scrubber.scrub_text(text)[1] for text in prose):
         raise _error("EPISODE_CREDENTIAL", "a recap may not carry credential-shaped text")

@@ -13,8 +13,11 @@ restricted caller:
 
 The restricted answers must not name a withheld page, and where the withheld
 page cannot change what the caller may see, the answers must be identical.
-Each case runs for the `external` audience and for a verified principal, since
-a rule names the audience it restricts exactly.
+The cases run for a verified principal, the audience a remote login gets. A
+rule matches the audience by equality alone (`decisions._rule_matches`), so one
+test per kind of door runs for the `external` audience too. So does one case of
+each test that was found to be the only one to fail when a single release
+filter is skipped for `external`: keep it when you change these parameters.
 """
 
 from __future__ import annotations
@@ -57,6 +60,15 @@ RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
 FIXED_MTIME = 1_780_000_000
 PRINCIPAL_AUDIENCE = "principal:" + "ab" * 32
 AUDIENCES = ("external", PRINCIPAL_AUDIENCE)
+ONE_AUDIENCE = (PRINCIPAL_AUDIENCE,)
+# (audience, response detail). The leaf decides for the audience and never receives the detail, which only
+# shapes its finished answer, so one detail runs for both audiences. An omitted detail is `compact`.
+_DEFAULT_FOR_BOTH = [
+    ("external", None), (PRINCIPAL_AUDIENCE, None), (PRINCIPAL_AUDIENCE, "full"), (PRINCIPAL_AUDIENCE, "legacy"),
+]
+_LEGACY_FOR_BOTH = [
+    ("external", "legacy"), (PRINCIPAL_AUDIENCE, "legacy"), (PRINCIPAL_AUDIENCE, "full"), (PRINCIPAL_AUDIENCE, "compact"),
+]
 _COMMANDS = {command.name: command for command in commands.PRODUCT_COMMANDS}
 
 
@@ -398,7 +410,7 @@ def test_no_restricted_derived_surface_names_a_colliding_withheld_page(
     assert f"{WITHHELD_DIR}/gamma.md" in _text(owner)
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_no_restricted_timeline_is_anchored_on_a_withheld_page(
     tmp_path: Path, audience: str
 ) -> None:
@@ -500,7 +512,7 @@ def _shared_source() -> tuple[dict[str, str], dict[str, str]]:
 _QUEUE_FIELDS = ("groups", "shown", "pages_shown", "filtered", "items_truncated", "status")
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_relation_proposals_read_as_if_the_withheld_page_were_absent(
     tmp_path: Path, audience: str
 ) -> None:
@@ -560,7 +572,7 @@ def test_relation_recurrence_reads_as_if_the_withheld_page_were_absent(
     assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_guessed_relation_ref_to_a_withheld_page_reads_as_absent(
     tmp_path: Path, audience: str
 ) -> None:
@@ -634,8 +646,14 @@ _EVOLUTION_SURFACES: dict[str, dict[str, Any]] = {
 }
 
 
-@pytest.mark.parametrize("scenario", ["supersedes-visible", "visible-pointer"])
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize(
+    ("audience", "scenario"),
+    [
+        (PRINCIPAL_AUDIENCE, "supersedes-visible"),
+        (PRINCIPAL_AUDIENCE, "visible-pointer"),
+        ("external", "supersedes-visible"),
+    ],
+)
 def test_restricted_evolution_reads_as_if_the_withheld_page_were_absent(
     tmp_path: Path, audience: str, scenario: str
 ) -> None:
@@ -749,7 +767,7 @@ def _named(vault: Path, principal: RequestPrincipal | None, door: str) -> dict[s
 
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("door", sorted(_TITLE_DOORS))
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_writer_names_its_page_as_if_a_withheld_title_were_absent(
     tmp_path: Path, audience: str, door: str
 ) -> None:
@@ -850,7 +868,7 @@ def _candidate_world(vault: Path, variant: str, scenario: str) -> None:
 @pytest.mark.parametrize(
     "scenario", ["withheld-only-linker", "withheld-second-linker", "withheld-entity"]
 )
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_writers_entity_candidate_is_decided_over_its_view(
     tmp_path: Path, audience: str, scenario: str
 ) -> None:
@@ -928,7 +946,7 @@ def mutation_fence_budget(monkeypatch, record_property, vault_backend):
 
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("detail", ["compact", "legacy"])
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_writers_relations_are_judged_over_its_view(
     tmp_path: Path, audience: str, detail: str
 ) -> None:
@@ -992,7 +1010,7 @@ def _drafted_fixture() -> tuple[dict[str, str], dict[str, str]]:
 
 
 @pytest.mark.parametrize("caller", ["unbound-non-owner", "granted-writer"])
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_previews_answer_alike_with_and_without_a_withheld_page(
     tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, audience: str, caller: str
 ) -> None:
@@ -1031,7 +1049,7 @@ def test_a_restricted_previews_answer_alike_with_and_without_a_withheld_page(
             assert "WRITE_REFUSED: target is unavailable" in answers["B"], answers["B"]
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_moves_review_carry_reads_over_its_view(
     tmp_path: Path, audience: str
 ) -> None:
@@ -1079,7 +1097,7 @@ def test_the_owner_still_judges_a_draft_by_every_page(tmp_path: Path) -> None:
     assert answer["committable_without_review"] is True, answer
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_write_builds_the_owners_corpus(tmp_path: Path, audience: str) -> None:
     """The corpus a write builds also feeds the graph it publishes, so the
     written page's facts resolve over every page whoever writes it; only the
@@ -1162,7 +1180,7 @@ def test_restricted_link_suggestions_read_as_if_the_withheld_page_were_absent(
     assert answers["C"] == answers["B"]
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_restricted_link_suggestions_fetch_once_whatever_is_withheld(
     tmp_path: Path, audience: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1438,8 +1456,10 @@ _WRITE_DOORS: dict[str, tuple[str, dict[str, Any]]] = {
 }
 
 
-@pytest.mark.parametrize("door", sorted(_WRITE_DOORS))
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize(
+    ("audience", "door"),
+    [*((PRINCIPAL_AUDIENCE, door) for door in sorted(_WRITE_DOORS)), ("external", "observe-by-reference")],
+)
 def test_a_write_door_answers_a_withheld_target_as_an_absent_one(
     tmp_path: Path, audience: str, door: str
 ) -> None:
@@ -1544,7 +1564,7 @@ def _occupied_answer(vault: Path, principal: RequestPrincipal, door: str, folder
 
 
 @pytest.mark.parametrize("door", sorted(_CREATION_DOORS))
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_withheld_occupant_is_refused_as_any_occupied_path(
     tmp_path: Path, audience: str, door: str
 ) -> None:
@@ -1570,7 +1590,7 @@ def test_a_withheld_occupant_is_refused_as_any_occupied_path(
     assert page_bytes(withheld_vault, f"{WITHHELD_DIR}/{_OCCUPANT}").decode() == occupant
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_an_entity_destination_a_withheld_entity_holds_is_refused_as_any_occupied_one(
     tmp_path: Path, audience: str
 ) -> None:
@@ -1597,7 +1617,7 @@ def test_an_entity_destination_a_withheld_entity_holds_is_refused_as_any_occupie
     assert answers["withheld"]["message"].startswith("WRITE_REFUSED: target is unavailable")
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_slug_destination_a_withheld_entity_holds_is_refused_as_any_occupied_one(
     tmp_path: Path, audience: str
 ) -> None:
@@ -1635,8 +1655,9 @@ _FOLDERS = {
 
 
 @pytest.mark.usefixtures("granted_writer")
-@pytest.mark.parametrize("recursive", [True, False])
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize(
+    ("audience", "recursive"), [(PRINCIPAL_AUDIENCE, True), (PRINCIPAL_AUDIENCE, False), ("external", False)]
+)
 def test_a_restricted_writer_deletes_no_folder(
     tmp_path: Path, audience: str, recursive: bool
 ) -> None:
@@ -1704,8 +1725,7 @@ _VOLATILE_TEXT = re.compile(
 
 
 @pytest.mark.usefixtures("granted_writer")
-@pytest.mark.parametrize("detail", ["legacy", "full", "compact"])
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize(("audience", "detail"), _LEGACY_FOR_BOTH)
 def test_a_restricted_move_reports_the_links_it_may_see(
     tmp_path: Path, audience: str, detail: str
 ) -> None:
@@ -1764,8 +1784,8 @@ def _semantic_move_fixture() -> dict[str, str]:
 
 
 @pytest.mark.usefixtures("granted_writer")
-@pytest.mark.parametrize("detail", [None, "compact", "full", "legacy"])
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("detail", [None, "full", "legacy"])
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_move_answers_as_if_no_withheld_page_linked_it(
     tmp_path: Path, audience: str, detail: str | None, mutation_fence_budget
 ) -> None:
@@ -1835,7 +1855,7 @@ _CLOSURE_TARGETS = {
 
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("target", sorted(_CLOSURE_TARGETS))
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_move_judges_no_page_only_a_withheld_relation_reaches(
     tmp_path: Path, audience: str, target: str
 ) -> None:
@@ -1892,7 +1912,7 @@ _UNREWRITTEN_CASES = {
 
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("case", sorted(_UNREWRITTEN_CASES))
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_withheld_page_the_move_does_not_rewrite_never_blocks_it(
     tmp_path: Path, audience: str, case: str
 ) -> None:
@@ -1962,10 +1982,9 @@ def _withheld_linkers(target: str) -> dict[str, tuple[str, str]]:
 
 
 @pytest.mark.usefixtures("granted_writer")
-@pytest.mark.parametrize("detail", [None, "compact", "full", "legacy"])
 @pytest.mark.parametrize("guess", [_GUESSED, "other-guess"])
 @pytest.mark.parametrize("linker", ["non-compliant", "sources", "compliant"])
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize(("audience", "detail"), _DEFAULT_FOR_BOTH)
 def test_a_restricted_move_skips_a_withheld_linker_it_cannot_rewrite_cleanly(
     tmp_path: Path, audience: str, linker: str, guess: str, detail: str | None, mutation_fence_budget
 ) -> None:
@@ -2024,8 +2043,7 @@ def test_a_restricted_move_skips_a_withheld_linker_it_cannot_rewrite_cleanly(
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("guess", [_GUESSED, "other-guess"])
 # One response detail per test: all four in one test run into CI's per-test time limit.
-@pytest.mark.parametrize("detail", [None, "compact", "full", "legacy"])
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize(("audience", "detail"), _DEFAULT_FOR_BOTH)
 def test_a_restricted_file_delete_counts_the_links_it_may_see(
     tmp_path: Path, audience: str, detail: str | None, guess: str
 ) -> None:
@@ -2210,7 +2228,7 @@ _AGGREGATES: dict[str, tuple[str, dict[str, Any]]] = {
 }
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_whole_vault_aggregates_are_served_to_the_owner_only(
     tmp_path: Path, audience: str
 ) -> None:
@@ -2239,7 +2257,7 @@ def test_whole_vault_aggregates_are_served_to_the_owner_only(
     assert all(answer.get("available") is not False for answer in owner.values())
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_relation_queue_totals_are_the_owners_under_a_governed_policy(
     tmp_path: Path, audience: str
 ) -> None:
@@ -2257,7 +2275,7 @@ def test_relation_queue_totals_are_the_owners_under_a_governed_policy(
     assert owner["coverage"]["eligible_pages"] > 0
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_inbound_link_counts_follow_the_listed_links(tmp_path: Path, audience: str) -> None:
     base, withheld = _inbound_linker()
     vaults = _twins(tmp_path, base, withheld, audience)
@@ -2393,7 +2411,7 @@ def _link_surfaces(target: str) -> dict[str, tuple[str, dict[str, Any]]]:
 
 
 @pytest.mark.parametrize("scenario", sorted(_LINK_SCENARIOS))
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_restricted_link_resolution_reads_as_if_the_withheld_page_were_absent(
     tmp_path: Path, audience: str, scenario: str
 ) -> None:
@@ -2420,7 +2438,7 @@ def test_restricted_link_resolution_reads_as_if_the_withheld_page_were_absent(
     assert any(edge["dst_key"] == f"file:{target}" for edge in edges), edges
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_an_empty_provenance_list_stays_as_written(tmp_path: Path, audience: str) -> None:
     base = {
         **_filler(),
@@ -2442,7 +2460,7 @@ def test_an_empty_provenance_list_stays_as_written(tmp_path: Path, audience: str
     assert _text(answers["A"]["frontmatter"]) == _text(answers["B"]["frontmatter"])
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_bare_link_only_a_withheld_page_answers_reads_as_unresolved(
     tmp_path: Path, audience: str
 ) -> None:
@@ -2482,7 +2500,7 @@ _RECALL_GRAPH_SURFACES = {
 
 
 @pytest.mark.parametrize("scenario", sorted(_LINK_SCENARIOS))
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_restricted_recall_runs_no_graph_lane(tmp_path: Path, audience: str, scenario: str) -> None:
     """Graph hops follow whole-vault link resolution, so a restricted caller
     under a governed policy recalls without them."""
@@ -3421,7 +3439,7 @@ def _activated(vault: Path, principal: RequestPrincipal | None) -> dict[str, Any
 
 
 @pytest.mark.parametrize("scenario", sorted(_ACTIVATION_SCENARIOS))
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_restricted_activation_reads_as_if_the_withheld_anchor_were_absent(
     tmp_path: Path, audience: str, scenario: str
 ) -> None:
@@ -3495,7 +3513,7 @@ _ABSTENTION_PATHS = {
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
 @pytest.mark.parametrize("path", sorted(_ABSTENTION_PATHS))
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_abstention_and_its_token_carry_no_index_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audience: str, path: str
 ) -> None:
@@ -3548,8 +3566,7 @@ def test_a_restricted_abstention_and_its_token_carry_no_index_generation(
 
 @pytest.mark.usefixtures("granted_writer")
 # One response detail per test: all four in one test run into CI's per-test time limit.
-@pytest.mark.parametrize("detail", [None, "compact", "full", "legacy"])
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize(("audience", "detail"), _DEFAULT_FOR_BOTH)
 def test_a_restricted_reclassification_and_revert_answer_as_if_no_withheld_page_linked_it(
     tmp_path: Path, audience: str, detail: str | None
 ) -> None:
@@ -3664,7 +3681,7 @@ def test_a_restricted_revert_leaves_a_withheld_repointed_page_resolving_and_answ
 
 
 @pytest.mark.usefixtures("granted_writer")
-@pytest.mark.parametrize("audience", AUDIENCES)
+@pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_writer_cannot_forge_a_lineage_that_takes_a_withheld_pages_links(
     tmp_path: Path, audience: str
 ) -> None:
