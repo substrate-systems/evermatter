@@ -834,10 +834,10 @@ def build_packages(
             "content; successful writes persist governed memory in that account. "
             + (
                 "OAuth selects the account. This package reaches Evermatter through that admitted MCP "
-                "connection and, for a file that you save, through an upload that the connection opens. "
+                "connection and, for a file that is saved, through an upload that the connection opens. "
                 if bundles_server
                 else "The connection you added selects the account. This package reaches Evermatter "
-                "through that admitted MCP connection and, for a file that you save, through an upload "
+                "through that admitted MCP connection and, for a file that is saved, through an upload "
                 "that the connection opens. "
             )
             + "It does not import a local vault or share "

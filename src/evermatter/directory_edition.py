@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import upload_block
+from . import capture_sweep, domain_profiles, positions, standing_rules, table_calls, upload_block
 
 #: A package launcher or installer. The directory holds a version for a reviewer even when the package is pinned.
 # nosemgrep: ep-word-search, ep-lexical-intent -- closed set of package launchers for a submission lint, not a vocabulary.
@@ -26,9 +26,12 @@ _INSTALL = re.compile(
     r"\b(?:uvx|npx|bunx|pipx)\s+\S|\b(?:pip3?|uv|npm|pnpm|yarn|brew|cargo|gem)\s+(?:tool\s+)?(?:install|add|run)\b"
     r"|\b(?:pnpm|yarn)\s+dlx\b|\bgit\s+clone\b|/plugin\s+(?:marketplace|install)\b"
 )
-#: A rule that the text has the agent fetch from the server. Settings, a tool's fields and diagnostics may come from it.
+#: A rule that the text has the agent take from the server. The first line is a closed list: a call may ask for a tool's
+#: fields, the session's settings or diagnostics, and any other form is refused. The rest are known phrases.
 _SERVER_RULES = re.compile(
-    r"read_instructions[^\n`]*(?:\bsection=|\bprofile=['\"]?(?:compact|full)\b)|\bportable\s+(?:\w+\s+)?contract\b|\bportable\s+rules\b"
+    r"read_instructions\s*\((?!\s*(?:\)|topic=|profile=['\"](?:session|diagnostics)['\"]))"
+    r"|read_instructions\s+with\s+|\bportable\s+(?:\w+\s+)?contract\b|\bportable\s+rules\b"
+    r"|\btiming\s+in\s+the\s+profiles\s+block\b|\bfollow\s+that\s+text\b|\b(?:block|receipt)'s\s+(?:`about`|capture\s+guidance)"
 )
 #: A command of the Evermatter program, which this edition does not ship.
 _OWN_PROGRAM = re.compile(r"(?m)(?:`|^\s*)(?:evermatter|exomem)\s+[a-z][\w-]*")
@@ -63,6 +66,9 @@ signed-in Home page, where they choose "Add files" and pick the files, a ZIP or 
 Run no command for an import, install nothing, and never upload a folder's files yourself.
 
 """
+#: Rules on when to save and how to judge that a reply also carries, copied from the code that serves them.
+_GOAL_TIMING = f"For a goal you offer as a profile line: {domain_profiles.GOAL_WAIT}{domain_profiles.GOAL_MOVE_ON}".rstrip()
+_KEEP_TABLES = " ".join((*table_calls.KEEP_RULE.values(), table_calls.CAPTURE_SCOPES_YIELD))
 _CLOUD_FLOW = """1. Give the person the Home link from `open_import`. They add the files there. When the page says that
    the files do not fit, tell the person, and keep the source folder.
 """
@@ -97,9 +103,11 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
          r"this skill\n"
          r"obtain their portable operating contract from compact `read_instructions`\.\n",
          "The rules stand in this skill.\nThat reply adds the person's saved settings and what this connection offers. If "
-         "the server rejects the call,\ngo on with these rules.\n"),
+         "the server rejects the call,\ngo on with these rules and save nothing unasked.\n"),
         (r"If the applicable local procedure\ncannot be read, obtain the portable compact contract; do not improvise a write\.",
          "If the applicable procedure\ncannot be read, do not improvise a write."),
+        (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",
+         _GOAL_TIMING),
         (r"A skill's result carries a `skill` block: how to follow the skill, and the skills its steps link\.",
          "A skill's result carries a `skill` block, which names the skills that its steps link."),
         (r"If a required reference cannot be read, obtain the portable contract through\n`read_instructions`; do not "
@@ -152,6 +160,27 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
          r"`read_instructions\(section='authoring'\)`\.",
          "\"Exact applicability\" in\n[the authoring contract](semantic-authoring.md) says which pages need a semantic unit."),
     ),
+    "references/profiles.md": (
+        (r"the served profiles block says\nhow to offer the line and when to save it; follow that text, which is kept in one place\.\n"
+         r"Follow an explicit request to save without asking again\. Never save a declined line\.",
+         f"{domain_profiles.GOAL_OFFER}{domain_profiles.GOAL_WAIT}{domain_profiles.GOAL_MOVE_ON}".rstrip()
+         + "\nFollow an explicit request to save without asking again."),
+        (r" On the owner's own machine, `evermatter project bind <project>`\n  inside the repository does the same\.", ""),
+    ),
+    "references/recall.md": (
+        (r"follow the block's `about` passage\. An empty", f"judge as follows. {positions.ABOUT} An empty"),
+        (r"Follow the block's `about` passage\. Apply a rule that settles the turn and\n  name its title and date; do not ask "
+         r"the question again\. When `supersession` is `unchecked`, a later\n  change may not be shown\. A `partial` or "
+         r"`unavailable` block means rules may exist that are not shown\.", standing_rules.ABOUT),
+    ),
+    "references/mutation-results.md": (
+        (r"Resolve it first\.\nFor a stable name that is central to the text or recurring, follow the receipt's capture guidance\.\nOtherwise leave "
+         r"it open, so", f"{capture_sweep.REFERENTS_GUIDANCE}\nAn open name stays, so"),
+    ),
+    "references/planning-records.md": (
+        (r"the section's `text` leads with which\ntables to keep under the vault's capture setting: follow it\.",
+         f"the vault's capture setting says which\ntables to keep. {_KEEP_TABLES}"),
+    ),
     # Commands of the local program, for an owner who runs a server.
     "references/vault-care.md": (
         (r" The CLI-only command is\n`evermatter collections export [^`]*`, run with the service stopped\.", ""),
@@ -167,9 +196,6 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
     "references/audit-checks.md": (
         (r"; `evermatter store-mode status` names them on the host\.", "."),
     ),
-    "references/profiles.md": (
-        (r" On the owner's own machine, `evermatter project bind <project>`\n  inside the repository does the same\.", ""),
-    ),
     "project-keys.yaml": (
         (r"the environment wins, and\n# `evermatter doctor` shows the style in force and where it came from\.",
          "the environment\n# wins."),
@@ -184,13 +210,19 @@ _WORKFLOW_REWRITES = (
     (r"read it with `read_page` and follow its method through the steps below: it decides (what to [a-z ]+ and where it goes)\.",
      r"read it with `read_page` and use it as the user's own saved preferences for \1, within what they ask for now."),
 )
-#: And for one workflow skill's step that rests on a local command.
-_INGEST_REWRITES = (
-    (r"For the media behind a link, such as a video post, follow \[Save the media behind a link\][^:]*: the person runs "
-     r"`evermatter save` on their own machine, .*? its comments\.",
-     "For the media behind a link, such as a video post, save the link and the person's note, and file the media only "
-     "when the person gives you the file."),
-)
+#: And for single workflow skills: a step that rests on a local command, and a rule that a reply carries.
+_SINGLE_REWRITES = {
+    "evermatter-capture": (
+        (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",
+         _GOAL_TIMING),
+    ),
+    "evermatter-ingest": (
+        (r"For the media behind a link, such as a video post, follow \[Save the media behind a link\][^:]*: the person runs "
+         r"`evermatter save` on their own machine, .*? its comments\.",
+         "For the media behind a link, such as a video post, save the link and the person's note, and file the media only "
+         "when the person gives you the file."),
+    ),
+}
 
 
 def _rewrite(path: Path, name: str, rewrites: tuple[tuple[str, str], ...]) -> None:
@@ -216,7 +248,7 @@ def shape_skills(skills: Path, core: str) -> None:
         _rewrite(skill / name, name, rewrites)
     for path in sorted(skills.glob("*/SKILL.md")):
         if path.parent.name != core:
-            extra = _INGEST_REWRITES if path.parent.name == "evermatter-ingest" else ()
+            extra = _SINGLE_REWRITES.get(path.parent.name, ())
             _rewrite(path, f"{path.parent.name}/SKILL.md", _WORKFLOW_REWRITES + extra)
 
 

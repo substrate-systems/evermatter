@@ -22,7 +22,7 @@ Give the assistant the information to save or name the project you mean. Evermat
 
 ## Data handling
 
-MCP tool arguments, including user turns sent to `recall_context`, reach the authenticated Evermatter service. Reads return authorized account content; successful writes persist governed memory in that account. The connection you added selects the account. This package reaches Evermatter through that admitted MCP connection and, for a file that you save, through an upload that the connection opens. It does not import a local vault or share authorization between accounts. Your AI provider also processes the conversation and tool results under its policies.
+MCP tool arguments, including user turns sent to `recall_context`, reach the authenticated Evermatter service. Reads return authorized account content; successful writes persist governed memory in that account. The connection you added selects the account. This package reaches Evermatter through that admitted MCP connection and, for a file that is saved, through an upload that the connection opens. It does not import a local vault or share authorization between accounts. Your AI provider also processes the conversation and tool results under its policies.
 
 ## What the tools do
 

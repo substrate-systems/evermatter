@@ -39,12 +39,21 @@ The listed Claude edition SHALL name no package install, package launcher or plu
 
 ### Requirement: The listed Claude edition carries its own rules
 
-The skills of the listed Claude edition SHALL hold their operating rules themselves. They SHALL NOT tell the agent to read a rule from the server, also not when a skill or a reference is missing, and SHALL NOT name a command of a program that the edition does not ship. The build SHALL fail when a file of the edition does either. They MAY call `read_instructions` for the person's saved settings, the connection's capabilities and an operation's fields.
+The skills of the listed Claude edition SHALL hold their operating rules themselves. They SHALL NOT tell the agent to read a rule from the server, also not when a skill or a reference is missing, and SHALL NOT name a command of a program that the edition does not ship. The build SHALL fail when a file of the edition does either. A rule on when to save or how to judge SHALL stand in the skills, also when a reply repeats it.
 
 #### Scenario: A reference cannot be read
 
 - **WHEN** the agent cannot read a reference that a write needs
 - **THEN** the skill tells it not to improvise the write, and names no server call that replaces the reference
+
+### Requirement: The listed Claude edition takes only state from the server
+
+The skills of the listed Claude edition SHALL call `read_instructions` only for the person's saved settings, the connection's capabilities, an operation's fields and diagnostics, and the build SHALL fail on any other form of the call. A reply MAY name the next call, the fix for a refusal and the meaning of its own fields.
+
+#### Scenario: A reply carries a rule that the skills hold
+
+- **WHEN** a recall reply says how to use the recorded positions that it lists
+- **THEN** the edition's own recall reference already holds the same text
 
 ### Requirement: The listed Claude edition says what it does
 

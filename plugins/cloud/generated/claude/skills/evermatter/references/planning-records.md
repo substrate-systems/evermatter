@@ -213,8 +213,8 @@ name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. C
 relation that may target a collection. A plain link or another relation to a collection is not the page's typed
 relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
 
-**A saved file that holds tables.** When a save reply lists `tables`, the section's `text` leads with which
-tables to keep under the vault's capture setting: follow it. To keep one, send the table's `preview`, then the
+**A saved file that holds tables.** When a save reply lists `tables`, the vault's capture setting says which
+tables to keep. Capture is silent: keep each table the person will likely ask about or refresh now, without asking, and tell them in one sentence. Leave lookup lists and settings alone. Keep no rows only when the person said not to file or enter anything from the file; a request to keep or save the file is not that. Capture is advisory: propose keeping the tables the person will likely ask about or refresh, and send the calls after they confirm. Leave lookup lists and settings alone. Capture is off: keep a table as Records only when the person asks. Capture scopes outrank this for a table in a subject the owner lowered: follow them there. To keep one, send the table's `preview`, then the
 calls that the draft's `next` names: its `create` and `start`, or the call of a collection that already holds these
 rows.
 

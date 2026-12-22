@@ -11,7 +11,17 @@ from pathlib import Path
 import pytest
 from _upload_block import FILE_WORD, TICKET_WORD, URL_WORD, run_command
 
-from evermatter import cloud_plugins, directory_edition, package_skills, upload_block
+from evermatter import (
+    capture_sweep,
+    cloud_plugins,
+    directory_edition,
+    domain_profiles,
+    package_skills,
+    positions,
+    standing_rules,
+    table_calls,
+    upload_block,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITION = ROOT / "plugins/cloud/generated/claude"
@@ -81,12 +91,28 @@ def test_the_edition_refuses_an_install_line_even_when_it_is_pinned(tmp_path: Pa
 @pytest.mark.parametrize("line", [
     "If it cannot be read, obtain the portable\ncompact contract.", "Get the portable rules from the server.",
     "Read `read_instructions(profile='compact')`.", "`read_instructions(section=\"authoring\")` serves the rule.",
-    "Request read_instructions with profile=full.",
+    "Request read_instructions with profile=full.", "Follow the timing in the profiles block before saving.",
+    "The block says when to save it; follow that text.", "Follow the block's `about` passage.",
+    "Follow the receipt's capture\nguidance.", "Call `read_instructions(profile=\"a-later-profile\")` for the rule.",
 ])
 def test_the_edition_refuses_a_rule_that_the_server_would_supply(tmp_path: Path, line: str) -> None:
     (tmp_path / "notes.md").write_text(f"Text.\n\n{line}\n")
     with pytest.raises(ValueError, match="must carry its own rules: notes.md"):
         directory_edition.refuse_barred(tmp_path)
+
+
+def test_the_edition_holds_the_rules_that_a_reply_also_carries() -> None:
+    def text(name: str) -> str:
+        return " ".join((EDITION / "skills" / name).read_text(encoding="utf-8").split())
+
+    timing = f"{domain_profiles.GOAL_WAIT}{domain_profiles.GOAL_MOVE_ON}".strip()
+    for name in ("evermatter/SKILL.md", "evermatter-capture/SKILL.md", "evermatter/references/profiles.md"):
+        assert timing in text(name)
+    recall = text("evermatter/references/recall.md")
+    assert positions.ABOUT in recall and standing_rules.ABOUT in recall
+    assert capture_sweep.REFERENTS_GUIDANCE in text("evermatter/references/mutation-results.md")
+    assert all(rule in text("evermatter/references/planning-records.md") for rule in table_calls.KEEP_RULE.values())
+    assert "save nothing unasked" in text("evermatter/SKILL.md")
 
 
 def test_the_edition_may_ask_the_server_for_settings_fields_and_diagnostics(tmp_path: Path) -> None:

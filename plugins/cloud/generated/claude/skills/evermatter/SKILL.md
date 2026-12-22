@@ -64,7 +64,7 @@ when this session lacks the current `engagement` (including `envelope`) or activ
 capability information. Reuse it until policy, connection, adapter, or returned
 vault configuration/registry state changes. The rules stand in this skill.
 That reply adds the person's saved settings and what this connection offers. If the server rejects the call,
-go on with these rules.
+go on with these rules and save nothing unasked.
 Use only the tools this connection lists, even when a workflow names another.
 Use `profile="diagnostics"` only when investigating compute, timing, reranking, or
 retrieval configuration.
@@ -257,7 +257,7 @@ with its uncertainty, never as fact), a question left open (as an open question,
 including whether something happened), and settled values (in full, not file pointers).
 What the person says about their aims, priorities, the people they know, their belongings
 or their past is saved in the turn they say it, even as an aside, whatever the task.
-For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically.
+For a goal you offer as a profile line: Save nothing in the turn you offer it, even under silent capture, and never save a declined line. When their next message moves on without answering, save the goal they stated in that turn as the domain's capture setting says (under silent, without asking).
 Mid-thought exploration and incidental names get no note, and no write mentions them.
 Capture unambiguous landings under the current disposition and existing scope
 approval, then report the write; ask only for missing decisions or confirmation

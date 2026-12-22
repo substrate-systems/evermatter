@@ -130,6 +130,26 @@ A browser page that sends in parts serves clients with no shell. It is the next 
 
 Also deferred: the follow-up change that extends the gateway's download ticket to the owner's MCP login, which closes the download gap of D5.
 
+### D8. What the listed Claude edition may take from the server
+
+The listed Claude edition is the shared skill with passages replaced at build time. Successive reviews each found one more passage that broke the edition's own claims, because each correction covered only the passages that somebody had named. So the edition is now defined by what it may hold, and the build refuses the rest.
+
+The server supplies state and never a rule. State is: the person's saved settings, what the connection offers, an operation's fields, diagnostics, the next call, the fix for a refusal, and the meaning of a reply's own fields. A rule on when to save or how to judge stands in the edition.
+
+1. **Calls: a closed list.** `read_instructions` may appear with no argument, with `topic=`, or with `profile="session"` or `profile="diagnostics"`. The build refuses every other form, also one that does not exist today.
+2. **Rules that a reply repeats: copied from the code that serves them.** Goal timing, recorded positions, standing rules, open names and tables to keep each have one constant. The server's reply and the edition both read it, so they cannot drift apart. A test compares the built files with the constants.
+3. **Prose that points into a reply.** The build refuses the known phrasings. No pattern finds every phrasing, so the whole edition was read for this class once: each sentence that tells the agent to follow, obey or do what something says, and each mention of a served block. Five rules came out of that read, and they are the five of point 2. A later scaffold sentence with a new phrasing can still get past the build. The review of a scaffold change that touches this class covers it, and the damage is one sentence that a directory reviewer may question.
+4. **Installs, and commands of a program that the edition lacks:** the build refuses both classes over the whole package.
+5. **What the readme claims** is tested against the files: one script, no hook, and saving without being asked.
+
+Alternatives:
+
+- **A hand-written skill for this edition.** It would need no rewrites, but every rule would live twice and drift. Rejected.
+- **The rules in the shared skill for every edition.** This is simpler and removes most rewrites. It changes the text that every client loads, while the other editions still need the server's compact text for clients without the skill. Deferred: it is the better end state, and it needs its own measurement.
+- **The shared text as it is, with an explanation in the readme.** Rejected: the directory's policy bars a plugin that takes its behavioural instructions from elsewhere.
+
+What this costs: a scaffold edit that moves a replaced passage, or brings in a refused form, stops the build with the file and the passage named. The person who edits the scaffold pays with one line in `directory_edition.py`.
+
 ## Rulings of this change
 
 The maintainer can contest each ruling.
