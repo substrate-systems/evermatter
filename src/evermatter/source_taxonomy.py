@@ -92,6 +92,9 @@ def is_human_capture() -> bool:
 #: uses for semantic categories. Both are user-facing vault identifiers.
 _KEY_RE = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 MAX_KEY_LENGTH = 41
+#: The longest `domain` a tool accepts as the caller spells it, a label or a key,
+#: before it normalizes to a canonical key.
+MAX_DOMAIN_CHARS = 80
 
 #: At most `Sources/<Kind>/<Domain>/`. Deepening this is a contract change.
 MAX_PROJECTION_DEPTH = 2

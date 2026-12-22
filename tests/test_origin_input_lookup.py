@@ -223,6 +223,8 @@ def test_a_refusal_unrelated_to_names_stays_unavailable_while_the_lookup_is_stal
     _seed_freshness_live(vault)
     _stamp(vault)
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    # The edit schedules a build itself; none may land before the stale state is read.
+    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda *args: None)
     with request_scope(owner_principal(surface="mcp")):
         _unrelated_edit(vault)
         assert working_set_runtime.name_lookup(vault).state == working_set_runtime.LOOKUP_STALE
