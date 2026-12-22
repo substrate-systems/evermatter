@@ -6,6 +6,7 @@ together. Install `Clock` and `Counter` before the product is imported: they wra
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import sys
@@ -13,6 +14,7 @@ import threading
 import time
 from collections import Counter as Tally
 from pathlib import Path
+from types import CodeType
 from typing import Any
 
 _LITERAL = re.compile(r"'(?:[^']|'')*'|(?<![\w?])-?\d+(?:\.\d+)?\b")
@@ -27,6 +29,13 @@ _MISSING = re.compile(r"no such (function|collation sequence|table): (?:temp\.)?
 def shape(sql: str) -> str:
     """One statement without its values, so that two calls of one query have one name."""
     return _LIST.sub("(?)", _GENERATED.sub("tv_", " ".join(_LITERAL.sub("?", sql).split())))
+
+
+def place(code: CodeType) -> str:
+    """The function and its file below the import path, so that two checkouts give one name. It holds no blank."""
+    path = code.co_filename
+    root = max((entry for entry in sys.path if entry and path.startswith(f"{entry}{os.sep}")), key=len, default=os.path.dirname(path))
+    return f"{path[len(root):].lstrip(os.sep)}:{code.co_qualname}".replace(" ", "_").replace(",", "_")
 
 
 class Clock:
@@ -63,7 +72,7 @@ class Clock:
 
 
 class Counter:
-    """Function starts, calls and jumps of one call, and the SQL it ran.
+    """Function starts, calls and jumps of one call, by the function that they happen in, and the SQL it ran.
 
     A call's work is that of the event loop, of the request workers, and of each thread that one of them
     starts. A thread that already ran, and what it starts, belongs to a background pass and is left out.
@@ -73,7 +82,8 @@ class Counter:
 
     def __init__(self) -> None:
         self.temporary: dict[str, dict[str, None]] = {}  # each database's temporary objects, to explain a query on them
-        self._steps: dict[int, int] = {}
+        self._steps: dict[tuple[int, int], int] = {}  # by thread and code
+        self._codes: dict[int, CodeType] = {}  # by id, and kept, so that no other code gets that id
         self._statements: Tally[tuple[str, str]] = Tally()
         self._background: set[int] = set()
         self._on = False
@@ -83,14 +93,15 @@ class Counter:
         events = monitoring.events
         monitoring.use_tool_id(self._TOOL, "core-work")
         self._events = events.PY_START | events.PY_RESUME | events.CALL | events.JUMP
-        steps, ident = self._steps, threading.get_ident
+        steps, codes, ident = self._steps, self._codes, threading.get_ident
 
-        def step(*_: Any) -> None:
-            thread = ident()
+        def step(code: CodeType, *_: Any) -> None:
+            key = ident(), id(code)  # the hash of a code object reads all of it, on each use
             try:
-                steps[thread] += 1
+                steps[key] += 1
             except KeyError:
-                steps[thread] = 1
+                codes[key[1]] = code
+                steps[key] = 1
 
         for event in (events.PY_START, events.PY_RESUME, events.CALL, events.JUMP):
             monitoring.register_callback(self._TOOL, event, step)
@@ -142,11 +153,14 @@ class Counter:
         self._on = True
         sys.monitoring.set_events(self._TOOL, self._events)
 
-    def stop(self) -> tuple[int, dict[tuple[str, str], int]]:
+    def stop(self) -> tuple[Tally[str], dict[tuple[str, str], int]]:
         sys.monitoring.set_events(self._TOOL, 0)
         self._on = False
-        return (sum(count for thread, count in dict(self._steps).items() if thread not in self._background),
-                dict(self._statements))
+        places: Tally[str] = Tally()
+        for (thread, code), count in dict(self._steps).items():
+            if thread not in self._background:
+                places[place(self._codes[code])] += count
+        return places, dict(self._statements)
 
 
 class Planner:

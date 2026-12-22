@@ -1,7 +1,8 @@
-"""The work gate. ``count`` compares the head of a pull request with its base and with the last release, and ``judge`` decides.
+"""The work gate. ``count`` compares the head of a pull request with its base and with the anchor, and ``judge`` decides.
 
-``release`` counts the last release alone, for the CI cache. The checker runs from the base revision, so that a pull
-request cannot change what judges it. No count leaves the run, apart from that cache. See README.md.
+``anchor`` prints the commit of a revision's anchor, and ``keep`` counts the anchor alone, for the CI cache. The checker
+runs from the base revision, so that a pull request cannot change what judges it. No count leaves the run, apart from
+that cache. See README.md.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -23,9 +25,10 @@ from typing import Any
 
 from . import judge
 
-SIZES = {"small": 500, "large": 2000}
 CASES = "benchmarks/read_conformance/public_cases.jsonl"
 ASKER = "benchmarks/core_work/asker.py"
+ANCHOR = "benchmarks/core_work/anchor.txt"
+CHECK = "benchmarks/core_work/gate.py"
 CONTRACT = "src/evermatter/request_latency_contract.json"
 STEP_SECONDS = 1200
 LANES = 4  # as many as a hosted runner has processors
@@ -66,6 +69,28 @@ Found = dict[str, dict[str, dict[str, Any]]]  # arm, case, size: a row
 
 def rows(text: str) -> dict[str, dict[str, Any]]:
     return {row["id"]: row for line in text.splitlines() if line.strip() for row in [json.loads(line)]}
+
+
+def anchor(repository: Path, revision: str) -> str | None:
+    """The commit that ``revision`` compares each head with, or None before the first release that holds this check.
+
+    The file names it, or else it is the oldest release that holds this check: the check counted that product itself.
+    """
+    def git(*command: str) -> str:
+        return subprocess.run(["git", "-C", str(repository), *command], capture_output=True, text=True, check=True).stdout.strip()
+
+    def holds(tree: str, path: str) -> bool:
+        return bool(git("ls-tree", "--name-only", tree, "--", path))
+
+    lines = git("show", f"{revision}:{ANCHOR}").splitlines() if holds(revision, ANCHOR) else []
+    named = [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+    if named:
+        if len(named) > 1 or not re.fullmatch(r"[0-9a-f]{40}", named[0]):
+            raise GateError(f"{ANCHOR} must hold one full commit id, and it holds: {' '.join(named)[:80]}")
+        return named[0]
+    tags = git("tag", "--list", "v*", "--sort=version:refname").split()
+    first = bisect_left(tags, True, key=lambda tag: holds(tag, CHECK))  # each later release holds it too
+    return git("rev-parse", f"{tags[first]}^{{commit}}") if first < len(tags) else None
 
 
 def missing(root: Path, counted: list[dict[str, Any]]) -> list[str]:
@@ -131,8 +156,8 @@ class Counting:
         first, path = self.arms[0], self._path(vault, size)
         for attempt in (1, 2):
             try:
-                _run(f"the {vault.name} vault of {SIZES[size]} pages",
-                     [str(first.python), "-m", "core_work.vaults", "--work", str(path), "--pages", str(SIZES[size]),
+                _run(f"the {vault.name} vault of {judge.SIZES[size]} pages",
+                     [str(first.python), "-m", "core_work.vaults", "--work", str(path), "--pages", str(judge.SIZES[size]),
                       "--fixture", vault.fixture, "--layout", vault.layout],
                      self._env(first), self.work / f"build-{path.name}-{attempt}.log")
                 break
@@ -165,7 +190,7 @@ class Counting:
             listed.write_text("".join(json.dumps(row) + "\n" for row in wanted), encoding="utf-8")
             shutil.rmtree(path)
             shutil.copytree(f"{path}.kept", path, symlinks=True)
-            _run(f"counting the {arm.name}{' engine' if mark else ''} on the {vault.name} vault of {SIZES[size]} pages",
+            _run(f"counting the {arm.name}{' engine' if mark else ''} on the {vault.name} vault of {judge.SIZES[size]} pages",
                  [str(arm.python), "-m", *module, "--work", str(path), "--fixture", vault.fixture, "--cases", str(listed), "--out", str(out)],
                  self._env(arm), self.work / f"{label}.log")
             part = json.loads(out.read_text(encoding="utf-8"))
@@ -208,39 +233,38 @@ class Counting:
 def _unsettled(found: Found) -> list[str]:
     """The cases without a settled count on each size, such as one that the engine answered on one vault only."""
     return sorted({case for cases in found.values() for case, sizes in cases.items()
-                   if len(sizes) < len(SIZES) or any(row["count"] is None for row in sizes.values())})
+                   if len(sizes) < len(judge.SIZES) or any(row["count"] is None for row in sizes.values())})
 
 
-def release_counts(home: Path, arm: Arm | None, kept: Path, work: Path) -> dict[str, Any]:
-    """The settled counts of the last release, which ``kept`` holds or gets now. Empty when it cannot be counted.
+def kept_counts(home: Path, arm: Arm | None, kept: Path, work: Path, doubtful: Callable[[Found], list[str]] = _unsettled) -> dict[str, Any]:
+    """The settled counts of an anchor, which ``kept`` holds or gets now. Empty when it cannot be counted: the verdict names that.
 
-    The release builds its own vaults, because it cannot open one that a newer revision made. A pull request cannot
-    repair a release, so a release that this checker cannot count is a warning and no failure.
+    The anchor builds its own vaults, because it cannot open one that a newer revision made.
     """
     if kept.exists():
         return json.loads(kept.read_text(encoding="utf-8"))
     if arm is None:
         return {}
     try:
-        counting = Counting(home, [arm], work / "release")
+        counting = Counting(home, [arm], work / arm.name)
         counting.start(arm)
-        found, _ = counting.settle(_unsettled)
+        found, _ = counting.settle(doubtful)
     except GateError as error:
-        print(f"::warning title=Core work::The last release could not be counted, so nothing compares a head with it. {error}")
+        print(f"::error title=Core work::An anchor could not be counted. {error}")
         return {}
-    counts = {case: {size: {"count": row["count"]} for size, row in sizes.items()} for case, sizes in found[arm.name].items()}
+    counts = {case: {size: {"count": row["count"], "refused": row.get("refused")} for size, row in sizes.items()}
+              for case, sizes in found[arm.name].items()}
     kept.write_text(json.dumps(counts, sort_keys=True), encoding="utf-8")
     return counts
 
 
-def count(home: Path, base: Arm, head: Arm, release: dict[str, Any], name: str, work: Path) -> dict[str, Any]:
-    """The report. It holds ratios and no counts, because its artifact is public."""
+def count(home: Path, base: Arm, head: Arm, held: dict[str, Any], work: Path) -> dict[str, Any]:
+    """The report on the head, without its anchors. It holds ratios and no counts, because its artifact is public."""
     counting = Counting(home, [base, head], work)
-    found, again = counting.settle(lambda found: judge.doubtful(found["base"], found["head"], release))
+    found, again = counting.settle(lambda found: judge.doubtful(found["base"], found["head"], held))
     served = {row["op"] for case, sizes in found["head"].items() if judge.ENGINE in case for row in sizes.values()}
     return {
-        "release": name if release else None,
-        "cases": judge.compare(found["base"], found["head"], release),
+        "cases": judge.compare(found["base"], found["head"], held),
         "removed": sorted({*counting.trusted} - {*rows((head.root / CASES).read_text(encoding="utf-8"))}),
         "missing": {arm.name: missing(arm.root, [row for sizes in found[arm.name].values() for row in sizes.values()]) for arm in (base, head)},
         "unserved": sorted({row["op"] for row in counting.trusted.values()} - served) if head.engine else [],
@@ -251,16 +275,20 @@ def count(home: Path, base: Arm, head: Arm, release: dict[str, Any], name: str, 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="core_work.gate")
     commands = parser.add_subparsers(dest="command", required=True)
-    counting = commands.add_parser("count", help="count the base, the head and the last release, and write a report")
-    keeping = commands.add_parser("release", help="count the last release alone, and keep its counts")
-    for command, arms in ((counting, ("base", "head", "release")), (keeping, ("release",))):
+    naming = commands.add_parser("anchor", help="print the commit of a revision's anchor, or nothing before the first one")
+    naming.add_argument("revision")
+    naming.add_argument("--repository", type=Path, default=Path())
+    counting = commands.add_parser("count", help="count the base, the head and the anchor, and write a report")
+    keeping = commands.add_parser("keep", help="count the anchor alone, and keep its counts")
+    for command, arms in ((counting, ("base", "head", "anchor", "next")), (keeping, ("anchor",))):
         for name in arms:
-            command.add_argument(f"--{name}", type=Path, required=command is keeping or name != "release", help="its checkout")
+            command.add_argument(f"--{name}", type=Path, required=name in ("base", "head"), help="its checkout")
             command.add_argument(f"--{name}-python", type=Path, default=Path(sys.executable))
             command.add_argument(f"--{name}-engine", type=Path)
-        command.add_argument("--release-counts", type=Path, required=True, help="the kept counts; a missing file is written")
+        command.add_argument("--anchor-commit", help="the anchor of the base; it fails when it has no checkout and no kept counts")
+        command.add_argument("--anchor-counts", type=Path, required=True, help="the kept counts; a missing file is written")
         command.add_argument("--work", type=Path, help="an empty directory; a memory-backed one is three times as fast")
-    counting.add_argument("--release-name", default="the last release")
+    counting.add_argument("--next-commit", help="the anchor of the head, when the pull request changes it")
     counting.add_argument("--report", type=Path, required=True)
     judging = commands.add_parser("judge", help="decide on a report")
     judging.add_argument("--report", type=Path, required=True)
@@ -276,8 +304,8 @@ def _judge(arguments: argparse.Namespace) -> int:
         print(f"note: {note}")
     for failure in verdict.failures:
         print(f"::error title=Core work::{failure}")
-    for key, other in (("over_base", "the base"), ("over_release", report["release"])):
-        most, case = max(((rise, case) for case, row in report["cases"].items() for rise in row[key].values()), default=(None, None))
+    for other, over in (("the base", lambda row: row["over_base"]), ("the anchor", lambda row: row["over_anchor"]["head"])):
+        most, case = max(((rise, case) for case, row in report["cases"].items() for rise in over(row).values()), default=(None, None))
         if most is not None:
             print(f"most work over {other}: {case}, {most:.3f} times")
     print(f"{len(report['cases'])} cases, {len(verdict.failures)} failures")
@@ -288,6 +316,13 @@ def main(argv: Sequence[str]) -> int:
     arguments = _parser().parse_args(argv)
     if arguments.command == "judge":
         return _judge(arguments)
+    if arguments.command == "anchor":
+        try:
+            print(anchor(arguments.repository, arguments.revision) or "")
+        except GateError as error:
+            print(f"::error title=Core work::{error}", file=sys.stderr)
+            return 2
+        return 0
     home = Path(__file__).resolve().parents[2]
     work = (arguments.work or Path(tempfile.mkdtemp(prefix="core-work-"))).resolve()
 
@@ -295,14 +330,21 @@ def main(argv: Sequence[str]) -> int:
         root, python, engine = (getattr(arguments, f"{name}{part}", None) for part in ("", "_python", "_engine"))
         return root and Arm(name, root.resolve(), python.absolute(), engine and engine.resolve())
 
-    release = release_counts(home, arm("release"), arguments.release_counts, work)
-    if arguments.command == "release":
-        return 0
+    held = kept_counts(home, arm("anchor"), arguments.anchor_counts, work)
+    if arguments.command == "keep":
+        return 0 if held else 2
     try:
-        report = count(home, arm("base"), arm("head"), release, arguments.release_name, work)
+        report = count(home, arm("base"), arm("head"), held, work)
     except GateError as error:
         print(f"::error title=Core work::{error}")
         return 2
+    report["anchor"] = report["next_anchor"] = None
+    if arguments.anchor_commit:
+        report["anchor"] = {"commit": arguments.anchor_commit[:12], "counted": bool(held)}
+    if arguments.next_commit:
+        new = kept_counts(home, arm("next"), work / "next.json", work,
+                          lambda found: sorted({*_unsettled(found), *judge.risen(held, found["next"])}))
+        report["next_anchor"] = {"commit": arguments.next_commit[:12], "counted": bool(new), "risen": judge.risen(held, new)}
     arguments.report.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     again = "; ".join(", ".join(cases) for cases in report["counted_again"]) or "none"
     print(f"counted {len(report['cases'])} cases; counted again: {again}")

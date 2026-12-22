@@ -1,0 +1,2 @@
+# The commit that every pull request is compared with, so that small rises cannot add up.
+# With no commit here, it is the oldest release that holds this check. A change follows README.md, "The anchor".

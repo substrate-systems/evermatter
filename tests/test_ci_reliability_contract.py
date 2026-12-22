@@ -867,6 +867,7 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
         "tests/test_other.py",
         "native/crate/src/lib.rs",
         "benchmarks/read_conformance/cli.py",
+        "benchmarks/core_work/anchor.txt",
         "src/runtime.py",
         "src/evermatter/find.py",
         "docs/guide.md",
@@ -903,7 +904,8 @@ def test_only_crate_and_scoreboard_changes_add_a_rust_build_to_pull_requests(tmp
 
 @pytest.mark.parametrize(
     ("path", "counted"),
-    [("src/evermatter/find.py", "true"), ("native/crate/src/lib.rs", "true"), ("tests/test_other.py", "false"), ("docs/guide.md", "false")],
+    [("src/evermatter/find.py", "true"), ("native/crate/src/lib.rs", "true"), ("benchmarks/core_work/anchor.txt", "true"),
+     ("tests/test_other.py", "false"), ("docs/guide.md", "false")],
 )
 def test_only_a_change_that_can_move_a_count_pays_for_the_work_counts(tmp_path: Path, path: str, counted: str) -> None:
     assert _guard_scope_decision(tmp_path, path)["core_work"] == counted

@@ -1045,8 +1045,8 @@ jobs:
           # The conformance scoreboard's public half: fails if a matched case regresses or a governance diff appears.
           EVERMATTER_READ_ENGINE_BINARY="$PWD/.venv/bin/evermatter-read" PYTHONPATH=benchmarks .venv/bin/python -m read_conformance --compare benchmarks/read_conformance/baseline.json
 
-  # Counts what each core case does at the head, at the base and at the last release (benchmarks/core_work/README.md).
-  # A push to main counts only a release that no cache holds yet: every pull request can read main's caches. Neither
+  # Counts what each core case does at the head, at the base and at the anchor (benchmarks/core_work/README.md).
+  # A push to main counts only an anchor that no cache holds yet: every pull request can read main's caches. Neither
   # this job nor `core-work` is in the required gate yet: the pull request that adds the rule to AGENTS.md puts both there.
   core-work-count:
     needs: scope
@@ -1054,7 +1054,7 @@ jobs:
     if: needs.scope.outputs.core_work == 'true' || inputs.queue != '' || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    # A release that cannot be counted must not turn main red.
+    # An anchor that cannot be counted must not turn main red. It fails each pull request by name.
     continue-on-error: ${{ github.event_name == 'push' }}
     outputs:
       counted: ${{ steps.revisions.outputs.heads }}
@@ -1064,10 +1064,9 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       # The checker and the cases come from the base, so a pull request cannot change what judges it.
-      - name: Find the base and the last release
+      - name: Find the base and the anchor
         id: revisions
         env:
-          GH_TOKEN: ${{ github.token }}
           QUEUE: ${{ inputs.queue }}
         run: |
           base=HEAD^1
@@ -1078,71 +1077,82 @@ jobs:
             echo "::notice::The base revision does not count core work yet, so this pull request, which introduces the check, is not counted."
             exit 0
           fi
-          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          git fetch --quiet --depth=1 origin "refs/tags/$tag"
-          release=$(git rev-parse 'FETCH_HEAD^{commit}')
+          git worktree add --quiet --detach "$RUNNER_TEMP/base" "$base"
+          # Only the commits of the versions. Git gets the folders of the few that the search looks into.
+          git fetch --quiet --depth=1 --filter=tree:0 origin 'refs/tags/v*:refs/tags/v*'
+          export PYTHONPATH="$RUNNER_TEMP/base/benchmarks"
+          anchor=$(python3 -m core_work.gate anchor "$base")
+          next=$(python3 -m core_work.gate anchor HEAD)
+          if test -n "$anchor" && test -z "$next"; then
+            echo "::error title=Core work::This change leaves the check without an anchor. Name a commit in benchmarks/core_work/anchor.txt."
+            exit 1
+          fi
           counter=$(git rev-parse "$base:benchmarks/core_work" "$base:benchmarks/read_conformance" | sha256sum | cut -c1-16)
           {
             echo "base=$base"
-            echo "tag=$tag"
-            echo "release=$release"
-            echo "key=core-work-$release-$counter"
-            if test "$GITHUB_EVENT_NAME" != push; then echo "heads=true"; fi
+            echo "anchor=$anchor"
+            echo "key=core-work-${anchor:-none}-$counter"
+            if test "$GITHUB_EVENT_NAME" != push; then
+              echo "heads=true"
+              if test "$next" != "$anchor"; then echo "next=$next"; fi
+            fi
           } >> "$GITHUB_OUTPUT"
-      # The counts of a release never change, so they are counted once. They are in no log and in no artifact.
-      - name: Restore the counts of the last release
+      # The counts of the anchor never change, so they are counted once. They are in no log and in no artifact.
+      - name: Restore the counts of the anchor
         id: kept
-        if: steps.revisions.outputs.base
+        if: steps.revisions.outputs.anchor
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/core-work-release.json
+          path: ${{ runner.temp }}/core-work-anchor.json
           key: ${{ steps.revisions.outputs.key }}
       - name: Install uv
-        if: steps.revisions.outputs.heads || (steps.revisions.outputs.base && steps.kept.outputs.cache-hit != 'true')
+        if: steps.revisions.outputs.heads || (steps.revisions.outputs.anchor && steps.kept.outputs.cache-hit != 'true')
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
       - name: Install Valgrind
-        if: steps.revisions.outputs.base && (steps.kept.outputs.cache-hit != 'true' || (steps.revisions.outputs.heads && needs.scope.outputs.native == 'true'))
+        if: (steps.revisions.outputs.anchor && steps.kept.outputs.cache-hit != 'true') || steps.revisions.outputs.next || (steps.revisions.outputs.heads && needs.scope.outputs.native == 'true')
         timeout-minutes: 9
         run: bash scripts/ci-apt-install.sh valgrind
       - name: Prepare each revision
         id: arms
-        if: steps.revisions.outputs.heads || (steps.revisions.outputs.base && steps.kept.outputs.cache-hit != 'true')
+        if: steps.revisions.outputs.heads || (steps.revisions.outputs.anchor && steps.kept.outputs.cache-hit != 'true')
         env:
-          BASE: ${{ steps.revisions.outputs.base }}
-          RELEASE: ${{ steps.revisions.outputs.release }}
+          ANCHOR: ${{ steps.revisions.outputs.anchor }}
+          NEXT: ${{ steps.revisions.outputs.next }}
           HEADS: ${{ steps.revisions.outputs.heads }}
           KEPT: ${{ steps.kept.outputs.cache-hit }}
           NATIVE: ${{ needs.scope.outputs.native }}
         run: |
-          git worktree add --quiet --detach "$RUNNER_TEMP/base" "$BASE"
           uv sync --frozen --python 3.13 --project "$RUNNER_TEMP/base"
-          arms="" engines=""
-          if test -n "$HEADS"; then
-            ln -s "$PWD" "$RUNNER_TEMP/head"
-            arms="base head"
-            if test "$NATIVE" = true; then engines="base head"; fi
-          fi
-          if test "$KEPT" != true; then
-            git worktree add --quiet --detach "$RUNNER_TEMP/release" "$RELEASE"
-            arms="$arms release"
-            engines="$engines release"
-          fi
-          options=""
-          for arm in $arms; do
-            root="$RUNNER_TEMP/$arm" python="$RUNNER_TEMP/base/.venv/bin/python"
+          # Prints the options of one revision: its checkout, the Python with its dependencies and its engine.
+          prepare() {
+            local arm=$1 engine=$2 root="$RUNNER_TEMP/$1" python="$RUNNER_TEMP/base/.venv/bin/python"
             if ! cmp -s "$root/uv.lock" "$RUNNER_TEMP/base/uv.lock" || ! cmp -s "$root/pyproject.toml" "$RUNNER_TEMP/base/pyproject.toml"; then
-              uv sync --frozen --python 3.13 --project "$root"
+              uv sync --frozen --python 3.13 --project "$root" >&2 || return 1
               python="$root/.venv/bin/python"
             fi
-            options="$options --$arm $root --$arm-python $python"
-          done
-          for arm in $engines; do
-            root="$RUNNER_TEMP/$arm"
-            test -f "$root/native/read-engine/Cargo.toml" || continue
-            cargo build --release --locked --manifest-path "$root/native/read-engine/Cargo.toml" --target-dir "$RUNNER_TEMP/target-$arm"
-            options="$options --$arm-engine $RUNNER_TEMP/target-$arm/release/evermatter-read"
-          done
+            if test "$engine" = true && test -f "$root/native/read-engine/Cargo.toml"; then
+              cargo build --release --locked --manifest-path "$root/native/read-engine/Cargo.toml" --target-dir "$RUNNER_TEMP/target-$arm" >&2 || return 1
+              printf -- '--%s-engine %s ' "$arm" "$RUNNER_TEMP/target-$arm/release/evermatter-read"
+            fi
+            printf -- '--%s %s --%s-python %s ' "$arm" "$root" "$arm" "$python"
+          }
+          # An anchor that cannot be prepared is left out, and the verdict then names it as one that cannot be counted.
+          prepare_anchor() {
+            git fetch --quiet --depth=1 origin "$2" >&2 && git worktree add --quiet --detach "$RUNNER_TEMP/$1" "$2" >&2 && prepare "$1" true ||
+              echo "::error title=Core work::The $1 commit $2 could not be prepared, so nothing can count it." >&2
+          }
+          options=""
+          if test -n "$HEADS"; then
+            ln -s "$PWD" "$RUNNER_TEMP/head"
+            options=$(prepare base "$NATIVE")
+            options="$options $(prepare head "$NATIVE")"
+          fi
+          if test -n "$ANCHOR"; then
+            options="$options --anchor-commit $ANCHOR"
+            if test "$KEPT" != true; then options="$options $(prepare_anchor anchor "$ANCHOR")"; fi
+          fi
+          if test -n "$NEXT"; then options="$options --next-commit $NEXT $(prepare_anchor next "$NEXT")"; fi
           echo "options=$options" >> "$GITHUB_OUTPUT"
       - name: Count the work of each core case
         if: steps.arms.outputs.options
@@ -1150,14 +1160,13 @@ jobs:
           PYTHONPATH: ${{ runner.temp }}/base/benchmarks
           OPTIONS: ${{ steps.arms.outputs.options }}
           HEADS: ${{ steps.revisions.outputs.heads }}
-          TAG: ${{ steps.revisions.outputs.tag }}
         run: |
-          how=(release)
-          if test -n "$HEADS"; then how=(count --release-name "$TAG" --report "$RUNNER_TEMP/core-work.json"); fi
+          how=(keep)
+          if test -n "$HEADS"; then how=(count --report "$RUNNER_TEMP/core-work.json"); fi
           # The vault builds wait on synced writes, so they run in memory.
           # shellcheck disable=SC2086 # the options are a list of words
           "$RUNNER_TEMP/base/.venv/bin/python" -m core_work.gate "${how[@]}" $OPTIONS \
-            --release-counts "$RUNNER_TEMP/core-work-release.json" --work /dev/shm/core-work
+            --anchor-counts "$RUNNER_TEMP/core-work-anchor.json" --work /dev/shm/core-work
       # The report holds ratios and no counts.
       - uses: actions/upload-artifact@v4
         if: steps.revisions.outputs.heads

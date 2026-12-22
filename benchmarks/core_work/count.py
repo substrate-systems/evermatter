@@ -7,6 +7,7 @@ import path names, which is how the gate counts the base and the head with one c
 from __future__ import annotations
 
 from . import counter
+from .judge import AGREE
 
 CLOCK, COUNTER = counter.Clock(), counter.Counter()  # before the product is imported
 
@@ -25,7 +26,7 @@ from read_conformance.cases import Case, load  # noqa: E402
 
 SLOWER = 20  # how much slower the product's clocks run while a call is counted
 WARM_CALLS = 3
-WINDOWS, AGREE = 12, 5  # a case is settled when 5 of at most 12 counts lie within the tolerance
+WINDOWS = 12  # a case is settled when AGREE of at most this many counts lie within the tolerance
 TOLERANCE = 0.005
 
 
@@ -67,7 +68,7 @@ async def count_case(door: Any, case: Case, planner: counter.Planner) -> dict[st
         normal = await door.call(tool, arguments)
     expected = _comparable(normal)
     CLOCK.slow(SLOWER)
-    counts, different, statements = [], 0, {}
+    counts, different, statements, seen = [], 0, {}, []
     gc.collect()
     gc.disable()
     try:
@@ -76,20 +77,23 @@ async def count_case(door: Any, case: Case, planner: counter.Planner) -> dict[st
             try:
                 outcome = await door.call(tool, arguments)
             finally:
-                steps, ran = COUNTER.stop()
+                places, ran = COUNTER.stop()
             if _comparable(outcome) != expected:
                 different += 1  # not the work of the normal reply
                 continue
-            if not counts or steps < min(counts):
+            seen.append(places)
+            if not counts or places.total() < min(counts):
                 statements = ran
-            counts.append(steps)
+            counts.append(places.total())
             if settled(counts) is not None:
                 break
     finally:
         gc.enable()
         CLOCK.slow(1)
     row = {"op": case.op, "tool": tool, "count": settled(counts), "counts": counts, "different_replies": different,
-           "scans": planner.scans(statements)}
+           "refused": normal.error, "scans": planner.scans(statements),
+           # The least of all calls: a pass that only some calls meet is not the call's own.
+           "places": {place: min(places[place] for places in seen) for place in (seen[0] if seen else ())}}
     try:
         row["command"] = _command(tool, arguments)
     except Exception:  # noqa: BLE001 - a call that the door refuses has no command, and its case still has a count
