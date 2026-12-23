@@ -224,7 +224,8 @@ def test_the_calls_are_planned_as_python_plans_them_or_given_back(
 
 @pytest.mark.parametrize("layout", plans.LAYOUTS)
 @pytest.mark.parametrize(("command", "python_keeps"), [
-    (ADD, {"Python: add_observation args_unported", "Python: add_observation name_unresolved", "Python: add_observation not_owner"}),
+    # The engine writes no remark on the page of an Entity: ``page_unported``.
+    (ADD, {f"Python: add_observation {reason}" for reason in ("args_unported", "name_unresolved", "not_owner", "page_unported")}),
     (EDIT, {"Python: edit_note args_unported"}),
     (CREATE, set()),
 ])

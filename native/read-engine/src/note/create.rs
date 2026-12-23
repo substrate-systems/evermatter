@@ -22,9 +22,11 @@ use crate::source::keeps_links;
 /// How the audit rows name the save, and how the log does.
 const COMMAND: &str = "remember";
 const LOGGED: &str = "note";
+/// What the receipt says that the save does.
+const CREATE: &str = "create";
 /// What Python may add to the answer of this save besides what it adds to every save of a note: the pages that say
 /// nearly the same or that share its sources, which it finds after the commit.
-const ADVICE_SKIPPED: [&str; 2] = ["near_duplicate", "overlap"];
+pub(super) const ADVICE_SKIPPED: [&str; 2] = ["near_duplicate", "overlap"];
 /// What an index page says of the vault as a whole.
 const ACTIVITY: &str = "## Recent activity";
 const COUNTS: &str = "## Counts";
@@ -33,7 +35,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
     let (inputs, rules, given) = (&*vault.inputs, &vault.rules, &request.given);
     let new = rules.new.as_ref().ok_or_else(|| back(VaultLayout))?;
-    let draft = draft(&vault, new, store, given, args::created(&request.args, rules, new)?)?;
+    let draft = draft(&vault, new, store, given, args::created(&request.args, rules, new)?, CREATE, None)?;
     let units = units_in(&draft.reading, inputs)?;
     let (signal, facts) = &draft.connecting;
     let ground = match &draft.call.reason {
@@ -47,11 +49,13 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         kind: "creation",
         path: &draft.path,
         before: None,
+        predecessor: None,
         after: &draft.after,
         at: &draft.at,
         placement: Some("type_default"),
     };
-    let mut writes = activity(store, &vault, &draft, &given.day, record.block(&draft.told, draft.gained.clone()))?;
+    let block = record.block([&[], &draft.told], draft.gained.clone());
+    let mut writes = activity(store, &vault, &draft, &given.day, block)?;
     let receipt = draft.receipt(&ground);
     let (mut cited, mut gains) = (Vec::new(), Vec::new());
     for (source, base, gain) in draft.sources {
@@ -65,7 +69,10 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     writes.insert(0, Write::Prepared { page: named_page(&draft.receipt_path)?, base: None, record });
     writes.push(Write::Create { page: named_page(&draft.path)?, body: draft.body });
 
-    let sensitivity = J::from_compact(&new.sensitivity).ok_or_else(|| back(VaultLayout))?;
+    let sensitivity = match draft.call.classes.as_slice() {
+        [] => J::from_compact(&new.sensitivity).ok_or_else(|| back(VaultLayout))?,
+        classes => new.classes.report(classes)?,
+    };
     let written: Vec<String> = writes.iter().map(|write| write.page().as_str().to_owned()).collect();
     let (call, side, named) = (&draft.call, &draft.side, draft.named);
     let saved = Saved {
@@ -112,7 +119,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
 
 /// The lines of the index pages and of the log, which has the `record` of the save below its line
 /// (`note._plan_navigation`). Python writes the index of the sources and of the entities as they were.
-fn activity(
+pub(super) fn activity(
     store: &Connection,
     vault: &Vault,
     draft: &Draft,

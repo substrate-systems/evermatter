@@ -6,7 +6,6 @@ use super::relations::{Cited, Direction};
 use super::review::{CONNECTIVITY, QUALIFYING, REVIEWED_NONE, TYPED, UNREVIEWED};
 use super::rules::NewType;
 use super::terminal::{none, object, text, texts, Note, Route};
-use crate::derive::units::Form;
 use crate::json::J;
 use crate::save::{terminal, Given, Refusal};
 
@@ -61,17 +60,21 @@ pub struct Saved<'a> {
     pub sensitivity: &'a J,
 }
 
+/// What Python tells the caller of a note without a source, of a type that asks for one.
+pub(super) fn unsourced(note_type: &str) -> String {
+    format!(
+        "no `sources:` cited — frontmatter marks provenance required for {note_type}. If this came from live work with \
+         nothing captured, that is an honest empty list; otherwise cite the `Sources/` page it draws from (each entry \
+         also appends this note to that source's `ingested_into:`)."
+    )
+}
+
 impl Saved<'_> {
     pub fn terminal(&self, route: &Route) -> Result<J, Refusal> {
         let side = self.note.side;
         let mut warnings: Vec<String> = self.warnings.iter().chain(self.unresolved).cloned().collect();
         if self.made.needs_sources && self.cited.is_empty() {
-            warnings.push(format!(
-                "no `sources:` cited — frontmatter marks provenance required for {}. If this came from live work with \
-                 nothing captured, that is an honest empty list; otherwise cite the `Sources/` page it draws from \
-                 (each entry also appends this note to that source's `ingested_into:`).",
-                side.note_type
-            ));
+            warnings.push(unsourced(&side.note_type));
         }
         if self.has_reason && !matches!(self.ground, Ground::Reviewed { .. }) {
             warnings.push(UNREVIEWED.to_owned());
@@ -160,15 +163,8 @@ impl Saved<'_> {
 
     /// `note._build_write_feedback`.
     fn feedback(&self) -> J {
-        let mut kinds: Vec<(String, i64)> = Vec::new();
-        for unit in self.note.units.iter().filter(|unit| unit.form == Form::Rich) {
-            match kinds.iter_mut().find(|(kind, _)| *kind == unit.kind) {
-                Some((_, count)) => *count += 1,
-                None => kinds.push((unit.kind.clone(), 1)),
-            }
-        }
         let count = |count: usize| J::Int(count as i64);
-        let (cited, NamedIn { related, targets }) = (self.cited.len(), self.named_in);
+        let (cited, NamedIn { kinds, related, targets }) = (self.cited.len(), self.named_in);
         // The type, the status and the name of a new page never spare it a link, and its tags were looked at.
         let is_alone = *related == [0, 0] && targets[1] == 0;
         let mut next = Vec::new();
@@ -183,7 +179,7 @@ impl Saved<'_> {
             ("note_type", J::str(&self.note.side.note_type)),
             ("semantic_blocks", object(vec![
                 ("total", J::Int(kinds.iter().map(|(_, count)| count).sum())),
-                ("by_kind", J::Obj(kinds.into_iter().map(|(kind, count)| (kind, J::Int(count))).collect())),
+                ("by_kind", J::Obj(kinds.iter().map(|(kind, count)| (kind.clone(), J::Int(*count))).collect())),
                 ("errors", none()),
                 ("warnings", none()),
             ])),

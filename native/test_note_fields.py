@@ -32,7 +32,8 @@ GIVEN_BACK: dict[str, dict[int, str]] = {
     # takes for no change; and a folded text whose lines would stay behind.
     "fields_old_words": dict.fromkeys([1, 7, 8, 9, 10, 11, 12, 13, 15], "args_unported"),
     "fields_same_twice": {1: "args_unported"},  # Python keeps no history of it, and the engine's plan always does
-    # A project key, for which Python also writes the registry of the projects; and a page that is or becomes no current one.
+    # A project key, for which Python also writes the registry of the projects; and, with a reason for no relation, a
+    # page that is or becomes no current one.
     "fields_places": dict.fromkeys([2, 3, 5, 6, 7, 8], "args_unported"),
     "fields_python_keeps": dict.fromkeys(range(1, 16), "args_unported"),
     # Two fields in one call, and a word of another action, are refused before anybody asks the engine.
@@ -43,7 +44,7 @@ GIVEN_BACK: dict[str, dict[int, str]] = {
 GROUPS = (
     ("fields_values", "fields_old_words"),
     ("fields_old_forms", "fields_same_twice", "fields_reviewed", "fields_meanwhile"),
-    ("fields_on_a_save", "fields_places"),
+    ("fields_on_a_save", "fields_places", "fields_archived"),
     ("fields_python_keeps", "fields_other_values", "fields_other_folders"),
 )
 

@@ -57,7 +57,9 @@ def core_save(root: Path, writer, command: str, path: str, new: bytes, *, journa
     token = save_protocol.new_token()
     before = rows(root, "SELECT path, revision, sha256, CAST(body AS TEXT) FROM store_pages WHERE path = ?", path)
     commit(writer, command, path, new)
-    reply = {"path": path, "leaf_result": {"after_hash": hashlib.sha256(new).hexdigest()}, "mutated": True}
+    (revision,), = rows(root, "SELECT max(revision) FROM store_audit WHERE path = ?", path)
+    reply = {"terminal": {"path": path, "leaf_result": {"after_hash": hashlib.sha256(new).hexdigest()}, "mutated": True},
+             "intents": [{"wrote": [path], "created": [] if before else [path]}], "revision": revision}
     with writer.handle.transaction() as tx:
         tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?), (?, ?)", (
             save_settle.OUTCOME + token, save_settle.SAVED, save_settle.RESULT + token, json.dumps(reply)))

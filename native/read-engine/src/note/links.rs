@@ -119,7 +119,7 @@ const MAX_TARGETS: usize = 32;
 
 /// What the prose of a page names, each name once and as first written (`SemanticPageState.body_wikilinks`). The links
 /// of a line that states a relation say more than a name.
-fn named<'a>(page: &'a Page, rules: &Rules) -> Result<Vec<&'a str>, Refusal> {
+pub fn named<'a>(page: &'a Page, rules: &Rules) -> Result<Vec<&'a str>, Refusal> {
     let semantics = page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?;
     let related: HashSet<usize> = stated::rows(page, rules)?.0.iter().filter_map(|row| row.line).collect();
     let links = on_lines(&semantics.letters, &semantics.links).filter(|(line, _)| !related.contains(line));

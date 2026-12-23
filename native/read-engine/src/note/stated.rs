@@ -14,7 +14,7 @@ use super::rules::Rules;
 use super::terminal::name;
 use super::{back, is_shared, require};
 use crate::derive::edges::{normalized, FRONTMATTER, MARKDOWN_RELATION, SEMANTIC_RELATION};
-use crate::derive::inputs::{self, Inputs, Meaning};
+use crate::derive::inputs::{self, Headings, Inputs, Meaning};
 use crate::derive::interpret::recognised;
 use crate::derive::page::{Page, STORED_MEMORY};
 use crate::derive::pyjson::{dumps, SORTED, UNICODE_COMPACT_SORTED};
@@ -68,6 +68,16 @@ impl Row {
         self.origin != FRONTMATTER
     }
 
+    /// Whether a line of a section for relations states it.
+    pub fn is_listed(&self) -> bool {
+        self.origin == MARKDOWN_RELATION
+    }
+
+    /// Whether this field of the header states it.
+    pub fn is_field(&self, name: &str) -> bool {
+        self.origin == FRONTMATTER && self.anchor.as_deref() == Some(name)
+    }
+
     /// Whether a unit of the page states it, and not the page itself.
     pub fn is_of_unit(&self) -> bool {
         self.unit.is_some()
@@ -76,6 +86,11 @@ impl Row {
     /// Whether it leaves the page or a unit with a name of its own: what else states it is another after an edit.
     pub fn has_lasting_ends(&self) -> bool {
         self.kind == FILE || self.anchor.is_some()
+    }
+
+    /// What its author wrote (`relation_census.fact_operand`).
+    fn words(&self) -> [Option<&str>; 4] {
+        [Some(&self.label), Some(&self.target), self.anchor.as_deref(), Some(&self.kind)]
     }
 
     /// The relation that the shipped vocabulary makes of it. A vault's own words and a retired one give the call back.
@@ -130,7 +145,7 @@ fn row(origin: &'static str, label: &str, target: &str) -> Row {
 /// Every relation that the text of the page states, and whether Python finds no fault in how it states them.
 pub fn rows(page: &Page, rules: &Rules) -> Result<(Vec<Row>, bool), Refusal> {
     let found = &page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?.units;
-    let (mut rows, is_sound) = in_prose(found, page.inputs, rules)?;
+    let (mut rows, is_sound) = in_prose(found, &page.inputs.headings, page.inputs, rules)?;
     for (field, relation, direction) in &page.inputs.relations.fields {
         for target in page.field(field).map(targets).unwrap_or_default() {
             let is_reverse = *direction == inputs::Direction::Reverse;
@@ -147,8 +162,13 @@ pub fn rows(page: &Page, rules: &Rules) -> Result<(Vec<Row>, bool), Refusal> {
     Ok((rows, is_sound))
 }
 
-/// The same of the lines of a text alone, whose relations have no number yet.
-pub fn in_prose(found: &Units, inputs: &Inputs, rules: &Rules) -> Result<(Vec<Row>, bool), Refusal> {
+/// The same of the lines of a text alone, in which these headings open a unit. Its relations have no number yet.
+pub fn in_prose(
+    found: &Units,
+    headings: &Headings,
+    inputs: &Inputs,
+    rules: &Rules,
+) -> Result<(Vec<Row>, bool), Refusal> {
     let (relations, mut is_sound, mut rows) = (&inputs.relations, true, Vec::new());
     for note in &found.notes {
         let Some(label) = note.raw_kind.as_ref().filter(|raw| !note.canonical || **raw == note.kind) else {
@@ -168,7 +188,7 @@ pub fn in_prose(found: &Units, inputs: &Inputs, rules: &Rules) -> Result<(Vec<Ro
         let target = links_in(&note.raw).last().map_or(note.target.as_str(), |link| *link);
         rows.push(Row { line: Some(note.line), ..row(origin, label, target) });
     }
-    for unit in recognised(found, &inputs.headings).into_iter().filter(|unit| !unit.relations.is_empty()) {
+    for unit in recognised(found, headings).into_iter().filter(|unit| !unit.relations.is_empty()) {
         let kind = kind(unit, inputs, rules).ok_or_else(|| back(PageUnported))?;
         for entry in &unit.relations {
             if !entry.has_colon || entry.target.is_empty() {
@@ -331,41 +351,55 @@ fn ends<'e>(
     Ok(Ends { leads, other, unit, here: (&by.path, Some(by.reference(row.unit.as_deref()))), there })
 }
 
-/// The relations that a new note adds to the vault, as the record of its save keeps them
-/// (`relation_census.operation_provenance`). One that Python refuses, or that it asks about first, goes back
-/// (`relation_barrier.evaluate`).
-pub fn gained(own: &[Row], note: &Side, names: &Names, others: &mut Others) -> Result<Vec<J>, Refusal> {
+/// The relations that a save adds to the vault, as its record keeps them (`relation_census.added_edges`): of a page's
+/// rows, those that it did not have `before`. One that Python refuses, or that it asks about first, goes back
+/// (`relation_barrier.evaluate`), as does one that replaces what it names.
+pub fn gained(
+    before: Option<(&[Row], &Side)>,
+    (own, note): (&[Row], &Side),
+    names: &Names,
+    others: &mut Others,
+) -> Result<Vec<J>, Refusal> {
     let (inputs, rules) = (others.inputs, others.rules);
-    let mut told: Vec<&Row> = own.iter().filter(|row| row.is_compared()).collect();
-    told.sort_by_cached_key(|row| row.identity(note));
+    let compared = |(rows, by): (&[Row], &Side)| {
+        let mut rows: Vec<Row> = rows.iter().filter(|row| row.is_compared()).cloned().collect();
+        rows.sort_by_cached_key(|row| row.identity(by));
+        rows
+    };
+    let (mut old, mut new) = (before.map_or_else(Vec::new, compared), compared((own, note)));
+    // The same words name the same relation, whatever they lead to now.
+    new.retain(|row| {
+        let place = old.iter().position(|old| old.words() == row.words());
+        place.map(|at| old.remove(at)).is_none()
+    });
+    require(new.is_empty() || rules.entity_ends.is_some(), PageUnported)?;
+
+    // Another way to write a relation that the page had is no new one either.
+    let mut held: HashMap<Edge, usize> = HashMap::new();
+    if let Some((_, by)) = before.filter(|_| !new.is_empty()) {
+        for row in old.iter().filter(|row| row.has_lasting_ends()) {
+            *held.entry(edge(row, by, names, others)?.0).or_default() += 1;
+        }
+    }
     let (mut gained, mut seen) = (Vec::new(), HashMap::new());
-    require(told.is_empty() || rules.entity_ends.is_some(), PageUnported)?;
-    for row in told {
+    for row in &new {
         let canonical = &row.meaning(inputs, rules)?.canonical;
         let relation = rules.relations.get(canonical).ok_or_else(|| back(PageUnported))?;
-        require(relation.is_addable, ArgsUnported)?;
+        require(relation.is_addable && !rules.replacement.relations.contains(canonical), ArgsUnported)?;
         // Nothing proves that a unit without a name is the same one after a later save.
         if !row.has_lasting_ends() {
             continue;
         }
-        let words = Words::of(&row.target);
-        let Ends { other, here, there, .. } = ends(note, note, (row, &words), names, others)?;
-        let from = here.1.unwrap_or_default();
-        let to = there.1.unwrap_or_else(|| {
-            let page = other.map_or_else(|| there.0.to_owned(), |other| format!("{ID_KIND}:{}", other.id));
-            words.fragment.map_or(page.clone(), |name| format!("{page}#{name}"))
-        });
-        let count = seen.entry((row.anchor.clone(), row.kind.clone(), to.clone(), canonical)).or_insert(0);
+        let (key, from, path, class) = edge(row, note, names, others)?;
+        if let Some(count) = held.get_mut(&key).filter(|count| **count > 0) {
+            *count -= 1;
+            continue;
+        }
+        let to = key.to.clone();
+        let count = seen.entry(key).or_insert(0);
         *count += 1;
         let mut place: Vec<J> = [from.as_str(), &to, canonical, CORE].map(J::str).into();
         place.push(J::Int(*count));
-        let role = |side: &Side| (!side.role.is_empty()).then(|| side.kind.is_entity());
-        let class = role(note).zip(other.and_then(role)).map(|is_entity| match is_entity {
-            (true, true) => "entity_to_entity",
-            (false, true) => "note_to_entity",
-            (true, false) => "entity_to_note",
-            (false, false) => "note_to_note",
-        });
         gained.push(J::obj([
             ("endpoint_class", class.map_or(J::Null, J::str)),
             ("generic", J::Bool(relation.is_generic)),
@@ -376,12 +410,47 @@ pub fn gained(own: &[Row], note: &Side, names: &Names, others: &mut Others) -> R
             ("registry_instance", J::str(CORE)),
             ("relation", J::str(canonical)),
             ("source", J::str(&from)),
-            ("source_path", J::str(here.0)),
+            ("source_path", J::str(&note.path)),
             ("target", J::str(&to)),
-            ("target_path", J::str(there.0)),
+            ("target_path", J::str(&path)),
         ]));
     }
     Ok(gained)
+}
+
+/// What makes two relations of a page one, however the page writes them.
+#[derive(PartialEq, Eq, Hash)]
+struct Edge {
+    anchor: Option<String>,
+    kind: String,
+    to: String,
+    canonical: String,
+}
+
+/// That of a row, with the reference of the end that states it, the path of the other one, and what kinds of page both
+/// are, where they have one.
+fn edge(
+    row: &Row,
+    by: &Side,
+    names: &Names,
+    others: &mut Others,
+) -> Result<(Edge, String, String, Option<&'static str>), Refusal> {
+    let canonical = row.meaning(others.inputs, others.rules)?.canonical.clone();
+    let words = Words::of(&row.target);
+    let Ends { other, here, there, .. } = ends(by, by, (row, &words), names, others)?;
+    let to = there.1.unwrap_or_else(|| {
+        let page = other.map_or_else(|| there.0.to_owned(), |other| format!("{ID_KIND}:{}", other.id));
+        words.fragment.map_or(page.clone(), |name| format!("{page}#{name}"))
+    });
+    let role = |side: &Side| (!side.role.is_empty()).then(|| side.kind.is_entity());
+    let class = role(by).zip(other.and_then(role)).map(|is_entity| match is_entity {
+        (true, true) => "entity_to_entity",
+        (false, true) => "note_to_entity",
+        (true, false) => "entity_to_note",
+        (false, false) => "note_to_note",
+    });
+    let edge = Edge { anchor: row.anchor.clone(), kind: row.kind.clone(), to, canonical };
+    Ok((edge, here.1.unwrap_or_default(), there.0.to_owned(), class))
 }
 
 /// What the page `by` states of `note`, once for each end that the note is.

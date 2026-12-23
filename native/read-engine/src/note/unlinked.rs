@@ -113,6 +113,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         review: None,
         named: unnamed,
         relations,
+        has_judged: false,
         warnings: &[],
     };
     let note = Note { rules, inputs, side: &note, units: &left };

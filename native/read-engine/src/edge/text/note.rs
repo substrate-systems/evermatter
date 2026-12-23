@@ -3,6 +3,7 @@
 //! Python's writer gives the same bytes (`note._render_note`, `vault.append_frontmatter_list_item`).
 
 use super::recap::scalar;
+use super::sensitivity::Classes;
 use super::{Body, Gain};
 use crate::derive::unicode::strip;
 use crate::derive::value::V;
@@ -26,6 +27,7 @@ pub struct New<'a> {
     pub title: &'a str,
     /// The lines of its summary and its topics (`typed`).
     pub top: &'a [String],
+    pub classes: Classes<'a>,
     /// The one project of a type that has one.
     pub project: Option<&'a str>,
     pub status: &'a str,
@@ -55,6 +57,7 @@ impl New<'_> {
             format!("title: {}", scalar(self.title)?),
         ];
         lines.extend_from_slice(self.top);
+        lines.extend(self.classes.line()?);
         lines.extend(self.project.map(|project| format!("project: {project}")));
         lines.push(format!("status: {}", self.status));
         lines.push(format!("created: {}", self.made));

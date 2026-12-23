@@ -183,6 +183,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         reason: call.reason.as_deref(),
         review: call.review.as_ref(),
         relations: None,
+        has_judged: false,
         named: None,
         warnings: &[],
     };

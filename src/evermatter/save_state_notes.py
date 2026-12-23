@@ -42,6 +42,7 @@ from . import (
     relation_registry,
     relation_review,
     review_state,
+    save_state_classes,
     save_state_entities,
     save_state_fields_note,
     semantic_contract,
@@ -394,6 +395,7 @@ def new(vault_root: Path) -> dict[str, object] | None:
         "id_field": memory_refs.identity_entry("")[0],
         # As text, because an answer keeps the order of the fields.
         "sensitivity": json.dumps(disclosure, ensure_ascii=False, separators=(",", ":")),
+        "classes": save_state_classes.state(vault_root),
     }
 
 

@@ -1,14 +1,14 @@
 //! A new note before its save: its name, its page, the pages that it cites, and what its receipt binds (`note.note` up
 //! to its navigation, `semantic_writes.preflight_creation`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
 use super::args::{self, NewCall};
 use super::created::Ground;
-use super::links::{connecting, named_before, shown_as, targets, written};
+use super::links::{self, connecting, named_before, shown_as, targets, written};
 use super::names::{referred, settled, Resolver};
 use super::naming::Named;
 use super::page::{self, check, stored, Side};
@@ -18,11 +18,14 @@ use super::routing::Basis;
 use super::rules::{New, Projects, Rules};
 use super::stated::{gained, in_prose, rows, stated, Row};
 use super::{back, clock, is_shared, require, tags, units, Vault};
-use crate::derive::inputs::Inputs;
+use crate::derive::inputs::{Headings, Inputs};
+use crate::derive::interpret::recognised;
 use crate::derive::page::Page;
 use crate::derive::parse::{self, Reading};
 use crate::derive::resolve::Found;
-use crate::derive::units::scan;
+use crate::derive::unicode::casefold;
+use crate::derive::units::{scan, Form};
+use crate::edge::text::sensitivity::Classes;
 use crate::edge::text::{note, Body, Gain};
 use crate::json::J;
 use crate::model::PageRef;
@@ -38,7 +41,19 @@ const RECEIPT_VERSION: i64 = 2;
 /// The endings of the page beside an original file, of which a source may be either.
 const COMPANIONS: [&str; 2] = ["-notes.md", ".md.md"];
 
+/// The page whose place the new note takes.
+#[derive(Clone, Copy)]
+pub struct Older<'a> {
+    pub page: &'a Page<'a>,
+    /// The text of the link to it, which the note's header holds.
+    pub link: &'a str,
+}
+
 pub struct Draft<'a> {
+    /// What the save does, as its receipt says.
+    operation: &'static str,
+    /// The path and the hash of the page whose place the note takes.
+    predecessor: Option<[String; 2]>,
     pub call: NewCall<'a>,
     /// The time of the save, and the same to the second.
     pub at: String,
@@ -77,8 +92,11 @@ pub struct Draft<'a> {
     pub sealed: String,
 }
 
-/// How many relations the text of a note states, and how many pages it names, as an answer counts them.
+/// What an answer counts in the text of a new note. Python reads the text for it without the vault's own words for a
+/// heading, and takes no line outside a section for relations as a relation of the note.
 pub struct NamedIn {
+    /// The kinds of the units with a heading, each at its first place, with how many there are.
+    pub kinds: Vec<(String, i64)>,
     /// The relations of the note itself, and those of its units.
     pub related: [usize; 2],
     /// The pages that a link names, and those that one outside the relations does.
@@ -88,11 +106,21 @@ pub struct NamedIn {
 impl NamedIn {
     fn of(text: &str, inputs: &Inputs, rules: &Rules) -> Result<NamedIn, Refusal> {
         let found = scan(text, &inputs.compact_kind, inputs.max_categories).map_err(|_| back(PageUnported))?;
-        let (told, is_sound) = in_prose(&found, inputs, rules)?;
+        let headings = Headings { written: inputs.headings.written.clone(), resolved: BTreeSet::new() };
+        let mut kinds: Vec<(String, i64)> = Vec::new();
+        for unit in recognised(&found, &headings).into_iter().filter(|unit| unit.form == Form::Rich) {
+            let own = page::kind(unit, inputs, rules).ok_or_else(|| back(PageUnported))?;
+            match kinds.iter_mut().find(|(kind, _)| kind == own) {
+                Some((_, count)) => *count += 1,
+                None => kinds.push((own.to_owned(), 1)),
+            }
+        }
+        let (told, is_sound) = in_prose(&found, &headings, inputs, rules)?;
         require(is_sound, PageUnported)?;
+        let told: Vec<&Row> = told.iter().filter(|row| row.is_of_unit() || row.is_listed()).collect();
         let lines: HashSet<usize> = told.iter().filter_map(|row| row.line).collect();
         let of_units = told.iter().filter(|row| row.is_of_unit()).count();
-        Ok(NamedIn { related: [told.len() - of_units, of_units], targets: targets(text, &lines) })
+        Ok(NamedIn { kinds, related: [told.len() - of_units, of_units], targets: targets(text, &lines) })
     }
 }
 
@@ -102,6 +130,8 @@ pub fn draft<'a>(
     store: &Connection,
     given: &Given,
     call: NewCall<'a>,
+    operation: &'static str,
+    older: Option<Older>,
 ) -> Result<Draft<'a>, Refusal> {
     let (inputs, rules, made) = (&*vault.inputs, &vault.rules, call.made);
     settled(store, inputs, rules)?;
@@ -111,6 +141,12 @@ pub fn draft<'a>(
     let named = new.names.free(store, names.names(), call.folder.0, &call.title, holds)?;
     let path = format!("{}/{}.md", call.folder.0, named.stem);
     names.add(&path, &call.title);
+    if let Some(older) = older {
+        // Beside the new note the link must still lead to the older page alone.
+        let found = names.names().find(older.link, &inputs.layout)?;
+        let is_it = matches!(found, Found::Pages(_, paths) if paths.as_slice() == [older.page.path]);
+        require(is_it && !older.link.contains(['"', '\\']), PageUnported)?;
+    }
     let mut sources = Vec::new();
     for source in &call.sources {
         let found = source_page(store, vault, new, &names, source, &path)?;
@@ -124,11 +160,12 @@ pub fn draft<'a>(
     let [at, second] = clock(given)?;
     let id = dashed(given.ids().take()?)?;
     let links: Vec<String> = sources.iter().map(|(cited, ..)| cited.link.clone()).collect();
-    let page = note::New {
+    let words = |supersedes| note::New {
         note_type: call.key,
         id: (&new.id_field, &id),
         title: &call.title,
         top: &call.typed.top,
+        classes: Classes { field: &new.classes.field, names: &call.classes },
         project: call.projects.first().filter(|_| made.projects == Some(Projects::Single)).map(String::as_str),
         status: &made.status,
         made: &second,
@@ -137,33 +174,50 @@ pub fn draft<'a>(
         projects: if made.projects == Some(Projects::List) { &call.projects } else { &[] },
         tail: &call.typed.tail,
         tags: &call.tags,
-        supersedes: None,
+        supersedes,
         content: &text.text,
     };
-    let body = page.page().ok_or_else(|| back(PageUnported))?;
-    let stored = std::str::from_utf8(body.bytes()).map_err(|_| back(PageUnported))?.to_owned();
     let place = inputs.place(store, &path)?;
-    let reading = parse::read(stored, inputs.grammar(place))?;
+    let read = |supersedes| {
+        let body = words(supersedes).page().ok_or_else(|| back(PageUnported))?;
+        let stored = std::str::from_utf8(body.bytes()).map_err(|_| back(PageUnported))?.to_owned();
+        Ok::<_, Refusal>((body, parse::read(stored, inputs.grammar(place))?))
+    };
+    let (mut body, mut reading) = read(None)?;
+    let bare = Page::new(&path, place, &reading, inputs)?;
+    check(&bare, rules)?;
+    let (side, told) = (Side::of(&bare, rules)?, rows(&bare, rules)?.0);
+    let mut others = Others::new(store, inputs, rules);
+    let relating = naming(store, &path, &call.title, inputs)?;
+    let stated = stated(store, (&bare, &side), &relating, names.names(), &mut others)?;
+    let relations = Relations::of([].iter(), stated, &side, &mut others)?;
+    let gained = gained(None, (&told, &side), names.names(), &mut others)?;
+    let related = relations.connecting();
+    if let Some(older) = older {
+        // The header relates the note to the older page, and the answer of such a save has a place for that alone.
+        require(related.1.is_empty() && !told.iter().any(Row::is_compared), PageUnported)?;
+        (body, reading) = read(Some(older.link))?;
+        require(reading.is_valid && reading.is_strict, PageUnported)?;
+    }
     let page = Page::new(&path, place, &reading, inputs)?;
-    check(&page, rules)?;
     require(place.routed && page.title == call.title, PageUnported)?;
-    let side = Side::of(&page, rules)?;
+    if let Some(older) = older {
+        // Python's advice on such a name counts it as new for one question and as known for another, and the door has
+        // one list for both.
+        let known: Vec<String> = links::named(older.page, rules)?.into_iter().map(casefold).collect();
+        for target in links::named(&page, rules)?.into_iter().filter(|target| known.contains(&casefold(target))) {
+            require(names.names().resolve(target, &inputs.layout)?.is_page, PageUnported)?;
+        }
+    }
     let units = units(&page)?;
     require(side.id == id && !units.is_empty(), PageUnported)?;
 
-    let mut others = Others::new(store, inputs, rules);
-    let relating = naming(store, &path, &call.title, inputs)?;
-    let stated = stated(store, (&page, &side), &relating, names.names(), &mut others)?;
-    let relations = Relations::of([].iter(), stated, &side, &mut others)?;
-    let told = rows(&page, rules)?.0;
-    let gained = gained(&told, &side, names.names(), &mut others)?;
-
     let (route, basis) = rules.routing.advice(store, &page, &side, &units, rules)?;
-    let related = relations.connecting();
     let linked = if related.1.is_empty() { connecting(store, &page, rules, names.names())? } else { 0 };
-    require(!related.1.is_empty() || linked > 0 || call.reason.is_some(), PageUnported)?;
+    let is_connected = older.is_some() || !related.1.is_empty() || linked > 0;
+    require(is_connected || call.reason.is_some(), PageUnported)?;
     let token = json!({
-        "version": TOKEN_VERSION, "writer": "note", "operation": "create", "destination": path,
+        "version": TOKEN_VERSION, "writer": "note", "operation": operation, "destination": path,
         "render_date": given.day, "render_stamp": second, "registrations": [], "vocabulary_binding": null,
     });
     let token = base64url(token.to_string().as_bytes());
@@ -173,6 +227,8 @@ pub fn draft<'a>(
         "draft_token_hash": hex_digest(token.as_bytes()),
     });
     Ok(Draft {
+        operation,
+        predecessor: older.map(|older| [older.page.path.to_owned(), older.page.source_hash.clone()]),
         at,
         second,
         named,
@@ -185,7 +241,7 @@ pub fn draft<'a>(
         linked,
         told,
         gained,
-        named_before: named_before(None, &page, rules, names.names())?,
+        named_before: named_before(older.map(|older| older.page), &page, rules, names.names())?,
         rejected: relations.rejected(),
         sources,
         route,
@@ -208,11 +264,12 @@ impl Draft<'_> {
             Ground::Related(..) | Ground::Linked(_) => ("qualifying", None),
             Ground::Reviewed { reason, .. } => ("reviewed_none", Some(reason)),
         };
+        let [path, hash] = [0, 1].map(|at| self.predecessor.as_ref().map(|older| &older[at]));
         let receipt = json!({
-            "schema_version": RECEIPT_VERSION, "kind": kind, "operation": "create", "reason": reason,
+            "schema_version": RECEIPT_VERSION, "kind": kind, "operation": self.operation, "reason": reason,
             "page_identity": self.id, "page_path_at_review": self.path, "content_fingerprint": self.fingerprint,
             "draft_hash": self.sealed, "draft_token_hash": hex_digest(self.token.as_bytes()),
-            "predecessor_content_hash": null, "predecessor_path": null, "provenance_server_at": self.at,
+            "predecessor_content_hash": hash, "predecessor_path": path, "provenance_server_at": self.at,
         });
         match receipt {
             Value::Object(receipt) => receipt,

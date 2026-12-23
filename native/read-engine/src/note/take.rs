@@ -11,6 +11,7 @@ use super::names::{settled, Resolver};
 use super::page::{stored, Side};
 use super::relations::Others;
 use super::rules::Rules;
+use super::stated::rows;
 use super::terminal::{object, texts, Note};
 use super::unlinked::is_told;
 use super::{back, clock, logged, require, units, Vault};
@@ -81,7 +82,9 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let (note, units) = (Side::of(&after, rules)?, units(&after)?);
     require(!units.is_empty(), PageUnported)?; // Python keeps no note without a unit
     let note = Note { rules, inputs, side: &note, units: &units };
-    let record = logged::edited(&held, &after, rules, (OPERATION, &wire.why), &times)?;
+    let told = [rows(&before, rules)?.0, rows(&after, rules)?.0];
+    let told = ([&*told[0], &told[1]], Vec::new());
+    let record = logged::edited(&held, &after, rules, (OPERATION, &wire.why), &times, told)?;
     let told = format!("> Edit via evermatter. {why} Changed: body (surgical).{record}");
     let edit = Edit {
         command: COMMAND,
@@ -92,6 +95,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         reason: reason.as_deref(),
         review: None,
         relations: None,
+        has_judged: false,
         named: None,
         warnings: &warnings,
     };

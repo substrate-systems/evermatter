@@ -10,6 +10,7 @@ from typing import Any
 
 from .cases import (
     _LONG,
+    _PYTHONS,
     _ROSTER,
     _UNICODE,
     READ,
@@ -26,8 +27,9 @@ from .cases import (
     _reply,
 )
 
-_BUOY, _FERRY, _SLUICE, _GANGWAY, _TIMBER, _ANCHOR = (
+_BUOY, _FERRY, _SLUICE, _GANGWAY, _TIMBER, _ANCHOR, _CAPSTAN = (
     "Buoy paint notes", "Ferry bell notes", "Sluice gate notes", "Gangway plank notes", "Timber raft notes", "Anchor chain notes",
+    "Capstan grease notes",
 )
 
 
@@ -108,6 +110,13 @@ CASES: tuple[Case, ...] = (
         _set(_SLUICE, "project", "lantern-works"),
         _read(_SLUICE), _read(_SLUICE, "history"),
     )),
+    Case("edit_note/fields_archived", (  # a page that leaves the current notes, while others still link to it
+        _made(_page(_CAPSTAN, 0xF6)),
+        _observe(_CAPSTAN, "The capstan turned at noon"), _observe(_ROSTER, f"As the [[{_CAPSTAN}]] say"),
+        _set(_CAPSTAN, "status", "archived", unlinked_reason=None), _read(_CAPSTAN), _read(_CAPSTAN, "history"),
+        _set(_CAPSTAN, "severity", "low", unlinked_reason=None), _observe(_ROSTER, "The capstan is gone"),
+        _read(_CAPSTAN), _read(_ROSTER),
+    )),
     Case("edit_note/fields_python_keeps", (
         _made(_page(_GANGWAY, 0xF3)),
         _set(_GANGWAY, "type", "pattern"), _set(_GANGWAY, "entity_type", "person", "KIND_CHANGE_NEEDS_MOVE"), _set(_GANGWAY, "aliases", ["Plank notes"]),
@@ -131,7 +140,7 @@ CASES: tuple[Case, ...] = (
         Step("save_source", {"title": "Raft buyer letter", "source_kind": "letter", "content": "The raft is sold.\n"}, SAVED),
         _set("Raft buyer letter", "severity", "low", "APPEND_ONLY"),
         _set("Marlowe Tide Cooperative", "severity", "low"),
-    )),
+    ), python=_PYTHONS),
     Case("edit_note/fields_meanwhile", (  # another hand changes the page between the plan and the commit
         _made(_page(_ANCHOR, 0xF5, front="depth: 5\n")),
         _set(_ANCHOR, "depth", 6, meanwhile=(_line(_ANCHOR),)),

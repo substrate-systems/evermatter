@@ -9,6 +9,7 @@ from typing import Any
 
 from .cases import (
     _LONG,
+    _PYTHONS,
     _ROSTER,
     READ,
     SAVED,
@@ -84,7 +85,7 @@ CASES: tuple[Case, ...] = (
     Case("add_observation/lost_context", (
         _observe(_MEMO, "The fifth gauge stuck", context="at [[No such gauge house]]"), _read(_MEMO, "units"),
         _observe(_MEMO, "A gauge of an outside hand", context=f"at [[{_ROSTER}]]", external=True), _read(_MEMO),
-    )),
+    ), python=_PYTHONS),
     Case("edit_note/entity_of_any_type", (
         entity("organization", CREW), entity("person", PILOT),
         _observe(_ROSTER, "The crew reads the rota aloud"),
@@ -127,5 +128,5 @@ CASES: tuple[Case, ...] = (
     Case("add_observation/entity_that_does_not_fit", (
         _related(_LONG, "The fog hired nobody", _to("works_at", COOPERATIVE)),
         _observe(_LONG, "The fog came back"), _read(_LONG, "units"), _read(COOPERATIVE),
-    )),
+    ), python=_PYTHONS),
 )

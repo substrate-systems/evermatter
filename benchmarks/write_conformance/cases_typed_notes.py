@@ -64,7 +64,7 @@ CASES = (
             "concluded": "2026-02-28", "hypothesis": "Wax holds: better", "summary": "Wax on the keel."}), _read("Keel wax"),
         _typed("Keel film", type="production-log", fields={"medium": "Posts"}),
         _typed("Keel reel", type="production-log", projects=["harbor"], domain="food", fields={
-            "recorded": "2026-02-28", "medium": "Posts", "published": "2026-03-01", "editor": "Ada Quill", "host": "Pell Marrick"}),
+            "recorded": "2026-02-28", "medium": "Posts", "published": "2026-03-01", "editor": "Ada Quill", "host": "Quay Radio"}),
         _typed("Keel reel", type="production-log", fields={"medium": "Posts"}), _read("Keel film"),  # the name is taken
         _typed("Keel rules", type="profile", domain="food", expect="PROFILE_PREVIEW_REQUIRED"),
     )),

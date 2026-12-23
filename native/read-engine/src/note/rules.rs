@@ -91,8 +91,9 @@ pub struct New {
     pub custody: String,
     /// The header field that holds a page's id.
     pub id_field: String,
-    /// What an answer says of the page's sensitivity, as JSON.
+    /// What an answer says of a page without a sensitivity class, as JSON.
     pub sensitivity: String,
+    pub classes: crate::classes::Rules,
 }
 
 #[derive(Deserialize)]

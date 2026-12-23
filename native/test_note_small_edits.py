@@ -195,7 +195,7 @@ CALLS: dict[str, list[Step]] = {
         filled("Rowed pier", "slow boat", "Calm"),
         filled(shown(12), "deep quay", "Calm", "name_unresolved"),  # the page moved on
         change("Rowed pier", "set_fields", "args_unported", fields={"status": "archived"}),
-        filled("Rowed pier", "deep quay", "Calm", "page_unported"),
+        filled("Rowed pier", "deep quay", "Calm", "args_unported"),
     ],
 }
 STEPS = {case: {at: back for at, (used, _, back) in enumerate(steps) if used == EDIT}

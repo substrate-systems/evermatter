@@ -3,7 +3,7 @@
 use super::existing::Held;
 use super::page::is_reviewed;
 use super::rules::Rules;
-use super::stated::{rows, Row};
+use super::stated::Row;
 use crate::derive::page::Page;
 use crate::derive::pyjson::{dumps, COMPACT_SORTED, UNICODE_SORTED};
 use crate::json::J;
@@ -19,6 +19,8 @@ pub struct Record<'a> {
     pub path: &'a str,
     /// The hash of the page before the save, or None for a new one, and after it.
     pub before: Option<&'a str>,
+    /// The hash of the page whose place a new one takes.
+    pub predecessor: Option<&'a str>,
     pub after: &'a str,
     pub at: &'a str,
     /// Why a new page stands where it does.
@@ -26,15 +28,12 @@ pub struct Record<'a> {
 }
 
 impl Record<'_> {
-    /// `stated` are the relations that the text states, which an edit of it leaves as they were. `gained` are those
-    /// that the vault did not have before.
-    pub fn block(&self, stated: &[Row], gained: Vec<J>) -> String {
-        // Python compares the relations of the text before the save, where there is one, with those after it.
-        let sides = if self.before.is_some() { 2 } else { 1 };
-        let compared = stated.iter().filter(|row| row.is_compared());
+    /// `stated` are the relations that the text before the save states, and that the text after it does. `gained` are
+    /// those that the vault did not have.
+    pub fn block(&self, stated: [&[Row]; 2], gained: Vec<J>) -> String {
+        let compared = stated.into_iter().flatten().filter(|row| row.is_compared());
         let (sure, unsure): (Vec<&Row>, Vec<&Row>) = compared.partition(|row| row.has_lasting_ends());
-        let of = |rows: Vec<&Row>| rows.len() as i64 * sides;
-        let (sure, unsure) = (of(sure), of(unsure));
+        let (sure, unsure) = (sure.len() as i64, unsure.len() as i64);
         let before = self.before.map_or(J::Null, J::str);
         let id = J::Arr(vec![J::str(self.token), before.clone(), J::str(self.after)]);
         let record = J::obj([
@@ -51,7 +50,7 @@ impl Record<'_> {
             ("operation_id", J::Str(hex_digest(dumps(&id, COMPACT_SORTED).as_bytes()))),
             ("path", J::str(self.path)),
             ("placement", self.placement.map_or(J::Null, |basis| J::obj([("basis", J::str(basis))]))),
-            ("predecessor_hash", J::Null),
+            ("predecessor_hash", self.predecessor.map_or(J::Null, J::str)),
             ("server_at", J::str(self.at)),
             ("version", J::Int(1)),
         ]);
@@ -68,6 +67,7 @@ pub fn edited(
     rules: &Rules,
     (operation, why): (&str, &str),
     [at, second]: &[String; 2],
+    (stated, gained): ([&[Row]; 2], Vec<J>),
 ) -> Result<String, Refusal> {
     if !is_reviewed(after, rules)? {
         return Ok(String::new());
@@ -80,9 +80,10 @@ pub fn edited(
         kind: "edit",
         path: &held.path,
         before: Some(&held.base.sha256),
+        predecessor: None,
         after: &after.source_hash,
         at,
         placement: None,
     };
-    Ok(record.block(&rows(after, rules)?.0, Vec::new()))
+    Ok(record.block(stated, gained))
 }

@@ -159,6 +159,8 @@ pub struct Edit<'a> {
     /// The preview that the caller commits.
     pub review: Option<&'a Previewed>,
     pub relations: Option<Added>,
+    /// Whether `stated::gained` judged the relations that the new text states. Without it the text states no new one.
+    pub has_judged: bool,
     /// The unit that had no name before, and the references that led to it.
     pub named: Option<(String, Vec<String>)>,
     /// What the caller learns of the links in the new text.
@@ -257,14 +259,15 @@ impl Sides<'_> {
         let is_profile = note_type(self.after, rules)?.1.is_profile;
         require(edit.review.is_some() || !is_profile, PageUnported)?;
         // The rules of the caller's reason and of the relations are those of a note that Python asks for a relation.
+        // A note that becomes one of them is judged by the reviews it had, which stays with Python.
         let is_reviewed = page::is_reviewed(self.after, rules)?;
-        require(is_reviewed == page::is_reviewed(self.before, rules)?, PageUnported)?;
+        require(!is_reviewed || page::is_reviewed(self.before, rules)?, PageUnported)?;
         let gained = edit.relations.as_ref().map_or(&[][..], |change| &change.edges);
         require(is_reviewed || edit.reason.is_none() && (gained.is_empty() || note.is_eligible), ArgsUnported)?;
         let affected = self.affected(gained)?;
         // Python also judges a relation that the new text states and the old one did not.
         let written = |page: &Page| Ok::<Vec<Row>, Refusal>(rows(page, rules)?.0.iter().map(Row::unplaced).collect());
-        require(written(self.before)? == written(self.after)?, PageUnported)?;
+        require(edit.has_judged || written(self.before)? == written(self.after)?, PageUnported)?;
         // What other pages say of the note stands only in the answer of a note that is reviewed.
         let relating =
             if is_reviewed { relating(store, &held.path, &self.after.title, inputs)? } else { BTreeSet::new() };

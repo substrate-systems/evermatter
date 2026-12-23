@@ -149,6 +149,7 @@ def test_a_queued_save_over_two_crashes_is_made_once(core_dies, service, once, k
     running, restarted = service
     call, token = CALLS[kind], save_protocol.new_token()
     arrange(running, kind)
+    earlier = running.ask("states")  # a slow machine may queue a save that builds the vault
     assert running.ask("queue", *call)["reply"].get("state") == "queued"
     assert running.ask("turn", step, token, None, *call) == {"died": KILLED}
     assert running.ask("end at", second_end(step))
@@ -159,7 +160,7 @@ def test_a_queued_save_over_two_crashes_is_made_once(core_dies, service, once, k
     ends = time.monotonic() + 120
     while {"queued", "applying"} & set(running.ask("states")) and time.monotonic() < ends:
         time.sleep(0.5)
-    assert running.ask("states") == ["applied"]
     assert held(running, kind, token) == (once, ["saved"])
+    assert running.ask("states") == [*earlier, "applied"]
     assert refusal(running.ask("call", *call)) in (None, LOST_REPLY)
     assert held(running, kind, token) == (once, ["saved"])

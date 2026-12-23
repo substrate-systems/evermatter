@@ -9,6 +9,7 @@ pub mod observation;
 pub mod patched;
 pub mod prepared;
 pub mod recap;
+pub mod sensitivity;
 pub mod shared;
 pub mod superseded;
 pub mod take;

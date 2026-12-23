@@ -29,6 +29,7 @@ mod review;
 mod routing;
 mod rules;
 mod stated;
+mod superseded;
 mod tags;
 mod take;
 mod terminal;
@@ -141,6 +142,10 @@ pub fn edit_note(request: &Request, store: &Connection) -> Result<Decision, Refu
 
 pub fn create_note(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
     Ok(Decision::Commit(Box::new(create::plan(request, store)?)))
+}
+
+pub fn supersede_note(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    Ok(Decision::Commit(Box::new(superseded::plan(request, store)?)))
 }
 
 fn units<'a>(page: &Page<'a>) -> Result<Vec<&'a Unit>, Refusal> {
@@ -295,6 +300,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         review: call.review.as_ref(),
         named: unnamed,
         relations,
+        has_judged: false,
         warnings: &linked.warnings,
     };
     let (vault, held, before, after) = (&vault, &held, &before, &after);

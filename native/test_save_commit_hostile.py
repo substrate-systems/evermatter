@@ -73,7 +73,7 @@ class Planned:
     def __init__(self, root: Path, url: str, call: tuple, binary: str) -> None:
         self.binary, self.token = binary, save_protocol.new_token()
         process = Process("core", root, url)
-        assert process.ask("late", self.token, None, *call) == "late"
+        assert process.ask("core", "late", self.token, None, *call) == "late"
         process.child.kill()
         process.child.wait()
         self.private = root / f"core-{self.token}"
@@ -495,7 +495,8 @@ with library_scope(), closing(connection.open_reader(connection.store_path(vault
 SOON = """
 import sys
 if "serve" in sys.orig_argv:
-    from evermatter import read_engine_supervisor as supervisor
+    from evermatter import read_engine_supervisor as supervisor, save_route
+    save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
     supervisor.ReadEngineSupervisor.__init__.__kwdefaults__.update(backoff_first=0.1, backoff_max=0.1, probe_seconds=0.5)
 """
 

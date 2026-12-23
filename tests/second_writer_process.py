@@ -85,24 +85,25 @@ def rows(vault: Path, sql: str, *arguments: Any) -> list[tuple]:
         return reader.execute(sql, arguments).fetchall()
 
 
-def swept(vault: Path) -> int:
-    """How many claims of dead processes the sweep of `write_intake_sweep` ended."""
-    from evermatter import write_intake
-
-    if not (path := write_intake.store_path(vault)).exists():
-        return 0
-    with closing(sqlite3.connect(path)) as held:
-        return held.execute("SELECT count(*) FROM intake WHERE json_extract(outcome, '$.swept')").fetchone()[0]
-
-
-def queue_states(vault: Path) -> list[str]:
-    """What the service says of each save that it queued, and of each that its start ended for a dead process."""
+def intake(vault: Path, sql: str) -> list[tuple]:
+    """Rows of the service's queue; none while the service, which makes the file before the table, has neither."""
     from evermatter import write_intake
 
     if not (path := write_intake.store_path(vault)).exists():
         return []
     with closing(sqlite3.connect(path)) as held:
-        return [state for (state,) in held.execute("SELECT state FROM intake ORDER BY seq")]
+        has_table = held.execute("SELECT 1 FROM sqlite_master WHERE name = 'intake'").fetchone()
+        return held.execute(sql).fetchall() if has_table else []
+
+
+def swept(vault: Path) -> int:
+    """How many claims of dead processes the sweep of `write_intake_sweep` ended."""
+    return len(intake(vault, "SELECT 1 FROM intake WHERE json_extract(outcome, '$.swept')"))
+
+
+def queue_states(vault: Path) -> list[str]:
+    """What the service says of each save that it queued, and of each that its start ended for a dead process."""
+    return [state for (state,) in intake(vault, "SELECT state FROM intake ORDER BY seq")]
 
 
 async def queue(vault: Path, call: Callable[[], Awaitable[Any]]) -> Any:

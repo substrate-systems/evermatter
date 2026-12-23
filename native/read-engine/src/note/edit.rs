@@ -15,6 +15,7 @@ use super::page::{note_type, Side};
 use super::relations::Others;
 use super::review::{self, Previewed};
 use super::rules::Rules;
+use super::stated::{gained, rows};
 use super::terminal::{object, texts, Note};
 use super::{back, clock, links, logged, require, tags, units, Vault};
 use crate::derive::inputs::Layout;
@@ -260,7 +261,12 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     require(!units.is_empty() || !note_type(&after, rules)?.1.is_compiled, PageUnported)?;
     let reason = review::kept(call.reason.as_deref(), &after, rules, &mut warnings)?;
     let note = Note { rules, inputs, side: &note, units: &units };
-    let record = logged::edited(&held, &after, rules, (op, &call.why), &times)?;
+    let mut others = Others::new(store, inputs, rules);
+    let told = [rows(&before, rules)?.0, rows(&after, rules)?.0];
+    let was = Side::of(&before, rules)?;
+    let gained = gained(Some((told[0].as_slice(), &was)), (told[1].as_slice(), note.side), names.names(), &mut others)?;
+    let told = ([&*told[0], &told[1]], gained);
+    let record = logged::edited(&held, &after, rules, (op, &call.why), &times, told)?;
     let told = format!("> Edit via evermatter. {} Changed: {changed}.{record}", strip(&call.why));
     let edit = Edit {
         command: COMMAND,
@@ -271,6 +277,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         reason,
         review: call.review.as_ref(),
         relations: None,
+        has_judged: true,
         named: None,
         warnings: &warnings,
     };
@@ -284,6 +291,5 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         leaf.extend([("warnings", texts(&warnings)), ("semantic", semantic)]);
         Ok(object(leaf))
     };
-    let others = Others::new(store, inputs, rules);
     sides.plan(names.names(), edit, new.body.clone(), others, request.given.ids(), leaf)
 }

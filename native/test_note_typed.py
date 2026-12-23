@@ -120,7 +120,7 @@ def _calls(made: note_types.NoteType) -> list[dict[str, Any]]:
     calls += [{"fields": {}, "domain": None}, {"fields": needed, "domain": "travel"}]
     draw = random.Random(3)
     sound = {"started": DAYS[:2], "concluded": DAYS[:2], "recorded": DAYS[:2], "published": DAYS[:2], "n": [3, "4", None],
-             "outcome": KEYS[:3], "duration": TEXTS[:2], "hypothesis": ["a: b #c", "Größe"], "host": ["Pell Marrick"],
+             "outcome": KEYS[:3], "duration": TEXTS[:2], "hypothesis": ["a: b #c", "Größe"], "host": ["Quay Radio"],
              "editor": [None, "Ada Quill"], "summary": TEXTS[:12], "topics": TOPICS[:4],
              **{name: made.values_of(name) for name in made.fields if made.values_of(name)}}
     for _ in range(60):
@@ -178,7 +178,7 @@ def test_typed_states_only_topics_that_change_no_registry(tmp_path):
 #: The steps that the engine saves. It hands back every other save of these cases for its arguments.
 CORE = {
     "typed_summary": {0, 3, 5, 6, 8, 9, 11, 12, 13}, "typed_topics": {0, 3, 4, 5, 7, 8, 9, 10},
-    "typed_types": {0, 1, 3, 4, 6, 8, 9, 10, 12, 13}, "typed_refused": {0},
+    "typed_types": {0, 1, 3, 4, 6, 8, 9, 10, 12, 13}, "typed_refused": {0, 1},
 }
 
 
