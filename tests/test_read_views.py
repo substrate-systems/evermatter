@@ -836,19 +836,23 @@ def test_a_search_under_the_view_returns_the_statements_of_inside_pages_only(vau
         page = vault / path
         page.write_text(
             f"---\ntype: {'insight' if 'Insights' in path else 'pattern'}\ntitle: {page.stem}\nstatus: active\n"
-            f"exomem_id: {identity[:8]}-{identity[:4]}-4{identity[:3]}-8{identity[:3]}-{identity[:12]}\n---\n\n# {page.stem}\n\n{TEXT}",
-            encoding="utf-8")
+            f"exomem_id: {identity[:8]}-{identity[:4]}-4{identity[:3]}-8{identity[:3]}-{identity[:12]}\n---\n\n# {page.stem}\n\n{TEXT}"
+            + ("" if "Insights" in path else "\n- [finding] The zebra crossing floods at noon.\n"), encoding="utf-8")
     _declare(vault)
     warm_managed_cell(vault)
 
     async def scenario(call):
-        words = {"query": "harbour tide table shifts", "detail": "full", "options": {"categories": ["finding"]}}
-        return [(await call("search_memory", words, view=view))[0] for view in (None, VIEW)]
+        return [(await call("search_memory", {
+            "query": query, "detail": "full", "options": {"categories": ["finding"]}}, view=view))[0]
+            for query, view in (("harbour tide table shifts", None), ("harbour tide table shifts", VIEW),
+                                ("zebra crossing floods", None), ("zebra crossing floods", VIEW))]
 
-    full, viewed = _serve(scenario)
+    full, viewed, elsewhere, nothing = _serve(scenario)
     inside, outside = pages
     assert [hit["parent_path"] for hit in full["hits"]] == [inside, outside]
     # The same hit, ranked as if the outside page were absent, and a first line that counts what it returns.
     assert [{**hit, "signals": None} for hit in viewed["hits"]] == [{**full["hits"][0], "signals": None}]
     assert viewed["user_summary"] == "Found 1 match."
     assert "outside" not in json.dumps(viewed) and "22222222" not in json.dumps(viewed)
+    assert outside in {hit["parent_path"] for hit in elsewhere["hits"]}
+    assert (nothing["hits"], nothing["user_summary"]) == ([], "Found no matches.")

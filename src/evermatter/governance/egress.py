@@ -14900,7 +14900,8 @@ def filter_withheld_entries(
         if page not in addressed:
             memory_id = memory_refs.parse_memory_ref(page)
             pages = memory_refs.paths_for_ids_read_only(vault_root, [memory_id]).get(memory_id, ()) if memory_id else ()
-            addressed[page] = any(_independent_content_permits(vault_root, path, who) and _permitted(path) for path in pages)
+            addressed[page] = bool(pages) and all(
+                _independent_content_permits(vault_root, path, who) and _permitted(path) for path in pages)
         return addressed[page]
 
     def _decided_paths(entry: Any, directory: str | None, location) -> list[str] | None:
