@@ -1,0 +1,55 @@
+"""What the read engine needs beside the store to answer which Sources hold one web address.
+
+The engine holds no word list, document form or setting of its own. Each value here comes from the function or the
+constant that `sources_by_url.lookup` itself uses, so the two cannot drift.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from . import document_forms, duplicates, lexstore, source_coverage, sources_by_url, upload_sessions
+from .governance import raw_protection
+from .vocabulary import registry
+
+
+def _retired() -> list[str]:
+    """The statuses of a page that holds no payload any more (`duplicates.derive_page_payload`)."""
+    return [
+        entry.key for entry in registry.pack_entries("statuses.yaml") if entry.attributes.get("class") == "superseded"
+    ]
+
+
+def _full_texts() -> list[str]:
+    """Every spelling of a document form that holds the work's text, as `document_forms.holds_work_text` answers it."""
+    spellings = (
+        spelling for entry in registry.pack_entries(document_forms.PACK) for spelling in (entry.key, *entry.aliases)
+    )
+    return [spelling for spelling in spellings if document_forms.holds_work_text(spelling)]
+
+
+def _indexed(root: Path) -> bool:
+    """Whether the duplicate index of a store-mode vault can answer. A vault of files is never asked: the question
+    can start a repair of its catalogue, and the engine serves no such vault."""
+    return lexstore.store_rows_serve(root) and lexstore._duplicate_index_store(root) is not None  # noqa: SLF001
+
+
+def address_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
+    """The frame's ``state.address``."""
+    root = Path(vault_root)
+    return {
+        "indexed": _indexed(root),
+        "catalogue_schema": str(lexstore.SCHEMA_VERSION),
+        "sources": duplicates.SOURCES,
+        "protected_prefix": raw_protection.PREFIX,
+        "capture_heading": source_coverage.CAPTURE_HEADING,
+        "retired": _retired(),
+        "full_texts": _full_texts(),
+        "limit": sources_by_url.LIMIT,
+        "max_upload_bytes": upload_sessions.max_bytes_from_env(),
+        # A text, because the engine's maps sort their keys and the reply keeps Python's order.
+        "discussion": json.dumps(sources_by_url.discussion_settings(), ensure_ascii=False, separators=(",", ":")),
+    }

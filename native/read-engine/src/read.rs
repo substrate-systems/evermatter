@@ -647,7 +647,7 @@ struct Page {
 
 /// Characters that Python reads differently from a byte-exact reader: newline translation
 /// (`markdown_lf`), a byte-order mark, line separators that `str.splitlines` breaks on, and controls.
-fn plain_text(text: &str) -> bool {
+pub(crate) fn plain_text(text: &str) -> bool {
     !text.chars().any(|c| {
         matches!(c, '\r' | '\u{feff}' | '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}')
             || (c.is_control() && c != '\t' && c != '\n')

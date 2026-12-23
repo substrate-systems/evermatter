@@ -1,0 +1,354 @@
+"""Ask which Sources hold one web address through Python and through the built read engine, and compare the replies.
+
+Python is the oracle: the engine gives the same reply byte for byte, or it refuses by a name and Python answers. Each
+test runs on a vault with a managed folder and on one without.
+
+``PYTHONPATH=tests pytest -p conftest native/test_address_parity.py``
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import uuid
+from contextlib import closing
+from types import SimpleNamespace
+
+import pytest
+from anyio.from_thread import start_blocking_portal
+from fastmcp import Client
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
+from test_read_page_parity import engine_read, same_reply, save, store_vault
+
+from evermatter import (
+    commands,
+    document_forms,
+    duplicates,
+    init,
+    kbdir,
+    read_engine_client,
+    schema,
+    vault,
+)
+from evermatter import add as add_module
+from evermatter import server as server_module
+from evermatter.collection_store import connection
+from evermatter.read_engine_address_state import address_frame_state
+from evermatter.vault_store import derivation, held, importer
+from evermatter.vault_store import media as store_media
+from evermatter.vocabulary import registry
+
+pytestmark = pytest.mark.timeout(400)
+
+TIDE = "https://harbour.example/Tide-table?b=2&a=1"
+PIER = "https://harbour.example/pier-works"
+
+
+def page(address: str | None = None, *, body: str = "## Capture\n\nThe tide is low.", identity: str | None = "", **fields: str) -> str:
+    """A Source page as the capture writes it. The keys of `fields` come after the title, in their own order."""
+    if identity == "":
+        identity = str(uuid.uuid4())
+    keys = {"type": "source", "evermatter_id": identity, "title": "Harbour notes", "captured": "2026-01-02",
+            "source_type": "session", "url": address} | fields
+    header = "".join(f"{key}: {value}\n" for key, value in keys.items() if value is not None)
+    return f"---\n{header}---\n\n# Harbour notes\n\n{body}\n"
+
+
+class Shelf:
+    """One vault, asked through both."""
+
+    def __init__(self, root, socket_path, monkeypatch) -> None:
+        self.root, self.monkeypatch = root, monkeypatch
+        self.client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+        self.client.reopen_store(1)
+        self.sources = kbdir.managed_join("Sources/Harbour Session")
+
+    def put(self, name: str, text: str, folder: str | None = None) -> str:
+        path = f"{folder or self.sources}/{name}.md"
+        save(self.root, path, text)
+        return path
+
+    def sql(self, statement: str, *values) -> list:
+        with closing(sqlite3.connect(connection.store_path(self.root), timeout=30)) as store:
+            rows = store.execute(statement, values).fetchall()
+            store.commit()
+            return rows
+
+    def settle(self) -> None:
+        """Wait for the rows and the files of the pages that were just saved. A file that lands moves its page's time."""
+        waiting = ("SELECT (SELECT count(*) FROM store_derivation_queue), (SELECT count(*) FROM store_projection_queue)")
+        until = time.monotonic() + 120
+        while (left := self.sql(waiting)[0]) != (0, 0):
+            assert time.monotonic() < until, left
+            time.sleep(0.05)
+
+    def ask(self, url: str, sha256: str | None = None, **frame) -> tuple[dict | None, read_engine_client.EngineReply]:
+        args = {"url": url} if sha256 is None else {"url": url, "sha256": sha256}
+        try:
+            oracle = commands.op_inspect_source_url(self.root, url, sha256)
+        except ValueError:
+            oracle = None
+        changed = frame.pop("address", dict)
+
+        def state(sent: dict) -> dict:
+            return frame.get("state", dict)(sent) | {"address": changed(address_frame_state(self.root))}
+
+        return oracle, engine_read(self.client, self.root, args, op="address", **(frame | {"state": state}))
+
+    def same(self, url: str, state: str, count: int | None = None, sha256: str | None = None) -> dict:
+        oracle, served = self.ask(url, sha256)
+        assert oracle is not None and oracle["state"] == state, (url, oracle)
+        assert count is None or oracle["count"] == count, (url, oracle)
+        same_reply(oracle, served, url)
+        # Byte for byte, with the keys of each part in Python's order.
+        assert json.dumps(served.reply, ensure_ascii=False) == json.dumps(oracle, ensure_ascii=False), url
+        named = [record["path"] for record in served.records]
+        shown = [source["path"] for source in oracle["sources"]]
+        assert named[: len(shown)] == shown and served.intents == [], "the door checks each page that the reply rests on"
+        assert len(named) >= oracle["count"]
+        return oracle
+
+    def refused(self, reason: str, url: str, sha256: str | None = None, **frame) -> dict | None:
+        oracle, served = self.ask(url, sha256, **frame)
+        status = "error" if reason == "bad_frame" else "not_served"
+        assert (served.status, served.reason, served.reply) == (status, reason, None), (url, oracle)
+        return oracle
+
+    def corrected(self, old: str, address: str, **options) -> str:
+        """A person replaces the Source at `old`. The path of the page that speaks now."""
+        text = self.stored(old)
+        return self.written(
+            title="Harbour notes, corrected", content="The tide is high.", url=address,
+            correction={"supersedes": old, "expected_hash": vault.content_hash(text), "reason": "The first text was wrong"},
+            **options,
+        )
+
+    def written(self, **options) -> str:
+        shapes = schema.load_source_schema(self.root)
+        return store_media.on_store_thread(
+            self.root, lambda: add_module.add(self.root, shapes, source_type="session", **options)
+        ).path
+
+    def stored(self, path: str) -> str:
+        return self.sql("SELECT body FROM store_pages WHERE path = ?", path)[0][0].decode()
+
+    def removed(self, path: str) -> None:
+        """A person deletes the file of a page, which no command does to a Source, and then confirms it."""
+        (self.root / path).unlink()
+        importer.Importer(self.root).import_paths([path])
+        (item,) = held.list_held(self.root)
+        store_media.on_store_thread(self.root, lambda: held.resolve_held(
+            self.root, path, held.KEEP_MINE, why="The page is not wanted", seen=item.item_version,
+        ))
+        assert not self.sql("SELECT 1 FROM store_pages WHERE path = ?", path)
+
+
+@pytest.fixture(params=[kbdir.Layout.NESTED, kbdir.Layout.ROOT], ids=["nested", "root"])
+def shelf(request, tmp_path, monkeypatch, coordinator_url, engine):  # noqa: F811
+    monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", request.param)
+    with store_vault(tmp_path, monkeypatch, coordinator_url) as root:
+        # Only a running service writes to the store, so one runs beside the test.
+        with start_blocking_portal() as portal:
+            with portal.wrap_async_context_manager(Client(server_module.build_server(require_auth=False))):
+                shelf = Shelf(root, engine[1], monkeypatch)
+                # The service opens the store to the engine with its first write.
+                shelf.put("first one", page("https://harbour.example/first"))
+                shelf.settle()
+                yield shelf
+
+
+def forms() -> dict[str, bool]:
+    """Every spelling of a document form in the shipped pack, with whether it holds a work's text."""
+    spelled = [name for entry in registry.pack_entries(document_forms.PACK) for name in (entry.key, *entry.aliases)]
+    return {name: document_forms.holds_work_text(name) for name in spelled}
+
+
+def test_the_sources_of_an_address_are_the_ones_that_python_lists(shelf):
+    shelf.same(TIDE, "none", 0)
+    # Six captures of one address, in names whose order is not the order of their times.
+    titles = ("Tõusutabel – jõgi", "Πίνακας παλίρροιας", "潮汐表", "'Tide: table'", "1984", "2026-02-03")
+    for at, (name, title) in enumerate(zip(("willow", "aspen", "rowan", "birch", "maple", "cedar"), titles, strict=True)):
+        shelf.put(f"{name} tide", page(TIDE, title=title, captured=f"2026-01-0{at + 1}T10:0{at}:00Z"))
+        shelf.settle()
+        if at == 0:
+            assert shelf.same(TIDE, "found", 1)["sources"][0]["title"] == titles[0]
+    listed = shelf.same(TIDE, "found", 6)
+    assert [source["title"] for source in listed["sources"]] == ["2026-02-03", "1984", "Tide: table", titles[2], titles[1]]
+    assert listed["sources"][0]["captured"] == "2026-01-06 10:05:00+00:00"
+    # The same address in other words, and addresses that only look like it.
+    for spelling in ("HTTPS://Harbour.EXAMPLE:443/Tide-table?b=2&a=1#low", f"  {TIDE} ", f"{TIDE}#"):
+        shelf.same(spelling, "found", 6)
+    for other in ("http://harbour.example/Tide-table?b=2&a=1", "https://harbour.example/tide-table?b=2&a=1",
+                  "https://harbour.example/Tide-table?a=1&b=2", "https://harbour.example:8443/Tide-table?b=2&a=1"):
+        shelf.same(other, "none", 0)
+
+
+def test_each_kind_of_page_counts_as_python_counts_it(shelf):
+    notes, evidence = kbdir.managed_join("Notes/Insights"), kbdir.managed_join("Evidence/harbour/works")
+    shelf.put("pier note", page(PIER), folder=notes)
+    shelf.put("pier evidence", page(PIER), folder=evidence)
+    shelf.settle()
+    shelf.same(PIER, "none", 0)
+
+    kept = f"{shelf.sources}/pier plan.bin"
+    digest = "ab" * 32
+    counted = {
+        "link only": page("https://harbour.example/link?"),
+        "with its file": page("https://harbour.example/file", evidence_file=kept, binary_sha256=digest),
+        "imported": page("https://harbour.example/imported", original_sha256="0" * 64,
+                         body="## Capture\n\n````\nA fence is ``` here.\n````"),
+        "odd header": page("https://harbour.example/odd", title="yes", captured="2026-01-02 10:00:00.5+02:00"),
+        "no title": page("https://harbour.example/untitled", title=None, captured="~"),
+        "zero": page("https://harbour.example/zero", title="0", captured="[]", document_form="[full-text]"),
+        "a user": page("https://Reader@harbour.example:8443/user?q=%C3%B5#top"),
+    }
+    counted |= {f"form {at}": page(f"https://harbour.example/forms/{at}", document_form=form) for at, form in enumerate(forms())}
+    counted["form in capitals"] = page("https://harbour.example/forms/capital", document_form="' Full-Text '")
+    counted["form of the vault"] = page("https://harbour.example/forms/own", document_form="harbour-leaflet")
+    silent = {
+        "twice": page("https://harbour.example/twice", tags="[]\nurl: https://harbour.example/twice"),
+        "retired": page("https://harbour.example/retired", status="Superseded"),
+        "recap": page("https://harbour.example/recap", episode="ep-1"),
+        "no capture": page("https://harbour.example/bare", body="The tide is low."),
+        "half a file": page("https://harbour.example/half", evidence_file=kept),
+        "bad digest": page("https://harbour.example/bad", evidence_file=kept, binary_sha256="AB" * 32),
+        "no fence": page("https://harbour.example/unfenced", original_sha256="0" * 64),
+        "no address": page("harbour.example/none"),
+        "no identity": page("https://harbour.example/nameless", identity=None),
+    }
+    for name, text in (counted | silent).items():
+        shelf.put(name, text)
+    shelf.settle()
+    whole = {
+        name: shelf.same(vault.parse_frontmatter(text)[0]["url"], "found", 1)["sources"][0] for name, text in counted.items()
+    }
+    assert whole["with its file"]["keeps_original"] and not whole["link only"]["holds_content"]
+    assert whole["odd header"]["title"] == "True" and whole["odd header"]["captured"] == "2026-01-02 10:00:00.500000+02:00"
+    told = {form: whole[f"form {at}"]["holds_content"] for at, form in enumerate(forms())}
+    assert told == forms() and len(set(told.values())) == 2 and whole["form in capitals"]["holds_content"]
+    for name in ("retired", "recap", "bare", "half", "bad", "unfenced", "nameless", "twice"):
+        shelf.same(f"https://harbour.example/{name}", "none", 0)
+
+
+def test_an_address_is_compared_as_python_compares_it_or_not_at_all(shelf):
+    odd = [
+        "https://harbour.example", "https://harbour.example?", "https://harbour.example#", "https://harbour.example/?#",
+        "https://harbour.example?tide=low", "https://harbour.example/a?b?", "https://harbour.example/a??", "https://a@b@harbour.example/",
+        "https://@harbour.example/", "https://harbour.example:/a", "https://harbour.example:0443/a", "https://harbour.example:0/a",
+        "http://harbour.example:443/a", "ftp://harbour.example:80/a", "x-harbour+1.a://harbour.example/a", "https://harbour.example/ä õ",
+        "https://harbour.example/%C3%A4", "https://harbour.example/a#b?c", "https://harbour.example/a;b=1", "https://harbour.example//a//b",
+        "https://harbour.example\\a", "https://harbour%41.example/A", "https://HARBOUR.example./", "\u3000https://harbour.example/a\u2003",
+        "https://" + "harbour/" * 255, "https://harbour.example/a b", "https://user:Pass@harbour.example:443/",
+    ]
+    broken = [
+        "", " ", "harbour", "harbour.example/a", "//harbour.example/a", "https:/harbour.example", "https:harbour", "https://",
+        "https:///a", "https://:80/a", "https://harbour.example:x/", "https://harbour.example:70000/", "1https://harbour.example/",
+        "https://harbour.example:-1/", "https://harbour.example:٨/", "mailto:pier@harbour.example", "https://user@/a", "https://[harbour/",
+    ]
+    # Python can compare these, and the engine leaves them to it.
+    left = [
+        "https://[::1]/a", "https://sadam.näide/a", "https://harbour.example/a\tb", "ht\ntps://harbour.example/a",
+        "https://harbour.example/" + "a" * 2048,
+    ]
+    for url in odd:
+        shelf.same(url, "none", 0)
+    for url in broken:
+        assert duplicates.canonical_url(url) is None and shelf.refused("args_unported", url) is None, url
+    for url in left:
+        assert shelf.refused("args_unported", url)["state"] == "none", url
+
+
+def test_a_replaced_source_is_silent_also_when_its_successor_is_gone(shelf):
+    """A person replaces a Source to take words back. A lookup that still names it stops the save that they repeat."""
+    old = shelf.written(title="Harbour notes, first", content="The tide is low.", url=TIDE)
+    shelf.settle()
+    assert shelf.same(TIDE, "found", 1)["sources"][0]["path"] == old
+    new = shelf.corrected(old, TIDE)
+    shelf.settle()
+    assert shelf.same(TIDE, "found", 1)["sources"][0]["path"] == new
+    shelf.removed(new)
+    shelf.settle()
+    assert old in [path for path, in shelf.sql("SELECT path FROM pages WHERE source_url = ?", TIDE)], "only the receipt hides it"
+    shelf.same(TIDE, "none", 0)
+
+
+def test_the_owner_sees_a_protected_source_of_an_address(shelf):
+    name = "__exomem_raw_v1__pier-login"
+    secret = shelf.put(name, page(PIER, evidence_file=f"{shelf.sources}/{name}.bin", binary_sha256="cd" * 32))
+    shelf.settle()
+    source = shelf.same(PIER, "found", 1)["sources"][0]
+    assert (source["path"], source["raw_protected"], source["keeps_original"]) == (secret, True, True)
+
+
+def test_a_row_only_proposes_a_page(shelf):
+    """A row that says more than its page must not make a Source out of it."""
+    right = shelf.put("right one", page(TIDE))
+    moved = shelf.put("moved one", page(PIER))
+    nameless = shelf.put("nameless one", page("https://harbour.example/lost", identity=None))
+    shelf.settle()
+    for path in (moved, nameless):
+        shelf.sql("UPDATE pages SET source_url = ? WHERE path = ?", TIDE, path)
+    assert shelf.same(TIDE, "found", 1)["sources"][0]["path"] == right
+    shelf.same(PIER, "none", 0)
+
+
+def test_the_engine_refuses_what_it_cannot_say(shelf):
+    parked_path = "waiting one"
+    unread = {
+        "a number": page("https://harbour.example/number", title="1.50"),
+        "a list": page("https://harbour.example/list", title="[low, high]"),
+        "an anchor": page("https://harbour.example/anchor", tags="&all [low]\nmore: *all"),
+        "a broken address": page('"https://harbour.example/bro\\tken"'),
+        "carriage returns": page(
+            "https://harbour.example/returns", evidence_file=f"{shelf.sources}/a.bin", binary_sha256="ab" * 32,
+        ).replace("\n", "\r\n"),
+        "a member": page("https://harbour.example/member", container_member="{container: a}"),
+    }
+    for name, text in unread.items():
+        shelf.put(name, text)
+    shelf.put("right one", page(TIDE))
+    shelf.settle()
+    for name in ("number", "list", "anchor", "broken", "returns"):
+        assert shelf.refused("page_unported", f"https://harbour.example/{name}")["state"] == "found", name
+    shelf.refused("page_unported", "https://harbour.example/member")
+
+    # Python's own reply over each of these is right too; the engine must not give one that it cannot prove.
+    shelf.same(TIDE, "found", 1)
+    shelf.refused("not_owner", TIDE, principal=lambda sent: sent | {"is_owner": False})
+    shelf.refused("connector_boundary", TIDE, principal=lambda sent: sent | {"unrestricted": False})
+
+    def vault_with(**changed):
+        return lambda sent: sent | {"read": sent["read"] | {"vault": sent["read"]["vault"] | changed}}
+
+    shelf.refused("governance", TIDE, state=vault_with(policy_empty=False))
+    shelf.refused("file_mode", TIDE, state=vault_with(store_mode=False))
+    shelf.refused("held_fs", TIDE, state=vault_with(held_fs=False))
+    shelf.refused("vault_layout", TIDE, state=vault_with(custody=True))
+    shelf.refused("rows_outdated", TIDE, address=lambda sent: sent | {"indexed": False})
+    shelf.refused("rows_outdated", TIDE, address=lambda sent: sent | {"catalogue_schema": "0"})
+    shelf.refused("bad_frame", TIDE, address=lambda sent: sent | {"more": 1})
+    shelf.refused("bad_frame", TIDE, address=lambda sent: sent | {"discussion": "{"})
+    shelf.refused("deadline", TIDE, budget_ms=lambda _: 0)
+
+    tombstones = shelf.root / kbdir.managed_join("_Governance/tombstones")
+    tombstones.mkdir(parents=True)
+    shelf.refused("governance", TIDE)
+    tombstones.rmdir()
+
+    # A page that was saved but whose rows still wait: Python does not find it yet, and "none" would be wrong soon.
+    with shelf.monkeypatch.context() as parked:
+        parked.setattr(derivation, "drain", lambda *_a, **_k: SimpleNamespace(left=0))
+        shelf.put(parked_path, page(TIDE))
+        assert shelf.sql("SELECT count(*) FROM store_derivation_queue")[0][0]
+        shelf.refused("derivation_behind", TIDE)
+
+
+def test_the_settings_of_the_owner_come_as_python_gives_them(shelf):
+    shelf.monkeypatch.setenv("EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS", "12")
+    shelf.monkeypatch.setenv("EVERMATTER_LINK_DISCUSSION_SCOPE", "Sadama jõgi")
+    shelf.monkeypatch.setenv("EVERMATTER_UPLOAD_SESSION_MAX_BYTES", "4096")
+    said = shelf.same(TIDE, "none", 0)
+    assert said["discussion"] == {"max_comments": 12, "scope": "Sadama jõgi", "category": "discussions"}
+    assert said["max_upload_bytes"] == 4096

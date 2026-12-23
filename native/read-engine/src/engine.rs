@@ -250,6 +250,7 @@ enum Admitted {
     Records(Box<records::Admitted>),
     Search(search::Admitted),
     Recall(recall::Admitted),
+    Address(Box<crate::address::Admitted>),
 }
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
@@ -260,6 +261,7 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
         Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
         Op::Search => search::admit(request, resident).map(Admitted::Search),
         Op::Recall => recall::admit(request).map(Admitted::Recall),
+        Op::Address => crate::address::admit(request).map(|admitted| Admitted::Address(Box::new(admitted))),
     }
 }
 
@@ -277,6 +279,7 @@ fn run(
         Admitted::Records(admitted) => records::serve(request, admitted, window),
         Admitted::Search(admitted) => search::serve(request, admitted, window, resident),
         Admitted::Recall(admitted) => recall::serve(request, admitted, window, resident, client),
+        Admitted::Address(admitted) => crate::address::serve(request, admitted, window),
     }
 }
 
