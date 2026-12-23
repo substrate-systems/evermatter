@@ -49,6 +49,7 @@ _ID = re.compile(r"[0-9a-f]{32}")
 #: `client_artifacts`), so a stored call's handles are found in either argument form.
 _REFERENCE = "download_url"
 _FILE_ID = "file_id"
+_SELECTED = "selected_file_id"
 _FILE_PARAMETERS = "openai/fileParams"
 _CHUNK = 1024 * 1024
 
@@ -265,8 +266,8 @@ def kept_contents(vault_root: Path, file_states: str | None) -> Contents | None:
 def by_contents(arguments: Mapping[str, Any], contents: Contents, declared: FileParameters) -> dict[str, Any]:
     """The leaf call `arguments` with each file of `contents` named by its bytes: no link, no name, and no file id.
 
-    A transcription names its file by that id, so it names the bytes here too. Both lists are sorted: the order in
-    which a call sends its files saves nothing.
+    A transcription and an adoption name their file by that id, so they name the bytes here too. Both lists are
+    sorted: the order in which a call sends its files saves nothing.
     """
     written, used = _replaced(arguments, contents, declared)
     named: dict[str, str] = {}
@@ -282,6 +283,8 @@ def by_contents(arguments: Mapping[str, Any], contents: Contents, declared: File
             written[name] = sorted((
                 {**item, _FILE_ID: named.get(str(item[_FILE_ID]).strip(), item[_FILE_ID])}
                 if isinstance(item, Mapping) and _FILE_ID in item else item for item in items), key=str)
+    if isinstance(adoption := written.get("adoption"), Mapping) and _SELECTED in adoption:
+        written["adoption"] = {**adoption, _SELECTED: named.get(str(adoption[_SELECTED]).strip(), adoption[_SELECTED])}
     return written
 
 

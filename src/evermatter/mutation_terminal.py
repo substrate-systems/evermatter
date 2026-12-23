@@ -745,7 +745,9 @@ def files_already_stored(result: Any) -> int | None:
     if not matched_earlier_capture(leaf) or input_not_recorded(leaf):
         return None
     rows = leaf.get("files") or ()
-    return len(rows) if all(reused_copy(row) for row in rows) else None
+    # A replayed hand-over says with `fields_not_applied` that its page was compared with this call.
+    found = all(reused_copy(row) or row.get("outcome") == "replayed" and "fields_not_applied" in row for row in rows)
+    return len(rows) if found else None
 
 
 def input_not_recorded(result: Any) -> list[str]:

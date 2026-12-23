@@ -130,7 +130,7 @@ def _stored_description(text: str) -> str | None:
     return text[at + len(marker):].partition("\n## ")[0].strip() or None
 
 
-def _not_applied(
+def fields_left_out(
     vault_root: Path, hit: duplicates.Duplicate, *, filename: str, description: str | None,
     sensitivity: Sequence[str] | None = None, title: str | None = None, domain: str | None = None,
 ) -> tuple[dict[str, str | None], ...]:
@@ -175,7 +175,7 @@ def _page_duplicate(
     """The reuse receipt's artifact view of a found page: where the bytes live, and what the page did not take."""
     return DuplicateArtifact(
         hash=sha256, path=hit.payload.artifact_path or "", sidecar_path=hit.path, ref=hit.ref, families=families,
-        fields_not_applied=_not_applied(
+        fields_not_applied=fields_left_out(
             vault_root, hit, filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
         ),
     )

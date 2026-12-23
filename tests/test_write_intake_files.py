@@ -107,7 +107,8 @@ def _pinned_files(vault: Path) -> list[Path]:
 
 
 def _vault_files(vault: Path) -> dict[Path, bytes]:
-    return {path: path.read_bytes() for path in vault.rglob("*") if path.is_file()}
+    """The bytes of every file but the access journal, which a read of an owner-only page extends."""
+    return {path: path.read_bytes() for path in vault.rglob("*") if path.is_file() and "_Governance" not in path.parts}
 
 
 @pytest.fixture
@@ -363,11 +364,17 @@ class _Cards:
             self.vault, io.BytesIO(_PHOTO + bytes([number])), lane=self.lane, filename=f"card-{number}.png",
             content_type="image/png", max_bytes=1024 * 1024)["file"]
 
-    def save(self, *numbers: int, text: str | None = None, note: str | None = None) -> dict:
-        call = {**self.sent, "files": [self.upload(number) for number in numbers]}
+    def save(self, *numbers: int, text: str | None = None, note: str | None = None, adopt: str | None = None,
+             file_id: str | None = None) -> dict:
+        call = {**self.sent, "files": [
+            {**self.upload(number), **({"file_id": file_id} if file_id else {})} for number in numbers]}
+        options = dict(self.sent.get("options", {}))
+        if adopt is not None:
+            options["adoption"] = {"key": adopt, "trigger": "handed_over", "selected_file_id": call["files"][0]["file_id"]}
         if text is not None:
-            call["options"] = {**self.sent.get("options", {}), "transcriptions": [
-                {"file_id": file["file_id"], "text": text} for file in call["files"]]}
+            options["transcriptions"] = [{"file_id": file["file_id"], "text": text} for file in call["files"]]
+        if options:
+            call["options"] = options
         if note is not None:
             call[self.note] = note
         self.call = call
@@ -585,6 +592,66 @@ def test_a_redeem_sent_again_gives_the_same_answer_and_writes_nothing(
         reply.pop("diagnostics", None)
     assert again == first and first["redeemed"]["state"] == ("kept" if words else "applied")
     assert _vault_files(vault) == stored and _pinned_files(vault) == pinned
+
+
+@pytest.mark.parametrize("cards", ["save_source"], indirect=True)
+@pytest.mark.parametrize(("words", "missing"), [
+    ({}, []), ({"text": "Card text."}, ["transcription"]),
+    ({"note": "another reason"}, ["title", "tags", "why_captured"]),
+], ids=["whole", "transcription", "fields"])
+@_EITHER_WAY
+def test_a_kept_handed_over_file_closes_only_when_its_page_holds_its_words(
+    vault: Path, cards: _Cards, words: dict[str, str], missing: list[str], again: bool,
+) -> None:
+    """Defect: a file handed over with `adoption` named no field or text that the earlier page lacks, so its row closed."""
+    cards.land(1)
+    if "note" in words:
+        cards.sent.update(title="The spring card", tags=["spring"])
+    ref = cards.keep(1, adopt="card-1", **words)
+    before, pinned, stored = _kept_row(vault, ref)["arguments"], _pinned_files(vault), _vault_files(vault)
+
+    reply = cards.land(1, adopt="card-1", **words) if again else cards.redeem(ref)
+
+    assert _vault_files(vault) == stored
+    assert all(name in reply["next_action"] for name in missing) if missing else "next_action" not in reply, reply
+    if missing:
+        assert _open(vault, ref) and (_kept_row(vault, ref)["arguments"], _pinned_files(vault)) == (before, pinned)
+    else:
+        assert (_kept_row(vault, ref)["state"], _pinned_files(vault)) == ("applied", [])
+
+
+@pytest.mark.parametrize(("cards", "kept", "landed", "options", "missing", "state"), [
+    ("save_source", {}, {"text": "Card text."}, {}, [], "applied"),
+    ("save_source", {"text": "Other text."}, {"text": "Card text."}, {}, ["transcription"], "kept"),
+    ("save_source", {"note": "another reason"}, {}, {}, ["why_captured"], "kept"),
+    ("save_evidence", {"sensitivity": ["health"]}, {}, {}, ["sensitivity"], "kept"),
+    # An owner-only page is not compared, so the reply cannot say that nothing is missing.
+    ("save_source", {"note": "another reason"}, {}, {"raw_protection": True}, [], "kept"),
+], ids=["whole", "other-text", "other-reason", "evidence-classes", "owner-only"], indirect=["cards"])
+def test_a_kept_hand_over_that_its_adoption_key_finds_closes_only_with_its_words(
+    vault: Path, cards: _Cards, kept: dict, landed: dict, options: dict, missing: list[str], state: str,
+) -> None:
+    """Defect: the redeem of a hand-over that had landed answered that nobody can tell whether it was saved."""
+    cards.sent.update(sensitivity=kept.get("sensitivity", []), options=options)
+    ref = cards.keep(1, adopt="card-1", **{name: word for name, word in kept.items() if name != "sensitivity"})
+    # The key names the file by its id, so it finds only the page of that id.
+    file_id = cards.call["files"][0]["file_id"]
+    cards.sent["sensitivity"] = []
+    with _local_session("session-b"):
+        first = cards.land(1, adopt="card-1", file_id=file_id, **landed)["files"][0]
+    assert first["outcome"] == "stored" and ("text" not in landed or first["transcription"]["state"] == "recorded")
+    # The later save took the row off the list, but not its input.
+    assert _kept_row(vault, ref)["state"] == "kept"
+    stored = _vault_files(vault)
+    assert ("text" in landed) is any(b"Card text." in data for data in stored.values())
+
+    reply = cards.redeem(ref)
+
+    assert reply["files"][0]["outcome"] == "replayed" and _vault_files(vault) == stored, reply
+    assert all(name in reply["next_action"] for name in missing) if missing else "next_action" not in reply, reply
+    assert reply["redeemed"] == {"ref": ref, "state": state}
+    assert (_kept_row(vault, ref)["arguments"] is not None) is (state == "kept")
+    assert len(_pinned_files(vault)) == (1 if state == "kept" else 0)
 
 
 @pytest.mark.parametrize("cards", ["save_source"], indirect=True)
