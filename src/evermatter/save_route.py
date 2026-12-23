@@ -396,9 +396,11 @@ def _ask(
 
 
 def _confirm(manager: LeaseManager, root: Path, fencing_token: int) -> str:
-    """What this process's own writer checks again inside its transaction, for the core that asks inside its own."""
-    if manager.config.enabled:
-        manager.validate_fencing_token(fencing_token)
+    """What this process's own writer asks before each transaction, for the core that asks inside its own: whether this
+    process still has its lease, its admission and its folders, and whether the store's head is the last commit's."""
+    if (runtime := manager._collection_store) is None or runtime.door_state() is None:
+        raise _Passed("no_lease")
+    runtime._admit(fencing_token)
     # The request keeps the policy that it began with. The commit needs the one that stands now.
     return Context().run(read_engine_client.governance_digest, root)
 

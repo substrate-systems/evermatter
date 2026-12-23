@@ -596,7 +596,8 @@ class Worker:
             config=SimpleNamespace(enabled=True, state_dir=state, mutation_timeout_seconds=1.0),
             _mutation_coordinator_for=lambda _root: SimpleNamespace(
                 lock_path=state / "lock", metadata_path=state / "holder", current_thread_holds_boundary=lambda: False),
-            validate_fencing_token=self._validate, exact_commit_evidence=lambda *_a: None)
+            _collection_store=SimpleNamespace(door_state=lambda: self.lease or None, _admit=self._validate),
+            exact_commit_evidence=lambda *_a: None)
         put = monkeypatch.setattr
         put(runtime, "_server", lambda _root: self)
         put(save_route, "is_on", lambda _command: self.switched)
