@@ -15,6 +15,7 @@ use super::words::Words;
 use crate::derive::inputs::Layout;
 use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
 use crate::derive::resolve::Names;
+use crate::derive::unicode::Version;
 use crate::edge::text::shared::{anchored, apply};
 use crate::json::J;
 use crate::model::{End, Unit};
@@ -186,13 +187,16 @@ fn route_the_pages() {
     let file = PathBuf::from(std::env::var_os(ROUTES).expect("the file of pages"));
     let given: Value = serde_json::from_slice(&std::fs::read(&file).expect("the pages")).expect("the pages are JSON");
     let store = Connection::open(file.with_extension("sqlite")).expect("the rows");
-    let words = Words::deserialize(&given["routing"]["words"]).expect("the word lists");
+    let unicode = Some(Version::deserialize(&given["unicode"]).expect("a version that the engine has the tables of"));
+    let mut words = Words::deserialize(&given["routing"]["words"]).expect("the word lists");
+    words.unicode = unicode;
     let read = |text: &Value| -> Result<J, Refusal> {
         let text = text.as_str().expect("a text");
         let terms = words.terms([text])?.into_iter().map(J::Str).collect();
         Ok(J::Arr(vec![J::Arr(terms), J::Str(words.value(text)?)]))
     };
-    let routing = Routing::deserialize(&given["routing"]).expect("the declarations");
+    let mut routing = Routing::deserialize(&given["routing"]).expect("the declarations");
+    routing.words.unicode = unicode;
     let route = |page: &Value| -> Result<J, Refusal> {
         let written: Vec<String> = Vec::deserialize(&page["words"]).expect("words");
         let stated = page["facets"].as_object().expect("facets").iter();

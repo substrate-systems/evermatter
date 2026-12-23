@@ -133,7 +133,7 @@ fn read(args: &Value, rules: &Rules) -> Result<Call, Refusal> {
         Change::Tags(_) => Vec::new(),
     };
     for text in given.into_iter().chain([&wire.why]) {
-        require(is_plain(text, rules)? && has_plain_lines(text), ArgsUnported)?;
+        require(is_plain(text, rules) && has_plain_lines(text), ArgsUnported)?;
     }
     // The log writes a link in another way, and quotes each line of what it is told.
     let is_line = |text: &str| !text.contains("[[") && !text.contains(is_line_end);

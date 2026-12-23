@@ -68,7 +68,7 @@ STEPS[EDIT] = {
     "set_tags": {0: None},
     "set_fields": {0: "args_unported"},
     "edit_observation": {1: None},
-    "remove_observation": {1: "args_unported"},
+    "remove_observation": {2: "args_unported"},
     "supersede_observation": {0: None},
     "revert": {1: "args_unported"},
     "text_not_found": {0: "args_unported"},
@@ -607,9 +607,9 @@ claims:
     "given_back": [
         reworded(TIDE, "invented harbor", "api_key: abcdef0123456789abcdef", "args_unported"),
         reworded(TIDE, "invented harbor", "old harbor", "args_unported", preview=True),
-        reworded(TIDE, "invented harbor", "invented harbor", "args_unported"),
+        reworded(TIDE, "invented harbor", "invented harbor", "page_unported"),
         reworded("No such page", "invented harbor", "old harbor", "name_unresolved"),
-        reworded("Marlowe Tide Cooperative", "tide", "ebb", "page_unported"),
+        reworded("Marlowe Tide Cooperative", "fishes", "dredges", "page_unported", replace_all=True),
     ],
 }
 for tool, calls in CALLS.items():

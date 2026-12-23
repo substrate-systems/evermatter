@@ -107,7 +107,7 @@ impl Unicode {
     }
 
     /// Whether a later version assigned `character`.
-    fn predates(self, character: char) -> bool {
+    pub fn predates(self, character: char) -> bool {
         let code = character as u32;
         AGES.iter()
             .filter(|(added, _)| *added > self)
