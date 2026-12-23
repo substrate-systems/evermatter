@@ -257,10 +257,9 @@ def _inspected_ties() -> Step:
     return "inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": _TIES}}
 
 
-def _saved_ties(entry: dict[str, Any], why: str) -> Step:
+def _saved_ties(entries: dict[str, dict[str, Any]], why: str) -> Step:
     return "manage_memory", lambda replies: {"operation": "schema.save", "arguments": {
-        "subject": _TIES, "expected_hash": replies[-1]["content_hash"],
-        "proposal": {"upsert": {"sighting-finding": entry}}, "why": why,
+        "subject": _TIES, "expected_hash": replies[-1]["content_hash"], "proposal": {"upsert": entries}, "why": why,
     }}
 
 
@@ -271,10 +270,12 @@ TIED: Sequence[Step] = (
         project="quay",
     ),
     _inspected_ties(),
-    _saved_ties({"attributes": {"tie_kind": "kind_of", "from": "sighting", "to": "finding", "review": "proposed"}},
-                "Invented tie for the conformance fixtures."),
+    _saved_ties({"sighting-finding": {"attributes": {
+        "tie_kind": "kind_of", "from": "sighting", "to": "finding", "review": "proposed"}}},
+        "Invented tie for the conformance fixtures."),
     _inspected_ties(),
-    _saved_ties({"attributes": {"review": "accepted"}}, "Invented acceptance for the conformance fixtures."),
+    _saved_ties({"sighting-finding": {"attributes": {"review": "accepted"}}},
+                "Invented acceptance for the conformance fixtures."),
 )
 
 # Pages asked before the last save: a case continues one after that save, so the list or the ranking changed under
@@ -311,6 +312,24 @@ CROWDED: Step = _note(
 )
 
 
+# More categories than one search covers: each of these is in use once and tied to `finding` as a kind of it, so a widened
+# search of `finding` leaves some ties out and a list of the categories in use leaves the least used uncounted.
+_MANY = tuple(f"k{number:03d}" for number in range(65))
+MANY_CATEGORIES: Sequence[Step] = (
+    _note(
+        "Rock pool survey",
+        "Rock pools were surveyed on the invented shore.\n\n## Observations\n- [finding] The pools were full at low tide\n"
+        + "\n".join(f"- [{key}] Pool {key} held one crab" for key in _MANY),
+    ),
+    _inspected_ties(),
+    _saved_ties({f"{key}-finding": {"attributes": {"tie_kind": "kind_of", "from": key, "to": "finding", "review": "proposed"}}
+                 for key in _MANY}, "Invented ties for the conformance fixtures."),
+    _inspected_ties(),
+    _saved_ties({f"{key}-finding": {"attributes": {"review": "accepted"}} for key in _MANY},
+                "Invented acceptances for the conformance fixtures."),
+)
+
+
 @dataclass(frozen=True)
 class Fixture:
     """``layout`` is the vault's own; a run that serves one fixture in both says which to `build`."""
@@ -330,6 +349,8 @@ FIXTURES: dict[str, Fixture] = {
     "file": Fixture(lambda at: (*OPEN_PAGES, *RECORDS), FILE),
     # The pages of `open` without its records, a tie between two categories, and a list asked before the last save.
     "signals": Fixture(lambda at: (*OPEN_PAGES, *TIED, CROWDED, *EARLIER_SEARCHES, *JUST_SAVED), STORE),
+    # One page whose categories and ties are more than a search covers.
+    "many-categories": Fixture(lambda at: MANY_CATEGORIES, STORE),
 }
 
 

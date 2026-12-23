@@ -104,19 +104,19 @@ The tie expansion digest (`relate-signals-and-widen-search`) is the first 16 hex
 
 ### Reply shapes and their cases
 
-A reply shape is a first-line form, a `next_action` state or a set of keys of a `search_memory` reply that this change, `list-every-unit-filter-match` or `relate-signals-and-widen-search` added or changed. The rows follow the code's branches: `ranked_paging.summary` and `next_state`, `commands._listing_summary` and `_agent_search_reply`, `read_next_action.state` for a search, the widen notes of `op_find`, `commands._add_near_categories` with `category_counts.near_line`, the category list replies (`_category_list_reply`, `_category_list_pool`, `category_counts.list_line`), and every refusal on the way. Each row names its case of the `signals` fixture in `benchmarks/read_conformance/public_cases.jsonl` (the `search-` prefix is left out here), or says "no case yet": the shape has no case in this file, and task 2.7 leaves it to the Rust side's own cases, built from the spec. A row without a case says nothing about whether a reply can take that shape. Numbers in a form are written N, A to B and T.
+A reply shape is a first-line form, a `next_action` state or a set of keys of a `search_memory` reply that this change, `list-every-unit-filter-match` or `relate-signals-and-widen-search` added or changed. The rows follow the code's branches: `ranked_paging.summary` and `next_state`, `commands._listing_summary` and `_agent_search_reply`, `read_next_action.state` for a search, the widen notes of `op_find`, `commands._add_near_categories` with `category_counts.near_line`, the category list replies (`_category_list_reply`, `_category_list_pool`, `category_counts.list_line`), and every refusal on the way. Each row names its case in `benchmarks/read_conformance/public_cases.jsonl` (the `search-` prefix is left out here), on the `signals` fixture unless it names `many-categories`, or says "Rust refuses; Python answers" and why. Such a shape needs a caller other than the owner, the counts' clock or a store failure, or a vault state that no public write gives a fixture (a picture, faces, a warming index, a read view). The Rust search hands that request back to Python instead of answering it, so the shape needs no parity case. A case whose `more` is a literal value carries a value that the decoder accepts and that the request's own digest binds; its other parts (no seen hits, a stale revision or ranking, a position past the end) are invented. Numbers in a form are written N, A to B and T.
 
 | Branch | Form | Case |
 |---|---|---|
 | Ranked page one, cut | "Found N matches; more may match.", `more_results` | `ranked-first-page` |
 | Ranked page one at the pool's depth | "Found 100 matches; more may match, but this search cannot show more of them.", `narrow_search`, no `continuation` | `ranked-first-page-at-pool-depth` |
-| Ranked page one, cut, ending otherwise | "; these are the last." or "." after page one | no case yet |
+| Ranked page one, cut, ending otherwise | "; these are the last." or "." after page one | `ranked-page-without-seen-hits-last`, `ranked-page-without-seen-hits-empty`: a value with no seen hits, so the page starts at the first match |
 | Ranked page, continued | "Found N more matches, A to B; more may match.", `offset`, `more_results` | `ranked-continued-page` |
 | Ranked page, the last | "...; these are the last.", no `next_action`, no `continuation` | `ranked-last-page` |
 | Ranked page, at the pool's end | "...; more may match, but this search cannot show more of them.", `narrow_search` | `ranked-pool-end` |
 | Ranked page, ranking changed | "The ranking changed since the previous page, so a match may repeat or be missing. " before the line, `list_changed` key | `ranked-changed` |
 | Ranked page, continued and empty | "Found no more matches after the first N.", no `next_action` | `ranked-continued-empty` |
-| Ranked page, continued and empty, ending otherwise | "Found no more matches after the first N" ending "; more may match." or at the pool's end | no case yet |
+| Ranked page, continued and empty, ending otherwise | "Found no more matches after the first N; more may match, but this search cannot show more of them.", `narrow_search`: an empty continued page has no `continuation`, so a page that may hold more ends at the pool's end | `ranked-continued-empty-pool-end`: a value with a stale ranking and a position past it, so `list_changed` and its sentence come first |
 | Ranked page one, not cut | "Found N matches.", no paging keys | unchanged; `query` of the `open` fixture |
 | List, whole | "Found N matches.", `total` and `total_exact`, no `next_action` | `unit-list-whole-without-near` |
 | List, empty | "Found no matches.", `total` 0, `search_miss` | `unit-list-empty` |
@@ -125,7 +125,7 @@ A reply shape is a first-line form, a `next_action` state or a set of keys of a 
 | List page, continued | "Showing matches A to B of T.", `offset` | `unit-list-continued-page` |
 | List page, list changed | "... of up to T. The memory changed since the first page, so a match saved or edited since then may be missing.", `list_changed` key, `more_results` | `unit-list-changed` |
 | List page, list changed, the last | the same line, `next_action` state `list_changed`, no `continuation` | `unit-list-changed-last-page` |
-| List page, continued and empty | "No matches left after the first N.", no `next_action`; when matches left between pages, the memory-changed sentence and `list_changed` come first | no case yet |
+| List page, continued and empty | "No matches left after the first N.", no `continuation`; when the memory changed between pages, the memory-changed sentence follows and the state is `list_changed` | `unit-list-continued-empty`: a value with a stale revision whose last unit lies past every match |
 | Widened list, whole | "Found N matches: E exact, R related.", `tiers`, `related_reason` on a related hit | `widened-tiers` |
 | Widened list page one, cut | "Found N of T matches: E exact, R related." | `widened-first-page-cut` |
 | Widened list page, in the related tier | "Showing matches A to B of T: E exact, R related." | `widened-related-page` |
@@ -134,32 +134,32 @@ A reply shape is a first-line form, a `next_action` state or a set of keys of a 
 | Widen note, ranked by text | "Related categories were not added because a search ranked by its text has no complete list; set mode to keyword to add them." | `widened-ranked-by-text` |
 | Widen note, relation check | "... because of the relation check." | `widened-relation-check` |
 | Widen note, dimension check | "... because of the dimension check.", `dimension_groups` | `widened-dimension-check` |
-| Widen note, person check | "... because of the person check." | no case yet |
+| Widen note, person check | "... because of the person check." | Rust refuses; Python answers: a search by person needs faces on and a picture of a named person, which no public write gives a fixture |
 | Widen note, page search | "... because this is a page search." | `widened-page-search` |
-| Widen note, connection without ties | "... because this connection cannot use category ties." | no case yet |
-| Widen note, no complete list | "... because this search has no complete list.", after a ranked `more` or a list that did not run | no case yet |
-| Widen note, ties left out | "N tied categories were left out, because a widened search covers at most 64 categories." | no case yet |
+| Widen note, connection without ties | "... because this connection cannot use category ties." | Rust refuses; Python answers: only a caller other than the owner, or a projected one, has no complete list, and the read door passes every such call to Python (`not_owner`) |
+| Widen note, no complete list | "... because this search has no complete list.", after a ranked `more` or a list that did not run | `widened-no-complete-list`: a ranked value for a widened category search |
+| Widen note, ties left out | "N tied categories were left out, because a widened search covers at most 64 categories." | `widened-ties-left-out` (`many-categories`) |
 | Near categories, counted | "Categories in use near X: A (N), B (N).", `near_categories`, `search_miss` | `near-categories` |
 | Near categories after a hit | the same clause after "Found 1 match.", no `next_action` | `unit-list-whole` |
 | Near categories, a tie first | "... To include the tied categories, search again with widen_categories." | `near-categories-tie-first` |
 | Near categories, not counted | "... They were not counted in this search.", diagnostic `near_categories_not_counted` | `near-categories-not-counted` |
-| Near categories, some counted | "... The ones without a number were not counted in this search." | no case yet |
-| Near categories, skipped for time or unavailable | no clause, diagnostic `near_categories_skipped_for_time` or `near_categories_unavailable` | no case yet |
+| Near categories, some counted | "... The ones without a number were not counted in this search." | Rust refuses; Python answers: only the counts' clock stops a count part way |
+| Near categories, skipped for time or unavailable | no clause, diagnostic `near_categories_skipped_for_time` or `near_categories_unavailable` | Rust refuses; Python answers: needs the counts' clock or a store that cannot count |
 | Category list | "Found N categories in use: A (N), ..., and more.", `categories_in_use`, `categories_beyond_pool`, `categories_not_counted` | `list-categories` |
 | Category list, named | "Found N categories in use: A (N), B (N)." | `list-categories-named` |
 | Category list, not countable | "The categories in use cannot be counted for this search, ..." | `list-categories-not-countable` |
 | Category list, none in use | "No categories are in use in this scope." | `list-categories-none-in-use` |
-| Category list, beyond the pool | "... N categories less used in the vault were not counted; name them in categories to count them." | no case yet |
-| Category list, cut by the clock | "The time ran out before N more were counted.", "The time ran out before any category in use was counted.", diagnostic `categories_in_use_skipped_for_time` | no case yet |
-| Category list, no counts | "The time ran out before the categories in use were counted, so none are listed." or "The categories in use cannot be counted just now.", diagnostic `categories_in_use_` and the cause | no case yet |
-| Category list, other callers | "The list of categories in use is not available to this caller." | no case yet |
-| `next_action` on a cut page with a picture | `media_view`, with `continuation` | no case yet; `test_search_next_page` covers it |
-| `next_action` while the index warms | `INDEX_WARMING` | no case yet |
+| Category list, beyond the pool | "... N categories less used in the vault were not counted; name them in categories to count them." | `list-categories-beyond-pool` (`many-categories`) |
+| Category list, cut by the clock | "The time ran out before N more were counted.", "The time ran out before any category in use was counted.", diagnostic `categories_in_use_skipped_for_time` | Rust refuses; Python answers: needs the counts' clock |
+| Category list, no counts | "The time ran out before the categories in use were counted, so none are listed." or "The categories in use cannot be counted just now.", diagnostic `categories_in_use_` and the cause | Rust refuses; Python answers: needs the counts' clock or a store that cannot count |
+| Category list, other callers | "The list of categories in use is not available to this caller." | Rust refuses; Python answers: a caller other than the owner, which the read door passes to Python (`not_owner`) |
+| `next_action` on a cut page with a picture | `media_view`, with `continuation` | Rust refuses; Python answers: no public write puts a picture in a fixture; `test_search_next_page` covers the state |
+| `next_action` while the index warms | `INDEX_WARMING` | Rust refuses; Python answers: the harness serves a vault at rest, and a warming index has no public switch |
 | Refusal, value not minted | `INVALID_CONTINUATION`, "More is not a value that search_memory returned. ..." | `unit-list-continuation-not-minted`, `ranked-continuation-not-minted` |
 | Refusal, value of another search | `INVALID_CONTINUATION`, "This more value continues a different search. ...", also for an exact list's value on a widened search | `continuation-of-another-search` |
 | Refusal, value this search cannot continue | `INVALID_CONTINUATION`, "This search cannot continue from this more value. ..." | `continuation-this-search-cannot-continue`, a literal `ul1.` value that carries the list digest of `{"query": "harbor"}` |
 | Refusal, value past its size or not canonical | the not-minted refusal | unit tests: `test_search_token_vectors`, `test_search_next_page` |
-| Refusal, value for a caller with no list | `INVALID_CONTINUATION`, "continuation is invalid or expired" (older than these changes) | no case yet |
+| Refusal, value for a caller with no list | `INVALID_CONTINUATION`, "continuation is invalid or expired" (older than these changes) | Rust refuses; Python answers: a caller other than the owner, which the read door passes to Python (`not_owner`) |
 | Refusal, widen without categories | `INVALID_ARGUMENT`, "widen_categories needs the categories to widen. ..." | `widen-without-categories` |
 | Refusal, widen with the category list | `INVALID_ARGUMENT`, "list_categories counts the categories as named, so it does not widen them. ..." | `widen-with-list-categories` |
 | Refusal, widen a passage search | `INVALID_PASSAGE_OPTION`, "Remove widen_categories when result_level is passage. ..." | `widen-passage` |
@@ -167,7 +167,7 @@ A reply shape is a first-line form, a `next_action` state or a set of keys of a 
 | Refusal, category list with more | `INVALID_ARGUMENT`, "The list of categories in use has no further page. ..." | `list-categories-with-more` |
 | Refusal, category list of an invalid name | `INVALID_FILTER_VALUE`, from the category filter's own check | `list-categories-invalid-category` |
 | Refusal, category list of no category name or too many | `INVALID_ARGUMENT`, "None of the named categories is a category name, ..." or "list_categories counts at most N named categories, ..." | `list-categories-no-category-name`, `list-categories-too-many` |
-| Refusal, more or deep under a read view | the read view's refusal | no case yet |
+| Refusal, more or deep under a read view | the read view's refusal | Rust refuses; Python answers: the harness asks the engine without a read view, so no case can compare one |
 
 The forms that these changes leave as they were stay out of the table: "Found no matches so far." during a parser pass, the dimension check's line and its groups, and the notices.
 
