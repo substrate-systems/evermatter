@@ -39,9 +39,10 @@ def state(vault_root: Path, *, plans: bool, call: Mapping[str, Any] | None = Non
     ``call`` is the save's own arguments as its public tool has them."""
     with read.snapshot(vault_root) as view:
         after = view.audit_point()  # first, so that everything below is at least as new
+    excluded = vault.EXCLUDED_FRONTMATTER_FIELDS | (planning._SYSTEM_FIELDS if plans else frozenset())  # noqa: SLF001
     return {
         "records": read_engine_client.records_frame_state(vault_root, {}, flat=True, pending_saves=0),
-        "record": {"vault": str(vault_root), "excluded": sorted(vault.EXCLUDED_FRONTMATTER_FIELDS),
+        "record": {"vault": str(vault_root), "excluded": sorted(excluded),
                    "unicode": unicodedata.unidata_version, "trail": save_state_rows.trail(vault_root, after)},
         "fields": save_state_fields.state(),
         **({"plans": _plans(vault_root)} if plans else {}),
