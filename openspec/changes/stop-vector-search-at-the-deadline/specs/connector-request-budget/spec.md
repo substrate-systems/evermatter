@@ -2,7 +2,7 @@
 
 ### Requirement: A Search Ends Its Catalogue Reads At The Request Deadline
 
-As the one exception to bounding only waiting and optional work, the request budget SHALL bound these reads of a search: its catalogue queries (the lexical ranking, the keyword match and the recall projection), its catalogue row fills with the waits for another request's fill, the dataset value lane between cards, and the statement vector lane between the blocks of its matrix load, in its wait for another load and between its release decisions. A lane that has not started at the deadline SHALL be skipped and named. Before the deadline every read SHALL answer as it does without a budget.
+As the one exception to bounding only waiting and optional work, the request budget SHALL bound these reads of a search: its catalogue queries (the lexical ranking, the keyword match and the recall projection), its catalogue row fills with the waits for another request's fill, the dataset value lane between cards, and the statement vector lane. A lane that has not started at the deadline SHALL be skipped and named. Before the deadline every read SHALL answer as it does without a budget.
 
 #### Scenario: An optional lane is skipped at the deadline
 
@@ -10,20 +10,7 @@ As the one exception to bounding only waiting and optional work, the request bud
 - **AND** the search can still answer
 - **THEN** the response leaves out that lane's candidates and names the lane as skipped
 
-#### Scenario: The deadline passes inside the statement vector lane
-
-- **WHEN** the statement vector lane has started and the deadline passes during its matrix load, its wait for another load or its release decisions
-- **THEN** the lane ends without candidates, and the call's budget names `vector` as truncated
-- **AND** the other lanes answer; a search by vectors alone answers as it does when that lane is skipped
-- **AND** no page whose release was not decided appears in the reply
-
-#### Scenario: A load outlives the search that asked for it
-
-- **WHEN** a search stops waiting for a matrix load at its deadline
-- **THEN** the load goes on, once for all searches that want it
-- **AND** a search after its end uses it without a new load
-
-#### Scenario: Other reads that began before the deadline run whole
+#### Scenario: A read that began before the deadline runs whole
 
 - **WHEN** the deadline passes while a snapshot is opened or pinned, during the readiness proof, or while the page vector lane scores a matrix that is loaded
 - **THEN** that step finishes
@@ -47,6 +34,23 @@ Every lane that is not a needed read is optional. When the deadline stops an opt
 - **AND** it does not say that a search method failed
 
 ## ADDED Requirements
+
+### Requirement: The Statement Vector Lane Ends At The Request Deadline
+
+The statement vector lane SHALL ask for the deadline while its matrix loads, while it waits for a load that another search began, and between its release decisions, and SHALL end there when the deadline has passed. A page whose release was not decided SHALL count as withheld.
+
+#### Scenario: The deadline passes inside the statement vector lane
+
+- **WHEN** the statement vector lane has started and the deadline passes during its matrix load, its wait for another load or its release decisions
+- **THEN** the lane ends without candidates, and the call's budget names `vector` as truncated
+- **AND** the other lanes answer; a search by vectors alone answers as it does when that lane is skipped
+- **AND** no page whose release was not decided appears in the reply
+
+#### Scenario: A load outlives the search that asked for it
+
+- **WHEN** a search stops waiting for a matrix load at its deadline
+- **THEN** the load goes on, once for all searches that want it
+- **AND** a search after its end uses it without a new load
 
 ### Requirement: A Search Reads A Bounded Number Of Pages After A Refusal At The Deadline
 

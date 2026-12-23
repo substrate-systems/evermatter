@@ -17,6 +17,6 @@ The reply form of a search that ran out of time is the existing one: `budget` na
 
 ## Impact
 
-- Spec: `connector-request-budget`, two modified requirements and one new one.
+- Spec: `connector-request-budget`, two modified and two new requirements.
 - Code: `find.py`, `embedding_index.py`, `commands.py` (`_search_notice`).
 - Not in this change: one release decision for many pages at once, and the page vector lane, which already loads its matrix in the background.
