@@ -26,7 +26,9 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -304,11 +306,30 @@ def _suggestions_off() -> bool:
     return envelope.active().get("structural_suggestions") == "off"
 
 
+#: The deliveries of a reply that may still leave the block out, or None when the release fixes the reply.
+_HELD: ContextVar[list[Callable[[dict[str, Any]], None]] | None] = ContextVar("evermatter_vocabulary_held", default=None)
+
+
+@contextmanager
+def held(active: bool = True) -> Iterator[list[Callable[[dict[str, Any]], None]]]:
+    """Hold this call's deliveries: the caller runs each on the packet that its reply delivers, or drops them."""
+    deliveries: list[Callable[[dict[str, Any]], None]] = []
+    token = _HELD.set(deliveries if active else None)
+    try:
+        yield deliveries
+    finally:
+        _HELD.reset(token)
+
+
 def for_packet(
     vault_root: Path, packet: dict[str, Any], *, session: str | None = None,
     after_release: list[Callable[[dict[str, Any]], None]] | None = None,
 ) -> None:
     """Attach the owed block to an activation packet, counted inside its `limit_chars`. Never raises."""
+    holding = _HELD.get()
+    if holding is not None:
+        # The seam's fit comes after the release, so it decides last whether the reply holds the block.
+        after_release = holding
     try:
         if (packet.get("abstention") or {}).get("reason") == "disabled" or _suggestions_off():
             return

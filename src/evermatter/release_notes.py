@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import tempfile
+from collections.abc import Callable
 from importlib import resources
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
@@ -232,6 +233,19 @@ def update_notice(vault_root: Path, app_id: str) -> dict[str, str] | None:
     result is unchanged. While the notes are unknown (no usable file) nothing happens at all: no
     record moves, so the next image that has the notes tells everything since the app's version.
     """
+    pending = pending_update_notice(vault_root, app_id)
+    if pending is None:
+        return None
+    notice, record = pending
+    return notice if record() else None
+
+
+def pending_update_notice(vault_root: Path, app_id: str) -> tuple[dict[str, str], Callable[[], bool]] | None:
+    """`update_notice` before it is recorded: the notice and the call that records `app_id` as told, or None.
+
+    A reply that may still leave the notice out records it only once the notice is in the reply. Nothing to tell
+    is recorded at once, as `update_notice` records it: a first call and a silent move need no delivery.
+    """
     from . import serving_vault
 
     running = running_version()
@@ -242,16 +256,19 @@ def update_notice(vault_root: Path, app_id: str) -> dict[str, str] | None:
     known = parse_version(_told_memo.get(os.fspath(vault_root), {}).get(app_id))
     if known is not None and known >= running_parsed:
         return None
-    recorded, before = _record(vault_root, app_id, running_parsed, running)
-    before_parsed = parse_version(before)
-    if not recorded or before_parsed is None:
-        return None
-    arrived = [
+
+    def record() -> bool:
+        return _record(vault_root, app_id, running_parsed, running)[0]
+
+    before_parsed = parse_version(_read_told(state_path(vault_root)).get(app_id))
+    arrived = [] if before_parsed is None else [
         note.text
         for release in notes
         if before_parsed < release.parsed <= running_parsed
         for note in release.notes
     ]
     if not arrived:
+        # A first call records the running version and tells nothing; so does a release without notes.
+        record()
         return None
-    return {"version": running, "say": _say(serving_vault.display_name(vault_root), arrived)}
+    return {"version": running, "say": _say(serving_vault.display_name(vault_root), arrived)}, record
