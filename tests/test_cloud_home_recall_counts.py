@@ -92,7 +92,7 @@ def test_home_counts_planning_items_without_counting_their_filing_home(
     ]
 
 
-@pytest.mark.parametrize("room", [{}, {"max_chars": 9000}], ids=["map_cut", "map_kept"])
+@pytest.mark.parametrize("room", [{}, {"max_chars": 8000}], ids=["map_cut", "map_kept"])
 def test_home_counts_a_map_packet_as_unknown_not_zero(activation_vault, cell, monkeypatch, room):
     """A map lists catalogue entries without a per-page basis, so Home cannot say how many pages it released.
 
@@ -103,7 +103,8 @@ def test_home_counts_a_map_packet_as_unknown_not_zero(activation_vault, cell, mo
     async def scenario(client):
         packet = await _call(client, "activate_context", {"turn": activation_surface.TURN, **room}, oauth_client="claude.ai")
         assert packet["abstained"] is False
-        assert ("map" in packet, "map" in packet.get("omitted", [])) == (bool(room), not room)
+        # A map that is there can still be a shorter one, which `omitted` names too.
+        assert "map" in packet if room else "map" in packet["omitted"] and "map" not in packet
         return await _call(client, "bootstrap", {"section": "activity"})
 
     activity = cell(scenario)
