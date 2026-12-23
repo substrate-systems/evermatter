@@ -208,13 +208,15 @@ struct Lookup<'a> {
 
 impl Lookup<'_> {
     /// The derived rows are whole and of the worker's own parser and schema, so a page that no row names holds nothing.
+    /// A page whose derivation failed holds nobody back, as in Python (`derivation.holds_back`): it stays in the queue
+    /// until a later try succeeds.
     fn current(&self) -> Result<(), Reason> {
         self.reader.parser_current()?;
         let (waiting, schema): (bool, Option<String>) = self
             .reader
             .conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM store_derivation_queue), \
+                "SELECT EXISTS(SELECT 1 FROM store_derivation_queue WHERE failed_code IS NULL), \
                  (SELECT value FROM meta WHERE key = 'schema_version')",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),

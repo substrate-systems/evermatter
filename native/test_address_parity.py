@@ -283,13 +283,15 @@ def test_the_owner_sees_a_protected_source_of_an_address(shelf):
     assert (source["path"], source["raw_protected"], source["keeps_original"]) == (secret, True, True)
 
 
-def keep(shelf, name: str, data: bytes, address: str | None = None, *, beside: str = ".bin.md", **fields: str) -> str:
-    """A Source that keeps a file with these bytes. The path of its page."""
-    original = f"{shelf.sources}/{name}.bin"
+def keep(
+    shelf, name: str, data: bytes, address: str | None = None, *, beside: str = ".bin.md", folder: str | None = None, **fields: str,
+) -> str:
+    """A Source that keeps a file with these bytes, or a page of another ``folder``. The path of its page."""
+    original = f"{folder or shelf.sources}/{name}.bin"
     (shelf.root / original).parent.mkdir(parents=True, exist_ok=True)
     (shelf.root / original).write_bytes(data)
     held = {"evidence_file": original, "binary_sha256": sha(data), "binary_size": str(len(data))} | fields
-    return shelf.put(f"{name}{beside}".removesuffix(".md"), page(address, **held))
+    return shelf.put(f"{name}{beside}".removesuffix(".md"), page(address, **held), folder)
 
 
 def sha(data: bytes) -> str:
@@ -301,6 +303,8 @@ def test_the_earliest_source_that_keeps_a_file_is_named_and_no_other_holder_of_i
     shelf.put("text holder", page(PIER, body=f"## Capture\n\n{text}"))
     # Python looks for an original only in the folder of its page.
     keep(shelf, "moved plan", moved, evidence_file=kbdir.managed_join("Sources/moved plan.bin"))
+    # The oldest holder of the plan is no Source.
+    proof = keep(shelf, "pier proof", plan, folder=kbdir.managed_join("Evidence/harbour/plans"))
     shelf.settle()
     first = keep(shelf, "willow plan", plan, PIER)
     shelf.settle()
@@ -320,7 +324,7 @@ def test_the_earliest_source_that_keeps_a_file_is_named_and_no_other_holder_of_i
     for holder, data in {"no page": b"no page", "a text": text.encode(), "a protected page": secret, "another folder": moved,
                          "a retired page": b"retired plan", "a page without an identity": b"nameless plan"}.items():
         assert shelf.same(PIER, "found", 3, sha(data))["same_bytes"] == {"state": "none"}, holder
-    for path, data in ((first, plan), (named, bare)):
+    for path, data in ((proof, plan), (first, plan), (named, bare)):
         assert shelf.sql("SELECT count(*) FROM pages WHERE path = ? AND payload_hash = ?", path, sha(data)) == [(1,)]
     assert shelf.sql("SELECT count(*) FROM pages WHERE payload_hash IN (?, ?)", sha(text.encode()), sha(secret)) == [(2,)]
     # A row that names a page of other bytes gives none of them.
@@ -432,6 +436,9 @@ def test_the_engine_refuses_what_it_cannot_say(shelf):
         shelf.put("waiting one", page(TIDE))
         assert shelf.sql("SELECT count(*) FROM store_derivation_queue")[0][0]
         shelf.refused("derivation_behind", TIDE)
+        # One that failed waits for a later try, which may never succeed. It keeps no other page from an answer.
+        shelf.sql("UPDATE store_derivation_queue SET failed_code = 'derivation_failed'")
+        shelf.same("https://harbour.example/first", "found", 1)
 
 
 def test_the_settings_of_the_owner_come_as_python_gives_them(shelf):

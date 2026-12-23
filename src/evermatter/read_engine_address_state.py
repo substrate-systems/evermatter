@@ -1,7 +1,8 @@
 """What the read engine needs beside the store to answer which Sources hold one web address or one file.
 
 The engine holds no word list, document form or setting of its own. Each value here comes from the function or the
-constant that `sources_by_url.lookup` itself uses, so the two cannot drift.
+constant that `sources_by_url.lookup` itself uses, so the two cannot drift. Only `_retired` asks for a class of status
+where `duplicates.derive_page_payload` names one status: a second status of that class needs a change there.
 """
 
 from __future__ import annotations
