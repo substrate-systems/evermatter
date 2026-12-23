@@ -545,9 +545,9 @@ def test_a_collection_in_the_vault_does_not_stop_its_recalls(vault_root, engine,
 def test_a_collection_that_files_hold_is_left_to_python(vault_root, engine, tmp_path, packets):  # noqa: F811
     """Its rows give a state that the store does not hold. An engine that served the recall would leave it out untold."""
     held = ledger("Mooring log", "", "a3", updated="2026-09-04").replace("strategy: sqlite", "strategy: markdown-items")
-    turn = "What does the Mooring log say?"
-    served = same_parts(vault_root, engine, tmp_path, packets, {f"{LEDGER} loose/_collection.md": held}, (turn,),
-                        {turn: "collection_shape"})
+    refused = dict.fromkeys(("What does the Mooring log say?", "When is the harbor quiet?"), "collection_shape")
+    served = same_parts(vault_root, engine, tmp_path, packets, {f"{LEDGER} loose/_collection.md": held}, tuple(refused),
+                        refused)
     assert "Mooring log" in compact(served), served
 
 

@@ -52,7 +52,7 @@ impl States<'_> {
         }
         // A collection that the store holds gives no state outside a write.
         if self.filed {
-            return Err(Reason::PageUnported);
+            return Err(Reason::CollectionShape);
         }
         match self.profile(anchor)? {
             Some(state) => Ok(Some(state)),
