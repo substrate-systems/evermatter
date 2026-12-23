@@ -493,17 +493,20 @@ def _provenance_rows(
     ref_resolver: _ReferenceResolver,
 ) -> list[dict[str, Any]]:
     rows = []
-    keep = egress.visible_page_filter(vault_root)
+    # A restricted caller reads rows about the files that it may see. A row about another would tell a withheld file
+    # from an absent one, by its fields or by being there.
+    keep = egress.visible_page_filter(vault_root) if egress.caller_restricted(vault_root) else None
     for value in values:
         path = _named_path(vault_root, value)
+        if keep is not None and not (_held(vault_root, path) and keep(path)):
+            continue
         if not path or not access.is_indexable(vault_root, path):
             continue
         rows.append(
             {
                 "path": path,
                 "ref": _reference_for_path(ref_resolver, path),
-                # A file that the caller may not see reads as absent.
-                "exists": _held(vault_root, path) and (keep is None or keep(path)),
+                "exists": _held(vault_root, path),
             }
         )
     return rows

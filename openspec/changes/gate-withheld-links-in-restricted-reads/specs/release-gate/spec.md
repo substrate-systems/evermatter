@@ -73,7 +73,7 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 
 #### Scenario: A guessed path as the whole of a property or a row field
 
-- **WHEN** a restricted writer puts a guessed path, from any top folder, as the whole of a page property, a property name, a list entry or a field of a collection or dataset row, and reads that page, that row or the row's history
+- **WHEN** a restricted writer puts a guessed path, from any top folder, as the whole of a page property, a property name, a list entry or a field of a collection or dataset row, and reads that page, that row, the row's history or any other answer that prints the value
 - **THEN** a path that ends in `.md` or in the ending of a picture, a sound, a video, a PDF, an office file, a book or a saved web page reads as `[unavailable]` unless a visible file answers it
 - **AND** a text whose first folder name holds a space, a text of several lines, a path of code or data and any other text follow the rules for text
 - **AND** the page keeps its other properties and the collection keeps the row, whether a withheld page answers the path or no page does

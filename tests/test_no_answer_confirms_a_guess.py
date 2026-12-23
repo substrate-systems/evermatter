@@ -26,17 +26,19 @@ from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.writer_lease import invoke_command
 
 PAGE, FILE = "Private/closed/plan.md", "Private/closed/scan.pdf"
-STEM = "Private/closed/plan"  # A path with no file ending stays readable, for a withheld and an absent file alike.
+#: These stay readable as a text, for a withheld and an absent file alike: no file ending, one of data, a spaced folder.
+STEM, TABLE, SPACED = "Private/closed/plan", "Private/closed/data.csv", "Private stuff/closed/plan.md"
+TEXTS = [STEM, TABLE, SPACED]
 NOTES = "Knowledge Base/Notes"
 #: The guess in each property that a read, a list, a graph or a review prints, and in some that none knows.
 PROPERTIES: dict[str, dict[str, Any]] = {
     "references": {
-        "evidence_file": FILE, "media_type": "pdf", "evidence": [FILE, PAGE, STEM], "evidences": [PAGE], "sources": [FILE, PAGE, STEM],
-        "ingested_into": [PAGE], "supersedes": [PAGE, FILE], "superseded_by": [PAGE, STEM], "duplicate_of": PAGE,
-        "parent_media": FILE, "discussion": [FILE], "transcripts": [FILE], "text_from": PAGE, "evidence_paths": [FILE, PAGE, STEM],
+        "evidence_file": FILE, "media_type": "pdf", "evidence": [FILE, PAGE, *TEXTS], "evidences": [PAGE], "sources": [FILE, PAGE, *TEXTS],
+        "ingested_into": [PAGE], "supersedes": [PAGE, FILE, *TEXTS], "superseded_by": [PAGE, *TEXTS], "duplicate_of": PAGE,
+        "parent_media": FILE, "discussion": [FILE], "transcripts": [FILE], "text_from": PAGE, "evidence_paths": [FILE, PAGE, *TEXTS],
     },
     "words": {
-        "tags": [PAGE, FILE], "project": PAGE, "status": PAGE, "kind": FILE, "aliases": [PAGE], "topics": [FILE], "scope": PAGE,
+        "tags": [PAGE, FILE, *TEXTS], "project": PAGE, "status": PAGE, "kind": FILE, "aliases": [PAGE], "topics": [FILE], "scope": PAGE,
         "path": PAGE, "source_path": FILE, "url": PAGE, "author": PAGE,
     },
 }
@@ -73,10 +75,15 @@ def _call(world, who, name: str, arguments: dict[str, Any]) -> Any:
     return json.loads(json.dumps(answer, default=str))
 
 
+def _sent(question: tuple[str, dict[str, Any]]) -> list[Any]:
+    """An answer repeats the path that the question names."""
+    return list(question[1].values())
+
+
 def _questions(world) -> list[tuple[str, dict[str, Any]]]:
     asked: list[tuple[str, dict[str, Any]]] = []
-    for name in PROPERTIES:
-        page = f"{NOTES}/guess-{name}.md"
+    # A page that holds the guesses, and then each guess itself.
+    for name, page in (*((name, f"{NOTES}/guess-{name}.md") for name in PROPERTIES), ("page", PAGE), ("spaced", SPACED), ("table", TABLE)):
         asked += [("read_memory", {"path": page, "links": True, "units": True, "history": True}), ("get", {"path": page}),
                   ("get", {"path": page, "frontmatter_only": True}), ("fetch", {"id": page}), ("graph_context", {"path": page}),
                   ("find", {"query": f"guess-{name} zebra", "detail": "full"}), ("evolution", {"path": page}),
@@ -86,6 +93,7 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
                     ("context", "graph-context", "inbound-links", "suggest-links", "suggest-relations"))]
     owned = _call(world, owner_principal(), "review_memory", {"mode": "attention", "limit": 100})
     asked += [("review_item_context", {"ref": item["ref"]}) for item in owned.get("items", []) if "guess-" in str(item.get("path"))]
+    asked += [("provenance_report", {}), ("review_memory", {"mode": "provenance", "path": SPACED})]
     asked += [("review_memory", {"mode": mode}) for mode in ("attention", "upkeep", "evolution")]
     asked += [("activate_context", {"turn": turn}) for turn in ("Aims", "zebra words", "Tab", "What is planned?", ledgers.TURN)]
     asked += [("find", {"query": "zebra", "pack": True}), ("find", {"query": "zebra", "result_level": "unit"}),
@@ -105,7 +113,7 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
 def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  # noqa: F811
     for name, properties in PROPERTIES.items():
         rows._page(world.root, f"{NOTES}/guess-{name}.md", f"## {PAGE}\n\n- [decision] zebra words #{STEM}\n\nMore zebra words.", title=f"Guess {name}", **properties)
-    whole = {"whole": PAGE, "source": PAGE, "beside": FILE, "note": PAGE, "files": [PAGE, FILE], "sources": [PAGE]}
+    whole = {"whole": PAGE, "source": PAGE, "beside": FILE, "note": PAGE, "files": [PAGE, FILE, *TEXTS], "sources": [PAGE, *TEXTS]}
     plan = {"status": "planned", "lifecycle": "active", "commitment": "considering", "horizon": "quarter"}
     items = ((ledgers.LEDGER, {"label": PAGE, "status": "settled", "path": PAGE, **whole}),
              (rows.PLANS, {**plan, "title": PAGE, "label": "titled", "path": PAGE, **whole}),
@@ -126,8 +134,10 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
 
     answers()  # The first round builds the caches that a later answer reports on.
     absent = answers()
-    rows._page(world.root, PAGE)
-    (world.root / FILE).write_text("scan", encoding="utf-8")
+    for path in (PAGE, SPACED):
+        rows._page(world.root, path, "- A line of the owner. <!-- conv:2026-01-01 -->")
+    for path in (FILE, TABLE):
+        (world.root / path).write_text("a,b\n", encoding="utf-8")
     withheld = answers()
 
     wrong = []
@@ -135,7 +145,8 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
         before, after = absent[index], withheld[index]
         # The body of a page is prose, in which a path from a folder that the caller cannot see stays as written.
         printed = {place: text for place, text in after.items()
-                   if re.search(r"closed/(plan\.md|scan\.pdf)", f"{place} {text}") and "zebra" not in str(text)}
+                   if re.search(r"Private/closed/(plan\.md|scan\.pdf)|line of the owner", f"{place} {text}")
+                   and "zebra" not in str(text) and PAGE not in _sent(question)}
         if printed:
             wrong.append(("prints the path", question, printed))
         differs = {place: _parting(before.get(place, "-"), after.get(place, "-")) for place in sorted({*before, *after})

@@ -4893,9 +4893,14 @@ def op_provenance_report(
         {findings: [{path, line_number, row_text, tags}], summary:
          {key: count}}. line_number is body-relative (frontmatter excluded).
     """
+    keep = egress_module.restricted_release_filter(vault_root) if egress_module.caller_restricted(vault_root) else None
+    if keep is not None and path is not None:
+        _refuse_withheld_page_seed(vault_root, path)
     findings = provenance_module.scan_provenance(
         vault_root, tag=tag, key=key, value=value, path=path
     )
+    if keep is not None:  # Before the count, which would tell of the rows that go.
+        findings = [finding for finding in findings if keep(finding.path)]
     summary: dict[str, int] = {}
     for f in findings:
         for k in f.tags:

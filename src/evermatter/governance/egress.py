@@ -7875,8 +7875,9 @@ def _with_unseen_paths_marked(
     The cross-check after this refuses such a path only where a withheld file has it. An answer prints what a writer put
     into a page or a row in many places, so a writer that reads its own guess back would learn whether the file is there.
     This pass reads a withheld and an absent file alike, wherever the answer prints the path, and leaves the cross-check
-    nothing to refuse. A list entry about such a path goes, because its other fields describe the file. A path that the
-    caller `sent` stays, and so do the rows that their reader decided.
+    nothing to refuse. A path that the caller `sent` stays, and so do the rows that their reader decided. So do `path`
+    and `paths`, in which an answer names its own items, such as the files of a skill by their place in its folder. A
+    producer that fills one of these from stored text reads that text by the caller's view first.
     """
     from ..collection_store import governance as canonical_governance
 
@@ -7901,19 +7902,16 @@ def _with_unseen_paths_marked(
                 here = (*place, key)
                 if key == "frontmatter":  # Not every answer took it from the reader of the page.
                     item = gate.without_whole_paths(item)
-                elif not _holds_rows(here, own_rows=own_rows):
+                elif not _holds_rows(here, own_rows=own_rows) and (key not in _OWN_ITEM_FIELDS or isinstance(item, Mapping)):
                     item = walked(item, here)
                 shown[UNAVAILABLE_REFERENCE if hides(key) else key] = item
             same = len(shown) == len(value) and all(key in shown and shown[key] is item for key, item in value.items())
             return value if same else shown
         if isinstance(value, (list, tuple)):
-            kept = [walked(item, place) for item in value if not (isinstance(item, Mapping) and hides(item.get("path")))]
-            if len(kept) == len(value) and all(new is old for new, old in zip(kept, value, strict=True)):
+            shown_items = [walked(item, place) for item in value]
+            if all(new is old for new, old in zip(shown_items, value, strict=True)):
                 return value
-            if isinstance(value, list):
-                return kept
-            rebuild = getattr(type(value), "_make", None)
-            return rebuild(kept) if rebuild is not None and len(kept) == len(value) else tuple(kept)
+            return shown_items if isinstance(value, list) else getattr(type(value), "_make", tuple)(shown_items)
         return value
 
     return walked(result, ())
@@ -13926,6 +13924,12 @@ def _directory_of(node: Mapping[str, Any]) -> str | None:
     return raw.strip().replace("\\", "/").rstrip("/")
 
 
+#: The fields in which an answer names its own items, not what a writer stored. No marking pass reads them, so the
+#: cross-check decides every path in them.
+# nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
+_OWN_ITEM_FIELDS = ("path", "paths")
+
+
 def _entry_candidate_paths(
     entry: Any, directory: str | None = None, *,
     reference_markup: Callable[[str, str | None], list[str]] | None = None,
@@ -13944,7 +13948,7 @@ def _entry_candidate_paths(
     request_budget.checkpoint()
     found: list[str] = []
 
-    def _add(value: Any) -> None:
+    def _add(value: Any, own_text: bool = own_fields) -> None:
         if isinstance(value, str):
             if reference_markup is not None:
                 found.extend(reference_markup(value, directory))
@@ -13959,7 +13963,7 @@ def _entry_candidate_paths(
                         value = path
         full = _path_like(value)
         if full is not None:
-            if own_fields and _kb_stripped(full) == full and _names_a_file(full) is None:
+            if own_text and _kb_stripped(full) == full and _names_a_file(full) is None:
                 return
             found.append(full)
             # Also carry the RAW spelling when decoding changed it. A file
@@ -13991,7 +13995,7 @@ def _entry_candidate_paths(
     if isinstance(entry, Mapping):
         for name, value in entry.items():
             if _is_identifier_key(name):
-                _add(value)
+                _add(value, own_fields and name not in _OWN_ITEM_FIELDS)
             elif name in _ENTRY_TEXT_FIELDS and isinstance(value, str):
                 for target in _WIKILINK_ANYWHERE.findall(value):
                     _add(target)
@@ -14563,16 +14567,17 @@ def filter_withheld_entries(
                          if metadata_references.get((*location, key)) != value}
             elif metadata_references.get(location) == entry:
                 return []
-        return _named_paths(entry, directory)
+        return _named_paths(entry, directory, location)
 
-    def _named_paths(entry, directory):
+    def _named_paths(entry, directory, location=()):
         return _entry_candidate_paths(
             entry, directory,
             reference_markup=_reference_markup if explicit_reference_markup else None,
             _current_parent_binding=_current_parent_binding,
             # An answer prints what a writer stored, which may be a guess. The paths of files are marked before this,
             # withheld or absent alike, and the reference gate judges the other texts, so this check refuses none.
-            own_fields=_own_texts and _view_judged(),
+            own_fields=(_own_texts and _view_judged()
+                        and next((name for name in reversed(location) if isinstance(name, str)), None) not in _OWN_ITEM_FIELDS),
         )
 
     @functools.cache
