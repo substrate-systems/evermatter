@@ -102,6 +102,7 @@ from . import (
     owner_relation_review,
     page_ids,
     published_admission,
+    session_emission,
     source_corrections,
 )
 from . import promotions as promotions_module
@@ -305,12 +306,14 @@ _EMISSION_LOCK = threading.Lock()
 _UNPERSISTED_LOCK = threading.Lock()
 _SCHEDULE_LOCK = threading.Lock()
 
-#: Emission governance state, keyed by (session, audience, vault). In memory by
-#: design: it is per-conversation presentation state, not a durable fact about the
-#: vault, and persisting it would make a server restart change what an agent is
-#: told. The vault is in the key because one process can serve several.
+#: Emission governance state, keyed by (session, audience, vault, scope). It is
+#: per-conversation presentation state, not a durable fact about the vault, so it
+#: lives in memory, or, for a worker with a read door beside it, in the
+#: vault's shared file (`session_emission`), which the manager forgets when the
+#: service starts: a restart of the service changes what an agent is told, a
+#: restart of the worker does not. The vault is in the key because one process can
+#: serve several.
 _EMISSION: dict[tuple[str, str, str, str], str] = {}
-_EMISSION_CAP = 512
 
 #: Projections for vaults whose state file could not be written (a read-only KB
 #: directory, a mount that refuses the replace). Without this, every read surface
@@ -5893,17 +5896,35 @@ def _digest(payload: dict[str, Any]) -> str:
     )
 
 
-def _remember_emission(key: tuple[str, str, str, str], digest: str) -> bool:
+def _remember_in_process(key: tuple[str, str, str, str], digest: str) -> bool:
     """Record `digest` for `key` under `_EMISSION_LOCK`; False when it already held it."""
     if _EMISSION.get(key) == digest:
         return False
-    if len(_EMISSION) >= _EMISSION_CAP:
+    if len(_EMISSION) >= session_emission.EMISSION_CAP:
         # Bounded rather than unbounded: a long-lived server must not
         # accumulate one entry per session it has ever seen. Evicting the
         # oldest costs at worst one extra emission for a stale session.
         _EMISSION.pop(next(iter(_EMISSION)), None)
     _EMISSION[key] = digest
     return True
+
+
+def _remember_emission(key: tuple[str, str, str, str], digest: str, vault_root: Path | None) -> bool:
+    """Record `digest` for `key`; False when it already held it."""
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.remember(key, digest)
+    with _EMISSION_LOCK:
+        return _remember_in_process(key, digest)
+
+
+def _told(key: tuple[str, str, str, str], vault_root: Path | None) -> str | None:
+    """What the ledger last recorded for `key`."""
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.get(key)
+    with _EMISSION_LOCK:
+        return _EMISSION.get(key)
 
 
 def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) -> str | None:
@@ -5913,8 +5934,7 @@ def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) ->
     ledger: the value is the carrier's own, and `scope` keeps it apart from the
     due-state digests.
     """
-    with _EMISSION_LOCK:
-        return _EMISSION.get((*emission_key(vault_root, session=session), scope))
+    return _told((*emission_key(vault_root, session=session), scope), vault_root)
 
 
 def claim(
@@ -5923,13 +5943,38 @@ def claim(
     """Replace the carrier's value only while the ledger still holds what it read.
 
     A late delivery cannot overwrite a claim another reply recorded after its
-    preparation. A claim changes only the in-process ledger.
+    preparation. Beside a read door the ledger is a file that the door also
+    claims against; a claim never waits on it, and a file another process
+    holds is a lost claim.
     """
     key = (*emission_key(vault_root, session=session), scope)
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.claim(key, value, previous)
     with _EMISSION_LOCK:
-        if _EMISSION.get(key) != previous:
+        return _EMISSION.get(key) == previous and _remember_in_process(key, value)
+
+
+def release(
+    scope: str, value: str, *, previous: str | None, vault_root: Path, session: str | None = None,
+) -> bool:
+    """Give a won claim back, so that the conversation is told again.
+
+    For a claim whose delivery then did not happen. It puts `previous` back only
+    while the ledger still holds `value`; another reply's later claim stands.
+    """
+    key = (*emission_key(vault_root, session=session), scope)
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.release(key, value, previous)
+    with _EMISSION_LOCK:
+        if _EMISSION.get(key) != value:
             return False
-        return _remember_emission(key, value)
+        if previous is None:
+            del _EMISSION[key]
+        else:
+            _EMISSION[key] = previous
+        return True
 
 
 def would_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = None) -> bool:
@@ -5946,9 +5991,8 @@ def would_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = None
         # Inside a batch the answer is always "not now": the leaf's terminal
         # decides once, after the scope exits.
         return False
-    with _EMISSION_LOCK:
-        key = (*emission_key(vault_root), str(payload.get("scope") or ""))
-        return _EMISSION.get(key) != _digest(payload)
+    key = (*emission_key(vault_root), str(payload.get("scope") or ""))
+    return _told(key, vault_root) != _digest(payload)
 
 
 def mark_emitted(payload: dict[str, Any] | None, *, vault_root: Path | None = None) -> None:
@@ -5967,9 +6011,8 @@ def mark_emitted(payload: dict[str, Any] | None, *, vault_root: Path | None = No
         return
     key = (*emission_key(vault_root), str(payload.get("scope") or ""))
     digest = _digest(payload)
-    with _EMISSION_LOCK:
-        if not _remember_emission(key, digest):
-            return
+    if not _remember_emission(key, digest, vault_root):
+        return
     # Outside the lock: the ledger write reads and replaces the projection file,
     # and `_remember_unpersisted` takes this same non-reentrant lock.
     _record_emission(vault_root, digest, due_total=int(payload.get("total") or 0))
@@ -6002,6 +6045,7 @@ def reset_emission_state() -> None:
     """Forget what has been emitted. For tests and for a deliberate session reset."""
     with _EMISSION_LOCK:
         _EMISSION.clear()
+    session_emission.reset()
     with _UNPERSISTED_LOCK:
         _UNPERSISTED.clear()
     _BATCH_PATHS.set(None)

@@ -490,7 +490,9 @@ def mark(name: str) -> None:
         pass
 
 
-def record_span_since(name: str, mark_name: str, *, outside_body: bool = False) -> None:
+def record_span_since(
+    name: str, mark_name: str, *, outside_body: bool = False, thread_cpu_from_ns: int | None = None,
+) -> None:
     """Record the interval from `mark_name` to now as span `name`.
 
     A no-op when the mark was never stamped: the mark's own site is soft, so a
@@ -498,6 +500,8 @@ def record_span_since(name: str, mark_name: str, *, outside_body: bool = False) 
     `outside_body` adds `OUTSIDE_BODY_MS`: the interval less the `command.body`
     time recorded since the previous such interval, so a retried leaf counts each
     body once.
+    A caller whose mark and close are on one thread passes its `time.thread_time_ns()` at the mark,
+    and the span then says how much of the interval that thread spent on the CPU.
     """
     try:
         token = MCP_CALL_TOKEN.get()
@@ -517,6 +521,8 @@ def record_span_since(name: str, mark_name: str, *, outside_body: bool = False) 
         fields = past_deadline_fields(float(started))
         if body_ms is not None:
             fields[OUTSIDE_BODY_MS] = int(max(0.0, elapsed_ms - body_ms))
+        if thread_cpu_from_ns is not None:
+            fields[THREAD_CPU_US] = (time.thread_time_ns() - thread_cpu_from_ns) // 1000
         record_span(name, elapsed_ms, fields, covers=True)
     except Exception:  # noqa: BLE001 - instrumentation must never break a call
         pass

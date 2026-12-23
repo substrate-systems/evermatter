@@ -10,13 +10,13 @@ from pathlib import Path
 from sqlite3 import Connection, DatabaseError
 from tempfile import TemporaryDirectory
 
-from .. import epistemic_graph, held_fs, layout, memory_refs, relayout_record
+from .. import epistemic_graph, held_fs, layout, lexstore, memory_refs, relayout_record, vault
 from ..cli_ops import OpError
 from ..collection_store import chain, connection
-from ..vault_store import projector, read
+from ..vault_store import canonicity, ownership, projector, read, referrer_review, relationship_files, relayout_rows, sensitivity_lineage
 from ..vault_store import verify as store_verify
-from . import collection_move, disclosure, journal, part_move, preflight, repoint, reverse_links
-from .inventory import BATCH_BYTES, BATCH_PAGES
+from . import collection_move, disclosure, disk_entries, journal, part_move, preflight, repoint, reverse_links, store_change
+from .inventory import BATCH_BYTES, BATCH_PAGES, unheld_files
 from .links import LinkEdit
 from .pointers import PointerEdit
 
@@ -94,7 +94,75 @@ def _graph_edges(conn: Connection, paths: Mapping[str, tuple[str, str]], gone: C
     )
 
 
-def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str, int]:
+def _has_table(conn: Connection, table: str) -> bool:
+    """Whether the store holds the table, which one from an earlier release may lack."""
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,),
+    ).fetchone() is not None
+
+
+def _reviews(conn: Connection) -> list[tuple]:
+    if not _has_table(conn, referrer_review.TABLE):
+        return []
+    return conn.execute(
+        "SELECT source_path, raw_target, kind, target_path, fragment "
+        f"FROM {epistemic_graph.trusted_source(conn, referrer_review.TABLE)}"
+    ).fetchall()
+
+
+def _unit_aliases(conn: Connection) -> dict[str, str]:
+    if not _has_table(conn, "store_unit_aliases"):
+        return {}
+    return dict(conn.execute("SELECT old_ref, unit_id FROM store_unit_aliases"))
+
+
+def _require_kept_rows(
+    saved: Connection, current: Connection, moved: Mapping[str, str], gone: set[str],
+    links: Mapping[str, list[LinkEdit]],
+) -> int:
+    """Compare the rows that no derivation can make again with the backup, each under its new path: what a file derives
+    from, the links that an earlier edit detached, and the earlier references to units.
+
+    `gone` holds the pages that this move removed and the records that it writes itself. A row that only the store
+    holds is allowed, because the commit adds rows for the pages that it writes.
+    """
+    checked = 0
+
+    def require(held: bool, what: str) -> None:
+        nonlocal checked
+        checked += 1
+        if not held:
+            raise OpError(
+                "RELAYOUT_ROW_CHANGED", f"The relayout lost or changed {what}. {disk_entries.RESTORE_IT}",
+            )
+
+    derivations = {path: facts for path, *facts in canonicity.derivations(current)}
+    for path, parent, *facts in canonicity.derivations(saved):
+        if path not in gone:
+            require(
+                derivations.get(moved.get(path, path)) == [moved.get(parent, parent), *facts],
+                f"the record of what {path} derives from",
+            )
+
+    reviews = set(_reviews(current))
+    for page, raw, kind, target, fragment in _reviews(saved):
+        edits = [edit for edit in links.get(page, ()) if edit.old.strip() == raw]
+        # A link that became plain text needs no review, and neither does a link into a removed page.
+        if gone.isdisjoint((page, target)) and not any(edit.unlinks for edit in edits):
+            texts = {edit.new.strip() for edit in edits} or {raw}
+            place = (moved.get(page, page), kind, moved.get(target, target), fragment)
+            require(
+                any((place[0], text, *place[1:]) in reviews for text in texts), f"the review of the link {raw} in {page}",
+            )
+
+    aliases, before = _unit_aliases(current), _unit_aliases(saved)
+    before |= relayout_rows.moved_aliases(before.items(), ((old, new) for old, new in moved.items() if old != new))
+    for reference, unit in before.items():
+        require(aliases.get(reference) == unit, f"the earlier reference {reference} to a unit")
+    return checked
+
+
+def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict:
     """Compare stored pages, projected binaries and graph relationships with the source backup."""
     try:
         saved, _ = connection._open_read_only(backup, connection.BUSY_TIMEOUT_MS)
@@ -111,7 +179,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
         moved = {row.old_path: row.new_path for row in rows}
         recorded_ids = {row.old_path: row.exomem_id or "" for row in rows}
         audit = journal.read_audit(view, pending)
-        disclosure.require_basis(root, audit["disclosure_basis"])
+        disclosure.require_basis(root, audit["disclosure_basis"], audit.get(disclosure.POLICY_FILES))
         links, pointers, inverse = _edits(audit)
         history = {} if audit.get("reverts") is None else journal.committed_audit(view, audit["reverts"])
         # A page that this move removed is kept in its audit; a page that it restored is kept in the audit it reverts.
@@ -208,10 +276,20 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
             for row in rows
         }
         new_ids = {row.new_path: old_ids[row.old_path] for row in rows}
-        before_edges = _graph_edges(saved, old_ids, retired)
-        if before_edges != _graph_edges(view.connection, new_ids, restored):
-            raise OpError("RELAYOUT_GRAPH_CHANGED", "Resolve the changed graph endpoints before serving the relayout.")
-        disclosure.require_membership(root, audit, [*moved.values(), *restored])
+        graph = {"graph_edges_checked": None, "graph_edges_unchecked": (
+            "The move that this one took back held pages that did not derive, so the backup has no complete graph to "
+            "compare with. The fresh derivation proves the graph."
+        )}
+        if not audit.get(store_change.UNDERIVED):
+            before_edges = _graph_edges(saved, old_ids, retired)
+            if before_edges != _graph_edges(view.connection, new_ids, restored):
+                raise OpError("RELAYOUT_GRAPH_CHANGED", "Resolve the changed graph endpoints before serving the relayout.")
+            graph = {"graph_edges_checked": before_edges.total()}
+        kept_rows = _require_kept_rows(saved, view.connection, moved, retired.keys() | previous_records, links)
+        # The fresh derivation reads the links as the move wrote them, so only the audit can show a class that a
+        # rewritten link lost.
+        store_change.require_classes(view.connection, audit, go_on=disk_entries.RESTORE_IT)
+        left = store_change.require_membership(root, audit, moved, restored)
     return {
         "store_revision": after[1],
         "pages_checked": len(pages - destination_records),
@@ -219,11 +297,46 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
         "file_manifests_checked": file_manifests,
         "collection_revisions_checked": collection_revisions,
         "part_pages_checked": parts,
-        "graph_edges_checked": before_edges.total(),
+        **graph,
+        **left,
+        "kept_rows_checked": kept_rows,
     }
 
 
 DERIVATION_PREFIX = ".evermatter-relayout-verify-"
+
+
+def _pages_under_a_block(root: Path) -> list[str]:
+    """Each page whose projected file is its stored bytes with the managed relationships block after them.
+
+    A file that differs from its page in anything but that block is not listed, so its rows are compared as the file
+    derives them.
+    """
+    with read.snapshot(root) as view:
+        shown = [path for (path,) in view.connection.execute(
+            "SELECT path FROM store_manifest WHERE canonical_sha256 <> sha256 ORDER BY path"
+        )]
+        # The bodies stream, so only the paths are held.
+        return [
+            path for path, body in view.iter_bodies(shown)
+            if relationship_files.strip_block((root / path).read_bytes()) == body
+        ]
+
+
+def _pages_that_an_alias_can_answer(root: Path) -> list[str]:
+    """In a store with unit aliases, every page with a link to a part of a page.
+
+    Only the store holds the aliases, so a derivation from the files alone lands such a link elsewhere. The link can
+    name the page that holds the unit now or one that held it before, so every link with a fragment counts.
+    """
+    conn, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
+    with closing(conn):
+        if not _has_table(conn, "store_unit_aliases"):
+            return []
+        return [path for (path,) in conn.execute(
+            "SELECT DISTINCT source_path FROM graph_dependencies WHERE instr(raw_target, '#') > 0 "
+            "AND EXISTS (SELECT 1 FROM store_unit_aliases)"
+        )]
 
 
 def compare_derivation(
@@ -237,6 +350,11 @@ def compare_derivation(
                 raise OpError("RELAYOUT_NOT_COMMITTED", "Commit the store change before verifying its derived rows.")
             preflight.require_projection_empty(view.connection)
             revision = view.revision
+            known = {path for (path,) in view.connection.execute(
+                f"SELECT path FROM store_pages UNION SELECT path FROM {lexstore.lexical_source(view.connection, 'pages')}"
+            )}
+            is_page = ownership.page_classifier(layout.managed_of(root))
+            came = {path for path in unheld_files(root, view.connection) if is_page(path)}
             if ((expected_revision is not None and revision != expected_revision)
                     or (expected_collection_head is not None and chain.recorded_head(view.connection) != expected_collection_head)):
                 raise OpError("RELAYOUT_STORE_CHANGED", "Rerun verification against the current store revision.")
@@ -245,9 +363,19 @@ def compare_derivation(
         # Another verification may have a derivation open, so this run owns only its own directory.
         with TemporaryDirectory(dir=work, prefix=DERIVATION_PREFIX) as temporary:
             expected = Path(temporary) / "expected.sqlite3"
+            # One request snapshot holds every derivation: a class scope's lineage is read in it, in batches.
             with read.request_snapshot(root):
+                # The derivation reads every page on the disk. One that came since the move would look like a wrong row.
+                preflight.require_none(
+                    sorted(came | ({vault.relative_posix(path, root) for path in lexstore.corpus_paths(root)} - known)),
+                    "These pages came after the relayout, and the service did not read them yet",
+                    "Move them out of the vault and run --verify again. Bring them back when the service runs.",
+                )
                 _, policy, _ = disclosure.read_policy(root)
-                store_verify.derive_expected(root, expected)
+                again = sorted({*_pages_under_a_block(root), *_pages_that_an_alias_can_answer(root)})
+                store_verify.derive_expected(root, expected, scopes=not again)
+                if again:
+                    store_verify.rederive_expected(root, expected, connection.store_path(root), again)
             conn, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
             with closing(conn):
                 conn.execute("ATTACH DATABASE ? AS expected", (f"{expected.as_uri()}?mode=ro",))
@@ -256,4 +384,26 @@ def compare_derivation(
                 if (stamp is None or stamp[1] != revision
                         or (expected_collection_head is not None and chain.recorded_head(conn) != expected_collection_head)):
                     raise OpError("RELAYOUT_STORE_CHANGED", "Rerun verification against the current store revision.")
-                return store_verify.compare_attached(conn, scope_lineage=bool(policy and policy.class_scope_ids))
+                derived = store_verify.compare_attached(conn, scope_lineage=bool(policy and policy.class_scope_ids))
+            return _with_lineage(root, derived)
+
+
+def _with_lineage(root: Path, derived: store_verify.Comparison) -> store_verify.Comparison:
+    """Compare the store's sensitivity lineage with a fresh derivation too.
+
+    A missing class refuses, and so does an item whose lineage is not proven for what the store holds: a class scope
+    added later would read it as it stands. A class that only the store holds is allowed, as a pending recheck is.
+    """
+    lineage = sensitivity_lineage.compare_with_fresh(root)
+    if lineage["state"] == "absent":
+        return derived
+    found = [
+        store_verify.Difference("sensitivity_support", lineage["missing_count"], tuple(
+            f"{item['item']} lacks {', '.join(item['classes'])}" for item in lineage["missing"][:5]
+        )),
+        store_verify.Difference("sensitivity_items", lineage["behind"], tuple(lineage["unproven"][:5])),
+    ]
+    return store_verify.Comparison(
+        (*derived.tables, *(difference.table for difference in found)),
+        (*derived.differences, *(difference for difference in found if difference.rows)),
+    )

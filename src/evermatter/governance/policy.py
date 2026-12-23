@@ -1029,6 +1029,11 @@ def governance_root(vault_root: Path) -> Path:
     return root
 
 
+def forget(vault_root: Path) -> None:
+    """Drop this process's compiled policy of one vault, so the next load reads it again."""
+    _CACHE.pop(str(governance_root(Path(vault_root))), None)
+
+
 def _finding(code: str, path: str, detail: str, *, severity: str = "error") -> dict[str, str]:
     return {"code": code, "path": path, "span": path, "severity": severity, "detail": detail}
 

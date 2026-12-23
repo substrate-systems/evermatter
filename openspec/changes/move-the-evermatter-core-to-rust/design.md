@@ -1,0 +1,206 @@
+## Context
+
+An earlier change built Rust index tables that Python fed and followed. `move-store-hot-paths-to-rust` attributed the lexical stage and stopped, because the time sat outside the stages that a native call would replace. Both kept Python in charge of the command. Moving a stage leaves the crossings, the governance work and the interpreter wait where they were.
+
+The interpreter wait is only one cost. Some passes do work that grows with the vault, and a port of such a pass stays slow in any language.
+
+## Goals / Non-Goals
+
+**Goals**
+- Every sub-second command meets its latency row on the installed service, and stays there.
+- A caller sees the same result from the core as from Python, including what a caller may not see.
+- Every step before the last one can be undone by a setting.
+
+**Non-Goals**
+- No rewrite of the media pipelines, model-driven curation, the connectors or the terminal interface.
+- No new product behaviour. A piece that must change behaviour names the change in its own proposal.
+- No port of one-time migrations, file-mode synchronisation or measurement code. A piece ports what its commands need, not a module's line count.
+
+## Decisions
+
+### D1. Whole commands move, not stages
+
+A command moves with everything between its arguments and its reply. No Python command commits rows through the Rust writer.
+
+Reads 1 still ships with four kinds of help from Python. The door sends the first three with the request, and adds the last one to the reply:
+- **Facts of its own process and release.** The caller and what the policy and the access rules say of that caller, the vault's root and layout, the names, limits and texts that Python's code holds, the owner's day, and how many of the caller's saves still wait.
+- **Finished members of the list of collections.** The manifests that cannot be read, the older trackers, the count of notes that wait for a row, and the route to the contract.
+- **The release decision for records.** Python's policy kernel computes whether the caller may see every collection whole (`released`), and what deletions took back (`tombstones`). The engine applies both, and the door checks the governance digest again before the receipt. That check is what protects the rows, and it stays until the kernel is in the core.
+- **The note on coverage of a continued query.** It says that the first page tells how complete a connected collection is.
+
+None of them ranks or chooses, and only `released` and `tombstones` decide a release. Where the facts leave room for a decision, the engine refuses, and the door's release step decides again on the finished reply. Each one moves into the core before Python's core paths retire.
+
+Alternative rejected: a PyO3 module in the serving process. It shares the interpreter lock. It also brings a second SQLite library into a process that already has the store open, which SQLite names as a cause of corruption.
+
+### D2. The core is one process, and models run outside it
+
+The core owns the writer, the indexes, governance and, at the end, the only listener. The encoder, the reranker and the Python extension run as supervised children. A model crash then cannot stop the writer or the listener.
+
+### D3. Python is the oracle and the undo
+
+Each command has a switch with three positions: `off`, `shadow` and `on`. A setting of the service holds the position of each command (D10).
+- **Reads** run in shadow beside Python on live requests, and offline on a fixed corpus. The conformance scoreboard scores each case as matched, a difference with its class, or not served or not compared, with the reason. D10 says which results allow a switch.
+- **Writes** never run in live shadow, because a rehearsed write would hold the store's write lock twice. A write command runs on twin fixture vaults instead. The canonical rows, the derived rows and the receipt content must be equal.
+- A difference in what a caller may see blocks the switch.
+
+**What CI catches.** A pull request runs the scoreboard only when it changes a path in `NATIVE_PATHS` (`scripts/ci_change_scope.py`): the engine, the door and a few modules that they share with Python. The next Full run on `main` catches any other change to Python's read path. A release needs a passing Full run, so such a change can reach `main` and no release.
+
+### D4. One stored format, and a takeover that a drill proves
+
+Both implementations read and write one schema version. Expression indexes in the store call a registered function, so the core carries an exact copy of it. A test compares the two on stored values and on generated edge cases before the core opens those indexes.
+
+A drill runs before each release that touches the writer. The Rust writer runs a sequence of writes, Python takes the store over, its chain verifier and an integrity check pass, and Python serves the next write.
+
+### D5. The writer's design replaces the store spike's verdict
+
+`move-store-writer-out-of-process` waits for a spike that compares three store shapes. The core needs a Rust writer in any case, so three of that change's decisions no longer hold:
+- Its Rust arm waits for `keep-saves-off-the-store-thread` S2. S2 does not start.
+- It keeps derivation in Python. A whole write command includes its derivation.
+- It starts no production work before the spike's verdict. A writer design with an independent critic replaces the verdict.
+
+Its list of what a store process must settle stays, and becomes the input of that design. The design rewrites that change before any writer code starts.
+
+### D6. Work that grows with the vault gets an incremental design first
+
+A piece attributes its command's cost before it ports the command. A pass whose cost grows with the vault gets an incremental design inside the piece, and a critic checks it. The port of the old pass does not start.
+
+### D7. The graph stays in the store's tables
+
+The edges commit with the page that states them, and sensitivity spreads along them inside the same transaction. So the canonical graph stays in SQLite. The core serves reads from an in-memory index over those tables. Before the search piece builds it, an evaluation compares maintained embedded engines on fit, licence and measured cost. An adopted engine may hold only a derived index.
+
+### D8. One latency class for each command, in the contract
+
+The latency contract already holds every bar, so the class lives there and nowhere else. `programme-public-warm` lists the sub-second commands. `ancillary-public-observed` lists the others, without a threshold. A test fails when a public command is in neither row or in both. `core-scope.md` adds only the piece that moves each command.
+
+`ordinary-write-warm` gains the sub-second writes that it left out.
+
+Alternative rejected: a class field on the command definition in code. It would be a second home for a bar.
+
+### D9. Order of the pieces
+
+| Piece | Outcome | Depends on |
+|---|---|---|
+| Judge | A core command that got slower stays visible on the installed service until it is fixed. No pull request is checked for it yet | none |
+| Reads 1 | Page read and records query come from the core | none; its switch waits for the judge |
+| Reads 2 | Recall comes from the core, with the hook's session fetch | reads 1 |
+| Reads 3 | Search comes from the core | reads 2, the graph evaluation |
+| Writer design | A design that a critic passed, with the store spike's open items settled | attribution of today's writes |
+| Writes 1 | Note writes come from the core | the writer design, the gate |
+| Reads 4 | The other sub-second reads | reads 3 |
+| Writes 2 | The other sub-second writes | writes 1 |
+| Ancillary | Maintenance, governance and transfer commands | writes 2 |
+| Protocol | The core is the listener. A setting brings the Python listener and its filter back | all of the above |
+| Retirement | Python's core paths, listener and door go, and Python loads only as the extension | an explicit approval, and a soak for each command |
+
+### D10. Reads 1 runs through a door process beside the worker
+
+The engine reads the store, and Python keeps the release: sign-in, the terminal filter and the receipt. A process of its own does that part, the read door `evermatter-door`. It runs the worker's own code from the same release, without a writer, warm-ups or models.
+
+Alternative rejected: a door in the worker. Its time would again be a wait for the worker's interpreter lock.
+
+**Serving (`on`)**
+- The ingress offers the door a matching request of at most 64 KiB. The door serves it whole or passes it. A pass has written nothing, and the worker then answers as if there were no door. A door that is late, or whose finished reply is too long or fails, can have written its receipt. While a command is `on`, a request that the worker has received is never sent again.
+- The door also passes a read that the time limit would cut, a records query that would lack a save which its caller has just sent, and a reply that is longer than the shadow compares (2 MiB). A page read sees the store's last commit, as Python's does.
+- The door serves only the vault owner's page reads and records queries.
+- The door serves only through an engine of its own release. With any other it never becomes ready (`engine_version`), so no older engine serves or counts under `this_release`.
+- The door tells the caller of failed saves as the worker does, from the same store.
+- The engine reads pages only in a vault of the nested layout so far. A new vault has the root layout, unless its owner chose the other. The worker answers its page reads, and the status counts each under `vault_layout`. A records query has no such limit.
+- The receipt commits before the reply leaves. The door keeps no input of a release decision from one request to the next.
+- A door that is told to end takes no new request and finishes a receipt that it has begun. When a door ends without a goodbye, the worker counts the one receipt that such an end can leave written and not counted. Any other fault in the receipts stays an alarm.
+- The engine gets no secret of the service. The door gets only those that its sign-in check reads, and the lease credential: a records read asks the coordinator who owns the collection store. In the door's process every other call to the coordinator is refused, so the door takes no lease. The credential goes away again when the worker states the owner over the control link, before `on` becomes anybody's default.
+- **The gate** protects a read against a change of writer. The worker writes an epoch, the store's identity and its fencing token to a file in the service's private runtime directory. The door holds that file's lock shared from its read until its receipt commits. A transition of the worker first announces itself, so that no new read starts. It then waits for the lock for at most half of the time limit that it already has, and writes a new epoch. The door reads the gate again before the receipt, and passes when the epoch or the token changed or its lease expired.
+
+**A late door.** The worker starts at most 1.2 seconds after the whole request came, whatever the door does. A door that is late by then can have committed its receipt. The worker writes its own, so the chain can say twice that a reply went out, and never too few times. A silent door is asked nothing until it answers the manager's probe, which comes once a second.
+
+**When something fails** while a command is `on`, the worker answers, and the caller loses only time:
+
+| What fails | The worker starts | What the status says |
+|---|---|---|
+| The engine is not installed, or has no build for the platform | at once: no door runs | `not_installed` or `platform` |
+| The engine is dead | at once | `engine_unavailable`, or `engine_exit` for a read that it had begun. The manager starts it again |
+| The engine hangs | after 0.75 seconds at most | `engine_timeout`. The manager ends it after three probes without an answer |
+| The engine has another release | at once: the door asks for no request | `engine_version` |
+| The lease coordinator refuses the credential, or does not answer | after 1.2 seconds at most. A door that is still starting asks for no request | `coordinator_refused` or `coordinator_unavailable` |
+| The door is dead | at once | `door_unreachable`. The manager starts another |
+| The door hangs | after 1.2 seconds | `door_silent`. The manager ends it after three probes without an answer |
+| The store has a schema that this release does not know | at once: a worker that cannot open the store gives no lease | The worker's own error, as without a door |
+| The writer changes or the store is replaced during the read | after 1.2 seconds at most, and the door writes no receipt | `gate_moved`, `gate_closed` or `store_closed` |
+| The service stops or upgrades | at once, while there is a worker | The new release starts its own engine and door |
+
+**Comparing (`shadow`)**
+- The worker answers the caller as if there were no door. The ingress sends the door a copy of the request, and then a copy of the worker's reply. The door runs the whole served flow on the copy, writes no receipt, hands the worker nothing to record, and compares the two replies.
+- The shadow rests for ten minutes after three reads in a row without an answer in time, or after one under memory pressure. The reads of that time are counted as handed back. A door that is `on` has no such rest yet, and gets one before the first switch.
+
+Alternative rejected: a door that forwards the request to the worker. Every live read would gain a hop, and a door that hangs would hold the caller.
+
+**What the shadow counts.** One row for each read of the owner's stays in a private store beside the vault's other state. It holds the verdict and the places that differ, and never a value from a reply nor a name that the owner gave a field. For two replies that differ it also holds the request, with the words and paths that the caller sent. A service that logs no private content keeps no request. Any other request adds only to a count, and one that the worker did not let in counts nowhere. The store keeps the newest 20,000 rows, and beside them the newest 5,000 that forbid a switch. An older read stays in every count, by its reason, its verdict and its classes. With both switches off nothing opens the store, so its owner can then delete `.read-door-shadow.sqlite`, with its `-wal` and `-shm` files, from the vault's state folder. The service status sums all of it up for each command:
+- the share of the owner's reads that the engine answered, and the reason for each other read;
+- the replies that are the same, and those that differ, by the class of the conformance scoreboard;
+- what only the door kept back. The door's release check or filter can take out a part of the engine's reply that Python's reply still shows, or that Python would never have put there. The engine then sent too much, although the caller would not have seen it. This is a `governance` difference, also for a read that the door handed back. A read counts as merely handed back only when the worker's reply lost the same part;
+- apart from these, and in no share: link titles that a worker did not have yet after its start (`python_cold_titles`), and each reason why two replies were not compared.
+
+The one sentence for each command also says how many answers were not compared, and why.
+
+**What forbids a switch.** `blocks_a_switch` names every reason that still holds:
+- a `governance` difference: the core sent what the caller may not see;
+- a `truth` difference: another body, row, total, aggregate, order, version or statement of doubt, or an entry that only one reply has;
+- a `notice` difference: one of the two replies did not tell the caller of a failed save, counted others, or gave another name or reason;
+- each other class of difference that nobody has explained. `EXPLAINED` in `reply_judge.py` holds the explained ones, each with its reason. It starts empty, and it can excuse neither a `governance` nor a `truth` difference;
+- a share of equal replies under 99.9%;
+- fewer than 1,000 comparisons, or fewer than 100 different requests among them, as `not known yet`;
+- `too_many_not_compared`: more than one in ten of the reads that the engine answered could not be compared. It gives the count by reason.
+
+`this_release` counts only what the running release did, so it is the part that decides. A command can be `on` while it still holds reasons, for example after an upgrade. Nothing stops that command: the door logs one warning when it starts, and the status names the command and the reasons.
+
+**Not compared.** Some reads are neither equal nor different:
+- *A commit between the two reads* explains a difference as well as a fault does. The ingress then asks both once more, and that result takes the first one's place. If the store changed again, the read is not compared (`store_moved`).
+- *Two different notices of failed saves* are asked for once more in the same way, because a save can fail between the two reads. If they still differ, that is a `notice` difference. A process that had no time to count tells its caller so, and one that had no time for the names gives only the count. If that happens again on the second try, the read is not compared (`notice_unknown`).
+- *Unknown marks.* Two equal replies are not compared when the worker no longer holds the read's receipt and log marks (`marks_unknown`). Two different replies still count as a difference.
+- *A worker that could not read then* gives nothing to compare with (`worker_unavailable`). When its store has an unfinished change, such as the create of a collection, the read counts apart (`worker_busy`), because an engine that answers in the middle of that change may be wrong.
+
+Before a switch, somebody reads the classes of the reads under `not_compared`.
+
+A `governance` difference counts at once and is never excused. The worker's second read is a real one, so its release writes a second receipt. It leaves no other record of use: no query-log row and no heat, and the call ledger names it as the service's own probe.
+
+**What allows a switch.** Three results, all with the engine that will serve:
+1. **The corpus.** On the conformance corpus every case that the engine answers is equal. The baseline lists by name each case that the engine refuses or that cannot be compared, and that list may only shrink.
+2. **The comparisons.** At least 1,000 of them, of at least 100 different requests, 99.9% equal, and none in a blocking class. They come from the shadow on the service, and from a replay of recorded requests on a copy of the service's store, which the same judge judges. The replay is not built yet (task 3.5).
+3. **The service.** The shadow ran on it over one night and one restart, and the command meets its latency row. `this_release.blocks_a_switch` is empty. Only `not known yet` may stand in it, where the replay brings the comparisons to 1,000 and the different requests to 100. The list counts live reads only, never the replay.
+
+**Whose evidence.** The setting belongs to one service, and every release ships it `off`. A service switches only on its own evidence. A default of `on` for everybody needs a separate decision, which this change then records. An upgrade keeps the setting and brings a new engine. So before the first switch the door also learns to compare a sample of the replies that it has served with the worker's. Each later release is then judged live as well.
+
+**A busy worker.** The door ends when its worker takes more than five seconds to renew the lease, and the manager starts another. That costs the shadow reads, which are counted as handed back, and never the caller's time. The status counts the door's restarts by reason, and names this one `worker_slow`.
+
+**Off** is the default. The service then starts neither the engine nor the door, holds no copy of a request, and writes none of the files above. The settings are `EVERMATTER_READ_ENGINE`, the engine's memory grant `EVERMATTER_READ_ENGINE_MEMORY_MB`, without which no engine starts, and `EVERMATTER_READ_DOOR_READ_MEMORY` and `EVERMATTER_READ_DOOR_RECORD_MEMORY` for the two commands. The service reads them when it starts, so each change needs a restart.
+
+### D11. The engine is an optional package of its own
+
+The engine ships as `evermatter-core`, a separate distribution with wheels only, at the version of the main package. The installers do not ask for the engine yet. For a service that runs the shadow, an operator adds it by hand (`docs/release.md`). Neither the main package's metadata nor `uv.lock` names it, so every install succeeds without it, and reads stay on Python.
+
+The engine lives in a folder of its own in the directory of its release, and the folder's name holds the version. The service runs the binary there and imports nothing from the folder. An upgrade never finds the engine of another release there.
+
+The release publishes the package in jobs that no other job needs. A wheel on the GitHub release is the original of its platform, and a retry publishes it and never builds it again. When PyPI holds a file that is not the release's copy, the run fails and the main package still goes out.
+
+Alternatives considered: a dependency of the main package, which would make every install fail where no wheel exists; a hash of the engine in the main wheel, which would make the main package wait for the engine's builds; the engine among the service's own packages, which would put its files on the service's import path.
+
+The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. Hosted images need a build step that installs the wheel.
+
+## Risks / Trade-offs
+
+- **Two implementations of each command exist for a while.** Every behaviour change in that time lands in both. The scoreboard fails a change that lands in one, on the pull request or in the next Full run (D3). Retirement ends this cost.
+- **Exact governance parity is hard.** The core refuses any request that it cannot decide, and Python serves it. The terminal filter stays outside the core until the protocol piece, so the core does not check itself. After it, a setting brings Python's filter back until retirement.
+- **Three processes need more memory than one.** Each piece reports the resident size of all of them against the grant. The shadow rests under memory pressure.
+- **A live fault may show only on a large vault.** Before a write command switches, the same case runs through both implementations on a copy of a real store, and the changed rows must be equal.
+
+## Migration Plan
+
+1. A piece merges with its switch `off`.
+2. The switch goes to `shadow` for reads. Writes complete the twin-vault comparison and the takeover drill.
+3. A service switches to `on` when it has the three results of D10.
+4. To undo, set the switch to `off` and restart the service. Python then serves every request. This holds until the retirement is approved, also after the protocol piece: a setting then brings the Python listener and its filter back. After a write command's undo, Python rebuilds the derived rows of every page that the core wrote.
+5. The retirement piece removes a command's Python path after its soak.
+
+## Open Questions
+
+- Does the writer pass between the two implementations for each command, or do the core writes switch together? The writer design measures the cost of a handover and decides.
+- Does a live write need a check of its canonical text beside the chain verifier and the derived-row audit? The writer design answers.

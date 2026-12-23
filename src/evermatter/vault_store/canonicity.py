@@ -13,7 +13,7 @@ An origin a migration or upgrade cannot prove stays the visible value
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from sqlite3 import Connection
 
@@ -262,6 +262,19 @@ def move(conn: Connection, src: str, dst: str, revision: int) -> bool:
             f"UPDATE {TABLE} SET derived_from_path = ? WHERE derived_from_path = ?", (dst, src)
         )
     return moved
+
+
+def derivations(conn: Connection) -> Iterator[tuple]:
+    """Each row as its path, the path it derives from, and the facts of its derivation, which no page states.
+
+    A page commit stamps its own origin, revision and size on the row, so those are left out.
+    """
+    if not present(conn):
+        return iter(())
+    parent = "derived_from_path" if _has_original_path_column(conn) else "NULL"
+    return conn.execute(
+        f"SELECT path, {parent}, derivation, derived_from_sha256, transform, superseded_revision FROM {TABLE}"
+    )
 
 
 def record_page(conn: Connection, rel: str, sha256: str, size: int, revision: int, *, origin: str) -> None:

@@ -1437,6 +1437,15 @@ def pinned_read(path: Path, holder: str) -> Iterator[None]:
             del _PINS[key]
 
 
+def report_pin(key: object, path: Path, started: float | None, holder: str) -> None:
+    """Record the oldest read snapshot that a holder outside this process reports, or forget it with no ``started``."""
+    with _PINS_GUARD:
+        if started is None:
+            _PINS.pop(key, None)
+        else:
+            _PINS[key] = (Path(path), started, holder)
+
+
 def oldest_pin(path: Path) -> tuple[float, str] | None:
     """The age in seconds and the holder of the longest-open read snapshot of ``path`` in this process."""
     target = Path(path).resolve()
