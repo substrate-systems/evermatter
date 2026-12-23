@@ -51,15 +51,15 @@ A saved title becomes a file name with dashes (`vault.py:911`), so each wording 
 The list of texts to read holds every text that a link ties to a found page, because the server cannot judge other words and the assistant can. It comes in parts of fifty.
 
 The order is by what can be lost. Pages, versions, record stores, saves, replies and logs are read first, then every other file, and last what the program can build again, which includes the search and graph tables that a store keeps beside its rows. One large search file would otherwise use up the time of a call, and the answer would be that the words were not found.
-A call to an assistant has a time limit, and a hosted owner has no command line, so the next call goes on from the first file that was not read.
+A call to an assistant has a time limit, and a hosted owner has no command line, so the next call goes on from the last place read, also inside a long file. A text can be read before the page that it links to is found, so the last call ties the texts to all pages found in the run; what it carries from call to call are places and ids, never words.
 What can be built again is one place, left at its first hit. A removal builds it again or cleans it where the cut places fed it, not by the wordings, so a page about another name stays findable.
-The found list has a limit in bytes as well, because one page with many versions makes a reply that no assistant can take. The page is shown in full, because it may say the same in other words. An earlier version, a row or a recap shows the passage around the words, and what else it says beyond the shown pages goes to the list of texts to read. Whatever is marked to go whole is fetched in full first, because D12 rests on the person having seen it.
+The found list has a limit in bytes as well, because one page with many versions makes a reply that no assistant can take. The page is shown in full, because it may say the same in other words. An earlier version, a row or a recap shows the passage around the words, and what else it says beyond the shown pages goes to the list of texts to read. A log or an export shows the whole entry, and the reply says that the rest was not read for other words, because nobody can read it all. Whatever is marked to go whole is fetched in full first, because D12 rests on the person having seen it.
 
 ### D2a. Compared, but not shown
 
 The state folder also holds sign-ins, private keys and tokens, and a reply goes to a hosted assistant. Leaving those files out would make "reads every file" untrue, and a list of secret words in the search would go out of date. So the module that owns a store declares which field, or which file, is not for a reply; find compares it all the same, and the answer gives the place and its kind.
-Page reading refuses more than secrets: it refuses page versions, receipts and the store's copy by their own paths. Those have rules of their own here and are shown and cleaned. The rule is for what is left, such as the settings of a version control tool and folders that the owner has closed.
-The entries of another memory in a log or a store of replies are not shown either. The caller owns the computer account, but the assistant of one memory was never given the words of another. Most of those entries name no memory today. With one memory on the computer they can only be its own. With several, the person learns that a shared place holds these letters and decides whether to clean it.
+Page reading refuses more than secrets: it refuses page versions, receipts and the store's copy by their own paths. Those have rules of their own here and are shown and cleaned. The rule is for what is left, such as the settings of a version control tool or of an editor's plugin, which often keep a token and which page reading does not always refuse, and folders that the owner has closed.
+The entries of another memory in a log or a store of replies are not shown either. The caller owns the computer account, but the assistant of one memory was never given the words of another. Most of those entries name no memory today. With one memory on the computer they can only be its own. Two services can use two state roots and still share the folder of replies, so that folder is asked as well. With several, the person learns that a shared place holds these letters and decides whether to clean it.
 
 ### D3. A removal is its own event in the record chain
 
@@ -101,7 +101,7 @@ The step also closes the way back from the checker release (see Migration Plan).
 ### D5. Only the sentence goes
 
 Each earlier version is a full copy of the page, so deleting versions would lose unrelated history.
-What goes whole, and only when the call marks it so in a list whose reply contained it (the server cannot know what the person saw): a bin entry, a page with its history, an unfinished upload or downloaded link, text read out of media but never applied, and a waiting save or saved document that the person chose to drop and that no derived collection needs.
+What goes whole, and only when the call marks it so and find showed it in full (the server cannot know what the person saw): a bin entry, a page with its history, an unfinished upload or downloaded link, text read out of media but never applied, and a waiting save or saved document that the person chose to drop and that no derived collection needs.
 What goes without being shown is what the memory builds again (search data, views) and lines of the list of past searches.
 
 A stored reply for a repeat is not deleted, because it stops a save from running twice. Its identity stays and its text becomes `removed on request`; a check value that it carries (`source_result_custody.py`) is written again with it.

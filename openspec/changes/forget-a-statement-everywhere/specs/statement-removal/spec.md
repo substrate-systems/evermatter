@@ -68,7 +68,7 @@ Finding SHALL treat upper and lower case as equal, SHALL keep accents distinct, 
 
 ### Requirement: Findings come as found, to be read and not checked
 
-Find SHALL reply with three lists. Found: a page in full, any other place by the passage that holds a wording. To be read: every other text that a link ties to a found page, and what a place shown by passage says beyond the shown pages; at most 50 in one reply, with the number not read and a way to fetch the next ones. Not checked: every file it could not read, counted by kind. The reply SHALL say that texts with no link to a found page are in neither of the first two lists.
+Find SHALL reply with three lists. Found: a page in full, any other place by the passage or the entry that holds a wording. To be read: every other text that a link ties to a found page, and what a found version, recap, row, save or draft says beyond the shown pages; at most 50 in one reply, with the number not read and the way to the next ones. Not checked: every file it could not read, counted by kind. The reply SHALL say that texts with no link to a found page are in neither list.
 
 #### Scenario: A second sentence on a found page
 
@@ -80,6 +80,12 @@ Find SHALL reply with three lists. Found: a page in full, any other place by the
 - **GIVEN** an earlier version holds a wording in one paragraph and says the same in other words in another that the page no longer has
 - **WHEN** find runs
 - **THEN** the found list shows the first and the to-be-read list holds the second
+
+#### Scenario: One entry of a long log
+
+- **WHEN** one entry of a log of 60 MB holds a wording
+- **THEN** find shows that entry and says that the rest of the log was not read for other words
+- **AND** the rest is in no list
 
 #### Scenario: Other words on linked pages
 
@@ -102,7 +108,7 @@ Find SHALL reply with three lists. Found: a page in full, any other place by the
 
 ### Requirement: A long found list comes in parts
 
-The found list SHALL come in parts of at most 64 KB, each with the number of places not shown yet and a way to fetch the next ones. A text shown for its words SHALL hold a wording. A page longer than one part SHALL go on in the next. A call SHALL be able to fetch one listed place in full, in parts where it is long, except a place whose text is never shown.
+No reply of find SHALL be larger than 64 KB. A longer list SHALL come in parts, each with the number of places not shown yet and a way to fetch the next ones. A text shown for its words SHALL hold a wording. A page longer than one part SHALL go on in the next. A call SHALL be able to fetch one listed place in full, in parts where it is long, except a place that is listed without its text.
 
 #### Scenario: A long page with many earlier versions
 
@@ -117,7 +123,7 @@ The found list SHALL come in parts of at most 64 KB, each with the number of pla
 
 ### Requirement: What cannot be rebuilt is read first
 
-Find SHALL read pages, versions, record stores, saves, stored replies and logs first, then every other file, and last the files and tables that the program can build again. One of those that holds a wording SHALL be listed once, without a text. When the time runs out, the reply SHALL count what was not read by kind, SHALL NOT say that the words were not found, and SHALL let the next call go on from the first unread file.
+Find SHALL read pages, versions, record stores, saves, stored replies and logs first, then every other file, and last the files and tables that the program can build again. One of those that holds a wording SHALL be listed once, without a text. When the time runs out, the reply SHALL count what was not read by kind and SHALL NOT say that the words were not found, and the next call SHALL go on from the last place read, inside a long file too.
 
 #### Scenario: A large search file and a small record store
 
@@ -129,11 +135,18 @@ Find SHALL read pages, versions, record stores, saves, stored replies and logs f
 
 - **WHEN** the time runs out and no place read so far holds a wording
 - **THEN** the reply says that the search is not complete
-- **AND** the next call reads on from there, and calls that follow reach the last file, for an owner with no command line too
+- **AND** calls that follow reach the last file, also past a file that takes longer than one call, and for an owner with no command line
+
+#### Scenario: A linked text read before its page was found
+
+- **GIVEN** the first call read a text that links to a page, and a later call found the wording on that page
+- **WHEN** the last call of the search replies
+- **THEN** the lists of all calls together hold what one search without a time limit would list
+- **AND** each reply before the last says that linked texts can still be missing
 
 ### Requirement: A secret is compared and never shown
 
-Where the program keeps a sign-in, a key or a token, find SHALL compare the text like any other and SHALL name the place by location and kind only, also when the call names that place. A removal SHALL leave it. The part of the program that owns it SHALL declare the field, or the file when it holds nothing else; other text beside such a field is shown and cleaned as usual. The same SHALL hold for a file in the memory folder that no requirement here cleans and that reading a page refuses.
+Where the program keeps a sign-in, a key or a token, find SHALL compare the text like any other and SHALL name the place by location and kind only, also when the call names it. A removal SHALL leave it. The owning part of the program SHALL declare the field, or the file when it holds nothing else; text beside such a field is shown and cleaned as usual. The same SHALL hold for a file that no requirement here cleans and that reading a page refuses or whose path has a part that starts with a dot.
 
 #### Scenario: A wording that occurs in a sign-in
 
@@ -150,15 +163,16 @@ Where the program keeps a sign-in, a key or a token, find SHALL compare the text
 
 - **WHEN** a kept version of a page, which reading by its own path refuses, holds a wording
 - **THEN** find shows its passage and a removal cleans it
+- **AND** where the owner has closed the page's folder, find names the version without its text, as it names the page
 
 #### Scenario: A token in the memory folder
 
-- **WHEN** the settings file of a version control tool holds a wording and a token
-- **THEN** find names the file and shows none of its text
+- **WHEN** the settings of a version control tool, a `.env` file and the settings of an editor's plugin each hold a wording and a token
+- **THEN** find names each file and shows none of its text
 
 ### Requirement: Another memory's words are not shown
 
-Several memories on one computer can share a log or a store of replies. An entry there that names another memory SHALL be listed by place and kind only, and a removal SHALL leave it. An entry that names none SHALL count as this memory's own when no other memory has a state folder there; otherwise it SHALL be listed by place and kind, marked as shared, and cleaned only when the call marks it. Other state folders SHALL be counted as not searched, without their names.
+In a log or a store of replies that several memories share, an entry that names another memory SHALL be listed by place and kind only, and a removal SHALL leave it. One that names none SHALL count as this memory's own when neither the state folders nor the shared folder show another memory; otherwise it SHALL be listed by place and kind, marked as shared, and cleaned only when the call marks it, past-search lines aside. Other state folders SHALL be counted as not searched, without their names.
 
 #### Scenario: One memory on the computer
 
@@ -168,7 +182,7 @@ Several memories on one computer can share a log or a store of replies. An entry
 
 #### Scenario: Two memories on one computer
 
-- **GIVEN** the computer holds the state folders of two memories and a stored reply that names neither holds a page title of memory B
+- **GIVEN** the computer serves two memories, from one state root or from two, and a stored reply that names neither holds a page title of memory B
 - **WHEN** the owner of memory A finds with a word of that title
 - **THEN** the reply lists the place as shared and does not hold the title
 
@@ -207,6 +221,20 @@ A removal SHALL act only on the places and sentences that the call marks in a fi
 - **GIVEN** the wording `Mira` also finds a page about `Miranda`
 - **WHEN** the call marks only sentences about Mira
 - **THEN** every version of the page about Miranda is unchanged
+
+### Requirement: A marked value that is no text becomes empty
+
+When the call marks a number, a date, a choice or another value that is no text, removal SHALL make it empty in the current row by a new version and in every earlier version that holds it. Where the collection does not allow the field to be empty, the row SHALL stay as it is and the answer SHALL name it as still holding the value.
+
+#### Scenario: A choice that may be empty
+
+- **WHEN** the call marks the choice `Diabetes` in a row whose field may be empty
+- **THEN** the field is empty in the row and in each version that held the choice, and every other value stays
+
+#### Scenario: A field that must have a value
+
+- **WHEN** the marked value stands in a field that must have one
+- **THEN** the row is unchanged and the answer names it as still holding the value
 
 ### Requirement: A removal without a current list is refused
 
@@ -267,6 +295,11 @@ These SHALL be deleted whole, and only when the call marks them whole and find s
 
 - **WHEN** the call marks a bin entry of 200 KB whole and only the passage with the words was shown
 - **THEN** the removal is refused and says to fetch the whole text first
+
+#### Scenario: A recording or a picture
+
+- **WHEN** the call marks a recording whole whose read-out text was shown in full, and a picture with no such text that was named with its kind
+- **THEN** both count as shown and the removal is not refused for that
 
 #### Scenario: A bin entry
 
@@ -398,7 +431,7 @@ A copy of an original in a separate store SHALL follow the original. When the pe
 
 ### Requirement: Places that cannot be cleaned are named
 
-The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; sign-ins and files whose text is never shown; entries of another memory; and any other place the running release cannot clean. Each SHALL stay unchanged.
+The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; and any other place the running release cannot clean. A place that was listed without its text SHALL be named as holding the letters only. Each SHALL stay unchanged.
 
 #### Scenario: A clean-up record and a permission receipt
 
@@ -449,7 +482,7 @@ Faces and voice profiles SHALL stay unchanged. The answer SHALL name each whose 
 
 ### Requirement: The answer claims only what was done
 
-A removal answer SHALL say at most that the words are gone wherever they were found, and that texts with no link to a found page were not read. It SHALL NOT say that all is gone. It SHALL name what is not removed: backups, exported files, copies the program may not delete, another program's history of the folder, the chat in the assistant's app, other devices' copies and state folders not searched. Of a place whose text was not shown it SHALL say only that it holds the letters.
+A removal answer SHALL say at most that the words are gone wherever they were found, and that texts with no link to a found page were not read. It SHALL NOT say that all is gone. It SHALL name what is not removed: backups, exported files, copies the program may not delete, another program's history of the folder, the chat in the assistant's app, other devices' copies and state folders not searched.
 
 #### Scenario: The answer after a removal
 
