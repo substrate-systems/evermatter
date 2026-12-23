@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import unicodedata
 from contextlib import closing
 
 import pytest
@@ -117,7 +118,7 @@ PAGES = {
 - occurred_at: 2026-12-01
 - relations: supersedes: [[#closes-early]], x.retires: [[Tide claims#^spring]], no colon, supersedes:
 - relations: retires: [[Knowledge Base/Notes/Insights/Tide%20claims.md#neap|the berth]], supports: [[#neap]]
-- relations: supersedes: [[Harbour log#^closes]], supersedes: [[#nothing]], supersedes: [[#opens]], unheard_of: [[#spring]]
+- relations: supersedes: [[Harbour log#^moored]], supersedes: [[#nothing]], supersedes: [[#opens]], unheard_of: [[#spring]]
 
 The north quay opens at [[Odd scalars.md]], not `[[Odd scalars.md]]`. ^inside
 
@@ -213,6 +214,25 @@ Inside another unit.
 }
 
 
+def spelled(name: str) -> dict[str, str]:
+    """Links that may name the page `name`. Python folds the letters of both and composes neither."""
+    return {"as written": name, "in capitals": name.upper(), "decomposed": unicodedata.normalize("NFD", name),
+            "by path": f"{INSIGHTS}/{name}.md", "in small letters": f"notes/insights/{name.lower()}", "of another": f"{name} two"}
+
+
+#: Pages whose names have letters that fold to others, each with a unit that replaces one for each link in `spelled`.
+FOLDED = {
+    f"{INSIGHTS}/{name}.md": header(number, f"Fold {number}", "type: insight")
+    + "".join(f"- [fact] Named {how} ^old-{at}\n" for at, how in enumerate(spelled(name)))
+    + "\n## Claim\n\n- id: new\n- relations: "
+    + ", ".join(f"supersedes: [[{link}#old-{at}]]" for at, link in enumerate(spelled(name).values())) + "\n\nThe later view.\n"
+    for number, name in enumerate(("Große Quay liste", "Carnet Étiage", "Fahrt Über Quays"), 30)
+}
+PAGES |= FOLDED
+#: The same letters in a page's own name, decomposed.
+DECOMPOSED = unicodedata.normalize("NFD", f"{INSIGHTS}/Carnet Étiage deux.md")
+
+
 def execute(root, *statements: tuple[str, tuple]) -> None:
     with closing(sqlite3.connect(connection.store_path(root), timeout=30)) as store, store:
         for sql, values in statements:
@@ -269,6 +289,14 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             assert neap == {"credence": "0.7", "kind": "mooring"}
             replaced = {text for text, found in units[RICH].items() if found["listed"]["superseded_by"]}
             assert len(replaced) == 3, replaced
+            for rel in FOLDED:
+                replaced = {text.removeprefix("Named ") for text, found in units[rel].items() if found["listed"]["superseded_by"]}
+                other = {"of another"} if "ß" in rel else {"of another", "decomposed"}
+                assert replaced == set(spelled("")) - other, rel
+            await asyncio.to_thread(save, vault_root, DECOMPOSED, header(40, "Fold 40", "type: insight") + "- [fact] One view ^one\n")
+            await derived(vault_root, DECOMPOSED)
+            await refused("name_unresolved", page=DECOMPOSED, part="units")
+            await refused("page_unported", page=f"evermatter://memory/{identity(40)}", part="units")
             assert {found["status"] for found in units[OLD].values()} == {"superseded"}
             assert all("evidence_version" in found for found in units[EVIDENCE].values())
             long = [found["parent_context"] for found in units[f"{INSIGHTS}/Long page.md"].values()]
@@ -311,6 +339,17 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             listed = {unit["text"]: unit for unit in (await same("stored", page=HARBOUR, part="units"))["units"]}
             assert {text: len(unit["superseded_by"]) for text, unit in listed.items() if unit["superseded_by"]} == {
                 "The quay closes at six": 2}
+            # One that the text names and the store holds too is one replacement. The store has the older scheme of the ref.
+            twice, parent = next(iter(FOLDED)), f"exomem://memory/{identity(30)}"
+            execute(
+                vault_root,
+                *(("INSERT INTO store_unit_ids VALUES (?, ?, ?, ?)", (f"twice-{name}", twice, parent, name)) for name in ("new", "old-0")),
+                ("INSERT INTO store_relationships VALUES (?, ?, ?, ?, NULL, NULL, 1, NULL)",
+                 ("edge-twice", "twice-new", "supersedes", "twice-old-0")),
+            )
+            listed = {unit["text"]: unit for unit in (await same("told twice", page=twice, part="units"))["units"]}
+            assert len(listed["Named as written"]["superseded_by"]) == 1
+            assert len(listed["The later view."]["supersedes"]) == len(spelled("")) - 1
             # An address that a unit has left: Python follows the unit, and no unit of the page may take the address.
             execute(vault_root, ("INSERT INTO store_unit_aliases VALUES (?, ?)", (f"exomem://memory/{identity(1)}#closes", "unit-1")))
             listed = await same("an address that is taken", page=HARBOUR, part="units")

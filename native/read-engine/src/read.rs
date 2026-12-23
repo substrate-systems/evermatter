@@ -701,20 +701,25 @@ fn spellings(raw: &str, state: &State) -> Vec<String> {
 /// no reserved name, scan skip or collection layer touches. Python answers such a path
 /// from the store row as written (page_names.py:153 `resolve_reference`, reserved_paths.classify_logical).
 fn served_path(path: &str, state: &State) -> bool {
-    !path.ends_with(MANIFEST_FILE) && plain_path(path, state) && !layered(path, state)
+    !path.ends_with(MANIFEST_FILE) && plain_path(path, state) && layered(path, state) == Some(false)
 }
 
 /// The manifest of a collection: the one page of a collection layer that this port reads.
 fn manifest_path(path: &str, state: &State) -> bool {
-    path.rsplit('/').next() == Some(MANIFEST_FILE) && plain_path(path, state) && layered(path, state)
+    path.rsplit('/').next() == Some(MANIFEST_FILE) && plain_path(path, state) && layered(path, state) == Some(true)
 }
 
-/// Whether a path is at or below the root of a collection layer.
-fn layered(path: &str, state: &State) -> bool {
-    let path = path.to_lowercase();
-    state.vault.layer_roots.iter().any(|layer| {
-        path.strip_prefix(&layer.to_lowercase()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    })
+/// Whether a path is at or below the root of a collection layer (`structured_collections._portable_path_key`). None where
+/// the supported Pythons do not agree on a name.
+fn layered(path: &str, state: &State) -> Option<bool> {
+    let path = fold::label_key(path)?;
+    for layer in &state.vault.layer_roots {
+        let below = path.strip_prefix(fold::label_key(layer)?.as_str());
+        if below.is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn plain_path(path: &str, state: &State) -> bool {
@@ -1662,11 +1667,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let frontmatter = ("frontmatter".to_owned(), page.frontmatter.to_json());
     let mtime = ("mtime".to_owned(), J::Float(page.mtime));
     let mut fields;
-    if let Some(cut) = cut {
-        fields = written_name(&page, None, reference.as_deref(), state)?;
+    if let Some(cut) = &cut {
+        fields = written_name(&page, skill.as_deref(), reference.as_deref(), state)?;
         fields.extend([frontmatter, ("body".to_owned(), J::Str(shown.body)), mtime]);
         fields.extend(named);
-        fields.extend(cut.fields);
+        fields.extend(cut.fields.iter().cloned());
     } else {
         // Python takes the title from the reply, so a heading with a link gives it as shown.
         let title = display_title(&page.path, skill.as_deref(), Some(&page.frontmatter), &shown.body)?;
@@ -1693,7 +1698,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     }
     if skill.is_some() {
         skill::starts_on(&state.skills, &page.frontmatter)?;
-        let skills = linked_skills(&reader, &page, &mut records)?;
+        let skills = linked_skills(&reader, &page, body, &mut records)?;
         let files = folder_files(&reader, &page, &mut records)?;
         fields.push(("skill".to_owned(), skill::block(&state.skills, Some((skills, files)))));
     }
@@ -1732,11 +1737,11 @@ fn skill_of(page: &Page, state: &State) -> Result<Option<String>, Reason> {
     skill::name(&page.frontmatter)
 }
 
-/// The skills that a skill links by their paths, in its order (`skill_block.linked_batch`), and a record of each. Python
-/// asks its resolver for a link by title and for a page that is not there.
-fn linked_skills(reader: &Reader, page: &Page, records: &mut Vec<Record>) -> Result<Vec<J>, Reason> {
+/// The skills that `body`, what a read shows of a skill, links by their paths, in its order (`skill_block.linked_batch`),
+/// and a record of each. Python asks its resolver for a link by title and for a page that is not there.
+fn linked_skills(reader: &Reader, page: &Page, body: &str, records: &mut Vec<Record>) -> Result<Vec<J>, Reason> {
     let state = reader.state;
-    let mut links = shown::targets(&page.body)?;
+    let mut links = shown::targets(body)?;
     links.retain(|link| skill::may_be_linked(link));
     let mut seen = BTreeSet::new();
     links.retain(|link| seen.insert(*link));
@@ -1790,7 +1795,7 @@ fn folder_files(reader: &Reader, page: &Page, records: &mut Vec<Record>) -> Resu
     };
     let listed = skill_files::list(
         &state.skills.files, Path::new(&state.vault.root), &page.path, &reader.below(folder)?,
-        &|name| plain_file(name, state), &head,
+        &|name| plain_file(name, state), &head, &|| reader.control.stop_reason(),
     )?;
     for (path, revision) in listed.files {
         if reserved(&path, &format!("{below}/{}", &path[folder.len() + 1..]), state) {

@@ -72,19 +72,20 @@ static KEPT: Mutex<Option<Arc<Titles>>> = Mutex::new(None);
 const TICK: Duration = Duration::from_secs(2);
 
 impl Rule<'_> {
+    /// Whether a folder is the root of a collection layer (`structured_collections._portable_path_key`), or may be one.
     fn layered(&self, folder: &str) -> bool {
-        self.layers.iter().any(|layer| layer.eq_ignore_ascii_case(folder))
+        let folder = fold::label_key(folder);
+        folder.is_none() || self.layers.iter().any(|layer| fold::label_key(layer) == folder)
     }
 
-    /// Whether a file is certainly no captured text (`vault.in_append_only_tree` finds no tree). Python compares the
-    /// names in their case-folded form, so a name with other letters than ASCII is not certain.
+    /// Whether a file is certainly no captured text (`vault.in_append_only_tree` finds no tree).
     pub(crate) fn authored(&self, path: &str) -> bool {
-        let mut names = path.split('/');
-        let mut head = names.next().unwrap_or_default();
-        if head.eq_ignore_ascii_case(self.managed) {
-            head = names.next().unwrap_or_default();
+        let mut names = path.split('/').map(fold::casefold);
+        let mut head = names.next().flatten();
+        if head == fold::casefold(self.managed) {
+            head = names.next().flatten();
         }
-        head.is_ascii() && !self.append_only.iter().any(|folder| folder.eq_ignore_ascii_case(head))
+        head.is_some() && !self.append_only.iter().any(|folder| fold::casefold(folder) == head)
     }
 }
 
@@ -327,6 +328,29 @@ mod tests {
         assert!(title(kept, "name: a [[b]]\ndescription: d").is_err(), "a link is no part of a name");
         for unsure in ["Base/Sources/.kept/SKILL.md", "base/SOURCES/SKILL.md", "Sources/SKILL.md", "\u{17f}ources/SKILL.md"] {
             assert!(title(unsure, "name: n\ndescription: d").is_err(), "{unsure}");
+        }
+    }
+
+    /// Catches a captured file that is taken for a skill, and a row file that no name finds, in a vault whose folders are
+    /// spelled with other letters on the disk than in its settings.
+    #[test]
+    fn a_folder_is_known_however_its_letters_are_written() {
+        let (layers, captured) = (["Gro\u{df}e Ablage/\u{dc}bersicht".to_owned()], ["Sources".to_owned()]);
+        let rule = Rule { root: Path::new("/"), managed: "Gro\u{df}e Ablage", layers: &layers, skipped: &[], append_only: &captured };
+        for (path, authored) in [
+            ("GROSSE ABLAGE/Sources/SKILL.md", false),
+            ("Gro\u{df}e Ablage/\u{17f}ources/SKILL.md", false),
+            ("grosse ablage/Skills/tides/SKILL.md", true),
+            ("\u{c4}mter/SKILL.md", true),
+        ] {
+            assert_eq!(rule.authored(path), authored, "{path}");
+        }
+        for (folder, layered) in [
+            ("GROSSE Ablage/\u{fc}bersicht", true),
+            ("Gro\u{df}e Ablage/U\u{308}bersicht", true),
+            ("Gro\u{df}e Ablage/Notes", false),
+        ] {
+            assert_eq!(rule.layered(folder), layered, "{folder}");
         }
     }
 

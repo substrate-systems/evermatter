@@ -162,6 +162,9 @@ pub fn name_key(text: &str) -> Option<String> {
 
 /// `unicodedata.normalize("NFKC", text)`, or none where the supported Pythons do not agree.
 pub fn nfkc(text: &str) -> Option<String> {
+    if text.is_ascii() {
+        return Some(text.to_owned());
+    }
     (!newer(text)).then(|| text.nfkc().collect())
 }
 

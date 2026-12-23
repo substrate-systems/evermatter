@@ -451,6 +451,74 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
     asyncio.run(scenario())
 
 
+def test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now(vault_root, engine):  # noqa: F811
+    """An engine that keeps what it read before would show a page that is gone, or its links by a name that no page has."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+    moved, chart, index = (f"{INSIGHTS}/{name}.md" for name in ("Quay berth plan", "Old tide chart", "Harbour index"))
+    now = f"{INSIGHTS}/South berth plan.md"
+    texts = {
+        rel: f"---\ntype: insight\ntitle: {title}\nexomem_id: 00000000-0000-4000-8000-0000000000e{at}\n---\n\n{body}\n"
+        for at, (rel, title, body) in enumerate((
+            (moved, "Berth plan of the quay", "Three berths."), (chart, "Tide chart of old", "High water at four."),
+            (index, "Index of the harbour", f"See [[{moved}]], [[Quay berth plan]], [[{chart}]] and [[Tide chart of old]].")))
+    }
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+
+            async def compared(names: dict[str, str]) -> dict:
+                """Each name read by both, whole and its frontmatter alone: what the engine said to it."""
+                said = {}
+                for shape, name in names.items():
+                    for extra in ({}, HEADER):
+                        oracle = await python_read(client, {"page": name, **extra}, current=vault_root)
+                        served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": name, **extra})
+                        if served.status == "served":
+                            same_reply(oracle, served, f"{shape} {extra}")
+                        else:
+                            assert served.reply is None, shape
+                        said.setdefault(shape, []).append(served.reason or served.reply.get("path") or "served")
+                return said
+
+            async def changed(operation: str, *paths: str, **leaf) -> None:
+                await call(client, "manage_memory_file", {"operation": operation, **leaf})
+                # At once, before its rows are derived: the old place is empty.
+                served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": paths[0]})
+                assert (served.status, served.reason, served.reply) == ("not_served", "name_unresolved", None), operation
+                for rel in paths:
+                    await derived(vault_root, rel)
+
+            for rel, text in texts.items():
+                await asyncio.to_thread(save, vault_root, rel, text)
+            for rel in texts:
+                await derived(vault_root, rel)
+            names = {}
+            for rel, title in ((moved, "Berth plan of the quay"), (chart, "Tide chart of old")):
+                reply = await python_read(client, {"page": rel})
+                names[rel] = {"path": rel, "ref": reply["ref"], "id": reply["id"], "title": title}
+                assert set(map(tuple, (await compared(names[rel])).values())) == {(rel, "served")}
+            before = (await python_read(client, {"page": index}, current=vault_root))["body"]
+            assert await compared({"index": index}) == {"index": [index, "served"]}
+
+            await changed("move", moved, now, index, old_path=moved, new_path=now)
+            said = await compared({**names[moved], "new path": now, "new name": "South berth plan", "index": index})
+            assert said == {
+                "path": ["name_unresolved"] * 2, **{shape: [now, "served"] for shape in ("ref", "id", "title", "new path", "new name")},
+                "index": [index, "served"],
+            }
+            await changed("delete", chart, index, path=chart, confirm=True, force_orphan=True)
+            said = await compared({**names[chart], "index": index})
+            assert said == {
+                "path": ["name_unresolved"] * 2, "ref": ["served"] * 2, "id": ["name_unresolved"] * 2,
+                "title": ["name_unresolved"] * 2, "index": [index, "served"],
+            }
+            assert (await python_read(client, {"page": index}, current=vault_root))["body"] != before
+
+    asyncio.run(scenario())
+
+
 def test_no_reserved_name_pattern_matches_a_page_that_the_engine_serves():
     """The engine reads reserved names from the frame's exact names and trees; it cannot run the patterns.
 
