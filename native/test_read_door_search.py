@@ -61,6 +61,11 @@ def search(service, query: str, *, options: dict | None = None, **more):
     return lambda: service.post_mcp("search_memory", arguments, token, local=not stranger)
 
 
+def names_read(service):
+    """Whether the worker has read the vault's names since its start. Before that, it shows a link as it is stored."""
+    return lambda: "[[Retry policy]]" in search(service, "policy wait")().text
+
+
 def searches(service) -> dict:
     """The searches that the engine answers, and each that goes to the worker by the reason."""
     return {
@@ -83,10 +88,12 @@ def test_a_shadowed_search_gets_the_workers_reply_and_is_compared(service):
     """Catches a search that the shadow calls different for what only one process adds, a hit that the door alone keeps
     back, and a status that says a search was compared when the engine never saw it."""
     service.running()
+    service.until(names_read(service), 120)
     receipts = pages.receipt_count(service)
     alone = {name: answered(call) for name, (_, call) in searches(service).items()}
     left = pages.receipt_count(service) - receipts
     service.running(**SHADOW)
+    service.until(names_read(service), 120)
     receipts = pages.receipt_count(service)
     assert {name: answered(call) for name, (_, call) in searches(service).items()} == alone
     assert pages.receipt_count(service) - receipts == left, "a copy leaves no receipt"
@@ -123,7 +130,7 @@ def test_a_search_through_the_door_is_the_workers_reply(service):
     for _, call in calls.values():
         answered(call)
     left = pages.receipt_count(service) - receipts
-    replies = same_from_both(service, calls, ON)
+    replies = same_from_both(service, calls, ON, ready=names_read(service))
     assert "Retry policy" in replies["a word"][2] and "4.2" in replies["a value in a dataset"][2]
     assert "Retry policy" not in replies["nothing"][2]
     service.running(**ON)
@@ -196,6 +203,6 @@ def test_the_door_asks_the_engine_everything_but_what_it_refuses(vault_root, eng
     found = engine_search(asker, vault_root, public, **state)
     known = read_door_search.known_refusal(args)
     # No worker holds this vault's gate. So a search that the engine takes ends at the closed store, and one that it does not
-    # take ends before that: at its arguments, or at the vectors that this vault has none of.
-    reasons = ("store_closed",) if known is None else ("args_unported", "vector_lane")
+    # take ends before that: at its arguments, at the reranker, or at the vectors that this vault has none of.
+    reasons = ("store_closed",) if known is None else ("args_unported", "reranker", "vector_lane")
     assert (found.status, found.reason in reasons) == ("not_served", True), (args, found.reason)
