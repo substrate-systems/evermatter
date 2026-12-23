@@ -311,6 +311,14 @@ def test_the_recall_job_encodes_only_the_new_text_of_a_changed_file_outside_the_
     assert encoded and not set(encoded) & set(held)
 
 
+def test_a_recall_job_planned_on_an_empty_sidecar_goes_on_when_the_drain_writes_first(stored, encoder):
+    # Defect: the plan of an empty sidecar names no encoder, and the job stopped on it once the drain had written.
+    plan = recall_migration.MigrationPlan(None, None, index_of(stored).path)
+    catch_up(stored)
+    finished, _encoded = recall_migration._pass(stored, plan, should_stop=lambda: False, skip=vectors.owned)
+    assert finished
+
+
 @pytest.mark.parametrize("ends, marked", [("failed", True), ("disabled", False)])
 def test_a_failed_recall_job_keeps_the_mark_and_a_switched_off_one_does_not(stored, encoder, monkeypatch, ends, marked):
     # Defect: a job that stopped on an error cleared the mark, although files outside the store had no vectors.

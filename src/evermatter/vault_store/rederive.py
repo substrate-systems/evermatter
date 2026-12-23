@@ -128,9 +128,8 @@ READY = "ready"
 ADVANCED = "advanced"
 DONE = "done"
 BATCH_PAGES = 32
-#: The fewest pages of one piece of a batch (``_derive_pieces``), unless they would take longer than ``PIECE_SECONDS``.
+#: The most pages that a piece of a batch takes although they do not fit in the time left (``_least_pages``).
 PIECE_PAGES = 4
-PIECE_SECONDS = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -608,8 +607,8 @@ def _derive_pieces(
     The first piece takes its fewest pages even when they do not fit. Every piece first repeats work that no
     page adds to, such as loading the registries, and that work costs as much as several pages. A piece of
     one page would spend nearly all its time there, and beside other work in the process the pass would go on
-    one page per batch. So a piece has ``PIECE_PAGES``, which share that cost and hold up a waiting request
-    only a little longer. Where the pages themselves are slow or not yet measured, it has fewer.
+    one page per batch. So a piece has up to ``PIECE_PAGES``, which share that cost. Where the pages themselves
+    are slow or not yet measured, it has fewer, because a waiting request waits for the whole piece.
     """
     if not paths:
         return 0, None
@@ -645,16 +644,16 @@ def _pages_that_fit(writer, seconds: float) -> int:
 
 
 def _least_pages(writer) -> int:
-    """The fewest pages of a piece: ``PIECE_PAGES``, or fewer slow ones, so that they fit in ``PIECE_SECONDS``.
+    """The fewest pages of a piece: as many as cost no more than the work that no page adds to, 1 to ``PIECE_PAGES``.
 
-    One page while the writer has no pace: on an overloaded machine four could hold a request for many seconds.
+    So a piece that does not fit takes at most about twice the time that its first page needs. It has one page while
+    the writer has no pace: on an overloaded machine four could hold a request for many seconds.
     """
     pace = writer.handle.registry_pace
     if pace is None:
         return 1
-    if PIECE_PAGES * pace[1] <= PIECE_SECONDS:
-        return PIECE_PAGES
-    return max(1, int(PIECE_SECONDS / pace[1]))
+    fixed, page = pace
+    return min(PIECE_PAGES, max(1, int(fixed / page))) if page > 0 else PIECE_PAGES
 
 
 def _create_owner_objects(tx: Connection, root: Path) -> None:

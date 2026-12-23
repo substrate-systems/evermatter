@@ -1141,9 +1141,9 @@ def test_a_piece_has_four_pages_or_more_and_leaves_the_fixed_cost_out_of_a_pages
 
 @pytest.mark.parametrize("fixed, page, pieces", [
     pytest.param(4.0, 0.5, [4], id="a fixed cost above the slice"),
-    pytest.param(0.0625, 0.75, [2], id="pages of which two fit into two seconds"),
-    pytest.param(0.0625, 2.0, [1], id="pages that fill two seconds"),
-    pytest.param(0.0625, 8.0, [1], id="pages longer than two seconds"),
+    pytest.param(1.0, 0.5, [2], id="two pages cost as much as the fixed work"),
+    pytest.param(0.0625, 0.5, [1], id="one page costs more than the fixed work"),
+    pytest.param(1.0, 8.0, [1], id="very slow pages"),
 ])
 def test_a_piece_has_fewer_pages_only_when_the_pages_themselves_are_slow(
     stored, writer, monkeypatch, fixed, page, pieces  # noqa: F811

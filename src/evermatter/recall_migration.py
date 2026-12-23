@@ -395,6 +395,7 @@ def _pass(
     donor = (
         serving
         if serving_identity is not None
+        and plan_.target is not None  # The sidecar was empty when the pass was planned, and the drain wrote to it since.
         and serving_identity.accepts(plan_.target.model, plan_.target.fingerprint)
         else None
     )
