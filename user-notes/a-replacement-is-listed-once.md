@@ -1,4 +1,4 @@
 ---
-title: A replaced note is listed once
+title: A replaced point is listed once
 ---
-When one note replaces another, your assistant now sees that replacement listed once, instead of twice in some notes.
+When a newer point in a note replaces an older one, your assistant now sees that replacement once instead of twice.

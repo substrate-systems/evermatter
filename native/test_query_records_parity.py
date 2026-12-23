@@ -211,7 +211,7 @@ VESSELS = [
      "rig": "sloop", "berths": ["north", "south"], "keeper": {"name": "Ines", "since": "2024-02-29"}, "note": "10"},
     {"vessel": "avocet", "built": "2999-12-31", "moored": "2026-01-02 03:04:05.120+02:00", "tons": 12, "crew": -3,
      "afloat": False, "rig": "ketch", "note": "9 \"quoted\"\\ and\ttabbed"},
-    {"vessel": "\u00c9tude", "tons": 1.5e-05, "crew": 2**53 + 1, "note": "\u2028 \u00e9 \U0001f6a2"},
+    {"vessel": "\u00c9tude", "tons": 9.965896606445312e-05, "crew": 2**53 + 1, "note": "\u2028 \u00e9 \U0001f6a2"},
     {"vessel": "Brent", "tons": 1e16, "crew": 0, "afloat": True, "berths": [], "note": "10.0"},
     {"vessel": "Curlew", "tons": -0.0, "note": "2026-01-02"},
     {"vessel": "Eider", "tons": 12.0, "crew": 3, "note": "TRUE"},
@@ -542,6 +542,38 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
     ask(scenario)
 
 
+def test_a_header_that_yaml_cuts_in_other_places_is_left_to_python(ask, vault_root, monkeypatch):  # noqa: F811
+    """YAML ends a line, and with it a comment, at more characters than a line feed, and a quoted text can go on at the
+    first column. A key that the engine misses or invents there says "not set up" of a register that a title finds, or
+    shows the long text that a browse leaves out."""
+    lookup = "title_lookup:\n  field: name\n"
+    after = {f"{ord(end):x}": SIGNALS.replace(lookup, f"# Names are looked up.{end}{lookup}") for end in "\r\x85\u2028\u2029"}
+    quoted = SIGNALS.replace(lookup, 'summary: "Written as\ntitle_lookup: {field: name}\nand: read"\n')
+
+    async def scenario(client, asker):
+        monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
+        for number, (name, manifest) in enumerate({**after, "quoted": quoted}.items(), 11):
+            identity = f"00000000-0000-4000-8000-{number:012}"
+            manifest = manifest.replace(SIGNALLED, identity).replace("title: Signals", f"title: Signals {name}")
+            await collection(client, f"Knowledge Base/Records/Signals {name}/_collection.md", manifest, [{"edition": "a", "name": "Quay"}])
+            args = {"title": "Quay", "collection": identity}
+            assert (await python_query(client, args))["coverage"] == ("unavailable" if name == "quoted" else "complete"), name
+            assert await asker.agree(args) == "collection_shape", name
+            # A lookup in every collection reads this key before it reads the fields.
+            assert await asker.agree({"title": "Quay"}) == "collection_shape", name
+            # A query reads the declared fields from the same lines. The invented key is none of them.
+            assert await asker.agree({"collection": identity}) == (None if name == "quoted" else "collection_shape"), name
+
+        filed = FILED.replace("item_presentation:", "# The remarks are long.\u2028item_presentation:")
+        await collection(client, WORKS, filed, [{"vessel": "Dunlin", "note": "Tarred in May"}])
+        await written(vault_root)
+        await asyncio.to_thread(import_files, vault_root)
+        assert (await python_query(client, {"collection": CID}))["projection"]["omitted"] == ["note"]
+        assert await asker.agree({"collection": CID}) == "collection_shape"
+
+    ask(scenario)
+
+
 def test_an_aggregate_is_pythons_value_over_the_same_rows(ask, monkeypatch):
     """A sum in another order or a distinct list that is cut without a word is a wrong answer that looks right."""
     monkeypatch.setattr(query_data, "PROFILE_MAX_DISTINCT", 3)
@@ -600,7 +632,7 @@ def test_every_filter_and_sort_picks_the_rows_that_python_picks(ask):
         "vessel": ["avocet", "O", "\u00e9"],
         "built": ["1998-05-04", "2026"],
         "moored": ["2026-01-02T03:04:05Z", "2026-01-02"],
-        "tons": [12, "12.0", 1e16],
+        "tons": [12, "12.0", 1e16, "9.965896606445312e-05"],
         "crew": [3, "-3"],
         "afloat": [True, "true"],
         "rig": ["sloop"],

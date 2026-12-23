@@ -2052,7 +2052,7 @@ mod tests {
                 "access": {"file": "/v/Knowledge Base/_access.yaml", "harmless": null},
                 "approvals": "/v/Knowledge Base/_Approvals", "custody": false, "held_fs": true,
                 "append_only": ["Sources"],
-                "layer_roots": ["Knowledge Base/Records"],
+                "layer_roots": ["Knowledge Base/Records", "Knowledge Base/Masse"],
             },
             "store": {
                 "parser_version_key": "vault_store_parser_version", "parser_version": 17,
@@ -2183,6 +2183,8 @@ mod tests {
             "Knowledge Base/Notes/Skill.md",
             "Knowledge Base/Face-Deletion/a.md",
             "Knowledge Base/Records/Books/a.md",
+            // Catches a row's file shown as a page where its folder is spelled with other letters than in the settings.
+            "Knowledge Base/Ma\u{df}e/a.md",
             "evermatter://memory/181AED12-961A-4507-A291-5121428BC89E",
             "evermatter://memory/181aed12-961a-4507-a291-5121428bc89e#unit-1",
             "exomem://memory/181aed12-961a-4507-a291-5121428bc89e",
