@@ -259,7 +259,7 @@ def test_a_page_that_lists_no_voices_still_refuses_a_label_that_no_line_holds(va
     written = page.read_bytes()
 
     with pytest.raises(OpError) as refused:
-        _rename(vault, relative, {"Speaker Z": "Hugo"})
+        _rename(vault, relative, {"Speaker Z": "Mira"})
 
     assert refused.value.code == "SPEAKER_LABEL_UNKNOWN" and page.read_bytes() == written
     assert f"it carries {carried}" in str(refused.value)
