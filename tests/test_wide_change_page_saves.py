@@ -117,6 +117,8 @@ def test_a_page_save_lands_after_a_rename_that_rewrites_many_linking_pages(reque
 
     path = save(root)["path"]
 
+    # The store thread takes the save's own change on the turn after the commit, so it can come after the reply.
+    _until(lambda: at_log_end(root), seconds=10)
     assert path in resident(root).pages and f"{NOTES}/Tide centre.md" in resident(root).pages
     assert not vault_served.builds, "the save waited for a rebuild of the whole vault"
 
@@ -187,6 +189,25 @@ def test_a_change_to_most_of_the_vault_during_another_warms_build_reaches_the_co
         other.join(30)
 
     _until(lambda: at_log_end(root), seconds=10)
+
+
+def test_a_commit_whose_hook_fails_wakes_the_builder(served, monkeypatch):
+    """Defect that this guards: only a hook that declined a change asked for the builder. One that raised left the
+    corpus behind until the next hook, save or read. Here every hook raises, so none can take the change later."""
+    root, advance, raised = served.root, semantic_contract.advance_corpus_to_audit_point, []
+
+    def broken_hook(root, *, for_reader=False, named=()):
+        if runtime.on_store_thread(root):
+            raised.append(named)
+            raise sqlite3.OperationalError("database is locked")
+        return advance(root, for_reader=for_reader, named=named)
+
+    monkeypatch.setattr(semantic_contract, "advance_corpus_to_audit_point", broken_hook)
+    page = f"{NOTES}/Harbour bell.md"
+    commit(root, puts=(write.PagePut(page, note("Harbour bell", "It rings in fog.")),))
+
+    _until(lambda: at_log_end(root), seconds=10)
+    assert raised and page in resident(root).pages and not served.builds
 
 
 def test_a_builder_whose_advance_fails_builds(served, monkeypatch):
