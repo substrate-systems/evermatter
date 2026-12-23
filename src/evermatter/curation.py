@@ -7534,7 +7534,8 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
     if derived_by is not None:
         # The undo of a derived run is as large as the run: the person approves its summary.
         return {**run, "summary": derived_summary(sealed)}
-    steps, bindings = _shown_steps(root, sealed, set())
+    # An undo puts back the text that the steps which ran took out, so its own steps count as steps that ran.
+    steps, bindings = _shown_steps(root, sealed, {step["step_id"] for step in sealed["steps"]})
     return {**run, "plan": {**sealed, "steps": steps, "binding_manifest": bindings}}
 
 

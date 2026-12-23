@@ -491,7 +491,7 @@ def test_a_stored_step_on_a_readable_page_shows_until_the_page_changes(root_vaul
         assert not any(word in str(shown).lower() for word in TEXT)
 
 
-def test_the_undo_of_a_link_correction_shows_no_line_of_a_page_the_caller_cannot_see(root_vault: Path) -> None:
+def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(root_vault: Path) -> None:
     """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back."""
     with library_scope():
         moved = _write(root_vault, "Quay runbook", note_type="insight")
@@ -515,8 +515,9 @@ def test_the_undo_of_a_link_correction_shows_no_line_of_a_page_the_caller_cannot
         undo = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
     assert "zebra lantern" in str(whole["steps"])
     assert "zebra lantern" not in str([undo["steps"], undo["binding_manifest"]])
-    assert [step["kind"] for step in undo["steps"]] == ["unrepoint-links", "unmove"]
-    assert undo["steps"][1] == whole["steps"][1]
+    # The moved page is readable, but the owner can have opened it because the plan took a line out.
+    assert [(step["kind"], step["args"]) for step in undo["steps"]] == [
+        ("unrepoint-links", egress.UNAVAILABLE_REFERENCE), ("unmove", egress.UNAVAILABLE_REFERENCE)]
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])
