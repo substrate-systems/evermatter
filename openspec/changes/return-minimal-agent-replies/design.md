@@ -29,7 +29,7 @@ A pending derived update is the normal state after a commit, so it gives no noti
 
 ### One identifier per object
 
-A hit carries its path and its page `ref`, because `read_memory` takes either and `record_episode` takes only refs in `about`. It drops the `scope` label and a unit's `parent_ref`. Review refs, fingerprints and hashes that the next call does not take stay out of the default reply. A title is not an identity here.
+A hit carries its path and its page `ref`, because `read_memory` takes either and `record_episode` takes only refs in `about`. A page that waits for indexing can lack a proven `ref`; its hit carries the path alone, and `read_memory` opens it by that path. It drops the `scope` label and a unit's `parent_ref`. Review refs, fingerprints and hashes that the next call does not take stay out of the default reply. A title is not an identity here.
 
 ### Search has no `response_detail`
 

@@ -173,70 +173,58 @@ Recall SHALL release a waiting page to its word lanes when every active custody 
 - **WHEN** a waiting page has no row or no stored hash in the word index, its custody cannot be read, or the request has no retained view
 - **THEN** recall suppresses the page's persistent evidence
 
-### Requirement: A release covers only the word lanes and weakens no privacy rule
+#### Scenario: Body hydration loses its fence
 
-Only words, titles, substrings, lexical units, filters and catalogue browse SHALL use a release. Vector, image, graph and unit-vector evidence, exact references and redaction SHALL keep the complete pending footprint. A released page SHALL pass every admission check that a page with no custody passes, and SHALL reveal no path, count or reason to a caller who may not see it. While custody is active, the response SHALL stay marked as incomplete and out of shared caches.
+- **WHEN** a save invalidates body hydration and recall takes a second, path-only footprint
+- **THEN** a release uses only the after hashes of that second footprint
 
-#### Scenario: A private or replaced page waits
+### Requirement: A release covers only the word lanes
 
-- **WHEN** the word index holds the exact current text of a waiting page that the caller may not see, or of a Source that a correction replaced
-- **THEN** recall returns nothing for that page and reveals no path, count or reason
+Only words, titles, substrings, lexical units, filters, catalogue browse and the hydration of their hits SHALL use a release. Vector, image, graph and unit-vector evidence, exact references and redaction SHALL keep the complete pending footprint. The vector and image lanes SHALL leave out every waiting page before they take their best rows. While custody is active, the response SHALL stay marked as incomplete and out of shared caches.
 
 #### Scenario: Another index still holds the older text
 
 - **WHEN** a released page's vectors or graph edges come from an older text
 - **THEN** they give the page no rank, score or excerpt
 
+#### Scenario: A released page has a stale unit vector
+
+- **WHEN** a released page has a unit vector of an older text, and other pages have current unit vectors
+- **THEN** the unit lane still returns the units of the other pages
+
+#### Scenario: A word matches only in an inflected form
+
+- **WHEN** hybrid recall runs for an inflected form of a word that a released page holds
+- **THEN** the stemmed word lane returns the page
+
+#### Scenario: A released hit has no proven reference
+
+- **WHEN** recall returns a released page whose reference mapping is not proven
+- **THEN** the hit carries the page's path and no `ref`
+- **AND** a read by that path returns the page
+
+### Requirement: A release weakens no privacy rule
+
+A released page SHALL pass every admission check that a page with no custody passes, and SHALL reveal no path, count or reason to a caller who may not see it. Recall SHALL reuse a restricted caller's published verdict for a released page as it does for a page with no custody, and SHALL decide anew only the waiting pages that are not released.
+
+#### Scenario: A private or replaced page waits
+
+- **WHEN** the word index holds the exact current text of a waiting page that the caller may not see, or of a Source that a correction replaced
+- **THEN** recall returns nothing for that page and reveals no path, count or reason
+
+#### Scenario: A restricted caller searches again
+
+- **WHEN** a restricted caller runs a second search while many released pages wait and no row changed
+- **THEN** recall decides no released page again
+
 ### Requirement: The proof for waiting pages reads no page
 
-The proof SHALL read and parse no page body, and SHALL cost at most one indexed lookup for each waiting page in one request.
+The proof SHALL read and parse no page body, and SHALL cost at most one indexed lookup for each waiting page in one request. Its result SHALL NOT be reused in another request.
 
 #### Scenario: Tens of thousands of pages wait
 
 - **WHEN** 21,000 saved pages wait and a search runs
-- **THEN** one statement compares the hashes of the waiting pages, and only the files of candidate hits are opened
-
-### Requirement: The derived worker finishes the batches that it starts
-
-A worker pass SHALL claim new batches within its component allowance. It SHALL claim the components that its own completions made ready in the same pass beyond that allowance, while its dispatch window is open and no foreground write waits. The pass SHALL run one fan-out for each batch, unless a path changed.
-
-#### Scenario: A long queue does not repeat a fan-out
-
-- **WHEN** more batches wait than the fan-out result memory holds, and no file changes
-- **THEN** each batch's fan-out runs once
-
-#### Scenario: A foreground write waits
-
-- **WHEN** a foreground write waits while a pass completes the next components of its batches
-- **THEN** the pass gives way at the same points as before, and the components that are left stay claimable
-
-### Requirement: A worker pass checks the files of a batch once
-
-The pass SHALL read and hash a batch's files once. A later claim round or completion in the pass SHALL recheck the recorded file guards, and SHALL prove the batch again when a guard no longer holds. The exact claim comparison and the newer-custody rule SHALL stay in force for each completion.
-
-#### Scenario: No file changes during a pass
-
-- **WHEN** a pass completes several components of a batch and none of its files changes
-- **THEN** the pass hashes each file of the batch once
-
-#### Scenario: A file changes between the fan-out and a completion
-
-- **WHEN** a batch's file changes after its proof in the same pass
-- **THEN** the recorded guard fails, the batch is proven again, and no component is recorded complete for bytes that it did not index
-
-### Requirement: A batch hands its pages to the semantic queue once
-
-The hand-over of a batch's pages to the semantic queue SHALL run with its fan-out. An embeddings or claims component SHALL count a page with an open semantic receipt as pending without rebuilding a publication proof. It SHALL hand over again a page that has neither a receipt nor a proof.
-
-#### Scenario: A batch has more pages than the proof cache holds
-
-- **WHEN** a component asks for the state of a batch whose pages all have open semantic receipts
-- **THEN** it stays pending, and no page is read, parsed or cut again
-
-#### Scenario: A restart leaves only the embeddings component
-
-- **WHEN** the process restarts after a batch's other components completed and a page has neither a semantic receipt nor a publication proof
-- **THEN** the component hands the page to the semantic queue once and stays pending until the vectors are published
+- **THEN** the proof looks up the stored hash of each waiting page at most once, and only the files of candidate hits are opened
 
 ### Requirement: Optional reference projection preserves admitted material
 

@@ -14,20 +14,7 @@ The drain reads the store, so it never sees an eligible file that the store does
 
 **A backlog keeps the mark, a few failing pages do not.** A page whose encode fails is owed, and the cursor moves past it. If the encoder fails for much of the vault, the pass ends with most pages missing, so the mark must stay. One damaged page must not mark every answer for good. The limit is what one retry turn takes.
 
-**In file mode the job leaves out what the live queue owes.** Two builders exist for a reason. The live queue embeds a page after its save. The job covers the pages that have no receipt, such as a vault that was copied in, and moves a vault to another model without a gap in search. An initial build is due while no pointer is published and the serving sidecar misses pages, and a large import that is still indexing looks exactly like that.
-
-The job already copies each vector that the serving sidecar holds for the same text. The repeat happens in the other cases: the job reaches a page before the live queue does, and the live queue never reads the job's sidecar. So how much is computed twice depends on which side is faster.
-
-The job's pass has a `skip` argument, which store mode uses for the pages of its drain. In file mode it gets the pages that the live queue owes: an open semantic receipt, or an unfinished embeddings component of an active batch. The receipt exists before the page's bytes land, so a new save cannot slip between the two. The set is read once per written batch and again before the batch is encoded. This applies only when the serving sidecar holds the build's own vector space. A build for another model still encodes every page.
-
-- **Cutover.** It waits while the live queue owes more pages than one job batch, so recall stays marked and answers from both sidecars. The catch-up passes then copy the published vectors. The few pages that are still owed go into the new sidecar through the live queue, as every later save does.
-- **A page that the live queue cannot embed.** A receipt that waits for a changed input or policy is not owed. The job tries that page, as today, so it cannot hold the cutover.
-- **Alternatives.** Fill the serving sidecar in place, as store mode does: it saves the copy and the disk space, but file mode then needs a new coverage mark, a new meaning of the pointer, and new doctor and status rules. Let the live queue read the job's sidecar: two writers still race for each page. Stop the live queue during a build: a new save would wait for the whole build. Run the job only when the queue is empty: pages with no receipt would wait for the whole import.
-
 ## Risks
-
-- In file mode a queue that never falls below one job batch would delay the cutover. Recall then stays marked and still answers from both sidecars.
-- One batch in flight on each side can still compute the same text, when a page is saved again while the job encodes it.
 
 - The mark now also shows while the drain compares every page after a change of mode. Those pages were already withheld, so it reports what was true before.
 - In quiet mode the drain defers its work, and the job still embeds its files. The mark stays until the owner ends quiet mode.

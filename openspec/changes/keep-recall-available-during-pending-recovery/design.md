@@ -26,7 +26,7 @@ Keep the existing content hydration bound; overflow carries the footprint and no
 Use one partial covering index over active rows so retired history does not determine request cost.
 
 `PendingOverlay` distinguishes exact, degraded, and unavailable coverage.
-Its suppression methods use every custody path, except that the word lanes leave out released pages ("Release a waiting page that the word index holds exactly"); its page methods expose only proven current content.
+Its suppression methods use every custody path. A request can make one narrowed copy that leaves out released pages, for the word lanes only ("Release a waiting page that the word index holds exactly"). Its page methods expose only proven current content.
 Keep uncertain paths distinct from proven tombstones.
 After body hydration loses its fence, obtain one fresh footprint-only snapshot and serve degraded coverage.
 Do not cache degraded results or claim current complete coverage.
@@ -38,7 +38,7 @@ The metadata cost grows with active pending identities; content reads remain bou
 ### Apply one suppression contract to every consumer
 
 `find` accepts servable degraded coverage and reports it through the existing response envelope.
-`FreshnessSnapshot` removes every custody path that is not released before adding proven pending pages.
+`FreshnessSnapshot` removes every custody path before adding proven pending pages; `find` gives it the narrowed copy, and the vector and graph lanes subtract the full footprint again.
 Lexical, keyword, vector, graph, CLIP, browse, filter, and unit paths apply the same suppression before ranking and limits.
 Reference projection removes covered persistent mappings before adding proven mappings.
 Exact identifier resolution retains an explicit unavailable state when incomplete identity coverage prevents uniqueness proof.
@@ -57,69 +57,74 @@ Above the hydration limit the overlay carries no page, so search hides every wai
 - `derived_batch_paths.after_hash` is the hash of the bytes that a save intends to leave. The save writes it with its receipt, in the receipt transaction, before it changes the file.
 - `pages.content_hash` is the hash of the bytes that the word index parsed. `lexstore.write_page_rows` writes it in the transaction that also writes the page's word, title, substring and unit rows and its eligibility columns, all from one parse.
 
-A waiting path is **released** when every active custody row of the path has the same non-null `after_hash`, and the request's retained catalogue view holds that value as the path's `content_hash`. Existing hydration then compares the bytes on disk with the same view (`_resolve_page`), so a file that changed after the save is dropped too. The receipt, the index and the disk must agree before a hit leaves the server.
+A waiting path without a hydrated page is **released** when every active custody row of the path has the same non-null `after_hash`, and the request's retained catalogue view holds that value as the path's `content_hash`. Hydration then compares the bytes on disk with the same view, so a file that changed after the save is dropped too. The receipt, the index and the disk must agree before a hit leaves the server. A page that the overlay hydrated keeps the overlay's page.
 
 "Every active row" matters when a page has several waiting saves. The index can equal an older save, and an older save must not vouch for a newer one. A page that is saved again and again, such as a log page, therefore stays hidden while its saves differ, as today.
 
 **Missing proof.** The path stays suppressed as today when it is a deletion (null `after_hash`), has no index row, has a null or different `content_hash`, has saves with different hashes, or has unreadable custody, or when the request has no retained view. Nothing falls back to the time, size or generation of a file.
 
-**What a release covers.** Only the word lanes: words, titles, substrings, lexical units, filters and browse over the catalogue. The hash proves nothing about another store. Vector, image, graph and unit-vector evidence, exact references and redaction keep the full footprint. A released page can be found by its words before it can be found by its meaning.
+**Lost fence.** When body hydration loses its fence, `overlay()` takes a second, path-only snapshot. This happens below the limit too. The after hashes then come from that second snapshot, which reads them in the same transaction as its paths. The hashes of the first snapshot are not used, because a save can lie between the two.
+
+**One narrowed copy.** `find` keeps the full overlay and makes one copy whose paths leave out the released pages. A consumer gets one of the two. The full overlay is the default: a consumer that asks `pending_recall.overlay()` itself never sees a release.
+
+| Consumer | Footprint | Reason and effect |
+| --- | --- | --- |
+| Word lanes: keyword, titles, substrings, BM25, also inside hybrid | narrowed | One transaction wrote their rows and the hash. `find_candidates.py` passes one suppression to vectors, images and BM25 today; BM25 gets its own. |
+| Hydration of a hit (`_resolve_page`, the keyword reader), temporal order, parent hints | narrowed | The full overlay answers "covered, no page" and drops the hit. With the narrowed copy the page is read from disk and compared with the view. |
+| Lexical units, filters and browse over the catalogue | narrowed | Same transaction. |
+| The caller's published verdicts | narrowed | Only pages that are not released are decided again (see Privacy). |
+| Page vectors and unit vectors | full | Their rows can hold an older text. The lanes subtract the full footprint from the paths that they may search, before they take the best rows. One stale unit otherwise empties the unit lane, and old vectors take places. |
+| Image vectors | full | As above. |
+| Graph: seeds, edges, link counts and provenance | full | An edge can come from an older text. A released page neither starts nor receives graph evidence. |
+| Score maps, chunk text and excerpts that come from vectors | full | They describe the vector row and not the page. |
+| Exact references, and the `ref` on a hit | full | See "A hit without a `ref`". |
+| Redaction, citation projection and status | full | They ask for the overlay themselves. |
+| The notice, and the choice to cache the reply | full | The page can still be missing from meaning search. |
+
+In hybrid search a released page gets its rank from the word lanes alone. It can be found by its words before it can be found by its meaning.
+
+**A hit without a `ref`.** The reference index can still hold the page's old identity, so the reference projection gives a waiting page no `ref`. A released hit therefore carries its path and no `ref`. The path is the handle: a read by path opens the page. Taking the `ref` from the page itself would not help. It proves no uniqueness, and a lookup by `ref` answers "temporarily unavailable" for every page while more pages wait than one hydration holds, which this delivery does not change. Until then the agent can read and quote the page, but it cannot name it where only a `ref` is accepted.
 
 **Order.** The request reads custody first and opens the view second. A save that lands between the two is not in the footprint. The view then holds either the older text, which the comparison with the disk drops, or the new text, which is current.
 
 **Privacy.** A release removes one reason to hide a page and grants nothing. A released page passes the same admission as a page that does not wait: recall eligibility, excluded folders, silence of replaced Sources, published verdicts, the caller's policy and the terminal check. A caller who may not see the page learns no path, count or reason. Public status keeps its content-free form.
 
-**Cost.** `snapshot_pending_visibility` already reads `after_hash` of every active row and drops it on overflow; it now returns it. The comparison is one statement on the view's connection, with one primary-key lookup per waiting path. For 21,000 waiting pages that is 21,000 lookups and one packed parameter of about 4 MB, and no file is read or parsed. The result is kept for one pair of custody generation and catalogue generation. While indexing runs, both move often, so the design assumes that each search pays the comparison. The existing footprint read has the same order of cost.
+For a restricted caller, the catalogue keeps a verdict for each exact row, and a page that waits is decided again at every search because its row can be old. A released page has an exact row, so its verdict is kept like that of any other page. Without this, each search of a restricted caller would open every released page.
 
-**Disclosure.** While custody is active the reply stays marked as incomplete and stays out of the shared cache, as today, because the page can still be missing from meaning search.
+**Cost.** `snapshot_pending_visibility` already reads `after_hash` of every active row and drops it on overflow; it now returns it. The stored hashes come from `CatalogView.capture_page_hashes`, which exists: primary-key lookups in batches, on the view's connection, kept for the request. No file is read or parsed. By estimate, 21,000 waiting pages cost 21,000 lookups in each search, about as much as the existing read of the footprint. Task 5.5 measures it. If the wide rows make it slow, one statement reads only the path and the hash.
 
-This reuses the footprint read, the retained view and the hydration comparison. Alternatives:
+Nothing keeps the result between requests. A row can change while the stored checkpoint stands still, so only `_snapshot_generation` would be a safe key, and that key changes with almost every write of an import.
+
+**Disclosure.** While custody is active the reply stays marked as incomplete and stays out of the shared cache, as today.
+
+Alternatives:
 
 - Raise the hydration limit: each request reads and parses every waiting body.
 - Hydrate the first pages up to the limit: the rest stay hidden.
 - Ask `holds_content_identities` per request: it reads and parses each file.
 - Retire custody when the word index is exact: references, purges and vectors would lose the custody that hides their old rows.
-- Hash each waiting file per request: 21,000 file reads for one search.
+- Hash each waiting file per request: one file read for each waiting page.
 - Drop suppression and trust the terminal check: rows of old text take result places, and enter counts and filters, before the check drops them.
 - Compare modification times: a copy or a restore can keep the time and change the text.
+- Give each consumer its own flag: more places to forget one. Two overlays leave the code of the word lanes as it is.
 
-**Limit of this decision.** It shows what the word index holds and does not make the word index faster. A page with no row yet stays hidden, correctly. "Keep the catch-up going during an import" says when a row can be late.
+**Limit of this decision.** It shows what the word index holds and does not make the word index faster. A page with no row yet stays hidden, correctly.
 
-### Keep the catch-up going during an import
+### When a filed page gets its row
 
-The word index has two states that move apart. Its **rows** change with each bounded write. Its **stored checkpoint** says up to which saved change the rows are complete. The repair worker moves the checkpoint with a catch-up, which replays the missing pages in steps. When a catch-up can record nothing, the worker builds the whole catalogue again.
+The word index has two states that move apart. Its **rows** change with each bounded write. Its **stored checkpoint** says up to which saved change the rows are complete. The repair worker moves the checkpoint with a catch-up, and builds the whole catalogue again when a catch-up can record nothing.
 
-**What starts the whole build.** `_run` in `lexstore.py` runs `rebuild_atomic` when a lag-only catch-up declines. During an import, two of its refusals are wrong:
+A request reads the rows of its view, whatever the stored checkpoint says. During a whole build the old catalogue keeps serving and keeps taking rows. Filing writes the row of each page itself: `adoption_run._file_survivors` calls `record_payload_commit` after each batch, and that call waits for the write barrier for up to 30 seconds. So a filed page is found during the build, and a test proves it.
 
-1. *Outpaced* (`_stamp_outpaced_round`). A catch-up may take the steps that its first lag needs plus two. At the end it looks for a round whose target it can record. A page from an earlier step counts as proven only while nothing has touched it **until now**. An import rewrites the shared index and log pages in some batches and leaves them alone in others. So a round skips the shared page, because it is settled, and the import then rewrites it during the last step. The page was exact at the round's target, but the check no longer sees that. The older rounds fail as well, because later steps added rows for pages that did not exist at their targets. Nothing is recorded, although every round was complete.
-2. *Not current* (`_caught_up_without_rebuild`). A page is saved after the catch-up and before the proof, so the proof fails. A watcher batch then covers the page before the worker reads the lag again. The lag is empty, and the worker concludes that the catalogue is wrong.
+**When filing misses the barrier.** Three later steps write the row, and none of them has a bound of minutes while a whole build runs:
 
-`tests/test_catch_up_during_import.py` shows both on generated pages. They are the shapes that the code allows. A closed log token names the refusal but not the page or the round, so it is an inference that these shapes stop the checkpoint in a real import.
+1. `retry_payload_commits` runs at the next duplicate lookup in the same process. The next batch of the import makes one. After the last batch nothing makes one until a person saves again.
+2. The page is queued for the repair worker, which is busy until the build ends.
+3. The derived worker writes the row when it reaches the page's batch, which is at the end of a long queue.
 
-**What search serves meanwhile.** The build works on a copy, and the old catalogue keeps serving and keeps taking rows. Three writers add rows without the worker: a save, a watcher batch, and filing itself. `adoption_run._file_survivors` calls `record_payload_commit` directly after each batch, and that call waits for the write barrier for up to 30 seconds. A request reads the rows of its view, whatever the stored checkpoint says. So a filed page is found during the build, and the test proves it. Two kinds of page wait for the end of the build:
+So the last batch of an import has a gap. It is rare by estimate, because a build holds the barrier only while it replays and publishes. **Repair:** each pass of the derived worker calls `retry_payload_commits` once, before it takes the vault boundary. The call returns at once when nothing is owed. The worker runs in the process that filed, and it keeps passing while batches wait. After a restart the list of owed pages is gone, and the catch-up at the start covers them.
 
-- a page whose writer missed the barrier. An ordinary save waits only 50 ms and then hands the page to the worker, which is busy. The shared pages of an import and a person's own edits are in this group;
-- a filed page whose writer missed the 30 seconds and that no later import call retries.
-
-The build can also end with nothing. It may replay at most 32 pages while it holds the barrier and tries three times, so an import that files larger batches can make it decline with `delta_unavailable`.
-
-**Decision.** Repair the two refusals:
-
-- A round records which pages were settled when its target was read. Those pages count as proven for that target, also when they change later. The registry names the later change after the target, so the next catch-up replays it.
-- When the proof fails and nothing lags, the worker compares the registry's checkpoints with those from before the proof. If they moved, a save explains the failure, and the worker asks for the proof once more. If they did not move, or the second proof fails, the whole build runs as today.
-- The finish line of an outpaced catch-up names, as a closed token, why the scope stayed frozen, with the number of pages and steps.
-
-**What the whole build protects, and keeps.** It is the only way out when a scope can never record a checkpoint, for example because one page changes during each step, and when the catalogue itself is in doubt: another schema, identity or process instance, an incomplete history, a changed source, a failed store, or a failed proof that no save explains. None of these causes changes. A round still records nothing when a page changed between its step and the target; a test fails when that rule is loosened.
-
-**Comparison.**
-
-| Way | Effect on the five minutes | Cost |
-| --- | --- | --- |
-| Serve the old catalogue plus the new rows during the build | This gives the five minutes for filed text, together with the release of waiting pages. It is today's behaviour for every writer that gets the barrier. | No build. Two guard tests keep it. |
-| Keep the catch-up incremental (chosen repair) | It does not make filed text searchable by itself. It bounds the wait of the pages that missed the barrier, and it ends builds that read every page of the vault while the import runs. | A small change in one file. One more set of paths for each round, and at most one more proof. |
-| Import in batches that never pass the trigger | None that can be promised. The trigger is the time of a rewrite, not the number of pages, and any other writer can cause it. | Slower filing, or index and log pages that stay old until the import ends. |
-
-Also considered: let the running build replay the pages that missed the barrier. It would cover the remaining causes too, but it adds a second replay path inside the build. Take it only if the rehearsal shows such a page waiting longer than five minutes.
+Alternatives: let filing wait longer, which holds the import call open and still has an end; let the running build replay the owed pages, which adds a second replay path inside the build.
 
 **What rests on proof and what on estimate.**
 
@@ -127,12 +132,10 @@ Also considered: let the running build replay the pages that missed the barrier.
 | --- | --- |
 | A page that does not wait is found while the whole build runs | Test, passes today |
 | A waiting page with an exact row is found, also while the checkpoint stands still | Tests that fail until group 5 is built |
-| The two import shapes start no whole build | Tests that fail until group 8 is built. A temporary patch made them pass and kept the guards of the same file |
-| These two shapes are the ones that stop the checkpoint in a real import | Inference. The closed token of 8.3 shows it |
-| Filing gets the barrier within its 30 seconds on a loaded cell | Estimate. The rehearsal reads how many hidden pages have no row |
+| Filing gets the barrier within its 30 seconds on a loaded cell, or a worker pass writes the row soon after | Estimate. The rehearsal's census counts the late rows |
 | Each filed text file is found within five minutes among 21,000 files | Estimate until the rehearsal passes |
-| The checkpoint never stands still for more than five minutes while files are filed | Estimate until the rehearsal passes |
-| No restart, and pages without vectors become fewer | Estimate until the rehearsal passes |
+| No restart, and pages without usable vectors become fewer | Estimate until the rehearsal passes |
+| The comparison is cheap enough for each search | Estimate until task 5.5 |
 
 **Not known.** No existing record shows how many pages were waiting when a search missed a filed page. That more than 512 waited is therefore an inference from the code, and the limit may not be the only cause. The rehearsal records the number with each late sample.
 
@@ -233,32 +236,11 @@ Recover previously proven committed stranded batches through receipt-scoped curr
 Leave unproven mixed crash state under transactional reconciliation.
 Replay exact deletions through the existing removal owner, including ordinary tombstone-only component work.
 Cover mixed present-file and tombstone batches through that same component owner.
-Preserve the worker's foreground priority, and its component allowance for new batches.
+Preserve the worker's current component allowance and foreground priority.
 
 Retire completed live custody through bounded targeted snapshots from publication callbacks and the existing worker.
 This handles restart between component completion and its retirement callback, including overflow without hydrated batches.
 Completed batches with live custody remain eligible even when no component has another scheduled callback.
-
-### Finish a started batch in its pass, and check its files once
-
-One fan-out writes all indexes of a batch, and the batch's components then complete one by one. Three habits repeat work while a long queue waits:
-
-1. A pass claims a fixed number of components, oldest first. With many waiting batches it claims the first component of that many batches, and no allowance is left for their next components. Those sort behind every other batch. When their turn comes, the fan-out's remembered result (`_DERIVED_FANOUT_MEMO`, bounded by count and age) is gone, and the whole fan-out runs again.
-2. The files of a batch are hashed at the proof of each claim round and again at each component's completion.
-3. Each component hands the batch's pages to the semantic queue again and asks whether their vectors are published. When the bounded proof cache has lost a page, that question reads, parses and cuts the page again.
-
-The checks exist for two reasons. A file can change between the fan-out and the completion, and after a restart any component can be the first one to run. Both reasons stay covered:
-
-- A pass still claims new batches within its allowance. The next components of a batch that this pass proved do not count against it. They need no new fan-out, so the pass completes them while its dispatch window is open. What is left is released as today.
-- The pass keeps the observation of each proven batch, with its file guards. A later claim round or completion rechecks the guards, which compare the file's recorded identity without reading it. A guard that no longer matches falls back to the full proof. The claim comparison, the generation check and the newer-custody rule stay as they are.
-- The hand-over to the semantic queue runs with the fan-out. An embeddings or claims component first asks the durable queue: a page with an open receipt is not published, and no proof is rebuilt for it. A page with neither a receipt nor a proof is handed over again, which covers a restart.
-
-Alternatives:
-
-- Order claims by batch: a new save waits until every older batch has finished all of its components.
-- Enlarge the memo: memory grows with the queue, and a restart still loses it.
-- Drop the check at completion: an edit after the fan-out would be recorded as indexed.
-- Complete all components in one transaction: a slow optional component would hold back the word index.
 
 ### Preserve failures that represent unknown authority
 
@@ -271,8 +253,7 @@ The former protects data and authorization; the latter avoids making unrelated r
 
 - Large active footprints use memory and metadata time. Check their query plan against substantial retired history and measure active backlog cost.
 - A wrong release would show an outdated page. Three equal hashes are required, and the tests in `tests/test_pending_catalogue_current.py` cover an older text, a deletion, a move, two waiting saves, a later edit, a private page and a replaced Source.
-- A wrong stamp would hide an old row behind a current checkpoint. Only pages that were settled when the target was read are added to the proof, and a guard test fails when any applied page is accepted.
-- Two footprints can be confused. The full one is the default, and only the word lanes ask for the smaller one.
+- Two footprints can be confused. The full one is the default, the table above names each consumer, and one test for each group of consumers holds an older text in the other index.
 - An omitted pending page reduces answer completeness. Disclose the omission and keep partial answers out of shared caches.
 - Missing reference identity can hide a duplicate. Preserve typed unavailability for exact identifier operations that need a uniqueness proof.
 - Automatic replay can disturb retry order. Preserve backoff, fair bounded selection, exact claims, and existing fan-out ownership.
@@ -281,18 +262,46 @@ The former protects data and authorization; the latter avoids making unrelated r
 
 ## Build parts
 
-Six parts can be built side by side. No two parts change the same product file. The sizes are estimates of changed lines, code and tests.
+This delivery has three parts. They can be built side by side, because no two of them change the same product file. The sizes are estimates of changed lines.
 
 | Part | Tasks | Files | Code | Tests |
 | --- | --- | --- | --- | --- |
-| 1. Release waiting pages | 5.2 to 5.5 | `pending_recall.py`, `find.py` | 200 | 250 |
-| 2. Catch-up | group 8 | `lexstore.py` | 60 | 60 |
-| 3. One check for each batch | 5.1 and group 6 | `derived_receipts.py`, `derived_drain.py`, `index_sync.py` | 250 | 300 |
-| 4. Vectors in file mode | `embed-a-store-mode-vault-once` group 2 | `recall_migration.py`, `deferred_index.py` | 120 | 200 |
-| 5. Notice text | `return-minimal-agent-replies` 1.6 | `commands.py` | 5 | 20 |
-| 6. Rehearsal | `scale-agent-led-imports` 5.3 | `infra/cloud-rehearsal`, `cloud-rehearsal.yml` | 450 | 350 |
+| Release waiting pages | group 5 | `derived_receipts.py`, `pending_recall.py`, `find.py`, `find_candidates.py`, `derived_drain.py` | 240 | 420 |
+| Notice text | `return-minimal-agent-replies` 1.6 | `commands.py` | 5 | 20 |
+| Rehearsal | `scale-agent-led-imports` 5.3 | `infra/cloud-rehearsal`, `cloud-rehearsal.yml` | 480 | 380 |
 
-Together this is about 1,100 lines of code and 1,200 lines of tests. Part 1 reads the hashes that part 3 returns, so both first agree on the field: `PendingVisibilitySnapshot.after_hashes`, a mapping from path to hash, or to null when the active rows differ. Part 1 puts its statement in `pending_recall.py`, over the retained view, and leaves `lexstore.py` to part 2. The full rehearsal run (5.4 of `scale-agent-led-imports`) needs all six.
+Together this is about 730 lines of code and 820 lines of tests. The first slice of the release is 5.1 and 5.2: they turn the three failing tests green. The full rehearsal run (5.4 of `scale-agent-led-imports`) needs all three parts.
+
+## Later parts
+
+These parts are postponed and not cancelled. This delivery changes nothing that they describe, so they have tasks (group 7) and no requirement yet. Each starts when its condition holds.
+
+### Keep the catch-up going during an import
+
+**Starts when** the rehearsal's census finds a filed text page whose row is late. It is then built before the release.
+
+A whole build starts when a lag-only catch-up declines. During an import, two of its refusals are wrong:
+
+1. *Outpaced* (`_stamp_outpaced_round`). A page from an earlier step counts as proven only while nothing has touched it **until now**. An import rewrites the shared index and log pages in some batches and leaves them alone in others. A round skips the shared page, because it is settled, and the import then rewrites it during the last step. The page was exact at the round's target, but the check no longer sees that. The older rounds fail as well, because later steps added rows for pages that did not exist at their targets.
+2. *Not current* (`_caught_up_without_rebuild`). A page is saved after the catch-up and before the proof, so the proof fails. A watcher batch then covers the page before the worker reads the lag again. The lag is empty, and the worker concludes that the catalogue is wrong.
+
+The repair keeps, with each round, the pages that were settled when its target was read, and counts them as proven for that target. When the proof fails and nothing lags, the worker asks once more if the registry's checkpoints moved meanwhile. The whole build stays for every other cause. `tests/test_catch_up_during_import.py` holds the guards that this repair must keep. That these two shapes stop the checkpoint in a real import is an inference: a closed log token names the refusal but not its cause.
+
+### Finish a started batch in its pass, and check its files once
+
+**Starts when** the number of pages without usable vectors does not fall in the rehearsal. It is then built before the release, because a page with active custody counts as not covered.
+
+One fan-out writes all indexes of a batch, and the batch's components then complete one by one. Three habits repeat work while a long queue waits:
+
+1. A pass claims a fixed number of components, oldest first. With many waiting batches it claims the first component of that many batches, and their next components sort behind every other batch. When their turn comes, the fan-out's remembered result (`_DERIVED_FANOUT_MEMO`) is gone, and the whole fan-out runs again.
+2. The files of a batch are hashed at the proof of each claim round and again at each component's completion.
+3. Each component hands the batch's pages to the semantic queue again and asks whether their vectors are published. When the bounded proof cache has lost a page, that question reads, parses and cuts the page again.
+
+The checks have two reasons: a file can change between the fan-out and the completion, and after a restart any component can run first. The repair keeps both. The pass completes the next components of its own batches beyond its allowance while its window is open. It keeps the file guards of a proven batch and rechecks them without reading the file. The hand-over to the semantic queue runs with the fan-out, and an open receipt there answers "not published" without a new proof. Rejected: ordering claims by batch (a new save waits for all older ones), a larger memory (a restart still loses it), and no check at completion (an edit would be recorded as indexed).
+
+### Reuse computed vectors while a file-mode vault embeds again
+
+**Starts with** a new design in which the live queue copies vectors from the sidecar that the rebuild fills. While a file-mode vault embeds again, a page can be computed twice: once for the serving sidecar and once for the building one.
 
 ## Migration Plan
 

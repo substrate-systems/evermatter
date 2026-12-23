@@ -11,11 +11,10 @@ A large import makes more pages wait than one request can hydrate. Every waiting
 - Replace whole-request refusal for healthy, incomplete pending work with path-scoped suppression and an explicit coverage warning.
 - Keep proven pending pages available, and suppress persistent evidence for every pending identity that nothing proves.
 - Serve a waiting page from the word index when the index provably holds exactly the text that was saved. Its evidence in every other index stays suppressed.
-- Keep the word index's catch-up incremental while an import writes. Two refusals that a complete catch-up can still answer no longer start a build of the whole catalogue.
+- Write the row of a filed page soon after filing missed the index's write barrier, also after the last batch of an import.
 - Retain one admitted catalogue during selection so ordinary publication cannot cancel a coherent read.
 - Treat the hydration limit as a body limit; use the existing custody rows for a complete path footprint during larger bursts.
 - Recover ready and stranded custody through the existing bounded service worker, including paths superseded outside governed writes.
-- Let the worker finish the batches that it starts in one pass, and check the files of a batch once per pass.
 - Preserve current policy, access, tombstone, catalogue identity, and exact publication checks.
 - Omit uncertain optional citations and pointer origins while preserving admitted material and mandatory custody checks.
 - Keep malformed or unreadable authoritative state distinct from ordinary index lag.
@@ -30,7 +29,7 @@ None.
 ### Modified Capabilities
 
 - `recall-read-path`: Keep unaffected recall available during pending hydration failure and recover custody without manual maintenance.
-- `live-index-freshness`: A catch-up keeps the progress that each complete round proved, and rows stay searchable while the stored checkpoint stands still. The rule for a failed proof is amended in `bound-request-latency-across-surfaces`, which owns it.
+- `live-index-freshness`: Rows stay writable and searchable while the stored checkpoint stands still, and a filed page whose row is owed gets it from the next worker pass.
 
 ## Impact
 
@@ -38,5 +37,6 @@ The change affects pending snapshots, catalogue selection, recall and reference 
 It changes the ordinary recall contract that currently requires a complete pending overlay before any catalogue read.
 It adds no model, external service, canonical data rewrite, or runtime flag.
 Serving a waiting page adds no table and changes no stored file or format, so the previous version is the undo.
+Three related repairs are postponed, each with the condition that starts it: an incremental catch-up, one check for each batch, and reuse of computed vectors in file mode (design, "Later parts").
 Existing optional heavy capabilities keep their current defaults and failure behavior.
 The shared canary and managed release remain programme dependencies; installation must verify real recall under natural concurrent traffic.

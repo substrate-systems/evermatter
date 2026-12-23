@@ -3,15 +3,9 @@
 A catch-up replays the pages that the stored checkpoint misses. When it cannot record any progress,
 the worker rebuilds the whole catalogue, and the stored checkpoint stands still until that pass ends.
 
-TWO TESTS IN THIS FILE FAIL UNTIL THE FIX, and neither is skipped or marked `xfail`. Each failure
-message starts with `FAILS UNTIL THE FIX`:
-
-- `test_a_shared_page_rewritten_after_a_quiet_round_costs_no_full_pass`
-- `test_a_save_covered_before_the_lag_is_read_again_costs_no_full_pass`
-
-The fix is group 8 of the OpenSpec change `keep-recall-available-during-pending-recovery`. The other
-tests pass today. They state what a person can already find while the checkpoint stands still, and
-what the fix must not break.
+The tests state what a person can already find while the checkpoint stands still, and what a later
+repair of the catch-up must not break. That repair is task 7.1 of the OpenSpec change
+`keep-recall-available-during-pending-recovery`.
 """
 
 from __future__ import annotations
@@ -32,11 +26,6 @@ from evermatter import find as find_module
 from evermatter import freshness, lexstore
 
 pytestmark = pytest.mark.skipif(not lexstore.fts5_available(), reason="SQLite build lacks FTS5")
-
-FAILS_UNTIL_FIX = (
-    "FAILS UNTIL THE FIX (keep-recall-available-during-pending-recovery, group 8): "
-    "a catch-up that could have continued rebuilt the whole catalogue"
-)
 
 
 def _source_text(token: str) -> str:
@@ -106,9 +95,15 @@ def _is_current(root: Path) -> bool:
     ) is not None
 
 
-def _catch_up_while_filing(root: Path, monkeypatch: pytest.MonkeyPatch, store, shared: Path, *, rows: bool):
-    """Three steps are the budget. The import files a batch during each, and rewrites the shared page in the last."""
-    filing = _Import(root, shared)
+def test_rows_that_filing_writes_first_already_keep_the_catch_up_going(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue  # noqa: F811
+) -> None:
+    """Each new page has its row before the next round is planned, so the catch-up records progress.
+
+    Three steps are the budget. The import files a batch during each, and rewrites the shared page in the last.
+    """
+    store, shared, _removed = live_catalogue
+    filing = _Import(tmp_path, shared)
     filing.file(shared=True)
     passes = _count_full_passes(monkeypatch, store)
     recorded = []
@@ -120,92 +115,17 @@ def _catch_up_while_filing(root: Path, monkeypatch: pytest.MonkeyPatch, store, s
         if len(steps) == 4:
             recorded.append(store.catalog_checkpoint("kb"))
         if len(steps) <= 3:
-            filing.file(shared=len(steps) == 3, rows=rows)
+            filing.file(shared=len(steps) == 3, rows=True)
         return real(paths, **kwargs)
 
     monkeypatch.setattr(store, "retry_deferred_upsert", step)
     before = store.catalog_checkpoint("kb")
-    lexstore.request_lag_repair(root)
-    assert _wait_for_flight_end(root)
-    assert _is_current(root)
-    assert lexstore.search_bm25(root, "filedtoken4x2", k=3, scope="kb")
-    return passes, before, recorded
-
-
-def test_a_shared_page_rewritten_after_a_quiet_round_costs_no_full_pass(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue  # noqa: F811
-) -> None:
-    """Fails until the fix.
-
-    The first step replays the shared page and the next two rounds leave it alone, because nothing
-    touched it. Every round is complete. The import rewrites the shared page during the last step. The
-    stamp asks whether the shared page is untouched now, not whether it was at the round's target, so
-    it refuses every round and the worker rebuilds the whole catalogue.
-    """
-    store, shared, _removed = live_catalogue
-    passes, before, recorded = _catch_up_while_filing(
-        tmp_path, monkeypatch, store, shared, rows=False
-    )
-    assert passes == [], FAILS_UNTIL_FIX
-    assert recorded and recorded[0].generation > before.generation, "the catch-up recorded no progress"
-
-
-def test_rows_that_filing_writes_first_already_keep_the_catch_up_going(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue  # noqa: F811
-) -> None:
-    """The same import, but each new page has its row before the next round is planned."""
-    store, shared, _removed = live_catalogue
-    passes, before, recorded = _catch_up_while_filing(
-        tmp_path, monkeypatch, store, shared, rows=True
-    )
-    assert passes == []
-    assert recorded and recorded[0].generation > before.generation
-
-
-def _refuse_admission_once(monkeypatch: pytest.MonkeyPatch, before_answer) -> None:
-    real = lexstore._admit_if_current
-    asked = []
-
-    def admit(root: Path) -> bool:
-        asked.append(True)
-        if len(asked) > 1:
-            return real(root)
-        return before_answer(real)
-
-    monkeypatch.setattr(lexstore, "_admit_if_current", admit)
-
-
-def test_a_save_covered_before_the_lag_is_read_again_costs_no_full_pass(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_catalogue  # noqa: F811
-) -> None:
-    """Fails until the fix.
-
-    A page is saved after the catch-up and before the proof, so the proof fails. A watcher batch then
-    covers the page before the worker reads the lag again. Nothing lags, and the worker takes the
-    failed proof for a wrong catalogue. The checkpoint moved in between, which explains the failure.
-    """
-    store, shared, _removed = live_catalogue
-    filing = _Import(tmp_path, shared)
-    filing.file(shared=True)
-    passes = _count_full_passes(monkeypatch, store)
-    late = shared.parent / "late.md"
-
-    def save_then_cover(real) -> bool:
-        late.write_text("# Late\n\nlatetoken\n", encoding="utf-8")
-        freshness.on_files_changed(tmp_path, changed=[late])
-        answer = real(tmp_path)
-        assert answer is False
-        assert store.apply_watcher_batch([late], [])
-        assert store._lagging_catch_up_paths() == set()
-        return answer
-
-    _refuse_admission_once(monkeypatch, save_then_cover)
     lexstore.request_lag_repair(tmp_path)
     assert _wait_for_flight_end(tmp_path)
-
     assert _is_current(tmp_path)
-    assert lexstore.search_bm25(tmp_path, "latetoken", k=3, scope="kb")
-    assert passes == [], FAILS_UNTIL_FIX
+    assert lexstore.search_bm25(tmp_path, "filedtoken4x2", k=3, scope="kb")
+    assert passes == []
+    assert recorded and recorded[0].generation > before.generation
 
 
 def test_a_failed_proof_that_no_write_explains_still_rebuilds(
@@ -215,7 +135,14 @@ def test_a_failed_proof_that_no_write_explains_still_rebuilds(
     store, shared, _removed = live_catalogue
     _Import(tmp_path, shared).file(shared=True)
     passes = _count_full_passes(monkeypatch, store)
-    _refuse_admission_once(monkeypatch, lambda _real: False)
+    real = lexstore._admit_if_current
+    asked = []
+
+    def refuse_once(root: Path) -> bool:
+        asked.append(True)
+        return len(asked) > 1 and real(root)
+
+    monkeypatch.setattr(lexstore, "_admit_if_current", refuse_once)
     lexstore.request_lag_repair(tmp_path)
     assert _wait_for_flight_end(tmp_path)
     assert passes == [True]

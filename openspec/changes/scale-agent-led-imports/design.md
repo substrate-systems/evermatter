@@ -110,38 +110,41 @@ The Sources index and the log therefore lag the Sources by up to one call while 
 
 The rehearsal required empty index queues one hour after each folder. That rule says nothing about a person who searches meanwhile, and a queue length counts work that arrived as well as work that is left: the semantic queue fills only as the derived worker reaches a page. So the run now measures what the person gets.
 
-**Order.** File the first folder, then the second, then observe the cell for two hours. The two hours replace the two one-hour waits, so the job, its runner and its deadline stay. Before each discard the run waits until the folder's samples are settled, at most five minutes, because the discard and the next upload stop the cell on purpose.
+**Order.** File the first folder, then the second, then observe the cell for two hours. The two hours replace the two one-hour waits, so the job, its runner and its deadline stay. Each folder has a **settle point**, 300 seconds after its last `file` call ended. At that point every text page of the folder was filed at least 300 seconds ago. The run waits for it before the discard, because the discard and the next upload stop the cell on purpose.
 
 **Pass rule.** All of these hold:
 
-1. **Words.** 50 text files are sampled by the fixture's seed, spread over all pages of both folders. The fixture writes one word into each that no other file holds. A file's clock starts at the end of the `file` call after which the run object lists it as filed. A search for its word returns its Source page within 300 seconds.
-2. **No restart.** The cell's container has restart count 0 in each pod that served, and no termination reason. The pods that an upload or a discard replaces on purpose are listed apart.
-3. **Meaning.** The number of eligible pages with no current vectors is lower after the second hour than after the first, or 0 at both. The clock starts at the last `file` call. The report states the projected finish: the pages left after the second hour, divided by the pages gained in it.
+1. **Census.** At each folder's settle point, every text page that the run filed from the folder has a row in the word index with the exact hash of the page. None of them is hidden: it has no active custody, or the release rule of `keep-recall-available-during-pending-recovery` releases it. A page that the census cannot read counts as late.
+2. **Words, end to end.** 50 text files are sampled by the fixture's seed, spread over all pages of both folders. The fixture writes one word into each that no other file holds. A file's clock starts at the end of the `file` call after which the run object lists it as filed. A search for its word returns its Source page within 300 seconds.
+3. **Recall of the marked file.** The existing `recall` criterion stays, after the settle point: a search for the marked file's own phrase returns its Source page. The run then opens that hit by its path, because a hit that still waits can have no `ref`.
+4. **No restart.** The cell's container has restart count 0 in each pod that served, and no termination reason. The pods that an upload or a discard replaces on purpose are listed apart.
+5. **Meaning.** The number of eligible pages that meaning search does not cover is lower after the second hour than after the first, or 0 at both. A page is covered when its vectors are current and it has no active custody, because search hides the vectors of a waiting page. The clock starts at the last `file` call. The report states the projected finish: the pages left after the second hour, divided by the pages gained in it.
 
-4. **Index progress.** While files are filed, the stored checkpoint of the word index never stays the same for more than 300 seconds in a row of readiness samples that all report a lag. The first sample of the row starts the clock, so quiet time before the lag does not count.
+The census prevents a release in which 50 samples are found while other pages are not. It can judge every page, because it reads two stored hashes and no search. The samples prove the same promise through the tool that an agent uses.
 
-Rule 4 prevents a release in which most samples are found but a page that missed the index's write barrier waits for a whole-catalogue pass. When it fires wrongly, because every page was found in time, the cost is one more hosted run and the time to read its log; the maintainer pays it. `keep-recall-available-during-pending-recovery` ("Keep the catch-up going during an import") is the repair that this rule tests.
+**When a rule fails.** The report says of each late page whether it was hidden or had no exact row. A hidden page with an exact row is a defect of the release. A page without its row starts the postponed repair of the catch-up. Too little progress in rule 5 starts the postponed "one check for each batch". Both are in "Later parts" of `keep-recall-available-during-pending-recovery`, and either one is then built before the release. If a rule fires wrongly, the cost is one more hosted run and the time to read its report; the maintainer pays it.
 
 The existing criteria for the stage proof, the Source hashes, the residual, free space and the compact reply stay. The criterion `index_drained` goes, and `index_queues` stays in the report.
 
 **Evidence, recorded and not judged.** Each reading has a time:
 
-- hidden pages: the waiting pages, how many of them the word index holds exactly, and how many have no row yet. A late sample gets the same state, so the report says whether it was hidden or not indexed;
-- the kind, cause, refusal and result of each repair pass from the cell's log, next to the longest time of rule 4. An old checkpoint does not mean that no row arrived, so the count of hidden pages with no row stands beside it;
+- hidden pages: the waiting pages, how many of them search releases, and how many have no exact row yet. A late sample gets the same state, so the report says whether it was hidden or not indexed;
+- the stored checkpoint of the word index: the longest time that it stayed the same while files were filed and readiness reported a lag. An old checkpoint does not mean that a row is missing, so it decides nothing;
+- the kind, cause, refusal and result of each repair pass from the cell's log;
 - memory by kind from `memory.stat`: `anon`, `file`, `kernel`, `slab`, `sock` and `shmem`, with the current value, the peak and the limit;
 - the runner's kernel log, on a pass too.
 
-**How the state is read.** One script runs in the cell's pod. It takes the custody footprint from `derived_receipts.snapshot_pending_visibility`, the stored hashes from `lexstore.page_content_hashes`, and the vectors' modification times from the serving and the building sidecar (`recall_migration.disk_status` names both). It loads no model and writes nothing. It runs every ten minutes, because it walks the eligible pages. The search for a sample uses the MCP client, as an agent does, with at most one search in flight.
+**How the state is read.** One script runs in the cell's pod. It takes the custody footprint from `derived_receipts.snapshot_pending_visibility`, the stored hashes from `lexstore.page_content_hashes`, and the vectors' modification times from the serving and the building sidecar (`recall_migration.disk_status` names both). It reads the rows before the files, so a row that arrives during the reading can only count as late. It loads no model and writes nothing. It runs at each settle point and every ten minutes, because it walks the eligible pages. The search for a sample uses the MCP client, as an agent does, with at most one search in flight.
 
 **One dispatch.** `gh workflow run cloud-rehearsal.yml --ref <branch> -f mode=large-import` starts one job on one hosted runner. That job builds the image of the branch, generates 21,000 files and runs both folders. The file count is already the default. A smoke run observes two times ten minutes and never gives `pass`.
 
 **Files.** `large_import.py` (order, samples, observation, verdict, samples of memory), `large_import_fixture.py` (sample words), `summarize.py`, `README.md` and `tests/test_large_import*.py` in `infra/cloud-rehearsal`; in `cloud-rehearsal.yml` only the mode's description and comments.
 
-**Alternatives.** Two hours after each folder: it does not fit one hosted job. Two jobs, one for each folder: the second would not meet the state that the first left. Queue length as the measure of meaning: it can grow while coverage improves. Reading the word index in place of a search: it would pass while search hides the page.
+**Alternatives.** Two hours after each folder: it does not fit one hosted job. Two jobs, one for each folder: the second would not meet the state that the first left. Queue length as the measure of meaning: it can grow while coverage improves. The census alone: it would pass if search hid a page for a reason that the census does not know. The samples alone: most pages would go unchecked. A limit on the age of the stored checkpoint: rows arrive while it stands still, so the rule would fail runs in which every page is found.
 
 ## Risks
 
-- **The word index can be late by itself.** Filing writes the row of each page itself, also during a whole-catalogue pass. A page whose writer missed the write barrier waits for the repair worker, which a whole-catalogue pass keeps busy. The five-minute rule can then fail although no indexed page is hidden. Rule 4 and the evidence above tell the two apart.
+- **The word index can be late by itself.** Filing writes the row of each page itself, also during a whole-catalogue pass, and a worker pass retries a row that filing could not write. If a row is late all the same, the census fails although search hides nothing. The state of each late page says which of the two it was.
 - **The probe adds load.** One search at a time, and one state reading in ten minutes, on a cell that is busy anyway.
 - **A wrong consume deletes the only staged copy.** D1 and D2 restrict it to manifest-listed artifacts in a recorded stage, verified against the Knowledge Base copy. The person's own folder or device keeps the original bytes in every route, because both importers copy.
 - **A loan stalls the call.** A borrower keeps the boundary for as long as its work takes. D8 admits only brief derived holds, and the call stops offering when its room ends.

@@ -28,28 +28,23 @@
 
 ## 5. Search during a large import
 
-- [ ] 5.1 Return the active after hashes with the pending footprint, also on overflow; verify that two different waiting hashes of one path give no hash.
-- [ ] 5.2 Release waiting pages to the word lanes inside the retained view. Three tests in `tests/test_pending_catalogue_current.py` fail until this task is done, and the module text names them; verify that all tests of the module pass and then remove that notice.
-- [ ] 5.3 Keep the full footprint for vector, image, graph, unit-vector, reference and redaction consumers; verify with a released page whose vectors and edges hold an older text.
+- [ ] 5.1 Return the active after hashes with the pending footprint as `PendingVisibilitySnapshot.after_hashes`, a mapping from path to hash, or to null when the active rows differ or delete the page. Return them also on overflow and from a path-only snapshot. Verify that two different waiting hashes of one path give null, and that the fallback after a lost fence uses the hashes of its own snapshot.
+- [ ] 5.2 Make the narrowed copy in `find` over the retained view, and give it to the word lanes, hydration, filters and browse in `find.py` and to BM25 in `find_candidates.py`. Three tests in `tests/test_pending_catalogue_current.py` fail until this task is done, and the module text names them; verify that all tests of the module pass and then remove that notice. Verify also that hybrid search finds a released page by an inflected form that only the stemmed lane matches.
+- [ ] 5.3 Subtract the full footprint from the paths of the page-vector, unit-vector and image lanes before they take the best rows, and from the graph's seeds and results. Verify with a released page whose vectors, units and edges hold an older text that they give it no rank, score or excerpt, and that the unit lane still returns the units of other pages.
 - [ ] 5.4 Verify with a restricted caller that a waiting private page changes no hit, count, notice or diagnostic, released or not.
-- [ ] 5.5 Verify on 21,000 generated waiting pages that the proof opens no page file and runs one statement per search.
-- [ ] 5.6 Read in the `large-import` rehearsal how many hidden pages have no word-index row, and how long. If one waits longer than five minutes for its row, let the running whole build replay the pages that missed the barrier; do not weaken the proof of 5.2.
+- [ ] 5.5 Verify on 21,000 generated waiting pages that the proof opens no page file and looks each path up at most once in a search. Give the caller's published verdicts the narrowed copy; verify that a second search of a restricted caller decides only the pages that are not released. Record the time of the comparison; if the wide rows dominate it, read only the path and the hash.
+- [ ] 5.6 Call `retry_payload_commits` once in each pass of the derived worker, before the vault boundary. Verify that a filed page whose filing missed the write barrier has its row after one pass, with no later save, while a whole build runs; and that a pass with nothing owed opens no page.
+- [ ] 5.7 Join the parts in one test: the real `file` operation files a folder with a duplicate file while more pages wait than the limit. Each filed text file is found by its own word, the duplicate's word returns only the Source that already held it, and a hit without a `ref` opens by its path.
 
-## 6. One check for each batch
+## 6. Delivery and installed acceptance
 
-- [ ] 6.1 Complete the next components of a pass's own batches in that pass; verify with more batches than the fan-out memory holds that each fan-out runs once, and that a new save is still claimed in the next pass.
-- [ ] 6.2 Reuse the pass's file guards for later claim rounds and completions; verify one hash per file and pass, and an edit between proof and completion.
-- [ ] 6.3 Hand pages to the semantic queue with the fan-out and ask the durable queue before a proof is rebuilt; verify the restart case and a batch larger than the proof cache.
-
-## 7. Delivery and installed acceptance
-
-- [ ] 7.1 Run independent adversarial review and scoped integration checks; verify exact current content, privacy, and full delivery CI.
-- [ ] 7.2 Coordinate managed release and rollback; verify real recall and coverage through the shared canary under natural concurrent traffic.
-- [ ] 7.3 Synchronize and archive the completed change through OpenSpec; verify strict validation before and after archival.
+- [ ] 6.1 Run independent adversarial review and scoped integration checks; verify exact current content, privacy, and full delivery CI.
+- [ ] 6.2 Coordinate managed release and rollback; verify real recall and coverage through the shared canary under natural concurrent traffic.
+- [ ] 6.3 Synchronize and archive the completed change through OpenSpec; verify strict validation before and after archival.
   `serve-lag-after-warm-proof` archived first and changed the same recall-read-path requirement. This change's `MODIFIED` block now carries that change's scenarios "A warm that proved its catalogue serves a later lag" and "A warm that has not proved its catalogue still refuses"; keep them when this block is next edited.
 
-## 8. Catch-up during an import
+## 7. Later, each when its condition holds (not in this delivery)
 
-- [ ] 8.1 Keep, with each round of a catch-up, the pages that were settled when its target was read, and count them as proven for that target. `test_a_shared_page_rewritten_after_a_quiet_round_costs_no_full_pass` in `tests/test_catch_up_during_import.py` fails until this is done; verify that it passes and that the guard for older rows and `tests/test_lexical_deferred_upsert.py` still pass.
-- [ ] 8.2 When the proof fails with no lag and the registry's checkpoints moved during it, ask for the proof once more before the whole build. `test_a_save_covered_before_the_lag_is_read_again_costs_no_full_pass` fails until this is done; verify also that a failure without a move, and a second failure, still start the build. Then remove the notice in the module text.
-- [ ] 8.3 Name on the finish line of an outpaced catch-up why the scope stayed frozen, as a closed token, with the counts of pages and steps; verify that the line carries no path and survives the hosted log filter.
+- [ ] 7.1 (later) When the rehearsal's census finds a late row: keep the catch-up going during an import. Write two tests first. In the first, an import rewrites a shared page during the last step of a catch-up, after a complete round without it. In the second, a save makes the proof fail and a watcher batch covers it before the lag is read again. Both must end without a whole build. Verify that the guards in `tests/test_catch_up_during_import.py` still pass.
+- [ ] 7.2 (later) When the number of pages without usable vectors does not fall in the rehearsal: complete the next components of a pass's own batches in that pass, reuse its file guards, and hand pages to the semantic queue once, with the fan-out. This then ships before the release. Verify one fan-out for each batch and one hash for each file, an edit between proof and completion, a restart, and a new save in the next pass.
+- [ ] 7.3 (later) After a new design: let the live queue of a file-mode vault copy vectors from the sidecar that a rebuild fills, so that no page is computed twice.
