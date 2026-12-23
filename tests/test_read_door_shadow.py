@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from test_service_ingress import _call, _scope
 
 from evermatter import (
     media_brakes,
@@ -44,6 +45,7 @@ from evermatter.read_door_shadow import (
     moved,
     settled,
 )
+from evermatter.service_ingress import ServiceIngress
 from evermatter.writer_lease import LeaseConfig, LeaseCoordinatorClient
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
@@ -254,13 +256,80 @@ def test_the_reads_handed_back_stand_by_reason_and_command_with_the_most_costly_
 
     assert shadow.handed_back() == [
         # The two counted reads without a time cost what the timed ones cost on average.
-        {"command": "ask_memory", "reason": "args_unported", "count": 5, "timed": 3, "mean_worker_ms": 400.0},
-        {"command": "read_memory", "reason": "args_unported", "count": 10, "timed": 10, "mean_worker_ms": 20.0},
+        {"command": "ask_memory", "reason": "args_unported", "switch": "shadow", "count": 5, "timed": 3, "mean_worker_ms": 400.0},
+        {"command": "read_memory", "reason": "args_unported", "switch": "shadow", "count": 10, "timed": 10,
+         "mean_worker_ms": 20.0},
         # Nobody timed these, so nobody knows what they cost.
-        {"command": "read_memory", "reason": "resting", "count": 40, "timed": 0, "mean_worker_ms": None},
+        {"command": "read_memory", "reason": "resting", "switch": "shadow", "count": 40, "timed": 0, "mean_worker_ms": None},
     ]
     shadow.keep([], [Tally("read_memory", "resting")])
     assert shadow.handed_back()[-1]["count"] == 41
+
+
+def test_a_command_that_is_on_stands_in_the_same_list_with_the_workers_time_for_what_the_door_passed(tmp_path) -> None:
+    """Catches a list that goes empty for the command that people already use, the day its switch goes on."""
+    def tool_call(tool: str, said: str = "", client: str = "a-client") -> bytes:
+        return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": tool, "arguments": {"said": said},
+            "_meta": {"io.modelcontextprotocol/clientInfo": {"name": client, "version": "1"}}}}).encode()
+
+    def ended(request: httpx.Request) -> httpx.Response:
+        said = json.loads(request.content)["params"]["arguments"]["said"]
+        outcome = read_door.pass_header(said, 1.0)[1] if said else read_door.SERVED
+        return httpx.Response(200, headers=[(read_door.OUTCOME_HEADER, outcome)], stream=httpx.ByteStream(b"{}"))
+
+    async def worked(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers[read_door.OUTCOME_HEADER.decode()].split()[1])
+        assert read_door.SHADOW_HEADER.decode() not in request.headers, "nobody compares the reply of a command that is on"
+        await asyncio.sleep(0.15 if b"search_memory" in request.content else 0.001)
+        return httpx.Response(status, stream=httpx.ByteStream(b"{}"))
+
+    asked: list[str] = []
+    status = 200
+    routes = read_door.Routes({"read_page": "read_memory", "search_memory": "ask_memory"})
+    door = read_door_ingress.DoorUpstream(tmp_path / "door.sock")
+    in_shadow = {"command": "find_related", "reason": "titles", "switch": "shadow", "count": 1, "timed": 1,
+                 "mean_worker_ms": 9000.0}
+
+    async def scenario() -> None:
+        nonlocal status
+        await door._client.aclose()
+        door._client = httpx.AsyncClient(transport=httpx.MockTransport(ended), base_url="http://localhost")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(worked), base_url="http://worker") as worker:
+            ingress = ServiceIngress()
+            ingress.door = door
+            ingress.resume(worker)
+
+            async def ask(*of: str, count: int = 1) -> None:
+                for _ in range(count):
+                    await _call(ingress, scope=_scope(target="/mcp"), body=tool_call(*of))
+
+            door.advertise(routes, None, "1.0.0")
+            await ask("read_page", "titles", count=3)
+            door.advertise(routes, None, "1.1.0")
+            await ask("read_page", "args_unported", count=5)
+            await ask("search_memory", "args_unported", count=2)
+            await ask("read_page")  # the door served it
+            await ask("read_page", "not_owner")
+            await ask("read_page", "args_unported", recall_canary.CANARY_CLIENT_NAME)
+            status = 401
+            await ask("read_page", "args_unported")
+            # The next probe of the same release, and one of a door that is not ready.
+            door.advertise(routes, None, "1.1.0")
+            door.advertise(None)
+        await door._client.aclose()
+
+    asyncio.run(scenario())
+    assert len(asked) == 13
+    manager = SimpleNamespace(
+        read_door=SimpleNamespace(status=lambda: {"summary": "", "door": {"pid": 1, "handed_back": [in_shadow]}}),
+        ingress=SimpleNamespace(door=door))
+    found = read_door_supervisor.status(manager)
+    assert found["door"] == {"pid": 1}
+    assert [(line["command"], line["reason"], line["switch"], line["count"], line["timed"]) for line in found["handed_back"]
+            ] == [("find_related", "titles", "shadow", 1, 1), ("ask_memory", "args_unported", "on", 2, 2),
+                  ("read_memory", "args_unported", "on", 5, 5)]
+    assert found["handed_back"][1]["mean_worker_ms"] >= 150
 
 
 def reads(verdict: str, count: int, *classes: str, requests: int | None = None) -> list[Read]:
@@ -327,7 +396,7 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     assert len(warned) == bool(forbids) and all(reason in warned[0] for reason in forbids)
     manager = SimpleNamespace(
         read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": door.status()}),
-        ingress=SimpleNamespace(door=SimpleNamespace(status=dict)))
+        ingress=SimpleNamespace(door=SimpleNamespace(status=dict, handed_back=list)))
     said = f"; read_memory is on, and its shadow in this release forbids that: {'; '.join(forbids)}" if forbids else ""
     assert read_door_supervisor.status(manager)["summary"] == f"door healthy{said}"
 

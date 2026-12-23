@@ -58,9 +58,6 @@ NOT_COMPARED_IN_A_HUNDRED = 10
 #: How far a file's time may lie behind the clock: the kernel stamps a file with its last tick.
 _FILE_TICK_SECONDS = 0.01
 
-#: Ends that say nothing about the engine: the request was not an owner's read. No share counts them.
-OUTSIDE = ("not_dispatched", "not_owner", "not_a_read")  # nosemgrep: ep-word-set -- the door's own reasons
-
 #: The second in which a rendered collection was written, wherever a reply states it: each process writes its own.
 _CLOCK = re.compile(rb'(generated_at[\\": ]+)[0-9T:.-]+Z')  # nosemgrep: ep-word-regex -- one field's own form
 #: The code that a refusal's text begins with. What follows it may quote the vault.
@@ -494,14 +491,12 @@ class Shadow:
         return found["blocks_a_switch"]
 
     def handed_back(self) -> list[dict[str, Any]]:
-        """The owner's reads that the running release handed back, by command and reason, the most costly first.
-
-        The cost of a line is its count times the worker's mean time for its ``timed`` reads. Only a kept row has a
-        time, so a line without one says None, and stands last because nobody knows its cost."""
+        """The owner's reads that the running release handed back in shadow, by command and reason, the most costly
+        first. Only a kept row has a time, so a line without one says None."""
         with self._lock:
             if self._handed_back is None:
-                self._handed_back = sorted((
-                    {"command": command, "reason": reason, "count": count, "timed": timed,
+                self._handed_back = read_door.most_costly_first(
+                    {"command": command, "reason": reason, "switch": "shadow", "count": count, "timed": timed,
                      "mean_worker_ms": None if mean is None else round(mean, 1)}
                     for command, reason, count, timed, mean in self._connection.execute(
                         "SELECT command, reason, SUM(count), SUM(timed), SUM(ms) / SUM(timed) FROM ("
@@ -510,9 +505,7 @@ class Shadow:
                         " UNION ALL SELECT command, reason, count, 0, NULL FROM tallies"
                         " WHERE reason != '' AND class = '' AND NOT canary AND release = :release"
                         ") GROUP BY command, reason", {"release": __version__})
-                    if reason not in OUTSIDE
-                ), key=lambda line: (
-                    line["timed"] == 0, -line["count"] * (line["mean_worker_ms"] or 1), line["command"], line["reason"]))
+                    if reason not in read_door.OUTSIDE)
             return self._handed_back
 
     def _of(self, reader: str, chosen: str, *values: str) -> dict[str, Any]:
@@ -536,7 +529,7 @@ class Shadow:
                 verdicts[verdict] += count
                 if not reason and verdict not in JUDGED:
                     uncompared[verdict] += count
-        outside = {reason: ended.pop(reason) for reason in OUTSIDE if reason in ended}
+        outside = {reason: ended.pop(reason) for reason in read_door.OUTSIDE if reason in ended}
         answered = ended.pop("", 0)
         reads = answered + sum(ended.values())
         # A worker without its titles yet is no sign for the engine and none against it, so no share counts it.

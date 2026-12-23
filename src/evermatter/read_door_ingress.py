@@ -64,9 +64,9 @@ class DoorReply:
 
 
 class Copy:
-    """One shadowed request on its way to the door: its body, then what the worker answered. ``unseen`` says why the
-    door gets no copy; ``missed`` then takes it once the worker's answer is known. ``first`` is the id of the copy whose
-    two reads this one repeats: the door has counted that read."""
+    """One request that the worker answers beside the door or in its place: its body, then what the worker answered.
+    ``unseen`` says why the door gets no copy, or why it passed; ``missed`` then takes the request once the worker's
+    answer is known. ``first`` is the id of the copy whose two reads this one repeats: the door has counted that read."""
 
     def __init__(self, body: bytes, command: str, unseen: str | None, missed: Callable[[Copy, str], None],
                  first: str | None = None) -> None:
@@ -97,6 +97,11 @@ class Copy:
         else:
             self._parts.clear()
 
+    @property
+    def ms(self) -> float:
+        """How long the worker took, once the copy ended."""
+        return (self._ended - self._started) * 1000
+
     def end(self) -> None:
         self._ended = time.monotonic()
         self.ended.set()
@@ -109,9 +114,14 @@ class Copy:
         return json.dumps({
             "status": self.status, "whole": self.whole, "size": self._size,
             # One machine's clock, so the door knows when the ingress stopped waiting for it.
-            "ms": (self._ended - self._started) * 1000, "ended": self._ended,
+            "ms": self.ms, "ended": self._ended,
             "unasked": [[*name, count] for name, count in unasked.items()],
         }).encode("ascii") + b"\n" + b"".join(self._parts)
+
+
+def _let_in(copy: Copy) -> bool:
+    """Whether the worker let in a caller whose read counts: a probe's is no use."""
+    return not copy.canary and copy.status is not None and copy.status not in read_door.NOT_LET_IN
 
 
 class DoorUpstream:
@@ -126,6 +136,10 @@ class DoorUpstream:
         )
         self._served = 0
         self._passes: Counter[str] = Counter()
+        #: The reads that the running release's door passed, by command and reason: how many, how many of them the
+        #: worker answered whole, and its time for those.
+        self._handed_back: dict[tuple[str, str], list[float]] = {}
+        self._release: str | None = None
         #: The requests a door last asked copies of. They count while no door is ready, too.
         self._shadowed = read_door.Routes()
         self._shadows = False
@@ -135,7 +149,12 @@ class DoorUpstream:
         self._late = 0
         self._rest: tuple[str, float] | None = None
 
-    def advertise(self, routes: read_door.Routes | None, shadowed: read_door.Routes | None = None) -> None:
+    def advertise(
+        self, routes: read_door.Routes | None, shadowed: read_door.Routes | None = None, release: str | None = None,
+    ) -> None:
+        if release is not None and release != self._release:
+            self._release = release
+            self._handed_back.clear()
         self.routes, self._shadows = routes, shadowed is not None
         if shadowed is not None:
             self._shadowed = shadowed
@@ -150,13 +169,14 @@ class DoorUpstream:
 
     async def offer(
         self, scope: dict[str, Any], target: bytes, headers: list[tuple[bytes, bytes]], body: bytes,
-    ) -> DoorReply | tuple[bytes, bytes]:
-        """The door's whole reply, or the header that tells the worker why there is none.
+    ) -> DoorReply | tuple[tuple[bytes, bytes], Copy]:
+        """The door's whole reply, or the header that tells the worker why there is none, and the copy that times the
+        worker's answer. The caller ends that copy in any case.
 
         A door that is gone or silent past its budget loses its routes until it answers a probe again. A reply that
         comes later goes nowhere.
         """
-        started = time.monotonic()
+        started, command = time.monotonic(), self.routes.command(scope, body)
         request = httpx.Request(
             scope["method"], self._client.base_url.copy_with(raw_path=target), headers=headers, content=body)
         try:
@@ -178,7 +198,25 @@ class DoorUpstream:
                 return DoorReply(response.status_code, kept, content)
             reason = read_door.pass_reason(outcome) or "door_protocol"
         self._passes[reason] += 1
-        return read_door.pass_header(reason, (time.monotonic() - started) * 1000)
+        header = read_door.pass_header(reason, (time.monotonic() - started) * 1000)
+        return header, Copy(body, command, reason, self._count_handed_back)
+
+    def _count_handed_back(self, copy: Copy, reason: str) -> None:
+        """Count a read that the door passed, with the worker's time for it, once the worker let its caller in."""
+        if reason in read_door.OUTSIDE or not _let_in(copy):
+            return
+        line = self._handed_back.setdefault((copy.command, reason), [0, 0, 0.0])
+        line[0] += 1
+        if copy.whole:
+            line[1] += 1
+            line[2] += copy.ms
+
+    def handed_back(self) -> list[dict[str, Any]]:
+        """The reads of the commands that are on which the door passed, as ``Shadow.handed_back`` lists those in shadow."""
+        return [
+            {"command": command, "reason": reason, "switch": "on", "count": count, "timed": timed,
+             "mean_worker_ms": round(ms / timed, 1) if timed else None}
+            for (command, reason), (count, timed, ms) in self._handed_back.items()]
 
     # -- the shadow -------------------------------------------------------------------------------------------------
 
@@ -204,7 +242,7 @@ class DoorUpstream:
 
     def _missed(self, copy: Copy, reason: str) -> None:
         """Count a read that the door knows nothing of, once the worker let its caller in."""
-        if copy.first is None and not copy.canary and copy.status is not None and copy.status not in read_door.NOT_LET_IN:
+        if copy.first is None and _let_in(copy):
             self._unasked[copy.command, reason] += 1
 
     def _unseen(self) -> str | None:

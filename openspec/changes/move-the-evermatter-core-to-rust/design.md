@@ -141,7 +141,10 @@ Alternative rejected: a door that forwards the request to the worker. Every live
 
 The one sentence for each command also says how many answers were not compared, and why.
 
-`handed_back`, beside these counts in the door's status, lists the reads that the running release handed back, by reason and command. The line with the most worker time stands first: its count times the worker's mean time for those of its reads that have one. A line without a time stands last and says so.
+`handed_back` in the status of the read door lists the reads that the running release handed back, by reason and command, for the commands in `shadow` and for those that are `on`. `switch` says which. The line with the most worker time stands first: its count times the worker's mean time for those of its reads that have one. A line without a time stands last and says so. For a command that is `on` the ingress counts, because it knows both the door's reason and the worker's time. Three limits follow from that:
+- The count starts again when the service's manager starts or the door gets another release.
+- Reads that came while no door was ready were never offered to it, so they are not in the list.
+- The ingress does not know whose read it is. So it counts every read that the worker let in, except one that the door did not take for the owner's.
 
 **What forbids a switch.** `blocks_a_switch` names every reason that still holds:
 - a `governance` difference: the core sent what the caller may not see;

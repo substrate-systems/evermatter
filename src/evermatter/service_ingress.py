@@ -622,7 +622,8 @@ class ServiceIngress:
                     await _send_whole(send, answer)
                     return
                 # The door passed, so the worker answers. It receives this request for the first time.
-                headers.append(answer)
+                passed, copy = answer
+                headers.append(passed)
             elif body is not None:
                 async def ask_worker(
                     again: Copy, asked: tuple[tuple[bytes, bytes], ...] = tuple(headers), body: bytes = body,

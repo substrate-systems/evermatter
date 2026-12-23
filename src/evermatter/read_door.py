@@ -21,7 +21,7 @@ import os
 import re
 import time
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -163,6 +163,18 @@ ATTEMPT: ContextVar[Attempt | None] = ContextVar("evermatter_read_door_attempt",
 
 #: The pass of a call that no core answers, such as a save. Python then serves its own work and stands in for nobody.
 NOT_A_READ = "not_a_read"
+
+#: Ends that say nothing about the engine: the request was not an owner's read. No share and no list of the reads that
+#: were handed back counts them.
+OUTSIDE = ("not_dispatched", "not_owner", NOT_A_READ)  # nosemgrep: ep-word-set -- the door's own reasons
+
+
+def most_costly_first(lines: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The reads that were handed back, by what they cost: the count times the worker's mean time for the ``timed``
+    ones. A line without a time stands last, because nobody knows its cost."""
+    return sorted(lines, key=lambda line: (
+        line["timed"] == 0, -line["count"] * (line["mean_worker_ms"] or 1), line["command"], line["reason"]))
+
 
 #: Why the door passed the request this context serves in the worker, as the span its ledger row carries.
 PASSED: ContextVar[dict[str, Any] | None] = ContextVar("evermatter_read_door_passed", default=None)
