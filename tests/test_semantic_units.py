@@ -1531,7 +1531,7 @@ def test_a_unit_lists_several_categories_in_either_form_and_keeps_the_first_as_p
         ("fact, Fact", "duplicate_category", "'fact'"),
         ("fact, , idea", "empty_category", "position 2"),
         (",,", "empty_category", "position 1"),
-        (", ".join(f"c{index}" for index in range(1, 10)), "too_many_categories", "'c9'"),
+        (", ".join(f"c{index}" for index in range(1, 34)), "too_many_categories", "'c33'"),
     ],
 )
 def test_an_invalid_category_list_is_a_named_error_in_either_form(label: str, code: str, names: str) -> None:

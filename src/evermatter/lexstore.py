@@ -1505,6 +1505,9 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
 #: Raise `semantic_index.PARSER_VERSION`, not this, when only derived values change: an upgrade that finds both
 #: versions behind refuses every search until its pass ends (`rederive.Registry.serving_upgrade`).
 SCHEMA_VERSION = 23
+#: The catalogue `meta` key that records the category limit (`semantic_units.MAX_CATEGORIES`) its rows were parsed
+#: under. A missing key means the earlier limit (`semantic_units.EARLIER_MAX_CATEGORIES`).
+CATEGORY_LIMIT_META = "category_limit"
 
 #: FTS5 tokenizer for every pre-stemmed full-text column. Tokens arrive
 #: already NFKC-casefolded and stemmed; unicode61 must store each one verbatim:
@@ -9399,6 +9402,17 @@ class LexicalStore:
         ).fetchone()
         return int(row[0]), int(row[1])
 
+    @staticmethod
+    def _meta_category_limit(conn: sqlite3.Connection) -> int:
+        """The category limit the catalogue's rows were parsed under; one that records none used the earlier limit."""
+        from .semantic_units import EARLIER_MAX_CATEGORIES
+
+        row = conn.execute("SELECT value FROM meta WHERE key = ?", (CATEGORY_LIMIT_META,)).fetchone()
+        try:
+            return EARLIER_MAX_CATEGORIES if row is None else int(row[0])
+        except (TypeError, ValueError):
+            return EARLIER_MAX_CATEGORIES
+
     def _meta_catalog_identity(self, conn: sqlite3.Connection) -> str | None:
         row = conn.execute(
             "SELECT value FROM meta WHERE key = 'catalog_identity'"
@@ -9422,10 +9436,14 @@ class LexicalStore:
 
         A release can change how rows derive from the same bytes without a
         schema, parser or identity bump, so `_seed_from_live` reuses rows only
-        from a catalogue that the running release built.
+        from a catalogue that the running release built. The category limit
+        the rows were parsed under (`CATEGORY_LIMIT_META`) enters no generation,
+        so `_reconcile_catalog` compares it on its own.
         """
+        from .semantic_units import MAX_CATEGORIES
+
         stamps = (("schema_version", str(SCHEMA_VERSION)), ("catalog_release", __version__),
-                  ("rowid_generation", uuid.uuid4().hex))
+                  ("rowid_generation", uuid.uuid4().hex), (CATEGORY_LIMIT_META, str(MAX_CATEGORIES)))
         for key, value in stamps:
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES(?, ?) "
@@ -11899,11 +11917,17 @@ class LexicalStore:
                 return "declarations"
         finally:
             fresh.close()
+        # The copied rows keep the category limit they were parsed under until the reconcile parses again the
+        # pages that a changed limit reads differently, and the build's stamp records the new limit.
+        category_limit = self._meta_category_limit(conn)
         with conn:
             # The copied meta rows attest the live rows, not this temp's; the
             # build writes its own targets. Recreating the defaults also gives
             # the replacement its own frequency revision.
             conn.execute("DELETE FROM meta")
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES(?, ?)", (CATEGORY_LIMIT_META, str(category_limit)),
+            )
             self._create_catalog_tables(conn)
             # The copied journal is the live catalogue's history, which a Source erasure may restart after
             # this copy; the replacement starts its own, so no kept state patches across a rebuild.
@@ -11966,7 +11990,12 @@ class LexicalStore:
         undamaged catalogue equal a whole-corpus build of the same walk. Damage
         that leaves a page's inputs intact, such as a changed column or a
         deleted semantic unit, stays until that page is written or a release
-        builds the catalogue whole. Meta rows are the caller's.
+        builds the catalogue whole. Meta rows are the caller's. A catalogue
+        whose rows were parsed under another category limit
+        (`_meta_category_limit`) also parses again each walked page whose bytes
+        may hold a longer list than the lower of the two limits
+        (`semantic_units.holds_longer_category_list`): the limit enters no
+        generation, so no other input shows that change.
 
         Returns the (reparsed, removed, inserted, unchanged) page counts, or None
         when an owner row lacks its full-text row (`_index_rows_missing`). With
@@ -11975,11 +12004,25 @@ class LexicalStore:
         import reserve (`_watching_space`).
         """
         from . import freshness as freshness_module
-        from . import semantic_index
+        from . import semantic_index, semantic_units
 
         parser_version, language_hash, relation_hash = (
             semantic_index.current_registry_identity(self.vault_root)
         )
+        recorded_limit = self._meta_category_limit(conn)
+        category_floor = (
+            None if recorded_limit == semantic_units.MAX_CATEGORIES
+            else min(recorded_limit, semantic_units.MAX_CATEGORIES)
+        )
+
+        def limit_moved(path: Path) -> bool:
+            if category_floor is None:
+                return False
+            try:
+                text = path.read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                return False  # The parse below reads it again and decides.
+            return semantic_units.holds_longer_category_list(text, category_floor)
 
         def generation_current(rel: str, content_hash: str, structure_json: str | None) -> bool:
             # The core registries enter the generation but not the catalogue
@@ -12053,6 +12096,7 @@ class LexicalStore:
                     and inputs[:3] == (mtime_ns, in_kb, in_vault)
                     and freshness_module.custody_digests(self.vault_root, (rel,))[rel]
                     == inputs[3]
+                    and not limit_moved(path)
                 ):
                     unchanged += 1
                     continue

@@ -33,6 +33,8 @@ RELATION_TYPES: frozenset[str] = relation_registry.core_registry().keys
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _METADATA_RE = re.compile(r"^\s*[-*+]\s+([A-Za-z0-9 _-]+):\s*(.*)$")
+#: A block metadata row: its key and its value. The category-limit pre-scan reads rows with it.
+METADATA_ROW_RE = _METADATA_RE
 _NORMALIZE_RE = re.compile(r"[\s-]+")
 # Leading rows the language itself owns. A block whose only rows are these is
 # not "a block with content" — it has no body. `verdict` and `check_by` belong
