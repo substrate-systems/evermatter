@@ -2008,16 +2008,14 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
     read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
     late, text = f"{KB}/Notes/Late.md", _page_text("Late", "Saved on a device that was offline.")
 
-    def readers(path: str) -> list[str]:
-        found = []
+    def reads(path: str) -> dict[str, str]:
+        found = {}
         for name, scope in (("owner", library_scope()), ("external", request_scope(EXTERNAL))):
             with scope:
                 try:
-                    writer_lease.invoke_command(read_memory, root, path=path)
+                    found[name] = writer_lease.invoke_command(read_memory, root, path=path)["path"]
                 except ValueError as refused:
                     assert str(refused).startswith("NOT_FOUND"), refused
-                else:
-                    found.append(name)
         return found
 
     def take_in() -> None:
@@ -2029,20 +2027,22 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
 
     walk.run(walk.command("--apply"))
     take_in()
-    assert (readers(late), readers("Alpha.md")) == (["owner"], ["owner", "external"])
+    assert reads(late) == {"owner": late}
+    assert reads("Alpha.md") == {"owner": "Alpha.md", "external": "Alpha.md"}
     report = layout_report.report(root)
     assert report["former_folder"]["sample"] == [{"path": late, "repair": f"Move {late} to Late.md."}]
     assert not layout_report.settled(report)
 
     assert walk.run(walk.command("--revert"))["layout"] == "nested"
-    assert (root / late).read_bytes() == text and readers(late) == ["owner", "external"]
+    assert (root / late).read_bytes() == text and reads(late) == {"owner": late, "external": late}
     assert layout_report.settled(layout_report.report(root))
 
-    # The next move takes the page to its new place, and its old place proves nothing again.
+    # The next move takes the page to its new place, and its old place proves nothing again. The old name of a moved
+    # page still leads everybody else to its new place.
     walk.run(walk.command("--apply"))
-    assert readers("Late.md") == ["owner", "external"]
+    assert reads("Late.md") == {"owner": "Late.md", "external": "Late.md"}
     take_in()
-    assert readers(late) == ["owner"]
+    assert reads(late) == {"owner": late, "external": "Late.md"}
 
 
 @pytest.mark.timeout(230)
