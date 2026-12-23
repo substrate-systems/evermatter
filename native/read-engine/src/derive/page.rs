@@ -234,9 +234,11 @@ pub fn memory_id(text: &str) -> Derived<Option<String>> {
         return Ok(None);
     }
     if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        // `int(text, 16)` also reads digits of other scripts, underscores, a sign and a space.
+        // `int(text, 16)` also reads digits of other scripts, underscores, a sign, a space and the mark for hex.
         let odd = |c: char| !c.is_ascii() || matches!(c, '_' | '+') || c.is_ascii_whitespace();
-        return if digits.contains(odd) { Err(Refusal("an unusual digit in an identity")) } else { Ok(None) };
+        let is_marked = digits.starts_with("0x") || digits.starts_with("0X");
+        let unread = Refusal("an unusual digit in an identity");
+        return if is_marked || digits.contains(odd) { Err(unread) } else { Ok(None) };
     }
     let digits = digits.to_ascii_lowercase();
     Ok(Some([&digits[..8], &digits[8..12], &digits[12..16], &digits[16..20], &digits[20..]].join("-")))

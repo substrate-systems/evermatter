@@ -128,7 +128,8 @@ fn below(header: &str, end: usize, item: &str) -> Option<(usize, String)> {
         }
         at += line.len();
     }
-    Some((header.len(), format!("\n{dash}- {item}")))
+    // An empty line that ends the header stays below the item.
+    Some((header.len(), if header.ends_with('\n') { format!("{dash}- {item}\n") } else { format!("\n{dash}- {item}") }))
 }
 
 fn is_blank(line: &str) -> bool {
@@ -164,6 +165,7 @@ mod tests {
                 format!("ingested_into:\n  - '[[A]]'\n# so\n  - {new}\ntags: []"),
             ),
             ("ingested_into:\n  - '[[A]]'", format!("ingested_into:\n  - '[[A]]'\n  - {new}")),
+            ("ingested_into:\n  - '[[A]]'\n", format!("ingested_into:\n  - '[[A]]'\n  - {new}\n")),
         ] {
             assert_eq!(gained(old), Some(made), "{old}");
         }

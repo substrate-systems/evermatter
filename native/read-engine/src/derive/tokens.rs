@@ -64,13 +64,19 @@ pub fn dominant_script(text: &str) -> Option<&'static str> {
 /// A page repeats its words: each is stemmed once.
 #[derive(Default)]
 pub struct Tokenizer {
-    stems: HashMap<String, String>,
+    known: HashMap<String, String>,
 }
 
 impl Tokenizer {
-    /// The stems of `text` in order, joined by a space: the text of the `fts` rows.
+    /// The text of the `fts` rows.
     pub fn stemmed(&mut self, text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
+        self.stems(text).unwrap_or_default()
+    }
+
+    /// The stems of `text` in order, joined by a space, and None for a text without a word: a Greek word that is all
+    /// ending has an empty stem, and that one counts.
+    pub fn stems(&mut self, text: &str) -> Option<String> {
+        let mut out = None;
         // A stretch runs over ASCII letters and digits and every other non-ASCII character.
         for stretch in text.split(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()) {
             if stretch.is_ascii() {
@@ -90,7 +96,7 @@ impl Tokenizer {
         out
     }
 
-    fn token(&mut self, token: &str, out: &mut String) {
+    fn token(&mut self, token: &str, out: &mut Option<String>) {
         let mut rest = token;
         while let Some(first) = rest.chars().next() {
             let run = is_unspaced(first) && !is_mark(first);
@@ -105,7 +111,7 @@ impl Tokenizer {
         }
     }
 
-    fn word(&mut self, word: &str, out: &mut String) {
+    fn word(&mut self, word: &str, out: &mut Option<String>) {
         let surface = self.stem(word).to_owned();
         push(&surface, out);
         // The accent-folded variant of a Latin word.
@@ -123,7 +129,7 @@ impl Tokenizer {
     }
 
     fn stem(&mut self, word: &str) -> &str {
-        if !self.stems.contains_key(word) {
+        if !self.known.contains_key(word) {
             let language = if word.is_ascii() {
                 Some(Language::English)
             } else {
@@ -135,21 +141,24 @@ impl Tokenizer {
                 }
             };
             let stemmed = language.map_or_else(|| word.to_owned(), |language| stem(language, word));
-            self.stems.insert(word.to_owned(), stemmed);
+            self.known.insert(word.to_owned(), stemmed);
         }
-        &self.stems[word]
+        &self.known[word]
     }
 }
 
-fn push(stem: &str, out: &mut String) {
-    if !out.is_empty() {
-        out.push(' ');
+fn push(stem: &str, out: &mut Option<String>) {
+    match out {
+        Some(out) => {
+            out.push(' ');
+            out.push_str(stem);
+        }
+        None => *out = Some(stem.to_owned()),
     }
-    out.push_str(stem);
 }
 
 /// The overlapping pairs of an unspaced run, each character with the marks after it.
-fn bigrams(run: &str, out: &mut String) {
+fn bigrams(run: &str, out: &mut Option<String>) {
     let mut starts: Vec<usize> = Vec::new();
     let mut marks = false;
     for (at, c) in run.char_indices() {

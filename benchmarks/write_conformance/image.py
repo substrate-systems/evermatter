@@ -171,7 +171,8 @@ def taken_apart(values: dict[str, Any], *, is_file: bool) -> dict[str, Any]:
     found: dict[str, Any] = {}
     for name, value in values.items():
         held = value
-        if isinstance(value, bytes) and value.startswith(b"\x80"):
+        # A digest may begin with the byte of a pickle too: the protocol and the end tell them apart.
+        if isinstance(value, bytes) and value.startswith(b"\x80") and value[1:2] <= b"\x05" and value.endswith(b"."):
             held = pickle.loads(value)
         elif value and name == "install_json" or is_file and isinstance(value, bytes) and value.startswith(b"{"):
             held = json.loads(value)

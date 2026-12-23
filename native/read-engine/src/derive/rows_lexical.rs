@@ -27,7 +27,7 @@ pub fn rows(page: &Page, mtime_ns: i64, tokens: &mut Tokenizer) -> Derived<Vec<R
     let title_lower = lower(&page.title);
     let body_lower = lower(strip(&reading.prose));
     let terms = media::picture_terms(page)?.map(|terms| format!("\n{terms}")).unwrap_or_default();
-    let stemmed = tokens.stemmed(&format!("{} {}{terms}", page.title, reading.prose));
+    let stems = tokens.stems(&format!("{} {}{terms}", page.title, reading.prose));
     let payload = payload(page)?;
     let (payload_hash, source_url) = payload.unzip();
     let semantics = reading.semantics.as_ref();
@@ -47,7 +47,7 @@ pub fn rows(page: &Page, mtime_ns: i64, tokens: &mut Tokenizer) -> Derived<Vec<R
     cells.extend([
         ("eligibility_view_json", Cell::Text(view_json(page, &view)?)),
         ("content_hash", page.source_hash.as_str().into()),
-        ("ranking_json", ranking(page, &title_lower, &body_lower, &stemmed)?.into()),
+        ("ranking_json", ranking(page, &title_lower, &body_lower, stems.as_deref())?.into()),
         ("payload_hash", payload_hash.into()),
         ("source_url", source_url.flatten().into()),
         ("structure_json", structure.into()),
@@ -56,7 +56,7 @@ pub fn rows(page: &Page, mtime_ns: i64, tokens: &mut Tokenizer) -> Derived<Vec<R
     let text = |column, value: String| [("path", page.path.into()), (column, Cell::Text(value))];
     let terms = semantics.and_then(|found| found.mention_terms.clone()).unwrap_or_default();
     rows.extend([
-        Row::new("fts", text("stemmed", stemmed)),
+        Row::new("fts", text("stemmed", stems.unwrap_or_default())),
         Row::new("name_mention_fts", text("terms", terms)),
         Row::new("title_fts", text("stemmed", tokens.stemmed(&page.title))),
         Row::new(
@@ -289,8 +289,8 @@ fn structural_yaml(page: &Page, fields: &V) -> Derived<String> {
 }
 
 /// `_ranking_metadata_json`.
-fn ranking(page: &Page, title_lower: &str, body_lower: &str, stemmed: &str) -> Derived<String> {
-    let mut stems: Vec<&str> = stemmed.split(' ').filter(|stem| !stem.is_empty()).collect();
+fn ranking(page: &Page, title_lower: &str, body_lower: &str, stems: Option<&str>) -> Derived<String> {
+    let mut stems: Vec<&str> = stems.map(|stems| stems.split(' ').collect()).unwrap_or_default();
     stems.sort_unstable();
     stems.dedup();
     let script = dominant_script(&format!("{} {}", page.title, page.reading.prose));

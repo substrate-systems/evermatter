@@ -148,6 +148,10 @@ impl V {
 const MAX_DEPTH: usize = 64;
 
 pub fn load(text: &str) -> Derived<Loaded> {
+    // libyaml drops the mark for PyYAML. But what looks for a field in the lines of a header would miss the one behind it.
+    if text.starts_with('\u{feff}') {
+        return Err(Refusal("byte-order mark in the header"));
+    }
     // SAFETY: the parser is initialised before its first use, it borrows `text`, which outlives it, and every event
     // that it returns is deleted once, by `Event`'s drop. `Parser`'s drop deletes the parser itself.
     unsafe {
@@ -168,7 +172,8 @@ pub fn load(text: &str) -> Derived<Loaded> {
 }
 
 enum Stop {
-    /// PyYAML raises: the text is no valid header.
+    /// PyYAML raises: libyaml reads no document there, or no value can be made. Only what is known to raise says so, for
+    /// the page then counts as one without a header.
     Invalid,
     Refused(Refusal),
 }
@@ -255,7 +260,7 @@ impl Parser {
                         return Err(Stop::Refused(Refusal("yaml tag")));
                     }
                     let bytes = std::slice::from_raw_parts(scalar.value, scalar.length as usize);
-                    let text = std::str::from_utf8(bytes).map_err(|_| Stop::Invalid)?;
+                    let text = std::str::from_utf8(bytes).map_err(|_| Stop::Refused(Refusal("yaml scalar")))?;
                     if scalar.plain_implicit {
                         plain(text)
                     } else {
@@ -298,7 +303,7 @@ impl Parser {
                         }
                     }
                 }
-                _ => Err(Stop::Invalid),
+                _ => Err(Stop::Refused(Refusal("yaml event"))),
             }
         }
     }

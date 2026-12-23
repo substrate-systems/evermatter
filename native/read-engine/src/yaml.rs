@@ -978,7 +978,8 @@ fn timestamp(text: &str) -> Option<Result<String, NoValue>> {
         }
         return Some(date(year, month, day).map(|_| format!("{year:04}-{month:02}-{day:02}")));
     }
-    if !(scan.eat(|b| b == b'T' || b == b't') || scan.many(|b| b == b' ') > 0) {
+    let blank = |b: u8| b == b' ' || b == b'\t';
+    if !(scan.eat(|b| b == b'T' || b == b't') || scan.many(blank) > 0) {
         return None;
     }
     let hour = number(&mut scan, 1, 2)?;
@@ -994,9 +995,9 @@ fn timestamp(text: &str) -> Option<Result<String, NoValue>> {
         let six: String = fraction.chars().chain(std::iter::repeat('0')).take(6).collect();
         micros = six.parse().ok()?;
     }
-    scan.many(|b| b == b' ');
+    let spaced = scan.many(blank) > 0;
     let offset = if scan.done() {
-        if text.ends_with(' ') {
+        if spaced {
             return None;
         }
         None
@@ -1094,6 +1095,8 @@ mod tests {
             ("2026-12-21T10:00:00.000Z", Y::Time("2026-12-21T10:00:00Z".into())),
             ("2026-12-21T10:00:00+00:00", Y::Time("2026-12-21T10:00:00Z".into())),
             ("2026-12-21 10:00:00", Y::Time("2026-12-21T10:00:00".into())),
+            ("2026-12-21\t10:00:00 \t-05:00", Y::Time("2026-12-21T10:00:00-05:00".into())),
+            ("2026-12-21 10:00:00\t", Y::Str("2026-12-21 10:00:00\t".into())),
         ];
         for (text, expected) in cases {
             assert_eq!(resolve(text).unwrap(), expected, "{text}");
@@ -1104,7 +1107,7 @@ mod tests {
     /// takes the whole header for none, and the page loses its type, its identity and its state.
     #[test]
     fn a_value_that_is_only_too_large_is_told_from_one_that_pyyaml_cannot_construct() {
-        for raises in ["2026-02-30", "2026-12-21T24:00:00", "<<", "=", "0b_", "0x_"] {
+        for raises in ["2026-02-30", "2026-02-30 \t10:00:00", "2026-12-21T24:00:00", "<<", "=", "0b_", "0x_"] {
             assert!(matches!(resolve(raises), Err(NoValue::Raises(_))), "{raises}");
         }
         let long = |start: &str, part: &str| format!("{start}{}", part.repeat(70));

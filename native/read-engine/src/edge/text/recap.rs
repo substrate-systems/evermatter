@@ -77,7 +77,7 @@ impl Shown<'_> {
             changes.push((INGESTED, Some(V::Seq(Vec::new()))));
         }
         let mut fields = fields(header)?;
-        let mut added = Vec::new();
+        let (mut added, mut is_last_gone) = (Vec::new(), false);
         for (name, value) in &changes {
             let line = match value {
                 Some(V::Str(text)) => Some(format!("{name}: {}", scalar(text)?)),
@@ -86,7 +86,10 @@ impl Shown<'_> {
             };
             match (fields.iter().position(|(held, _)| held == name), line) {
                 (Some(at), Some(line)) => fields[at].1 = line,
-                (Some(at), None) => drop(fields.remove(at)),
+                (Some(at), None) => {
+                    fields.remove(at);
+                    is_last_gone = at == fields.len();
+                }
                 (None, Some(line)) => added.push((*name, line)),
                 (None, None) => {}
             }
@@ -94,6 +97,10 @@ impl Shown<'_> {
         // Python adds them from the last one to the first, each right below the digest.
         added.sort_by(|(_, one), (_, two)| one.cmp(two));
         let below = fields.iter().position(|(name, _)| *name == DIGEST)? + 1;
+        // Python writes the first of them on the line of the digest there, and then takes the page for no recap.
+        if is_last_gone && below == fields.len() && !added.is_empty() {
+            return None;
+        }
         fields.splice(below..below, added);
         let lines: Vec<String> = fields.into_iter().map(|(_, line)| line).collect();
         let made = self.document(&lines.join("\n"));
@@ -142,10 +149,11 @@ pub fn captured(body: &str) -> Option<&str> {
     Some(text.strip_suffix('\n').unwrap_or(text))
 }
 
-/// `vault.yaml_scalar`: the text as it stands where YAML reads it back as itself, and in quotes otherwise.
+/// `vault.yaml_scalar`: the text as it stands where YAML reads it back as itself, and in quotes otherwise. A text with a
+/// tab goes to PyYAML's own reader there, which takes none.
 pub(super) fn scalar(text: &str) -> Option<String> {
     let is_plain = strip(text) == text
-        && !text.contains([':', '#', '[', ']', '{', '}', ',', '\n', '\r'])
+        && !text.contains([':', '#', '[', ']', '{', '}', ',', '\n', '\r', '\t'])
         && matches!(load(text).ok()?, Loaded::Value { value: V::Str(read), .. } if read == text);
     Some(if is_plain { text.to_owned() } else { pyjson::dumps(&J::str(text), pyjson::UNICODE) })
 }
@@ -184,8 +192,15 @@ mod tests {
         let emptied = "ingested_into: []\nmine:\n  kept: 1  # so\n";
         assert_eq!(revised(&SHOWN, &old, true).unwrap(), format!("---\ntype: source\n{new}{emptied}{body}"));
         let silent = Shown { client: None, ..SHOWN };
-        let made = revised(&silent, &page("client: web"), false).unwrap();
+        let made = revised(&silent, &page("client: web\nmine: 1"), false).unwrap();
         assert!(!made.contains("client"), "{made}");
+    }
+
+    /// Python quotes a text with a tab, and a page would differ with its writer.
+    #[test]
+    fn a_text_with_a_tab_is_quoted() {
+        assert_eq!(scalar("a\tb").as_deref(), Some(r#""a\tb""#));
+        assert_eq!(scalar("a b").as_deref(), Some("a b"));
     }
 
     #[test]
@@ -195,5 +210,8 @@ mod tests {
         }
         assert_eq!(revised(&SHOWN, &page("mine: 1").replace('\n', "\r\n"), false), None);
         assert_eq!(revised(&SHOWN, &page("mine: 1").replace(DIGEST, "digest"), false), None);
+        let silent = Shown { client: None, ..SHOWN };
+        assert_eq!(revised(&silent, &page("client: web"), false), None);
+        assert!(revised(&silent, &page("client: web\nmine: 1"), false).is_some());
     }
 }
