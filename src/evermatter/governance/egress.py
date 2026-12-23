@@ -7837,7 +7837,7 @@ def _gate_whole_answer(
     return _with_rows_shown(_without_unseen_edges(gated, gate), gated_rows)
 
 
-#: Where the preview of a relocation says where each page goes. A page's new name comes from its own title and identity.
+#: Where the preview of a relocation says where each page goes.
 _PLANNED_MOVE = ("summary", "moves", "shown", "to")  # nosemgrep: ep-word-set -- keys of the relocation preview
 
 
@@ -7848,6 +7848,35 @@ def _planned_name_tag(answer: Mapping[str, Any]) -> str | None:
     return read_view.name_tag(draft) if isinstance(draft := answer.get("draft_id"), str) else None
 
 
+def _renamed_as_read(gate: _ArtifactReferenceGate, move: Mapping[str, Any]) -> bool:
+    """Whether the new path of a `move` says nothing that the caller cannot read in the page that moves.
+
+    It does when the page stays in its folder and its new name is its title, as this caller reads it, with the suffix
+    of its own identity. Any other name can tell of a hidden page: a title can hold a link to one, a number says that
+    a page holds the name, and a plan that another caller made can name a hidden folder.
+    """
+    from .. import memory_refs, note_types, relocate, title_occupancy
+    from ..cli_ops import OpError
+
+    old, new = move.get("from"), move.get("to")
+    if not isinstance(old, str) or not isinstance(new, str) or not gate._visible_path(old):
+        return False
+    page = find_corpus.CACHE.get(gate.vault_root / old, gate.vault_root)
+    if page is None or (identity := memory_refs.read_identity(page.frontmatter).id) is None:
+        return False
+    title = vault.authored_title(page.frontmatter, page.body)
+    try:
+        note_type = note_types.Basis(gate.vault_root).resolve(page.frontmatter.get("type")).require()
+    except OpError:
+        return False
+    if title is None or gate.gate_payload(title, scan_strings=True) != title:
+        return False
+    stem = relocate.title_stem(gate.vault_root, old, note_type, title)
+    suffix = title_occupancy.restricted_name_suffix(gate.vault_root, identity)
+    folder, slash, _name = old.rpartition("/")
+    return bool(stem and suffix) and new == f"{folder}{slash}{stem}{suffix}.md"
+
+
 def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sent: frozenset[str] = frozenset(),
                     words: frozenset[str] | None = None, echoes: frozenset[tuple[str, ...]] = frozenset(),
                     location: tuple[Any, ...] = ()) -> Any:
@@ -7856,7 +7885,7 @@ def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sen
     They are a path that the caller sent, in the answer's own field that repeats the argument (a place in `echoes`, its
     names from the top) or names an item, a listed folder, whose `name` stands beside it, the page that belongs to a
     file the caller may see, and where a new or a moved page goes: in the answer's own fields by a name in `words`, with
-    the tail that a view gives it, and in the plan of a relocation beside the page that moves.
+    the tail that a view gives it, and in the plan of a relocation when `_renamed_as_read`.
     """
     if isinstance(original, Mapping) and isinstance(gated, dict):
         for key in gated.keys() & original.keys():
@@ -7871,7 +7900,7 @@ def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sen
                         and (_names_own_item(here) or tuple(name for name in here if isinstance(name, str)) in echoes)
                         or original.get("type") == "directory" and original.get("name") == name
                         or file != name and _has_file_suffix(file) and gate._visible_path(value.removesuffix(".md"))
-                        or tuple(name for name in here if isinstance(name, str)) == _PLANNED_MOVE and gate._visible_path(str(original.get("from")))
+                        or tuple(name for name in here if isinstance(name, str)) == _PLANNED_MOVE and _renamed_as_read(gate, original)
                         or words is not None and (key == "destination" or key == "path" and (
                             file in words or (tag := _planned_name_tag(original)) is not None and file.removesuffix(tag) in words))):
                     gated[key] = value
@@ -7924,7 +7953,7 @@ def _with_unseen_paths_marked(
     repeats the argument. The rows that their reader decided stay, and so do `path` and `paths`, in which an answer names
     its own items, such as the files of a skill by their place in its folder; a key of that name that a writer chose is
     no such field. A producer that fills one of these from stored text reads that text by the caller's view first. The
-    place where a relocation would put a page stays too (`plans_moves`): the operation makes that name itself.
+    place where a relocation would put a page stays too (`plans_moves`), because `_renamed_as_read` decided it.
 
     The store proved the paths of a sealed answer that its evidence lists, and nothing else in it, so the rest is read
     here as in any other answer.

@@ -356,6 +356,41 @@ def test_a_restricted_relocation_names_the_page_the_same_whether_a_withheld_page
     assert moves == {page: f"Procedures/Retry budget ({identity.replace('-', '')[-16:]}).md"}
 
 
+@pytest.mark.parametrize("held", ["withheld", "absent"])
+def test_a_restricted_relocation_shows_no_name_made_from_a_link_the_caller_reads_as_the_marker(
+    root_vault: Path, held: str
+) -> None:
+    """The page's title holds a link. Its new file name spelled the hidden page's name that the title itself hides."""
+    with library_scope():
+        if held == "withheld":
+            assert _write(root_vault, "Harbour budget", note_type="insight") == "Insights/Harbour budget.md"
+        page = _write(root_vault, "Old plan", note_type="procedure")
+        text = (root_vault / page).read_text(encoding="utf-8")
+        assert "title: Old plan" in text
+        (root_vault / page).write_text(
+            text.replace("title: Old plan", "title: Review of [[Insights/Harbour budget]]"), encoding="utf-8",
+        )
+        find.clear_cache()
+    _withhold_from_external(root_vault, "Insights/Harbour budget.md")
+
+    with request_scope(RESTRICTED_WRITER):
+        assert _planned_moves(root_vault, page) == {page: "[unavailable]"}
+
+
+def test_a_restricted_relocation_in_a_nested_vault_shows_no_number(tmp_path: Path) -> None:
+    """A `nested` vault numbers a name that any file of the folder holds, so the number would tell of a hidden page."""
+    nested = tmp_path / "nestedvault"
+    shutil.copytree(FIXTURE_VAULT, nested)
+    initialize_vault_state_offline(nested, source="nested relocation fixture")
+    with library_scope():
+        hidden = _write(nested, "Retry budget", note_type="procedure")
+        page = _retitled(nested, "Old plan", "Retry budget")
+    _withhold_from_external(nested, hidden)
+
+    with request_scope(RESTRICTED_WRITER):
+        assert _planned_moves(nested, page) == {page: "[unavailable]"}
+
+
 def test_a_restricted_relocation_keeps_the_name_of_a_page_with_no_identity(root_vault: Path) -> None:
     """Any suffix for a page with no identity would be made up, so the page stays as it is."""
     with library_scope():
