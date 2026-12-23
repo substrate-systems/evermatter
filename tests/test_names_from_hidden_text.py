@@ -20,7 +20,7 @@ from test_adoption_proposals import (
 from test_artifact_census_publication import _withhold_from_external
 from test_collection_store_structured_files import _apply as _apply_filenames
 from test_collection_store_structured_files import _drifted, _views
-from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path
+from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 from test_root_unique_names import (
     ADOPTION_DAY,
@@ -43,11 +43,13 @@ from evermatter import (
     curation,
     find,
     records,
+    relocate,
     structured_files,
     writer_lease,
 )
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
+from evermatter.collection_store import bulk_inputs
 from evermatter.governance import egress
 from evermatter.governance.principal import library_scope, request_scope
 
@@ -107,6 +109,45 @@ def test_a_restricted_caller_finishes_no_held_row_whose_name_field_hides_somethi
         assert records._held_item(store.root, manifest, held, {"title": "Own words"})["title"] == "Own words"
     assert refused.value.code == collections.HIDDEN_NAME and "arbour" not in str(refused.value)
     assert records._held_item(store.root, manifest, held, {"status": "done"})["title"] == LINKED_TITLE
+
+
+def test_a_restricted_import_makes_no_row_page_whose_name_field_hides_something(store) -> None:
+    """The rows of an import are a stored file's text. A direct bulk write brings the caller's own words."""
+    manifest = replace(
+        collections.parse_manifest_bytes(store.root, store.root / manifest_path("planning"), manifest_text("planning").encode()),
+        item_filename=collections.ItemFilename(1, ("title",)))
+
+    def rows() -> list[bulk_inputs.Candidate]:
+        return [bulk_inputs.Candidate(0, values={"title": LINKED_TITLE}), bulk_inputs.Candidate(1, values={"title": "Plain"}),
+                bulk_inputs.Candidate(2, values={"title": LINKED_TITLE}, before={"view_path": "Items/Old.md"})]
+
+    _withhold_from_external(store.root, HIDDEN)
+    with request_scope(RESTRICTED_WRITER):
+        judged = rows()
+        bulk_inputs._refuse_hidden_names(store.root, manifest, judged)
+    assert [row.error and row.error["code"] for row in judged] == [collections.HIDDEN_NAME, None, None]
+    assert "arbour" not in str(judged[0].error)
+    judged = rows()
+    bulk_inputs._refuse_hidden_names(store.root, manifest, judged)
+    assert [row.error for row in judged] == [None, None, None]
+
+
+@pytest.mark.parametrize("audience, asked", [("external", False), ("owner", True)])
+def test_an_episode_is_asked_only_where_its_audience_has_restricted_clients(
+    root_vault: Path, monkeypatch, audience: str, asked: bool
+) -> None:
+    """A restricted client of the owner can go on with an episode that a client with a full view prepared."""
+    monkeypatch.setattr(relocate, "names_a_hidden_title", lambda _root, _steps: True)
+    token = curation._ACTIVE_EPISODE_INVOCATION.set((root_vault, "run", "operation", None))
+    try:
+        with request_scope(replace(RESTRICTED_WRITER, audience_id=audience)):
+            if asked:
+                with pytest.raises(curation.CurationError):
+                    curation._require_readable_names(root_vault, [])
+            else:
+                curation._require_readable_names(root_vault, [])
+    finally:
+        curation._ACTIVE_EPISODE_INVOCATION.reset(token)
 
 
 def test_a_restricted_caller_applies_no_proposal_whose_title_hides_something(tmp_path: Path) -> None:
@@ -200,12 +241,13 @@ def test_a_restricted_caller_resumes_no_run_that_would_make_a_hidden_name(root_v
     assert not page.is_file()
 
 
-#: The helpers that turn a text into a file name.
-NAMING = {"resolve_filename_slug", "title_filename", "sanitize_title_filename", "slugify_with_truncation_check",
-          "corrected_title_name", "render_item_path", "title_stem", "planned_path", "planned_destination"}
+#: The shared helpers that turn a text into a file name.
+NAMING = {"resolve_filename_slug", "title_filename", "sanitize_title_filename", "slugify_title",
+          "slugify_with_truncation_check", "corrected_title_name", "render_item_path", "title_stem", "planned_path",
+          "planned_destination"}
 
-#: Every function that calls one, by why a restricted caller reads no hidden name through it. A new caller is added
-#: here with its reason: whose text it is, and where `egress.title_hider` is asked when the text is a stored one.
+#: Every function that calls one, by why a restricted caller gets no hidden name through it. A new caller is added
+#: here with its reason: whose text it is, and what asks `egress.title_hider` when the text is a stored one.
 CALLERS = {
     "asks before it names": {
         "adoption_plan.py:allocate_source",
@@ -216,29 +258,44 @@ CALLERS = {
         "relocate.py:planned_path",
         "structured_files.py:_build_plan",
     },
-    "the caller's own argument, or a stored text that the operation above it asked about": {
-        "add.py:prepare_source_metadata",
-        "collection_store/bulk_inputs.py:acquire",
-        "collection_store/writer.py:CollectionWriter._append",
-        "layout.py:place",
-        "link.py:link",
-        "note.py:_legacy_note",
-        "note.py:note",
-        "note.py:planned_destination",
+    "the caller's own argument": {
+        "automatic_collection.py:minimal_manifest",
+        "automatic_collection.py:usable_title",
+        "episode_capture.py:_subject_slug",
         "project_keys.py:require_portable_folder",
-        "records.py:_new_item_path",
         "source_capture.py:capture_digest",
         "title_occupancy.py:TitleCheck.__init__",
         "workflow_contracts.py:prepare_contract_save",
     },
+    # `curation._require_readable_names` asks for a stored plan, `adoption_run.apply` for an import of files and
+    # `adoption_proposals.apply_proposal` for a proposal.
+    "a direct write's own argument, or a title that the stored operation above it asked about": {
+        "add.py:prepare_source_metadata",
+        "link.py:link",
+        "note.py:_legacy_note",
+        "note.py:note",
+        "note.py:planned_destination",
+        "skill_notes.py:_name",
+    },
+    # `curation._require_readable_names` asks for a stored plan, `records._held_item` for a held row and
+    # `bulk_inputs._refuse_hidden_names` for an import of rows.
+    "a direct write's own row, or values that the stored operation above it asked about": {
+        "collection_store/bulk_inputs.py:acquire",
+        "collection_store/writer.py:CollectionWriter._append",
+        "records.py:_new_item_path",
+    },
     "makes no file; the answer shows the name as a path, which the gate marks": {
-        "automatic_collection.py:minimal_manifest",
-        "automatic_collection.py:usable_title",
         "collection_store/import_draft.py:_create_draft",
         "collection_store/import_draft.py:_unused_title",
+    },
+    "compares a name and shows only the one that the page has": {
+        "page_names.py:may_answer_to",
+        "page_names.py:may_answer_to.may",
         "record_formats.py:inspection_contribution",
         "relayout/alternatives.py:drift",
     },
+    "the relayout, which only the operator of the vault's machine runs": {"layout.py:place"},
+    "a name from a collection's manifest, for a page that lists its rows": {"collection_store/summary.py:view_pages"},
     "a title that the package ships": {"source_refresh.py:_create"},
     "a helper of these helpers": {
         "relocate.py:title_stem",
@@ -248,6 +305,7 @@ CALLERS = {
         "vault.py:filename_adjusted_warning",
         "vault.py:resolve_filename_slug",
         "vault.py:safe_name_parts",
+        "vault.py:slugify_with_truncation_check",
         "vault.py:title_filename",
     },
 }
@@ -267,10 +325,13 @@ def _naming_callers() -> set[str]:
             visit(child, (*inside, child.name) if named else inside, file)
 
     for path in source.rglob("*.py"):
-        visit(ast.parse(path.read_text(encoding="utf-8")), (), path.relative_to(source).as_posix())
+        text = path.read_text(encoding="utf-8")
+        if any(name in text for name in NAMING):
+            visit(ast.parse(text), (), path.relative_to(source).as_posix())
     return found
 
 
 def test_each_function_that_makes_a_file_name_is_in_the_list() -> None:
     listed = set().union(*CALLERS.values())
-    assert (_naming_callers() - listed, listed - _naming_callers()) == (set(), set())
+    found = _naming_callers()
+    assert (found - listed, listed - found) == (set(), set())

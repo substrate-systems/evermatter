@@ -5202,12 +5202,17 @@ def _episode_invocation(vault_root: Path, plan: Mapping, binding: Mapping, run: 
 def _require_readable_names(root: Path, steps: Sequence[Mapping[str, Any]]) -> None:
     """Refuse steps that name a page after a title that this caller does not read in full.
 
-    An episode's steps are a direct write of the caller that saves it, in that caller's own words.
+    An episode belongs to one audience, so its steps are a direct write in the caller's own words. The
+    owner's audience is no exception from the question: it has clients with a full view and restricted
+    ones, and one can go on with the episode of another.
     """
     from . import relocate
     from .governance import egress
+    from .governance.principal import OWNER_AUDIENCE, effective_principal
 
-    if _ACTIVE_EPISODE_INVOCATION.get() is None and relocate.names_a_hidden_title(root, steps):
+    if _ACTIVE_EPISODE_INVOCATION.get() is not None and effective_principal().audience_id != OWNER_AUDIENCE:
+        return
+    if relocate.names_a_hidden_title(root, steps):
         raise _error(relocate.NO_DESTINATION, egress.TITLE_NOT_READABLE)
 
 

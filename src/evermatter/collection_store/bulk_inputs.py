@@ -269,8 +269,24 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
     _current(writer, manifest.collection_id, candidates)
     if settlement is not None:
         _keep_unnamed(writer.root, manifest, candidates, unnamed, links)
+        _refuse_hidden_names(writer.root, manifest, candidates)
     _keep_hidden_references(writer.root, candidates)
     return candidates
+
+
+def _refuse_hidden_names(root, manifest, candidates):
+    """Reject each new row of an import whose page would be named after text that the job's caller does not read in full.
+
+    The rows of an import are the text of a stored file. The rows of a direct bulk write are the caller's own words.
+    """
+    if manifest.storage.strategy == "markdown-log" or manifest.view_mode == summary.SUMMARY:
+        return  # Its rows have no page of their own.
+    hides_part_of = egress.title_hider(root)
+    for candidate in candidates:
+        if (candidate.error is None and candidate.before is None
+                and collections.names_hidden_text(manifest, candidate.values, hides_part_of)):
+            candidate.error = records._bulk_reject(
+                candidate.index, collections.HIDDEN_NAME, collections.HIDDEN_NAME_REASON)
 
 
 def _keep_hidden_references(root, candidates):

@@ -111,10 +111,12 @@ These are the operations that make a file name:
 | A stored import proposal that creates or replaces a page or an entity | The title or the name in the proposal | When it is applied, before anything is saved |
 | The filename maintenance of a collection | The row's stored values in the fields of the filename recipe | When it is planned, the plan is blocked. Applying makes the plan again for the caller, so another caller's plan is refused as stale. |
 | Finishing a row that a refused add held | The held values that the caller leaves as they are | When it is finished |
-| A direct write that creates a page or a row, an episode included | The caller's own argument | No rule: the caller wrote it |
+| An import of table rows from a stored file | The values in the file, in the fields of the filename recipe | In each batch, as the caller that started the job: a new row that would get such a page is rejected |
+| A direct write that creates a page or a row | The caller's own argument | No rule: the caller wrote it |
+| An episode | The words of the audience that the episode belongs to | No rule, because callers who share an audience count as one. The owner's audience is asked as for a stored plan: it has clients with a full view and restricted ones. |
 | Recovery from the trash, and the undo of a relocation or of a replaced page | None: the page gets a name that it had, or a fixed one | No rule |
 
-A test holds the list of the functions that call a helper which turns a text into a file name, each with the reason why it is safe. A new caller fails that test until it is listed.
+A test holds the list of the functions that call one of the shared helpers which turn a text into a file name, each with the reason why it is safe. A new caller of such a helper fails that test until it is listed.
 
 A page whose file name is exactly the one that its title gives is not refused, because nothing new is made. A move that keeps the file name is not refused either. A step on a page or a collection that the caller may not see is left to the step's own checks, which answer as for an absent one.
 
