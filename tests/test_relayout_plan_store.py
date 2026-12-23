@@ -92,6 +92,13 @@ def linux_only():
         pytest.skip("The offline-owner lease is Linux-only")
 
 
+def derive_what_is_owed(root: Path, owner) -> None:
+    """Finish the passes that the store thread runs: every page first, because the lineage waits for that one."""
+    while rederive.settle(root, owner) == rederive.ADVANCED:
+        pass
+    settle_lineage(root, owner)
+
+
 def planned(capsys, root: Path) -> dict:
     code = cli.main(["store-mode", "relayout", "--plan", "--full", "--vault", str(root)])
     captured = capsys.readouterr()
@@ -382,7 +389,7 @@ def test_a_pending_store_move_resumes_without_a_second_commit(stored, writer, tm
     ))
     assert not projector.drain(stored, writer)
     assert not derivation.drain(stored, writer).failed
-    store_change.settle(writer)
+    derive_what_is_owed(stored, writer)
     draft = plan(stored)
     assert any(edit.page == work and edit.old == f"{original_link}|the tide table" for edit in draft.collection_links.edits)
     (scope,) = draft.disclosure.scopes
@@ -548,7 +555,7 @@ def test_a_new_offline_grant_recovers_the_committed_layout(stored, tmp_path, mon
         ))
         assert not projector.drain(stored, owner)
         assert not derivation.drain(stored, owner).failed
-        store_change.settle(owner)
+        derive_what_is_owed(stored, owner)
         draft = plan(stored)
         with read.snapshot(stored) as snapshot, closing(sqlite3.connect(backup)) as saved:
             snapshot.connection.backup(saved)
@@ -626,7 +633,7 @@ def test_a_new_offline_grant_recovers_the_committed_layout(stored, tmp_path, mon
         ))
         assert not projector.drain(stored, owner)
         assert not derivation.drain(stored, owner).failed
-        store_change.settle(owner)
+        derive_what_is_owed(stored, owner)
         return {"status": "edited"}
 
     assert admission.store_mode_route(stored, "relayout", lambda *args: edit_after_move(*args, copy))["status"] == "edited"
@@ -1172,7 +1179,7 @@ def test_relayout_cli_reverts_a_pending_forward_move(stored, tmp_path, monkeypat
     def interrupt(_session, _token, owner):
         settle_generated_collection(stored, owner)
         assert not derivation.drain(stored, owner).failed
-        store_change.settle(owner)
+        derive_what_is_owed(stored, owner)
         draft = plan(stored)
         with read.snapshot(stored) as snapshot, closing(sqlite3.connect(original_backup)) as saved:
             snapshot.connection.backup(saved)
@@ -1261,7 +1268,7 @@ def _as_owner(root: Path, work) -> None:
         work(owner)
         assert not projector.drain(root, owner)
         assert not derivation.drain(root, owner).failed
-        store_change.settle(owner)
+        derive_what_is_owed(root, owner)
         return {"status": "ready"}
 
     with library_scope():
@@ -1792,9 +1799,7 @@ def test_a_class_that_a_removal_still_awaits_reaches_the_new_name_of_its_path(st
     def settle() -> None:
         assert not projector.drain(stored, writer)
         derivation.drain(stored, writer)
-        while rederive.settle(stored, writer) == rederive.ADVANCED:
-            pass
-        settle_lineage(stored, writer)
+        derive_what_is_owed(stored, writer)
 
     commit("Add the pages.", (scan, _page_text("Scan", label="health")), (visit, _page_text("Visit")),
            (follow_up, cite("Follow-up", visit)))
