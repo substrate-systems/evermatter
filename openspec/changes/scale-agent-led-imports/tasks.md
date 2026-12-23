@@ -43,8 +43,8 @@
   - every eligible file in the generator's manifest has a Source whose hash matches;
   - the residual equals the expected set;
   - no write fails for lack of space;
-  - the index queues empty, and a search for one filed note's own words returns its Source page;
-  - the report gives the peak volume use as a lower bound, the cell's peak memory during the index build, and the time per call of `read_import_index` at the final Source count.
+  - the pass rule of D10 holds: words of 50 sampled text files, no restart, and fewer pages without vectors after the second hour than after the first;
+  - the report gives the evidence of D10, the projected finish of the vectors, the peak volume use as a lower bound, the cell's peak memory during the index build, and the time per call of `read_import_index` at the final Source count.
   - [ ] 5.1.1 Add the on-demand `raw-import` mode of the Cloud rehearsal for messy, unstructured input. It sends the collection that `benchmarks/collection_ingest/generate.py --profile raw-standard --seed 7` makes to a new vault and to a vault that first adopted `--profile small --seed 8`. It files each through the CLI and the cell's MCP tools with the journey of `drive.py`, and scores the finished vault copy with `score.py`, whose server runs no media engine. Run the same journey locally with `drive.py --profile personal`. Verify:
     - a key item that the local run kept and the Cloud run did not is a loss, and any loss fails the mode. A raw item counts as kept when it was filed, or refused where the key allows a refusal;
     - a Cloud-only extra and an unknown each get their own state, and an unknown never passes;
@@ -53,3 +53,11 @@
     - a pass means no loss on the first pass.
   - [ ] 5.1.2 Extend the `raw-import` mode with a real second `exomem cloud import` of the same folder, and compare its duplicates with the local re-run.
 - [ ] 5.2 Run the full corpus at the batch boundary, run the independent review, and merge.
+- [ ] 5.3 Change the `large-import` rehearsal to the order and the pass rule of D10. Verify with unit tests:
+  - a sample that is found after 300 seconds fails, and its record says hidden or not indexed;
+  - a container restart fails, and a pod that an upload or a discard replaced does not;
+  - equal counts of pages without vectors after both hours fail unless both are 0, and the projected finish is `null` when no page was gained;
+  - an unread value is `null` and never passes;
+  - the kernel log is saved on a pass;
+  - the planned phases fit the deadline that the run gets.
+- [ ] 5.4 Dispatch one full run on the branch before the release that contains the search fix. Its verdict is `pass`.

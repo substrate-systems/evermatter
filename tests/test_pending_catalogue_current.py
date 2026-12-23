@@ -1,0 +1,287 @@
+"""Search and the pages that still wait for indexing, above the hydration limit.
+
+Above `pending_recall.PENDING_HYDRATION_LIMIT` search hides every waiting page. It does so even
+for a page whose exact current text the word index already holds.
+
+TWO TESTS IN THIS FILE FAIL UNTIL THE FIX, and neither is skipped or marked `xfail`. Each
+failure message starts with `FAILS UNTIL THE FIX`:
+
+- `test_a_waiting_page_with_its_current_text_indexed_is_found`
+- `test_a_moved_waiting_page_is_found_at_its_new_path`
+
+The fix is group 5 of the OpenSpec change `keep-recall-available-during-pending-recovery`. The
+other tests pass today. They state what the fix must not break: search never serves a waiting page
+from an older text, a deleted page, a page's old path, a page that the caller may not see, or a replaced
+Source.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import test_pending_recall_delta as delta
+from test_derived_identifier_egress import _govern, _principal
+from test_pending_recall_delta import _lane2_state, managed_runtime  # noqa: F401
+
+from evermatter import (
+    commands,
+    derived_receipts,
+    lexstore,
+    pending_recall,
+    source_corrections,
+)
+from evermatter import (
+    find as find_module,
+)
+from evermatter.governance.principal import library_scope, request_scope
+
+pytestmark = [
+    pytest.mark.skipif(not lexstore.fts5_available(), reason="SQLite build lacks FTS5"),
+    pytest.mark.usefixtures("managed_runtime"),
+]
+
+FAILS_UNTIL_FIX = (
+    "FAILS UNTIL THE FIX (keep-recall-available-during-pending-recovery, group 5): "
+    "search hides a waiting page although the word index holds its exact current text"
+)
+REL = "Knowledge Base/Notes/harbour.md"
+GENERATION = "generation-burst"
+
+
+@pytest.fixture
+def low_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same overflow with three waiting pages in place of more than 512."""
+    monkeypatch.setattr(pending_recall, "PENDING_HYDRATION_LIMIT", 2)
+
+
+def _text(body: str, *, title: str = "Harbour", day: int = 1, identity: str | None = None) -> str:
+    return delta._page(title=title, body=body, updated=f"2026-03-{day:02d}", exomem_id=identity)
+
+
+def _publish(vault: Path, batch_id: str, *changes: tuple[str, str | None, str | None]) -> None:
+    delta._publish_change(
+        vault, batch_id=batch_id, generation=GENERATION,
+        changes=tuple((rel, before, after, None) for rel, before, after in changes),
+    )
+
+
+def _overflow(vault: Path) -> None:
+    """More saved pages than the limit wait, and the word index holds none of them."""
+    _publish(vault, "batch-burst", *(
+        (f"Knowledge Base/Notes/waiting-{index:04d}.md", None,
+         _text(f"Waiting page {index:04d}.", title=f"Waiting {index:04d}"))
+        for index in range(pending_recall.PENDING_HYDRATION_LIMIT + 1)
+    ))
+
+
+def _index(vault: Path, rel: str, text: str) -> None:
+    """Publish one page to the word index only, so its custody keeps waiting."""
+    assert lexstore.get_store(vault).upsert_paths([vault / rel]) is True
+    assert _indexed_hash(vault, rel) == delta._digest(text)
+
+
+def _indexed_hash(vault: Path, rel: str) -> str | None:
+    return lexstore.get_store(vault).page_content_hashes([rel])[rel]
+
+
+def _waiting(vault: Path, rel: str) -> int:
+    """How many saved versions of `rel` still wait."""
+    snapshot = derived_receipts.snapshot_pending_visibility(vault, limit=10_000)
+    assert snapshot.outcome == "complete"
+    return sum(row.rel_path == rel for batch in snapshot.batches for row in batch.rows)
+
+
+def _search(vault: Path, query: str, mode: str = "keyword") -> list[str]:
+    """A search with no cache, which also proves that the pending pages are above the limit."""
+    pending_recall.reset()
+    find_module.reset_page_and_result_caches()
+    assert pending_recall.overlay(vault).outcome == "degraded"
+    search = delta._keyword if mode == "keyword" else delta._hybrid
+    return search(vault, query)
+
+
+def test_a_waiting_page_with_its_current_text_indexed_is_found(tmp_path: Path) -> None:
+    """Fails until the fix. Uses the shipped limit."""
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    text = _text("The lighthouse keeper wrote zetaharbour in the log.")
+    _publish(tmp_path, "batch-current", (REL, None, text))
+    _index(tmp_path, REL, text)
+    # Below the limit the page is found, so only the number of waiting pages hides it later.
+    assert delta._keyword(tmp_path, "zetaharbour") == [REL]
+
+    _overflow(tmp_path)
+
+    assert _waiting(tmp_path, REL) == 1
+    assert _indexed_hash(tmp_path, REL) == delta._digest(text)
+    assert _search(tmp_path, "ordinary operations"), "pages that do not wait stay searchable"
+    found = {mode: _search(tmp_path, "zetaharbour", mode) for mode in ("keyword", "hybrid")}
+    assert found == {"keyword": [REL], "hybrid": [REL]}, FAILS_UNTIL_FIX
+
+
+@pytest.mark.parametrize("mode", ["keyword", "hybrid"])
+def test_a_waiting_page_is_not_served_from_an_older_indexed_text(
+    tmp_path: Path, low_limit: None, mode: str
+) -> None:
+    """The danger: the index still holds the text from before the save."""
+    old = _text("The ferry leaves at etaoldtide from the shared quay.")
+    new = _text("The ferry leaves at etanewtide from the shared quay.", day=2)
+    delta._seed_corpus(tmp_path)
+    delta._write(tmp_path, REL, old)
+    delta._prime(tmp_path)
+    assert delta._keyword(tmp_path, "etaoldtide") == [REL]
+
+    _publish(tmp_path, "batch-newer", (REL, old, new))
+    _overflow(tmp_path)
+
+    assert _indexed_hash(tmp_path, REL) == delta._digest(old)
+    assert _search(tmp_path, "etaoldtide", mode) == []
+    assert _search(tmp_path, "shared quay", mode) == []
+
+
+def test_a_deleted_waiting_page_is_not_served(tmp_path: Path, low_limit: None) -> None:
+    text = _text("The anchor winch carries thetadeleted grease.")
+    delta._seed_corpus(tmp_path)
+    delta._write(tmp_path, REL, text)
+    delta._prime(tmp_path)
+
+    _publish(tmp_path, "batch-deleted", (REL, text, None))
+    _overflow(tmp_path)
+
+    assert _indexed_hash(tmp_path, REL) == delta._digest(text)
+    assert _search(tmp_path, "thetadeleted") == []
+
+
+def _moved(vault: Path) -> str:
+    """Move a page; the word index holds its text at both paths."""
+    text = _text("The tide table lists iotamoved for spring.")
+    target = "Knowledge Base/Notes/Archive box/harbour.md"
+    delta._seed_corpus(vault)
+    delta._write(vault, REL, text)
+    delta._prime(vault)
+    _publish(vault, "batch-moved", (REL, text, None), (target, None, text))
+    _index(vault, target, text)
+    _overflow(vault)
+    assert _indexed_hash(vault, REL) == delta._digest(text)
+    return target
+
+
+def test_a_moved_waiting_page_is_not_served_at_its_old_path(tmp_path: Path, low_limit: None) -> None:
+    _moved(tmp_path)
+    assert REL not in _search(tmp_path, "iotamoved")
+
+
+def test_a_moved_waiting_page_is_found_at_its_new_path(tmp_path: Path, low_limit: None) -> None:
+    """Fails until the fix."""
+    target = _moved(tmp_path)
+    assert _search(tmp_path, "iotamoved") == [target], FAILS_UNTIL_FIX
+
+
+def _two_versions(vault: Path) -> str:
+    """Two saves of one page wait; the word index holds the first of them."""
+    first = _text("The pilot boat uses kappafirst fuel.")
+    second = _text("The pilot boat uses kappasecond fuel.", day=2)
+    delta._seed_corpus(vault)
+    delta._prime(vault)
+    _publish(vault, "batch-first", (REL, None, first))
+    _index(vault, REL, first)
+    _publish(vault, "batch-second", (REL, first, second))
+    _overflow(vault)
+    assert _waiting(vault, REL) == 2
+    return second
+
+
+def test_an_older_waiting_version_does_not_vouch_for_the_index(tmp_path: Path, low_limit: None) -> None:
+    """The index equals the older waiting save, and a newer save replaced it."""
+    _two_versions(tmp_path)
+    assert _search(tmp_path, "kappafirst") == []
+    assert _search(tmp_path, "pilot boat") == []
+
+
+def test_a_page_whose_waiting_saves_differ_stays_hidden(tmp_path: Path, low_limit: None) -> None:
+    """The index holds the newest text, but two different hashes wait, and that is no proof."""
+    second = _two_versions(tmp_path)
+    _index(tmp_path, REL, second)
+    assert _waiting(tmp_path, REL) == 2
+    assert _search(tmp_path, "kappafirst") == []
+    assert _search(tmp_path, "kappasecond") == []
+
+
+def test_a_file_edited_after_its_save_is_not_served_from_the_index(tmp_path: Path, low_limit: None) -> None:
+    """The index and the save agree, but the file on disk is newer than both."""
+    saved = _text("The buoy is painted lambdasaved red.")
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-saved", (REL, None, saved))
+    _index(tmp_path, REL, saved)
+    _overflow(tmp_path)
+    delta._write(tmp_path, REL, _text("The buoy is painted lambdaedited green.", day=2))
+
+    assert _search(tmp_path, "lambdasaved") == []
+
+
+def _reply(vault: Path, query: str) -> str:
+    """The whole reply of the search command, which is where a caller's release rule applies."""
+    find_module.reset_page_and_result_caches()
+    return json.dumps(commands.op_find(vault, query=query, mode="keyword", scope="kb-only", graph=False))
+
+
+def test_a_restricted_caller_does_not_get_a_private_waiting_page(tmp_path: Path, low_limit: None) -> None:
+    """The word index holds the private page's exact text, and that must not release it."""
+    private = "Knowledge Base/Notes/Withheld/harbour.md"
+    text = _text("The muprivate berth has its own key.")
+    _govern(tmp_path, "external")
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-private", (private, None, text))
+    _index(tmp_path, private, text)
+    # Below the limit the owner finds the page, and the rule alone hides it from the other caller.
+    with library_scope():
+        assert private in _reply(tmp_path, "muprivate")
+    with request_scope(_principal("external")):
+        assert "Withheld" not in _reply(tmp_path, "muprivate")
+    _overflow(tmp_path)
+
+    assert _indexed_hash(tmp_path, private) == delta._digest(text)
+    pending_recall.reset()
+    with request_scope(_principal("external")):
+        reply = _reply(tmp_path, "muprivate")
+        assert "Withheld" not in reply and "berth" not in reply
+        assert "Knowledge Base/Notes/" in _reply(tmp_path, "ordinary operations")
+
+
+def test_a_page_in_an_excluded_folder_gets_no_word_index_row(tmp_path: Path, low_limit: None) -> None:
+    """A page that is private from the start can have no proof, because the index never takes it."""
+    private = "Knowledge Base/Withheld/harbour.md"
+    delta._write(tmp_path, "Knowledge Base/_access.yaml", "excluded:\n  - Withheld\n")
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-private", (private, None, _text("The muprivate berth has its own key.")))
+    lexstore.get_store(tmp_path).upsert_paths([tmp_path / private])
+    _overflow(tmp_path)
+
+    assert _waiting(tmp_path, private) == 1
+    assert _indexed_hash(tmp_path, private) is None
+    assert _search(tmp_path, "muprivate") == []
+
+
+def test_a_replaced_source_that_waits_is_not_served(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A correction replaced the page. Its own text is indexed exactly, and it stays silent."""
+    identity = "12345678-1234-4234-8234-123456789012"
+    text = _text("The nureplaced chart shows the old channel.", identity=identity)
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-replaced", (REL, None, text))
+    _index(tmp_path, REL, text)
+    assert delta._keyword(tmp_path, "nureplaced") == [REL]
+    monkeypatch.setattr(source_corrections, "replaced_identities", lambda _root: frozenset({identity}))
+    find_module.reset_page_and_result_caches()
+    # Below the limit the correction hides the page by itself.
+    assert delta._keyword(tmp_path, "nureplaced") == []
+    _overflow(tmp_path)
+
+    assert _search(tmp_path, "nureplaced") == []

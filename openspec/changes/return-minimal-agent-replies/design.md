@@ -33,7 +33,7 @@ A hit carries its path and its page `ref`, because `read_memory` takes either an
 
 ### Search has no `response_detail`
 
-`search_memory`, `read_memory` and `recall_context` take no `response_detail`, and this change adds none. Index and warming state become one `notice` sentence, and only when results may be incomplete. The raw `warming`, `degraded` and `budget` blocks appear only when the call asks for timings or an explanation. `next_action` and `continuation` stay on search because the tool descriptions name them.
+`search_memory`, `read_memory` and `recall_context` take no `response_detail`, and this change adds none. Index and warming state become one `notice` sentence, and only when results may be incomplete. For saved pages that wait, the sentence is "Some saved pages are still being indexed and may be missing from these results." It replaces a sentence that named the last minute, which is false while a large import indexes. It names no number, because the count would tell a restricted caller about pages it may not see. The raw `warming`, `degraded` and `budget` blocks appear only when the call asks for timings or an explanation. `next_action` and `continuation` stay on search because the tool descriptions name them.
 
 ### The capture sweep is one sentence plus data
 

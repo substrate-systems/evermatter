@@ -26,7 +26,7 @@ Keep the existing content hydration bound; overflow carries the footprint and no
 Use one partial covering index over active rows so retired history does not determine request cost.
 
 `PendingOverlay` distinguishes exact, degraded, and unavailable coverage.
-Its suppression methods use every custody path; its page methods expose only proven current content.
+Its suppression methods use every custody path, except that the word lanes leave out released pages ("Release a waiting page that the word index holds exactly"); its page methods expose only proven current content.
 Keep uncertain paths distinct from proven tombstones.
 After body hydration loses its fence, obtain one fresh footprint-only snapshot and serve degraded coverage.
 Do not cache degraded results or claim current complete coverage.
@@ -38,7 +38,7 @@ The metadata cost grows with active pending identities; content reads remain bou
 ### Apply one suppression contract to every consumer
 
 `find` accepts servable degraded coverage and reports it through the existing response envelope.
-`FreshnessSnapshot` removes every custody path before adding proven pending pages.
+`FreshnessSnapshot` removes every custody path that is not released before adding proven pending pages.
 Lexical, keyword, vector, graph, CLIP, browse, filter, and unit paths apply the same suppression before ranking and limits.
 Reference projection removes covered persistent mappings before adding proven mappings.
 Exact identifier resolution retains an explicit unavailable state when incomplete identity coverage prevents uniqueness proof.
@@ -47,6 +47,43 @@ Current access, policy, catalogue identity, and terminal byte checks remain mand
 
 Public diagnostics stay content-free and preserve restricted callers' existing suppression.
 Raw pending paths remain internal; revealing those names would require their own release proof.
+
+### Release a waiting page that the word index holds exactly
+
+Above the hydration limit the overlay carries no page, so search hides every waiting page. The word index is often ahead of custody: a page's row can be exact while its other indexes still wait.
+
+**Proof.** Two stored SHA-256 values must be equal, and both cover the whole file:
+
+- `derived_batch_paths.after_hash` is the hash of the bytes that a save intends to leave. The save writes it with its receipt, in the receipt transaction, before it changes the file.
+- `pages.content_hash` is the hash of the bytes that the word index parsed. `lexstore.write_page_rows` writes it in the transaction that also writes the page's word, title, substring and unit rows and its eligibility columns, all from one parse.
+
+A waiting path is **released** when every active custody row of the path has the same non-null `after_hash`, and the request's retained catalogue view holds that value as the path's `content_hash`. Existing hydration then compares the bytes on disk with the same view (`_resolve_page`), so a file that changed after the save is dropped too. The receipt, the index and the disk must agree before a hit leaves the server.
+
+"Every active row" matters when a page has several waiting saves. The index can equal an older save, and an older save must not vouch for a newer one. A page that is saved again and again, such as a log page, therefore stays hidden while its saves differ, as today.
+
+**Missing proof.** The path stays suppressed as today when it is a deletion (null `after_hash`), has no index row, has a null or different `content_hash`, has saves with different hashes, or has unreadable custody, or when the request has no retained view. Nothing falls back to the time, size or generation of a file.
+
+**What a release covers.** Only the word lanes: words, titles, substrings, lexical units, filters and browse over the catalogue. The hash proves nothing about another store. Vector, image, graph and unit-vector evidence, exact references and redaction keep the full footprint. A released page can be found by its words before it can be found by its meaning.
+
+**Order.** The request reads custody first and opens the view second. A save that lands between the two is not in the footprint. The view then holds either the older text, which the comparison with the disk drops, or the new text, which is current.
+
+**Privacy.** A release removes one reason to hide a page and grants nothing. A released page passes the same admission as a page that does not wait: recall eligibility, excluded folders, silence of replaced Sources, published verdicts, the caller's policy and the terminal check. A caller who may not see the page learns no path, count or reason. Public status keeps its content-free form.
+
+**Cost.** `snapshot_pending_visibility` already reads `after_hash` of every active row and drops it on overflow; it now returns it. The comparison is one statement on the view's connection, with one primary-key lookup per waiting path. For 21,000 waiting pages that is 21,000 lookups and one packed parameter of about 4 MB, and no file is read or parsed. The result is kept for one pair of custody generation and catalogue generation. While indexing runs, both move often, so the design assumes that each search pays the comparison. The existing footprint read has the same order of cost.
+
+**Disclosure.** While custody is active the reply stays marked as incomplete and stays out of the shared cache, as today, because the page can still be missing from meaning search.
+
+This reuses the footprint read, the retained view and the hydration comparison. Alternatives:
+
+- Raise the hydration limit: each request reads and parses every waiting body.
+- Hydrate the first pages up to the limit: the rest stay hidden.
+- Ask `holds_content_identities` per request: it reads and parses each file.
+- Retire custody when the word index is exact: references, purges and vectors would lose the custody that hides their old rows.
+- Hash each waiting file per request: 21,000 file reads for one search.
+- Drop suppression and trust the terminal check: rows of old text take result places, and enter counts and filters, before the check drops them.
+- Compare modification times: a copy or a restore can keep the time and change the text.
+
+**Limit of this decision.** It shows what the word index holds and does not make the word index faster. While saves arrive faster than the catalogue catches up, `live-index-freshness` lets the worker run a whole-catalogue pass, and the serving catalogue can then lag by about one pass. A page that is not in the index yet stays hidden, correctly. Task 5.6 measures that lag, because it can break the five-minute rule of the rehearsal by itself.
 
 ### Retain one catalogue during bounded selection
 
@@ -145,11 +182,32 @@ Recover previously proven committed stranded batches through receipt-scoped curr
 Leave unproven mixed crash state under transactional reconciliation.
 Replay exact deletions through the existing removal owner, including ordinary tombstone-only component work.
 Cover mixed present-file and tombstone batches through that same component owner.
-Preserve the worker's current component allowance and foreground priority.
+Preserve the worker's foreground priority, and its component allowance for new batches.
 
 Retire completed live custody through bounded targeted snapshots from publication callbacks and the existing worker.
 This handles restart between component completion and its retirement callback, including overflow without hydrated batches.
 Completed batches with live custody remain eligible even when no component has another scheduled callback.
+
+### Finish a started batch in its pass, and check its files once
+
+One fan-out writes all indexes of a batch, and the batch's components then complete one by one. Three habits repeat work while a long queue waits:
+
+1. A pass claims a fixed number of components, oldest first. With many waiting batches it claims the first component of that many batches, and no allowance is left for their next components. Those sort behind every other batch. When their turn comes, the fan-out's remembered result (`_DERIVED_FANOUT_MEMO`, bounded by count and age) is gone, and the whole fan-out runs again.
+2. The files of a batch are hashed at the proof of each claim round and again at each component's completion.
+3. Each component hands the batch's pages to the semantic queue again and asks whether their vectors are published. When the bounded proof cache has lost a page, that question reads, parses and cuts the page again.
+
+The checks exist for two reasons. A file can change between the fan-out and the completion, and after a restart any component can be the first one to run. Both reasons stay covered:
+
+- A pass still claims new batches within its allowance. The next components of a batch that this pass proved do not count against it. They need no new fan-out, so the pass completes them while its dispatch window is open. What is left is released as today.
+- The pass keeps the observation of each proven batch, with its file guards. A later claim round or completion rechecks the guards, which compare the file's recorded identity without reading it. A guard that no longer matches falls back to the full proof. The claim comparison, the generation check and the newer-custody rule stay as they are.
+- The hand-over to the semantic queue runs with the fan-out. An embeddings or claims component first asks the durable queue: a page with an open receipt is not published, and no proof is rebuilt for it. A page with neither a receipt nor a proof is handed over again, which covers a restart.
+
+Alternatives:
+
+- Order claims by batch: a new save waits until every older batch has finished all of its components.
+- Enlarge the memo: memory grows with the queue, and a restart still loses it.
+- Drop the check at completion: an edit after the fan-out would be recorded as indexed.
+- Complete all components in one transaction: a slow optional component would hold back the word index.
 
 ### Preserve failures that represent unknown authority
 
@@ -161,6 +219,8 @@ The former protects data and authorization; the latter avoids making unrelated r
 ## Risks / Trade-offs
 
 - Large active footprints use memory and metadata time. Check their query plan against substantial retired history and measure active backlog cost.
+- A wrong release would show an outdated page. Three equal hashes are required, and the tests in `tests/test_pending_catalogue_current.py` cover an older text, a deletion, a move, two waiting saves, a later edit, a private page and a replaced Source.
+- Two footprints can be confused. The full one is the default, and only the word lanes ask for the smaller one.
 - An omitted pending page reduces answer completeness. Disclose the omission and keep partial answers out of shared caches.
 - Missing reference identity can hide a duplicate. Preserve typed unavailability for exact identifier operations that need a uniqueness proof.
 - Automatic replay can disturb retry order. Preserve backoff, fair bounded selection, exact claims, and existing fan-out ownership.

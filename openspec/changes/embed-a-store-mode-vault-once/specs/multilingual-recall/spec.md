@@ -50,3 +50,39 @@ In store mode a job that failed SHALL keep the mark until a later start has embe
 
 - **WHEN** the drain has compared every stored page and `EXOMEM_RECALL_REEMBED=off` is set
 - **THEN** recall carries no mark, and the files outside the store have no vectors
+
+### Requirement: In file mode the recall job leaves a page to the live queue that owes it
+
+In file mode, while the serving sidecar holds the build's own vector space, the re-embed job SHALL NOT encode a page that the live semantic queue owes. The queue owes a page that has a runnable semantic receipt or an unfinished embeddings component of an active batch. The job SHALL copy the page's vectors once they are published. A receipt that waits for a changed input or policy SHALL NOT count as owed.
+
+A build for another vector space SHALL encode every eligible page.
+
+#### Scenario: A service restarts in the middle of a large import
+
+- **WHEN** a file-mode vault starts with no active pointer and the live queue still owes most of its pages
+- **THEN** the job encodes only the pages that the queue does not owe, copies the published vectors of the others, and publishes the pointer when both are covered
+- **AND** no distinct text of an unchanged page is encoded twice, except for a batch that was in flight when its page was saved
+
+#### Scenario: A page has no receipt
+
+- **WHEN** a page was copied into the vault with no save, and the live queue is busy
+- **THEN** the job encodes that page without waiting for the queue
+
+#### Scenario: The model changes during an import
+
+- **WHEN** the serving sidecar holds another model's vectors and the live queue owes pages
+- **THEN** the job encodes every eligible page for the new model
+
+### Requirement: In file mode the cutover waits for the pages that the live queue owes
+
+The cutover SHALL wait while the live semantic queue owes more pages than one batch of the re-embed job. Recall SHALL stay marked and answer from both sidecars meanwhile. A receipt that waits for a changed input or policy SHALL NOT hold back the cutover.
+
+#### Scenario: The live queue refused a page
+
+- **WHEN** a page's receipt waits for a changed input or policy
+- **THEN** the page does not hold back the cutover
+
+#### Scenario: The queue still owes most pages
+
+- **WHEN** the job has covered every page that the queue does not owe, and the queue owes more than one batch
+- **THEN** the pointer stays unpublished, and recall answers from both sidecars and says that it is incomplete
