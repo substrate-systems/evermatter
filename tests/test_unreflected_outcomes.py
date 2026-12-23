@@ -858,6 +858,26 @@ def test_an_update_moving_the_join_value_moves_the_finding(tmp_path: Path) -> No
     assert _projection(tmp_path) == delta
 
 
+def test_a_retracted_record_takes_its_finding_with_it(tmp_path: Path) -> None:
+    """Defect: the delta of a row that left its collection could not say so, and its finding stayed."""
+    from evermatter import structured_collections as collections
+
+    seed_vault(tmp_path)
+    queue_item(tmp_path, "Batch 1")
+    first = report_event(tmp_path, "Batch 1")
+    due_state_module.reconcile(tmp_path)
+    one = _projection(tmp_path)
+    second = report_event(tmp_path, "Batch 1", occurred_on="2026-08-02")
+    manifest = collections.load_manifest(tmp_path, tmp_path / RECORDS_PATH)
+
+    for gone, left in ((second, one), (first, {})):
+        due_state_module.apply_record_write_delta(
+            tmp_path, manifest, path=gone["affected_paths"][0], key=gone["item_key"], values=None,
+            previous={"title": "Batch 1"},
+        )
+        assert _projection(tmp_path) == left
+
+
 def test_a_triage_to_completed_reads_no_records_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

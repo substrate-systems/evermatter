@@ -1071,6 +1071,29 @@ def test_record_delta_settles_only_its_claimed_observation_family(
     ]
 
 
+def test_a_retracted_record_no_longer_reflects_its_observation(tmp_path: Path) -> None:
+    """Defect: the row left its collection, and the observation that only it logged stayed settled."""
+    manifest = collections.load_manifest(tmp_path, _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS))
+    path, page_ref = _write_observation(tmp_path)
+    now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
+    due_state.reconcile(tmp_path, now=now)
+    before = due_state.load(tmp_path)
+    row = {"path": "Knowledge Base/Records/Accounts/Entries/a.md", "key": "22222222-2222-4222-8222-222222222229"}
+    values = {"account": "account-alpha", "effective_on": "2026-09-03", "status": "active",
+              "provider": "Provider Alpha", "tags": ["subscriptions"], "sources": [page_ref]}
+
+    def reflecting():
+        entry = due_state.load(tmp_path)["categories"]["unreflected_observations"][path]["open"][0]
+        return entry["component"].get("reflecting_records") or []
+
+    due_state.apply_record_write_delta(tmp_path, manifest, **row, values=values, today=now.date())
+    assert len(reflecting()) == 1
+    due_state.apply_record_write_delta(tmp_path, manifest, **row, values=None, previous=values, today=now.date())
+
+    assert reflecting() == []
+    assert due_state.load(tmp_path)["claims"][str(manifest.path)] == before["claims"][str(manifest.path)]
+
+
 def test_record_delta_does_not_settle_on_one_natural_key_token(
     tmp_path: Path,
 ) -> None:
