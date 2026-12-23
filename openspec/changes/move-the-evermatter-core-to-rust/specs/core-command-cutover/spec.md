@@ -43,6 +43,17 @@ Until Python's core paths retire, `recall_context` MAY take the rows of `relevan
 - **THEN** the core refuses the recall with `due_state_behind`, also when the list names nothing about that page, item or row
 - **AND** Python serves the same recall from its start
 
+### Requirement: A recall names collections as they are now
+
+The key by which an index says how current it is covers the pages of the vault and not the manifests of its collections. So before the core serves a recall it MUST compare every collection that the activation index or the catalogue names with the manifest that the store holds, or with the manifest's file where the store holds none. The core MUST refuse the recall when one differs. Python reads such a manifest again and serves the recall.
+
+#### Scenario: A collection was renamed after the index was written
+
+- **GIVEN** an index whose key equals the vault's, and a collection whose manifest was revised since the index read it
+- **WHEN** the core is asked for a recall
+- **THEN** the core refuses it with `index_behind`, or with `catalogue_behind` when only the catalogue names the older manifest
+- **AND** the core serves the same recall with the new title once the index has read the manifest
+
 ### Requirement: A caller is told once, whichever process answers
 
 An upkeep item, the advice to save an episode and a new vocabulary entry SHALL reach a caller as often as they would from the worker alone. A worker that starts again beside a door SHALL still know what a caller was told; a worker without a door forgets it. The worker SHALL stay the only owner of the state that decides the first two. A process that holds a copy of that state MUST NOT answer a recall that may carry one of them, or any recall while its copy may be out of date.

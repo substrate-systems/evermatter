@@ -31,7 +31,8 @@ pub fn unmoved(reader: &Reader, activation: &Connection, catalogue: &Connection)
         HashMap::new()
     };
     let file = |path: &str| signature(&Path::new(&reader.state.vault.root).join(path));
-    let anchored = format!("SELECT path, source_signature FROM anchors WHERE kind = '{COLLECTION}' AND anchor_id = path");
+    let anchored =
+        format!("SELECT path, source_signature FROM anchors WHERE kind = '{COLLECTION}' AND anchor_id = path");
     for (path, held) in pairs(activation, &anchored)? {
         if held != stored.get(&path).cloned().unwrap_or_else(|| file(&path)) {
             return Err(Reason::IndexBehind);
@@ -52,7 +53,10 @@ pub fn unmoved(reader: &Reader, activation: &Connection, catalogue: &Connection)
 fn signature(file: &Path) -> String {
     fs::metadata(file).map_or_else(
         |_| String::new(),
-        |found| format!("{}:{}", i128::from(found.mtime()) * 1_000_000_000 + i128::from(found.mtime_nsec()), found.size()),
+        |found| {
+            let nanoseconds = i128::from(found.mtime()) * 1_000_000_000 + i128::from(found.mtime_nsec());
+            format!("{nanoseconds}:{}", found.size())
+        },
     )
 }
 
