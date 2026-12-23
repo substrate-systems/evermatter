@@ -47,6 +47,7 @@ from evermatter import (
     commands,
     due_state,
     due_state_queue,
+    find,
     measurement_units,
     page_fields,
     prominence,
@@ -428,6 +429,18 @@ def _row_collections(root: Path) -> None:
             _write(root, "record_memory", action="append", collection=collection, item=item)
 
 
+def _names_follow(monkeypatch) -> None:
+    """Python's index of page names is behind after every commit until a build in the background ends. A recall that
+    comes sooner leaves the linking line out and does not say so. The engine reads the names from the store."""
+    borrow = find.borrow_query_resolver
+
+    def follow(root, visible=None, *, schedule_rebuild=True):
+        held = borrow(root, visible, schedule_rebuild=schedule_rebuild)
+        return held if held is not None or not schedule_rebuild else find.await_query_resolver_build(root, 60)
+
+    monkeypatch.setattr(find, "borrow_query_resolver", follow)
+
+
 class _Readings(list):
     """Turns that reach Records collections by name and by a link, in much and in little room. Before the later ones a
     row changes, the vault narrows what a recall reads, and a unit leaves the vocabulary."""
@@ -484,6 +497,7 @@ def test_the_rows_of_a_reached_collection_are_pythons(vault_root, engine, tmp_pa
     collection that a link reaches and the reply leaves out, and a cut that does not say what it left out."""
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # a link is read by what the corpus holds
+    _names_follow(monkeypatch)
 
     async def filled() -> None:
         async with serving():

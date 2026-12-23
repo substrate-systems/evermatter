@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import cProfile
+import datetime as dt
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import re
 import statistics
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import test_recall_day_parity as day
@@ -91,12 +93,34 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
     pages["Knowledge Base/Notes/Insights/Keeping the tab.md"] = (
         f"---\ntype: insight\nevermatter_id: {day.KEEPING}\nstatus: active\n---\n\n# Keeping the slips\n\nOne row each.\n")
     asked, answered, pages_asked = harness.engine_recall, worker._due_rows, []
+    published, spans = day.due_state_queue.published, {"answer_ms": [], "answer_cpu_ms": [], "published_ms": []}
+
+    def covered(root):
+        began = time.perf_counter()
+        found = published(root)
+        spans["published_ms"].append(1_000 * (time.perf_counter() - began))
+        return found
 
     def due_rows(root, paths, purpose):
         pages_asked[:] = [paths]
-        return answered(root, paths, purpose)
+        began, worked = time.perf_counter(), time.thread_time()
+        rows = answered(root, paths, purpose)
+        spans["answer_ms"].append(1_000 * (time.perf_counter() - began))
+        spans["answer_cpu_ms"].append(1_000 * (time.thread_time() - worked))
+        return rows
 
     monkeypatch.setattr(worker, "_due_rows", due_rows)
+    monkeypatch.setattr(day.due_state_queue, "published", covered)
+    # One clock for both answers, or they can fall on two sides of a second.
+    fixed = dt.datetime.now(dt.UTC)
+
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed.astimezone(tz)
+
+    monkeypatch.setattr(day.records_digest, "dt", SimpleNamespace(datetime=Clock, UTC=dt.UTC))
+    monkeypatch.setattr(day.record_currency, "_now", lambda: fixed)
 
     def spent(root) -> dict:
         """Where the worker's time for one answer goes, by the functions of the package and by each statement."""
@@ -105,16 +129,18 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
         for _ in range(20):
             rows = profile.runcall(answered, root, paths, None)["rows"]
         out = io.StringIO()
-        pstats.Stats(profile, stream=out).sort_stats("cumulative").print_stats(45)
-        lines = [line.strip()[-150:] for line in out.getvalue().splitlines() if line.strip()]
+        pstats.Stats(profile, stream=out).sort_stats("cumulative").print_stats(9)
+        lines = [line.strip()[-110:] for line in out.getvalue().splitlines() if line.strip()]
         return {"pages": len(paths), "rows": len(rows), "calls": 20, "lines": lines}
 
     def timed(client, root, args, trial=None):
         reply = asked(client, root, args, trial)
         if reply.status != "served" or args["turn"] == "warm up" or args["turn"] in told:
             return reply
-        told[args["turn"]] = {"first": reply.timings, "keys": sorted(reply.reply)}
+        told[args["turn"]] = {"first": reply.timings}
         pages_asked.clear()
+        for kept in spans.values():
+            kept.clear()
         known, runs = day.read_engine_client.probe(engine[1])["recall"], {}
         missing = {*known["missing"]}
         parts = [name for name in known["parts"] if name not in missing]
@@ -129,6 +155,8 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
                 key: [round(of(one.timings[key] for one in replies), 3) for of in (statistics.median, min)]
                 for key in ("wall_ms", "cpu_ms")}
         if pages_asked:
+            told[args["turn"]]["answers"] = {"count": len(spans["answer_ms"])} | {
+                name: [round(of(kept), 2) for of in (statistics.median, min, max)] for name, kept in spans.items()}
             told[args["turn"]]["worker"] = spent(root)
             pages_asked.clear()
         return reply
@@ -142,12 +170,14 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
             yield from super().__iter__()
 
     turns = Turns({"turn": turn, "max_chars": 12_000} for turn in (
-        "What does Mara owe me?", "Did Ivel get the loan?", "What is due today?", "What does the Tab say?"))
+        "What does the Tab say?", "What does Mara owe me?", "Did Ivel get the loan?", "What is due today?",
+        # The first two again, now that the work after the filling has ended.
+        "What does the Tab say", "What does Mara owe me"))
     try:
         with request_scope(owner_principal(surface="mcp")):
             harness.same_parts(vault_root, engine, tmp_path, packets, pages, turns)
     finally:
         if kept := os.environ.get("KEPT"):
-            Path(kept).write_text(json.dumps(told, indent=1), "utf-8")
+            Path(kept).write_text(json.dumps(told).replace(chr(34) + "What", chr(10) + chr(34) + "What").replace(chr(34) + "Did", chr(10) + chr(34) + "Did"), "utf-8")
             told["asks"] = day.read_engine_client.probe(engine[1])["asks"]
-            Path(kept).write_text(json.dumps(told, indent=1), "utf-8")
+            Path(kept).write_text(json.dumps(told).replace(chr(34) + "What", chr(10) + chr(34) + "What").replace(chr(34) + "Did", chr(10) + chr(34) + "Did"), "utf-8")
