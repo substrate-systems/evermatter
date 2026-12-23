@@ -16,6 +16,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from granted_writer import grant_writer
 from record_fixtures import LEDGER_COLLECTION_PATH as LEDGER
 from record_presentation_fixtures import COLLECTION_PATH as OBSERVED
 from record_presentation_fixtures import ITEM_KEY as OBSERVATION
@@ -34,7 +35,6 @@ from test_collection_store_migration import (  # noqa: F401 - the env fixture
 from test_collection_store_s1_gate import _until
 from test_collection_store_service import OWNER, call, refused
 from test_collection_store_writer import CID, KEY, OTHER
-from granted_writer import grant_writer
 from test_governance_egress import EXTERNAL, SCOPE_ID, write_rule, write_scope
 
 from evermatter import commands, records, state_migration, writer_lease
@@ -52,6 +52,7 @@ from evermatter.collection_store import (
 )
 from evermatter.governance import egress
 from evermatter.governance.principal import RequestPrincipal, request_scope
+from evermatter.query_engine import reference_resolution
 
 FLOOR = "collections-sqlite-only-v1"
 # The env fixture silences the due-state carrier; a case that reads the due-state projection restores it.
@@ -352,17 +353,20 @@ def test_a_guest_reads_an_old_item_path_only_as_far_as_the_row_is_released(serve
 GUEST = RequestPrincipal(audience_id=EXTERNAL, surface="mcp")
 
 
-@pytest.mark.parametrize(("scope", "ceiling", "shown"), [
-    ("Records/Work/**", 6, True), ("Records/Work/**", 0, False), ("Records/Work/Items/Original*", 0, False),
-], ids=["readable-row", "withheld-collection", "withheld-row"])
-def test_a_link_to_an_old_item_path_stays_only_for_a_reader_who_may_read_the_row(served, monkeypatch, scope, ceiling, shown):
+@pytest.mark.parametrize(("ceiling", "released", "shown"), [(6, True, True), (0, True, False), (6, False, False)],
+                         ids=["readable-row", "withheld-collection", "withheld-row"])
+def test_a_link_to_an_old_item_path_stays_only_for_a_reader_who_may_read_the_row(
+    served, monkeypatch, ceiling, released, shown
+):
     """Defect: a guest's text lost a link to a row that they may read. And the provider of a model got the link to a
     withheld row, because the owner who made the request decided it."""
     root = served
     (item,) = item_files(root, WORK)
     convert(root, WORK)
-    write_scope(root, paths=scope)
+    write_scope(root, paths="Records/Work/**")
     write_rule(root, ceiling=ceiling)
+    if not released:  # The rows of a converted collection share its path, so only their own classes withhold one.
+        monkeypatch.setattr(reference_resolution, "decide_release", lambda *_args, **_kwargs: set())
     link, missing = (f"See [[{path.removesuffix('.md')}]]." for path in (item, item.replace("Original", "Never-written")))
 
     def read(text, caller, **reader):
