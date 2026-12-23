@@ -24,10 +24,10 @@ The reply holds `state`, `profiles` and `about`.
 | --- | --- |
 | `ready` | at least one bound product's profile is served |
 | `none` | everything was read, and no working subject has a profile that this caller may see |
-| `unavailable` | the catalogue or the project registry could not be read, a page of a bound product's profile is still being read, or the release was lost before the answer left |
+| `unavailable` | the catalogue or the project registry could not be read, a page of the first bound product's profile is still being read, or the release was lost before the answer left |
 | `off` | the switch is off, or a profile budget of the vault is 0 |
 
-A failure is never `none`. A pending page of another product changes nothing. A new page whose topics are not known yet gives `unavailable` only when no bound product's profile was found. The path has its own egress guard over the served lines, because today's profile guard runs only as part of a map reply. When a release is lost, the whole reply becomes `unavailable`, as the block does today.
+A failure is never `none`. A pending page of a further bound product or of a parent names that profile with its page. A pending page of any other product changes nothing. A new page whose topics are not known yet gives `unavailable` only when no bound product's profile was found. The path has its own egress guard over the served lines, because today's profile guard runs only as part of a map reply. When a release is lost, the whole reply becomes `unavailable`, as the block does today.
 
 Each profile holds `domain`, `label`, `role` (`product` or `parent`), `pages`, `lines`, `live`, `omitted` and `unreadable`. A line keeps `ref`, `categories`, `text` and `review_due` as today.
 

@@ -13,7 +13,7 @@ The service SHALL answer `POST /api/session_profile` with only the profiles of t
 - **THEN** the reply has `state` `none` and no profile, and it does not say why
 
 #### Scenario: Something could not be read
-- **WHEN** the catalogue, the project registry or a page of the bound product's profile cannot be read, or a release is lost before the answer leaves
+- **WHEN** the catalogue, the project registry or a page of the first bound product's profile cannot be read, or a release is lost before the answer leaves
 - **THEN** the reply has `state` `unavailable` and no profile
 
 #### Scenario: Another product's page is being read
