@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlite3 import Connection, DatabaseError
 from tempfile import TemporaryDirectory
 
-from .. import epistemic_graph, held_fs, layout, lexstore, memory_refs, relayout_record, vault
+from .. import epistemic_graph, held_fs, kbdir, layout, lexstore, memory_refs, relayout_record, vault
 from ..cli_ops import OpError
 from ..collection_store import chain, connection
 from ..vault_store import canonicity, ownership, projector, read, referrer_review, relationship_files, relayout_rows, sensitivity_lineage
@@ -58,13 +58,23 @@ def _require_same_paths(actual: Iterable[str], expected: set[str]) -> None:
         raise OpError("RELAYOUT_PATH_MISSING", f"The store lacks a planned relayout destination: {min(missing)}.")
 
 
-def _graph_edges(conn: Connection, paths: Mapping[str, tuple[str, str]], gone: Collection[str] = ()) -> Counter:
-    """Compare endpoints by page or unit identity, falling back to the recorded old path.
+def _graph_edges(
+    conn: Connection, paths: Mapping[str, tuple[str, str]], attachments: Mapping[str, str], gone: Collection[str] = (),
+) -> tuple[Counter, dict[tuple, str]]:
+    """The edges with each endpoint as its page's or unit's identity, and the path that each of those has here.
+
+    `attachments` maps the path of each file that is no page to its path after the move. A link to such a file has a page
+    path as its endpoint, or the file's bare name. Any other endpoint names a page that does not exist. The move leaves
+    the text of that link alone, and a text that omits the managed root gets it in a nested vault only, so the two sides
+    are compared without it.
 
     `gone` holds the pages that exist on one side of the move only: the removed hub before it, the restored hub
     after a revert. An edge that starts or ends in one, or in a unit of one, belongs to that side alone.
     """
-    nodes = {epistemic_graph.file_node_key(path): identity for path, identity in paths.items()}
+    places = {identity: path for path, identity in paths.items()}
+    names = Counter(path.rsplit("/", 1)[-1] for path in attachments)
+    by_name = {name: new for path, new in attachments.items() if names[name := path.rsplit("/", 1)[-1]] == 1}
+    nodes: dict[str, tuple] = {epistemic_graph.file_node_key(path): identity for path, identity in paths.items()}
     skipped = {epistemic_graph.file_node_key(path) for path in gone}
     node_rows = epistemic_graph.trusted_source(conn, "graph_node_rows")
     occurrences: Counter = Counter()
@@ -76,21 +86,47 @@ def _graph_edges(conn: Connection, paths: Mapping[str, tuple[str, str]], gone: C
         if path in gone:
             skipped.add(key)
         if reference:
+            places[("unit", reference)] = path
             nodes[key] = ("unit", reference)
         else:
             # Legacy occurrence keys include the path. Relayout preserves order within the same anchor and form.
             identity = (*paths.get(path, ("path", path)), anchor, kind, json.loads(raw)["form"])
             occurrences[identity] += 1
             nodes[key] = (*identity, occurrences[identity])
+            places[nodes[key]] = path
+
+    def endpoint(key: str) -> tuple:
+        if (found := nodes.get(key)) is not None:
+            return found
+        path = key.removeprefix(epistemic_graph.file_node_key(""))
+        if path == key:
+            return "node", key
+        named = path.removesuffix(".md")
+        if (new := attachments.get(named) or by_name.get(named)) is not None:
+            return "attachment", new
+        missing = "missing", kbdir.managed_relative(path, layout=kbdir.Layout.NESTED)
+        places[missing] = path
+        return missing
+
     edge_rows = epistemic_graph.trusted_source(conn, "graph_edges")
     return Counter(
-        (nodes.get(source, ("node", source)), nodes.get(target, ("node", target)),
-         nodes.get(page, ("node", page)), relation, kind, origin, anchor)
+        (endpoint(source), endpoint(target), endpoint(page), relation, kind, origin, anchor)
         for source, target, page, relation, kind, origin, anchor in conn.execute(
             "SELECT src_key, dst_key, dst_page_key, raw_relation, relation_type, origin, source_anchor "
             f"FROM {edge_rows}"
         )
         if not {source, target, page} & skipped
+    ), places
+
+
+def _changed_edge(before: tuple[Counter, dict[tuple, str]], after: tuple[Counter, dict[tuple, str]]) -> str:
+    """The first relation that only one side holds, by the pages it joins there."""
+    (old, old_places), (new, new_places) = before, after
+    lost, places = (old - new, old_places) if old - new else (new - old, new_places)
+    source, target, _page, relation, *_rest = min(lost, key=repr)
+    return (
+        f"The relation {relation} from {places.get(source, source[-1])} to {places.get(target, target[-1])} "
+        f"{'was lost or changed' if places is old_places else 'is new'}. {disk_entries.RESTORE_IT}"
     )
 
 
@@ -247,6 +283,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict:
         _require_same_paths((page.path for page in view.pages()), pages)
 
         binaries: set[str] = set()
+        old_binaries: dict[str, str] = {}
         stored_binaries = {binary.path: binary for binary in view.binaries("")}
         with held_fs.acquire(projector.anchor(root)).require() as fs:
             for path, digest, projected, size, canonical in view.connection.execute(
@@ -268,6 +305,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict:
                 if row is None or disk is None or (row.sha256, row.size) != (sha, length) or disk.sha256 != sha:
                     raise _wrong_bytes(new)
                 binaries.add(new)
+                old_binaries[old] = new
         _require_same_paths(stored_binaries, binaries)
 
         claims = Counter(row.exomem_id for row in rows)
@@ -281,10 +319,11 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict:
             "compare with. The fresh derivation proves the graph."
         )}
         if not audit.get(store_change.UNDERIVED):
-            before_edges = _graph_edges(saved, old_ids, retired)
-            if before_edges != _graph_edges(view.connection, new_ids, restored):
-                raise OpError("RELAYOUT_GRAPH_CHANGED", "Resolve the changed graph endpoints before serving the relayout.")
-            graph = {"graph_edges_checked": before_edges.total()}
+            before_edges = _graph_edges(saved, old_ids, old_binaries, retired)
+            after_edges = _graph_edges(view.connection, new_ids, {path: path for path in binaries}, restored)
+            if before_edges[0] != after_edges[0]:
+                raise OpError("RELAYOUT_GRAPH_CHANGED", _changed_edge(before_edges, after_edges))
+            graph = {"graph_edges_checked": before_edges[0].total()}
         kept_rows = _require_kept_rows(saved, view.connection, moved, retired.keys() | previous_records, links)
         # The fresh derivation reads the links as the move wrote them, so only the audit can show a class that a
         # rewritten link lost.

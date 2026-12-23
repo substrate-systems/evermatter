@@ -2508,3 +2508,55 @@ def test_a_class_that_a_removal_still_awaits_reaches_the_new_name_of_its_path(st
     settle()
 
     assert sensitivity_lineage.page_classes(stored, follow_up) == ("health",)
+
+
+@pytest.mark.timeout(290)
+def test_a_relayout_and_its_revert_keep_relations_that_name_a_path(vault, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """Defects: a typed relation that names a missing page by its path made `--verify` refuse a correct move. A path
+    without brackets in a relation field kept the old folder, so the move lost its edge, or passed when it named an
+    attachment."""
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    walk = _Walk(vault, tmp_path, monkeypatch, capsys)
+    insights, chart = f"{KB}/Notes/Insights", f"{KB}/Evidence/files/tide chart.pdf"
+
+    def note(title: str, body: str = "", front: str = "") -> bytes:
+        return _page_text(title, body).replace(b"type: note\n", f"type: insight\n{front}".encode())
+
+    pages = {
+        f"{insights}/Tide.md": note("Tide"),
+        **{f"{insights}/Gone {number}.md": note(f"Gone {number}", f"## Relations\n\n- supports [[{link}]]\n\nSee [[{link}]].")
+           for number, link in enumerate((f"{insights}/Missing", "Notes/Insights/Missing", "Missing"))},
+        f"{insights}/Plain.md": note("Plain", front=(
+            f"sources:\n  - {insights}/Tide.md\n  - '{insights}/Tide'\n  - Notes/Insights/Tide.md\n  - {insights}/Missing.md\n"
+            f"  - https://example.com/tide\nevidence: {chart}\n"
+        )),
+        f"{insights}/Chart.md": note(
+            "Chart", f"See [[{chart}]].\n\n## Relations\n\n- supports [[{chart}]]", f"evidence:\n  - '[[{chart}]]'\n",
+        ),
+    }
+    for path, text in {**pages, chart: b"%PDF-1.4 chart"}.items():
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_bytes(text)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    _settle_in_store(vault)
+
+    draft = plan(vault)
+    moved = draft.moved
+    flags = [*walk.command("--apply"), "--preview-digest", draft.preview_digest or ""]
+    walk.run(flags)
+    layout.bind(vault)
+    assert walk.run([*flags[:6], "--verify"])["status"] == "verified"
+    plain, _body, _block = vault_module.parse_frontmatter((vault / moved[f"{insights}/Plain.md"]).read_text())
+    tide = moved[f"{insights}/Tide.md"]
+    assert plain["evidence"] == moved[chart]
+    assert plain["sources"] == [
+        tide, tide.removesuffix(".md"), tide, f"{insights}/Missing.md", "https://example.com/tide",
+    ]
+
+    back = plan(vault, "nested")
+    revert = [*walk.command("--revert"), "--preview-digest", back.preview_digest or ""]
+    walk.run(revert)
+    layout.bind(vault)
+    assert {path: (vault / path).read_bytes() for path in pages} == pages
+    assert walk.run([*revert[:6], "--verify"])["status"] == "verified"
