@@ -114,7 +114,8 @@ impl States<'_> {
             }
             let updated = written(page.get("updated"))?;
             let title = match written(page.get("title"))? {
-                title if title.is_empty() => self.pages.written_title(path)?.unwrap_or_default(),
+                // The heading of the page, or its file's name.
+                title if title.is_empty() => self.pages.page(path)?.title.clone(),
                 title => title,
             };
             let title = title.trim_matches(crate::search::query::space);
@@ -130,13 +131,15 @@ impl States<'_> {
         }))
     }
 
-    /// A page's properties, None for a page that the vault no longer has.
+    /// A page's properties, None for a page that the vault no longer has. A page without front matter has none of them.
     pub(super) fn frontmatter(&self, path: &str) -> Result<Option<serde_json::Map<String, Value>>, Reason> {
         if self.pages.in_layer(path)? {
             return self.manifest(path).map(Some);
         }
-        let Some(text) = self.reader.stored_frontmatter(path)? else {
-            return Ok(None);
+        let text = match self.reader.page_frontmatter(path)? {
+            None => return Ok(None),
+            Some(None) => return Ok(Some(Map::new())),
+            Some(Some(text)) => text,
         };
         match serde_json::from_str(&text) {
             Ok(Value::Object(page)) => Ok(Some(page)),

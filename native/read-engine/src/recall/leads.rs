@@ -42,6 +42,8 @@ type Halves = BTreeMap<BTreeSet<String>, BTreeSet<String>>;
 pub struct Rules {
     resolution: resolve::Rules,
     reach: reach::Rules,
+    /// Whether the worker ranks over the pages that it admits: a collection may withhold one. Else the text index ranks.
+    pub ranks_admitted: bool,
     band: band::Rules,
     claims: ClaimWords,
     /// The pages that are used much, by the key of the usage log (`usage.canon`).
@@ -167,6 +169,8 @@ pub struct Basis<'a> {
     /// The file that holds the anchors and the vectors of their words.
     pub activation: &'a Connection,
     pub names: &'a Names,
+    /// The words of the pages that the worker admits, where it ranks by them.
+    pub words: Option<reach::Words<'a>>,
     pub language: &'a Language,
     pub rules: &'a Rules,
     /// What the vault's collections claim.
@@ -188,7 +192,7 @@ impl Basis<'_> {
         let (near, semantic) = self.near()?;
         let subject = self.language.subject(written);
         let owners = scopes(turn, self.language);
-        let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners);
+        let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners).over(self.words);
         let paths: BTreeSet<String> =
             self.anchors.rows.iter().map(|row| row.path.clone()).filter(|path| !path.is_empty()).collect();
         let found: HashSet<String> = reach.anchors(&paths)?.into_iter().collect();
@@ -219,7 +223,7 @@ impl Basis<'_> {
         }
         let subject = self.language.subject(&self.conversation.focus);
         let owners = scopes(focus, self.language);
-        let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners);
+        let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners).over(self.words);
         let heard = self.conversation.heard(self, None, Some(focus), Vec::new())?;
         self.reached(focus, &reach, heard, &BTreeMap::new(), leads)
     }
@@ -265,7 +269,8 @@ impl Basis<'_> {
                 let (one, meant) = conversation::carried(self, turn, earlier)?;
                 let (matched, evidence) =
                     if one { (Match::Partial, Evidence::CONVERSATION) } else { (Match::Ambiguous, Evidence::default()) };
-                for item in &meant {
+                let most = if one { 1 } else { self.rules.resolution.most_choices };
+                for item in meant.iter().take(most) {
                     leads.add(item.reference(), matched, evidence, conversation::EARLIER);
                 }
                 if !meant.is_empty() {
@@ -393,12 +398,12 @@ impl Basis<'_> {
         let fail = self.reader.fail(Reason::StoreError);
         let pages: Vec<&str> = leads.leads.iter().map(|lead| lead.reference.as_str()).collect();
         for page in &pages {
-            let linked = self.anchors.rows.iter().filter(|row| {
+            let linked = self.anchors.rows.iter().enumerate().filter(|(_, row)| {
                 !row.path.is_empty() && !pages.contains(&row.path.as_str()) && row.links.iter().any(|(other, _, _)| other == page)
             });
             let mut names: Vec<Vec<String>> = Vec::new();
-            for row in linked {
-                for name in [&row.title].into_iter().chain(&row.aliases) {
+            for (at, row) in linked {
+                for name in [&row.title].into_iter().chain(&row.aliases).chain(self.names.short(at)) {
                     names.push(apart(name)?);
                 }
             }

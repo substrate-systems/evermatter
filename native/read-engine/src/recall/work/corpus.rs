@@ -18,10 +18,12 @@ use super::methods::{self, Units};
 use super::okapi::Corpus;
 
 /// A commit that changed more pages than this is read by a new load, not by the recall that finds it.
-const FOLLOWED: usize = 256;
+pub const FOLLOWED: usize = 256;
+/// The words of one page of the scope.
+pub const TEXT: &str = "SELECT fts.stemmed FROM pages p CROSS JOIN fts ON fts.rowid = p.rowid WHERE p.path = ? AND p.in_kb = 1";
 /// What a load reserves before it knows better: for the vocabulary, for each entry and for each unit.
-const VOCABULARY: u64 = 16 << 20;
-const PAGE: u64 = 4096;
+pub const VOCABULARY: u64 = 16 << 20;
+pub const PAGE: u64 = 4096;
 const UNIT: u64 = 1024;
 
 /// Whether the held words are those of a recall's own snapshot.
@@ -72,17 +74,7 @@ impl Load {
         };
         let carriers = &self.world.carriers;
         if self.left.is_none() {
-            let sql = "SELECT p.path, fts.stemmed, fts.rowid FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
-                       WHERE fts.rowid > ? AND p.in_kb = 1 ORDER BY fts.rowid";
-            let mut statement = conn.prepare(sql).map_err(fail)?;
-            let mut rows = statement.query([self.row]).map_err(fail)?;
-            while let Some(row) = rows.next().map_err(fail)? {
-                let text = |at| row.get_ref(at).ok().and_then(|text| text.as_str().ok()).ok_or(Reason::StoreError);
-                if carriers.contains_key(text(0)?) && !read.pages.hold(text(0)?.into(), text(1)?) {
-                    return Err(Reason::MemoryGrant);
-                }
-                self.row = row.get(2).map_err(fail)?;
-            }
+            texts(conn, control, &mut self.row, &mut read.pages, |path| carriers.contains_key(path))?;
             read.silent = carriers.keys().filter(|path| !read.pages.holds(path.as_str())).cloned().collect();
             // In the order of the file: by path, a cold file is read at random, and that takes far longer.
             let sql = "SELECT parent_path FROM semantic_units WHERE in_kb = 1 GROUP BY parent_path ORDER BY MIN(rowid) DESC";
@@ -102,6 +94,29 @@ impl Load {
         }
         self.read.take().ok_or(Reason::Warming)
     }
+}
+
+/// Read the words of the scope's pages that `admits` lets through, from the one behind `row` on. `row` moves with it.
+pub fn texts(
+    conn: &Connection,
+    control: &Control,
+    row: &mut i64,
+    pages: &mut Corpus,
+    admits: impl Fn(&str) -> bool,
+) -> Result<(), Reason> {
+    let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+    let sql = "SELECT p.path, fts.stemmed, fts.rowid FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
+               WHERE fts.rowid > ? AND p.in_kb = 1 ORDER BY fts.rowid";
+    let mut statement = conn.prepare(sql).map_err(fail)?;
+    let mut rows = statement.query([*row]).map_err(fail)?;
+    while let Some(read) = rows.next().map_err(fail)? {
+        let text = |at| read.get_ref(at).ok().and_then(|text| text.as_str().ok()).ok_or(Reason::StoreError);
+        if admits(text(0)?) && !pages.hold(text(0)?.into(), text(1)?) {
+            return Err(Reason::MemoryGrant);
+        }
+        *row = read.get(2).map_err(fail)?;
+    }
+    Ok(())
 }
 
 pub struct Corpora {
@@ -152,9 +167,7 @@ impl Corpora {
                 return Ok(Stand::Lost);
             }
         }
-        let sql = "SELECT fts.stemmed FROM pages p CROSS JOIN fts ON fts.rowid = p.rowid \
-                   WHERE p.path = ? AND p.in_kb = 1";
-        let mut statement = conn.prepare_cached(sql).map_err(fail)?;
+        let mut statement = conn.prepare_cached(TEXT).map_err(fail)?;
         let mut read = Vec::new();
         for path in changed {
             let (mut text, mut units): (Option<String>, _) = (None, None);

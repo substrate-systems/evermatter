@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import sys
+import time
 import unicodedata
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -50,6 +53,7 @@ from test_search_parity import (  # noqa: E402
 )
 
 from evermatter import read_engine_client  # noqa: E402
+from evermatter.collection_store import connection  # noqa: E402
 from evermatter.vault_store import importer  # noqa: E402
 
 pytestmark = [pytest.mark.timeout(550), pytest.mark.parametrize("engine", [1 << 30], indirect=True)]
@@ -112,6 +116,18 @@ def placed(root: Path, pages: dict[str, str]) -> None:
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(text, encoding="utf-8")
     importer.Importer(root).import_paths(list(pages))
+
+
+def written(root: Path) -> None:
+    """Wait for the files of the pages, which the names of the links are read from. The store keeps a page of a folder in
+    another spelling and never writes its file."""
+    waits = "SELECT 1 FROM store_projection_queue WHERE instr(path, '/EVIDENCE/') = 0"
+    for _ in range(600):
+        with closing(sqlite3.connect(f"file:{connection.store_path(root)}?mode=ro", uri=True)) as store:
+            if store.execute(waits).fetchone() is None:
+                return
+        time.sleep(0.1)
+    raise AssertionError("the store did not write the files of the pages")
 
 
 def left_to_python(query: str) -> bool:
@@ -188,7 +204,8 @@ def test_a_folder_in_another_spelling_is_the_same_folder(vault_root, engine, tmp
             await asyncio.to_thread(placed, vault_root, ROWS)
             for path, text in saved.items():
                 await asyncio.to_thread(save, vault_root, path, text)
-            await settled(vault_root, saved)
+            await asyncio.to_thread(written, vault_root)
+            await settled(vault_root, saved, files=False)
             for _ in range(600):
                 if "referents" in await python_search(client, {"query": "which tool is Kelp Wire"}):
                     break
@@ -297,11 +314,13 @@ def test_a_recall_knows_a_folder_in_another_spelling(vault_root, engine, tmp_pat
 
     def seed(root: Path, pages: dict[str, str]) -> list[str]:
         placed(root, {path: text for path, text in ROWS.items() if "whimbrel" not in path})
-        return seeded(root, pages)
+        saved = seeded(root, pages)
+        written(root)
+        return saved
 
     monkeypatch.setattr(harness, "seed", seed)
     named = {f"{FOLDER}/{name}.md": file_page(at, f"Page {at}", "A page of the harbor register.")
              for at, name in enumerate((LISTE, BOJE), 780)}
     turns = [f"what sat on the pier, the {bird} sight or the {bird} kit" for bird in SPELLED if bird != "whimbrel"]
     same_parts(vault_root, engine, tmp_path, packets, TOOL | MARKED | HELD | named, (
-        *turns, "Kelp Wire", "godwit watch over the harbor"), files=True)
+        *turns, "Kelp Wire", "godwit watch over the harbor"))

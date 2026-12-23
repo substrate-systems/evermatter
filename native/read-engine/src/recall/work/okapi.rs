@@ -112,6 +112,12 @@ impl<K: Key> Corpus<K> {
         self.words.get(word).map_or(0, |word| self.postings[*word as usize].len())
     }
 
+    /// The documents that hold this word, in no order.
+    pub fn holders(&self, word: &str) -> impl Iterator<Item = &K> {
+        let postings = self.words.get(word).map(|word| self.postings[*word as usize].as_slice()).unwrap_or_default();
+        postings.iter().map(|posting| self.key(posting >> 8))
+    }
+
     /// Hold `text`, the stems of a document, in the place of what this key held. False when there is no room.
     #[must_use]
     pub fn hold(&mut self, key: K, text: &str) -> bool {
@@ -415,5 +421,8 @@ mod tests {
         assert_eq!(keys(corpus.best(&["tide".to_owned()], 1, |_| true, Ord::cmp)), ["a"]);
         assert_eq!(keys(corpus.best(&["tide".to_owned()], 1, |key| &**key != "a", Ord::cmp)), ["b"]);
         assert_eq!((corpus.frequency("tide"), corpus.frequency("anchor")), (2, 0));
+        corpus.drop("a");
+        assert_eq!(corpus.holders("tide").map(|key| &**key).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(corpus.holders("anchor").count(), 0);
     }
 }

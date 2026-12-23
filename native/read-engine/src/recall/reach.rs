@@ -2,19 +2,22 @@
 //! (`working_set_runtime.lexical_evidence`, `carry_named_groups` and `title_listing`).
 //!
 //! The text index ranks pages, so everything here is a page's path. An owner may read every page of the scope, so the
-//! index's own statistics rank them.
+//! index's own statistics rank them, but where a collection may withhold a page, those of the pages that the worker admits
+//! do (`admitted`).
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use rusqlite::types::Value;
 use rusqlite::params_from_iter;
 use serde::Deserialize;
 
 use crate::fold;
-use crate::protocol::Reason;
+use crate::protocol::{Reason, StoreRef};
 use crate::read::Reader;
 use crate::records::header_value;
+use crate::resident::Resident;
 use crate::search::pages::Pages;
 use crate::search::rank::registry_token;
 use crate::search::words::{self, Unit};
@@ -23,6 +26,7 @@ use crate::yaml::Y;
 use super::resolve::Scope;
 use super::tokens::{normalize, tokens};
 use super::turn::{letter, Language};
+use super::work::okapi::Corpus;
 
 /// Where a sentence ends. Two words on either side of one are not said together.
 const ENDS: &str = ".!?;\n\r\u{964}\u{965}\u{37e}\u{61f}\u{6d4}\u{589}\u{17d4}\u{3002}\u{ff61}\u{ff0e}\u{ff1b}\u{ff01}\u{ff1f}";
@@ -106,6 +110,23 @@ enum Test {
     Words(usize, Vec<Word>),
     /// Every stem of one of these groups.
     Groups(Vec<Vec<String>>),
+}
+
+impl Test {
+    fn stems(&self) -> impl Iterator<Item = &String> {
+        let (words, groups) = match self {
+            Test::Words(_, words) => (words.as_slice(), [].as_slice()),
+            Test::Groups(groups) => ([].as_slice(), groups.as_slice()),
+        };
+        words.iter().flat_map(|word| &word.stems).chain(groups.iter().flatten())
+    }
+
+    fn passes(&self, holds: impl Fn(&str) -> bool) -> bool {
+        match self {
+            Test::Words(least, words) => words.iter().filter(|word| word.held(&holds)).count() >= *least,
+            Test::Groups(groups) => groups.iter().any(|group| group.iter().all(|stem| holds(stem))),
+        }
+    }
 }
 
 /// A word that counts toward a test: its own stems, and how many of them a page must hold.
@@ -254,11 +275,49 @@ struct Ask<'q> {
     units: &'q [Unit],
     limit: usize,
     /// Rank only these pages.
-    among: Option<&'q str>,
+    among: Option<&'q BTreeSet<String>>,
     /// Leave out generated lists and raw material.
     kept: bool,
     /// Ask for the turn's rarest words only, once this many of them are left.
     bounded: Option<usize>,
+}
+
+/// The stems that a query ranks by and what a page must hold, None when no page can. `rarest` gives the words of a query
+/// that is asked for its rarest alone, as `select` does.
+fn asked(
+    ask: &Ask,
+    test: impl Fn(&[Unit]) -> Test,
+    rarest: impl FnOnce(usize) -> Result<(Vec<Unit>, Vec<Unit>), Reason>,
+) -> Result<Option<(Vec<String>, Test)>, Reason> {
+    let stems: Vec<String> = ask.units.iter().flat_map(|unit| unit.stems.iter().cloned()).collect();
+    if stems.is_empty() || ask.limit == 0 {
+        return Ok(None);
+    }
+    let Some(least) = ask.bounded else { return Ok(Some((stems, test(ask.units)))) };
+    let (kept, counted) = rarest(least)?;
+    let mut seen = HashSet::new();
+    let stems: Vec<String> =
+        kept.into_iter().flat_map(|unit| unit.stems).filter(|stem| seen.insert(stem.clone())).collect();
+    Ok((!stems.is_empty()).then(|| (stems, test(&counted))))
+}
+
+/// Where the engine keeps the words of the pages that the worker admits.
+#[derive(Clone, Copy)]
+pub struct Words<'a> {
+    pub resident: &'a Arc<Resident>,
+    pub store: &'a StoreRef,
+}
+
+impl Words<'_> {
+    /// What `read` makes of them at the state that `reader` reads.
+    pub fn read<T>(
+        &self,
+        reader: &Reader,
+        rules: &Rules,
+        read: impl FnOnce(&Corpus) -> Result<T, Reason>,
+    ) -> Result<T, Reason> {
+        self.resident.page_words(reader.conn, self.store, &rules.raw, reader.control, read)
+    }
 }
 
 pub struct Reach<'a> {
@@ -271,6 +330,8 @@ pub struct Reach<'a> {
     /// The clauses of the turn in which one owner stands.
     pub scopes: &'a [Scope],
     corpus: OnceCell<i64>,
+    /// None where the text index's own statistics rank.
+    words: Option<Words<'a>>,
 }
 
 /// The pages whose titles a turn names, and the wider window they were found in.
@@ -288,14 +349,18 @@ impl<'a> Reach<'a> {
         turn: &'a str,
         scopes: &'a [Scope],
     ) -> Reach<'a> {
-        Reach { reader, pages, language, rules, turn, scopes, corpus: OnceCell::new() }
+        Reach { reader, pages, language, rules, turn, scopes, corpus: OnceCell::new(), words: None }
+    }
+
+    /// Rank over these words.
+    pub fn over(self, words: Option<Words<'a>>) -> Reach<'a> {
+        Reach { words, ..self }
     }
 
     /// `domain_profile_selection._lexical_scores`: those of `paths` that hold a word of the turn, best first.
     pub fn among(&self, paths: &BTreeSet<String>) -> Result<Hits, Reason> {
         let units = said(&self.language.content(self.turn)?)?;
-        let among = serde_json::to_string(paths).map_err(|_| Reason::StoreError)?;
-        let ask = Ask { units: &units, limit: paths.len(), among: Some(&among), kept: false, bounded: None };
+        let ask = Ask { units: &units, limit: paths.len(), among: Some(paths), kept: false, bounded: None };
         self.ranked(&ask, |units| Test::Words(1, counted(units)))
     }
 
@@ -314,7 +379,6 @@ impl<'a> Reach<'a> {
             return Ok(Vec::new());
         }
         let units = said(&self.language.content(self.turn)?)?;
-        let among = serde_json::to_string(paths).map_err(|_| Reason::StoreError)?;
         let dropped: HashSet<String> = match left_out.is_empty() {
             true => HashSet::new(),
             false => {
@@ -322,7 +386,7 @@ impl<'a> Reach<'a> {
                 said(&words.join(" "))?.into_iter().flat_map(|unit| unit.stems).collect()
             }
         };
-        let ask = Ask { units: &units, limit: limit.min(paths.len()), among: Some(&among), kept: false, bounded: Some(2) };
+        let ask = Ask { units: &units, limit: limit.min(paths.len()), among: Some(paths), kept: false, bounded: Some(2) };
         self.ranked(&ask, |units| {
             Test::Words(2, counted(units.iter().filter(|unit| unit.stems.iter().all(|stem| !dropped.contains(stem)))))
         })
@@ -339,12 +403,12 @@ impl<'a> Reach<'a> {
             .collect())
     }
 
-    /// The pages of the scope that are neither lists nor raw material (`_request_admitted_paths`).
+    /// The pages of the scope that are not raw material (`_request_admitted_paths`): a generated list counts.
     fn corpus(&self) -> Result<i64, Reason> {
         if let Some(pages) = self.corpus.get() {
             return Ok(*pages);
         }
-        let (clause, values) = self.kept();
+        let (clause, values) = self.left_out(&[]);
         let pages = self.count(&format!("SELECT COUNT(*) FROM pages p WHERE p.in_kb = 1{clause}"), values)?;
         Ok(*self.corpus.get_or_init(|| pages))
     }
@@ -359,14 +423,19 @@ impl<'a> Reach<'a> {
 
     /// `_excluded_rows_clause` for lists and raw material.
     fn kept(&self) -> (String, Vec<Value>) {
+        self.left_out(&self.rules.navigation)
+    }
+
+    /// Leave out the raw material, and the pages with these names.
+    fn left_out(&self, navigation: &[String]) -> (String, Vec<Value>) {
         let mut clause = String::new();
         let mut values = Vec::new();
-        let names = vec!["p.path LIKE ? OR p.path LIKE ?"; self.rules.navigation.len()].join(" OR ");
+        let names = vec!["p.path LIKE ? OR p.path LIKE ?"; navigation.len()].join(" OR ");
         let folders = vec!["substr(p.path, 1, ?) = ?"; self.rules.raw.len()].join(" OR ");
         for part in [names, folders].iter().filter(|part| !part.is_empty()) {
             clause.push_str(&format!(" AND NOT ({part})"));
         }
-        for name in &self.rules.navigation {
+        for name in navigation {
             values.extend([Value::Text(name.clone()), Value::Text(format!("%/{name}"))]);
         }
         for folder in &self.rules.raw {
@@ -388,28 +457,24 @@ impl<'a> Reach<'a> {
     /// `lexstore.search_bm25_result`: pages by `-bm25`, then path. `test` gives what each must hold from the words
     /// that count.
     fn ranked(&self, ask: &Ask, test: impl Fn(&[Unit]) -> Test) -> Result<Hits, Reason> {
-        let mut stems: Vec<String> = ask.units.iter().flat_map(|unit| unit.stems.iter().cloned()).collect();
-        if stems.is_empty() || ask.limit == 0 {
-            return Ok(Vec::new());
+        if let Some(words) = &self.words {
+            return words.read(self.reader, self.rules, |corpus| {
+                let rarest = |least| {
+                    let frequency = |stem: &str| Ok(corpus.frequency(stem) as i64);
+                    select(ask.units, &self.rules.budget(), least, frequency, || Ok(corpus.len() as i64))
+                };
+                let Some((stems, test)) = asked(ask, test, rarest)? else { return Ok(Vec::new()) };
+                Ok(self.best(corpus, ask, &stems, &test))
+            });
         }
-        let test = if let Some(least) = ask.bounded {
-            let (kept, counted) = self.select(ask.units, least)?;
-            if kept.is_empty() {
-                return Ok(Vec::new());
-            }
-            let mut seen = HashSet::new();
-            stems = kept.into_iter().flat_map(|unit| unit.stems).filter(|stem| seen.insert(stem.clone())).collect();
-            test(&counted)
-        } else {
-            test(ask.units)
-        };
+        let Some((stems, test)) = asked(ask, test, |least| self.select(ask.units, least))? else { return Ok(Vec::new()) };
         let mut sql = "SELECT p.path, fts.rowid, bm25(fts) FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
                        WHERE fts MATCH ? AND p.in_kb = 1"
             .to_owned();
         let mut values = vec![Value::Text(any(&stems))];
         if let Some(among) = ask.among {
             sql.push_str(" AND p.path IN (SELECT value FROM json_each(?))");
-            values.push(Value::Text(among.to_owned()));
+            values.push(Value::Text(serde_json::to_string(among).map_err(|_| Reason::StoreError)?));
         }
         if let Test::Groups(groups) = &test {
             sql.push_str(" AND +fts.rowid IN (SELECT rowid FROM fts WHERE fts MATCH ?)");
@@ -425,6 +490,25 @@ impl<'a> Reach<'a> {
         self.passing(&sql, values, &test, ask.limit).map_err(self.reader.fail(Reason::StoreError))
     }
 
+    /// `lexstore._bm25_query` over the admitted pages.
+    fn best(&self, corpus: &Corpus, ask: &Ask, stems: &[String], test: &Test) -> Hits {
+        let holders: HashMap<&str, HashSet<&str>> = test
+            .stems()
+            .map(|stem| (stem.as_str(), corpus.holders(stem).map(|path| &**path).collect()))
+            .collect();
+        let lists = |path: &str| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            self.rules.navigation.iter().any(|list| list.eq_ignore_ascii_case(name))
+        };
+        let found = |path: &Arc<str>| {
+            ask.among.is_none_or(|among| among.contains(&**path))
+                && !(ask.kept && lists(path))
+                && test.passes(|stem| holders.get(stem).is_some_and(|holders| holders.contains(&**path)))
+        };
+        let best = corpus.best(stems, ask.limit, found, Ord::cmp);
+        best.into_iter().map(|(path, score)| (path.to_string(), score)).collect()
+    }
+
     fn passing(&self, sql: &str, values: Vec<Value>, test: &Test, limit: usize) -> rusqlite::Result<Hits> {
         let mut read = self.reader.conn.prepare_cached("SELECT stemmed FROM fts WHERE rowid = ?")?;
         let mut statement = self.reader.conn.prepare_cached(sql)?;
@@ -434,12 +518,7 @@ impl<'a> Reach<'a> {
             let Some(row) = rows.next()? else { break };
             let stemmed: String = read.query_row([row.get::<_, i64>(1)?], |row| row.get(0))?;
             let stemmed: HashSet<&str> = stemmed.split(' ').collect();
-            let holds = |stem: &str| stemmed.contains(stem);
-            let passes = match test {
-                Test::Words(least, words) => words.iter().filter(|word| word.held(&holds)).count() >= *least,
-                Test::Groups(groups) => groups.iter().any(|group| group.iter().all(|stem| holds(stem))),
-            };
-            if passes {
+            if test.passes(|stem| stemmed.contains(stem)) {
                 hits.push((row.get(0)?, -row.get::<_, f64>(2)?));
             }
         }

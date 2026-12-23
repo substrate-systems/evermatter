@@ -200,6 +200,8 @@ impl<'a> Session<'a> {
                 statement.query_row((path, &marked.labels), |row| Ok((row.get(0)?, row.get(1)?))).map_err(lost)?;
             rows += count;
             if count > 0 {
+                // The day of a page that has none sorts as no day at all.
+                let day = day.filter(|day| day != "0000-00-00");
                 found.insert((*path).to_owned(), day.unwrap_or_default());
             }
         }
@@ -283,17 +285,13 @@ impl<'a> Session<'a> {
     fn broad(&self, page: &Page) -> Result<bool, Reason> {
         let tags: Vec<&str> = match page.own.get("tags") {
             None | Some(Value::Null) => return Ok(false),
-            Some(Value::String(tag)) => vec![tag],
             Some(Value::Array(tags)) => {
                 tags.iter().map(|tag| tag.as_str().ok_or(Reason::PageUnported)).collect::<Result<_, _>>()?
             }
-            Some(_) => return Err(Reason::PageUnported),
+            // Python reads a list alone (`activation.structurally_placed`): `tags: hub` makes no hub.
+            Some(_) => return Ok(false),
         };
         for tag in tags {
-            // Several tags in one text are split by rules that the port does not have.
-            if tag.contains([',', ';']) {
-                return Err(Reason::PageUnported);
-            }
             let tag = fold::casefold(tag.trim_matches(space));
             if tag.is_some_and(|tag| self.rules.broad_tags.contains(tag.trim_start_matches('#'))) {
                 return Ok(true);

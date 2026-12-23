@@ -190,6 +190,7 @@ def _resolution(root: Path) -> dict[str, Any]:
         "most_sharing": conventions.rare_term_max_anchors,
         "most_anchors": working_set_resolve.MAX_ANCHORS,
         "most_explicit": working_set_resolve.MAX_EXPLICIT_ANCHORS,
+        "most_choices": working_set_resolve.MAX_AMBIGUITY_CHOICES,
         "cues": [
             [list(role.evidence_cues), list(role.evidence_categories)]
             for role in context_roles.load_roles(root).roles.values()
@@ -386,6 +387,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         read_engine_recall_work,
         working_set_index,
     )
+    from .governance import egress
     from .kbdir import managed_join
     from .vault_store import read
 
@@ -406,6 +408,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             "leads": {
                 "resolution": _resolution(root),
                 "reach": _reach(root),
+                "ranks_admitted": egress.release_walk_filter(root) is not None,
                 "band": _band(),
                 "claims": read_engine_recall_work.claim_words(),
                 "used": _used(),

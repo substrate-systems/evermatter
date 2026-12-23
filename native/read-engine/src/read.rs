@@ -1143,10 +1143,14 @@ impl Reader<'_> {
 
     /// The stored frontmatter (`store_pages.frontmatter_json`), as Python wrote it.
     pub(crate) fn stored_frontmatter(&self, path: &str) -> Result<Option<String>, Reason> {
+        self.page_frontmatter(path).map(Option::flatten)
+    }
+
+    /// The same, with a page that has none told apart from a path that is no page.
+    pub(crate) fn page_frontmatter(&self, path: &str) -> Result<Option<Option<String>>, Reason> {
         self.conn
             .prepare_cached("SELECT frontmatter_json FROM store_pages WHERE path = ?")
             .and_then(|mut statement| statement.query_row([path], |row| row.get(0)).optional())
-            .map(Option::flatten)
             .map_err(self.fail(Reason::StoreError))
     }
 

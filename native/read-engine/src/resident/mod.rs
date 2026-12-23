@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::encoder::{Encoder, Settings};
 use crate::protocol::{Reason, StoreRef};
-use crate::recall::{Corpora, Stand, WordLoad, WordRules, World};
+use crate::recall::{Corpora, Corpus, PageLoad, PageWords, Stand, WordLoad, WordRules, World};
 use crate::store::{Control, Store, STORE_FILE};
 use matrix::{Matrix, Partial, Token};
 use pictures::Pictures;
@@ -103,17 +103,19 @@ struct Held {
     pages: Slot<PathBuf, Matrix>,
     pictures: Slot<PathBuf, Pictures>,
     words: Slot<PathBuf, Mutex<Corpora>>,
+    page_words: Slot<PathBuf, Mutex<PageWords>>,
 }
 
 impl Held {
     fn bytes(&self) -> u64 {
-        self.encoder.bytes + self.picture_encoder.bytes + self.pages.bytes + self.pictures.bytes + self.words.bytes
+        let encoders = self.encoder.bytes + self.picture_encoder.bytes;
+        encoders + self.pages.bytes + self.pictures.bytes + self.words.bytes + self.page_words.bytes
     }
 
     /// How many bytes are loading. None when nothing is.
     fn loading(&self) -> Option<u64> {
         let encoders = [self.encoder.loading(), self.picture_encoder.loading()];
-        let rows = [self.pages.loading(), self.pictures.loading(), self.words.loading()];
+        let rows = [self.pages.loading(), self.pictures.loading(), self.words.loading(), self.page_words.loading()];
         encoders.into_iter().chain(rows).flatten().reduce(|one, other| one + other)
     }
 }
@@ -124,6 +126,7 @@ type Which<K, V> = fn(&mut Held) -> &mut Slot<K, V>;
 const PAGES: Which<PathBuf, Matrix> = |held| &mut held.pages;
 const PICTURES: Which<PathBuf, Pictures> = |held| &mut held.pictures;
 const WORDS: Which<PathBuf, Mutex<Corpora>> = |held| &mut held.words;
+const PAGE_WORDS: Which<PathBuf, Mutex<PageWords>> = |held| &mut held.page_words;
 
 pub struct Resident {
     store: Arc<Store>,
@@ -150,6 +153,7 @@ impl Resident {
             "page_vectors": held.pages.report(),
             "picture_vectors": held.pictures.report(),
             "task_words": held.words.report(),
+            "page_words": held.page_words.report(),
         })
     }
 
@@ -288,23 +292,64 @@ impl Resident {
         control: &Control,
         read: impl FnOnce(&Corpora) -> Result<T, Reason>,
     ) -> Result<T, Reason> {
+        let mut load = WordLoad::new(world.clone(), rules.clone());
+        self.followed(
+            WORDS,
+            store,
+            read,
+            |words| words.follow(conn, world, rules, control),
+            || Corpora::size(conn, world).map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError)),
+            move |conn, control| load.read(conn, control).map(|words| (words.bytes(), words)),
+        )
+    }
+
+    /// What `read` makes of the words of every page outside the `raw` folders, at the state that `conn` reads.
+    pub fn page_words<T>(
+        self: &Arc<Self>,
+        conn: &Connection,
+        store: &StoreRef,
+        raw: &[String],
+        control: &Control,
+        read: impl FnOnce(&Corpus) -> Result<T, Reason>,
+    ) -> Result<T, Reason> {
+        let mut load = PageLoad::new(raw.to_vec());
+        self.followed(
+            PAGE_WORDS,
+            store,
+            |words| read(&words.pages),
+            |words| words.follow(conn, raw, control),
+            || PageWords::size(conn).map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError)),
+            move |conn, control| load.read(conn, control).map(|words| (words.pages.bytes(), words)),
+        )
+    }
+
+    /// What `read` makes of a value of the store that `follow` brings to the request's own state. A value that it
+    /// cannot bring there is loaded anew, by `load`, within the `size` that a request can tell before.
+    fn followed<V: Send + 'static, T>(
+        self: &Arc<Self>,
+        which: Which<PathBuf, Mutex<V>>,
+        store: &StoreRef,
+        read: impl FnOnce(&V) -> Result<T, Reason>,
+        follow: impl FnOnce(&mut V) -> Result<Stand, Reason>,
+        size: impl FnOnce() -> Result<u64, Reason>,
+        mut load: impl FnMut(&Connection, &Control) -> Result<(u64, V), Reason> + Send + 'static,
+    ) -> Result<T, Reason> {
         let path = store.root.join(STORE_FILE);
-        if let Some(words) = self.known(WORDS, &path)? {
-            // The lock is kept while they are read, so that no other recall moves them on meanwhile.
-            let mut words = words.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            match words.follow(conn, world, rules, control)? {
-                Stand::Current => return read(&words),
+        if let Some(value) = self.known(which, &path)? {
+            // The lock is kept while it is read, so that no other recall moves it on meanwhile.
+            let mut value = value.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match follow(&mut value)? {
+                Stand::Current => return read(&value),
                 Stand::Older => return Err(Reason::Warming),
                 Stand::Lost => {}
             }
         }
-        let bytes = Corpora::size(conn, world).map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))? as usize;
-        let (store, mut load) = (only(store, Path::new(STORE_FILE)), WordLoad::new(world.clone(), rules.clone()));
-        Err(self.start(WORDS, path, bytes as u64, move |resident| {
-            let words = resident.windows(&store, Path::new(STORE_FILE), |conn, control| load.read(conn, control))?;
+        let bytes = size()?;
+        let store = only(store, Path::new(STORE_FILE));
+        Err(self.start(which, path, bytes, move |resident| {
+            let (held, value) = resident.windows(&store, Path::new(STORE_FILE), &mut load)?;
             // The room was made for so much, and no more.
-            let held = words.bytes();
-            if held > bytes as u64 { Err(Reason::MemoryGrant) } else { Ok((Mutex::new(words), held)) }
+            if held > bytes { Err(Reason::MemoryGrant) } else { Ok((Mutex::new(value), held)) }
         }))
     }
 

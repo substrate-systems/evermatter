@@ -350,7 +350,7 @@ impl Task {
         let routed: Vec<String> = worded.iter().filter_map(|one| one.routed.clone()).collect();
         let mut found: Option<Found> = None;
         for near in orders {
-            let mut lists: Vec<(&'static str, Vec<String>)> = Vec::new();
+            let mut lists: Vec<Vec<String>> = Vec::new();
             let mut origins: HashMap<String, Vec<&'static str>> = HashMap::new();
             let mut add = |path: &String, origin: &'static str| {
                 let origins = origins.entry(path.clone()).or_default();
@@ -359,14 +359,16 @@ impl Task {
                 }
             };
             for ((query, one), near) in queries.iter().zip(&worded).zip(near) {
-                one.routed.iter().for_each(|path| add(path, query.origin));
-                lists.extend([(query.origin, words(one)), (query.origin, near)]);
+                let words = words(one);
+                one.routed.iter().chain(&words).chain(&near).for_each(|path| add(path, query.origin));
+                lists.extend([words, near]);
             }
-            lists.extend(queries.iter().zip(&worded).map(|(query, one)| (query.origin, methods(one))));
-            for (origin, list) in &lists {
-                list.iter().for_each(|path| add(path, origin));
+            for (query, one) in queries.iter().zip(&worded) {
+                let methods = methods(one);
+                methods.iter().for_each(|path| add(path, query.origin));
+                lists.push(methods);
             }
-            let lists: Vec<&[String]> = lists.iter().map(|(_, list)| list.as_slice()).collect();
+            let lists: Vec<&[String]> = lists.iter().map(Vec::as_slice).collect();
             let fused = fuse(&lists, &vec![1.0; lists.len()], &search.ranking);
             let mut leading: Vec<String> = Vec::new();
             for path in routed.iter().chain(fused.iter().map(|(path, _)| path)) {
