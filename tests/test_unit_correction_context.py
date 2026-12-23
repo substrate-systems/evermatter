@@ -488,8 +488,9 @@ def test_public_deep_pack_projects_optional_references_before_spending_its_cap(
     emitted = json.dumps({"unit": group, "legacy": pack["semantic_blocks"][SOURCE]})
     assert "[[withheld-proof" not in emitted and "[[Withheld record" not in emitted
     assert "Knowledge Base/Notes/Patterns/withheld-proof" not in emitted
-    assert not group["parent"]["sources"] and not group["parent"]["evidence"]
-    assert not group["parent"]["supersedes"]
+    # An entry that the caller may not follow keeps its place, under the marker.
+    for field in ("sources", "evidence", "supersedes"):
+        assert group["parent"][field] == (["[unavailable]"] if optional == "parent" else []), field
 
 
 def _public_deep(root: Path) -> dict:

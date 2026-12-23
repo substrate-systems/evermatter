@@ -7837,6 +7837,17 @@ def _gate_whole_answer(
     return _with_rows_shown(_without_unseen_edges(gated, gate), gated_rows)
 
 
+#: Where the preview of a relocation says where each page goes. A page's new name comes from its own title and identity.
+_PLANNED_MOVE = ("summary", "moves", "shown", "to")
+
+
+def _planned_name_tag(answer: Mapping[str, Any]) -> str | None:
+    """The tail that a view gives the file name of the page that this draft would create."""
+    from . import read_view
+
+    return read_view.name_tag(draft) if isinstance(draft := answer.get("draft_id"), str) else None
+
+
 def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sent: frozenset[str] = frozenset(),
                     words: frozenset[str] | None = None, echoes: frozenset[tuple[str, ...]] = frozenset(),
                     location: tuple[Any, ...] = ()) -> Any:
@@ -7844,7 +7855,8 @@ def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sen
 
     They are a path that the caller sent, in the answer's own field that repeats the argument (a place in `echoes`, its
     names from the top) or names an item, a listed folder, whose `name` stands beside it, the page that belongs to a
-    file the caller may see, and, in the answer's own fields, where a new page goes by the title in `words`.
+    file the caller may see, and where a new or a moved page goes: in the answer's own fields by a name in `words`, with
+    the tail that a view gives it, and in the plan of a relocation beside the page that moves.
     """
     if isinstance(original, Mapping) and isinstance(gated, dict):
         for key in gated.keys() & original.keys():
@@ -7859,7 +7871,9 @@ def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sen
                         and (_names_own_item(here) or tuple(name for name in here if isinstance(name, str)) in echoes)
                         or original.get("type") == "directory" and original.get("name") == name
                         or file != name and _has_file_suffix(file) and gate._visible_path(value.removesuffix(".md"))
-                        or words is not None and (key == "destination" or key == "path" and file in words)):
+                        or tuple(name for name in here if isinstance(name, str)) == _PLANNED_MOVE and gate._visible_path(str(original.get("from")))
+                        or words is not None and (key == "destination" or key == "path" and (
+                            file in words or (tag := _planned_name_tag(original)) is not None and file.removesuffix(tag) in words))):
                     gated[key] = value
         if words is not None and sent and gated.get("outcome") != original.get("outcome"):
             # The line that the agent repeats names the paths of the request, as an error does.
@@ -7898,7 +7912,7 @@ def _read_by_view(location: tuple[Any, ...], *, own_rows: bool) -> bool:
 
 
 def _with_unseen_paths_marked(
-    result: Any, gate: _ArtifactReferenceGate, *, own_rows: bool = False,
+    result: Any, gate: _ArtifactReferenceGate, *, own_rows: bool = False, plans_moves: bool = False,
 ) -> Any:
     """A restricted caller's answer with the marker over each text and key that is nothing but the path of a page or an
     attachment outside the managed root, where no file that the caller may see answers it.
@@ -7909,7 +7923,8 @@ def _with_unseen_paths_marked(
     nothing to refuse. That includes a path that the caller sent: `_with_sent_echoed` puts it back in the field that
     repeats the argument. The rows that their reader decided stay, and so do `path` and `paths`, in which an answer names
     its own items, such as the files of a skill by their place in its folder; a key of that name that a writer chose is
-    no such field. A producer that fills one of these from stored text reads that text by the caller's view first.
+    no such field. A producer that fills one of these from stored text reads that text by the caller's view first. The
+    place where a relocation would put a page stays too (`plans_moves`): the operation makes that name itself.
 
     The store proved the paths of a sealed answer that its evidence lists, and nothing else in it, so the rest is read
     here as in any other answer.
@@ -7928,6 +7943,8 @@ def _with_unseen_paths_marked(
         request_budget.checkpoint()
         # A path in a collection's history is the store's own too; the check of the seal decides an event it did not prove.
         if place in proven or place[:2] == ("agent_history", "events") and place[-1] == "canonical_path":
+            return value
+        if plans_moves and place[-1:] == ("to",) and tuple(name for name in place if isinstance(name, str)) == _PLANNED_MOVE:
             return value
         if isinstance(value, str):
             return UNAVAILABLE_REFERENCE if hides(value) else value
@@ -8638,7 +8655,7 @@ def _postfilter(
     if caller_restricted(vault_root, purpose=(request_kwargs or {}).get("purpose")):
         result = _with_unseen_paths_marked(
             result, _view_gate(vault_root, principal=None, purpose=(request_kwargs or {}).get("purpose")),
-            own_rows=command_name in _ROW_COMMANDS)
+            own_rows=command_name in _ROW_COMMANDS, plans_moves=command_name == "maintain_memory")
     # Fixed phase labels, timing only: the cross-check, the artifact gate (its
     # own `egress.artifact_gate`) and the scrub.
     with call_spans.span("egress.cross_check"):
@@ -10427,6 +10444,9 @@ class _ArtifactReferenceGate:
         # Texts whose store-owned candidates are not named to the store yet, and the candidates while they are found.
         self._operation_text = operation_text
         self._unasked: list[str] = []
+        #: The pages of each memory id that the view asked for, and the ids of the prepared texts still to be read.
+        self._identities: dict[str, tuple[str, ...] | None] = {}
+        self._unread_identities: set[str] = set()
         self._asking: dict[str, None] | None = None
         self._checked_retired: set[str] = set()
         # The pages that the answer under the gate was taken from; None for one that hides nothing.
@@ -10533,6 +10553,10 @@ class _ArtifactReferenceGate:
         texts = list(texts)
         if self._by_view:
             self._unasked += filter(self._may_name, texts)
+            self._unread_identities.update(
+                memory_id for text in texts if f"/{memory_refs.NAMESPACE}" in text
+                for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text)
+                if (memory_id := memory_refs.parse_memory_ref(self._unwrap(match.group())[0])) is not None)
         if read.request_memo(self.vault_root) is None:
             return  # Only the release request's own snapshot can establish store absence.
         tokens: set[str] = set()
@@ -10761,16 +10785,28 @@ class _ArtifactReferenceGate:
         return token, False
 
     def _identity_paths(self, memory_id: str) -> tuple[str, ...] | None:
-        """The pages that hold `memory_id`, or None when a pending page can hold it."""
+        """The pages that hold `memory_id`, or None when a pending page can hold it.
+
+        Without a current projection a lookup can walk the vault, so a view asks for all ids of its texts at once.
+        """
         self._ensure_index()
+        if self._by_view:
+            if memory_id not in self._identities:
+                self._identities.update(self._paths_of_identities({memory_id, *self._unread_identities} - self._identities.keys()))
+                self._unread_identities.clear()
+            return self._identities.get(memory_id, ())
+        return self._paths_of_identities((memory_id,)).get(memory_id, ())
+
+    def _paths_of_identities(self, memory_ids: Iterable[str]) -> dict[str, tuple[str, ...] | None]:
         # Redaction keeps raw hidden-owner evidence after pending withdrawal.
         # Potentially visible uncertainty omits the token, not admitted material.
         return memory_refs.paths_for_optional_references_read_only(
-            self.vault_root, (memory_id,),
+            self.vault_root, memory_ids,
             admit_pending_paths=lambda paths: pending_identity_candidates(
                 self.vault_root, paths, principal=self.who, purpose=self.purpose,
             ),
-        ).get(memory_id, ())
+            serve_stale=self._by_view,
+        )
 
     def resolve(
         self, value: str, *, directory: str | None = None, legacy_wikilink: bool = False,
