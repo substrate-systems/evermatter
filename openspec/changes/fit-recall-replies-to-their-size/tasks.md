@@ -28,6 +28,7 @@
 - [x] 4.9 Place the first lead before the owner's approaches and count only a lead as one; verify over a sweep of small sizes, on an invented packet and on the real engine with a selected skill, that the first lead is held wherever it fits beside the shortest status and is never lost as the size grows.
 - [x] 4.10 Let the summary tell the agent to open a lead only when the reply holds one, say "some of the choices" when any was cut, and name full detail for the policy only where full detail holds it; verify each at every size that the cases use.
 - [x] 4.11 Say in `limits` that rules may exist whenever a rule was cut or an unread block lost its text, put one sentence in place of the block's text before a rule is cut, and count a held rule in the choice of the status form; verify over a sweep of small sizes, on an invented packet and on the real engine, that each rule is shown or told of, that a lead that fits is held, and that a checked block without a rule gives no such limit.
+- [x] 4.12 Keep the owner's setting for queued relations in the shortest policy, and say in the step to the skills that only some are listed when the list was cut; verify each setting, and the step on a reply without the general list.
 
 ## 5. Release
 

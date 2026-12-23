@@ -113,12 +113,12 @@ A cut reply that lacks a rule in force of its packet SHALL say in `limits` that 
 
 ### Requirement: Every reply says what may be saved unasked
 
-A default connector reply whose caller does not hold the current saving policy SHALL carry `capture_policy`, also when the packet has none: the longest of three forms that has room, whole, without `rules`, or `disposition` with the lead sentence. A shorter form SHALL name full detail only when that holds the whole at this size. The subjects that the owner quieted SHALL come whole beside it. The continuity token SHALL name the policy only when the whole block was sent. A refusal SHALL carry none.
+A default reply to a caller without the current saving policy SHALL carry `capture_policy`, in the longest form that has room: whole, without `rules`, or one sentence each for `disposition` and, except under `off`, `link_acceptance`. A shorter form SHALL name full detail only when that holds the whole. The subjects that the owner quieted SHALL come whole. The continuity token SHALL name only a policy that was sent whole. A refusal SHALL carry none.
 
 #### Scenario: An engine left the policy out
 
 - **WHEN** an agenda takes the room that a packet of 2,500 characters would reserve for the policy
-- **THEN** the reply still holds the disposition and its lead sentence
+- **THEN** the reply still holds the disposition with its lead sentence, and the `link_acceptance` disposition with its own
 
 #### Scenario: The rest comes when there is room
 
@@ -185,7 +185,7 @@ The reply SHALL be the refusal `RECALL_NEEDS_ROOM`, with the store block and a r
 
 ### Requirement: A cut reply says what it left out
 
-`omitted` SHALL name each block that the reply holds in part or not at all. When any of them is part of memory, `user_summary` SHALL say that the reply was cut, and `limits` SHALL say that missing material may still be in memory and how to get it. When rows were cut, `limits` SHALL name `query_records` for them and say that a page search finds no rows. No sentence SHALL claim content that was cut, and `next_action` SHALL NOT point at a block that the reply no longer holds.
+`omitted` SHALL name each block that the reply holds in part or not at all. When memory was cut, `user_summary` SHALL say so, and `limits` SHALL say that it may still be in memory and how to get it. For cut rows, `limits` SHALL name `query_records` and say that a page search finds none. No sentence SHALL claim content that was cut. `next_action` SHALL NOT point at a block that the reply lacks, nor say that the skills are listed when only a part is.
 
 #### Scenario: The rows were cut
 
@@ -209,7 +209,7 @@ The reply SHALL be the refusal `RECALL_NEEDS_ROOM`, with the store block and a r
 
 ### Requirement: Only what a reply holds counts as delivered
 
-The continuity token SHALL NOT attest a block that the reply cut, and the served-context row SHALL describe only what the reply holds. A notice that comes once SHALL count as given only when the reply holds it. A refusal delivers nothing and SHALL leave no served-context row.
+The continuity token SHALL NOT attest a block that the reply cut, and the served-context row SHALL NOT name what the fit cut. A notice that comes once and that the fit leaves out SHALL still be owed. A refusal delivers nothing and SHALL leave no served-context row.
 
 #### Scenario: The next call sends the cut block
 

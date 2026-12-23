@@ -35,6 +35,7 @@ from evermatter import (
     standing_rules,
     working_set,
     working_set_runtime,
+    write_intake,
     writer_lease,
 )
 from evermatter.governance import principal
@@ -215,6 +216,8 @@ def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, rep
     assert str(61 + 12 + 5 - len(_names(reply))) in skills["note"]
     assert "response_detail='full'" in skills["note"]
     assert reply["next_action"]["state"] == "skill_check"
+    assert read_next_action.SKILLS_LISTED in packet["next_action"]["say"]
+    assert read_next_action.SKILLS_LISTED not in reply["next_action"]["say"] and "only some" in reply["next_action"]["say"]
     assert reply["task_context"]["candidates"]
 
 
@@ -486,7 +489,7 @@ def test_the_saving_policy_shortens_to_its_first_sentence_and_never_goes(vault: 
     """The whole block or nothing: with no room for 3,000 characters a chat client was told nothing of what it may save."""
     whole = prominence.capture_policy(disposition, "advisory")
     forms = []
-    for size in (1500, 6000, 8000):
+    for size in (1600, 6000, 8000):
         reply = json.loads(reply_text(_small(capture_policy=whole), max_chars=size))
         held = reply["capture_policy"]
         assert held["disposition"] == disposition and held["say"].startswith(f"proactive_capture is {disposition}: ")
@@ -496,7 +499,19 @@ def test_the_saving_policy_shortens_to_its_first_sentence_and_never_goes(vault: 
         # The rest has a place, in words, and a block with nothing left out names none.
         assert ("response_detail='full'" in held["say"]) is (held != whole), size
         forms.append(tuple(held))
-    assert forms[0] == ("disposition", "say") and forms[-1] == tuple(whole)
+    assert forms[0] == (("disposition", "say") if disposition == "off" else ("disposition", "link_acceptance", "say"))
+    assert forms[-1] == tuple(whole)
+
+
+@pytest.mark.parametrize("setting", ("off", "advisory", "confirm-shortcut"))
+def test_the_shortest_policy_keeps_the_owners_setting_for_queued_relations(vault: Path, reply_text, setting: str) -> None:
+    """"Save without asking" beside no word on relations reads as leave to accept them, and no tool refuses that."""
+    packet = _small(capture_policy=prominence.capture_policy("silent", setting))
+
+    held = json.loads(reply_text(packet, max_chars=1600))["capture_policy"]
+
+    assert held["link_acceptance"] == setting
+    assert prominence.link_lead(setting) in held["say"] and "rules" not in held
 
 
 def test_a_reply_that_shortened_only_the_policy_does_not_say_that_memory_was_left_out(vault: Path, reply_text) -> None:
@@ -898,3 +913,15 @@ def test_an_approach_of_the_owner_stays_when_the_leads_shorten(vault: Path, repl
     assert 0 < len(reply["task_context"]["candidates"]) < 6
     assert reply["task_context"]["methods"]["items"][0]["title"] == "Pricing approach"
     assert reply["next_action"]["say"].startswith("Discard the skills")
+
+
+@pytest.mark.parametrize("ending", (" (studio)", "."))
+def test_the_room_for_unsettled_saves_covers_the_sentence_that_joins_the_summary(ending: str) -> None:
+    """A fitted summary ends with the vault in brackets, so the added sentence brings a full stop of its own."""
+    block = {"state": "unsettled", "summary": "One save is not settled."}
+    reply = {"user_summary": f"Memory found 3 leads{ending}"}
+
+    room = recall_fit.added_chars(lambda held: write_intake.render_unsettled_writes(block, held))
+
+    grown = recall_fit.text_chars(write_intake.render_unsettled_writes(block, reply)) - recall_fit.text_chars(reply)
+    assert grown <= room

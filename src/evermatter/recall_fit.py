@@ -93,7 +93,9 @@ _SHORT_LIMIT = "More may still be in memory."
 #: The same after a recall that was incomplete, where the fit itself cut no rows.
 _SHORT_LIMIT_ROWS = "More may still be in memory: check query_records before saying what the person has, bought or planned."
 _SHORT_RESET = "Discard the skills and approaches you hold. "
-_RESET, _AMBIGUOUS, _METHOD = "method_reset", "ambiguous", "method_selected"
+_RESET, _AMBIGUOUS, _METHOD, _SKILLS = "method_reset", "ambiguous", "method_selected", "skill_check"
+#: What the move to the catalogue says in place of `SKILLS_LISTED` when the reply holds a part of it.
+_SKILLS_SOME = "This reply lists only some of the owner's own skills and collections; its skills note says how to find the rest."
 #: How the engine's summary of an ambiguous message ends, although the choices stand in a block of their own.
 _CHOICES, _CHOICES_HERE = ", and next_action lists the choices", ", and this reply lists the choices"
 _CHOICES_SOME = ", and this reply lists some of the choices"
@@ -105,7 +107,7 @@ _POLICY_REST = " Rest: response_detail='full'."
 
 #: The blocks whose items a move tells the agent to use. A move that this does not name stands on its own.
 _MOVE_BLOCKS: Mapping[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- closed states of the read-next-action contract.
-    "skill_check": ("skills",), "task_read": ("task_context",), _METHOD: ("task_context",),
+    _SKILLS: ("skills",), "task_read": ("task_context",), _METHOD: ("task_context",),
     "review_due": ("stance",), _AMBIGUOUS: ("ambiguity", "anchors"), "related": ("related",),
 }
 
@@ -136,7 +138,8 @@ def text_chars(reply: Any) -> int:
 
 def added_chars(add: Callable[[dict[str, Any]], Any]) -> int:
     """Characters that `add` puts on a recall reply after the fit."""
-    probe = {"user_summary": "."}
+    # A fitted summary ends with the vault in brackets, so a line that is added to it brings its own full stop.
+    probe = {"user_summary": "(a)"}
     return text_chars(add(probe)) - text_chars(probe)
 
 
@@ -390,6 +393,8 @@ class _Cutting:
             chosen = self._again(short=True)
         elif not _points_nowhere(released, trimmed):
             chosen = dict(released)
+            if released.get("state") == _SKILLS and trimmed.get("skills") != self.packet.get("skills"):
+                chosen["say"] = chosen["say"].replace(read_next_action.SKILLS_LISTED, _SKILLS_SOME, 1)
         else:
             try:
                 chosen = read_next_action.move(trimmed)
@@ -429,7 +434,11 @@ def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
     `rest` ends each shorter form of the policy: it says where the rest is.
     """
     if name == _POLICY:
-        shorter = (prominence.capture_lead(block["disposition"]),
+        lead = prominence.capture_lead(block["disposition"])
+        if setting := block.get("link_acceptance"):
+            # A second setting of the owner: without it, "save without asking" would seem to allow accepting relations.
+            lead = {**lead, "link_acceptance": setting, "say": f"{lead['say']} {prominence.link_lead(setting)}"}
+        shorter = (lead,
                    {key: value for key, value in block.items() if key != prominence.CAPTURE_RULES_KEY})
         return [{**form, "say": form["say"] + rest} for form in shorter if form != block] + [block]
     if name == _RULES and not _items(block, name):
