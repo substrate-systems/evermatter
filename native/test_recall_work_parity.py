@@ -43,6 +43,7 @@ from evermatter import (  # noqa: E402
     read_engine_recall_work,
     record_governance,
     semantic_contract,
+    working_set,
     working_set_index,
 )
 from evermatter.governance.principal import (  # noqa: E402
@@ -87,13 +88,13 @@ def test_the_engines_routes_are_the_workers_own():
         assert (route and route["collection"]) == case["route"], case["turn"]
 
 
-def page(title, body, **fields):
+def page(heading, body, **fields):
     """A page's text. A field's value stands as it is written in YAML."""
     header = {"type": "insight", "status": "active", "updated": "2026-09-01"} | {
         name.replace("_", "-"): value for name, value in fields.items()
     }
     lines = "\n".join(f"{name}: {value}" for name, value in header.items())
-    return f"---\n{lines}\n---\n\n# {title}\n\n{body}\n"
+    return f"---\n{lines}\n---\n\n# {heading}\n\n{body}\n"
 
 
 NOTES = "Knowledge Base/Notes/Insights"
@@ -176,6 +177,10 @@ LAMP_TURNS = (
 )
 
 
+#: How many of the ordinary notes share a vector.
+ONE_VECTOR = 20
+
+
 @pytest.fixture
 def after_indexing(monkeypatch):
     """Let a test bring the worker into the state of a running service, once the pages are indexed."""
@@ -196,19 +201,28 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
     vault_root, engine, tmp_path, monkeypatch, packets, meaning,  # noqa: F811
 ):
     """A lead that is missing, out of place or without its reason sends an agent to the wrong page, or to none."""
+    alike = []
     if meaning:
-        # The vault's ordinary notes differ in their number alone. An encoder that does not know the numbers gives them
-        # one vector, and the engine refuses where pages that score alike could change places.
-        plain = test_vector_search_parity.tokenizer_json
+        # The vault's ordinary notes differ in their number alone. The encoder knows the higher numbers, and gives the
+        # other notes one vector, as copies of one text have it. Those go by path.
+        plain, near = test_vector_search_parity.tokenizer_json, working_set._resident_vector_paths
 
         def numbered():
             spec = plain()
-            spec["model"]["vocab"] += [(f"\u2581{at:05}", -2.0) for at in range(_ORDINARY_NOTES)]
+            spec["model"]["vocab"] += [(f"\u2581{at:05}", -2.0) for at in range(ONE_VECTOR, _ORDINARY_NOTES)]
             return spec
 
+        def watched(*args, **kwargs):
+            paths, state = near(*args, **kwargs)
+            alike.append(sum(f"ordinary-note-{at:05}.md" in path for path in paths for at in range(ONE_VECTOR)))
+            return paths, state
+
         monkeypatch.setattr(test_vector_search_parity, "tokenizer_json", numbered)
+        monkeypatch.setattr(working_set, "_resident_vector_paths", watched)
         test_vector_search_parity.install_encoder(tmp_path / "model", monkeypatch)
     served = same_parts(vault_root, engine, tmp_path, packets, LAMP, LAMP_TURNS, meaning=meaning)
+    # More of them than the engine could try in every order.
+    assert not meaning or max(alike) > 4, alike
     leads = [lead for packet in served for lead in packet["task_context"]["candidates"]]
     gaps = {gap["reason"] for packet in served for gap in packet["task_context"]["missing"]}
     # The turns reach what this test is about.

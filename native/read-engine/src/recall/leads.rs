@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 
 use crate::encoder::Encoder;
@@ -139,6 +139,15 @@ impl<'a> Meaning<'a> {
     pub fn exact(&self, at: usize, control: &Control) -> Result<f32, Reason> {
         let row = exact(self.sidecar, self.vector()?, vec![self.matrix.row(at, 0.0)], control)?;
         row.first().map(|row| row.score).ok_or(Reason::StoreError)
+    }
+
+    /// The vector of one row as it is stored.
+    pub fn stored(&self, at: usize, control: &Control) -> Result<Vec<u8>, Reason> {
+        let row = self.matrix.row(at, 0.0);
+        self.sidecar
+            .prepare_cached("SELECT vector FROM chunks WHERE file_path = ? AND chunk_idx = ?")
+            .and_then(|mut statement| statement.query_row(params![&*row.path, row.chunk], |found| found.get(0)))
+            .map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))
     }
 }
 

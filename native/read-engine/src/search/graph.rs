@@ -418,7 +418,7 @@ impl Reach {
 const ORDERS: usize = 24;
 
 /// Every order of these seeds, their own first.
-pub fn permutations(seeds: &[usize]) -> Vec<Vec<usize>> {
+fn permutations(seeds: &[usize]) -> Vec<Vec<usize>> {
     if seeds.is_empty() {
         return vec![Vec::new()];
     }
