@@ -304,17 +304,22 @@ def _item_refusal(
     """One refusal of an item's values that names all it takes, or None when neither a value nor a status rule refuses it.
 
     `refused` holds the reason of each refused value. Beside those it names the fields that the item's status needs
-    and the parent rule that the item meets once it is committed, so one corrected call can land. `normalize_item`
+    and the parent rule that the item meets once it is committed, so one corrected call can land. A reason that
+    would take the text past the length of a Planning refusal is left out whole: the corrected call meets it. `normalize_item`
     and `supplied_value_refusal` both build it here: a busy store refuses at call time only when this text equals
     the commit's, so a second copy that drifted would queue a save that later fails.
     """
     needs = [] if _is_area(values) else _status_needs(planning_values, values, refused, stored)
     if not refused and not needs:
         return None
-    reasons = [*refused.values(), *needs]
     if not _is_area(values) and (stored is None or needs or _committed(values) or "commitment" in refused):
-        reasons.append(_next_parent_rule(planning_values, values))
-    return CollectionError("INVALID_PLAN", "; ".join(reason for reason in reasons if reason))
+        needs.append(_next_parent_rule(planning_values, values))
+    text = ""
+    for reason in filter(None, (*refused.values(), *needs)):
+        longer = f"{text}; {reason}" if text else reason
+        if len(longer.encode("utf-8")) <= collections.REFUSAL_MESSAGE_MAX_BYTES:
+            text = longer
+    return CollectionError("INVALID_PLAN", text)
 
 
 def _next_parent_rule(planning_values: PlanningValues, values: Mapping[str, Any]) -> str:
@@ -338,8 +343,8 @@ def _next_parent_rule(planning_values: PlanningValues, values: Mapping[str, Any]
 def _missing_parent_rule(planning_values: PlanningValues, values: Mapping[str, Any], parents: Sequence[str]) -> str:
     """The parent rule of an active item that names no parent, with the way to finish it without one.
 
-    An archived item needs no parent, and only a done or dropped status may be archived. The way is named for such
-    a status, and for one that is not a status, which the caller has still to choose.
+    An archived item needs no parent, and only a status that the registry does not class as open may be archived. The
+    way is named for such a status, and for one that is not a status, which the caller has still to choose.
     """
     rule = _parent_rule(values["kind"], parents, True, planning_values)
     try:
@@ -348,7 +353,9 @@ def _missing_parent_rule(planning_values: PlanningValues, values: Mapping[str, A
         return rule
     if status is not None and status.attributes["class"] == "open":
         return rule
-    return f"{rule}; a completed or cancelled plan with lifecycle archived needs none"
+    finished = collections.listed_within(
+        name for name in planning_values.values("status") if planning_values.planning_class(name) != "open")
+    return f"{rule}; with lifecycle archived and a finished status ({finished}) it needs none"
 
 
 def _governed(
@@ -2137,8 +2144,7 @@ def _status_needs(
     """What the fields beside an item's status lack for it, one sentence for each rule.
 
     A refused value meets no rule. A refused status names no rule, so this names those that a planned and a
-    committed status set, which the caller would meet next. The public message holds 512 bytes, so the
-    sentences stay short enough that the shipped values never pass it.
+    committed status set, which the caller would meet next.
     """
     # The candidate, planned, active, blocked and completed rules name shipped
     # statuses, which are fixed; a vault status takes only its class rule below.

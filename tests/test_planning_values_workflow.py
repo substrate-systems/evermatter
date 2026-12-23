@@ -24,7 +24,7 @@ from lifecycle_fixtures import (
 from test_vocabulary_registries import _govern, _reset_governance, _served
 
 from evermatter import audit as audit_module
-from evermatter import commands
+from evermatter import commands, planning
 from evermatter import due_state as due_state_module
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
@@ -352,6 +352,42 @@ def test_the_parent_rule_of_a_finished_item_names_the_way_without_a_parent(
     refused = call("edit_plan_item", {**item, "changes": {**changes, "status": "planned"}})["error"]
     assert refused["code"] == "INVALID_PLAN_RELATION"
     assert "lifecycle archived" not in refused["message"]
+
+
+def test_the_way_without_a_parent_names_the_statuses_that_the_registry_calls_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the refusal always named the two shipped statuses, so an item that the owner's own finished status
+    fits was sent to one that says something else."""
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    before = call("schema_memory", {"subject": "planning-values", "operation": "inspect"})
+    call("schema_memory", {
+        "subject": "planning-values", "operation": "save", "expected_hash": before["content_hash"],
+        "proposal": {"upsert": {"status.on-hold": {"attributes": {"class": "open"}},
+                                "status.parked": {"attributes": {"class": "dropped"}}}},
+        "why": "some work is shelved",
+    })
+    item = _inbox_item(call, "Return the ladder")
+    refused = call("edit_plan_item", {**item, "changes": {
+        "commitment": "committed", "horizon": "week", "status": "parked"}})["error"]
+    assert refused["code"] == "INVALID_PLAN_RELATION"
+    assert "lifecycle archived and a finished status (completed, cancelled, parked)" in refused["message"]
+
+
+def test_a_refusal_of_every_value_fits_the_message_and_ends_with_a_whole_rule(tmp_path: Path) -> None:
+    """Defect: with several refused values the rules beside them took the message past the length that every Planning
+    refusal keeps."""
+    with pytest.raises(collections.CollectionError) as refused:
+        planning.normalize_item({
+            "title": "Return the ladder", "kind": "work-item", "lifecycle": "active", "status": "done-soon",
+            "priority": "urgent", "commitment": "maybe", "horizon": "sometime", "health": "fine",
+        }, vault_root=tmp_path, apply_defaults=False)
+    message = refused.value.reason
+    assert len(message.encode("utf-8")) <= collections.REFUSAL_MESSAGE_MAX_BYTES, message
+    for name in ("status", "priority", "commitment", "horizon", "health"):
+        assert f"{name} must be one of: " in message
+    assert message.endswith("each needs horizon outside inbox")
 
 
 def test_a_refused_value_that_breaks_no_other_rule_is_named_alone(
