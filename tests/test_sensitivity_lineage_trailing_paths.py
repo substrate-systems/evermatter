@@ -426,6 +426,8 @@ def test_each_kind_of_item_and_each_spelling_gives_its_class_by_a_trailing_path(
             tx.execute("UPDATE item_rows SET view_path = ? WHERE item_key = ?",
                        (f"{view.rsplit('/', 1)[0]}/Moved.md", FOLLOW_UP))
         settle_lineage(served, writer)
+        if upgrade:
+            assert withheld_from_external(served, [*citers, row]) == set(), "the earlier release serves each of them"
     finish_upgrade(served, writer)
 
     assert withheld_from_external(served, [*citers, row, OPEN]) == {*citers, row}
@@ -475,6 +477,7 @@ def test_a_page_that_left_its_path_gives_its_class_to_the_pages_that_cite_that_p
             leave(served, writer, monkeypatch)
             derivation.drain(served, writer)
             settle_lineage(served, writer)
+        assert withheld_from_external(served, [REVIEW]) == set(), "the earlier release serves the citer"
     if during_the_pass:
         with monkeypatch.context() as slow:
             slow.setattr(sensitivity_lineage, "NAME_ITEMS", 1)
