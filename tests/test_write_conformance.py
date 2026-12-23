@@ -16,21 +16,20 @@ import pytest
 from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
 from write_conformance import cli, compare, report
 from write_conformance import score as scoring
-from write_conformance.cases import CASES, SAVED, Case, CaseError, saves
+from write_conformance.cases import SAVED, Case, CaseError, saves
 from write_conformance.change_capture import Captured, CopySpent, Undo, Watch, kept_copy
 from write_conformance.image import STORE, Address, Camera, Whole, taken_apart
 from write_conformance.score import READS, Run, idle, misdeclared, score
 from write_conformance.served import advise_as_the_engine
 from write_conformance.served import made as made_so_far
 
-from evermatter import automatic_collection, save_audit
+from evermatter import save_audit
 
 PAGE, LOG, HISTORY = "Insights/Tide log.md", "log.md", "_Compiled/history/ab/1.json"
 COLUMNS = {
     (STORE, "store_pages"): ("path", "body", "sha256", "revision"),
     (STORE, "store_audit"): ("seq", "path", "sha256", "revision", "from_path", "operation"),
     (STORE, "store_meta"): ("key", "value"),
-    (STORE, "held_candidates"): ("held_id", "view_path"),
 }
 OLD, NEW = b"# Tide log\n- it was high\n", b"# Tide log\n- it was low\n"
 TOKEN = Address(STORE, "store_meta", ("revision_token",))
@@ -128,18 +127,6 @@ def test_a_case_that_compares_none_of_the_engines_saves_says_why(monkeypatch: py
     assert told("args_unported", "not ported yet") == told(None, "") == []
     # What holds in the other layout alone says nothing of this one.
     assert told("args_unported", "not ported yet", (NESTED,)) == [silent] and told(None, "not ported yet", (NESTED,)) == []
-
-
-def test_a_vault_has_room_for_every_collection_that_the_cases_of_one_command_make() -> None:
-    # Python refuses the collection after the last one of the day. The cases that make it, and all that need it, then
-    # compare nothing, which shows only at the end of a run in the cloud.
-    made: dict[str, set[str]] = {}
-    for case in CASES:
-        for step in case.steps:
-            if isinstance(step.arguments, dict) and "new_collection" in step.arguments and step.expect == SAVED:
-                made.setdefault(case.id.split("/")[0], set()).add(step.arguments["collection"].casefold())
-    by_the_fixture = 2
-    assert made and max(map(len, made.values())) <= automatic_collection.MAX_PER_WINDOW - by_the_fixture, made
 
 
 def test_a_case_with_a_refused_step_says_what_python_said_and_leaves_the_others_standing() -> None:
@@ -313,14 +300,6 @@ def test_a_repeat_is_proved_only_by_a_page_that_the_store_holds() -> None:
     # A repeated save changes nothing, and a core that lost the first one would answer the same way.
     assert "unproved" not in _judged({}, {"path": PAGE, "idempotent": True})
     assert "the reply says saved" in _judged({}, {"path": "Insights/Gone page.md", "idempotent": True})["unproved"]
-
-
-def test_a_discarded_row_is_proved_only_by_the_refusal_that_is_gone() -> None:
-    # The history says nothing of it, because it was never part of the collection.
-    row, page = Address(STORE, "held_candidates", ("a",)), "Records/Tide log/Held/a.md"
-    kept, gone = (_judged(changed, {"paths": [page]}, {row: ("a", page)}) for changed in ({}, {row: None}))
-    assert "the reply says saved" in kept["unproved"]
-    assert "unproved" not in gone
 
 
 def test_a_changed_page_without_its_audit_row_is_unproved() -> None:
@@ -531,7 +510,7 @@ def test_a_run_whose_audit_finds_a_page_different_fails(tmp_path: Path, monkeypa
 @pytest.mark.timeout(600)
 @pytest.mark.parametrize("arguments", [
     pytest.param(["--candidate", "doctored"], id="each doctored core fails in the class that names its fault"),
-    pytest.param(["--captured", "--case", "add_observation/plain", "--case", "add_record/new_collection_order"],
+    pytest.param(["--captured", "--case", "add_observation/plain", "--case", "add_record/new_collection"],
                  id="the capture misses no row of a served save"),
 ])
 def test_a_served_run(arguments: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -58,6 +58,7 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, writer  # noqa: F401
 
 from evermatter import (
+    __version__,
     metrics,
     private_state,
     public_surface,
@@ -86,7 +87,7 @@ pytestmark = pytest.mark.timeout(600)
 
 #: The fixtures of a vault with records and of its store, for the core that is really asked.
 vault_root, store = record_saves.vault_root, record_saves.store
-T = "0" * 32
+T = save_protocol.new_token()
 PENDING = "MUTATION_ACKNOWLEDGEMENT_PENDING"
 
 
@@ -199,7 +200,7 @@ def test_a_store_that_was_put_back_stays_in_the_status_after_the_next_audit(tmp_
 
 CORE = r'''
 import json, os, socket, sqlite3, struct, sys, threading, time
-path, store, script = sys.argv[1:]
+path, store, script, release = sys.argv[1:]
 granted = {}
 listener = socket.socket(socket.AF_UNIX); listener.bind(path); listener.listen(64)
 print("ready", flush=True)
@@ -287,7 +288,7 @@ def serve(sock):
         while True:
             frame = receive(sock)
             if frame["op"] == "hello":
-                send(sock, {"op": "hello", "id": "hello", "v": frame["v"], "status": "ok", "engine": {"version": "x", "pid": os.getpid()}})
+                send(sock, {"op": "hello", "id": "hello", "v": frame["v"], "status": "ok", "engine": {"version": release, "pid": os.getpid()}})
             elif frame["op"] == "save":
                 save(sock, frame)
             else:
@@ -319,7 +320,7 @@ class Scripted:
             return
         self.socket.unlink(missing_ok=True)
         self.process = subprocess.Popen(  # noqa: S603 - this file's own program
-            [sys.executable, str(self.program), str(self.socket), str(self.store), str(self.script)], stdout=subprocess.PIPE, text=True)
+            [sys.executable, str(self.program), str(self.socket), str(self.store), str(self.script), __version__], stdout=subprocess.PIPE, text=True)
         assert self.process.stdout.readline() == "ready\n"
 
     def stop(self) -> None:
@@ -433,10 +434,20 @@ def test_a_save_that_both_writers_refuse_leaves_its_key_to_the_corrected_one(mon
 
 def test_a_core_that_grants_and_then_hangs_in_each_save_is_left_alone(monkeypatch, tmp_path):
     """Catches a route that does not count the time-outs of the saves themselves. The grant counts its own, so a core
-    that stops whole is noticed anyway, but one that answers the grant and hangs in the save costs every save its wait."""
+    that stops whole is noticed anyway, but one that answers the grant and hangs in the save costs every save its wait.
+    One thread then waits for it, also where two saves timed out together and both counts were taken before either
+    was read: with none, the core gets no save again until the service starts anew."""
     route = object.__new__(save_route.Route)
-    route._silent = 0
-    monkeypatch.setattr(save_route.Route, "_await_core", lambda _route: None)
+    route._silent, route._resting, route._hearing = 0, False, threading.Lock()
+    waiting: list[object] = []
+    monkeypatch.setattr(save_route.Route, "_await_core", lambda each: waiting.append(each))
+
+    def rested() -> list[object]:
+        for thread in threading.enumerate():
+            if thread.name == "save-core-rest":
+                thread.join(9)
+        return waiting
+
     replies = [save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_timeout")] * save_route._SILENCES
     monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: (route, {}))
     monkeypatch.setattr(save_route, "_ask", lambda *_a: replies.pop())
@@ -445,7 +456,11 @@ def test_a_core_that_grants_and_then_hangs_in_each_save_is_left_alone(monkeypatc
     while replies:
         with pytest.raises(save_route._Passed, match="engine_timeout"):
             save_route._save(manager, tmp_path, "add_observation", {}, T, key="key", public_key="key")
-    assert route._silent == save_route._SILENCES
+    assert (route._silent, rested()) == (save_route._SILENCES, [route])
+    route._silent, route._resting = save_route._SILENCES, False
+    for _ in range(3):
+        route.heard("engine_timeout")
+    assert rested() == [route, route]
 
 
 def test_a_commit_of_a_save_that_someone_else_made_is_undone():
@@ -534,7 +549,10 @@ def test_a_cancelled_claim_that_the_start_ended_does_not_vanish(tmp_path):
 
     with pytest.raises(Died):
         claims.run("key", "digest", dies, settle=lambda token: save_settle.Settled(token, saved=False))
-    claims.settle_dead_claim("key", None, save_settle.Settled(T, saved=False))
+    with claims._connect() as conn:
+        dead = claims._claim_row(conn, "key")
+    with claims.dead_claim("key", dead) as holder:
+        assert claims.settle_dead_claim("key", holder, None, save_settle.Settled(T, saved=False))
     made: list[str] = []
     with pytest.raises(OpError) as refused:
         claims.run("key", "digest", lambda: made.append("again"), settle=lambda token: save_settle.Settled(token, saved=False))

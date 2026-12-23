@@ -1,7 +1,7 @@
 //! `json.dumps` as Python writes it. The stored JSON columns are compared and hashed as text, so spacing, key order,
 //! escapes and float digits all count.
 
-use crate::json::{float_repr, J};
+use crate::json::J;
 
 #[derive(Clone, Copy)]
 pub struct Style {
@@ -97,4 +97,30 @@ fn quote(text: &str, ascii: bool, out: &mut String) {
         }
     }
     out.push('"');
+}
+
+/// `repr(float)`: the shortest digits that read back, in exponent form below 1e-4 and from 1e16.
+pub fn float_repr(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".into();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "inf" } else { "-inf" }.into();
+    }
+    let magnitude = value.abs();
+    if magnitude != 0.0 && !(1e-4..1e16).contains(&magnitude) {
+        let text = format!("{value:e}");
+        let (digits, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+        let (sign, exponent) = match exponent.strip_prefix('-') {
+            Some(exponent) => ('-', exponent),
+            None => ('+', exponent),
+        };
+        return format!("{digits}e{sign}{exponent:0>2}");
+    }
+    let text = format!("{value}");
+    if text.contains('.') {
+        text
+    } else {
+        text + ".0"
+    }
 }

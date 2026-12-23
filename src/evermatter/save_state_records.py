@@ -7,11 +7,9 @@ registry. A release is decided for the caller of one save, so nothing here is ke
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Mapping
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 from . import (
     collection_profiles,
@@ -19,9 +17,6 @@ from . import (
     planning,
     read_engine_client,
     record_governance,
-    save_state_create,
-    save_state_fields,
-    save_state_links,
     save_state_rows,
     vault,
 )
@@ -34,31 +29,16 @@ from .vault_store import read
 STANDING = ("lifecycle", "commitment", "horizon")
 
 
-def state(vault_root: Path, *, plans: bool, call: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """The parts of the frame's ``state``, for the caller of this request: ``plans`` only for a plan item.
-
-    ``call`` is the save's own arguments as its public tool has them."""
+def state(vault_root: Path, *, plans: bool) -> dict[str, dict[str, object]]:
+    """The parts of the frame's ``state``, for the caller of this request: ``plans`` only for a plan item."""
     with read.snapshot(vault_root) as view:
         after = view.audit_point()  # first, so that everything below is at least as new
-    excluded = vault.EXCLUDED_FRONTMATTER_FIELDS | (planning._SYSTEM_FIELDS if plans else frozenset())  # noqa: SLF001
     return {
         "records": read_engine_client.records_frame_state(vault_root, {}, flat=True, pending_saves=0),
-        "record": {"vault": str(vault_root), "excluded": sorted(excluded),
+        "record": {"vault": str(vault_root), "excluded": sorted(vault.EXCLUDED_FRONTMATTER_FIELDS),
                    "unicode": unicodedata.unidata_version, "trail": save_state_rows.trail(vault_root, after)},
-        "fields": save_state_fields.state(),
-        "links": save_state_links.state(vault_root),
         **({"plans": _plans(vault_root)} if plans else {}),
-        **_declaring(vault_root, call or {}),
     }
-
-
-def _declaring(vault_root: Path, call: Mapping[str, Any]) -> dict[str, object]:
-    """For a row that declares fields: the fields as its caller wrote them, whose order the engine's JSON does not keep,
-    and what a collection of its own is made from."""
-    item, options, creates = call.get("item"), call.get("options"), call.get("new_collection") is not None
-    if not isinstance(item, Mapping) or not (creates or isinstance(options, Mapping) and options.get("new_fields")):
-        return {}
-    return {"fields_in_order": list(item), **({"create": save_state_create.state(vault_root)} if creates else {})}
 
 
 def _registered(values: PlanningValues, name: str) -> list[str]:

@@ -42,4 +42,6 @@ pub struct Rules {
     pub id_field: String,
     pub class_field: String,
     pub secrets: Secrets,
+    /// The ids of the sources that a correction replaced. No answer shows one of them.
+    pub corrected: BTreeSet<String>,
 }

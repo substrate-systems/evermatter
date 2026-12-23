@@ -48,14 +48,21 @@ def _log(old: str, new: str) -> dict[str, str]:
 
 
 def _index(old: str, new: str) -> Iterator[dict[str, str]]:
+    from evermatter import indexes
+
     before, after = old.split("\n"), new.split("\n")
     for tag, i1, i2, j1, j2 in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
         section = next((line for line in reversed(before[:i1]) if line.startswith("## ")), None)
         if tag == "insert" and j2 - j1 == 1 and section:
-            yield {"edit": "recent", "section": section, "line": after[j1]}
+            edit = "capture" if section == indexes.SOURCES_RECENT_HEADER else "recent"
+            yield {"edit": edit, "section": section, "line": after[j1]}
         elif tag == "replace" and i2 - i1 == j2 - j1 and section:
             for was, now in zip(before[i1:i2], after[j1:j2], strict=True):
-                rows = [re.fullmatch(r"- (.+): (\d+)", line) for line in (was, now)]
+                counts = [re.fullmatch(r"(.+) \((\d+)\)", line) for line in (was, now)]
+                if all(counts) and counts[0][1] == counts[1][1] and int(counts[1][2]) == int(counts[0][2]) + 1:
+                    yield {"edit": "heading", "heading": counts[0][1]}
+                    continue
+                rows = [re.fullmatch(r"- ([^:]+): (\d+(?: \(.+\))?)", line) for line in (was, now)]
                 if not all(rows) or rows[0][1] != rows[1][1]:
                     raise Unplanned(f"an index line changes: {was!r}")
                 yield {"edit": "counted", "row": rows[1][1], "value": rows[1][2]}

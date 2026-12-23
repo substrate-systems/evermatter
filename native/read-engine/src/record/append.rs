@@ -4,10 +4,7 @@ use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::row::Before;
-use super::{
-    chain, governance, is_plain, is_reason, keys, object, revise, timeline, transition, values, Named, Profile, Save,
-};
+use super::{chain, is_plain, is_reason, keys, object, timeline, transition, values, Named, Profile, Save};
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape};
@@ -26,19 +23,9 @@ struct Call {
     /// A refused row that this one goes on from. The call gives the fields that change.
     held: Option<String>,
     effective_at: Option<String>,
-    options: Option<Options>,
     /// How much of the answer the caller sees. The answer that is stored is the same.
     #[serde(default, rename = "detail")]
     _detail: Option<String>,
-    #[serde(flatten)]
-    other: Map<String, Value>,
-}
-
-/// The rare settings of `add_record`.
-#[derive(Default, Deserialize)]
-struct Options {
-    /// The fields of the item that the collection lacks and gets.
-    new_fields: Option<Vec<String>>,
     #[serde(flatten)]
     other: Map<String, Value>,
 }
@@ -50,24 +37,20 @@ pub fn record(request: &Request, store: &Connection) -> Result<Save, Refusal> {
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Save, Refusal> {
     let call: Call = serde_json::from_value(request.args.clone()).map_err(|_| back(ArgsUnported))?;
-    require(call.hold.is_none() && call.held.is_none() && call.effective_at.is_none() && call.options.is_none(), ArgsUnported)?;
+    require(call.hold.is_none() && call.held.is_none() && call.effective_at.is_none(), ArgsUnported)?;
     decide(request, store, call, Profile::Planning)
 }
 
 fn decide(request: &Request, store: &Connection, call: Call, profile: Profile) -> Result<Save, Refusal> {
-    let options = call.options.unwrap_or_default();
-    let is_known = call.other.values().chain(options.other.values()).all(Value::is_null);
-    require(is_known && is_reason(&call.why), ArgsUnported)?;
-    let mut named = Named::read(request, store, &call.collection, profile)?;
-    let mut ids = request.given.ids();
-    let sent = from_value(&call.item).ok_or_else(|| back(ArgsUnported))?;
-    let revise = revise::wanted(request, store, &mut named, &mut ids, options.new_fields, &sent, &call.why, call.held.is_some())?;
+    require(call.other.values().all(Value::is_null) && is_reason(&call.why), ArgsUnported)?;
+    let named = Named::read(request, store, &call.collection, profile)?;
     let target = &named.target;
+    let mut ids = request.given.ids();
     let held = named.held(store, call.held.as_deref(), "append")?;
+    let sent = from_value(&call.item).ok_or_else(|| back(ArgsUnported))?;
     let mut given = named.fields(&sent, held.as_ref(), "item")?;
     named.rules.plans.iter().for_each(|rules| rules.complete(&mut given));
-    let fields: Vec<String> = given.iter().map(|(name, _)| name.clone()).collect();
-    let mut values = values::accepted(store, target, &mut named.links, given, &fields, None)?;
+    let mut values = values::accepted(&target.found.fields, given, None)?;
     let body = call.body.as_deref().or(held.as_ref().and_then(|held| held.text("body"))).unwrap_or_default().to_owned();
     require(is_plain(&body), ArgsUnported)?;
 
@@ -76,27 +59,18 @@ fn decide(request: &Request, store: &Connection, call: Call, profile: Profile) -
         Some(text) => keys::derived(&target.found.id, text).ok_or_else(|| back(CollectionShape))?,
         None => dashed(ids.take()?)?,
     };
-    // Python answers a call for a row that is there. A row that was taken back comes back.
-    let is_present: bool = store.query_row(
-        "SELECT EXISTS(SELECT 1 FROM items WHERE collection_id=? AND (item_key=? OR natural_key=?))",
+    // Python answers a call for a row that is there or was.
+    let is_known: bool = store.query_row(
+        "SELECT EXISTS(SELECT 1 FROM item_rows WHERE collection_id=? AND (item_key=? OR natural_key=?))",
         params![target.found.id, key, natural_key],
         |row| row.get(0),
     )?;
-    require(!is_present, ArgsUnported)?;
-    let before = Before::read(store, target, &key)?;
+    require(!is_known, ArgsUnported)?;
     if let Some(rules) = &named.rules.plans {
         rules.check(store, target, &key, None, &mut values)?;
     }
-    // A row that comes back also loses the fields that the call leaves out.
-    let mut placed: Vec<String> = values.iter().map(|(name, _)| name.clone()).collect();
-    let row = before.as_ref().map(|before| {
-        let gone = before.values.iter().map(|(name, _)| name).filter(|name| !placed.contains(name)).cloned().collect::<Vec<_>>();
-        placed.extend(gone);
-        timeline::Before {
-            conn: store, stored: &target.found.stored, row: before.row, values: &before.values, is_retracted: true,
-        }
-    });
-    let time = timeline::place(&mut values, &placed, call.effective_at.as_deref(), request.given.at_ns, row.as_ref())?;
+    let fields: Vec<String> = values.iter().map(|(name, _)| name.clone()).collect();
+    let time = timeline::place(&mut values, &fields, call.effective_at.as_deref(), request.given.at_ns, None)?;
     let payload = target.payload(&key, &values, &body)?;
 
     let mut arguments = vec![
@@ -108,17 +82,15 @@ fn decide(request: &Request, store: &Connection, call: Call, profile: Profile) -
     let transition = transition(ids.take()?);
     // The last id: once Python took the page away, no row shows it.
     let held = held.map(|held| Ok::<_, Refusal>((held, ids.take()?.to_owned()))).transpose()?;
-    let mut advice = named.links.notes();
-    advice.extend(governance::report(&named.links.rules, target, &values)?);
     Ok(Save {
         operation: "append",
         request_hash: chain::request("append", &named.selector, object(arguments)),
         transition,
-        before,
+        before: None,
         why: call.why,
         vault: named.rules.vault,
         target: named.target,
-        links: named.links,
-        key, natural_key, values, body, payload, held, time, advice, revise,
+        advice: Vec::new(),
+        key, natural_key, values, body, payload, held, time,
     })
 }

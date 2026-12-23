@@ -3,7 +3,8 @@
 Each command has a switch of its own, and only ``on`` sends its saves. The environment's
 `EVERMATTER_SAVE_CORE_<COMMAND>` is its start value, and an entry in this machine's config file counts before it. Each
 save reads that file, so ``evermatter save-core off`` holds from the next save on, and also over a restart. The core is
-the read engine's process, so it needs that switch as well.
+the read engine's process, so it needs that switch as well. Only a command in `_OPEN` has a switch that turns: the
+others are ported and off, whatever a setting says.
 
 A save stays one call of `writer_lease.LeaseManager.invoke`: its claim, its receipt and its reply are made there for
 both writers, so the caller cannot tell which of them saved.
@@ -29,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import (
+    __version__,
     metrics,
     mode,
     public_surface,
@@ -48,9 +50,8 @@ logger = logging.getLogger(__name__)
 SETTING_PREFIX = "EVERMATTER_SAVE_CORE_"
 #: The config file's switches: ``on`` or ``off`` by public command.
 CONFIG_KEY = "save_core"
-#: What the core can save, and the parts of the state that it plans each one from: a public command, or `_OPERATIONS`'
-#: name for some operations of the write door. `Kept` keeps the parts of a page. Those of a row, ``record`` and
-#: ``plans``, are read for each save, for what its caller may see.
+#: The public commands that the core can save, and the parts of the state that it plans each one from. `Kept` keeps those
+#: of a page. Those of a row, ``record`` and ``plans``, are read for each save, for what its caller may see.
 _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
     "add_observation": ("inputs", "note"),
     "create_note": ("inputs", "note", "new_page"),
@@ -60,19 +61,16 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "edit_record": ("record",),
     "add_plan_item": ("record", "plans"),
     "edit_plan_item": ("record", "plans"),
-    "change_records": ("record",),
 }
-#: The operations of the write door that the core saves, and the command that each counts for. The rest of them stay here.
-_OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that the core ports
-    "records.retract": "change_records",
-}
+#: The ported commands whose saves may go to the core. Every other one stays off by name until a release adds it here.
+_OPEN: tuple[str, ...] = ("add_observation",)  # nosemgrep: ep-word-set -- the commands that this release may switch on
 #: The public commands that a grouped command carries.
 _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
     "observe_memory": ("add_observation", "edit_note"),
     "remember": ("create_note",),
     "edit_memory": ("edit_note",),
     "episode_memory": ("save_episode",),
-    "record_memory": ("add_record", "edit_record", "change_records"),
+    "record_memory": ("add_record", "edit_record"),
     "plan_memory": ("add_plan_item", "edit_plan_item"),
 }
 #: What the core may spend on a save. The client waits one second longer, and settling a silent core needs the rest of
@@ -103,6 +101,8 @@ _ROUTES: dict[Path, Route] = {}
 def state(command: str) -> str:
     """``on`` or ``off`` for this public command, or ``refused``: on, but with a SQLite that can damage a store that
     two processes write."""
+    if command not in _OPEN:
+        return "off"
     config = mode.read_config_if_valid()
     switches = None if config is None else config.get(CONFIG_KEY, {})
     if not isinstance(switches, Mapping):  # what cannot be read may say ``off``
@@ -149,6 +149,8 @@ def main(argv: list[str]) -> int:
         parser.error(f"the save core has no command {', '.join(unknown)}")
     if args.value == "on" and not args.command:
         parser.error("name the commands to switch on")
+    if args.value == "on" and (closed := sorted({*args.command} - {*_OPEN})):
+        parser.error(f"this release keeps {', '.join(closed)} in the service; it can switch on {', '.join(_OPEN)}")
     chosen = args.command or commands()
     try:
         path = switch(chosen, args.value)
@@ -166,13 +168,16 @@ class Route:
         from . import save_state
 
         self.root = vault_root
-        self.client = save_protocol.SaveClient(socket)
+        # An engine that an upgrade left running saves by the rules of its own release.
+        self.client = save_protocol.SaveClient(socket, release=__version__)
         self._kept = save_state.Kept(vault_root)
         #: Held while the core gets its grant and while it is closed, so that no grant outlives an exclusive window.
         self._turn = threading.Lock()
         self._stale = threading.Event()
         #: The time-outs since the core's last save. From `_SILENCES` on, no save waits for it.
         self._silent = 0
+        #: Whether a thread waits for the core to answer again, and the lock that both change under.
+        self._resting, self._hearing = False, threading.Lock()
         threading.Thread(target=self._keep_fresh, name="save-core-state", daemon=True).start()
 
     # -- the door's side -------------------------------------------------------------------------------------------
@@ -233,13 +238,15 @@ class Route:
         A core that hangs costs each save its whole wait until the manager replaces it. So after a few of them the
         saves stay here, until the core, or the one in its place, answers again.
         """
-        if reason is None:
-            self._silent = 0
-        elif reason == "engine_timeout":
-            self._silent = silent = self._silent + 1
-            if silent == _SILENCES:
-                logger.warning("the save core does not answer, so the saves stay here until it does")
-                threading.Thread(target=self._await_core, name="save-core-rest", daemon=True).start()
+        with self._hearing:
+            if reason is None:
+                self._silent = 0
+            elif reason == "engine_timeout":
+                self._silent += 1
+                if self._silent >= _SILENCES and not self._resting:
+                    logger.warning("the save core does not answer, so the saves stay here until it does")
+                    threading.Thread(target=self._await_core, name="save-core-rest", daemon=True).start()
+                    self._resting = True
 
     def _await_core(self) -> None:
         while True:
@@ -248,7 +255,8 @@ class Route:
                 read_engine_client.probe(self.client.socket_path)
             except (read_engine_client.EngineFailure, OSError):
                 continue
-            self._silent = 0
+            with self._hearing:
+                self._silent, self._resting = 0, False
             return
 
     def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
@@ -287,23 +295,19 @@ def _route(root: Path) -> Route:
         return _ROUTES[root]
 
 
-def _state(
-    route: Route, public: str, asked: Iterable[str] = (), call: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """What the core plans this command's save from, with the places of the pages that it ``asked`` for.
-
-    ``call`` is the save's own arguments, for the state that depends on them."""
+def _state(route: Route, public: str, asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
+    """What the core plans this command's save from, with the places of the pages that it ``asked`` for."""
     if "record" not in (owners := _PORTED[public]):
         return route.state(owners, asked)
     from . import save_state_records
 
-    return save_state_records.state(route.root, plans="plans" in owners, call=call)
+    return save_state_records.state(route.root, plans="plans" in owners)
 
 
 def _meant(command: Any, arguments: Mapping[str, Any]) -> str:
     """The public command that a call counts for which no tool can spell: the one whose operation it selects."""
     tools, carried = public_surface.public_surface().tools, _CARRIED[command.name]
-    selected = (public for public in carried if public in tools for route in tools[public].routes
+    selected = (public for public in carried for route in tools[public].routes
                 if route.command == command.name and route.when.items() <= arguments.items())
     return next(selected, carried[0])
 
@@ -317,8 +321,7 @@ def run(
     if not any(map(is_on, carried)):
         return command.leaf(*injected, **arguments), None
     tool, wire = public_surface.spelled(command, arguments)
-    is_grouped = tool == public_surface.DOORS["write"]
-    public = _OPERATIONS.get(wire["operation"]) if is_grouped else tool or _meant(command, arguments)
+    public = tool or _meant(command, arguments)
     if public not in carried or not is_on(public):  # another operation of the grouped command
         return command.leaf(*injected, **arguments), None
     token = save_protocol.new_token()
@@ -342,7 +345,7 @@ def _save(
 ) -> dict[str, Any]:
     """The terminal of a save that the core committed. Raises `_Passed` while this process may still save instead."""
     try:
-        request = _request(manager, root, public, token, wire, key=key, public_key=public_key)
+        request = _request(manager, root, public, token, key=key, public_key=public_key)
     except _Passed:
         raise
     except Exception as error:  # noqa: BLE001 - the core knows nothing of this save yet, so it is served here
@@ -381,7 +384,7 @@ def _ask(
             break
         named.update(reply.unplaced)
         try:
-            frame = {**frame, "state": _state(route, public, reply.unplaced, wire)}
+            frame = {**frame, "state": _state(route, public, reply.unplaced)}
         except Exception as error:  # noqa: BLE001 - the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))
@@ -401,8 +404,7 @@ def _confirm(manager: LeaseManager, root: Path, fencing_token: int) -> str:
 
 
 def _request(
-    manager: LeaseManager, root: Path, public: str, token: str, wire: Mapping[str, Any], *,
-    key: str | None, public_key: str | None,
+    manager: LeaseManager, root: Path, public: str, token: str, *, key: str | None, public_key: str | None,
 ) -> tuple[Route, dict[str, Any]]:
     """The route of this save and what it tells the core, once the save's claim holds ``token``."""
     from . import save_state_rows, write_intake, writer_lease
@@ -421,7 +423,7 @@ def _request(
     # Read before the state, so that a policy that changes while the state is read is another one at the commit.
     digests = {"governance": read_engine_client.governance_digest(root)}
     try:
-        state = _state(route, public, call=wire)
+        state = _state(route, public)
     except save_state_rows.Unstated:
         raise _Passed("unstated") from None
     except OpError as error:
@@ -456,7 +458,8 @@ def committed(vault_root: Path | None) -> None:
 
 
 def status() -> dict[str, Any]:
-    """For each command: whether it is on here, and the saves by writer that the serving process kept at ``as_of``.
+    """For each command: whether it is on here, and the saves by writer that the serving process kept at ``as_of``. The
+    reason of ``not_open`` says that no setting switches the command on.
 
     The serving process keeps its counts every minute, over its restarts. ``as_of`` is None when it kept none.
     """
@@ -469,10 +472,12 @@ def status() -> dict[str, Any]:
         kept, as_of = json.loads(path.read_text(encoding="utf-8")), int(path.stat().st_mtime)
     except (OSError, ValueError):
         pass
-    states = {command: state(command) for command in commands()}
-    shown: dict[str, dict[str, Any]] = {
-        command: {"state": said, **({"reason": "sqlite_version"} if said == "refused" else {})}
-        for command, said in states.items()}
+    shown: dict[str, dict[str, Any]] = {command: {"state": state(command)} for command in commands()}
+    for command, found in shown.items():
+        if found["state"] == "refused":
+            found["reason"] = "sqlite_version"
+        elif command not in _OPEN:
+            found["reason"] = "not_open"
     if as_of is not None:
         for found in shown.values():
             found.update(core=0, python={}, turn_ms=None)

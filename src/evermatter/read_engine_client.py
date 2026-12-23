@@ -138,8 +138,12 @@ def file_identity(path: str | os.PathLike[str]) -> str:
     return f"{info.st_dev}:{info.st_ino}"
 
 
-def _send(sock: socket.socket, frame: dict[str, Any]) -> None:
-    body = json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+def _encoded(frame: dict[str, Any]) -> bytes:
+    """Raises ``ValueError`` or ``TypeError`` for a frame that no JSON text holds, such as one with half a character."""
+    return json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _send(sock: socket.socket, body: bytes) -> None:
     sock.sendall(_HEADER.pack(len(body)) + body)
 
 
@@ -210,9 +214,10 @@ class _Connection:
         self.started = _process_start(self.pid) if self.pid else None
         self.release = engine.get("version")
 
-    def call(self, frame: dict[str, Any], deadline: float) -> dict[str, Any]:
+    def call(self, frame: dict[str, Any], deadline: float, body: bytes | None = None) -> dict[str, Any]:
+        """The answer to ``frame``, whose ``body`` the caller encoded already where it must know what was sent."""
         try:
-            _send(self.sock, frame)
+            _send(self.sock, _encoded(frame) if body is None else body)
         except OSError as error:
             raise EngineFailure("engine_exit") from error
         reply = _receive(self.sock, deadline)
@@ -238,7 +243,7 @@ def _connect(path: Path, deadline: float) -> _Connection:
             raise EngineFailure("engine_unavailable") from error
         hello = {"op": "hello", "id": "hello", "v": PROTOCOL_VERSION}
         try:
-            _send(sock, hello)
+            _send(sock, _encoded(hello))
             answer = _receive(sock, deadline)
         except EngineFailure as failure:
             # A stopped or hung engine still accepts into its backlog; the kernel names the listener.
@@ -340,10 +345,8 @@ class ReadEngineClient:
                 return self._idle.pop()
             if time.monotonic() < self._retry_at:
                 raise EngineFailure("engine_unavailable")
-        connection = _connect(self.socket_path, min(deadline, time.monotonic() + self.connect_timeout))
+        connection = self._reach(min(deadline, time.monotonic() + self.connect_timeout))
         try:
-            if self.release is not None and connection.release != self.release:
-                raise EngineFailure("engine_version")
             if self.grants:
                 with self._grant_lock:
                     self._reconcile(connection, deadline)
@@ -353,6 +356,14 @@ class ReadEngineClient:
         with self._lock:
             self._engine = (connection.pid, connection.started) if connection.pid else None
             self._state = "healthy"
+        return connection
+
+    def _reach(self, deadline: float) -> _Connection:
+        """A new connection, to an engine of the release that this client asks for."""
+        connection = _connect(self.socket_path, deadline)
+        if self.release is not None and connection.release != self.release:
+            connection.close()
+            raise EngineFailure("engine_version")
         return connection
 
     def _checkin(self, connection: _Connection) -> None:

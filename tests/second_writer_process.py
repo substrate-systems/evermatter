@@ -106,13 +106,20 @@ def queue_states(vault: Path) -> list[str]:
 
 
 async def queue(vault: Path, call: Callable[[], Awaitable[Any]]) -> Any:
-    """The answer to a call that finds the store busy. The queue makes no turn of its own until the step ``drain``."""
+    """The answer to a call that finds the store busy. The queue makes no turn of its own until the step ``drain``.
+
+    Only a process whose queue runs takes a busy save in, so it runs for this call, and finds nothing to do."""
     from evermatter import write_intake, writer_lease
 
-    with writer_lease.get_manager()._mutation_coordinator_for(vault).lock_path.open("rb+") as boundary:
-        fcntl.flock(boundary, fcntl.LOCK_EX)
-        reply = await call()
-        await asyncio.to_thread(write_intake.stop, vault)
+    head, write_intake._claim_head = write_intake._claim_head, lambda _vault: None
+    try:
+        with writer_lease.get_manager()._mutation_coordinator_for(vault).lock_path.open("rb+") as boundary:
+            fcntl.flock(boundary, fcntl.LOCK_EX)
+            await asyncio.to_thread(write_intake.start, vault)
+            reply = await call()
+            await asyncio.to_thread(write_intake.stop, vault)
+    finally:
+        write_intake._claim_head = head
     return reply
 
 
@@ -241,10 +248,12 @@ class Core:
 
 def register_core(vault: Path, core: Core) -> None:
     try:
-        from evermatter import save_door
+        from evermatter import save_door, save_route
     except ImportError:
         return  # a release from before the save core, which the proof also runs against
     from evermatter.collection_store import connection
+
+    save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
 
     # The proof is about caches. Its two processes write in turn, so the damage that the check prevents cannot occur.
     connection.wal_reset_fixed = lambda *_version: True
@@ -496,7 +505,8 @@ def commit(root: Path, derives: bool, steps: Any = None, guarded: bool = True, m
                     retry = {"idempotency_key": step[3], "idempotency_principal_scope": owner.audience_id}
                     # A claim's digest covers every argument that the tool publishes, as FastMCP fills them in.
                     published = list(inspect.signature(command.leaf).parameters.values())[len(injected):]
-                    leaf = {**{argument.name: argument.default for argument in published}, **leaf}
+                    leaf = {**{argument.name: argument.default for argument in published
+                               if argument.kind is not argument.VAR_KEYWORD}, **leaf}
                 with preview.preview_store(vault, handle, production=True), request_scope(owner):
                     reply = writer_lease.invoke_command(command, *injected, **retry, **leaf)
                     replies.append(json.loads(json.dumps(reply, default=str)))
@@ -506,7 +516,9 @@ def commit(root: Path, derives: bool, steps: Any = None, guarded: bool = True, m
                     time.sleep(0.1)  # the save waits after the turn that found the store busy
                 with preview.preview_store(vault, handle, production=True):
                     write_intake._apply_in_context(vault, claim)
-                answer(True)
+                with closing(sqlite3.connect(write_intake.store_path(vault))) as kept:
+                    ended = kept.execute("SELECT state, error_code, outcome FROM intake WHERE id = ?", (claim.id,)).fetchone()
+                answer({"ended": ended})
             elif step[0] == "put":
                 write.commit(CollectionWriter(vault, handle), write.StoreChange(
                     write.Origin.GOVERNED, "second writer", puts=(write.PagePut(step[1], step[2].encode()),)))

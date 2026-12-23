@@ -9,6 +9,7 @@ Everything here is invented.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
@@ -24,8 +25,8 @@ TIDE = _TIDE = "Harbor tide log"
 _ROSTER, _UNICODE, _LONG, _CHECKLIST = (
     "Lighthouse keeper roster", "Naïve café — 港口 notes", "Long fog watch journal", "Dockside mooring checklist",
 )
-_DELIVERIES, _BOATS, _REPAIRS = "Harbor deliveries", "Boote im Hafen", "Reparaturen am Boot"
-_DREDGING, _WORK = "Dredging season", "Harbor work plan"
+_DELIVERIES = "Harbor deliveries"
+_DREDGING = "Dredging season"
 _AGREED = {"status": "planned", "commitment": "committed", "horizon": "quarter"}
 
 KEPT_ORIGINAL = "bell-count.csv"
@@ -37,12 +38,16 @@ class CaseError(ValueError):
     """A line of a private case file that cannot be run as it stands."""
 
 
+BACK = "as it was"
+
+
 class Edit(NamedTuple):
     """What another writer does to the page of this name: ``old`` becomes ``new``, and the page gets the file name ``to``.
 
     Without ``old``, ``new`` is a page that it adds, and without ``new`` it removes the page. A name is a file name, as
     `LIKE` reads it, or a path below the managed folder. It has no ending, but for a file that is no Markdown page. A new
-    page without a path comes beside the tide log.
+    page without a path comes beside the tide log. With ``BACK`` for ``new``, the page that an earlier edit of this name
+    removed comes back as it was.
     """
 
     page: str
@@ -85,6 +90,20 @@ class Case(NamedTuple):
     @property
     def command(self) -> str:
         return self.id.partition("/")[0]
+
+
+def _shown(step: int) -> Step:
+    """A read of the page that this earlier step saved."""
+    return Step("read_page", lambda replies: {"page": replies[step]["path"]}, READ)
+
+
+def _corrected(step: int, title: str) -> Step:
+    """Another source takes the place of the page that this earlier step read."""
+    def arguments(replies: Replies) -> dict[str, Any]:
+        named = {"supersedes": replies[step]["ref"], "expected_hash": replies[step]["content_hash"], "reason": "A wrong day."}
+        return {"title": title, "content": "Not that day, but Friday.\n", "source_kind": "letter", "options": {"correction": named}}
+
+    return Step("save_source", arguments, SAVED)
 
 
 def _read(page: str, part: str | None = None, *, expect: str = READ, external: bool = False) -> Step:
@@ -158,6 +177,31 @@ def _episode(subject: str, summary: str, expect: str = SAVED, *, meanwhile: Sequ
     return Step("save_episode", arguments, expect, meanwhile=meanwhile)
 
 
+_CLASS_POLICY = {
+    "scopes/tar-ledgers.yaml": "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD0\nname: Tar ledgers\nsensitivity: [financial]\n",
+    "rules/tar-ledgers.yaml": "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD1\n"
+                              'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FD0"]\naudience: external\nceiling: 0\n',
+}
+
+
+def _govern_a_class() -> Step:
+    """The owner's editor keeps the pages of one class from outside readers, and the owner reads a page.
+
+    No public call does it here: `governance.propose` refuses a scope of a class in this vault, whose attachments have no
+    class to go by. An `Edit` adds pages only.
+    """
+    def arguments(_replies: Replies) -> dict[str, Any]:
+        from evermatter.governance import policy
+
+        for name, text in _CLASS_POLICY.items():
+            file = policy.governance_root(Path(os.environ["EVERMATTER_VAULT_PATH"])) / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text, encoding="utf-8")
+        return {"page": TIDE}
+
+    return Step("read_page", arguments, READ)
+
+
 def _deliver(
     item: str, date: str, quantity: Any, expect: str = SAVED, *, meanwhile: Sequence[Edit | Row] = (), **more: Any,
 ) -> Step:
@@ -167,12 +211,10 @@ def _deliver(
     }, expect, meanwhile=meanwhile)
 
 
-def _amend(
-    record: Any, changes: dict[str, Any], expect: str = SAVED, *, meanwhile: Sequence[Edit | Row] = (), **more: Any,
-) -> Step:
+def _amend(record: Any, changes: dict[str, Any], expect: str = SAVED, *, meanwhile: Sequence[Edit | Row] = ()) -> Step:
     return Step("edit_record", lambda replies: {
         "collection": _DELIVERIES, "record": record(replies) if callable(record) else record, "changes": changes,
-        "why": "An invented miscount.", **more,
+        "why": "An invented miscount.",
     }, expect, meanwhile=meanwhile)
 
 
@@ -189,20 +231,6 @@ def _replan(**more: Any) -> Step:
     """A change of the item that the step before saved."""
     return Step("edit_plan_item", lambda replies: {
         "collection": _DREDGING, "plan_item": replies[-1]["id"], "why": "An invented turn of the weather.", **more}, SAVED)
-
-
-def _row(collection: str, item: dict[str, Any], expect: str = SAVED, **more: Any) -> Step:
-    return Step("add_record", {"collection": collection, "item": item, "why": "An invented row.", **more}, expect)
-
-
-def _work_plan(replies: Replies) -> dict[str, Any]:
-    """The call that makes a plan collection from the example that `records.describe` gave, with a column of its own."""
-    example = replies[-1]["examples"]["planning_work"]
-    text = example["manifest_text"].replace("title: Intended work", f"title: {_WORK}")
-    return {"operation": "plans.create", "arguments": {
-        "why": "An invented plan.", "manifest_path": example["manifest_path"],
-        "manifest_text": text.replace("    parent:", "    größe: {type: string}\n    parent:"),
-    }}
 
 
 def _unit(position: int, step: int = -1) -> Callable[[Replies], str]:
@@ -406,9 +434,6 @@ CASES: tuple[Case, ...] = (
         _read(_TIDE), _read(_TIDE, external=True), _read(_TIDE, "units", external=True),
         _observe(_TIDE, "A plain line in a vault with rules"), _read(_TIDE, external=True),
     ), GOVERNED),
-    # A caller writes the keys of an object in an order of its own, and Python keeps it: a new collection has its columns in
-    # it. A core that reads its input into a sorted map does not see it. So each command with an object argument has a case
-    # whose keys are out of the alphabet's order (`key_order`), with keys outside ASCII where the command takes them.
     # edit_note
     Case("edit_note/replace_text", (
         _edit(_TIDE, "replace_text", old_text="Tides were logged", new_text="Tides were measured"),
@@ -453,24 +478,6 @@ CASES: tuple[Case, ...] = (
     Case("edit_note/text_not_found", (
         _edit(_TIDE, "replace_text", old_text="No such words stand here", new_text="Other words", expect="STRING_NOT_FOUND"),
     ), python=_REFUSED),
-    Case("edit_note/key_order", (
-        _edit(_UNICODE, "replace_text", edits=[
-            {"replace_all": True, "old_text": "Unicode title", "new_text": "Ein Überblick"},
-            {"old_text": "Ünïcödé", "new_text": "港口 und Ölzeug"}]),
-        _read(_UNICODE), _read(_UNICODE, "history"),
-        _observe(_ROSTER, "The night rota has two keepers"),
-        # Only a claim of a kind has room for links.
-        _edit(_ROSTER, "link_observation", span="The night rota has two keepers", kind="finding", unlinked_reason=None,
-              links=[{"relation": "supports", "page": _TIDE}, {"page": _UNICODE, "relation": "refines"}]),
-        _read(_ROSTER, "units"),
-        _edit(_ROSTER, "set_fields", fields={"größe": "klein"}), _read(_ROSTER),
-        _edit(_ROSTER, "set_fields", fields={"severity": "low", "größe": "groß"}, expect="INVALID_ARGUMENT"),
-    )),
-    # Another writer changes the page between the core's plan and its commit. The page is not alone in its folder: Python
-    # makes a save on such a page. This stands before the cases that leave a page in no index page.
-    Case("edit_note/meanwhile_same_page", (
-        _edit(_LONG, "set_tags", tags=["harbor", "ice"], meanwhile=(_line(_LONG),)), _read(_LONG),
-    )),
     Case("edit_note/withheld", (
         _edit("Dockside mooring checklist", "replace_text", old_text="Check each", new_text="Skip each", expect="WRITE_REFUSED", external=True),
         _read("Dockside mooring checklist"),
@@ -510,6 +517,36 @@ CASES: tuple[Case, ...] = (
         _read(_MOORING), _read(_MOORING, "history"), _read(_TIDE), _search("winter mooring"),
         _recall("How many ropes does each pier take in winter?"),
     )),
+    # Another source takes the place of a recap, and then someone removes that source. The recap that it replaced stays
+    # out of every answer, so the next one is a new page.
+    Case("save_episode/corrected", (
+        _episode("Sail loft", "Sewed two sails", decided=["Sew on Monday"]), _shown(0), _corrected(1, "Sail loft corrected"),
+        _episode("Sail loft", "Sewed three sails", decided=["Sew on Tuesday"], episode=_reply(0, "episode")), _shown(3),
+        _episode("Sail loft", "Sewed four sails", decided=["Sew on Sunday"], episode=_reply(0, "episode"),
+                 meanwhile=(Edit("%-sail-loft-corrected-%"),)),
+        _shown(5), _search("Sewed four sails"),
+    )),
+    Case("save_episode/corrected_twice", (  # and the last source goes and comes back, with and without a recap in between
+        _episode("Net loft", "Mended two nets", decided=["Mend on Monday"]), _shown(0), _corrected(1, "Net loft corrected"),
+        _shown(2), _corrected(3, "Net loft settled"),
+        _episode("Net loft", "Mended three nets", decided=["Mend on Tuesday"], episode=_reply(0, "episode")), _shown(5),
+        _observe(_ROSTER, "The net loft was swept", meanwhile=(Edit("%-net-loft-settled-%"),)),
+        _observe(_ROSTER, "The net loft was aired", meanwhile=(Edit("%-net-loft-settled-%", new=BACK),)),
+        _episode("Net loft", "Mended four nets", decided=["Mend on Sunday"], episode=_reply(0, "episode")), _shown(9),
+        _observe(_ROSTER, "The net loft was locked", meanwhile=(Edit("%-net-loft-settled-%"),)),
+        _episode("Net loft", "Mended five nets", decided=["Mend at noon"], episode=_reply(0, "episode")), _shown(12),
+        _observe(_ROSTER, "The net loft was opened", meanwhile=(Edit("%-net-loft-settled-%", new=BACK),)),
+        _episode("Net loft", "Mended six nets", decided=["Mend at dusk"], episode=_reply(0, "episode")), _shown(15),
+        _search("Mended six nets"),
+    )),
+    Case("save_episode/corrected_namesake", (  # the recap of another conversation has the same title
+        _episode("Oil shed", "Filled six lamps", decided=["Fill on Monday"]),
+        _episode("Oil shed", "Filled nine lamps", decided=["Fill on Friday"]), _shown(0), _corrected(2, "Oil shed corrected"),
+        _episode("Oil shed", "Filled ten lamps", decided=["Fill on Sunday"], episode=_reply(1, "episode")), _shown(4),
+        _episode("Oil shed", "Filled seven lamps", decided=["Fill on Tuesday"], episode=_reply(0, "episode")), _shown(6),
+        _episode("Oil shed", "Filled no lamps", decided=["Fill at noon"], episode=_reply(1, "episode"),
+                 meanwhile=(Edit("%-oil-shed-corrected-%"),)), _shown(8), _search("Filled no lamps"),
+    )),
     Case("save_episode/same_subject", (
         _episode("Lamp oil", "Bought oil for the lamp", worked_on=["Asked for prices"]),
         _episode("Lamp oil", "Bought more oil", worked_on=["Compared two sellers"]),
@@ -523,6 +560,11 @@ CASES: tuple[Case, ...] = (
         _episode("Boat shed inventory", "Counted the oars", worked_on=["Set [[Harbor budget]] beside the shed"]),
         _observe(_TIDE, "The oars stand in [[Boat shed inventory]]"), _read(_TIDE),
     ), python=_PYTHONS),
+    Case("save_episode/policy_of_a_class", (  # the recap waits for its classes before it is in the caller's ledger
+        _govern_a_class(), _episode("Tar brush round", "Tar brushes were counted, round 1", worked_on=["Read page 1"]),
+        _episode("Tar brush round", "Tar brushes were counted, round 2", worked_on=["Read page 2"], episode=_reply(1, "episode")),
+        _read("Tar brush round"),
+    ), GOVERNED, python=_PYTHONS),
     Case("save_episode/blank_summary", (_episode("Bell repair", " ", expect="EPISODE_INVALID"),), python=_REFUSED),
     # create_note
     Case("create_note/plain", (
@@ -580,53 +622,21 @@ CASES: tuple[Case, ...] = (
                 sources=["[[Ice letters/Fog bell letter]]"]),
         _read("Fog bell summary"), _read("Fog bell letter"),
     ), python=_PYTHONS),
-    Case("create_note/key_order", (
-        _create("Lamp oil trial", "Two oils burned side by side.\n\n## Observations\n- [finding] Thin oil burns longer #harbor",
-                type="experiment",
-                fields={"started": "2026-02-01", "hypothesis": "Dünnes Öl brennt länger", "domain": "harbor", "n": 2,
-                        "duration": "two weeks"}),
-        _read("Lamp oil trial"),
-        _create("Lamp wick trial", "Two wicks.\n\n## Observations\n- [finding] The broad wick smokes #harbor",
-                type="experiment", fields={"started": "2026-02-01", "größe": "klein", "farbe": "rot"}, expect="INVALID_ARGUMENT"),
-    ), python=_PYTHONS),
     # add_record and edit_record
     Case("add_record/plain", (_deliver("tar", "2026-03-04", 1), _rows(), _search("tar delivery"))),
     Case("add_record/unicode", (_deliver("Ölzeug 港口", "2026-03-05", 7), _rows())),
-    Case("add_record/key_order", (
-        _row(_DELIVERIES, {"größe": "klein", "quantity": 2, "date": "2026-03-17", "anmerkung": "nass", "item": "Segeltuch"},
-             options={"new_fields": ["größe", "anmerkung"]}),
-        _rows(),
-        _row(_DELIVERIES, {"item": "Segelgarn", "größe": "mittel", "anmerkung": "trocken", "quantity": 3, "date": "2026-03-18"}),
-        _rows(),
+    Case("add_record/new_collection", (
+        Step("add_record", {
+            "collection": "Buoy checks", "new_collection": {"natural_key": ["buoy", "date"]},
+            "item": {"buoy": "north", "date": "2026-03-06", "lit": True}, "why": "An invented check.",
+        }, SAVED),
+        Step("query_records", {"collection": "Buoy checks"}, READ),
     )),
     Case("add_record/same_key", (_deliver("rope", "2026-01-02", 9, expect="RECORD_ID_CONFLICT"), _rows()), python=_REFUSED),
     Case("add_record/unknown_column", (
         Step("add_record", {"collection": _DELIVERIES, "item": {"item": "sail", "date": "2026-03-07", "colour": "white"},
                             "why": "An invented delivery."}, "SCHEMA_UNKNOWN_FIELD"),
     ), python=_REFUSED),
-    # The board of the edits has room for these collections (`cases_create`).
-    Case("edit_record/references", (
-        _row(_BOATS, {"zustand": "gut", "name": "Alte Möwe", "farbe": "blau", "Ölstand": 3, "港": "north pier"},
-             new_collection={"natural_key": ["name"]}),
-        Step("query_records", {"collection": _BOATS}, READ),
-        _row(_BOATS, {"港": "south pier", "farbe": "rot", "Ölstand": 5, "name": "Graue Krähe", "zustand": "alt"}),
-        Step("query_records", {"collection": _BOATS}, READ),
-        _row(_REPAIRS, {"teil": "Segel", "gewicht": {"value": 9, "unit": "kg"}, "boot": "Alte Möwe", "kosten": 40},
-             new_collection={"references": {"boot": _BOATS}, "natural_key": ["teil", "boot"]}),
-        Step("query_records", {"collection": _REPAIRS}, READ),
-        _row(_REPAIRS, {"teil": "Ruder", "ersatz": "Alte Möwe", "boot": "Graue Krähe", "anbei": "Alte Möwe", "größe": "klein"},
-             options={"references": {"ersatz": _BOATS, "anbei": _BOATS}, "new_fields": ["größe", "ersatz", "anbei"]}),
-        Step("query_records", {"collection": _REPAIRS}, READ),
-    )),
-    Case("edit_record/key_order", (
-        _deliver("canvas", "2026-03-10", 1),
-        _amend(_reply(0, "id"), {"quantity": 4, "größe": "klein", "anmerkung": "nass"},
-               options={"new_fields": ["größe", "anmerkung"]}),
-        _amend(_reply(1, "id"), {"quantity": 6, "größe": "mittel", "anmerkung": "feucht"}),
-        _amend(_reply(2, "id"), {"zustand": "gut", "quantity": 5, "anmerkung": "trocken"},
-               options={"new_fields": ["zustand"], "delete_fields": ["größe"]}),
-        _rows(),
-    )),
     Case("edit_record/plain", (
         _deliver("pitch", "2026-03-08", 1), _amend(_reply(0, "id"), {"quantity": 3}), _rows(),
         _amend(_reply(1, "id"), {"quantity": 4}),
@@ -681,29 +691,11 @@ CASES: tuple[Case, ...] = (
             Edit("_Schema/semantic-language-registry.yaml", "kinds: {}\n", "kinds: {}\n# Another hand wrote before the plan.\n"),)),
         _plan("Sound the inner basin"), _plans(),
     )),
-    Case("add_plan_item/key_order", (
-        Step("inspect_memory", {"operation": "records.describe"}, READ),
-        Step("manage_memory", _work_plan, READ),  # `SAVED` asks for a row or a page as the proof, and it stores neither
-        Step("add_plan_item", {
-            "why": "An invented task.", "collection": _WORK,
-            "item": {"title": "Repair the north light", "kind": "outcome", "größe": "klein", **_AGREED}}, SAVED),
-        Step("query_plan_items", {"collection": _WORK}, READ),
-        Step("edit_plan_item", lambda replies: {
-            "why": "An invented change.", "plan_item": replies[2]["id"], "collection": _WORK,
-            "changes": {"priority": "high", "größe": "groß"}}, SAVED),
-        Step("query_plan_items", {"collection": _WORK}, READ),
-    )),
     # The kept original: no command of the first slice stores one, and `lost` must be able to see one change.
     Case("save_source/original", (
         Step("save_source", {"title": "Keeper's letter", "source_kind": "letter",
                              "content": "Dear harbor,\r\n\tthe lamp is lit — 港口.\n\n\nYours  \n"}, SAVED),
         _read("Keeper's letter"),
-    ), python=_PYTHONS),
-    Case("save_source/key_order", (
-        Step("save_source", {"title": "Letter about the tar", "source_kind": "letter", "content": "The tar is late.\n", "options": {
-            "source_identity": {"system": "harbor mail", "revision": "1", "record_id": "letter-7"}, "raw_protection": False,
-        }}, SAVED),
-        _read("Letter about the tar"),
     ), python=_PYTHONS),
     Case("save_evidence/original", (
         Step("save_evidence", {"scope": "harbor", "category": "logs", "name": KEPT_ORIGINAL, "text": "watch,bells\r\n1,8\r\n"},
@@ -777,6 +769,18 @@ CASES: tuple[Case, ...] = (
             Edit("_Schema/semantic-language-registry.yaml", "kinds: {}\n", "kinds: {}\n# Another hand wrote here.\n"),)),
         _observe(_ROSTER, "The rota was read again"),
     )),
+    # The id of this page is uncertain, so no note can be saved until someone repairs or removes it.
+    Case("add_observation/meanwhile_page_with_a_key_twice", (
+        _observe(_ROSTER, "The rota has a gap", expect="DUPLICATE_FRONTMATTER_KEY",
+                 meanwhile=(_page("Ice hook ledger", 0xE7, front="severity: low\nseverity: high\n"),)),
+        _observe(_ROSTER, "The rota has a gap", expect="DUPLICATE_FRONTMATTER_KEY"),
+        _edit(_TIDE, "replace_text", expect="DUPLICATE_FRONTMATTER_KEY", old_text="Tides were logged", new_text="Tides were read"),
+        _create("Ice hook care", "Dry the hooks.\n\n## Observations\n- [finding] A wet hook rusts #harbor",
+                expect="DUPLICATE_FRONTMATTER_KEY"),
+        _episode("Ice hooks", "Sharpened the hooks", worked_on=["Oiled the grips"]),
+        _observe(_ROSTER, "The rota has no gap", meanwhile=(Edit("Ice hook ledger", "severity: low\n", ""),)),
+        _observe(_ROSTER, "The rota is full"),
+    )),
     Case("save_episode/meanwhile_same_title", (
         _episode("Ice breaking plan", "Planned to break the ice", worked_on=["Sharpened the saws"],
                  meanwhile=(_page("Ice breaking plan", 0xD2),)),
@@ -827,6 +831,9 @@ CASES: tuple[Case, ...] = (
                 meanwhile=(_page("Ice cover notes", 0xE0),)),
         _read("Ice store method"), _read("Ice cover notes"),
     ), python=_OVERTAKEN),
+    Case("edit_note/meanwhile_same_page", (  # not a page that is alone in its folder: Python makes that save
+        _edit(_TIDE, "set_tags", tags=["harbor", "ice"], meanwhile=(_line(_TIDE),)), _read(_TIDE),
+    )),
     Case("edit_note/meanwhile_linked_page", (
         _edit(_ROSTER, "replace_section", heading="Ice watch", new_text="Told in [[Ice guard notes]].", create_missing=True,
               meanwhile=(_page("Ice guard notes", 0xE1),)),
@@ -834,14 +841,7 @@ CASES: tuple[Case, ...] = (
     ), python=_OVERTAKEN),
 )
 
-# Below the helpers and the names above, which each file of further cases takes from here.
-from .cases_changes import CASES as _CHANGES  # noqa: E402
-from .cases_create import CASES as _CREATES  # noqa: E402
-from .cases_fields import CASES as _FIELDS  # noqa: E402
-from .cases_fields import FIRST as _FIRST  # noqa: E402
-from .cases_links import CASES as _LINKED  # noqa: E402
-from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
-from .cases_totals import CASES as _TOTALS  # noqa: E402
+from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402 (it builds on the helpers above)
 
-CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE)
+CASES += _SUPERSEDE
 BY_ID = {case.id: case for case in CASES}

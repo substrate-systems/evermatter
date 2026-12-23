@@ -107,7 +107,7 @@ impl V {
             V::Null => "None".into(),
             V::Bool(value) => if *value { "True" } else { "False" }.into(),
             V::Int(value) => value.to_string(),
-            V::Float(value) => crate::json::float_repr(*value),
+            V::Float(value) => super::pyjson::float_repr(*value),
             V::Str(value) => value.clone(),
             V::Date(value) => value.iso(),
             V::DateTime(value) => value.iso(' '),

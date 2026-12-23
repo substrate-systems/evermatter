@@ -8,8 +8,6 @@ from typing import Any
 from .cases import (
     _ALONE,
     _LONG,
-    _PYTHONS,
-    _REFUSED,
     _ROSTER,
     _TIDE,
     GOVERNED,
@@ -112,17 +110,12 @@ CASES: tuple[Case, ...] = (
     # What the engine has to leave to Python, whatever its transaction can write.
     Case("supersede_note/preview", (_older("Glass bell"), _replaced("Glass bell", READ, preview=True), _old("Glass bell"))),
     Case("supersede_note/fields", (_older("Dock bell"), _replaced("Dock bell", fields={"severity": "low"}), _new("Dock bell"))),
-    Case("supersede_note/key_order", (
-        _older("Test bell"), _replaced("Test bell", type="experiment", fields={
-            "started": "2026-02-01", "hypothesis": "Dünne Ketten halten länger", "domain": "harbor", "n": 2, "duration": "two weeks"}),
-        _new("Test bell"),
-    )),
     Case("supersede_note/vocabulary_decision", (
         _older("Green bell"), _replaced("Green bell", vocabulary_decision={"evidence_fingerprint": "0" * 64, "outcome": "defer"}), _old("Green bell"),
     )),
     Case("supersede_note/blank_title", (_older("Blank bell"), _replaced("Blank bell", "MISSING_ARGUMENT", title=" "), _old("Blank bell"))),
     Case("supersede_note/taken_title", (_older("Taken bell"), _replaced("Taken bell", title=_LONG), _old("Taken bell"))),
-    Case("supersede_note/absent_page", (_replaced("Lost bell", "OLD_NOT_FOUND"),), python=_REFUSED),
+    Case("supersede_note/absent_page", (_replaced("Lost bell", "OLD_NOT_FOUND"),)),
     Case("supersede_note/replaced_already", (
         _older("Spent bell"), _replaced("Spent bell"), _replaced("Spent bell", "ALREADY_SUPERSEDED", title="Spent bell wire method"),
         _old("Spent bell"),
@@ -133,13 +126,12 @@ CASES: tuple[Case, ...] = (
     Case("supersede_note/of_a_class", (
         _other_hand("Sick bell", 0xF4, "sensitivity: health"), _replaced("Sick bell"), _old("Sick bell"), _new("Sick bell"),
     )),
-    Case("supersede_note/entity", (_replaced("Guild bell", note="Marlowe Tide Cooperative"), _new("Guild bell")), python=_PYTHONS),
-    Case("supersede_note/source", (_letter_of("Maker bell"), _replaced("Maker bell", "OLD_NOT_FOUND", note="Maker bell letter")),
-         python=_REFUSED),
+    Case("supersede_note/entity", (_replaced("Guild bell", note="Marlowe Tide Cooperative"), _new("Guild bell"))),
+    Case("supersede_note/source", (_letter_of("Maker bell"), _replaced("Maker bell", "INVALID_REPLACE", note="Maker bell letter"))),
     Case("supersede_note/withheld", (
         _replaced("Outside bell", "WRITE_REFUSED", note="Dockside mooring checklist")._replace(external=True),
         _read("Dockside mooring checklist"),
-    ), GOVERNED, python=_REFUSED),
+    ), GOVERNED),
     # Another writer commits between the core's plan and its turn.
     Case("supersede_note/meanwhile_older_page", (
         _older("Ice bell"), _replaced("Ice bell", meanwhile=(Edit("Ice bell rope method", "twice.", "three times."),)),

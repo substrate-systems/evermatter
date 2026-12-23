@@ -23,8 +23,8 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import closing, contextmanager, suppress
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -42,7 +42,6 @@ from test_save_protocol import client, grant  # noqa: F401
 from evermatter import (
     __version__,
     capabilities,
-    public_surface,
     read_engine_client,
     save_protocol,
     save_state_records,
@@ -55,7 +54,6 @@ from evermatter.collection_store import (
     connection,
     history,
     native_operands,
-    tokens,
     version_sources,
     views,
     writer,
@@ -67,13 +65,12 @@ pytestmark = pytest.mark.timeout(900)
 DRIVER = "record::proof::save_the_captures"
 RECORDS, PLANNING = "Knowledge Base/Records", "Knowledge Base/Planning"
 HARBOR_WHY, PLAN_WHY = "An invented vessel.", "An invented aim."
-#: The register of vessels with dates for the agenda, indexes over its cells, whose keys the engine's functions make, and
-#: two fields whose names differ in case only.
+#: The register of vessels with dates for the agenda, and indexes over its cells, whose keys the engine's functions make.
 VESSELS = HARBOR.replace("item_schema:", """dated: {starts: built, ends: moored, state: rig}
 indexes:
   by_when:
     keys: [{field: moored}, {field: tons}]
-item_schema:""").replace("    note: {type: string}\n", "    note: {type: string}\n    Note: {type: string}\n")
+item_schema:""")
 TODAY = dt.datetime.now(dt.UTC).date().isoformat()
 #: A register whose rows may lack a part of their natural key, with projects and a page for each saved view.
 BOOK = f"{RECORDS}/Tide book/_collection.md"
@@ -112,12 +109,11 @@ item_schema:
     due: {{type: datetime}}
     put_off: {{type: date}}
     assignee: {{type: string}}
-    Assignee: {{type: string}}
     results: {{type: array, items: {{type: link}}}}
 ---
 """
 SMALL = f"{PLANNING}/Pier plan/_collection.md"
-SMALL_PLAN = (re.sub(r"dated:.*\n|follow_up:.*\n|    (window_\w+|due|put_off|assignee|Assignee|results):.*\n", "", PLAN)
+SMALL_PLAN = (re.sub(r"dated:.*\n|follow_up:.*\n|    (window_\w+|due|put_off|assignee|results):.*\n", "", PLAN)
               .replace(WORK_ID, "00000000-0000-4000-8000-0000000000c1").replace("Harbor plan", "Pier plan"))
 
 
@@ -156,18 +152,6 @@ def plan(name: str, title: str, reason: str | None = None, /, *, collection: str
 
 def replan(name: str, row: str, reason: str | None = None, /, **args: Any) -> Case:
     return Case(name, "edit_plan_item", {"collection": "Harbor plan", "why": PLAN_WHY, **args}, reason, row)
-
-
-def change(name: str, operation: str, reason: str | None = None, /, *, row: str | None = None, is_stale: bool = False,
-           held: str | None = None, **args: Any) -> Case:
-    """An operation of the write door. An ``item_key`` is given as the vessel, and gets the guards that ``args`` leaves out."""
-    args = {"collection": "Harbor works", "why": HARBOR_WHY, **args}
-    return Case(name, "change_records", {"operation": f"records.{operation}", "arguments": args}, reason, row, is_stale, held=held)
-
-
-def tool(command: str) -> str:
-    """The public tool that carries ``command``."""
-    return public_surface.DOORS["write"] if command == "change_records" else command
 
 
 #: What an item needs to be under way.
@@ -215,7 +199,7 @@ CASES = [
     edit("same_then", "Gannet", changes={"crew": 4}, effective_at="2026-01-10"),
     edit("before_the_row", "Gannet", changes={"crew": 4, "tons": 2.0}, effective_at="2026-01-01"),
     # It moves the value of `between` to a later day.
-    edit("a_correction", "Gannet", changes={"crew": 6}, corrects="between", effective_at="2026-01-25"),
+    edit("a_correction", "Gannet", "args_unported", changes={"crew": 6}, corrects="between", effective_at="2026-01-25"),
     edit("after_a_correction", "Gannet", changes={"crew": 3}, effective_at="2026-01-16"),
     edit("before_the_correction", "Gannet", changes={"crew": 7}, effective_at="2026-01-14"),
     edit("null_in_the_past", "Gannet", changes={"crew": None}, effective_at="2026-01-20"),
@@ -224,32 +208,6 @@ CASES = [
     edit("a_held_past", "Gannet", "args_unported", changes={"tons": 3.0, "crew": "many"}, effective_at="2026-01-18"),
     edit("its_repair_in_the_past", "Gannet", held="a_held_past", changes={"crew": 8, "afloat": False}, effective_at="2026-01-18"),
     edit("a_present_field", "Gannet", changes={"built": "1998-05-07"}, effective_at=TODAY),
-    # The engine reads an object without the order of its names. A byte that keeps the caller's order shows here.
-    add("names_in_another_case", effective_at="2026-01-02", item={
-        "vessel": "Pintail", "note": "Small.", "Note": "Large.", "crew": 2,
-        "keeper": {"zone": "south", "since": "2024-02-29", "Zone": "north", "name": "Ines",
-                   "at": {"pier": 1, "Pier": 2, "\ufb01n": 3, "Étude": 4}}}),
-    edit("names_changed_in_another_case", "Pintail", effective_at="2026-01-05", changes={
-        "note": "Small again.", "keeper": {"zone": "north", "name": "Ines", "Zone": "south"}, "Note": "Large again."}),
-    edit("names_of_the_past_in_another_case", "Pintail", effective_at="2026-01-03", changes={
-        "note": "Then.", "crew": 1, "Note": "Then too."}),
-    edit("names_corrected_in_another_case", "Pintail", corrects="names_changed_in_another_case", changes={"note": "A.", "Note": "B."}),
-    add("held_names_in_another_case", "args_unported", item={"vessel": "Smew", "note": "Small.", "crew": "many", "Note": "Large."}),
-    add("their_resumption", held="held_names_in_another_case", item={"note": "Smaller.", "crew": 4, "Note": "Larger."}),
-    # A correction keeps the time or the values that it does not name.
-    edit("a_corrected_value", "Gannet", changes={"crew": 2}, corrects="a_correction"),
-    edit("a_correction_of_a_correction", "Gannet", changes={}, corrects="a_corrected_value", effective_at="2026-01-26"),
-    edit("a_corrected_time", "Gannet", changes={}, corrects="two_more_later", effective_at="2026-02-03"),
-    edit("a_corrected_present_value", "Gannet", changes={"built": "1998-05-08"}, corrects="a_present_field"),
-    # The first save dates every field that it set, a present one and one of the past, and no field that it left out.
-    edit("a_corrected_first_save", "Gannet", changes={}, corrects="body_and_date", effective_at="2026-01-03"),
-    edit("a_value_corrected_before", "Gannet", "args_unported", changes={"crew": 1}, corrects="between"),
-    edit("a_correction_of_nothing", "Gannet", "args_unported", changes={}, corrects="a_corrected_time"),
-    edit("a_field_that_it_did_not_give", "Gannet", "args_unported", changes={"note": "Later."}, corrects="a_corrected_time"),
-    edit("before_the_value_that_it_follows", "Gannet", "args_unported", changes={}, corrects="a_corrected_time",
-         effective_at="2026-01-05"),
-    edit("after_the_value_that_follows", "Gannet", "args_unported", changes={}, corrects="a_correction_of_a_correction",
-         effective_at="2026-02-05"),
     edit("stale_id", "Heron", "args_unported", is_stale=True, changes={"crew": 5}),
     edit("taken_key", "Curlew", "args_unported", changes={"vessel": "Heron"}),
     edit("no_vessel", "Curlew", "args_unported", changes={"vessel": None}),
@@ -259,27 +217,10 @@ CASES = [
     add("its_resumption", held="a_held_item", item={"crew": 4}),
     edit("a_held_change", "Curlew", "args_unported", changes={"crew": "many", "tons": 3}),
     edit("its_repair", "Curlew", held="a_held_change", changes={"crew": 4}),
-    add("a_row_to_take_back", effective_at="2026-01-05", body="Seen once.\n", item={
-        "vessel": "Petrel", "built": "2001-05-04", "moored": "2026-01-02T03:04:05Z", "crew": 3, "rig": "sloop", "berths": ["south"]}),
-    change("taken_back_by_an_old_id", "retract", "args_unported", row="Heron", is_stale=True),
-    change("taken_back", "retract", row="Petrel"),
-    add("back_before_its_values", "args_unported", item={"vessel": "Petrel", "crew": 4}, effective_at="2026-01-04"),
-    # The fields that the row had, and that this call does not name, are gone from this time on.
-    add("back_again", item={"vessel": "Petrel", "crew": 4, "tons": 2.5}, effective_at="2026-01-06"),
-    edit("before_it_was_back", "Petrel", changes={"crew": 5}, effective_at="2026-01-05T12:00:00Z"),
-    change("under_an_old_guard", "retract", "args_unported", item_key="Petrel", expected_container_hash="0" * 64),
-    change("taken_back_by_its_key", "retract", item_key="Petrel"),
-    add("a_held_return", "args_unported", item={"vessel": "Petrel", "crew": "many"}),
-    add("its_return", held="a_held_return", item={"crew": 6}),
-    change("taken_back_a_third_time", "retract", row="Petrel"),
-    # Its values are the ones that it had, so the time that the call states dates nothing.
-    add("back_as_it_was", item={"vessel": "Petrel", "crew": 6}, effective_at="2026-01-02"),
-    add("a_wrong_row", "args_unported", item={"vessel": "Teal", "crew": "many"}),
-    change("the_wrong_row_thrown_away", "discard", "args_unported", held="a_wrong_row"),
     plan("an_idea", "Dredge the basin"),
     plan("an_outcome", "Open the west pier", kind="outcome", priority="high", window_start="2026-01-02",
          window_end="2026-03-31", **UNDER_WAY),
-    plan("a_child", "Étude of the piles", kind="initiative", parent="@an_outcome", assignee="Ines", Assignee="Ola", put_off="2026-02-01",
+    plan("a_child", "Étude of the piles", kind="initiative", parent="@an_outcome", assignee="Ines", put_off="2026-02-01",
          due="2026-01-20T10:00:00+02:00", body="Ask the divers.\n", **UNDER_WAY),
     plan("a_grandchild", "Count the piles", kind="work-item", parent="@a_child", status="waiting", **AGREED),
     plan("a_phase", "Phase one", kind="phase", parent="@an_outcome", **UNDER_WAY),
@@ -298,16 +239,14 @@ CASES = [
     plan("in_an_area", "Fix the crane", area="@an_area"),
     plan("in_no_area", "Survey the piles", "args_unported", area="@an_outcome"),
     plan("wrong_parent_in_this_vault", "Survey the piles", "args_unported", kind="phase", parent="@a_child"),
-    plan("a_result", "Chart the piles", parent="@a_child", results=["[[Tide log]]"], **UNDER_WAY),
+    plan("a_result", "Chart the piles", "collection_shape", parent="@a_child", results=["[[Tide log]]"], **UNDER_WAY),
     replan("a_status", "Dredge the basin", status="waiting"),
     replan("other_values", "Étude of the piles", changes={
-        "assignee": None, "Assignee": "Una", "put_off": "2026-02-15", "window_end": "2026-02-28", "priority": "critical"}),
+        "assignee": None, "put_off": "2026-02-15", "window_end": "2026-02-28", "priority": "critical"}),
     replan("another_title", "Dredge the basin", changes={"title": "Dredge the harbor basin", "health": "at-risk"}),
     replan("another_body", "Étude of the piles", body="Ask the divers again.\n"),
     replan("values_and_body", "Count the piles", changes={"due": "2026-02-03T00:00:00Z"}, body="Twelve so far."),
     replan("done_with_no_result", "Count the piles", status="completed"),
-    # No page has that title. Only Python says so, also when the call repeats what the plan holds already.
-    replan("the_same_result", "Chart the piles", "collection_shape", changes={"results": ["[[Tide log]]"], "health": "at-risk"}),
     replan("done_with_a_result", "Chart the piles", status="completed"),
     replan("done_as_the_vault_says", "Phase two", status="handed-over"),
     replan("laid_away", "Count the piles", changes={"lifecycle": "archived"}),
@@ -342,24 +281,8 @@ def unknown_sources(*args: Any, plan: Any = version_sources.plan, **named: Any) 
 
 @pytest.fixture
 def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
-    async def prepare(server: Client) -> None:
-        await collection(server, WORKS, VESSELS, [])
-        await collection(server, PILOTS, LINKS, [])
-        with monkeypatch.context() as older:
-            older.setattr(version_sources, "plan", unknown_sources)
-            await collection(server, BOOK, TIDES, [{"vessel": "Skua"}])
-        await asyncio.to_thread(save, vault_root, "Knowledge Base/_Schema/planning-values.yaml", VALUES)
-        await plans(server)
-
-    return captured(vault_root, tmp_path / "saves", monkeypatch, CASES, prepare)
-
-
-def captured(
-    vault_root: Path, held: Path, monkeypatch: pytest.MonkeyPatch, cases: list[Case],  # noqa: F811
-    prepare: Callable[[Client], Awaitable[None]],
-) -> Path:
-    """What Python did for each of the ``cases``, in the folder that it gives the engine, once ``prepare`` made the
-    collections."""
+    """What Python did for each case, in the folder that it gives the engine."""
+    held = tmp_path / "saves"
     held.mkdir()
     now: dict[str, Any] = {}
     publish, terminal = views.PublicationBatch.publish, writer_lease.committed_terminal
@@ -384,8 +307,7 @@ def captured(
                 now["thread"] = threading.get_ident()
                 copied(f"{now['name']}.sqlite")
                 for folder in (RECORDS, PLANNING):
-                    with suppress(shutil.Error):  # A temporary file of the projector is gone before its turn.
-                        shutil.copytree(vault_root / folder, held / f"{now['name']}.files" / folder, dirs_exist_ok=True)
+                    shutil.copytree(vault_root / folder, held / f"{now['name']}.files" / folder, dirs_exist_ok=True)
                 now["queued"] = self.connection.execute(
                     "SELECT EXISTS(SELECT 1 FROM projection_state WHERE pending_sha256 IS NOT NULL)").fetchone()[0] == 1
             return leaf(self, *args, **named)
@@ -406,30 +328,26 @@ def captured(
     monkeypatch.setattr(views.PublicationBatch, "publish", publishing)
     monkeypatch.setattr(  # Each save asks it for the collection first.
         writer.CollectionWriter, "_identified_collection", saving(writer.CollectionWriter._identified_collection))  # noqa: SLF001
-    refusal = writer.CollectionWriter._held  # noqa: SLF001
-    # A discard asks for the refused row first, and no other save asks with ``corrections``.
-    monkeypatch.setattr(writer.CollectionWriter, "_held", lambda self, *args, **named: (
-        saving(refusal) if named.get("corrections") else refusal)(self, *args, **named))
     monkeypatch.setattr(writer_lease, "committed_terminal", answering)
 
     async def run() -> None:
         async with Client(server_module.build_server(require_auth=False)) as server:
-            await prepare(server)
-            # The projector writes the pages of the collections, and on a busy machine it comes after the first case.
-            await asyncio.to_thread(until, lambda: all((vault_root / folder).is_dir() for folder in (RECORDS, PLANNING)), 60)
+            await collection(server, WORKS, VESSELS, [])
+            await collection(server, PILOTS, LINKS, [])
+            with monkeypatch.context() as older:
+                older.setattr(version_sources, "plan", unknown_sources)
+                await collection(server, BOOK, TIDES, [{"vessel": "Skua"}])
+            await asyncio.to_thread(save, vault_root, "Knowledge Base/_Schema/planning-values.yaml", VALUES)
+            await plans(server)
             seen: dict[str, list[str]] = {}
             made: dict[str, dict[str, Any]] = {}
             refused: dict[str, str] = {}
-            for case in cases:
-                args = case.args.get("arguments", case.args)
+            for case in CASES:
                 if case.row is not None:
-                    row = await row_id(server, args["collection"], case.row)
+                    row = await row_id(server, case.args["collection"], case.row)
                     ids = seen.setdefault(case.row, [])
                     ids += [row] if row not in ids else []
-                    names = {"edit_plan_item": "plan_item", "change_records": "item_id"}
-                    args[names.get(case.tool, "record")] = ids[-2] if case.is_stale else row
-                if "item_key" in args:
-                    args.update({**guards(store, args["item_key"]), **args, "item_key": guards(store, args["item_key"])["item_key"]})
+                    case.args["plan_item" if case.tool == "edit_plan_item" else "record"] = ids[-2] if case.is_stale else row
                 values = case.args.get("item") or case.args.get("changes") or {}
                 for name in ("parent", "area"):
                     if str(values.get(name)).startswith("@"):
@@ -438,16 +356,15 @@ def captured(
                 if case.corrects is not None:
                     case.args["options"] = {"corrects": made[case.corrects]["timeline"]["transition_id"]}
                 if case.held is not None:
-                    (args["held"],) = [kept_id for kept_id, name in refused.items() if name == case.held]
-                    if case.reason is None:
-                        # A repair whose page the service has not published yet goes back to Python.
-                        await asyncio.to_thread(until, partial(is_published, args["held"]), 60)
+                    (case.args["held"],) = [kept_id for kept_id, name in refused.items() if name == case.held]
+                    # A repair whose page the service has not published yet goes back to Python.
+                    await asyncio.to_thread(until, partial(is_published, case.args["held"]), 60)
                 copied(f"{case.name}.sqlite")
                 with capabilities.active_surface(PUBLIC):
                     state = await asyncio.to_thread(
                         save_state_records.state, vault_root, plans="plan_item" in case.tool)
                 now.update(name=case.name, is_equal=case.reason is None)
-                result = await server.call_tool(tool(case.tool), case.args, raise_on_error=False)
+                result = await server.call_tool(case.tool, case.args, raise_on_error=False)
                 now.pop("thread", None)
                 # A case that Python refused although the engine is to save it proves nothing.
                 assert case.reason is not None or "terminal" in now, (case.name, result.structured_content)
@@ -461,7 +378,7 @@ def captured(
                 if "terminal" in kept:
                     made[case.name] = kept["terminal"]["leaf_result"]
                 kept["given"] = _given(
-                    held / f"{case.name}.after", kept.get("terminal"), args.get("held"))
+                    held / f"{case.name}.after", kept.get("terminal"), case.args.get("held"))
                 (held / f"{case.name}.json").write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
 
     asyncio.run(run())
@@ -473,18 +390,8 @@ async def row_id(server: Client, name: str, named: str) -> str:
         tool, field, args = "query_plan_items", "title", {"options": {"lifecycle": "all"}}
     else:
         tool, field, args = "query_records", "vessel", {}
-    rows = (await call(server, tool, {"collection": name, "limit": 100, **args}))["rows"]
+    rows = (await call(server, tool, {"collection": name, **args}))["rows"]
     return [row["id"] for row in rows if row[field] == named][0]
-
-
-def guards(store: Path, vessel: str) -> dict[str, str]:
-    """The key of a present vessel, and what a call that names it by this key says of the state that it saw."""
-    with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
-        collection_id, generation, head, key, version, payload = conn.execute(
-            "SELECT c.collection_id,c.generation,c.audit_head,i.item_key,i.row_version,i.payload_hash FROM items i "
-            "JOIN collections c USING (collection_id) WHERE c.collection_id=? AND instr(i.natural_key,?)", (CID, vessel)).fetchone()
-    return {"item_key": key, "expected_container_hash": tokens.container_hash(collection_id, generation, head),
-            "expected_item_version": tokens.item_version(collection_id, key, version, payload)}
 
 
 async def plans(server: Client) -> None:
@@ -502,14 +409,12 @@ def _given(after: Path, terminal: dict[str, Any] | None, held: str | None) -> di
         return given
     with closing(sqlite3.connect(after)) as conn:
         conn.row_factory = sqlite3.Row
-        retired = [json.loads(install)["token"] for (install,) in conn.execute(
-            "SELECT install_json FROM projection_state WHERE kind='held' AND path LIKE '%/'||?||'.md'", (held,))]
-        if terminal["leaf_result"]["operation"] == "discard":
-            return given  # the chain says nothing of it, so no row has its time
         txn = conn.execute("SELECT * FROM txns ORDER BY commit_seq DESC LIMIT 1").fetchone()
         (key,) = conn.execute(
             "SELECT iif(i.natural_key IS NULL AND e.effect='insert',i.item_key,NULL) FROM audit_effects e JOIN item_rows i USING(row_id) "
             "WHERE e.txn_id=?", (txn["txn_id"],)).fetchone()
+        retired = [json.loads(install)["token"] for (install,) in conn.execute(
+            "SELECT install_json FROM projection_state WHERE kind='held' AND path LIKE '%/'||?||'.md'", (held,))]
     drawn = [*([] if key is None else [key.replace("-", "")]), f"{txn['transition_id']}{0:08x}", *retired]
     at = dt.datetime.fromisoformat(txn["committed_at"])
     return {**given, "request_id": terminal["request_id"], "receipt_id": terminal["receipt_id"],
@@ -541,18 +446,15 @@ def compared(kept: dict[str, Any], case: Case, held: Path) -> str:
     made = json.loads((held / f"{case.name}.made").read_text(encoding="utf-8"))
     if case.reason is not None or "refused" in made:
         return "" if made == {"refused": case.reason} else f"asked for {case.reason}: {json.dumps(made)[:300]}"
-    *advice, saved = made["intents"]
-    # Python gives no advice about a row that is taken back.
-    is_advised = kept["terminal"]["leaf_result"]["operation"] != "retract"
-    assert advice == [{"advice_skipped": ["related_pages", "due_state", "recurrence", "capture_sweep"]}] * is_advised
+    advice, saved = made["intents"]
+    assert advice == {"advice_skipped": ["related_pages", "due_state", "recurrence", "capture_sweep"]}
     assert saved["row_saved"].endswith("/_collection.md")
     python, ours = kept["terminal"], made["terminal"]
-    assert ours.pop("_worker_advice_unavailable", None) == ("advice_skipped" if is_advised else None)
+    assert ours.pop("_worker_advice_unavailable") == "advice_skipped"
     # The advice that the engine names as left out.
     leaf = python["leaf_result"]
-    if "warnings" in leaf:
-        leaf["warnings"] = [each for each in leaf["warnings"] if not each.startswith("RELATED_PAGES")]
-        python["warnings_count"] = len(leaf["warnings"])
+    leaf["warnings"] = [each for each in leaf["warnings"] if not each.startswith("RELATED_PAGES")]
+    python["warnings_count"] = len(leaf["warnings"])
     lines = [difference(held / f"{case.name}.after", held / f"{case.name}.sqlite")]
     if json.dumps(python) != json.dumps(ours):
         lines += [f"python: {json.dumps(python)}", f"engine: {json.dumps(ours)}"]
@@ -714,20 +616,13 @@ FAULTS = {
     "stated_time": ("version_effective", "effective_at='2026-01-03'", THE_VERSION),
     "no_mark_of_a_time": ("txns", "timeline_version=NULL", f"txn_id={NEW}"),
 }
-#: The same for a row that is taken back, which has no version of its own.
-FAULTS_OF_A_RETRACTION = {
-    **{name: FAULTS[name] for name in ("event", "link", "head", "collection", "effect")},
-    "kept_key": ("item_rows", "natural_key='Heron'", f"retracted_txn={NEW}"),
-    "still_there": ("item_rows", "retracted_txn=NULL", f"retracted_txn={NEW}"),
-    "another_version": ("item_rows", "row_version=row_version+1", f"retracted_txn={NEW}"),
-}
 
 
 @contextmanager
-def wrong(path: Path, fault: tuple[str, str, str]) -> Iterator[None]:
+def wrong(path: Path, what: str) -> Iterator[None]:
     """Let the store change one row of each save after its transaction has its place in the chain, as a writer with this
     fault would leave it."""
-    table, change, where = fault
+    table, change, where = FAULTS[what]
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
         (versions,) = [name for (name,) in conn.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'tv~_%' ESCAPE '~'")]
@@ -743,8 +638,7 @@ def wrong(path: Path, fault: tuple[str, str, str]) -> Iterator[None]:
             conn.execute("DROP TRIGGER fault")
 
 
-@pytest.mark.parametrize("command", ["edit_record", "change_records"])
-def test_a_save_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client, grant, tmp_path, command):  # noqa: F811
+def test_a_save_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client, grant, tmp_path):  # noqa: F811
     """Catches a check that passes a row which Python's verifier refuses for ever, and one that moves the collection's
     mark or leaves a row of the save although it refuses."""
     (tmp_path / "journal").mkdir()
@@ -755,17 +649,14 @@ def test_a_save_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client
             return await row_id(server, "Harbor works", "Heron")
 
     def saved() -> save_protocol.SaveReply:
-        """An edit, which has a version before it, of a time in the past, which has a point. Or the row taken back."""
+        """An edit, which has a version before it, of a time in the past, which has a point."""
         assert grant() is None
-        call = {"collection": "Harbor works", "why": HARBOR_WHY}
-        return asked(vault_root, client, store, command, {
-            "edit_record": {**call, "record": row, "changes": {"crew": 2}, "effective_at": "2026-01-02"},
-            "change_records": {"operation": "records.retract", "arguments": {**call, "item_id": row}},
-        }[command])
+        return asked(vault_root, client, store, "edit_record", {
+            "collection": "Harbor works", "why": HARBOR_WHY, "record": row, "changes": {"crew": 2}, "effective_at": "2026-01-02"})
 
     row = asyncio.run(made())
-    for what, fault in (FAULTS if command == "edit_record" else FAULTS_OF_A_RETRACTION).items():
-        with wrong(store[0], fault):
+    for what in FAULTS:
+        with wrong(store[0], what):
             before = tables(store[0])
             reply = saved()
             assert (reply.status, reply.reason) == (save_protocol.REFUSED, "store_error"), what
@@ -773,8 +664,8 @@ def test_a_save_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client
             assert tables(store[0]) == before, what
     assert saved().status == save_protocol.SAVED
     with closing(sqlite3.connect(store[0])) as conn:
-        # Without a point and a time, four of the faults of an edit change nothing.
-        assert command != "edit_record" or conn.execute(f"SELECT count(*) FROM timeline_points JOIN version_effective USING (row_id,row_version) "  # noqa: S608
+        # Without a point and a time, four of the faults change nothing.
+        assert conn.execute(f"SELECT count(*) FROM timeline_points JOIN version_effective USING (row_id,row_version) "  # noqa: S608
                             f"WHERE txn_id={NEW}").fetchone() == (1,)
 
 

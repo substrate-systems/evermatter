@@ -165,6 +165,7 @@ class _Door:
             transactions.append((began, time.perf_counter()))
 
         connection.WriterConnection.transaction = timed
+        save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
         self.setting = lambda command, value: os.environ.update({f"{save_route.SETTING_PREFIX}{command.upper()}": value})
         for command in _COMMANDS:
             self.setting(command, "on")

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
 use crate::json::J;
 use crate::save::plan::{Committed, Turn};
-use crate::save::{Decision, Refusal, Request};
+use crate::save::{Refusal, Request};
 
 /// The folder of the captures, `<name>.json` beside `<name>.sqlite`.
 const CAPTURES: &str = "EVERMATTER_RECORD_CAPTURES";
@@ -34,14 +34,13 @@ fn saved(capture: &Path) -> Result<J, Refusal> {
     store.execute_batch("PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON;")?;
     let request = request(&call);
     let decide = match call["tool"].as_str() {
-        Some("add_record") => super::add_record,
-        Some("edit_record") => super::edit_record,
-        Some("add_plan_item") => super::add_plan_item,
-        Some("edit_plan_item") => super::edit_plan_item,
-        Some("change_records") => super::change_records,
+        Some("add_record") => super::append::record,
+        Some("edit_record") => super::edit::record,
+        Some("add_plan_item") => super::append::plan,
+        Some("edit_plan_item") => super::edit::plan,
         tool => panic!("no save of a row: {tool:?}"),
     };
-    let Decision::Commit(plan) = decide(&request, &store)? else { panic!("a save of a row commits") };
+    let plan = decide(&request, &store)?.plan(&request);
     assert!(plan.writes.is_empty() && plan.derived.is_none() && plan.meta.is_empty() && !plan.collection_free);
     let turn = Turn { revision: 0, at_ns: call["given"]["at_ns"].as_i64().expect("a clock") };
     if let Some(change) = call["between"].as_str() {

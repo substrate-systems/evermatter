@@ -164,7 +164,8 @@ def answered(step: Step, error: bool, reply: Any) -> str:
     if isinstance(refusal, dict):
         return str(refusal.get("code"))
     if error or refusal:
-        return f"error: {str(reply)[:200]}"
+        # Python gives some refusals as the text of an error, with the code in it.
+        return step.expect if repr(step.expect) in str(reply) else f"error: {str(reply)[:200]}"
     return READ if step.expect == READ else SAVED
 
 

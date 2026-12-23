@@ -24,8 +24,8 @@ const ASIDE: &str = ".exomem-collection-aside-";
 
 pub struct Held {
     /// The id as the store has it.
-    pub id: String,
-    pub page: String,
+    id: String,
+    page: String,
     /// What put the page there, as the store has it.
     installed: String,
     candidate: J,
@@ -34,9 +34,9 @@ pub struct Held {
 }
 
 impl Held {
-    /// The refused row that `id` names. Python answers for one that is not there, and for a page of it that somebody
-    /// changed or that is not yet published.
-    pub fn read(conn: &Connection, vault: &Path, target: &Target, id: &str) -> Result<Held, Refusal> {
+    /// The refused `action` that `id` names. Python answers for one that is not there, and for a page of it that
+    /// somebody changed or that is not yet published.
+    pub fn read(conn: &Connection, vault: &Path, target: &Target, id: &str, action: &str) -> Result<Held, Refusal> {
         let kept = "SELECT h.candidate_json,h.view_path,p.install_json,p.published_row_version,p.published_sha256 \
                     FROM held_candidates h JOIN projection_state p ON p.path=h.view_path \
                     WHERE h.held_id=?1 AND h.collection_id=?2 AND h.kind='write-refusal' AND h.quarantined=0 \
@@ -54,6 +54,7 @@ impl Held {
         require(!MARKS.iter().any(|mark| candidate.contains(mark)), ArgsUnported)?;
         let candidate: Value = serde_json::from_str(&candidate).map_err(|_| back(ArgsUnported))?;
         let candidate = from_value(&candidate).ok_or_else(|| back(ArgsUnported))?;
+        require(candidate.get("action") == Some(&J::str(action)), ArgsUnported)?;
 
         let pair = || J::Arr(vec![J::Int(version), J::str(&digest)]);
         let retired = vec![
