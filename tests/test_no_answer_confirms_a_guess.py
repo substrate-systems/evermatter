@@ -54,7 +54,7 @@ def _flat(value: Any, place: str = "") -> Iterator[tuple[str, Any]]:
         for index, item in enumerate(value):
             yield from _flat(item, f"{place}[{index}]")
     else:
-        yield place, re.sub(r"\d\d:\d\d(:\d\d(\.\d+)?)?", "<time>", value) if isinstance(value, str) else value
+        yield place, re.sub(r"[0-9]{2}(:[0-9]{2})+([.][0-9]+)?", "<time>", value) if isinstance(value, str) else value
 
 
 def _parting(before: Any, after: Any) -> tuple[Any, Any]:
