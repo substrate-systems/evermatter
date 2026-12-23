@@ -414,17 +414,22 @@ def test_a_plan_that_replaces_a_page_the_caller_cannot_see_names_no_part_of_it(
     find.clear_cache()
     _withhold_from_external(root_vault, "Insights/**")
 
-    with request_scope(RESTRICTED_WRITER), pytest.raises((OpError, ValueError)) as refused:
-        _apply(root_vault, plan)
-    assert not any(word in str(refused.value).lower() for word in ("zebra", "quorum", "arbour"))
+    with request_scope(RESTRICTED_WRITER):
+        shown = writer_lease.invoke_command(
+            MAINTAIN, root_vault, mode="curation", curation_action="preview", run_id=plan["run_id"])
+        with pytest.raises((OpError, ValueError)) as refused:
+            _apply(root_vault, plan)
+    for text in (str(shown), str(refused.value)):
+        assert not any(word in text.lower() for word in ("zebra", "quorum", "arbour"))
     if held == "withheld" and title == LINKED_TITLE:  # The question about the title comes before the approval, so the plan stays open.
         with library_scope():
             assert _apply(root_vault, plan)["phase"] == "completed"
 
 
 @pytest.mark.parametrize("held", ["withheld", "absent"])
-def test_the_refusal_of_a_stored_step_names_no_part_of_a_page_the_caller_cannot_see(root_vault: Path, held: str) -> None:
-    """The writer's own refusal repeated the path of the page to edit, and only its last word became the marker."""
+def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(root_vault: Path, held: str) -> None:
+    """The writer's own refusal repeated the path of the page to edit, and only its last word became the marker. The
+    preview must leave out the text that the plan holds of that page, which it knows by the path."""
     with library_scope():
         page = _write(root_vault, "Zebra quorum lantern", note_type="insight")
         plan = writer_lease.invoke_command(
@@ -440,9 +445,13 @@ def test_the_refusal_of_a_stored_step_names_no_part_of_a_page_the_caller_cannot_
     find.clear_cache()
     _withhold_from_external(root_vault, "Insights/**")
 
-    with request_scope(RESTRICTED_WRITER), pytest.raises((OpError, ValueError)) as refused:
-        _apply(root_vault, plan)
-    assert not any(word in str(refused.value).lower() for word in ("zebra", "quorum", "lantern"))
+    with request_scope(RESTRICTED_WRITER):
+        shown = writer_lease.invoke_command(
+            MAINTAIN, root_vault, mode="curation", curation_action="preview", run_id=plan["run_id"])
+        with pytest.raises((OpError, ValueError)) as refused:
+            _apply(root_vault, plan)
+    for text in (str(shown), str(refused.value)):
+        assert not any(word in text.lower() for word in ("zebra", "quorum", "lantern"))
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])
@@ -472,3 +481,10 @@ def test_a_move_that_would_add_to_a_hidden_name_is_refused_when_it_is_planned(
         taken.write_text("---\ntype: research-note\n---\n\nText.\n", encoding="utf-8")
     with request_scope(RESTRICTED_WRITER), pytest.raises(ValueError, match=egress.TITLE_NOT_READABLE):
         planned()
+
+
+def test_a_place_can_have_a_space_in_its_folder_or_no_folder() -> None:
+    """Elsewhere such a text can be a sentence. A stored plan names a page with it."""
+    for place in ("Harbour Works/Plan of the quay.md", "Plan of the quay.md"):
+        assert egress._names_a_file(place) is None
+        assert egress._names_a_file(place, place=True) == place

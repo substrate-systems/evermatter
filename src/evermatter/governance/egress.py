@@ -7971,7 +7971,7 @@ def _without_places(value: Any, places: Sequence[str], gate: _ArtifactReferenceG
         if _names_a_file(value, place=True) is not None and not gate.hides_whole_path(value, place=True):
             return value
         for path in places:
-            value = value.replace(path, UNAVAILABLE_REFERENCE)
+            value = re.sub(rf"(?<![\w/]){re.escape(path)}", UNAVAILABLE_REFERENCE, value)
         return value
     if isinstance(value, Mapping):
         return {_without_places(key, places, gate): _without_places(item, places, gate) for key, item in value.items()}
@@ -7980,20 +7980,53 @@ def _without_places(value: Any, places: Sequence[str], gate: _ArtifactReferenceG
     return value
 
 
-def _unseen_plan_places(vault_root: Path, run_id: Any, gate: _ArtifactReferenceGate) -> list[str]:
-    """The paths of a stored plan that no file answers which the caller may see. A refusal of a step can repeat one."""
+def _with_plan_places_marked(answer: Any, gate: _ArtifactReferenceGate) -> Any:
+    """The answer about a stored plan with the marker over each path that no file answers which the caller may see.
+
+    A `path` there can name a page that the plan has not made yet. The cross-check comes first, because it leaves out
+    what the plan holds about a withheld page, its stored text included, and knows it by its path. The text that a plan
+    holds of a page that is gone by now is the marker too: nothing says who could read that page.
+    """
+    from ..collection_store import governance as canonical_governance
+
+    if not gate.judges_view():
+        return answer
+
+    def change(value: Any, proven: frozenset[tuple[Any, ...]]) -> Any:
+        kept = {found for place in proven if isinstance(found := functools.reduce(
+            lambda part, name: part[name], place, value), str)}
+        places = [path for path in _unseen_places(value, gate) if path not in kept]
+        if not places:
+            return value
+        if isinstance(value, Mapping) and isinstance(items := value.get("binding_manifest"), list):
+            value = {**value, "binding_manifest": [
+                {**item, "preimage": UNAVAILABLE_REFERENCE, "prepared": UNAVAILABLE_REFERENCE}
+                if item.get("path") in places and item.get("preimage") is not None else item for item in items]}
+        return _without_places(value, places, gate)
+
+    return canonical_governance.with_unproven_changed(answer, change)
+
+
+def _unseen_plan_places(vault_root: Path, request: Mapping[str, Any], gate: _ArtifactReferenceGate) -> list[str]:
+    """The paths of a stored plan, and of the undo that the request names, that no file answers which the caller may
+    see. A refusal of a step can repeat one."""
     from .. import curation
 
-    try:
-        plan = curation.CurationStore(vault_root).load_plan(run_id)
-    except (curation.CurationError, OSError, ValueError, TypeError):
-        return []
-    return _unseen_places([plan["binding_manifest"], [{"paths": [
-        value for name, value in step["args"].items() if name.endswith("path")]} for step in plan["steps"]]], gate)
+    run_id, held = request.get("run_id"), []
+    for undo in (False, True):
+        try:
+            plans = curation.CompensationStore(vault_root, run_id, request.get("plan_id")) if undo else (
+                curation.CurationStore(vault_root))
+            plan = plans.load_plan(run_id)
+        except (curation.CurationError, OSError, ValueError, TypeError):  # No such plan, or no undo.
+            continue
+        held.append([plan["binding_manifest"], [{"paths": [
+            value for name, value in step["args"].items() if name.endswith("path")]} for step in plan["steps"]]])
+    return _unseen_places(held, gate)
 
 
 def _with_unseen_paths_marked(
-    result: Any, gate: _ArtifactReferenceGate, *, own_rows: bool = False, plans_moves: bool = False, stored_plan: bool = False,
+    result: Any, gate: _ArtifactReferenceGate, *, own_rows: bool = False, plans_moves: bool = False,
 ) -> Any:
     """A restricted caller's answer with the marker over each text and key that is nothing but the path of a page or an
     attachment outside the managed root, where no file that the caller may see answers it.
@@ -8008,9 +8041,6 @@ def _with_unseen_paths_marked(
     place where a relocation would put a page is always the marker (`plans_moves`): a title can hold a link to a hidden
     page, a number says that a page holds the name, and another caller's plan can name a hidden folder.
 
-    In the answer about a stored plan (`stored_plan`) a `path` can name a page that the plan has not made yet. There the
-    marker stands over each such path that no file answers which the caller may see, wherever the answer repeats it.
-
     The store proved the paths of a sealed answer that its evidence lists, and nothing else in it, so the rest is read
     here as in any other answer.
     """
@@ -8018,11 +8048,6 @@ def _with_unseen_paths_marked(
 
     if not isinstance(result, (Mapping, list, tuple)) or not gate.judges_view():
         return result
-
-    unseen = _unseen_places(result, gate) if stored_plan else []
-
-    def without_unseen(value: Any) -> Any:
-        return _without_places(value, unseen, gate)
 
     def hides(text: Any) -> bool:
         if not isinstance(text, str) or (path := _names_a_file(text)) is None or _kb_stripped(path) != path:
@@ -8037,7 +8062,7 @@ def _with_unseen_paths_marked(
         if plans_moves and place[-1:] == ("to",) and tuple(name for name in place if isinstance(name, str)) == _PLANNED_MOVE:
             return UNAVAILABLE_REFERENCE if isinstance(value, str) else value
         if isinstance(value, str):
-            return UNAVAILABLE_REFERENCE if hides(value) else without_unseen(value)
+            return UNAVAILABLE_REFERENCE if hides(value) else value
         if isinstance(value, Mapping):
             shown = {}
             for key, item in value.items():
@@ -8046,9 +8071,7 @@ def _with_unseen_paths_marked(
                     item = gate.without_whole_paths(item)
                 elif not _holds_rows(here, own_rows=own_rows) and (not _names_own_item(here) or isinstance(item, Mapping)):
                     item = walked(item, here, proven)
-                elif here not in proven:
-                    item = without_unseen(item)
-                shown[UNAVAILABLE_REFERENCE if hides(key) else without_unseen(key)] = item
+                shown[UNAVAILABLE_REFERENCE if hides(key) else key] = item
             same = len(shown) == len(value) and all(key in shown and shown[key] is item for key, item in value.items())
             return value if same else shown
         if isinstance(value, (list, tuple)):
@@ -8744,11 +8767,11 @@ def _postfilter(
     collection_command = command_name in {"record_memory", "plan_memory"}
     artifact_scan_demand = _ArtifactScanDemand()
     answer = result
+    view = None
     if caller_restricted(vault_root, purpose=(request_kwargs or {}).get("purpose")):
+        view = _view_gate(vault_root, principal=None, purpose=(request_kwargs or {}).get("purpose"))
         result = _with_unseen_paths_marked(
-            result, _view_gate(vault_root, principal=None, purpose=(request_kwargs or {}).get("purpose")),
-            own_rows=command_name in _ROW_COMMANDS, plans_moves=command_name == "maintain_memory",
-            stored_plan=_answers_from_stored_plan(command_name, request_kwargs))
+            result, view, own_rows=command_name in _ROW_COMMANDS, plans_moves=command_name == "maintain_memory")
     # Fixed phase labels, timing only: the cross-check, the artifact gate (its
     # own `egress.artifact_gate`) and the scrub.
     with call_spans.span("egress.cross_check"):
@@ -8757,6 +8780,8 @@ def _postfilter(
             _artifact_scan_demand=artifact_scan_demand,
             _current_parent_binding=parent_binding, _item_receipt=mcp and collection_command,
         )
+    if view is not None and _answers_from_stored_plan(command_name, request_kwargs):
+        result = _with_plan_places_marked(result, view)
     result = _with_sent_echoed(answer, result, command_name, request_kwargs)
     from ..collection_store import governance as canonical_governance
 
@@ -9020,7 +9045,7 @@ def postfilter_error(
         with decide_without_receipt(vault_root):  # The command recorded its own decision on the page that it refused.
             named = [path for path in named if gate._seen((path,))]
         gate.read_pages(named)
-    planned = _unseen_plan_places(vault_root, (request_kwargs or {}).get("run_id"), gate) if (
+    planned = _unseen_plan_places(vault_root, request_kwargs or {}, gate) if (
         gate.judges_view() and _answers_from_stored_plan(command_name, request_kwargs)) else []
     blocked = False
 
@@ -14113,9 +14138,11 @@ def _names_a_file(text: str, *, place: bool = False) -> str | None:
     """The path that a stored `text` is, when it is nothing but the path of a page or an attachment, else None.
 
     A sentence can hold a slash and end in a file name too, so a space in the first folder's name makes a text of it,
-    unless the caller knows that the text is a `place`.
+    unless the caller knows that the text is a `place`. A place can also stand at the top, with no folder.
     """
-    if "\n" in text or "[[" in text or "://" in text or (path := _path_like(text)) is None:
+    if "\n" in text or "[[" in text or "://" in text:
+        return None
+    if (path := _path_like(text) or (_bare_name(text) if place else None)) is None:
         return None
     if not place and re.search(r"\s", path.split("/", 1)[0]) and _kb_stripped(path) == path:
         return None
