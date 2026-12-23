@@ -12,7 +12,10 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from .read_engine_recall_steady import kept
 
+
+@kept
 def claim_words() -> dict[str, list[str]]:
     """The words that the routing of a turn to a collection treats apart (``collection_claims.route_turn``)."""
     from . import record_governance, structure_promotion, vocabulary_fold
@@ -132,9 +135,10 @@ def _methods(root: Path) -> dict[str, Any] | None:
     }
 
 
-def _task_context(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+@kept
+def _leads(root: Path) -> dict[str, Any]:
     """What finds, names and shows the pages that lead a turn (``context_task.compile_context``)."""
-    from . import context_task, procedure_approval, vault_skills, working_set_runtime
+    from . import context_task, vault_skills, working_set_runtime
 
     budget = working_set_runtime.material_term_budget()
     return {
@@ -148,8 +152,13 @@ def _task_context(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
         "links": _links(root),
         "methods": _methods(root),
         "skills": {"kind": vault_skills.KIND_SKILL, "modes": _skill_modes()},
-        "decided": sorted(ref.rsplit("/", 1)[-1] for ref in procedure_approval.listed_refs(root)),
     }
+
+
+def _task_context(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+    from . import procedure_approval
+
+    return {**_leads(root), "decided": sorted(ref.rsplit("/", 1)[-1] for ref in procedure_approval.listed_refs(root))}
 
 
 def _skill_modes() -> dict[str, list[str]]:
@@ -162,9 +171,10 @@ def _skill_modes() -> dict[str, list[str]]:
     }
 
 
-def _skills(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | None:
+@kept
+def _listing(root: Path) -> dict[str, Any] | None:
     """The room and the texts of the skills listing (``skills_context``), or None where the owner switched it off."""
-    from . import activation_conventions, context_views, skills_context, vault_skills
+    from . import activation_conventions, skills_context, vault_skills
 
     if not vault_skills.enabled():
         return None
@@ -178,8 +188,14 @@ def _skills(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | None:
         "advice": skills_context._advice(),
         "names_advice": skills_context._names_advice(),
         "modes": _skill_modes(),
-        "behind": context_views._skill_rows_behind(root),
     }
+
+
+def _skills(root: Path, _args: Mapping[str, Any]) -> dict[str, Any] | None:
+    from . import context_views
+
+    listing = _listing(root)
+    return listing and {**listing, "behind": context_views._skill_rows_behind(root)}
 
 
 def _recurrence(root: Path, _args: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -203,7 +219,8 @@ def _recurrence(root: Path, _args: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def registry_digests(root: Path, _args: Mapping[str, Any] | None = None) -> dict[str, str]:
+@kept
+def registry_digests(root: Path) -> dict[str, str]:
     """The digests of the registries that a continuity token is minted under."""
     from . import activation_conventions, context_roles
 
@@ -219,5 +236,5 @@ PARTS: dict[str, Callable[[Path, Mapping[str, Any]], Any]] = {
     "task_context": _task_context,
     "recurrence": _recurrence,
     "skills": _skills,
-    "continuity": registry_digests,
+    "continuity": lambda root, _args: registry_digests(root),
 }

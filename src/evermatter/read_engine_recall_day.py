@@ -15,6 +15,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from .read_engine_recall_steady import kept
+
 #: How many years past this one the agenda's zone rules reach. A later instant is refused, not guessed.
 _ZONE_YEARS = 10
 
@@ -37,8 +39,9 @@ def _zone(root: Path, now: dt.datetime) -> dict[str, Any]:
             "offsets": read_engine_client._zone_offsets(zone or dt.UTC, until), "until": int(end.timestamp())}
 
 
-def agenda_rules(root: Path, now: dt.datetime) -> dict[str, Any] | None:
-    """What ``agenda`` is made with: its limits and texts, the Planning vocabulary and the owner's zone.
+@kept
+def _plans(root: Path) -> dict[str, Any] | None:
+    """What ``agenda`` is made with: its limits and texts, and the Planning vocabulary.
 
     None when that vocabulary cannot be read: the agenda then names each plan as unread.
     """
@@ -54,7 +57,6 @@ def agenda_rules(root: Path, now: dt.datetime) -> dict[str, Any] | None:
         return None
     read_plan = {"action": "query", "collection": "{collection}", "filters": "{filters}"}
     return {
-        "zone": _zone(root, now),
         "horizon": agenda.HORIZON_DAYS,
         "share": agenda.RESERVE_SHARE,
         "kept": {"rows": agenda.MAX_ROWS, "ended": agenda.ENDED_TITLES, "agreed": agenda.AGREED_ROWS},
@@ -74,6 +76,12 @@ def agenda_rules(root: Path, now: dt.datetime) -> dict[str, Any] | None:
         "title_field": planning.TITLE_FIELD,
         "window_start": planning.WINDOW_START,
     }
+
+
+def agenda_rules(root: Path, now: dt.datetime) -> dict[str, Any] | None:
+    """``_plans`` with the owner's zone, which no overlay holds."""
+    plans = _plans(root)
+    return plans and {**plans, "zone": _zone(root, now)}
 
 
 def _agenda(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
@@ -123,7 +131,8 @@ def _hook_cadence(_root: Path, args: Mapping[str, Any]) -> dict[str, Any] | None
     return _owed(hook_cadence_carrier.current(args.get("continuity"), room=_ALL_ROOM))
 
 
-def _owner_page(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+@kept
+def _owner_page(root: Path) -> dict[str, Any]:
     from . import context_catalogue, entity_types, lifecycle_statuses, owner_identity, page_fields
     from .semantic_contract import entity_type_registry
 
@@ -138,7 +147,8 @@ def _owner_page(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _records_links(root: Path, _args: Mapping[str, Any]) -> dict[str, Any] | None:
+@kept
+def _records_links(root: Path) -> dict[str, Any] | None:
     """The bounds of ``records_digest.linked_collections``. None when the vault turns the Records block off."""
     from . import page_citations, provenance, records_digest, working_set_index
 
@@ -148,15 +158,16 @@ def _records_links(root: Path, _args: Mapping[str, Any]) -> dict[str, Any] | Non
             "links": working_set_index.MAX_LINKS_PER_ANCHOR}
 
 
-def _records(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
-    """What ``records_digest`` is made with: its limits and texts, its calls, and the vault's units and zone."""
+@kept
+def _digest(root: Path) -> dict[str, Any] | None:
+    """What ``records_digest`` is made with: its limits and texts, its calls, and the vault's units."""
     from . import capabilities, measurement_units, record_currency, records_digest, records_rows
     from .collection_store import row_ages
     from .query_engine import governed_sql, ir, runtime, typed_rows
 
-    now, settings = records_digest.dt.datetime.now(dt.UTC), records_digest.settings_for(root)
+    settings = records_digest.settings_for(root)
     read = {"action": "query", "collection": "{collection}"}
-    return {"now": int(now.timestamp()), "rules": settings and {
+    return settings and {
         "limits": {
             "rows": settings.rows, "scan_rows": settings.scan_rows, "counted": records_rows.COUNT_CAP,
             "fields": records_rows.MAX_FIELDS, "value_chars": records_rows.VALUE_CHARS,
@@ -182,8 +193,14 @@ def _records(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
         "query": _compact(capabilities.active_call_route("record_memory", {**read, "query": "{query}"})),
         "sql": governed_sql.availability_error() is None,
         "units": {key: unit.symbol for key, unit in measurement_units.units(root).items()},
-        "zone": _zone(root, now),
-    }}
+    }
+
+
+def _records(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+    from . import records_digest
+
+    now, rules = records_digest.dt.datetime.now(dt.UTC), _digest(root)
+    return {"now": int(now.timestamp()), "rules": rules and {**rules, "zone": _zone(root, now)}}
 
 
 def _subject_records(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -346,9 +363,9 @@ PARTS: dict[str, Callable[[Path, Mapping[str, Any]], Any]] = {
     "capture_scopes": _capture_scopes,
     "episode_due": _episode_due,
     "hook_cadence": _hook_cadence,
-    "owner_page": _owner_page,
+    "owner_page": lambda root, _args: _owner_page(root),
     "records": _records,
-    "records_links": _records_links,
+    "records_links": lambda root, _args: _records_links(root),
     "subject_records": _subject_records,
     "upkeep": _upkeep,
     "vocabulary_delta": _vocabulary_delta,

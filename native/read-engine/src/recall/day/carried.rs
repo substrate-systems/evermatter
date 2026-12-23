@@ -36,7 +36,8 @@ impl Part for LaterTurns {
     fn attach(&self, _recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
         let Some(text) = &self.text else { return Ok(()) };
         if draft.used + chars(text) > draft.limit {
-            return draft.diagnose("later_turns_unavailable");
+            draft.diagnose("later_turns_unavailable");
+            return Ok(());
         }
         draft.used += chars(text);
         draft.put("later_turns", J::str(text.as_str()))

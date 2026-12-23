@@ -13,6 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from .read_engine_recall_steady import basis, kept
+
 #: The word classes of ``working_set_anaphora`` that the engine's port of its clause grammar reads, by their names there.
 _GRAMMAR = (
     "PERSONAL_ANAPHORS", "DEMONSTRATIVES", "ORDINALS", "ORDINAL_HEADS", "BARE_POINTERS", "DETERMINERS",
@@ -24,6 +26,7 @@ _GRAMMAR = (
 )
 
 
+@kept
 def _placement(root: Path) -> dict[str, Any]:
     """The vocabulary that gives a catalogue entry its topics (``ContextCatalogue.memberships``)."""
     from . import (
@@ -85,6 +88,7 @@ def _placement(root: Path) -> dict[str, Any]:
     }
 
 
+@kept
 def _map() -> dict[str, Any]:
     """How the map spells and shares its lines (``context_views.map_within``)."""
     from . import context_catalogue, context_views
@@ -102,6 +106,7 @@ def _map() -> dict[str, Any]:
     }
 
 
+@kept
 def _anchors() -> dict[str, Any]:
     """How the activation index is read (``working_set_index.WorkingSetIndex.anchors``)."""
     from . import working_set_index
@@ -112,6 +117,7 @@ def _anchors() -> dict[str, Any]:
     }
 
 
+@kept
 def _states(root: Path) -> dict[str, Any]:
     """What gives an anchor its current state (``working_set_state.current_state_for``)."""
     from . import activation_conventions, lifecycle_statuses, working_set_state
@@ -130,7 +136,6 @@ def _states(root: Path) -> dict[str, Any]:
         "live": sorted(set().union(*(spellings[name] for name in live))),
         "statuses": sorted(set().union(*spellings.values())),
         "statement_chars": working_set_state.STATEMENT_MAX_CHARS,
-        "records_in_files": _records_in_files(root),
         "profile": working_set_state.PROFILE,
         "note": working_set_state.NOTE,
     }
@@ -163,13 +168,14 @@ def _grammar() -> dict[str, Any]:
     return {name.strip("_").lower(): sent(getattr(working_set_anaphora, name)) for name in _GRAMMAR}
 
 
-def _language(root: Path) -> dict[str, Any]:
-    """What a turn is read by (``working_set_resolve.analyze_turn``)."""
+@kept
+def _language(root: Path) -> str:
+    """What a turn is read by (``working_set_resolve.analyze_turn``), as JSON."""
     from . import activation_conventions, working_set_index, working_set_resolve
     from .kbdir import managed_root_parts
 
     vocabulary = activation_conventions.load_conventions(root).conventions.referential
-    return {
+    return json.dumps({
         "phrases": list(vocabulary.phrases),
         "filler": sorted(vocabulary.filler),
         "stopwords": sorted(working_set_resolve._STOPWORDS),
@@ -177,9 +183,10 @@ def _language(root: Path) -> dict[str, Any]:
         "roots": list(managed_root_parts()),
         "follow_up_markers": sorted(working_set_resolve.FOLLOW_UP_MARKERS),
         "grammar": _grammar(),
-    }
+    }, sort_keys=True)
 
 
+@kept
 def _resolution(root: Path) -> dict[str, Any]:
     """What makes a turn name an anchor (``working_set_resolve.candidates_for`` and ``resolve``)."""
     from . import (
@@ -219,6 +226,7 @@ def _resolution(root: Path) -> dict[str, Any]:
     }
 
 
+@kept
 def _reach(root: Path) -> dict[str, Any]:
     """How far a turn's own words reach pages (``working_set_runtime.carry_named_groups`` and ``title_listing``)."""
     from . import (
@@ -261,6 +269,7 @@ def _reach(root: Path) -> dict[str, Any]:
     }
 
 
+@kept
 def _band() -> dict[str, Any]:
     """The level of likeness that chance alone reaches (``working_set_resolve.matrix_bands``)."""
     from . import embeddings, working_set_resolve
@@ -283,6 +292,7 @@ def _used() -> list[str]:
     return sorted(path for path, value in activations.items() if usage.usage_multiplier(value, config) > 1.0)
 
 
+@kept
 def _room() -> dict[str, int]:
     """The characters that a packet may take (``working_set.clamp_budget``) and what its next action holds back."""
     from . import read_next_action, working_set
@@ -319,6 +329,7 @@ def _host(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+@kept
 def _slice() -> dict[str, Any]:
     """How the turn slice spells and shares its lines (``context_views._turn_slice``)."""
     from . import context_views
@@ -383,30 +394,34 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         working_set_index,
     )
     from .kbdir import managed_join
+    from .vault_store import read
 
     parts = {**read_engine_recall_units.PARTS, **read_engine_recall_work.PARTS, **read_engine_recall_day.PARTS}
-    return {
-        "files": {"activation": working_set_index.SIDECAR_NAME, "catalogue": context_catalogue.SIDECAR_NAME},
-        "stamp": _stamp(root),
-        "language": json.dumps(_language(root), sort_keys=True),
-        "placement": _placement(root),
-        "map": _map(),
-        "slice": _slice(),
-        "anchors": _anchors(),
-        "states": _states(root),
-        "leads": {
-            "resolution": _resolution(root),
-            "reach": _reach(root),
-            "band": _band(),
-            "claims": read_engine_recall_work.claim_words(),
-            "used": _used(),
-            "root_prefix": managed_join(""),
-        },
-        "room": _room(),
-        "conversation": _conversation(args),
-        "token": _token(root, args),
-        "host": _host(root, args),
-        "parts": {name: rules(root, args) for name, rules in parts.items()},
-        # A second encoder makes vectors that the engine has no copy of.
-        "shares_encoder": embeddings.activation_encoder_is_shared(),
-    }
+    # One view of the store for every builder: a view of its own costs each read a connection.
+    with read.request_snapshot(root), basis(root) as schema:
+        return {
+            "schema": schema,
+            "files": {"activation": working_set_index.SIDECAR_NAME, "catalogue": context_catalogue.SIDECAR_NAME},
+            "stamp": _stamp(root),
+            "language": _language(root),
+            "placement": _placement(root),
+            "map": _map(),
+            "slice": _slice(),
+            "anchors": _anchors(),
+            "states": {**_states(root), "records_in_files": _records_in_files(root)},
+            "leads": {
+                "resolution": _resolution(root),
+                "reach": _reach(root),
+                "band": _band(),
+                "claims": read_engine_recall_work.claim_words(),
+                "used": _used(),
+                "root_prefix": managed_join(""),
+            },
+            "room": _room(),
+            "conversation": _conversation(args),
+            "token": _token(root, args),
+            "host": _host(root, args),
+            "parts": {name: rules(root, args) for name, rules in parts.items()},
+            # A second encoder makes vectors that the engine has no copy of.
+            "shares_encoder": embeddings.activation_encoder_is_shared(),
+        }

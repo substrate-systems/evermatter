@@ -12,7 +12,10 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from .read_engine_recall_steady import kept
 
+
+@kept
 def _session(root: Path) -> dict[str, Any]:
     """What `session_units.admit` asks of a page and of each of its units."""
     from . import (
@@ -74,6 +77,7 @@ def _stance(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
     return {"enabled": stance.enabled(), "room": max(0, _budget(root, "stance_max_chars")), "session": _session(root)}
 
 
+@kept
 def _marked(root: Path, trait: str) -> dict[str, Any]:
     """The units that carry ``trait``, and the labels under which a page may write one (`_SelectedUnits.plans`)."""
     from . import semantic_index, semantic_kinds, semantic_language_registry
@@ -149,10 +153,10 @@ def _subjects(root: Path, taxonomy: Any, args: Mapping[str, Any]) -> list[dict[s
     ]
 
 
-def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
+@kept
+def _domains(root: Path) -> dict[str, Any]:
     from . import (
         activation_conventions,
-        context_views,
         domain_profiles,
         semantic_language_registry,
         source_taxonomy,
@@ -170,7 +174,6 @@ def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     }
     return {
         "enabled": domain_profiles.enabled(),
-        "about": domain_profiles._about(root, context_views.CallerView.current(root)),  # noqa: SLF001
         "semantic_floor": budget("profile_semantic_floor"),
         "lexical_floor": budget("profile_lexical_floor"),
         "most_domains": max(0, int(budget("profile_domains_max") or 0)),
@@ -181,7 +184,6 @@ def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             key: {"label": definition.label, "above": list(taxonomy.domain_ancestors(key))}
             for key, definition in taxonomy.domains.items()
         },
-        "subjects": _subjects(root, taxonomy, args),
         "meanings": {key: definition.teach or definition.description for key, definition in definitions.items()},
         "by_page": sorted(
             key for key, definition in definitions.items()
@@ -192,7 +194,18 @@ def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _domain_registers(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
+    from . import context_views, domain_profiles, source_taxonomy
+
+    return {
+        **_domains(root),
+        "about": domain_profiles._about(root, context_views.CallerView.current(root)),  # noqa: SLF001
+        "subjects": _subjects(root, source_taxonomy.load_taxonomy(root), args),
+    }
+
+
+@kept
+def _registers(root: Path) -> dict[str, Any]:
     from . import activation_conventions, domain_registers, source_taxonomy, vocabulary_topics
 
     name = "domain_registers_max_chars"
@@ -215,7 +228,8 @@ def _domain_registers(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _next_action(_root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+@kept
+def _next_action() -> dict[str, Any]:
     """What each state that a served map reaches says, and the tool that it names (``read_next_action._move_for``)."""
     from . import context_task, read_next_action
 
@@ -230,7 +244,8 @@ def _next_action(_root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _next_action_settled(_root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+@kept
+def _next_action_settled() -> dict[str, Any]:
     """What the move says that reads a collection's rows, around the collection's title."""
     from . import read_next_action
 
@@ -252,9 +267,10 @@ def _initiator(_root: Path, args: Mapping[str, Any]) -> str:
     return working_set_heat.client_label(args.get("initiator"))
 
 
-def _user_summary(_root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+@kept
+def _user_summary() -> dict[str, Any]:
     """The reply's own copy, and what decides which of its sentences hold (``recall_summary.attach``)."""
-    from . import read_next_action, recall_summary, serving_vault
+    from . import read_next_action, recall_summary
 
     unfinished = read_next_action._move_for("unfinished", {}, "")  # noqa: SLF001
     return {
@@ -267,13 +283,19 @@ def _user_summary(_root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
         "rules_off": sorted(recall_summary._RULES_OFF),  # noqa: SLF001
         "served": sorted(recall_summary._SERVED_STATES),  # noqa: SLF001
         "most": recall_summary._LIMIT_CAP,  # noqa: SLF001
-        "vault": serving_vault.summary_suffix(mark_read_only=True),
         "unfinished": unfinished and [unfinished["say"], unfinished.get("tool")],
         "kept": sorted(read_next_action._KEPT_WHEN_UNFINISHED),  # noqa: SLF001
     }
 
 
-def _packet(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+def _summary(_root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+    from . import serving_vault
+
+    return {**_user_summary(), "vault": serving_vault.summary_suffix(mark_read_only=True)}
+
+
+@kept
+def _packet(root: Path) -> dict[str, Any]:
     """Which roles and conventions are in force, as the packet's ``generation`` says it."""
     from . import activation_conventions, context_roles
 
@@ -287,7 +309,8 @@ def _packet(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
 #: The rules of each part, by the part's name in the engine: the frame's ``state.recall.parts``.
 PARTS: dict[str, Callable[[Path, Mapping[str, Any]], Any]] = {
     "stance": _stance, "standing_rules": _standing_rules, "positions": _positions,
-    "domain_profiles": _domain_profiles, "domain_registers": _domain_registers,
-    "next_action": _next_action, "next_action_settled": _next_action_settled, "initiator": _initiator,
-    "user_summary": _user_summary, "packet": _packet, "log": lambda _root, _args: None,
+    "domain_profiles": _domain_profiles, "domain_registers": lambda root, _args: _registers(root),
+    "next_action": lambda _root, _args: _next_action(),
+    "next_action_settled": lambda _root, _args: _next_action_settled(), "initiator": _initiator,
+    "user_summary": _summary, "packet": lambda root, _args: _packet(root), "log": lambda _root, _args: None,
 }

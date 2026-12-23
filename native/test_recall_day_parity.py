@@ -51,6 +51,7 @@ from evermatter import (
     prominence,
     read_engine_client,
     read_engine_recall_day,
+    read_engine_recall_steady,
     record_currency,
     records_digest,
     semantic_contract,
@@ -628,13 +629,19 @@ def test_the_sums_of_a_named_page_are_pythons(vault_root, engine, tmp_path, monk
             with monkeypatch.context() as patched:
                 patched.setattr(semantic_contract, "borrow_link_snapshot", lambda *_args, **_options: (None, "cold"))
                 refused.append(ask(*args).reason)
+            # A registry or a convention that is saved after the frame was built makes its words old.
+            with monkeypatch.context() as patched:
+                held = read_engine_recall_steady._schema_pages
+                patched.setattr(read_engine_recall_steady, "_schema_pages", lambda root: held(root) + (("gone", 1, ""),))
+                refused.append(ask(*args).reason)
         return reply
 
     monkeypatch.setattr(module, "engine_recall", asked)
     with request_scope(owner_principal(surface="mcp")):
-        served = same_parts(vault_root, engine, tmp_path, packets, pages, _Owed(vault_root))
+        # The words of this turn find a page that links the ledger and names it, which the engine leaves to Python.
+        served = same_parts(vault_root, engine, tmp_path, packets, pages, _Owed(vault_root), ("Has Quin borrowed the tab?",))
     assert {packet["owner_page"]["state"] for packet in served} == {"unknown"}
-    assert refused == ["citations"]
+    assert refused == ["citations", "registry_skew"]
     blocks = [packet.get("subject_records", {}) for packet in served]
     entries = [entry for block in blocks for entry in block.get("entries", [])]
     assert {"ready", "omitted"} <= {entry["state"] for entry in entries}
@@ -861,7 +868,7 @@ def test_a_save_brings_what_is_due_with_it(vault_root, monkeypatch):  # noqa: F8
             await saved("edit_record", collection=VISITS_PATH, record=row["id"], changes={"phase": "done"}, why="Invented")
             await saved("create_note", title="An invented quay", type="insight", unlinked_reason="standalone",
                         content="The quay is long.\n\n## Observations\n- [finding] The quay is long #quay")
-            await saved("save_source", title="An invented letter", content="The quay is long.", source_kind="article")
+            await saved("save_source", title="An invented letter", content="The quay is long.", source_kind="session")
             held = await asyncio.to_thread(_call, vault_root, "schema_memory", subject="relations", operation="inspect")
             await saved("manage_memory", operation="schema.save", arguments={
                 "subject": "relations", "why": "Invented", "expected_hash": held["content_hash"],

@@ -35,12 +35,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::ask::Client;
-use crate::json::J;
 use crate::protocol::{Reason, Record, Reply, Request, Status, StoreRef, Timings};
 use crate::read::{self, Reader};
 use crate::resident::Resident;
@@ -53,23 +52,22 @@ use asked::{Asked, Bounds, Host, Token};
 pub use catalogue::World;
 use catalogue::Row;
 use conversation::Conversation;
-use handed::Stands;
 use leads::{Basis, Meaning};
 use map::State;
-use parts::{missing, Draft, Parts};
+use parts::{Draft, Parts};
 use resolve::Names;
 use slice::Leads;
 use state::States;
 use turn::Language;
 use work::Claims;
 
-pub use parts::report;
 pub use work::{Corpora, Stand, WordRules};
 
 /// The `recall` part of a request's `state`, as `read_engine_recall_state.recall_frame_state` builds it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Frame {
+    schema: Schema,
     files: Files,
     stamp: Stamp,
     /// The language of a turn, as the JSON text of `turn::Sent`: it is read once, not with each frame.
@@ -87,22 +85,42 @@ pub struct Frame {
     /// The rules of the other parts, by the part's name.
     #[serde(default)]
     parts: HashMap<String, Value>,
-    #[serde(default)]
-    trial: Option<Trial>,
     /// Whether the worker encodes a turn with the encoder of its pages.
     shares_encoder: bool,
 }
 
-/// The parts that a parity test asks for alone while others are missing. The worker never sends one.
+/// The files of the vault's schema folder as the worker read the frame's vocabularies from them.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Trial {
-    parts: Vec<String>,
-    /// The characters that each part held back in Python's packet, by the part's name.
-    reserves: HashMap<String, i64>,
-    /// The characters that Python's packet had taken before a part ran, by the part's name.
-    used: HashMap<String, i64>,
-    stands: Stands,
+struct Schema {
+    folder: String,
+    pages: i64,
+    last: Option<i64>,
+}
+
+impl Schema {
+    /// A file that changed after the frame was built makes the frame another vocabulary's. The folder's own folders hold
+    /// histories and reviews, which no vocabulary comes from, so they are stepped over.
+    fn unmoved(&self, reader: &Reader) -> Result<(), Reason> {
+        let (mut pages, mut last, mut after) = (0, None, self.folder.clone());
+        loop {
+            let next: Option<(String, i64)> = reader
+                .conn
+                .prepare_cached("SELECT path, revision FROM store_pages WHERE path > ? ORDER BY path LIMIT 1")
+                .and_then(|mut statement| statement.query_row([&after], |row| Ok((row.get(0)?, row.get(1)?))).optional())
+                .map_err(reader.fail(Reason::StoreError))?;
+            let Some((path, revision)) = next.filter(|(path, _)| path.starts_with(&self.folder)) else { break };
+            after = match path[self.folder.len()..].split_once('/') {
+                Some((within, _)) => format!("{}{within}/\u{10ffff}", self.folder),
+                None => {
+                    pages += 1;
+                    last = last.max(Some(revision));
+                    path
+                }
+            };
+        }
+        if (pages, last) == (self.pages, self.last) { Ok(()) } else { Err(Reason::RegistrySkew) }
+    }
 }
 
 /// The names of the two sidecars.
@@ -248,16 +266,14 @@ pub struct Admitted {
 /// The decisions that read no store. They run before the window opens.
 pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     let sent = request.state.get("recall").ok_or(Reason::BadFrame)?;
-    if sent.get("trial").is_none() && !missing().is_empty() {
-        return Err(Reason::NotPorted);
-    }
-    let (read, search) = search::open(request)?;
-    let frame: Frame = serde_json::from_value(sent.clone()).map_err(|_| Reason::BadFrame)?;
+    // The hook of a coding agent fetches its session's context over REST.
+    let (read, search) = search::open(request, &["mcp", "rest"])?;
+    let frame: Frame = Frame::deserialize(sent).map_err(|_| Reason::BadFrame)?;
     if search.vectors.is_some() && !frame.shares_encoder {
         return Err(Reason::VectorLane);
     }
     let asked = Asked::parse(&request.args, &frame.room, &frame.host, &frame.token)?;
-    let parts = parts::admit(&asked, &frame.parts, frame.trial.as_ref())?;
+    let parts = parts::admit(&asked, &frame.parts)?;
     Ok(Admitted { read, search, frame, asked, parts })
 }
 
@@ -286,6 +302,7 @@ pub fn serve(
     let (activation, catalogue) = (activation?, catalogue?);
     let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state };
     search::current(&reader, search)?;
+    frame.schema.unmoved(&reader)?;
     let pages = search.pages(&reader);
     // Without a turn there is nothing to encode.
     let meaning = match vectors.filter(|_| !asked.turn.is_empty()) {
@@ -332,11 +349,8 @@ pub fn serve(
         control: &control,
     };
     let mut draft = Draft::new(asked.limit);
-    let told = parts::run(parts, &recall, &mut draft, frame.trial.as_ref())?;
-    let (mut reply, records, intents) = draft.packet();
-    if let (J::Obj(packet), Some(told)) = (&mut reply, told) {
-        packet.push(("trial".to_owned(), told));
-    }
+    parts::run(parts, &recall, &mut draft)?;
+    let (reply, records, intents) = draft.packet();
     Ok(Reply {
         id: Some(request.id.clone()),
         status: Status::Served,

@@ -70,7 +70,7 @@ impl Part for Next {
         };
         let mut charged = if hold { self.most } else { action.map_or(0, |action| length(&action.0)) };
         if charged > 0 && draft.used + charged > draft.limit {
-            draft.diagnose("next_action_unavailable")?;
+            draft.diagnose("next_action_unavailable");
             charged = 0;
         } else if let (Some(state), Some(action)) = (state, action) {
             draft.put("next_action", action.written(state))?;

@@ -298,3 +298,31 @@ def test_a_conversation_is_not_told_again_what_it_holds(vault_root, engine, tmp_
     assert {*states(again, "domain_registers", "registers").values()} == {"unchanged"}, again["domain_registers"]
     assert any(entry.get("stale") for entry in small["domain_registers"]["omitted"]), small["domain_registers"]
     assert foreign["generation"]["continuity"] == "stale", foreign["generation"]
+
+
+class _Session(list):
+    """What the hook of a coding agent fetches: the session's context, and again with the token of the fetch before."""
+
+    def __init__(self, seen: list[dict]) -> None:
+        super().__init__([TOPICS[0]])
+        self.seen = seen
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        sent = {"turn": "", "client": "claude-code", "session": "ep-" + "5a" * 16, "workspace": "northern-corridor",
+                "native_skills": ["lantern-care"]}
+        yield {**sent, "max_chars": 3000}
+        yield {**sent, "max_chars": 3000, "continuity": self.seen[-1]["packet"]["continuity"]}
+        yield {**sent, "turn": TOPICS[0], "continuity": self.seen[-1]["packet"]["continuity"]}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_hook_fetches_what_python_gives_it(vault_root, engine, tmp_path, packets, monkeypatch):  # noqa: F811
+    """Catches a session fetch that goes to Python because it comes over REST, a call that is spelled as another door
+    spells it, and a hook that never learns that its person has no saved level."""
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "an-invented-key")
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    start, held, turned = same_parts(
+        vault_root, engine, tmp_path, packets, VOCABULARY | DOMAINS | STANDING, _Session(packets), hook=True)
+    assert [packet["hook_cadence"] for packet in (start, held, turned)] == [{"source": "none"}] * 3
+    assert start["stance"]["state"] == "ready" and held["stance"]["state"] == "unchanged", held

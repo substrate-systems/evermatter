@@ -285,7 +285,8 @@ impl Summary {
         let Some(search) = &self.unfinished else { return Ok(()) };
         let used = draft.used + length(&search.0) - earlier.map_or(0, |action| length(text(action, "say")));
         if used > draft.limit {
-            return draft.diagnose("next_action_unavailable");
+            draft.diagnose("next_action_unavailable");
+            return Ok(());
         }
         draft.used = used;
         draft.put_late("next_action", search.written("unfinished"));

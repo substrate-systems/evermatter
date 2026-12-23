@@ -193,16 +193,11 @@ pub struct Admitted {
     pictured: Option<Vec<f32>>,
 }
 
-/// The owner's request over a vault whose vocabularies the engine reads as the worker does. Recall asks for the
-/// same. It reads no store.
-pub fn open(request: &Request) -> Result<(read::State, State), Reason> {
-    let read = read::admit_owner(request)?;
-    let search: State = request
-        .state
-        .get("search")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .ok_or(Reason::BadFrame)?;
+/// The owner's request, at one of these `doors`, over a vault whose vocabularies the engine reads as the worker does.
+/// Recall asks for the same. It reads no store.
+pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), Reason> {
+    let read = read::admit_owner(request, doors)?;
+    let search = request.state.get("search").and_then(|sent| State::deserialize(sent).ok()).ok_or(Reason::BadFrame)?;
     let vault = &read.vault;
     let root = Path::new(&vault.root);
     let prefix = vault.managed_prefix.strip_suffix('/').unwrap_or(&vault.managed_prefix);
@@ -242,7 +237,7 @@ pub fn open(request: &Request) -> Result<(read::State, State), Reason> {
 
 /// The decisions that read no store. They run before the window opens.
 pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
-    let (read, search) = open(request)?;
+    let (read, search) = open(request, &["mcp"])?;
     let asked = arguments(&request.args, search.default_limit)?;
     let mut query = Query::parse(&asked.query, asked.limit, search.release_gate.unwrap_or(0))?;
     query.never_rerank = asked.never_rerank;

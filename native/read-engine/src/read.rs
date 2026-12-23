@@ -261,8 +261,8 @@ pub(crate) fn owner(request: &Request) -> Result<(), Reason> {
     Ok(())
 }
 
-/// The decisions that a page read, a search and a recall take first: the vault's owner asks, over MCP.
-pub(crate) fn admit_owner(request: &Request) -> Result<State, Reason> {
+/// The decisions that a page read, a search and a recall take first: the vault's owner asks, at one of these `doors`.
+pub(crate) fn admit_owner(request: &Request, doors: &[&str]) -> Result<State, Reason> {
     owner(request)?;
     let state: State = request
         .state
@@ -270,7 +270,7 @@ pub(crate) fn admit_owner(request: &Request) -> Result<State, Reason> {
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
         .ok_or(Reason::BadFrame)?;
-    if state.surface.kind != "mcp" || state.surface.sensing {
+    if !doors.contains(&state.surface.kind.as_str()) || state.surface.sensing {
         return Err(Reason::Surface);
     }
     Ok(state)
@@ -279,7 +279,7 @@ pub(crate) fn admit_owner(request: &Request) -> Result<State, Reason> {
 /// The decisions that read no store: who asks, what it asks, and the vault's configuration. They
 /// run before the window opens, so a refused read costs no store work.
 pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
-    let state = admit_owner(request)?;
+    let state = admit_owner(request, &["mcp"])?;
     let page = page_argument(&request.args)?;
     admit_vault(&state.vault)?;
     if sha256::hex_digest(NOTE_TYPES_PACK.as_bytes()) != state.registry.note_types {

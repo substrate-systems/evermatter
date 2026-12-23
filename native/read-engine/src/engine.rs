@@ -185,7 +185,6 @@ impl Engine {
             "store": self.store_state(),
             "resident": self.resident.report(),
             // Recall is refused while a part of its packet is missing.
-            "recall": recall::report(),
             "connections": self.connections.load(Ordering::Acquire),
             "counters": {"served": counters.served, "not_served": counters.not_served, "error": counters.error},
             "asks": counters.asks.report(),

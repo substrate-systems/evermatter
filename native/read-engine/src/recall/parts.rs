@@ -2,14 +2,13 @@
 //!
 //! A part follows one block of Python's packet. The module that makes it declares an `Entry` in the `PARTS` of its
 //! folder: its name, the parts that it reads, and how it is admitted. `ORDER` says when it runs, and `PLACES` where
-//! each key stands in the packet. A recall is refused while one of the order has no entry, so no caller ever gets a
-//! packet with a hole.
+//! each key stands in the packet.
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::json::J;
 use crate::links::emitted;
@@ -17,7 +16,7 @@ use crate::protocol::{Reason, Record};
 
 use super::asked::Asked;
 use super::map::length;
-use super::{day, map, slice, units, work, Recall, Trial};
+use super::{day, map, slice, units, work, Recall};
 
 /// The parts in the order in which they run. Each one runs after those that it needs.
 const ORDER: &[&str] = &[
@@ -140,16 +139,6 @@ fn entry(name: &str) -> Option<&'static Entry> {
     entries().find(|entry| entry.name == name)
 }
 
-/// The parts that a recall still lacks, in order.
-pub fn missing() -> Vec<&'static str> {
-    ORDER.iter().copied().filter(|name| entry(name).is_none()).collect()
-}
-
-/// What the engine's status says of a recall: its parts, those that are missing, and the packet's keys in order.
-pub fn report() -> Value {
-    json!({"parts": ORDER, "missing": missing()})
-}
-
 /// How many parts of the order have run once all that this one needs have.
 fn ready_at(name: &str) -> usize {
     let needs = entry(name).map(|entry| entry.needs).unwrap_or_default();
@@ -159,60 +148,33 @@ fn ready_at(name: &str) -> usize {
 /// The admitted parts of one request, with their names, in the order in which they run.
 pub type Parts = Vec<(&'static str, Box<dyn Part>)>;
 
-/// The parts of one request: all of them, or those that a trial names.
-pub fn admit(
-    asked: &Asked,
-    rules: &HashMap<String, Value>,
-    trial: Option<&Trial>,
-) -> Result<Parts, Reason> {
-    let mut parts = Parts::new();
-    for name in ORDER.iter().copied() {
-        if trial.is_some_and(|trial| trial.parts.iter().all(|one| one != name)) {
-            continue;
-        }
+pub fn admit(asked: &Asked, rules: &HashMap<String, Value>) -> Result<Parts, Reason> {
+    let admitted = |name: &&'static str| {
         let entry = entry(name).ok_or(Reason::NotPorted)?;
-        parts.push((name, (entry.admit)(asked, rules.get(name))?));
-    }
-    Ok(parts)
+        Ok((*name, (entry.admit)(asked, rules.get(*name))?))
+    };
+    ORDER.iter().map(admitted).collect()
 }
 
-/// Let every part hold back its characters, then add each one to the packet. A trial starts from Python's own result for
-/// the parts that are missing. There each part starts from what Python's packet had held back and taken, and the answer
-/// tells what the part itself held back, and what was taken after it.
-pub fn run(parts: &Parts, recall: &Recall, draft: &mut Draft, trial: Option<&Trial>) -> Result<Option<J>, Reason> {
-    if let Some(trial) = trial {
-        trial.stands.stand(draft)?;
+/// Let every part hold back its characters, then add each one to the packet.
+pub fn run(parts: &Parts, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
+    for (_, part) in parts {
+        let held = part.reserve(recall, draft)?;
+        draft.reserved += held;
     }
-    let (mut reserves, mut used) = (Vec::new(), Vec::new());
-    for name in ORDER.iter().copied() {
-        let mut held = 0;
-        if let Some((_, part)) = parts.iter().find(|(known, _)| *known == name) {
-            held = part.reserve(recall, draft)?;
-            reserves.push((name, J::Int(held)));
-        }
-        draft.reserved += trial.and_then(|trial| trial.reserves.get(name)).copied().unwrap_or(held);
-    }
-    let mut begun = 0;
-    let mut begin = |ran: usize, draft: &mut Draft| {
-        let ready = std::mem::replace(&mut begun, ran + 1)..=ran;
-        let mut ready = parts.iter().filter(|(name, _)| ready.contains(&ready_at(name)));
-        ready.try_for_each(|(_, part)| part.begin(recall, draft))
-    };
-    for (name, part) in parts {
-        draft.running = ORDER.iter().position(|known| known == name).unwrap_or(0);
-        begin(draft.running, draft)?;
-        if let Some(before) = trial.and_then(|trial| trial.used.get(*name)) {
-            draft.used = *before;
+    let ready: Vec<usize> = parts.iter().map(|(name, _)| ready_at(name)).collect();
+    for (ran, (_, part)) in parts.iter().enumerate() {
+        for (_, (_, one)) in ready.iter().zip(parts).filter(|(at, _)| **at == ran) {
+            one.begin(recall, draft)?;
         }
         part.attach(recall, draft)?;
-        used.push((*name, J::Int(draft.used)));
     }
-    Ok(trial.map(|_| J::obj([("reserves", J::obj(reserves)), ("used", J::obj(used))])))
+    Ok(())
 }
 
 /// A part's rules in the frame.
 pub fn rules<T: DeserializeOwned>(sent: Option<&Value>) -> Result<T, Reason> {
-    sent.cloned().and_then(|sent| serde_json::from_value(sent).ok()).ok_or(Reason::BadFrame)
+    sent.and_then(|sent| T::deserialize(sent).ok()).ok_or(Reason::BadFrame)
 }
 
 /// The packet while its parts are added.
@@ -226,8 +188,6 @@ pub struct Draft {
     pub used: i64,
     /// Those of the map, the slice and the task's pages, which the continuity token counts anew (`context_views.packet_chars`).
     pub prose: i64,
-    /// The place in `ORDER` of the part that runs.
-    running: usize,
     pub records: Vec<Record>,
     pub intents: Vec<J>,
 }
@@ -241,7 +201,6 @@ impl Draft {
             reserved: 0,
             used: 0,
             prose: 0,
-            running: 0,
             records: Vec::new(),
             intents: Vec::new(),
         }
@@ -313,18 +272,12 @@ impl Draft {
     }
 
     /// Say that an optional part had no room. Python goes on without it. Several parts can say so, and the list stands
-    /// where the first one ran: after the keys of the parts before it.
-    pub fn diagnose(&mut self, code: &str) -> Result<(), Reason> {
-        if let Some(J::Arr(said)) = self.get_mut("diagnostics") {
-            said.push(J::str(code));
-            return Ok(());
+    /// where the first one ran.
+    pub fn diagnose(&mut self, code: &str) {
+        match self.get_mut("diagnostics") {
+            Some(J::Arr(said)) => said.push(J::str(code)),
+            _ => self.put_late("diagnostics", J::Arr(vec![J::str(code)])),
         }
-        // In a trial the packet already has the blocks of parts that run later.
-        let before = ORDER[..self.running].iter().filter_map(|name| PLACES.iter().position(|known| known == name));
-        let place = before.max().unwrap_or(0);
-        let at = self.packet.partition_point(|(at, ..)| *at <= place);
-        self.packet.insert(at, (place, "diagnostics", J::Arr(vec![J::str(code)])));
-        Ok(())
     }
 
     /// Keep what the packet does not show for a later part (`handed.rs`).
@@ -363,19 +316,18 @@ mod tests {
     #[test]
     fn a_key_stands_in_its_place() {
         let mut draft = Draft::new(500);
-        for (key, value) in [("records", 1), ("map", 2), ("map", 4)] {
+        for (key, value) in [("turn_slice", 1), ("map", 2), ("map", 4)] {
             draft.put(key, J::Int(value)).unwrap();
         }
-        draft.running = ORDER.iter().position(|name| *name == "later_turns").unwrap();
-        draft.diagnose("a").unwrap();
+        draft.diagnose("a");
         draft.put("agenda", J::Int(3)).unwrap();
-        draft.diagnose("b").unwrap();
+        draft.diagnose("b");
         assert_eq!(draft.put("maps", J::Null), Err(Reason::NotPorted));
         draft.put_late("map", J::Int(5));
         draft.put_late("next_action", J::Int(6));
         draft.put("limits", J::Int(7)).unwrap();
         draft.put("budget", J::Int(8)).unwrap();
         let (packet, ..) = draft.packet();
-        assert_eq!(serde_json::to_string(&packet).unwrap(), r#"{"budget":8,"map":5,"diagnostics":["a","b"],"agenda":3,"records":1,"next_action":6,"limits":7}"#);
+        assert_eq!(serde_json::to_string(&packet).unwrap(), r#"{"budget":8,"map":5,"turn_slice":1,"diagnostics":["a","b"],"agenda":3,"next_action":6,"limits":7}"#);
     }
 }
