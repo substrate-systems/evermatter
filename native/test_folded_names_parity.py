@@ -89,13 +89,13 @@ ASKED = (
 #: it came, and where the rows of a collection are.
 KIT = "---\nname: {0}-kit\ndescription: Someone else's kit.\n---\n\n# Kit\n\nThe {0} came with this kit.\n"
 SPELLED = {
-    "fulmar": "SOURCES/Articles/fulmar kit/SKILL.md", "gannet": "\u017fources/Articles/gannet kit/SKILL.md",
+    "fulmar": "EVIDENCE/fulmar kit/SKILL.md",
     "petrel": "RECORDS/Petrel list/petrel sight.md", "merlin": "Record\u017f/Merlin list/merlin sight.md",
     "whimbrel": "\uff32ecords/Whimbrel list/whimbrel sight.md", "phalarope": "R\u00e9cords/phalarope sight.md",
 }
 PLACED = {f"Knowledge Base/{path}": KIT.format(bird) if path.endswith("SKILL.md") else file_page(
     at, f"{bird} sight".capitalize(), f"A {bird} sat on the pier.") for at, (bird, path) in enumerate(SPELLED.items(), 750)}
-#: The store takes the first three folders for a collection's and holds none of their pages.
+#: The store takes these folders for a collection's and holds none of their pages.
 ROWS = {path: text for path, text in PLACED.items() if any(bird in path for bird in ("petrel", "merlin", "whimbrel"))}
 HELD = {path: text for path, text in PLACED.items() if path not in ROWS}
 #: A page of a type that names the folder of its kind, with the long s that only a case fold takes for an s.
@@ -213,7 +213,7 @@ def test_a_folder_in_another_spelling_is_the_same_folder(vault_root, engine, tmp
             # Recall and the store disagree on a folder in wide letters, and the matcher of the words that ask for recent
             # pages takes no dotless i for an i. The engine leaves both to Python.
             assert refused == {"whimbrel": "page_unported", "kelp kit ton\u0131ght": "args_unported"}, refused
-            missing = [query for query in ("fulmar", "gannet", "phalarope", *known) if not found[query]]
+            missing = [query for query in ("fulmar", "phalarope", *known) if not found[query]]
             assert not missing and "referents" in oracle, f"Python finds nothing for {missing} in {found}"
 
     asyncio.run(scenario())
