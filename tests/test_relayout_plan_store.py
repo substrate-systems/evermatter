@@ -1811,31 +1811,48 @@ def test_a_resumed_relayout_that_lost_a_class_keeps_readers_out_until_its_revert
 
 
 @pytest.mark.timeout(230)
-@pytest.mark.parametrize("named_by_another", [False, True], ids=["still the title of its page", "now the name of another page"])
-def test_a_revert_puts_a_link_by_title_back_unless_it_names_another_page_now(
-    vault, tmp_path, monkeypatch, capsys, named_by_another,  # noqa: F811
+@pytest.mark.parametrize("changed", [False, True], ids=["as the move left it", "with later titles and names"])
+def test_a_revert_restores_link_texts_whatever_became_of_their_pages(
+    vault, tmp_path, monkeypatch, capsys, changed,  # noqa: F811
 ):
-    """Defect: the revert checked the recorded text of a link with a rule that knows no titles, so one link by title
-    refused every revert, also the one that a lost class needs."""
+    """Defects: the revert checked the recorded text of a link with a rule that knows no titles, so one link by title
+    refused every revert, also the one that a lost class needs. Then it also put a text back that only the page's file
+    name in `root` still matched, so the link named nothing. A link whose page the owner removed since refused it too."""
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
-    scan, tide = f"{KB}/Evidence/Clinic/b/Scan.md", f"{KB}/Notes/Insights/Tide.md"
-    for path, text in {
-        scan: _page_text("Scan of the harbour").replace(b"type: note", b"type: evidence"),
-        tide: _page_text("Tide", "See [[Scan of the harbour]].").replace(b"type: note", b"type: insight"),
-    }.items():
+    scan, table = f"{KB}/Evidence/Clinic/b/Scan.md", f"{KB}/Notes/Insights/tide-table.md"
+    tide, gone = f"{KB}/Notes/Insights/Tide.md", f"{KB}/Notes/Insights/low-water.md"
+    for path, text, kind in (
+        (scan, _page_text("Scan of the harbour"), b"evidence"),
+        (table, _page_text("Tide table"), b"insight"),
+        (gone, _page_text("Low water mark"), b"insight"),
+        (tide, _page_text("Tide", "[[Scan of the harbour]]\n\n[[tide table]]\n\n[[low-water]]"), b"insight"),
+    ):
         (vault / path).parent.mkdir(parents=True, exist_ok=True)
-        (vault / path).write_bytes(text)
+        (vault / path).write_bytes(text.replace(b"type: note", b"type: " + kind))
     build_indexes(vault)
     assert migrate_apply(vault) == 0, capsys.readouterr().err
     _settle_in_store(vault)
 
-    _relayout_flags(vault, tmp_path, capsys)
-    assert "See [[Scan]]." in (vault / "Insights/Tide.md").read_text()
-    if named_by_another:
-        _save(vault, {"Insights/Scan of the harbour.md": _page_text("A later page").replace(b"type: note", b"type: insight")})
-    _relayout_flags(vault, tmp_path, capsys, revert=True)
+    def links(path: str) -> list[str]:
+        return [line[2:-2] for line in (vault / path).read_text().splitlines() if line.startswith("[[")]
 
-    assert f"See [[{'Scan' if named_by_another else 'Scan of the harbour'}]]." in (vault / tide).read_text()
+    _relayout_flags(vault, tmp_path, capsys)
+    assert links("Insights/Tide.md") == ["Scan", "Tide table", "Low water mark"]
+    if changed:
+        renamed = (vault / "Insights/Tide table.md").read_bytes().replace(b"title: Tide table", b"title: Moon chart")
+        later = _page_text("A later page").replace(b"type: note", b"type: insight")
+        _save(vault, {"Insights/Tide table.md": renamed, "Insights/Scan of the harbour.md": later})
+        monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+        _Walk(vault, tmp_path, monkeypatch, capsys).move_out("Insights/Low water mark.md")
+    flags = _relayout_flags(vault, tmp_path, capsys, revert=True)
+
+    assert links(tide) == (
+        ["Scan", "tide-table", "Low water mark"] if changed else ["Scan of the harbour", "tide table", "low-water"]
+    )
+    assert [vault_module.normalize_wikilink(link, vault, strict=True)[0] for link in links(tide)[:2]] == [
+        scan.removesuffix(".md"), table.removesuffix(".md"),
+    ]
+    assert cli.main([*flags, "--verify"]) == 0, capsys.readouterr().err
 
 
 @dataclass
@@ -2025,6 +2042,35 @@ def test_from_every_state_of_the_marker_a_command_leads_to_a_readable_vault(walk
     assert walk.stop_after(journal, "write_new", walk.command("--revert", saved=False)).takes_back == forward
     finished = walk.run(walk.command("--apply"))
     assert (finished["layout"], finished["operation"]) == ("root", forward.operation)
+
+
+@pytest.mark.timeout(230)
+def test_a_revert_that_asks_for_agreement_goes_on_after_the_emptied_folders_went(vault, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """Defect: the revert of a stopped move finished that move, removed the emptied folders, and then asked for
+    agreement. Each later command flushed the old folder of an extraction part, which was gone, and failed."""
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    walk = _Walk(vault, tmp_path, monkeypatch, capsys)
+    tide, folder = f"{KB}/Notes/Insights/Tide.md", f"{KB}/Sources/Articles"
+    part = f"{folder}/.Long.parts/part-02.md"
+    for path, text in {
+        tide: _page_text("Tide", identity="00000000-0000-4000-8000-000000000701").replace(b"type: note", b"type: insight"),
+        f"{folder}/Long.md": (
+            "---\nexomem_id: 00000000-0000-4000-8000-000000000702\ntype: source\ntitle: Long\nextraction_parts: 2\n"
+            f"next_part: .Long.parts/part-02.md\n---\n# Long\n\nSee [[{tide.removesuffix('.md')}]].\n"
+        ).encode(),
+        part: b"---\npart_of: ../Long.md\n---\n\nThe second part of the text.\n",
+    }.items():
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_bytes(text)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    _settle_in_store(vault)
+
+    walk.stop_after(write, "commit", [*walk.command("--apply"), "--preview-digest", plan(vault).preview_digest])
+    agreed = re.search(r"--preview-digest (\w+)", walk.refused(walk.command("--revert", saved=False), behind_marker=True))
+    assert agreed and not (vault / folder).exists()
+    assert walk.run([*walk.command("--revert", saved=False), "--preview-digest", agreed[1]])["layout"] == "nested"
+    assert (vault / tide).exists() and (vault / part).exists()
 
 
 @pytest.mark.timeout(230)

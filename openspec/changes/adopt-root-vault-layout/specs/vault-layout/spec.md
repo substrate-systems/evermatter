@@ -590,6 +590,7 @@ Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse 
 - **WHEN** the relayout rewrote a link that named its page by title and `--revert` runs
 - **THEN** the link gets its recorded text back when that title still names the same page
 - **AND** otherwise it gets a new text that names the same page, and the revert does not refuse
+- **AND** a link whose page was removed since stays as it is
 
 #### Scenario: A revert places a later page by rule
 - **WHEN** a page was created after the relayout and `--revert` runs

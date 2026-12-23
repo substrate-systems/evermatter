@@ -410,13 +410,14 @@ class LinkRewriter:
     ) -> None:
         """Plan one link. `inner` is what the link reads as; `written` is its text in the page, when that differs.
 
+        A link whose page is gone stays as it is, also when `restore` holds its earlier text.
         `quoting` is the quote that opens the frontmatter value holding the link: a recorded text is written for
         that quoting, so it is checked by what it reads as. `embedded` marks a body link written as an embed (`![[`).
         """
         written = inner if written is None else written
         counts = scan.counts
         target = self.target(inner)
-        if restore is not None and target.path not in self._moved:
+        if restore is not None and target.outcome is not Outcome.UNRESOLVED and target.path not in self._moved:
             scan.unrestored[page] = (*scan.unrestored.get(page, ()), start)
             return
         note = LinkNote(page, inner)
@@ -484,12 +485,13 @@ class LinkRewriter:
     def _names_again(self, recorded: str, target: Target) -> bool:
         """Whether a recorded link text names the page of the link that replaced it, in the vault as it will be.
 
-        Obsidian's rule knows no titles, so a text that it finds nowhere counts when today's resolver finds the page by it.
+        Obsidian's rule knows no titles, so a text that it finds nowhere counts when it is the title of this page alone.
         """
         match = self._match(recorded, attachment=target.attachment)
         path = target.path or ""
         if match.outcome is obsidian_links.Resolution.UNRESOLVED:
-            return self.target(recorded).path == path
+            title = vault.title_key(vault.wikilink_page_key(vault.split_wikilink_target(recorded)[0]))
+            return self._resolver.titles.get(title) == (path.removesuffix(".md"),)
         return match.path == self._moved.get(path, path)
 
     def _self_check(self, scan: LinkScan, page: str, inner: str, target: Target, new: str) -> None:

@@ -70,7 +70,12 @@ def _paths(name: str, source: kbdir.Layout, target: kbdir.Layout) -> tuple[str, 
 
 
 def _flush(root: Path, old: str, new: str) -> None:
-    for changed in {(root / old).parent, (root / new).parent, root}:
+    """Flush the folders that a move changed. An earlier run may have removed the emptied old folder: then the nearest
+    folder that stays holds that removal."""
+    left = (root / old).parent
+    while left != root and not os.path.lexists(left):
+        left = left.parent
+    for changed in {left, (root / new).parent, root}:
         held_fs.flush_directory_path(changed).require()
 
 

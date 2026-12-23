@@ -295,7 +295,7 @@ The rehearsal adds two checks that `--verify` does not run. It compares the reca
 
 **`--revert`.** The relayout record holds each page's old path, and the relayout's audit holds each link span's old text. The revert plans back to `nested`:
 - each continuing page returns to its recorded path. A retired hub returns from its audited bytes when membership is proven. A class scope added after retirement makes that membership unknown until the hub is present, so the plan refuses the restoration.
-- each audited span that the plan can prove is unchanged gets its old text back, also a link by title that still finds the same page. When the old text would find another page now, the link gets a new text for its page. A span that cannot be located unambiguously blocks the revert.
+- each audited span that the plan can prove is unchanged gets its old text back, also a link by title that still finds the same page. When the old text would find another page now, the link gets a new text for its page. A link whose page was removed since the move stays as it is. A span that cannot be located unambiguously blocks the revert.
 - a page created after the relayout takes nested placement by rule and today's link form. So does a page that is in `_trash` now and was not at the move, or the reverse. A move back then neither undoes a deletion nor puts a recovered page into `_trash` again;
 - a `nested` layout record in the wrapper `_Schema/` replaces the root record in the same store change;
 - a relayout record of the revert's own moves is written in that change, so root-layout paths keep resolving.
