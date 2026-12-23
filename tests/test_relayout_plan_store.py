@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -1729,11 +1730,18 @@ def test_a_resumed_relayout_that_lost_a_class_keeps_readers_out_until_its_revert
     assert "RELAYOUT_CLASS_LOST" in error and follow_up in error and "--revert" in error, error
     with pytest.raises(layout.LayoutError, match="relayout still needs to finish"):
         layout.of(vault)
-    _until_the_lease_ends()
-    assert cli.main([
+    revert = [
         "store-mode", "relayout", "--vault", str(vault), "--backup", str(tmp_path / "before the revert.sqlite3"),
         "--revert", "--why", "Return to the layout that holds the class",
-    ]) == 0, capsys.readouterr().err
+    ]
+    _until_the_lease_ends()
+    # The video's frame is an append-only page. No plan can run while the move is pending, so the refusal gives the
+    # digest to agree to.
+    assert cli.main(revert) == 1
+    agreed = re.search(r"--preview-digest (\w+)", capsys.readouterr().err)
+    assert agreed and journal.load(vault) is not None
+    _until_the_lease_ends()
+    assert cli.main([*revert, "--preview-digest", agreed[1]]) == 0, capsys.readouterr().err
     assert layout.of(vault) is layout.Layout.NESTED
     assert _classes(vault, (READING, FOLLOW_UP)) == {READING: ("health",), FOLLOW_UP: ("health",)}
 
