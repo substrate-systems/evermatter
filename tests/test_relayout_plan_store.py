@@ -1120,7 +1120,7 @@ def test_the_relayout_removes_the_notes_hub_and_the_revert_brings_it_and_its_lin
     assert admission.store_mode_route(stored, "relayout", lambda *args: occupy_the_hub_path(*args, taken))["status"] == "written"
     blocked = plan(stored, layout.Layout.NESTED)
     assert [(item.current_path, item.also) for item in blocked.unmappable] == [("Notes/index.md", (hub,))]
-    with pytest.raises(OpError, match="Start the service, give Notes/index.md another place"):
+    with pytest.raises(OpError, match="Start the service and give Notes/index.md another place"):
         preflight.require_plan(blocked)
     freed = write.StoreChange(write.Origin.GOVERNED, "Free the hub's name", deletes=(write.PageDelete("Notes/index.md"),))
     assert admission.store_mode_route(stored, "relayout", lambda *args: occupy_the_hub_path(*args, freed))["status"] == "written"
@@ -2139,6 +2139,8 @@ def test_a_deleted_page_never_comes_back_with_a_move_and_never_closes_the_way(wa
     assert "move the file out of the vault" in error and "choice keep-mine, which removes the page" in error, error
     walk.move_out(copy)
     walk.run(walk.command("--apply"))
+    # The receipt history moved, and its head names the old place until this step of the runbook.
+    assert "locator" in [repair["kind"] for repair in walk.use(receipts.reconcile)["repairs"]]
 
     # Two pages are deleted at their new places. One comes back at its old place, the other under another name.
     draft = b"---\nexomem_id: 00000000-0000-4000-8000-000000000933\n" + _page_text("Draft")[4:]
@@ -2187,13 +2189,13 @@ def test_a_returned_copy_of_a_page_that_still_stands_never_closes_the_way_back(w
     with pytest.raises(recover_from_trash.RecoverError) as refused:
         walk.use(recover, trash_path=copy)
     assert f"another corpus owner: {new}" in refused.value.reason, refused.value.reason
-    walk.hold_gone(new)
+    walk.move_out(new)
+    returned = walk.use(recover, trash_path=copy).restored_path
+    walk.hold_gone(returned)
     error = walk.refused(walk.command("--revert"), behind_marker=False)
-    assert f"Resolve the held item {new} before relayout. Its file is gone" in error, error
+    assert f"Resolve the held item {returned} before relayout. Its file is gone" in error, error
     assert "keep-mine removes the page, and keep-store writes its file back" in error, error
     walk.keep_mine()
-    returned = walk.use(recover, trash_path=copy).restored_path
-    walk.move_out(returned)
     walk.take_in({new: page})
     assert walk.run(walk.command("--revert"))["layout"] == "nested"
     assert (root / old).read_bytes() == page
