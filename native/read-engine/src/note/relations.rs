@@ -396,7 +396,7 @@ pub fn cites(store: &Connection, page: &Page, names: &Names, rules: &Rules) -> R
         let link = link.filter(|link| !link.contains(['[', ']', '|', '#']) && strip(link) == *link);
         let link = link.ok_or_else(|| back(PageUnported))?.to_owned();
         let path = match names.find(&link, &page.inputs.layout)? {
-            Found::Pages(paths) if paths.len() == 1 => paths[0].to_owned(),
+            Found::Pages(_, paths) if paths.len() == 1 => paths[0].to_owned(),
             _ => return Err(back(PageUnported)),
         };
         let held = stored(store, &path)?.ok_or_else(|| back(PageUnported))?;

@@ -16,6 +16,7 @@ const MAX_PATH_CHARS: usize = 2_048;
 
 const COUNT_BASIS: &str = "registered relation syntax, including generic associations; not semantic specificity";
 const UNREVIEWED: &str = "No link review applies to this page, so the unlinked reason was not recorded.";
+const RESOLVE: &str = "resolve or intentionally leave unresolved wikilinks";
 const CONNECT: &str = "connect this page now: cite the `Sources/` page it draws from in `sources:`, or link the \
     prior conclusions it builds on — it currently has no outbound connection of any kind";
 const CITE: &str = "cite the `Sources/` page this drew from in `sources:` — each entry appends this note's wikilink \
@@ -42,6 +43,8 @@ pub struct Saved<'a> {
     pub made: &'a NewType,
     /// What the save tells of the project and of the file name.
     pub warnings: Vec<String>,
+    /// What it tells of the links in the text.
+    pub unresolved: &'a [String],
     /// How many pages the text names.
     pub targets: usize,
     /// The pages that the note cites, and what the answer says of each.
@@ -60,7 +63,7 @@ pub struct Saved<'a> {
 impl Saved<'_> {
     pub fn terminal(&self, route: &Route) -> Result<J, Refusal> {
         let side = self.note.side;
-        let mut warnings: Vec<String> = self.warnings.clone();
+        let mut warnings: Vec<String> = self.warnings.iter().chain(self.unresolved).cloned().collect();
         if self.made.needs_sources && self.cited.is_empty() {
             warnings.push(format!(
                 "no `sources:` cited — frontmatter marks provenance required for {}. If this came from live work with \
@@ -157,6 +160,7 @@ impl Saved<'_> {
         // The type, the status and the name of a new page never spare it a link, and its tags were looked at.
         let is_alone = targets == 0;
         let mut next = Vec::new();
+        next.extend((!self.unresolved.is_empty()).then_some(RESOLVE));
         next.extend((cited == 0).then_some(if is_alone { CONNECT } else { CITE }));
         next.extend(is_alone.then_some(RELATE));
         if next.is_empty() {
@@ -183,8 +187,8 @@ impl Saved<'_> {
                 ("body_wikilinks", count(targets)),
                 ("generic_wikilinks", count(targets)),
                 ("source_wikilinks", count(cited)),
-                ("unresolved_count", count(0)),
-                ("unresolved", none()),
+                ("unresolved_count", count(self.unresolved.len())),
+                ("unresolved", texts(self.unresolved)),
             ])),
             ("relations", object(vec![
                 ("typed_note", J::Int(0)),

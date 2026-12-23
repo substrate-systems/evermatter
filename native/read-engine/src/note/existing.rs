@@ -12,7 +12,7 @@ use super::review::{self, Previewed, Reviews, Standing, Transition, Version};
 use super::routing::Basis;
 use super::rules::Rules;
 use super::terminal::{self, name, Note, Route};
-use super::{advice_skipped, back, clock, is_reserved, is_shared, links, require, units, Vault};
+use super::{back, clock, intents, is_reserved, is_shared, links, require, units, Vault};
 use crate::derive::inputs::Inputs;
 use crate::derive::page::Page;
 use crate::derive::parse;
@@ -141,6 +141,8 @@ pub struct Edit<'a> {
     pub relations: Option<Added>,
     /// The unit that had no name before, and the references that led to it.
     pub named: Option<(String, Vec<String>)>,
+    /// What the caller learns of the links in the new text.
+    pub warnings: &'a [String],
 }
 
 impl Sides<'_> {
@@ -302,7 +304,7 @@ impl Sides<'_> {
         };
         let answer = |route: &Route| -> Result<J, Refusal> {
             let leaf = leaf(saved.semantic(route)?)?;
-            Ok(committed(given, &note.path, 0, leaf, &[route.mark()]))
+            Ok(committed(given, &note.path, edit.warnings.len(), leaf, &[route.mark()]))
         };
         let known = answer(&Route::Known(route.as_ref()))?;
         // The turn does not wait for a new comparison. It only looks whether the rows still stand.
@@ -332,7 +334,7 @@ impl Sides<'_> {
             records,
             derived: Some(self.vault.inputs.clone()),
             collection_free: true,
-            intents: vec![advice_skipped(&[])],
+            intents: intents(&[], links::named_before(Some(self.before), self.after, names)?),
             finish: Box::new(move |committed| if committed.records == J::Bool(false) { moved } else { known }),
         })
     }

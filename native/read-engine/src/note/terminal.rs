@@ -47,6 +47,8 @@ pub struct Added<'a> {
     pub suffix: Option<Suffix<'a>>,
     /// How many dates gave the unit its kind (`observe_memory._dated_default_outcome`).
     pub dates: usize,
+    /// What the caller learns of the links in the new text.
+    pub warnings: &'a [String],
     /// The body that holds the units.
     pub body: &'a str,
     pub before: &'a str,
@@ -210,6 +212,9 @@ impl Added<'_> {
         if let Some(suffix) = &self.suffix {
             leaf.push(("suffix_read", J::obj([("tags", texts(suffix.tags)), ("context", text(suffix.context))])));
             leaf.push(("outcome", J::Str(said(suffix))));
+        }
+        if !self.warnings.is_empty() {
+            leaf.push(("warnings", texts(self.warnings)));
         }
         leaf.extend([
             ("unit_ref", J::Str(own)),

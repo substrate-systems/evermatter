@@ -1,6 +1,8 @@
 //! What an edit of a stored note stores and answers (`edit.edit`, `multi_edit.multi_edit`), for the edits of its text
 //! and of its tags. The other edits go back to Python.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
@@ -14,7 +16,7 @@ use super::page::Side;
 use super::relations::Others;
 use super::review::Previewed;
 use super::rules::Rules;
-use super::terminal::{none, object, Note};
+use super::terminal::{object, texts, Note};
 use super::{back, clock, links, require, tags, units, Vault};
 use crate::derive::inputs::Layout;
 use crate::derive::resolve::{Found, Names};
@@ -150,22 +152,33 @@ struct Writer<'a, 's> {
 }
 
 impl Writer<'_, '_> {
-    /// The body with one text for another.
-    fn replaced(&self, body: &str, pair: &Pair) -> Result<String, Refusal> {
+    /// The body with one text for another, and what the caller learns of the links in the new one.
+    fn replaced(&self, body: &str, pair: &Pair) -> Result<(String, Vec<String>), Refusal> {
         require(pair.old_text != pair.new_text, ArgsUnported)?;
         let view = View::of(body, |target| self.title(target))?;
+        // Python words what it learns of a text once, however often the text goes in.
+        let (mut known, mut warnings) = (HashMap::<String, String>::new(), Vec::new());
+        let written = |text: &str| {
+            if let Some(written) = known.get(text) {
+                return Ok(written.clone());
+            }
+            let made = self.written(text)?;
+            warnings.extend(made.warnings);
+            known.insert(text.to_owned(), made.text.clone());
+            Ok(made.text)
+        };
         let asked = (pair.old_text.as_str(), pair.new_text.as_str(), pair.replace_all == Some(true));
-        replaced(body, &view, asked, |text| self.written(text))
+        Ok((replaced(body, &view, asked, written)?, warnings))
     }
 
-    fn written(&self, text: &str) -> Result<String, Refusal> {
+    fn written(&self, text: &str) -> Result<links::Written, Refusal> {
         links::written(text, self.names, self.layout, &self.rules.editor)
     }
 
     /// The one page that a target leads to.
     fn page(&self, target: &str) -> Result<Option<String>, Refusal> {
         Ok(match self.names.find(target, self.layout)? {
-            Found::Pages(mut paths) if paths.len() == 1 => paths.pop(),
+            Found::Pages(_, mut paths) if paths.len() == 1 => paths.pop(),
             _ => None,
         })
     }
@@ -204,25 +217,30 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
 
     let writer = Writer { store, rules, layout: &inputs.layout, names: names.names() };
     let mut body = edited::body(&held.text.stored).to_owned();
-    let mut tagged = None;
+    let (mut warnings, mut tagged) = (Vec::new(), None);
     let (op, changed) = match &call.change {
         Change::Text(pair) => {
-            body = writer.replaced(&body, pair)?;
+            (body, warnings) = writer.replaced(&body, pair)?;
             (OPERATION, "body (surgical)".to_owned())
         }
         Change::Batch(pairs) => {
             require(!pairs.is_empty(), ArgsUnported)?;
             for pair in pairs {
-                body = writer.replaced(&body, pair)?;
+                let (next, told) = writer.replaced(&body, pair)?;
+                body = next;
+                warnings.extend(told);
             }
             (BATCH, format!("body ({} surgical edits)", pairs.len()))
         }
         Change::Section { heading, position, is_made, text } => {
-            body = sectioned(&body, heading, *position, *is_made, &writer.written(text)?)?;
+            let written = writer.written(text)?;
+            warnings = written.warnings;
+            body = sectioned(&body, heading, *position, *is_made, &written.text)?;
             (OPERATION, format!("body (section: {heading})"))
         }
         Change::Body(text) => {
-            body = writer.written(text)?;
+            let written = writer.written(text)?;
+            (body, warnings) = (written.text, written.warnings);
             (OPERATION, "body".to_owned())
         }
         Change::Tags(tags) => {
@@ -264,6 +282,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         review: call.review.as_ref(),
         relations: None,
         named: None,
+        warnings: &warnings,
     };
     let (vault, held, before, after) = (&vault, &held, &before, &after);
     let sides = Sides { request, store, vault, held, before, after, note };
@@ -272,7 +291,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         if let Change::Batch(pairs) = &call.change {
             leaf.push(("edits_applied", J::Int(pairs.len() as i64)));
         }
-        leaf.extend([("warnings", none()), ("semantic", semantic)]);
+        leaf.extend([("warnings", texts(&warnings)), ("semantic", semantic)]);
         Ok(object(leaf))
     };
     let others = Others::new(store, inputs, rules);

@@ -255,12 +255,10 @@ CALLS[ADD] = {
     "text_links": [
         add(TIDE, "See [[dockside memo|the memo]], [[Insights/Long fog watch journal.md#Observations]] and `[[low tide]]` #harbor"),
         note("Old tide chart", "Stands where a deleted page stood."),
-        add("Old tide chart", "Another [[old tide chart]] is in the trash"),
-        add("Old tide chart", "Beside [[dockside memo]] is [[No such page]]", "args_unported"),  # Python warns of the link
+        add("Old tide chart", "Another [[old tide chart]] is in the trash, and [[No such page]] and [['Else', \"where\"]] are nowhere"),
         add("Old tide chart", "Now it is beside [[dockside memo]]"),
-        add("Old tide chart", "Near [[Marlowe Tide Cooperative]]"),
-        add("Old tide chart", "Near [[Marlowe Co-op]]", "args_unported"),  # Python warns of a name that only an Entity gives
-        add(TIDE, "Two lines\n\n- [[old tide chart]]\n- [[dockside memo|a place]]", kind="hypothesis", tags=["harbor"]),
+        add("Old tide chart", "Near [[Marlowe Tide Cooperative]] and [[Marlowe Co-op]]"),
+        add(TIDE, "Two lines\n\n- [[old tide chart]]\n- [[No such page|a place]]", kind="hypothesis", tags=["harbor"]),
         add(TIDE, "Beside [[old tide chart]]", relation=("supports", "Dockside memo")),
         # A collection's own page is a file beside the store, and whether it connects a note is Python's to say.
         add(TIDE, "Of [[Harbor deliveries]] and [[mooring inspections]]"),
@@ -382,15 +380,14 @@ CALLS[CREATE] = {
         page("Unitless pier", units="", back="page_unported"),
         page("Doubled pier", units=UNIT + " ^one\n- [finding] Two bells ^one", back="page_unported"),
     ],
-    # A link to a page connects the note. Python warns of one that leads to no page, and keeps that it asked for the page.
+    # A link to a page connects the note, and one that leads nowhere is told to the caller.
     "links": [
         page("Tide and rota", f"Compares [[{TIDE.lower()}]] with [[{FOG}|the watch]].", why=None),
         page("Has reason and link", f"See [[{TIDE}]]."),
-        page("Lost pier", "See [[No such page]] and [[Lost pier]].", back="args_unported"),
+        page("Lost pier", "See [[No such page]] and [[Lost pier]]."),
         page("Only itself", "See [[Only itself]].", why=None, back="page_unported"),
         page("No reason", why=None, back="page_unported"),
-        page("Names a cooperative", "Of [[Marlowe Tide Cooperative]]."),
-        page("Names it shorter", "Of [[Marlowe Co-op]].", back="args_unported"),  # a name that only an Entity gives
+        page("Names a cooperative", "Of [[Marlowe Co-op]] and [[Marlowe Tide Cooperative]]."),
         page("Names a collection", "Of [[mooring inspections]].", back="page_unported"),
         page("Relates pier", f"Body.\n\n## Relations\n- supports [[{TIDE}]]", why=None, back="page_unported"),
     ],
@@ -463,7 +460,7 @@ CALLS[EDIT] = {
         note("Linked pier", f"See [[{TIDE}]] and [[{FOG}|the watch]].\n\nStands beside `[[{TIDE}]]`."),
         reworded("Linked pier", f"See [[{TIDE}]] and", f"Look at [[{TIDE}]], [[dockside memo]] and"),
         reworded("Linked pier", "Look at", "See"),
-        reworded("Linked pier", f"[[{FOG}|the watch]]", "[[No such page]] and [[Lost bell]]", "args_unported"),
+        reworded("Linked pier", f"[[{FOG}|the watch]]", "[[No such page]] and [[Lost bell]]"),
         reworded("Linked pier", "tide log", "log", "args_unported"),
         reworded("Linked pier", f"Stands beside `[[{TIDE}]]`", f"Stands beside [[{TIDE}]]"),
         reworded("Linked pier", f"See [[{TIDE}]], [[Dockside memo]] and [[No such page]] and [[Lost bell]].", "See nothing."),
@@ -487,10 +484,7 @@ CALLS[EDIT] = {
         note("Batched pier", f"One, two, two. See [[{TIDE}]]."),
         change("Batched pier", "replace_text", edits=[
             {"old_text": "One,", "new_text": "Two,"}, {"old_text": "two", "new_text": "three", "replace_all": True},
-            {"old_text": f"[[{TIDE}]]", "new_text": f"[[{TIDE}]] and [[dockside memo]]"},
-        ]),
-        change("Batched pier", "replace_text", "args_unported", edits=[
-            {"old_text": "three,", "new_text": "four,"}, {"old_text": "[[Dockside memo]]", "new_text": "[[No such page]]"},
+            {"old_text": f"[[{TIDE}]]", "new_text": f"[[{TIDE}]] and [[No such page]]"},
         ]),
         change("Batched pier", "replace_text", "args_unported", edits=[
             {"old_text": "Two,", "new_text": "One,"}, {"old_text": "Not there", "new_text": "Lost"},
@@ -737,7 +731,10 @@ def semantic(terminal: dict[str, Any], tool: str) -> dict[str, Any]:
 @pytest.mark.parametrize(("layout", "tool", "case", "step"), PLANNED)
 def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, tool, case, step):
     """Catches a field of the result that a caller reads and that the engine words otherwise, and advice that Python gave
-    and that the engine left out without a name. Advice is no match: the engine marks the result and names its steps."""
+    and that the engine left out without a name. Advice is no match: the engine marks the result and names its steps.
+
+    Whether a linked name deserves a page is Python's to ask after the commit, of the names that the page did not link
+    before. A name missing there asks the caller again at each edit, and one too many never asks."""
     call = captures(layout, tool)[case, step]
     theirs, ours = call["terminal"], call["made"]["terminal"]
     del semantic(theirs, tool)["_advice_slot"]
@@ -746,7 +743,10 @@ def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, to
     same(theirs, ours)
     same(call["route"], route)
     skipped = {name for intent in call["made"]["intents"] for name in intent.get("advice_skipped", ())}
-    assert set(call["advice"]) <= skipped
+    asked = set(call["advice"]) & {"entity_candidate", "undeclared_referents"}
+    assert set(call["advice"]) - asked <= skipped
+    before = [intent["named_before"] for intent in call["made"]["intents"] if "named_before" in intent]
+    assert before == [call["named_before"]] or not (before or asked)
 
 
 @pytest.mark.parametrize("step", [step for step, back in STEPS[CREATE]["cited"].items() if back is None])

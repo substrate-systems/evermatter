@@ -154,9 +154,12 @@ class Core:
             self.kill()
 
 
+#: The advice about a page that a save of the engine gives: its collection, and the names it links that have no page.
+GIVEN = ("records_routing", "entity_candidate", "undeclared_referents")
+
+
 def advise_as_the_engine() -> list[str]:
-    """Have Python answer with the part of a page's advice that the engine gives, the page's collection, and mark the
-    rest as late.
+    """Have Python answer with the part of a page's advice that a save of the engine gives, and mark the rest as late.
 
     All of the advice still runs, because it also stores: the question to whom a created page belongs is asked once and
     recorded as asked. A save of the engine that stores no such row then differs, as it should. The returned list takes
@@ -172,7 +175,7 @@ def advise_as_the_engine() -> list[str]:
         if not isinstance(advice, semantic_writes._PageAdvice):
             return blocks
         run.inside_skipped = True
-        given = {name: blocks[name] for name in ("records_routing", write_advice.ROUTING_UNVERIFIED_KEY) if name in blocks}
+        given = {name: blocks[name] for name in (*GIVEN, write_advice.ROUTING_UNVERIFIED_KEY) if name in blocks}
         left_out.extend(name for name, block in blocks.items() if name not in given and block is not None)
         return given
 
@@ -235,6 +238,7 @@ class Served(Python):
             save_settle,
             save_state,
             save_state_rows,
+            semantic_contract,
         )
         from evermatter.collection_store import connection
 
@@ -301,6 +305,8 @@ class Served(Python):
 
         core.client.save, save_protocol.Given.here = asking, replayed
         save_settle.serving = handed_back
+        # Neither twin keeps the pages in memory (`environment.isolate`), and Python's saves read them for their advice.
+        save_door._corpus_at_hand = semantic_contract.build_corpus_context
         save_protocol.new_token = _real_token(save_protocol.new_token)
         save_route._route, save_route.BUDGET_MS = lambda _root: route, _BUDGET_MS
         for command in save_protocol.COMMANDS:

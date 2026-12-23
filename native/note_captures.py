@@ -89,7 +89,7 @@ class Recorder:
         self.held: dict[str, Any] | None = None
 
     def install(self, vault: Path) -> None:
-        from evermatter import save_state_notes, write_advice, writer_lease
+        from evermatter import save_state_notes, semantic_writes, write_advice, writer_lease
         from evermatter.vault_store import write
 
         self.vault = vault
@@ -123,6 +123,9 @@ class Recorder:
                 fields = {name for name, value in made.items() if name not in held and value != run.canonical.get(name)}
                 self.held["route"] = json.loads(json.dumps(blocks.pop("records_routing", None)))
                 self.held["advice"] = sorted({*blocks, *fields, *([question["kind"]] if question else [])})
+                previous = [advice.previous for advice in run.collector.entries.values()
+                            if isinstance(advice, semantic_writes._PageAdvice) and advice.previous is not None]
+                self.held["named_before"] = [name for page in previous for name, _line in page.body_wikilinks]
             return made
 
         write.commit, writer_lease.committed_terminal = committing, answering

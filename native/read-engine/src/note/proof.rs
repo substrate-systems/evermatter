@@ -170,7 +170,7 @@ fn write_the_links() {
     let names = Names::over(&store).expect("the names");
     let made = given["texts"].as_array().expect("texts").iter().map(|text| {
         match written(text.as_str().expect("a text"), &names, &layout, &editor) {
-            Ok(made) => J::Arr(vec![J::Str(made)]),
+            Ok(made) => J::Arr(vec![J::Str(made.text), J::Arr(made.warnings.into_iter().map(J::Str).collect())]),
             Err(refusal) => J::str(refusal.as_str()),
         }
     });
