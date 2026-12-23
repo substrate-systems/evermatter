@@ -649,6 +649,10 @@ def _store_migration_pending(result: dict[str, Any]) -> dict[str, Any] | None:
 LATE_ACCEPTANCE_SECONDS = 120.0
 
 
+#: How long `--status` asks a busy service again before it reports that no answer came.
+STATUS_SECONDS = 30.0
+
+
 def _status_within(runtime_dir: Path, deadline: float, interval: float = 1.0) -> dict[str, Any]:
     """The service's status. A busy service answers late, so a read that times out is asked again until `deadline`."""
     while True:
@@ -656,11 +660,11 @@ def _status_within(runtime_dir: Path, deadline: float, interval: float = 1.0) ->
             return control(runtime_dir, {"command": "status"})
         except TimeoutError:
             if time.monotonic() >= deadline:
-                raise
+                raise RuntimeError("the managed service did not answer in time; run --status again") from None
         time.sleep(interval)
 
 
-def _request_upgrade(
+def _request_transition(
     runtime_dir: Path, command: dict[str, Any], *, previous: Any, interval: float = 1.0,
 ) -> dict[str, Any]:
     """Send `command`; when its answer is late, find out from `status` whether the service took it.
@@ -679,7 +683,7 @@ def _request_upgrade(
                 return {"ok": True, "accepted": True, "transition": transition, "phase": status.get("phase")}
             if time.monotonic() >= deadline:
                 raise RuntimeError(
-                    "the managed service did not confirm that it accepted the upgrade; inspect --status"
+                    "the managed service did not confirm that it accepted the request; inspect --status"
                 ) from None
             time.sleep(interval)
 
@@ -955,7 +959,7 @@ def main(argv: list[str] | None = None) -> int:
         if sys.platform != "linux":
             raise RuntimeError("managed service upgrades are available only on Linux/WSL")
         if args.status:
-            result = control(args.runtime_dir, {"command": "status"})
+            result = _status_within(args.runtime_dir, time.monotonic() + STATUS_SECONDS)
         else:
             if args.wheel is not None and not re.fullmatch(r"[0-9a-fA-F]{40}", args.source_revision):
                 parser.error("--wheel requires a full hexadecimal source revision")
@@ -974,10 +978,11 @@ def main(argv: list[str] | None = None) -> int:
                 if managed_runtime.launcher_recovery_required(args.runtime_dir):
                     raise RuntimeError("finish the launcher refresh with scripts/upgrade.sh --refresh-launcher --resume-stopped-transition")
                 if args.resume:
-                    result = control(args.runtime_dir, {
+                    before = _status_within(args.runtime_dir, time.monotonic() + STATUS_SECONDS)
+                    result = _request_transition(args.runtime_dir, {
                         "command": "resume",
                         "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
-                    })
+                    }, previous=before.get("transition"))
                 else:
                     current = control(args.runtime_dir, {"command": "status"})
                     if current.get("phase") != "ready":
@@ -995,7 +1000,7 @@ def main(argv: list[str] | None = None) -> int:
                         args.wheel,
                         args.source_revision,
                     )
-                    result = _request_upgrade(args.runtime_dir, {
+                    result = _request_transition(args.runtime_dir, {
                         "command": "upgrade", "target": target,
                         "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
                         "decline_store_migration": args.decline_store_migration,

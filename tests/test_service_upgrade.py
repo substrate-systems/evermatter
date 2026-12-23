@@ -404,10 +404,36 @@ def test_a_late_answer_to_an_accepted_upgrade_is_not_a_failure(
         return answer
 
     monkeypatch.setattr(service_upgrade, "control", control)
-    accepted = service_upgrade._request_upgrade(tmp_path, {"command": "upgrade"}, previous="old")
+    accepted = service_upgrade._request_transition(tmp_path, {"command": "upgrade"}, previous="old")
 
     assert service_upgrade._wait_for_target(tmp_path, target, accepted) == ready
     assert sent.count("upgrade") == 1
+
+
+def test_a_late_answer_to_an_accepted_resume_names_its_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Defect: a resume that a busy service took, and answered late, was reported as failed while it ran."""
+    from evermatter import managed_runtime, service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+    runtime = tmp_path / "managed"
+    runtime.mkdir(mode=0o700)
+    monkeypatch.setattr(managed_runtime, "launcher_recovery_required", lambda _runtime: False)
+    resumed = False
+
+    def control(_runtime_dir, request):
+        nonlocal resumed
+        if request["command"] == "resume":
+            resumed = True
+            raise TimeoutError("timed out")
+        return {"ok": True, "phase": "upgrading" if resumed else "unavailable", "transition": "new" if resumed else "old"}
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+
+    assert service_upgrade.main(["--runtime-dir", str(runtime), "--resume"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["accepted"] is True and answer["transition"] == "new"
 
 
 def test_an_upgrade_that_the_service_never_took_is_reported(
@@ -423,8 +449,8 @@ def test_an_upgrade_that_the_service_never_took_is_reported(
         return {"ok": True, "phase": "ready", "transition": "old", "last_transition": None}
 
     monkeypatch.setattr(service_upgrade, "control", control)
-    with pytest.raises(RuntimeError, match="did not confirm that it accepted the upgrade"):
-        service_upgrade._request_upgrade(tmp_path, {"command": "upgrade"}, previous="old")
+    with pytest.raises(RuntimeError, match="did not confirm that it accepted the request"):
+        service_upgrade._request_transition(tmp_path, {"command": "upgrade"}, previous="old")
 
 
 def test_operator_reports_store_migration_progress_on_stderr(

@@ -27,6 +27,7 @@ from evermatter import (
     auth_sessions,
     capabilities,
     commands,
+    memory_settings,
     write_intake,
     write_intake_access,
     write_intake_notice,
@@ -1988,6 +1989,14 @@ def test_the_review_lists_every_failure_that_the_count_line_counts_for_a_later_s
 
     assert [(item["ref"], item["title"]) for item in page["items"]] == [(ref, "Stale notes")]
     assert page["counts"][kept.KEPT] == 1
+    # Defects: the headline above the listed failure said that nothing had failed, and the settings that the list
+    # does not show it.
+    assert page["user_summary"] == "0 queued save(s) waiting, 1 failed save(s) to review."
+    split = write_intake.caller_saves(vault, later)["failed"]
+    assert (split.own, split.others, split.others_listed) == (0, 1, 1)
+    settings = " ".join(memory_settings._save_sentences(  # noqa: SLF001
+        write_intake.caller_saves(vault, later), "the review", cloud=True))
+    assert "1 save sent through another sign-in of this app failed; " in settings and "does not list" not in settings
     # The same guard as a lookup by reference: another client, or a login without stored details, reads no more.
     assert write_intake.read(vault, principal=_login("login-c", client="client-two"))["items"] == []
     monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *_args, **_kwargs: False)
@@ -2044,7 +2053,13 @@ def test_a_newer_save_keeps_the_notice_and_the_recall_reply_about_itself(
      "Weight"),
     ("record_memory", {"action": "update", "collection": "Health/Weight/_collection.md", "item_id": "a1",
                        "changes": {"title": "Evening weigh-in"}}, "Weight"),
-], ids=["record", "plan", "item without a title", "rename of an item"])
+    ("record_memory", {"action": "append", "collection": "2db90f18-70df-4e41-986e-2d7d7db1caca",
+                       "item": {"name": "Morning weigh-in"}}, "Morning weigh-in"),
+    ("record_memory", {"action": "append", "collection": "Health/" + "Long name " * 25,
+                       "item": {"name": "Morning weigh-in"}}, "Morning weigh-in (" + ("Long name " * 25)[:60] + ")"),
+    ("episode_memory", {"action": "record", "episode": "ep-1", "subject": "Kitchen plan agreed", "summary": "Agreed."}, "Kitchen plan agreed"),
+], ids=["record", "plan", "item without a title", "rename of an item", "collection given by id", "long collection name",
+        "session recap"])
 def test_a_record_or_plan_save_is_titled_by_its_item(command: str, arguments: dict, title: str) -> None:
     """Defect: a failed row or plan item was named after its collection or its manifest file, so nobody could tell
     which save had failed."""

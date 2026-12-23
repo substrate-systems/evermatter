@@ -611,6 +611,18 @@ def _add_replay_key(conn: sqlite3.Connection) -> None:
 _TITLE_CHARS = 200
 
 
+#: At most this much of a collection's name stands beside an item's title, so a long one never pushes the title out.
+_BESIDE_CHARS = 60
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
     """The save's title, else the file name of the first place its custody declares as its target.
 
@@ -630,6 +642,9 @@ def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
     except Exception:  # noqa: BLE001 - a save that names no target stays untitled and still queues
         log.debug("write intake could not read the target of a %s save", command.name, exc_info=True)
         return None
+    named = arguments.get(custody.names_itself) if custody is not None and custody.names_itself is not None else None
+    if isinstance(named, str) and named.strip():
+        return named.strip()[:_TITLE_CHARS]
     # The target is a vault path; the person knows the note by its file name, not by the folders above it.
     path = PurePosixPath(target.strip() if isinstance(target, str) else "")
     name = path.parent.name if path.name == "_collection.md" else path.name
@@ -637,7 +652,8 @@ def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
         item = arguments.get(custody.values)
         for value in (item.get("title"), item.get("name")) if isinstance(item, Mapping) else ():
             if isinstance(value, str) and value.strip():
-                beside = f" ({name})" if name else ""
+                # A collection named by its id has no name to show.
+                beside = f" ({name[:_BESIDE_CHARS]})" if name and not _is_uuid(name) else ""
                 return f"{value.strip()[:_TITLE_CHARS - len(beside)]}{beside}"[:_TITLE_CHARS]
     return name[:_TITLE_CHARS] or None
 
@@ -4671,6 +4687,8 @@ class FailedSaves:
     complete: bool
     #: Per caller scope, in order: its kept saves past their grace, retired ones included.
     kept: tuple[int, ...]
+    #: Those of `others` that another sign-in of the caller's client sent and the caller's list shows.
+    others_listed: int = 0
 
     @property
     def own(self) -> int:
@@ -5263,8 +5281,11 @@ def _records_row_lead(outcome: Any) -> str | None:
 
 
 def _summary_line(state_counts: Mapping[str, int]) -> str:
+    from .write_intake_kept import KEPT
+
     queued = state_counts.get(QUEUED, 0) + state_counts.get(APPLYING, 0)
-    failed = state_counts.get(FAILED, 0)
+    # A refused save is stored as kept, and the list shows it as a failed one.
+    failed = state_counts.get(FAILED, 0) + state_counts.get(KEPT, 0)
     return f"{queued} queued save(s) waiting, {failed} failed save(s) to review."
 
 
@@ -6075,25 +6096,17 @@ def read(
     # the notice reads for its names.
     reach = _registration_reach(principal, details) if scopes is not None else None
     from .write_intake_kept import KEPT
-    from .write_intake_notice import _CANDIDATE_SCOPES
 
     position = 0
     try:
         with _receipt_list_reader(vault_root, principal) as conn:
             counts = _counts(conn, scopes)
-            registration = () if reach is None else tuple(scope for (scope,) in conn.execute(
-                "SELECT DISTINCT scope FROM intake_receipt_counts "
-                "WHERE scope >= ? AND scope < ? AND state IN (?, ?) AND n > 0 ORDER BY scope LIMIT ?",
-                (*reach, FAILED, KEPT, _CANDIDATE_SCOPES + len(scopes)),
-            ) if scope not in scopes)[:_CANDIDATE_SCOPES]
-            for scope in registration:
-                for state, n in conn.execute(
-                    "SELECT state, n FROM intake_receipt_counts WHERE scope = ? AND state IN (?, ?)",
-                    (scope, FAILED, KEPT),
-                ):
+            held = _registration_counts(conn, reach, scopes or ())
+            for states in held.values():
+                for state, n in states.items():
                     counts[state] = counts.get(state, 0) + n
             # One extra row shows whether another page follows.
-            rows = _list_receipts(conn, scopes, cap + 1, details=details, after=after, registration=registration)
+            rows = _list_receipts(conn, scopes, cap + 1, details=details, after=after, registration=tuple(held))
             kept = _kept_columns(conn, rows[:cap])
             later = _later_saves(conn, rows[:cap])
             titles = _titles(conn, rows[:cap], details=details)
@@ -6173,6 +6186,33 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
     }
 
 
+def _registration_counts(
+    conn: sqlite3.Connection, reach: tuple[str, str] | None, scopes: tuple[str, ...],
+) -> dict[str, dict[str, int]]:
+    """The failed and kept saves of the caller's other sign-ins that its list shows, by scope and state.
+
+    One range read, from as many other sign-ins as the save notice ranks for its names.
+    """
+    if reach is None:
+        return {}
+    from .write_intake_kept import KEPT
+    from .write_intake_notice import _CANDIDATE_SCOPES
+
+    found: dict[str, dict[str, int]] = {}
+    for scope, state, n in conn.execute(
+        "SELECT scope, state, n FROM intake_receipt_counts "
+        "WHERE scope >= ? AND scope < ? AND state IN (?, ?) AND n > 0 ORDER BY scope LIMIT ?",
+        (*reach, FAILED, KEPT, 2 * (_CANDIDATE_SCOPES + len(scopes))),
+    ):
+        if scope in scopes:
+            continue
+        if scope not in found and len(found) >= _CANDIDATE_SCOPES:
+            break
+        states = found.setdefault(scope, {})
+        states[state] = states.get(state, 0) + n
+    return found
+
+
 def caller_saves(vault_root: Path, principal: RequestPrincipal) -> dict[str, Any]:
     """The caller's waiting saves and its failed-save split (`failed_saves`), read as its queued-write list reads.
 
@@ -6189,6 +6229,7 @@ def caller_saves(vault_root: Path, principal: RequestPrincipal) -> dict[str, Any
         own = None
     if own is None:
         return {"state": "withheld"}
+    reach = _registration_reach(principal, _stored_details_admitted(vault_root, principal, record=False))
     try:
         with _receipt_list_reader(vault_root, principal, counts=True) as conn:
             if not write_intake_access.indexed(conn):
@@ -6198,9 +6239,13 @@ def caller_saves(vault_root: Path, principal: RequestPrincipal) -> dict[str, Any
                 return {"state": "unknown"}
             counts = _counts(conn, scopes)
             split = failed_saves(conn, own, time.time() - GRACE_SECONDS)
-        if split.older and _registration_reach(principal, _stored_details_admitted(vault_root, principal, record=False)):
-            # The list shows this caller its registration's failed saves, so none of its own is left out of it.
-            split = replace(split, listed=split.own, older=0)
+            held = _registration_counts(conn, reach, scopes or ())
+        if reach is not None:
+            # The list shows this caller its registration's failed saves: its own under an older access identifier,
+            # and the ones that its other sign-ins sent.
+            shown = sum(n for states in held.values() for n in states.values())
+            split = replace(split, listed=split.own, older=0,
+                            others_listed=min(split.others, max(0, shown - split.older - split.unmatched)))
     except FileNotFoundError:
         counts, split = {}, FailedSaves(0, 0, 0, 0, True, ())
     except (_ScopedRetryUnavailable, _ReceiptUnavailable):
