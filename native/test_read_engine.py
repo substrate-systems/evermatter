@@ -108,11 +108,13 @@ def runtime_dir():
 
 @pytest.fixture
 def engine(runtime_dir, release):
-    """One engine process started the way the supervisor starts it."""
+    """One engine process started the way the supervisor starts it. While the file ``looks`` beside its socket holds a
+    number, the time of a request ends after that many looks at the clock (`store.rs`, debug builds)."""
     socket_path = runtime_dir / read_engine_client.SOCKET_NAME
     process = subprocess.Popen(
         [read_engine_client.engine_binary(release), "--socket", socket_path, "--memory-grant-bytes", "1", "--watch-stdin"],
         stdin=subprocess.PIPE,
+        env={**os.environ, "EVERMATTER_READ_ENGINE_LOOKS": str(socket_path.with_name("looks"))},
     )
     deadline = time.monotonic() + HANG_SECONDS
     while not socket_path.exists():

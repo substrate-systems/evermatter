@@ -207,14 +207,28 @@ def test_a_page_read_through_the_door_is_the_workers_reply(service):
     assert "record was not kept" not in (service.root / "logs/exomem.log").read_text(encoding="utf-8")
 
 
+def test_a_whole_file_that_holds_a_secret_is_refused_as_the_worker_refuses_it(service):
+    """Catches a door that hands out a masked copy as the whole file, or the secret itself."""
+    service.running()
+    masked = created(service, "Kiosk token", f"Authorization: Bearer {SECRET}")["path"]
+    whole = lambda page: lambda: service.post_mcp(  # noqa: E731
+        "read_page", {"page": page, "options": {"include_raw": True}}, service.owner)
+    replies = same_from_both(service, {
+        "a whole file": ("served", whole(service.page["path"])),
+        "a whole file with a secret": ("scrubbed", whole(masked)),
+    })
+    assert "SECRET_BLOCKED" in replies["a whole file with a secret"][2] and SECRET not in str(replies)
+
+
 def test_a_caller_who_is_not_the_owner_gets_the_workers_answer(service):
-    """Catches a door that treats every signed-in caller as the owner."""
+    """Catches a door that treats every signed-in caller as the owner, or does so once the whole file is asked for."""
     service.running(**ON)
     remote = service.token(local=False)
-    reply, way = in_time(
-        service, lambda: service.mcp("read_page", {"page": service.page["path"]}, remote, local=False))
-    assert way == "not_owner"
-    assert reply["body"] == service.page["body"]
+    for more in ({}, {"options": {"include_raw": True}}):
+        reply, way = in_time(
+            service, lambda more=more: service.mcp("read_page", {"page": service.page["path"], **more}, remote, local=False))
+        assert way == "not_owner"
+        assert reply["body"] == service.page["body"] and ("content" in reply) == bool(more)
 
 
 def test_a_change_of_policy_or_session_holds_from_the_next_call(service):

@@ -114,6 +114,15 @@ struct Parser<'a> {
     live: &'a dyn Fn() -> bool,
 }
 
+/// What ends a line for libyaml beside a line feed.
+const LINE_ENDS: [char; 4] = ['\r', '\u{85}', '\u{2028}', '\u{2029}'];
+
+/// The lines of a header for a reader of single keys. None where another character ends a line: such a reader would
+/// take the key after it for a part of the line before, which can be a comment.
+pub fn lines(header: &str) -> Option<std::str::Lines<'_>> {
+    (!header.contains(LINE_ENDS)).then(|| header.lines())
+}
+
 /// Load `text` as one block mapping.
 pub fn parse(text: &str, mode: Mode) -> Parsed<Y> {
     parse_while(text, mode, &|| true)
@@ -123,8 +132,7 @@ pub fn parse(text: &str, mode: Mode) -> Parsed<Y> {
 pub fn parse_while(text: &str, mode: Mode, live: &dyn Fn() -> bool) -> Parsed<Y> {
     let mut lines = Vec::new();
     for raw in text.split('\n') {
-        // libyaml ends a line at each of the last four.
-        if raw.contains(['\t', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+        if raw.contains('\t') || raw.contains(LINE_ENDS) {
             return Err(Outside("tab or unusual line end"));
         }
         if raw.starts_with("---") || raw.starts_with("...") || raw.starts_with('%') {
@@ -1023,11 +1031,10 @@ fn timestamp(text: &str) -> Option<Parsed<String>> {
 }
 
 fn date(year: u32, month: u32, day: u32) -> Parsed<()> {
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
+        2 if crate::calendar::leap(year.into()) => 29,
         2 => 28,
         _ => return Err(Outside("date")),
     };
