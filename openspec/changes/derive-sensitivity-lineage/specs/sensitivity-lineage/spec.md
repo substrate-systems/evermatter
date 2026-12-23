@@ -135,9 +135,9 @@ When a stored item that holds a class is removed, the store SHALL keep its class
 - **THEN** the note keeps the unknown marker after the recheck and stays withheld from filtering callers under a class policy
 - **AND** this holds when other saves still wait for indexing at the delete
 
-### Requirement: A new naming rule adds names to removed items
+### Requirement: A new naming rule adds names to every item
 
-A change of the naming rule SHALL add the trailing paths of each path that a removed item left, and of each path in a pending removal, and SHALL remove no name. It SHALL cut no title, except in a vault whose managed root is the vault root, where a retired name that holds a slash does not show whether it is a path.
+A change of the naming rule SHALL give each stored item, retired name and pending removal the trailing paths of each path that it has or had. It SHALL remove no name, derive no item, and leave an item that is not proven unproven. It SHALL cut no title, except in a vault whose managed root is the vault root, where a name with a slash does not show whether it is a path.
 
 #### Scenario: An existing store holds a removed page when the naming rule changes
 
@@ -145,6 +145,30 @@ A change of the naming rule SHALL add the trailing paths of each path that a rem
 - **THEN** a note that cites `[[Autumn/visit]]` holds the label's class once lineage is settled
 - **AND** a note that cites `[[ip]]` gains no class from the removed page titled `TCP/IP`
 - **AND** every retired name that the store held before stays
+
+#### Scenario: A stored page left its path before the naming rule changed
+
+- **WHEN** a labelled page at `Clinic/Autumn/visit.md` went to the trash, or was moved or renamed outside the store, and a release that adds trailing paths then opens the store
+- **THEN** a note that cites `[[Autumn/visit]]` holds the label's class once lineage is settled
+- **AND** the same holds when the page leaves while the release adds the names
+
+#### Scenario: A page keeps failing to index when the naming rule changes
+
+- **GIVEN** a page whose last save cites a labelled page and cannot be indexed, and a note that cites that page
+- **WHEN** a release that adds trailing paths opens the store and names every item
+- **THEN** both are withheld from a caller from whom the class is withheld, and filtering reads no longer refuse
+- **AND** the note stays withheld after the failing page is removed
+
+#### Scenario: The store does not own a labelled Markdown file
+
+- **WHEN** a labelled Markdown file outside the store's own pages is at `Reference/Harbour/Tides/log.md`, and a release that adds trailing paths opens the store
+- **THEN** a note that cites `[[Tides/log]]` holds the label's class once lineage is settled
+
+#### Scenario: An older release gave a full path too short a key
+
+- **GIVEN** a note that cites `[[Knowledge Base/Notes/index]]`, an open page at that path, and a labelled page at `Knowledge Base/Projects/X/Notes/index.md`
+- **WHEN** a release that adds trailing paths opens the store
+- **THEN** the note can hold the label's class until it is next derived, and not after that
 
 ### Requirement: A pending removal resolves once what its claims name is final
 
@@ -359,27 +383,27 @@ Under a class policy, a filtering read SHALL refuse with the retry outcome and s
 
 ### Requirement: A store proves that its lineage follows the release's naming rule
 
-A store without the naming proof SHALL derive all its lineage again, and SHALL NOT wait for a queued or held overlay file when only the naming rule changed. When a release with another naming rule derives an item, or keeps the names of a removed one, the store SHALL lose the proof in the same transaction. This SHALL hold for a release that does not know the proof. A change of the claim rules SHALL make the store derive every page again.
+A store without the naming proof SHALL name every item again in bounded transactions, and SHALL go on where it stopped. It SHALL NOT wait for an overlay file when only the naming rule changed. When a release with another naming rule derives an item, or keeps the names of a removed one, the store SHALL lose the proof in the same transaction, also when that release does not know the proof. A change of the claim rules SHALL make the store derive every page again.
 
 #### Scenario: A release changes only the naming rule
 
 - **WHEN** a release that changes only the naming rule opens an existing store
-- **THEN** each filtering read under a class policy refuses with the retry outcome until every page is derived, and the owner reads as before
-- **AND** the store starts no registry pass for the change, and derives its lineage once
+- **THEN** each filtering read under a class policy refuses with the retry outcome until every item has its names, and the owner reads as before
+- **AND** the store starts no registry pass for the change, and names its items once
 
-#### Scenario: An earlier release ends the pass that a newer release began
+#### Scenario: An earlier release writes in the middle of the pass
 
-- **GIVEN** a release that adds trailing paths stopped in the middle of its lineage pass
-- **WHEN** an earlier release derives the rest by its own names, and the newer release opens the store again
-- **THEN** each filtering read under a class policy refuses with the retry outcome until every page is derived again
+- **GIVEN** a release that adds trailing paths stopped in the middle of its naming pass
+- **WHEN** an earlier release saves a labelled page by its own names, and the newer release opens the store again
+- **THEN** the pass starts again, and each filtering read under a class policy refuses with the retry outcome until it ends
 - **AND** after that a page that cites a labelled page, an embedded file or a removed labelled page by a trailing path holds the class
 
 #### Scenario: An earlier release writes lineage after a finished pass
 
-- **GIVEN** a release that adds trailing paths ended its lineage pass
+- **GIVEN** a release that adds trailing paths ended its naming pass
 - **AND** an earlier release then saved a labelled page that embeds `![[Scans/chart.png]]`, and removed another labelled page and a file that a labelled page embeds by its full path
 - **WHEN** the newer release opens the store again
-- **THEN** each filtering read under a class policy refuses with the retry outcome until every page is derived again
+- **THEN** each filtering read under a class policy refuses with the retry outcome until every item has its names again
 - **AND** after that a page that cites any of these pages or files by a trailing path holds the class
 
 #### Scenario: An earlier release removes a page before it derives the page
@@ -390,7 +414,7 @@ A store without the naming proof SHALL derive all its lineage again, and SHALL N
 #### Scenario: The current release writes lineage
 
 - **WHEN** the release that proved the naming rule saves, moves or removes an item, or the owner assesses a retired name
-- **THEN** the store keeps the proof and starts no lineage pass for the write
+- **THEN** the store keeps the proof and starts no naming pass for the write
 
 ### Requirement: A read that shows an earlier version of a row decides on its history classes
 
