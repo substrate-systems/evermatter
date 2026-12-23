@@ -13981,6 +13981,9 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
 
     if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
         return arguments  # a kept save is on no review queue; the leaf takes its decision itself
+    if review_ids_module.is_item_ref(item_id):
+        # A ref states no version, so the leaf decides the item that the review surface lists.
+        return {**arguments, "item_id": None, "ref": item_id}
     if context_refs.parse_ref(item_id, attention_module.HOLD_REVIEW_NAMESPACE) is not None:
         # A hold can be on a later page. The keyed triage path rechecks both the reference and its signal.
         ref, sep, version = item_id.rpartition("#")

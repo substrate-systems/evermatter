@@ -6,8 +6,9 @@ still holds the ref and the fingerprint supplies the guards the decision needs, 
 refused with the current one. A stored due entry binds its own id (`bind_decision`); the review
 queues are read for any other id (`bind`).
 
-A reply hands out the `ref` beside the id, so a decision takes either. A ref names no version: it
-stands for the item as it is now.
+A reply hands out the `ref` beside the id, so a decision takes either. A ref names no version. The
+ref of a page's item (`is_item_ref`) is not bound here: the decision takes the item that the review
+surface lists, with every signal of its page. Any other ref binds to its item as it is now (`bind`).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from . import attention, context_refs, page_ids, relation_queue
+from . import attention, context_refs, page_ids, relation_queue, review_state
 from .cli_ops import OpError
 from .public_tools import REVIEW_QUEUES
 
@@ -47,11 +48,10 @@ def _is_ref(item: str) -> bool:
     return context_refs.parse_ref(item) is not None
 
 
-def _names(item: str, ref: str, fingerprint: str) -> bool:
-    """Whether `item` stands for this version: a ref for any version of its item, an id for its own."""
-    if _is_ref(item):
-        return context_refs.stored(item) == context_refs.stored(ref)
-    return page_ids.part_id(ref, fingerprint) == item
+def is_item_ref(item: str) -> bool:
+    """Whether `item` is the ref of a page's review item, which several signals of the page can share."""
+    rest = context_refs.parse_ref(item, review_state.REVIEW_NAMESPACE)
+    return rest is not None and "/" not in rest  # a further path segment names another kind of item
 
 
 def mark_items(result: Any) -> Any:
@@ -125,7 +125,8 @@ def bind(
         if not held:
             continue
         current = held[0]
-        if item_id(current) != item and not _names(item, str(current["ref"]), str(current["fingerprint"])):
+        same_ref = _is_ref(item) and context_refs.stored(item) == context_refs.stored(str(current["ref"]))
+        if item_id(current) != item and not same_ref:
             raise OpError(
                 "STALE_ITEM",
                 f"review item {item} is stale; it now has id {item_id(current)}. "
@@ -156,6 +157,6 @@ def bind_decision(
     that is not a stored entry's exact id binds from the queues as before.
     """
     for ref, fingerprint in stored:
-        if _names(item, ref, fingerprint):
+        if page_ids.part_id(ref, fingerprint) == item:
             return {"ref": ref, "expected_fingerprint": fingerprint}
     return bind(read, item=item)
