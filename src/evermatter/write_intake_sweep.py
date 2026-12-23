@@ -71,6 +71,8 @@ def _sweep(vault_root: Path, manager: Any, limit: int) -> int:
     # A redeem whose process died ends on its own row, by its phase and its claim.
     claims = _sweep_claims(root, manager, limit)
     ended = write_intake_redeem.sweep_dead(root, manager, limit)
+    # A kept save that was sent again and landed, where the landing could not close its row.
+    ended += write_intake_kept.settle_landed(root, manager.idempotency)
     # An unknown queued save whose claim settled ends as its replay would have; earlier-release rows get classified.
     ended += write_intake_unknown.sweep_claims(root)
     ended += write_intake_unknown.sweep_unclassified(root)

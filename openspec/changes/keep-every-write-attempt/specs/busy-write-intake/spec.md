@@ -276,6 +276,31 @@ A covered save that commits SHALL close a `kept` row of its own caller scope wit
 - **AND** a later `edit_record` to the same row with other arguments commits
 - **THEN** the row is superseded and keeps its arguments
 
+### Requirement: A landing that could not close its kept row closes it later
+
+A `kept` row SHALL record the claim that the same call takes when it is sent again. Where a landing could not close the row, the sweep SHALL close it as applied by the completed claim of that call, when that claim completed after the row's last refusal and shows a whole write. No other evidence SHALL close the row this way: a call that takes no claim, another caller's identical call and an earlier landing leave it open.
+
+#### Scenario: The sweep closes the row of a save that landed
+
+- **WHEN** a kept save is sent again and commits, and the write that settles its row runs out of its bound
+- **THEN** the save's reply still says that it is saved
+- **AND** the next sweep closes the row as applied, and later replies name no unsettled save for it
+
+#### Scenario: A later refusal of the same call stays open
+
+- **WHEN** a save landed, and the same call is sent again later and refused
+- **THEN** the earlier landing does not close the row of the later refusal
+
+### Requirement: A redeem of a save that landed writes nothing
+
+A redeem SHALL read the claim that its `kept` row records before it sends. It SHALL write nothing when the call has landed, and SHALL answer a retryable busy refusal when it cannot read the claim.
+
+#### Scenario: A redeem before the sweep writes nothing
+
+- **WHEN** a kept save has landed, and the agent redeems its row before a sweep has closed it
+- **THEN** the reply says that the save was applied earlier and that nothing was written now
+- **AND** the row closes as applied
+
 ### Requirement: A save answers busy at once when waiting cannot help
 
 Each client login SHALL hold at most 2 parked-writer slots, configurable, and the process at most half its tool worker pool. A covered save SHALL answer busy at once, without waiting, when the share for its login or the process cap is full, or when the boundary has been held longer than W. It SHALL keep its input and queue nothing. The absorb SHALL hold a tool worker for at most W.

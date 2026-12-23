@@ -493,22 +493,30 @@ def _take(
                     "Send the save again once with its full arguments.",
                     details={"committed": False, "ref": ref},
                 )
-            conn.execute(
-                "UPDATE intake SET state = ?, redeem_key = ?, owner_attempt = ?, owner_phase = ?, "
-                "updated_at = ? WHERE id = ? AND state = ?",
-                (
-                    write_intake_kept.REDEEMING,
-                    claim,
-                    owner,
-                    BEFORE_CLAIM,
-                    time.time(),
-                    intake_id,
-                    row["state"],
-                ),
-            )
-            return _Taken(row)
+            try:
+                # The same call may have landed since, and its landing could not close the row.
+                landed = write_intake_kept.close_if_landed(conn, intake_id, writer_lease.get_manager().idempotency)
+            except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:
+                raise _busy("Not sent: Evermatter could not check whether this save landed already.") from error
+            if landed is None:
+                conn.execute(
+                    "UPDATE intake SET state = ?, redeem_key = ?, owner_attempt = ?, owner_phase = ?, "
+                    "updated_at = ? WHERE id = ? AND state = ?",
+                    (
+                        write_intake_kept.REDEEMING,
+                        claim,
+                        owner,
+                        BEFORE_CLAIM,
+                        time.time(),
+                        intake_id,
+                        row["state"],
+                    ),
+                )
+                return _Taken(row)
     except FileNotFoundError:
         raise write_intake.reference_unavailable(started_at, lookup=False) from None
+    write_intake_pins.release(vault_root, landed)
+    return _applied(ref, None, claim)
 
 
 def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None) -> dict[str, Any]:

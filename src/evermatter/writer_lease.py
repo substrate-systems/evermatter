@@ -328,6 +328,8 @@ def _unapplied_of(result: Any) -> dict[str, Any] | None:
 class _ResendCommit:
     # A store thread gets a copy of the request context. Both threads share this evidence.
     complete: bool = False
+    #: The claim that this call took, or would have taken (`_claim_name`), once the dispatcher has derived it.
+    claim: str | None = None
     #: The title of a save whose earlier attempt may have added this call's content already ("" names its target):
     #: the committed reply tells the agent once (OpenSpec settle-unknown-save-outcomes, decision 6).
     second_copy: str | None = None
@@ -4278,13 +4280,38 @@ class IdempotencyStore:
         )
         if row is None or row[0] != origin.digest:
             return None
+        completed = self._complete_result(row[2])
+        return None if completed is None else project_terminal(completed)
+
+    def landed(self, claims: Sequence[str]) -> dict[str, float]:
+        """When each of `claims` (`_claim_name`) that has landed whole did so; the others are left out.
+
+        A claim that is retained past its retry window still proves its landing: nothing runs again on this answer.
+        Raises where the claims cannot be read, as `_foreground_rows` says.
+        """
+        wanted = {key: (claim, digest) for claim in claims for digest, _, key in (claim.partition(":"),)}
+        if not wanted or not self.path.exists():
+            return {}
+        rows = self._foreground_rows(
+            "SELECT key, digest, result, updated_at FROM mutations WHERE state = 'completed' "
+            "AND key IN (SELECT value FROM json_each(?))", (json.dumps(list(wanted)),),
+            subject="the landed saves",
+        )
+        return {
+            wanted[key][0]: landed_at for key, digest, result, landed_at in rows
+            if digest == wanted[key][1] and self._complete_result(result) is not None
+        }
+
+    @staticmethod
+    def _complete_result(payload: bytes) -> Any | None:
+        """The stored result of a completed claim that wrote its whole save, else None."""
         try:
-            completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
+            completed = pickle.loads(payload)  # noqa: S301 - trusted runtime state
         except Exception:  # noqa: BLE001 - an unreadable result proves nothing here
             return None
         if completed == _OUTCOME_UNKNOWN_TERMINAL or _write_effect(completed) is not WriteEffect.COMPLETE:
             return None
-        return project_terminal(completed)
+        return completed
 
     def holds_refusal(self, scope: str, receipt: str, generation: int) -> bool:
         """Whether a queued save's attempt under this replay identity left a retained refusal.
@@ -4324,7 +4351,14 @@ class IdempotencyStore:
     def _foreground_row(
         self, sql: str, parameters: tuple[Any, ...], *, subject: str, deadline: float | None = None,
     ) -> tuple[Any, ...] | None:
-        """One row read without the writer and within the foreground claim allowance.
+        """The first row of `_foreground_rows`, or None."""
+        rows = self._foreground_rows(sql, parameters, subject=subject, deadline=deadline)
+        return rows[0] if rows else None
+
+    def _foreground_rows(
+        self, sql: str, parameters: tuple[Any, ...], *, subject: str, deadline: float | None = None,
+    ) -> list[tuple[Any, ...]]:
+        """The rows of a read without the writer and within the foreground claim allowance.
 
         TimeoutError means the allowance ran out; any other error means the read itself failed.
         """
@@ -4336,7 +4370,7 @@ class IdempotencyStore:
         try:
             with self._connect(timeout=deadline - now, read_only=True) as conn:
                 conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
-                row = conn.execute(sql, parameters).fetchone()
+                rows = conn.execute(sql, parameters).fetchall()
         except sqlite3.OperationalError as error:
             if time.monotonic() < deadline:
                 raise
@@ -4344,7 +4378,7 @@ class IdempotencyStore:
             raise TimeoutError(f"{subject} could not be checked in time") from error
         if time.monotonic() >= deadline:
             raise TimeoutError(f"{subject} could not be checked in time")
-        return row
+        return rows
 
     def _validate_existing_runtime_paths(self) -> None:
         """Reject attacker-controlled SQLite/pickle paths before opening them."""
@@ -6304,6 +6338,11 @@ class ReplayOrigin:
     expires_after: float
 
 
+def _claim_name(digest: str, key: str | None) -> str | None:
+    """The claim that a landing of this very call completes, as `IdempotencyStore.landed` reads it."""
+    return None if key is None else f"{digest}:{key}"
+
+
 def replay_origin(
     command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
 ) -> ReplayOrigin | None:
@@ -6333,6 +6372,21 @@ def replay_origin(
     if key is None or expires_after is None:
         return None
     return ReplayOrigin(hashlib.sha256(f"{key}\0{digest}".encode()).hexdigest(), key, digest, float(expires_after))
+
+
+def _resend_claim(
+    proof: _ResendCommit, command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any],
+) -> str | None:
+    """The claim that a refused call takes when it is sent again: its own, or the same derived from what it sent
+    where the refusal came before the dispatcher derived one."""
+    if proof.claim is not None:
+        return proof.claim
+    if command.name == "edit_memory":
+        from .edit_operations import normalize_edit_surface_arguments
+
+        kwargs = normalize_edit_surface_arguments(dict(kwargs))
+    origin = replay_origin(command, injected, kwargs)
+    return None if origin is None else _claim_name(origin.digest, origin.key)
 
 
 def explicit_claim_key(
@@ -7965,6 +8019,9 @@ class LeaseManager:
                 digest = intake_replay.claim.replay_digest or digest
             elif key is not None and intake_replay is not None and intake_replay.commit_reached:
                 key = _existing_intake_claim(self.idempotency, key)
+        own_call = _RESEND_COMMIT.get()
+        if own_call is not None and own_call.claim is None:
+            own_call.claim = _claim_name(digest, key)
         # The receipt hooks below are reached only through the idempotent
         # state-machine path; unkeyed writes bypass `IdempotencyStore.run`'s
         # durable receipt protocol.
@@ -8056,6 +8113,8 @@ class LeaseManager:
             from . import write_intake_kept
 
             kept_capture = write_intake_kept.capture(receipt_vault_root, command, received_kwargs)
+            if kept_capture is not None:
+                kept_capture = replace(kept_capture, resend_claim=_claim_name(digest, key))
         if store_attempt is not None and kept_capture is not None:
             store_attempt.kept = (receipt_vault_root, kept_capture)
         claim_input = None
@@ -11086,7 +11145,8 @@ def _busy_write_intake(
                 if not injected:
                     raise
                 answer = write_intake_kept.keep_exit(
-                    injected[0], command, _leaf_arguments(kwargs), error
+                    injected[0], command, _leaf_arguments(kwargs), error,
+                    resend=partial(_resend_claim, proof, command, injected, kwargs),
                 )
                 if answer is error:
                     raise

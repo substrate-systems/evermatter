@@ -450,6 +450,8 @@ The cost on Cloud: until the switch is on, a stranded scope's rows never close. 
 
 **An identical resend settles its row.** A successful covered save first looks up a `kept` row of its own scope with the same command and argument digest, the key of decision 3, with one point lookup on that index. A match closes as applied and clears its arguments, because the row held exactly the content that this save wrote. This covers the agent that resends a busy save as the retry says. The target lookup below covers a save that carries other content to the same target.
 
+**A landing that missed its row closes it later.** The settlement has the bound of a kept write, and it ends with the process. A landing that ran past the bound left its row open for good: each later reply named a failed save that is saved, and a redeem wrote it a second time. So the row records the claim that the same call takes when it is sent again (`resend_claim`: the claim's digest and key). The sweep of decision 9 reads the completed claims of the open rows and closes each row whose call landed after its last refusal. A redeem reads the same claim in the transaction that takes the row, and refuses for a retry when it cannot read it. The claim lasts for its retry window, 600 s for an MCP call, and the sweep runs every 30 s, so a missed settlement gets many tries. A row stays open where this proof is missing: a call that takes no claim, or a serving process that is down for the whole window. A supersession by target that ran past the bound is not repeated either: its row stays open with the wording below.
+
 A successful covered save computes its target key:
 
 - for Records, from the result's `collection_id` and `item_key` (`records.py:847-849`);
