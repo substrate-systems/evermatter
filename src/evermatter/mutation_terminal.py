@@ -772,6 +772,22 @@ def input_not_recorded(result: Any) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def says_what_it_left_out(result: Mapping[str, Any]) -> bool:
+    """Whether the kept answer of a save that can find an earlier copy shows what `input_not_recorded` would name.
+
+    A shortened outcome drops those names, and an answer that gives only its receipt never had them. Each still
+    counts where it shows that the save wrote everything new.
+    """
+    files = result.get("files")
+    if isinstance(files, (list, tuple)):
+        return not result.get("details_omitted") or not any(
+            isinstance(row, Mapping) and (row.get("state") == "already_stored" or row.get("outcome") == "replayed")
+            for row in files)
+    if matched_earlier_capture(result) or result.get("state") == "already_stored":
+        return "fields_not_applied" in result
+    return result.get("mutated") is True and result.get("reply_recorded") is not False
+
+
 def _not_recorded_step(leaf_result: Any) -> str | None:
     """What a save left out because an earlier copy answered it, and how to keep that."""
     names = input_not_recorded(leaf_result)

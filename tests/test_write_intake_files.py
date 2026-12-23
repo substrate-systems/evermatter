@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import sqlite3
+import threading
 import time
 import zipfile
 from collections.abc import Iterator
@@ -17,7 +18,13 @@ from pathlib import Path
 
 import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
-from test_write_intake import _Hold, _send
+from test_write_intake import (
+    _fetch_figures,
+    _Hold,
+    _remote_owner,
+    _send,
+    _wait_for_state,
+)
 from test_write_intake import (
     _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
 )
@@ -30,6 +37,7 @@ from evermatter import (
     agent_refusal,
     cli_ops,
     client_artifacts,
+    commands,
     evidence_reuse,
     held_uploads,
     local_ingress,
@@ -42,7 +50,7 @@ from evermatter import (
     write_intake_sweep,
 )
 from evermatter.cli_ops import OpError
-from evermatter.governance.principal import local_owner_principal
+from evermatter.governance.principal import library_scope, local_owner_principal
 
 #: A file's bytes; the store keeps any content type.
 _PHOTO = b"\x89PNG\r\n\x1a\n" + b"appointment card" * 64
@@ -654,6 +662,69 @@ def test_a_kept_hand_over_that_its_adoption_key_finds_closes_only_with_its_words
     assert len(_pinned_files(vault)) == (1 if state == "kept" else 0)
 
 
+_FIGURES = {"title": "Tide note", "source_type": "research-report",
+            "files": [{"download_url": "https://files.example/a", "file_id": "file-a"}]}
+_TIDES = {"title": "Tide note", "source_type": "app-note", "content": "High water at the pier is at noon.\n"}
+
+
+@pytest.mark.usefixtures("duplicate_index", "ready_intake")
+@pytest.mark.parametrize(("call", "earlier", "answer", "closes"), [
+    pytest.param(_FIGURES, "keep it", "whole", True, id="file-whole-answer"),
+    pytest.param(_FIGURES, "another reason", "whole", False, id="file-names-its-reason"),
+    pytest.param(_FIGURES, "another reason", "shortened", False, id="file-shortened"),
+    pytest.param(_FIGURES, "another reason", "from-the-index", False, id="file-from-the-index"),
+    pytest.param(_FIGURES, None, "shortened", True, id="new-file-shortened"),
+    pytest.param(_TIDES, None, "shortened", True, id="new-text-shortened"),
+    pytest.param(_TIDES, "keep it", "whole", True, id="text-whole-answer"),
+    pytest.param(_TIDES, "another reason", "shortened", False, id="text-shortened"),
+    pytest.param(_TIDES, "another reason", "from-the-index", False, id="text-from-the-index"),
+])
+def test_a_queued_answer_that_cannot_name_what_was_left_out_keeps_the_row_of_the_same_save(
+    vault: Path, source_schema, tmp_path: Path, managers, monkeypatch, call: dict, earlier: str | None, answer: str,
+    closes: bool,
+) -> None:
+    """Defect: the short answer of a queued save named nothing as left out, so it closed the row of the same save."""
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setattr(write_intake, "_ATTACHMENT_RECEIPT_SQL_SECONDS", 5.0)
+    monkeypatch.setattr(write_intake, "_ATTACHMENT_PREPARATION_SQL_SECONDS", 5.0)
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    _fetch_figures(monkeypatch, tmp_path)
+    # Hold the drainer until the earlier copy is stored: a text that is there already never meets a busy writer.
+    allow_apply, real_claim = threading.Event(), write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: real_claim(root) if allow_apply.is_set() else 0.05)
+    if answer == "shortened":
+        monkeypatch.setattr(write_intake, "_OUTCOME_LIMIT_BYTES", 64)
+
+    def send() -> dict:
+        return _send(_command("capture_source"), vault, {**call, "why_captured": "keep it"},
+                     principal=caller, scope=retry, injected=(source_schema,))
+
+    with _Hold(managers[1], vault), pytest.raises(OpError) as busy:
+        send()
+    ref = busy.value.kept["ref"]
+    write_intake.start(vault)
+    try:
+        with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+            with _Hold(managers[1], vault):
+                queued = send()["queued_write"]["ref"]
+            if earlier is not None:
+                with library_scope():
+                    commands.op_capture_source(vault, source_schema, **call, why_captured=earlier)
+            allow_apply.set()
+            _wait_for_state(vault, queued, "applied")
+            # The queued save itself closes the row where it saved everything as new.
+            assert closes or _open(vault, ref)
+            if answer == "from-the-index":
+                monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *_args, **_kwargs: False)
+
+            reply = send()
+    finally:
+        write_intake.stop(vault)
+
+    assert reply["queued_write"] == {"ref": queued, "state": "applied", "status": "committed"}, reply
+    assert _open(vault, ref) is not closes, reply
+
+
 @pytest.mark.parametrize("cards", ["save_source"], indirect=True)
 @pytest.mark.parametrize("text", ["Card text.", None], ids=["with-a-text", "whole"])
 def test_a_kept_import_closes_only_when_its_page_holds_the_text(
@@ -695,6 +766,20 @@ def test_a_source_file_saved_again_names_each_field_that_its_page_does_not_hold(
     assert fields == ["title", "source_kind", "url", "tags", "why_captured", "projects", "sensitivity",
                       "document_form", "link"]
     assert all(field in reply["next_action"] for field in fields)
+
+
+@pytest.mark.usefixtures("duplicate_index")
+def test_a_text_saved_again_compares_its_link_as_the_page_holds_it(vault: Path, source_schema) -> None:
+    """Defect: a link sent with outer spaces was reported as not saved, although the page holds it as it was sent."""
+    sent = {"title": "Tide note", "source_type": "app-note", "content": "High water at the pier is at noon.\n",
+            "url": " https://example.com/tide "}
+    with library_scope():
+        commands.op_capture_source(vault, source_schema, **sent)
+        again = commands.op_capture_source(vault, source_schema, **sent)
+        other = commands.op_capture_source(vault, source_schema, **{**sent, "url": "https://example.com/pier"})
+
+    assert again["capture_outcome"] == "reused" and again["fields_not_applied"] == []
+    assert [row["field"] for row in other["fields_not_applied"]] == ["url"]
 
 
 @pytest.mark.parametrize("cards", ["save_evidence"], indirect=True)

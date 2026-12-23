@@ -87,6 +87,7 @@ from .mutation_terminal import (
     project_terminal,
     replayed_terminal,
     reused_capture_terminal,
+    says_what_it_left_out,
     settled_media_terminal,
     split_response_detail,
     unapplied_projection,
@@ -11261,6 +11262,7 @@ def _busy_write_intake(
         The reply tells the agent once when an earlier attempt of the same save may have added its content already.
         """
         from . import write_intake, write_intake_kept
+        from .commands import save_custody
 
         queued = result.get("queued_write") if isinstance(result, Mapping) else None
         committed = proof.complete
@@ -11272,6 +11274,10 @@ def _busy_write_intake(
                 and unapplied_projection(result.get("unapplied")) is None
                 and not input_not_recorded(result)
             )
+            if committed and not says_what_it_left_out(result):
+                # A save that never answers from an earlier copy left nothing out.
+                custody = save_custody(command, _leaf_arguments(kwargs))
+                committed = custody is None or not custody.finds_copies
         if injected and (committed or proof.already_stored is not None):
             closed = write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
                                                      result if isinstance(result, Mapping) else None,
