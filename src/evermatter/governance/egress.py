@@ -7980,13 +7980,18 @@ def _without_places(value: Any, places: Sequence[str], gate: _ArtifactReferenceG
     return value
 
 
-def unseen_page_test(vault_root: Path) -> Callable[[str], bool] | None:
-    """Tells of the path of a page whether no file answers it which this caller may see, or None for a caller who may
-    see every page. A withheld page and one that is gone read alike."""
-    gate = _view_gate(vault_root, principal=None, purpose=None) if caller_restricted(vault_root) else None
-    if gate is None or not gate.judges_view():
+def whole_page_test(vault_root: Path) -> Callable[[str], bool] | None:
+    """Whether this caller may read the page or the manifest at exactly this path whole, or None for a caller who may
+    see every page. Another page with the same name does not count. A path with no file is judged by its place."""
+    if not caller_restricted(vault_root):
         return None
-    return lambda path: gate.hides_whole_path(path, place=True)
+
+    def test(path: str) -> bool:
+        if (vault_root / path).is_file():
+            return path in full_release_among(vault_root, [path], require_unstripped=True)
+        return release_level_for_path_only(vault_root, path) >= LEVEL_FULL
+
+    return test
 
 
 def _with_plan_places_marked(

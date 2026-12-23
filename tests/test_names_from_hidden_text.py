@@ -380,6 +380,7 @@ def test_a_stored_plan_shows_a_restricted_caller_no_page_name_that_it_only_plans
         answers = {action: str(ask(action)) for action in ("preview", "status")}
     assert {action: "arbour" in answer for action, answer in answers.items()} == {"preview": False, "status": False}
     assert egress.UNAVAILABLE_REFERENCE in answers["preview"]
+    assert f"'note_type': '{note_type}'" in answers["preview"]  # The caller may read the place, so the step shows.
 
     # The plan is stale now: its blockers, and the refusal to apply it, tell about the same place.
     with library_scope():
@@ -426,33 +427,88 @@ def test_a_plan_that_replaces_a_page_the_caller_cannot_see_names_no_part_of_it(
             assert _apply(root_vault, plan)["phase"] == "completed"
 
 
-@pytest.mark.parametrize("held", ["withheld", "absent"])
+def _curate(root: Path, action: str, **sent: object) -> dict:
+    return writer_lease.invoke_command(MAINTAIN, root, mode="curation", curation_action=action, **sent)
+
+
+def _planned_edit(root: Path) -> tuple[str, dict]:
+    page = _write(root, "Zebra quorum lantern", note_type="insight")
+    return page, _curate(root, "propose", plan={"version": 1, "title": f"Correct {page}", "steps": [
+        {"step_id": "s1", "kind": "edit", "args": {"path": page, "why": "The order changed.", "operation": {
+            "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
+            "expected_hash": vault.content_hash((root / page).read_text(encoding="utf-8")),
+            "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}}}]})
+
+
+NAME = ("zebra", "quorum", "lantern")
+TEXT = ("runbook", "restart", "stop order", "order changed")
+
+
+@pytest.mark.parametrize("held", ["withheld", "absent", "namesake"])
 def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(root_vault: Path, held: str) -> None:
     """The writer's own refusal repeated the path of the page to edit, and only its last word became the marker. The
-    preview repeated that path in the plan's title, and the text that the plan holds of the page."""
+    preview repeated that path in the plan's title, and the text that the plan holds of the page. A visible page with
+    the same name in another folder made the step count as visible."""
     with library_scope():
-        page = _write(root_vault, "Zebra quorum lantern", note_type="insight")
-        plan = writer_lease.invoke_command(
-            MAINTAIN, root_vault, mode="curation", curation_action="propose",
-            plan={"version": 1, "title": f"Correct {page}", "steps": [{"step_id": "s1", "kind": "edit", "args": {
-                "path": page, "why": "The order changed.",
-                "operation": {
-                    "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
-                    "expected_hash": vault.content_hash((root_vault / page).read_text(encoding="utf-8")),
-                    "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}}}]})
-        if held == "absent":
+        page, plan = _planned_edit(root_vault)
+        if held != "withheld":
             (root_vault / page).unlink()
+        if held == "namesake":
+            (root_vault / "Archive" / page).parent.mkdir(parents=True)
+            (root_vault / "Archive" / page).write_text("---\ntitle: Another page\n---\n\nNothing.\n", encoding="utf-8")
     find.clear_cache()
     _withhold_from_external(root_vault, "Insights/**")
 
     with request_scope(RESTRICTED_WRITER):
-        shown = writer_lease.invoke_command(
-            MAINTAIN, root_vault, mode="curation", curation_action="preview", run_id=plan["run_id"])
+        shown = _curate(root_vault, "preview", run_id=plan["run_id"])
         with pytest.raises((OpError, ValueError)) as refused:
             _apply(root_vault, plan)
+    hidden = TEXT if held == "namesake" else NAME + TEXT
     for text in (str(shown), str(refused.value)):
-        assert not any(word in text.lower() for word in ("zebra", "quorum", "lantern", "runbook", "restart", "stop order"))
+        assert not any(word in text.lower() for word in hidden)
     assert [step["kind"] for step in shown["actions"]] == [step["kind"] for step in shown["binding_manifest"]] == ["edit"]
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_stored_step_on_a_page_the_caller_may_read_stays_whole(root_vault: Path, committed: bool) -> None:
+    with library_scope():
+        page, plan = _planned_edit(root_vault)
+        if committed:
+            _apply(root_vault, plan)
+    find.clear_cache()
+    _withhold_from_external(root_vault, HIDDEN)
+
+    with request_scope(RESTRICTED_WRITER):
+        (step,) = _curate(root_vault, "preview", run_id=plan["run_id"])["actions"]
+    assert (step["args"]["path"], step["args"]["operation"]["old_string"]) == (page, "restart order")
+
+
+def test_the_undo_of_a_link_correction_shows_no_line_of_a_page_the_caller_cannot_see(root_vault: Path) -> None:
+    """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back."""
+    with library_scope():
+        moved = _write(root_vault, "Quay runbook", note_type="insight")
+        with (root_vault / _write(root_vault, "Harbour budget", note_type="insight")).open("a", encoding="utf-8") as page:
+            page.write(f"\nThe zebra lantern costs more than [[{moved.removesuffix('.md')}]].\n")
+        plan = curation.propose(root_vault, {"version": 1, "title": "Rename", "steps": [
+            {"step_id": "move", "kind": "move", "args": {
+                "old_path": moved, "new_path": "Insights/Pier runbook.md"}},
+            {"step_id": "repoint", "kind": "repoint-links", "args": {}}]})
+        done = curation.apply(
+            root_vault, run_id=plan["run_id"], plan_id=plan["plan_id"], why="Approved.",
+            expected_plan_fingerprint=plan["plan_fingerprint"])
+        while done["phase"] == "executing":
+            done = curation.resume(root_vault, run_id=plan["run_id"], plan_id=plan["plan_id"])
+        whole = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
+    find.clear_cache()
+    _withhold_from_external(root_vault, HIDDEN)
+
+    # The dispatcher's own check leaves out most of it too, so ask the module that builds the answer.
+    with request_scope(RESTRICTED_WRITER):
+        undo = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
+    assert "zebra lantern" in str(whole["steps"])
+    assert "zebra lantern" not in str([undo["steps"], undo["binding_manifest"]])
+    assert [step["kind"] for step in undo["steps"]] == ["unrepoint-links", "unmove"]
+    assert undo["steps"][1] == whole["steps"][1]
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])

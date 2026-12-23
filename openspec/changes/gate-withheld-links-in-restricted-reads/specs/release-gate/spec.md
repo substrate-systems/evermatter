@@ -366,7 +366,7 @@ An operation that a restricted caller runs SHALL make no file name from a stored
 
 - **WHEN** a restricted caller applies or resumes a stored plan with a step on a page that is withheld from it, and the call is refused
 - **THEN** the refusal reads `[unavailable]` in place of the page's whole path
-- **AND** the preview of that plan shows only the id and the kind of that step
+- **AND** the preview of that plan, and the undo that the caller proposes for it, show only the id and the kind of that step, also when a visible page has the same name in another folder
 
 #### Scenario: A run that the owner began
 
