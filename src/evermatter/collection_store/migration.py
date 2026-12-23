@@ -972,11 +972,12 @@ def _withdraw_admission(manager):
     """
     runtime = manager._collection_store
     with manager._report_lock:
-        admitted, runtime._admitted_token = runtime._admitted_token, None
+        admitted = runtime._admitted_token
+        runtime.withdraw_admission()
 
     def readmit():
         with manager._report_lock:
-            runtime._admitted_token = admitted
+            runtime.readmit(admitted)
 
     return readmit
 

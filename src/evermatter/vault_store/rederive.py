@@ -463,13 +463,8 @@ def settle(
     with writer.handle.transaction() as tx:
         if registry.owner_schema_behind:
             _create_owner_objects(tx, root)
-        cursor = _cursor(tx)
-        # An overlay pass restarts when its target moves. An upgrade pins its initial target:
-        # otherwise each page commit would restart the walk before it could finish.
-        if cursor and (registry.state == mode.UNKNOWN or cursor["target"] == target):
-            target, found = cursor["target"], cursor["after"]
-        else:
-            cursor, found = None, ""
+        cursor = _resumed(tx, registry)
+        target, found = (cursor["target"], cursor["after"]) if cursor else (target, "")
         paths = [
             row[0]
             for row in tx.execute(
@@ -545,6 +540,27 @@ def settle(
     else:
         resident_catalogue.remember(root, after, delta.catalogue)
     return outcome
+
+
+def _resumed(conn: Connection, registry: Registry) -> dict | None:
+    """The cursor that the next batch goes on from, or None when the pass starts at the first page.
+
+    An overlay pass restarts when its target moves. An upgrade pins its initial target: otherwise each page commit
+    would restart the walk before it could finish.
+    """
+    cursor = _cursor(conn)
+    if cursor and (registry.state == mode.UNKNOWN or cursor["target"] == registry.target):
+        return cursor
+    return None
+
+
+def next_page(conn: Connection, root: Path) -> str | None:
+    """The page that the next batch starts with: after a batch of one page failed, the page that does not derive."""
+    cursor = _resumed(conn, _due(conn, root)[1])
+    row = conn.execute(
+        f"{_page_domain(conn, 'WHERE path > ?1')} ORDER BY path LIMIT 1", (cursor["after"] if cursor else "",)
+    ).fetchone()
+    return row[0] if row else None
 
 
 def _page_domain(conn: Connection, where: str = "") -> str:

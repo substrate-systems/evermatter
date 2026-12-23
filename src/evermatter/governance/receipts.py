@@ -34,6 +34,7 @@ from typing import Any
 from .. import (
     foreground_priority,
     held_fs,
+    kbdir,
     memory_refs,
     mutation_lock,
     request_budget,
@@ -54,7 +55,7 @@ from ..mutation_lock import (
 )
 from ..writer_lease import LeaseConfig
 from . import store
-from .policy import governance_root, is_conflict_copy
+from .policy import GOVERNANCE_DIRNAME, governance_root, is_conflict_copy
 
 log = logging.getLogger(__name__)
 
@@ -383,11 +384,20 @@ def _relative_locator(vault_root: Path, path: Path) -> str:
 
 
 def _resolve_locator(vault_root: Path, instance_id: str, locator: str) -> Path:
+    """The receipt file that ``locator`` names, in the folder that holds this instance now.
+
+    A relayout moves the receipt files and leaves the head alone, so the locator may still spell that
+    folder as the other layout does. The next durable append writes the current spelling.
+    """
     if not locator or Path(locator).is_absolute():
         raise ReceiptError("receipt locator must be vault-relative")
     root = Path(vault_root).resolve()
     instance_dir = _instance_dir(root, instance_id)
     target = root / locator
+    folder, _, name = locator.rpartition("/")
+    other = kbdir.Layout.NESTED if kbdir.bound().layout is kbdir.Layout.ROOT else kbdir.Layout.ROOT
+    if folder == kbdir.managed_join(f"{GOVERNANCE_DIRNAME}/events/{instance_id}", layout=other):
+        target = instance_dir / name
     if target.parent != instance_dir or not _valid_month_name(target.name):
         raise ReceiptError("receipt locator escaped its instance directory")
     return target
@@ -2408,9 +2418,12 @@ def begin_event(
 
 
 @contextmanager
-def exclusive_sequence(vault_root: Path):
-    """Keep one reentrant receipt lock around an offline multi-effect protocol."""
-    with _receipt_lock(vault_root):
+def exclusive_sequence(vault_root: Path, *, deadline: float | None = None):
+    """Keep one reentrant receipt lock around an offline multi-effect protocol, or around a process's end.
+
+    With ``deadline`` (``time.monotonic``) it raises ``ReceiptError`` when the lock is not free by then.
+    """
+    with _receipt_lock(vault_root, hold_deadline=deadline):
         yield
 
 
@@ -3042,6 +3055,42 @@ def reconcile(
         if issue["code"] == "unresolved_intent"
     ]
     return report
+
+
+def close_exit_gap(vault_root: Path) -> bool:
+    """Count the one disclosure that a killed process wrote but did not count. True when there was one.
+
+    An append writes its line and then the observed head. A process that is killed between the two leaves one line
+    past the head, and every later receipt is refused as stale. That line is a true record, because its release was
+    checked before it was written. Nothing else is repaired: a longer gap, another kind of event, a line that does not
+    follow the head, or a durable head that does not match stays refused until an operator reconciles.
+    """
+    with _receipt_lock(vault_root):
+        active = _active_sidecar_anchor(vault_root)
+        if active is None:
+            return False
+        instance_id, instance_dir, (durable_seq, durable_hash, observed_seq, observed_hash, locator, offset) = active
+        tail = _read_tail_record(instance_dir) if instance_dir.is_dir() else None
+        if (
+            tail is None
+            or (tail["seq"], tail["prev"]) != (observed_seq + 1, observed_hash)
+            or tail["durable"]
+            or tail["event_type"] not in ("disclosure", "credential_block")
+            or locator is None
+            or offset is None
+            or not _durable_locator_matches(vault_root, instance_id, durable_seq, durable_hash, locator, offset)
+        ):
+            return False
+        # An intent without a terminal belongs to the write that is under way, so no state settles it here.
+        def undecided(_intent: Mapping[str, Any]) -> object:
+            return object()
+
+        gap = {"kind": "anchor", "instance_id": instance_id, "durable_seq": durable_seq, "observed_seq": tail["seq"]}
+        if _reconcile_locked(vault_root, dry_run=True, state_resolver=undecided)["repairs"] != [gap]:
+            return False
+        _reconcile_locked(vault_root, state_resolver=undecided)
+    log.warning("event=receipt_exit_gap_closed seq=%d", observed_seq + 1)
+    return True
 
 
 def _reconcile_locked(
