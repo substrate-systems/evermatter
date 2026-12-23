@@ -25,7 +25,6 @@ import contextlib
 import contextvars
 import hashlib
 import json
-import zlib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
@@ -38,10 +37,11 @@ PAGE_CAP = 100
 UNDATED = "0000-00-00"
 _VERSION = 1
 _PREFIX = "ul1."
-_MAX_TOKEN_CHARS = 4096
 #: A payload holds a digest, a revision, a position and one key, or (a ranked page's, in
-#: `ranked_paging`) at most 99 hit digests in under 2 KiB: far below this once inflated.
+#: `ranked_paging`) at most 99 hit digests in under 1.3 KiB: far below this.
 _MAX_PAYLOAD_BYTES = 8192
+#: The longest base32 body of a payload within `_MAX_PAYLOAD_BYTES`, without padding.
+_MAX_BODY_CHARS = -(-_MAX_PAYLOAD_BYTES * 8 // 5)
 _DIGEST_CHARS = 16
 
 #: `(demoted, updated, parent_path, source_order)`; a widened list puts the tier in front.
@@ -241,8 +241,23 @@ def encode(cursor: Cursor, request: str) -> str:
         "a": list(cursor.after), **({"c": 1} if cursor.changed else {}),
         **({"t": cursor.tier} if cursor.tier is not None else {}),
     }
-    raw = zlib.compress(json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii"), 9)
-    return _PREFIX + base64.b32encode(raw).decode("ascii").rstrip("=").lower()
+    return _PREFIX + spell(payload)
+
+
+def spell(payload: Mapping[str, Any]) -> str:
+    """The body of a `more` value: the payload as JSON with sorted keys, the default separators and
+    ASCII escapes, in base32, lower case and without padding. Nothing is compressed, so a port writes
+    the same bytes."""
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=True).encode("ascii")
+    return base64.b32encode(raw).decode("ascii").rstrip("=").lower()
+
+
+def unspell(token: str, prefix: str) -> Any:
+    """The payload of a `more` value that starts with `prefix`; ValueError for one past the size bound."""
+    body = token.removeprefix(prefix)
+    if len(body) > _MAX_BODY_CHARS:
+        raise ValueError("payload too large")
+    return json.loads(base64.b32decode(body.upper() + "=" * (-len(body) % 8)))
 
 
 def _refusal(message: str, remediation: str) -> cli_ops.OpError:
@@ -317,15 +332,6 @@ def next_say(state: str, packet: Mapping[str, Any], search_call: str) -> str:
     return f"The memory changed since the first page. {again}call {search_call} again without more."
 
 
-def inflate(data: bytes) -> bytes:
-    """A `more` payload, inflated no further than any minted one: a larger one raises ValueError."""
-    inflater = zlib.decompressobj()
-    raw = inflater.decompress(data, _MAX_PAYLOAD_BYTES)
-    if inflater.unconsumed_tail or not inflater.eof:
-        raise ValueError("payload too large or truncated")
-    return raw
-
-
 def _count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
@@ -333,10 +339,9 @@ def _count(value: object) -> bool:
 def decode(token: object, request: str) -> Cursor:
     """The cursor that `token` carries for this exact search; INVALID_CONTINUATION naming what to change."""
     try:
-        if not isinstance(token, str) or not token.startswith(_PREFIX) or len(token) > _MAX_TOKEN_CHARS:
+        if not isinstance(token, str) or not token.startswith(_PREFIX):
             raise ValueError
-        body = token.removeprefix(_PREFIX).upper()
-        payload = json.loads(inflate(base64.b32decode(body + "=" * (-len(body) % 8))))
+        payload = unspell(token, _PREFIX)
         after = payload["a"]
         if (payload["v"] != _VERSION or not isinstance(payload["r"], str) or not isinstance(payload["g"], str)
                 or not isinstance(after, list) or len(after) != 4
@@ -349,7 +354,7 @@ def decode(token: object, request: str) -> Cursor:
             after=(after[0], after[1], after[2], after[3]), changed=bool(payload.get("c")),
             tier=payload.get("t"),
         )
-    except (ValueError, TypeError, KeyError, IndexError, UnicodeError, RecursionError, zlib.error):
+    except (ValueError, TypeError, KeyError, IndexError, UnicodeError, RecursionError):
         raise not_returned() from None
     if payload["r"] != request:
         raise different_search()

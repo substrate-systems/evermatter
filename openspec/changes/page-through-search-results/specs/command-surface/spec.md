@@ -152,9 +152,9 @@ A ranked page's `more` value SHALL be versioned, spelled in lower-case base32 so
 
 ### Requirement: A More Value's Decoding Is Bounded
 
-The decoder SHALL refuse a value longer than 4096 characters, SHALL inflate at most a fixed small size through a bounded decompressor and refuse a value that would inflate further, and SHALL refuse a deeply nested payload, each with the edited-value refusal and without inflating the value whole.
+The decoder SHALL refuse a value whose body would decode to more than a fixed small size before it decodes the body, and SHALL refuse a deeply nested payload, each with the edited-value refusal.
 
 #### Scenario: A hostile value is refused cheaply
 
-- **WHEN** an owner passes a value that inflates to megabytes, or that nests its payload deeply
+- **WHEN** an owner passes a value that decodes to megabytes, or that nests its payload deeply
 - **THEN** the call fails with `INVALID_CONTINUATION` and "more is not a value that search_memory returned."

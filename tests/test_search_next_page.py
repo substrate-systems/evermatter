@@ -279,17 +279,16 @@ def test_an_empty_page_reports_a_miss_only_on_the_first_page(packet: dict, state
 
 
 @needs_fts5
-def test_a_value_that_inflates_past_its_bound_or_nests_deeply_is_refused(tmp_path: Path) -> None:
-    """Catches a decoder that inflates a hostile value whole or lets a deeply nested one crash the call."""
+def test_a_value_past_its_size_bound_or_nested_deeply_is_refused(tmp_path: Path) -> None:
+    """Catches a decoder that decodes a hostile value whole or lets a deeply nested one crash the call."""
     import base64
-    import zlib
 
     vault = _lantern_vault(tmp_path, pages=6)
 
     def spelled(raw: bytes) -> str:
-        return "rp1." + base64.b32encode(zlib.compress(raw, 9)).decode("ascii").rstrip("=").lower()
+        return "rp1." + base64.b32encode(raw).decode("ascii").rstrip("=").lower()
 
-    for hostile in (spelled(b"0" * 2_000_000)[:4000], spelled(b"[" * 100_000 + b"]" * 100_000),
+    for hostile in (spelled(b"0" * 2_000_000), spelled(b"[" * 4_000 + b"]" * 4_000),
                     spelled(b'{"v":1,"s":"' + b"0" * 50_000 + b'"}')):
         with pytest.raises(cli_ops.OpError) as refused:
             _search(vault, limit=2, more=hostile)

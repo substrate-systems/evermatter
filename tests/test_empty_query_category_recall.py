@@ -359,9 +359,8 @@ def _walk(vault: Path, *, limit: int) -> tuple[list[str], list[dict]]:
 
 def _token(payload: bytes) -> str:
     import base64
-    import zlib
 
-    return "ul1." + base64.b32encode(zlib.compress(payload, 9)).decode("ascii").rstrip("=").lower()
+    return "ul1." + base64.b32encode(payload).decode("ascii").rstrip("=").lower()
 
 
 @needs_fts5

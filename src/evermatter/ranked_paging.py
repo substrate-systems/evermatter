@@ -23,10 +23,7 @@ mixed-case runs that the egress credential scrubber reads as a secret.
 
 from __future__ import annotations
 
-import base64
 import hashlib
-import json
-import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -38,7 +35,6 @@ from . import unit_listing as unit_listing_module
 POOL_DEPTH = 100
 _VERSION = 1
 _PREFIX = "rp1."
-_MAX_TOKEN_CHARS = 4096
 #: Hex characters of one hit's digest: 48 bits, so a page of 99 hits collides with odds near 2**-35.
 _HIT_DIGEST_CHARS = 12
 
@@ -171,8 +167,7 @@ def encode(cursor: Cursor, request: str) -> str:
         "v": _VERSION, "r": request, "s": "".join(cursor.seen), "p": cursor.position,
         "f": cursor.fingerprint, "a": cursor.after, **({"c": 1} if cursor.changed else {}),
     }
-    raw = zlib.compress(json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii"), 9)
-    return _PREFIX + base64.b32encode(raw).decode("ascii").rstrip("=").lower()
+    return _PREFIX + unit_listing_module.spell(payload)
 
 
 def _is_hex(text: object, *, length: int | None = None) -> bool:
@@ -186,11 +181,10 @@ def _is_hex(text: object, *, length: int | None = None) -> bool:
 def decode(token: object, request: str) -> Cursor:
     """The cursor that `token` carries for this exact search; INVALID_CONTINUATION naming what to change."""
     try:
-        if not is_token(token) or len(str(token)) > _MAX_TOKEN_CHARS:
+        if not is_token(token):
             raise ValueError
-        body = str(token).removeprefix(_PREFIX).upper()
-        # A value that inflates past the bound was not minted here: refuse it without inflating it whole.
-        payload = json.loads(unit_listing_module.inflate(base64.b32decode(body + "=" * (-len(body) % 8))))
+        # A value past the size bound was not minted here: refuse it before decoding it.
+        payload = unit_listing_module.unspell(str(token), _PREFIX)
         seen, position = payload["s"], payload["p"]
         fingerprint, after = payload["f"], payload["a"]
         if (
@@ -201,7 +195,7 @@ def decode(token: object, request: str) -> Cursor:
             or not (after == "" or _is_hex(after, length=_HIT_DIGEST_CHARS))
         ):
             raise ValueError
-    except (ValueError, TypeError, KeyError, UnicodeError, RecursionError, zlib.error):
+    except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
         raise unit_listing_module.not_returned() from None
     if payload["r"] != request:
         raise unit_listing_module.different_search()

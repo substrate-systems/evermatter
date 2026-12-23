@@ -26,7 +26,7 @@ The bounded read's first statement also runs `COUNT(*)` over the same candidate 
 
 ### D4. The `more` value
 
-Lower-case base32 of a zlib-compressed JSON object with prefix `ul1.`: a digest of the request (query, filters, categories, kinds, scope, mode, limit, purpose, temporal and preference fields), the position, the memory's revision and the cursor key. Lower-case base32 keeps it url-safe and out of the egress credential scrubber's mixed-case rule. It is not signed: it holds only the key of a unit the owner was already shown, so a forged value can only start the owner's own list at another point, as `list_directory`'s cursor does. Decoding bounds the token to 4096 characters and the inflated payload to 8192 bytes, and refuses a malformed, nested or oversized payload with `INVALID_CONTINUATION`.
+Lower-case base32 of a JSON object with prefix `ul1.`, not compressed, so a port writes the same bytes (the exact format is D7 of `page-through-search-results`): a digest of the request (query, filters, categories, kinds, scope, mode, limit, purpose, temporal and preference fields), the position, the memory's revision and the cursor key. Lower-case base32 keeps it url-safe and out of the egress credential scrubber's mixed-case rule. It is not signed: it holds only the key of a unit the owner was already shown, so a forged value can only start the owner's own list at another point, as `list_directory`'s cursor does. Decoding refuses a body that would decode to more than 8192 bytes before it decodes it, and refuses a malformed, nested or oversized payload with `INVALID_CONTINUATION`.
 
 ### D5. A save between pages is said
 

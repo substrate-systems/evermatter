@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import base64
 import json
-import zlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -75,7 +74,7 @@ def reasons(reply: dict[str, Any]) -> list[str | None]:
 
 def payload(continuation: str) -> dict[str, Any]:
     raw = continuation.removeprefix("ul1.").upper()
-    return json.loads(zlib.decompress(base64.b32decode(raw + "=" * (-len(raw) % 8))))
+    return json.loads(base64.b32decode(raw + "=" * (-len(raw) % 8)))
 
 
 @pytest.fixture

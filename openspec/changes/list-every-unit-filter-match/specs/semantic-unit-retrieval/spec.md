@@ -59,7 +59,7 @@ A `more` value SHALL continue only the search that returned it. A value from a s
 
 #### Scenario: A crafted value is refused cleanly
 
-- **WHEN** `more` holds a value whose payload is deeply nested JSON or inflates past its bound
+- **WHEN** `more` holds a value whose payload is deeply nested JSON or decodes past its bound
 - **THEN** the search is refused with `INVALID_CONTINUATION` saying the value is not one `search_memory` returned
 
 ### Requirement: A Continued Unit List Says When The Memory Changed
