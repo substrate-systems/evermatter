@@ -1,0 +1,339 @@
+//! A save that changes one stored note (`semantic_writes.preflight_existing`, `commit_existing`): what the note says
+//! before and after it, what is stored beside the new text, and the part of the answer that every such save has.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use rusqlite::Connection;
+
+use super::names::waiting;
+use super::page::{check, fingerprint, note_type, stored};
+use super::relations::{cites, facts, only_stored, rejected, stored_edges, unit_at, Added, Edge, Others};
+use super::review::{self, Previewed, Reviews, Standing, Transition, Version};
+use super::routing::Basis;
+use super::rules::Rules;
+use super::terminal::{self, name, Note, Route};
+use super::{advice_skipped, back, clock, is_reserved, is_shared, links, require, units, Vault};
+use crate::derive::inputs::Inputs;
+use crate::derive::page::Page;
+use crate::derive::parse;
+use crate::derive::resolve::Names;
+use crate::derive::units::{Form, Unit};
+use crate::derive::work;
+use crate::edge::text::history::{Affected, Change, HistoryEntry};
+use crate::edge::text::prepared::Prepared;
+use crate::edge::text::{Body, SharedEdit};
+use crate::json::J;
+use crate::model::{HistoryId, Landing, PageRef, UnitId};
+use crate::protocol::Reason::{ArgsUnported, NameUnresolved, PageUnported};
+use crate::save::plan::{Base, Plan, Stage, Write};
+use crate::save::terminal::{committed, dashed};
+use crate::save::{Ids, Refusal, Request};
+
+/// The stored note that a save changes.
+pub struct Held {
+    pub path: String,
+    pub base: Base,
+    pub text: parse::Reading,
+    edges: Vec<Edge>,
+}
+
+/// The new text of the note.
+pub struct New {
+    pub body: Body,
+    pub text: parse::Reading,
+}
+
+impl Held {
+    pub fn load(store: &Connection, inputs: &Inputs, path: String) -> Result<Held, Refusal> {
+        let held = stored(store, &path)?.ok_or_else(|| back(NameUnresolved))?;
+        let text = reading(store, inputs, &path, held.text)?;
+        let edges = stored_edges(store, &path)?;
+        only_stored(store, &path, &edges)?;
+        Ok(Held { path, base: held.base, text, edges })
+    }
+
+    /// The note with a new text, which keeps its title: a new one gives the file another name.
+    pub fn with(&self, store: &Connection, inputs: &Inputs, body: Option<Body>) -> Result<New, Refusal> {
+        let body = body.ok_or_else(|| back(PageUnported))?;
+        let text = std::str::from_utf8(body.bytes()).map_err(|_| back(PageUnported))?.to_owned();
+        let text = reading(store, inputs, &self.path, text)?;
+        require(parse::first_heading(&self.text.body) == parse::first_heading(&text.body), PageUnported)?;
+        Ok(New { body, text })
+    }
+
+    /// The note as one of its two texts gives it.
+    pub fn page<'a>(
+        &'a self,
+        store: &Connection,
+        vault: &'a Vault,
+        text: &'a parse::Reading,
+    ) -> Result<Page<'a>, Refusal> {
+        let place = vault.inputs.place(store, &self.path)?;
+        let page = Page::new(&self.path, place, text, &vault.inputs)?;
+        check(&page, &vault.rules)?;
+        Ok(page)
+    }
+
+    /// Whether a relation says already that another claim replaced this unit of the note.
+    pub fn is_replaced(&self, name: &str, rules: &Rules) -> bool {
+        self.edges.iter().any(|edge| {
+            let (path, unit) = &edge.target;
+            rules.replacement.relations.contains(&edge.label) && *path == self.path && unit.as_deref() == Some(name)
+        })
+    }
+}
+
+/// Whether the units `after` keep every name of the units `before`. Refuses to drop a unit that `related` names.
+pub fn keeps_all(before: &[&Unit], after: &[&Unit], related: &HashSet<&str>) -> Result<bool, Refusal> {
+    work::add(before.len() + after.len());
+    let after: HashMap<_, _> = after.iter().filter_map(|unit| Some((unit.anchor.as_deref()?, *unit))).collect();
+    let mut is_whole = true;
+    for (unit, anchor) in before.iter().filter_map(|unit| Some((unit, unit.anchor.as_deref()?))) {
+        let Some(kept) = after.get(anchor) else {
+            require(!related.contains(anchor), PageUnported)?;
+            is_whole = false;
+            continue;
+        };
+        let names: HashSet<&str> = match kept.form {
+            Form::Compact => HashSet::from([anchor]),
+            Form::Rich => kept.block_names.iter().map(String::as_str).collect(),
+        };
+        work::add(names.len() + unit.block_names.len());
+        is_whole &= unit.block_names.iter().all(|name| names.contains(name.as_str()));
+    }
+    Ok(is_whole)
+}
+
+fn reading(store: &Connection, inputs: &Inputs, path: &str, text: String) -> Result<parse::Reading, Refusal> {
+    let place = inputs.place(store, path)?;
+    Ok(parse::read(text, inputs.grammar(place))?)
+}
+
+/// The note on both sides of a save.
+#[derive(Clone, Copy)]
+pub struct Sides<'a> {
+    pub request: &'a Request,
+    pub store: &'a Connection,
+    pub vault: &'a Vault,
+    pub held: &'a Held,
+    pub before: &'a Page<'a>,
+    pub after: &'a Page<'a>,
+    /// The note as the save leaves it.
+    pub note: Note<'a>,
+}
+
+/// What a command does to the note and says of it.
+pub struct Edit<'a> {
+    /// How the audit rows name the save.
+    pub command: &'static str,
+    /// How the history, the token and the answer name it.
+    pub operation: &'static str,
+    /// How the log names it, the time that the log gives it, and what the log says of it.
+    pub logged: (&'static str, &'a str, String),
+    /// What the header's `updated` says now.
+    pub stamp: &'a str,
+    /// Why the text changed, as the history entry keeps it.
+    pub why: Option<String>,
+    /// Why the note has no relation (`unlinked_reason`).
+    pub reason: Option<&'a str>,
+    /// The preview that the caller commits.
+    pub review: Option<&'a Previewed>,
+    pub relations: Option<Added>,
+    /// The unit that had no name before, and the references that led to it.
+    pub named: Option<(String, Vec<String>)>,
+}
+
+impl Sides<'_> {
+    /// Each unit that the save makes, changes, removes or marks as replaced, by its reference
+    /// (`compiled_history.plan_entry`).
+    fn affected(&self, gained: &[Edge]) -> Result<Vec<Affected>, Refusal> {
+        let old = units(self.before)?;
+        self.keeps_names(&old)?;
+        let prints = |units: &[&Unit]| {
+            let print = |unit: &&Unit| {
+                Ok((self.note.side.reference(Some(&name(unit)?)), fingerprint(unit)?.to_owned()))
+            };
+            units.iter().map(print).collect::<Result<BTreeMap<_, _>, Refusal>>()
+        };
+        let (mut before, mut after) = (prints(&old)?, prints(self.note.units)?);
+        let refs: BTreeSet<String> = before.keys().chain(after.keys()).cloned().collect();
+        let was_replaced = self.replaced(&old, &[]);
+        let is_replaced = self.replaced(self.note.units, gained);
+        let touched: BTreeSet<_> = was_replaced.symmetric_difference(&is_replaced).collect();
+        let changed = refs.into_iter().filter_map(|unit_ref| {
+            let (before, after) = (before.remove(&unit_ref), after.remove(&unit_ref));
+            (before != after || touched.contains(&unit_ref)).then_some(Affected { unit_ref, before, after })
+        });
+        Ok(changed.collect())
+    }
+
+    /// The units among `units` that another one on the note replaces (`compiled_history._superseded_refs`).
+    fn replaced(&self, units: &[&Unit], gained: &[Edge]) -> BTreeSet<String> {
+        let names: HashSet<&str> = units.iter().filter_map(|unit| unit.anchor.as_deref()).collect();
+        let is_here = |path: &str, name: &str| path == self.held.path && names.contains(name);
+        let replaced = self.held.edges.iter().chain(gained).filter_map(|edge| {
+            let (Edge { label, source, target, .. }, name) = (edge, edge.target.1.as_ref()?);
+            let is_replacement = self.vault.rules.replacement.relations.contains(label);
+            let is_pair = is_here(&source.0, &source.1) && is_here(&target.0, name) && source.1 != *name;
+            (is_replacement && is_pair).then(|| self.note.side.reference(Some(name)))
+        });
+        replaced.collect()
+    }
+
+    /// Refuses to drop a unit, or another name of one, that a relation or a link may name, and a name that an earlier
+    /// unit had (`unit_references.require_kept`, `require_available_names`).
+    fn keeps_names(&self, before: &[&Unit]) -> Result<(), Refusal> {
+        let (Sides { store, held, .. }, Note { side: note, units, .. }) = (*self, self.note);
+        let ends = held.edges.iter().flat_map(|Edge { source, target, .. }| {
+            [(&source.0, Some(source.1.as_str())), (&target.0, target.1.as_deref())]
+        });
+        let related = ends.filter_map(|(path, name)| name.filter(|_| *path == held.path)).collect();
+        if !keeps_all(before, units, &related)? {
+            let link = "SELECT 1 FROM graph_unit_links WHERE target_path = ? AND resolution = 'unit'";
+            let is_linked = store.prepare(link)?.exists([&held.path])?;
+            require(waiting(store, &self.vault.rules)?.is_empty() && !is_linked, PageUnported)?;
+        }
+        let names = |units: &[&Unit]| -> BTreeSet<String> {
+            units.iter().flat_map(|unit| unit.anchor.iter().chain(&unit.block_names)).cloned().collect()
+        };
+        for name in names(units).difference(&names(before)) {
+            require(!is_reserved(store, note, name)?, ArgsUnported)?;
+        }
+        Ok(())
+    }
+
+    /// `leaf` makes the command's own answer around the part that every save of a note has.
+    pub fn plan<'a>(
+        &'a self,
+        names: &Names,
+        edit: Edit,
+        body: Body,
+        mut others: Others<'a>,
+        mut ids: Ids<'_>,
+        leaf: impl Fn(J) -> Result<J, Refusal>,
+    ) -> Result<Plan, Refusal> {
+        let Sides { request, store, held, .. } = *self;
+        let Note { side: note, units, .. } = self.note;
+        let (inputs, rules, given) = (&*self.vault.inputs, &*self.vault.rules, &request.given);
+        require(!is_shared(store, &note.id, &held.path)?, PageUnported)?;
+        // The owner sees a change of a profile before it is saved.
+        let is_profile = note_type(self.after, rules)?.1.is_profile;
+        require(edit.review.is_some() || !is_profile, PageUnported)?;
+        let gained = edit.relations.as_ref().map_or(&[][..], |change| &change.edges);
+        let affected = self.affected(gained)?;
+        let facts = facts(held.edges.iter().chain(gained), note, &mut others)?;
+        let (route, basis) = rules.routing.advice(store, self.after, note, units, rules)?;
+
+        let fingerprints = [self.before, self.after].map(|side| review::fingerprint(&note.id, &side.reading.stored));
+        let was = Version { path: &held.path, sha256: &held.base.sha256, fingerprint: &fingerprints[0] };
+        let is = Version { path: &held.path, sha256: &self.after.source_hash, fingerprint: &fingerprints[1] };
+        let reviews = Reviews::load(store, rules, &note.id, &was)?;
+        let connected = if facts.is_empty() { links::connecting(store, self.after, rules, names)? } else { 0 };
+        let standing = Standing::of(store, &reviews, facts, connected, is.fingerprint, edit.reason)?;
+
+        let [now, _] = clock(given)?;
+        let (at, id) = match edit.review {
+            Some(preview) => (preview.at.clone(), preview.id.clone()),
+            None => (now.clone(), dashed(ids.take()?)?),
+        };
+        let transition = Transition {
+            at: &at,
+            now: &now,
+            id: &id,
+            operation: edit.operation,
+            before: was,
+            after: is,
+            day: edit.stamp,
+            relations: edit.relations.as_ref().map(|change| change.digest.as_str()),
+            release: &given.release,
+        };
+        let token = transition.token();
+        // Python refuses a preview of another save.
+        require(edit.review.is_none_or(|preview| preview.token == token), ArgsUnported)?;
+        let slot = transition.slot(note, &token, &standing);
+        let named = |path: &str| PageRef::new(path).ok_or_else(|| back(PageUnported));
+        let entry = HistoryEntry::keep(
+            Change {
+                transition: HistoryId(id.clone()),
+                of: named(&held.path)?,
+                folder: named(&rules.history)?,
+                memory: note.id.clone(),
+                at: at.clone(),
+                operation: edit.operation.to_owned(),
+                after_sha256: self.after.source_hash.clone(),
+                units: affected,
+                reason: edit.why,
+                audience: given.audience.clone(),
+                surface: given.surface.clone(),
+                binding: J::Null,
+                release: given.release.clone(),
+            },
+            self.before.reading.stored.as_bytes(),
+        )?;
+        let log = named(&rules.log)?;
+        let title = inputs.layout.relative(held.path.strip_suffix(".md").unwrap_or(&held.path));
+        let (operation, second, told) = edit.logged;
+        let heading = format!("## [{second}] {operation} | {title}");
+        let logged = SharedEdit::Log { heading, text: told, names_trim: false };
+        let covers = vec![log.clone(), entry.page().clone()];
+        let mut writes = Vec::new();
+        if let Standing::Stated { page, body } = &standing {
+            writes.push(Write::State { page: page.clone(), base: None, body: body.clone() });
+        }
+        writes.push(Write::Prepared {
+            page: reviews.slot_page()?,
+            base: reviews.slot.clone(),
+            record: Prepared::new(slot, covers),
+        });
+        writes.push(Write::Shared { page: log, edits: vec![logged] });
+        writes.push(Write::History(entry));
+        let kept_by = HistoryId(id.clone());
+        writes.push(Write::Replace { page: named(&held.path)?, base: held.base.clone(), body, kept_by });
+
+        let saved = terminal::Saved {
+            operation: edit.operation,
+            note: self.note,
+            after: &self.after.source_hash,
+            written: writes.iter().map(|write| write.page().as_str().to_owned()).collect(),
+            standing: &standing,
+            rejected: rejected(&cites(store, self.after, names, rules)?, note, inputs, rules)?,
+            is_first: reviews.slot.is_none(),
+            token: &token,
+        };
+        let answer = |route: &Route| -> Result<J, Refusal> {
+            let leaf = leaf(saved.semantic(route)?)?;
+            Ok(committed(given, &note.path, 0, leaf, &[route.mark()]))
+        };
+        let known = answer(&Route::Known(route.as_ref()))?;
+        // The turn does not wait for a new comparison. It only looks whether the rows still stand.
+        let moved = if basis.is_empty() { J::Null } else { answer(&Route::Moved)? };
+        let stage = |basis: Basis| -> Stage { Box::new(move |store, _| Ok(J::Bool(basis.stands(store)?))) };
+        let records = (!basis.is_empty()).then(|| stage(basis));
+        let mut reads = Vec::new();
+        let relations = edit.relations.map(|change| {
+            reads.extend(change.reads);
+            change.change
+        });
+        reads.extend(reviews.read());
+        // The commit gives the old references to the unit that a relation registers at this place, if there is one.
+        let landing = edit.named.map(|(name, old_refs)| {
+            let unit = unit_at(note, &name, UnitId(ids.take()?.to_owned()))?;
+            Ok::<_, Refusal>(Landing { unit, old_refs })
+        });
+        let landing = landing.transpose()?;
+        Ok(Plan {
+            operation: edit.command.to_owned(),
+            writes,
+            reads,
+            relations,
+            landings: landing.into_iter().collect(),
+            entities: rules.entities.clone(),
+            meta: Vec::new(),
+            records,
+            derived: Some(self.vault.inputs.clone()),
+            collection_free: true,
+            intents: vec![advice_skipped(&[])],
+            finish: Box::new(move |committed| if committed.records == J::Bool(false) { moved } else { known }),
+        })
+    }
+}
