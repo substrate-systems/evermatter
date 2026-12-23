@@ -18126,7 +18126,8 @@ def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:
     """
     if command.name == "transfer_artifact":
         return kwargs.get("operation", "upload") == "upload"
-    return command.takes_upload and kwargs.get("upload") is not None and kwargs.get("correction") is None
+    takes_upload = getattr(command, "takes_upload", False)
+    return takes_upload and kwargs.get("upload") is not None and kwargs.get("correction") is None
 
 
 def invocation_resolves_held_item(command: Command, kwargs: dict[str, Any]) -> bool:
