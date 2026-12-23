@@ -38,7 +38,7 @@ Every lane that is not a needed read is optional. When the deadline stops an opt
 
 ### Requirement: The Statement Vector Lane Ends At The Request Deadline
 
-The statement vector lane SHALL ask for the deadline while it waits for its matrix, between its release decisions, after scoring and while it reads the metadata of its hits. A cell that keeps no matrix SHALL ask between the blocks of its scan. At the deadline the lane SHALL give no candidates, those of decided pages included. The budget SHALL name `vector` as truncated, and no other check SHALL replace that reason or report the lane as failed.
+The statement vector lane SHALL ask for the deadline while it waits for its matrix, between its release decisions, after scoring and while it reads the metadata of its hits or the members that serve only this lane. A cell that keeps no matrix SHALL ask between the blocks of its scan. At the deadline the lane SHALL give no candidates, those of decided pages included. The budget SHALL name `vector` as truncated, and no other check SHALL replace that reason or report the lane as failed.
 
 #### Scenario: The deadline passes inside a hybrid search
 
@@ -49,8 +49,8 @@ The statement vector lane SHALL ask for the deadline while it waits for its matr
 #### Scenario: The deadline passes inside a search by vectors alone
 
 - **WHEN** the deadline passes in the statement vector lane of a search in vector mode
-- **THEN** the word matches that the search already ranked answer in its place, read from no more parent pages than the reply can show
-- **AND** a managed reader that needs a further needed read for them gets `SEARCH_DEADLINE_REACHED`
+- **THEN** for an unmanaged reader the word matches that the search already ranked answer in its place, read from no more parent pages than the reply can show
+- **AND** a managed reader gets `SEARCH_DEADLINE_REACHED`
 
 #### Scenario: A page that the caller may not read
 
@@ -65,7 +65,7 @@ The statement vector lane SHALL ask for the deadline while it waits for its matr
 
 ### Requirement: The Fallback After A Cut Metadata Read Is Bounded
 
-When the deadline ends the read of statement metadata for a reader that then answers from the pages themselves, the search SHALL read, in the order of its ranking, no more parent pages than the caller's result limit. This holds for a mixed search too, by the limit of the caller. A refusal for another reason SHALL keep its present fallback.
+When the deadline ends the read of statement metadata for a reader that then answers from the pages themselves, the search SHALL read, in the order of its ranking, no more parent pages than the caller's result limit, and never for the vector lane's own hits. This holds for a mixed search too, by the limit of the caller. A refusal for another reason SHALL keep its present fallback.
 
 #### Scenario: A category with many statements
 

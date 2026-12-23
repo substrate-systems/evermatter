@@ -12,7 +12,7 @@ A search asks for its deadline before the statement vector lane starts, and neve
 - When the deadline cut or skipped a stage, the notice says that time ran out, also while the service is still starting.
 - When `budget` names no stage, the reply is byte-identical to the reply before this change.
 
-The reply form of a search cut in this lane is the existing one: `budget.truncated` holds `vector`. No field is added.
+The reply form of a search cut in this lane is the existing one: `budget.truncated` holds `vector`. In vector mode a managed reader gets the existing refusal `SEARCH_DEADLINE_REACHED`. No field is added.
 
 ## Impact
 
@@ -21,5 +21,5 @@ The reply form of a search cut in this lane is the existing one: `budget.truncat
 
 ## Not in this change
 
-- The cost of the release decisions. Each search decides each parent page alone and keeps nothing, so a statement search without a filter on a large vault can reach the deadline every time and answer by words. A retry does not help there; a filter does. Deciding fewer pages is a change of its own.
+- The cost of the release decisions. Each search decides each parent page alone and keeps nothing, so a statement search without a filter on a large vault can reach the deadline every time and answer by words. A retry does not help there; a category, kind or dimension filter can help; a project filter does not. Deciding fewer pages is a change of its own.
 - The page vector lane.
