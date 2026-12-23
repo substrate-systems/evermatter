@@ -31,10 +31,16 @@ When filing cannot write the row of a page, the derived worker in that process S
 
 ### Requirement: Filing brings the row of each page that it writes up to date
 
-Filing SHALL compare the file of each page that it wrote with the content hash of the page's row, and SHALL write the row when they differ. This SHALL include a Source that only gained the path of another file with the same bytes. An equal payload hash SHALL NOT count as proof that the row is current.
+Filing SHALL compare the file of each page that it wrote with the content hash of the page's row, and SHALL write the row when they differ. This SHALL include a Source that only gained the path of another file with the same bytes. An equal payload hash SHALL NOT count as proof that the row is current. The row writes and duplicate lookups of one `file` call SHALL share one bounded wait for the index.
 
-#### Scenario: A second copy of a file is filed later
+#### Scenario: A second copy of an original is filed later
 
-- **WHEN** a later `file` call files a second copy of a file whose Source is found by its words, and the Source gains the second path
+- **WHEN** a later `file` call files a second copy of an original, such as an image, whose Source is found by its words, and the Source gains the second path
 - **THEN** the word index holds the Source's new content hash when the call ends or after the next retry
 - **AND** a search for its words returns the Source while its saves still wait
+
+#### Scenario: The index is busy during a whole call
+
+- **WHEN** the index stays busy while one `file` call files several batches
+- **THEN** the call waits for it once, up to the shared limit, and not once for each batch
+- **AND** the rows that it could not write stay owed to a later retry

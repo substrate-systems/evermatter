@@ -38,7 +38,7 @@ The metadata cost grows with active pending identities; content reads remain bou
 ### Apply one suppression contract to every consumer
 
 `find` accepts servable degraded coverage and reports it through the existing response envelope.
-`FreshnessSnapshot` removes every custody path before adding proven pending pages; `find` gives it the narrowed copy, and the vector and graph lanes subtract the full footprint again.
+`FreshnessSnapshot` removes every custody path before adding proven pending pages; `find` gives it the narrowed copy, the page-vector, image and graph lanes subtract the full footprint again, and the unit-vector lane subtracts the released pages.
 Lexical, keyword, vector, graph, CLIP, browse, filter, and unit paths apply the same suppression before ranking and limits.
 Reference projection removes covered persistent mappings before adding proven mappings.
 Exact identifier resolution retains an explicit unavailable state when incomplete identity coverage prevents uniqueness proof.
@@ -73,8 +73,9 @@ A waiting path without a hydrated page is **released** when the `after_hash` of 
 | Hydration of a hit (`_resolve_page`, the keyword reader), temporal order, parent hints | narrowed | The full overlay answers "covered, no page" and drops the hit. With the narrowed copy the page is read from disk and compared with the view. |
 | Lexical units, filters and browse over the catalogue | narrowed | Same transaction. |
 | The caller's published verdicts | narrowed | Only pages that are not released are decided again (see Privacy). |
-| Page vectors and unit vectors | full | Their rows can hold an older text. The lanes subtract the full footprint from the paths that they may search, before they take the best rows. One stale unit otherwise empties the unit lane, and old vectors take places. This includes `score_listed` in `find_candidates.py`, which scores a given list of pages by their vectors. |
-| Image vectors | full | As above. |
+| Page vectors | full | Their rows can hold an older text. The lane subtracts the full footprint from the paths that it may search, before it takes the best rows. It dropped every waiting page before this change too, but after it took the best rows, so old vectors took places. This includes `score_listed` in `find_candidates.py`, which scores a given list of pages by their vectors. |
+| Unit vectors | released pages left out | One stale unit empties the lane, and a long queue holds many. So the lane subtracts the released pages before it takes the best rows. A waiting page that the overlay holds is not released, and for it the lane works as before: a page that was just saved is found by the meaning of a unit as soon as that unit's vector is current, and until then its stale unit still empties the lane. |
+| Image vectors | full | As for page vectors. |
 | Graph: seeds, edges, link counts and provenance | full | An edge can come from an older text. A released page neither starts nor receives graph evidence. |
 | Score maps, chunk text and excerpts that come from vectors | full | They describe the vector row and not the page. |
 | Exact references, and the `ref` on a hit | full | See "A hit without a `ref`". |
@@ -114,7 +115,9 @@ Alternatives:
 
 The word index has two states that move apart. Its **rows** change with each bounded write. Its **stored checkpoint** says up to which saved change the rows are complete. The repair worker moves the checkpoint with a catch-up, and builds the whole catalogue again when a catch-up can record nothing.
 
-A request reads the rows of its view, whatever the stored checkpoint says. During a whole build the old catalogue keeps serving and keeps taking rows. Filing writes the row of each page itself: `adoption_run._file_survivors` calls `record_payload_commit` after each batch, and that call waits for the write barrier for up to 30 seconds. So a filed page is found during the build, and a test proves it.
+A request reads the rows of its view, whatever the stored checkpoint says. During a whole build the old catalogue keeps serving and keeps taking rows. Filing writes the row of each page itself: `adoption_run._file_survivors` calls `record_payload_commit` after each batch, and that call waits for the write barrier. So a filed page is found during the build, and a test proves it.
+
+**One wait for each `file` call.** The row writes and duplicate lookups of one `file` call share one wait of 30 seconds (`lexstore.shared_row_wait`). Before, each of them could wait that long, so a call with many batches could hold the vault for many waits. When the shared wait is used up, each later step tries for 0.05 seconds, as an ordinary save does. A row that misses stays owed. A duplicate lookup that misses files the page with the warning `duplicate_check_unavailable`, as it did after its own 30 seconds.
 
 **When filing misses the barrier.** Three later steps write the row, and none of them has a bound of minutes while a whole build runs:
 
@@ -126,19 +129,19 @@ So the last batch of an import has a gap. It is rare by estimate, because a buil
 
 Alternatives: let filing wait longer, which holds the import call open and still has an end; let the running build replay the owed pages, which adds a second replay path inside the build; retry inside the pass, where a wait of 30 seconds uses up the time in which the pass may start work.
 
-**When filing changes a Source that it filed before.** A file whose bytes the vault already holds gets no page of its own. Filing adds the file's path to the Source that holds the bytes (`_settle_on_stored`). That Source then has a second save and a new content hash, while the hash of its payload stays the same. `record_payload_commit` compares payload hashes, so it leaves such a row alone, and filing does not pass it that Source. When the short inline write of the row misses the barrier, the row keeps the older text, and a page that was found is hidden again. **Repair:** `_apply_payload_commits` writes the row of each page whose file has another SHA-256 than its `pages.content_hash`. Filing also passes it each Source that gained a path, also when the batch files no new page. Equal content hashes mean equal payload hashes, so the duplicate lookup loses nothing.
+**When filing changes a Source that it filed before.** An original, such as an image, whose bytes the vault already holds gets no page of its own. Filing adds the file's path to the Source that holds the bytes (`_settle_on_stored`). An equal text file does get its own page, because the page of an imported text has no reference that filing can name; this is a known gap against `duplicate-handling` and belongs to a separate change. The Source of an original then has a second save and a new content hash, while the hash of its payload stays the same. `record_payload_commit` compares payload hashes, so it leaves such a row alone, and filing does not pass it that Source. When the short inline write of the row misses the barrier, the row keeps the older text, and a page that was found is hidden again. **Repair:** `_apply_payload_commits` writes the row of each page whose file has another SHA-256 than its `pages.content_hash`. Filing also passes it each Source that gained a path, also when the batch files no new page. Equal content hashes mean equal payload hashes, so the duplicate lookup loses nothing.
 
 **What rests on proof and what on estimate.**
 
 | Promise | Rests on |
 | --- | --- |
-| A page that does not wait is found while the whole build runs | Test, passes today |
-| A waiting page with an exact row is found, also while the checkpoint stands still | Tests that fail until group 5 is built |
-| Filing gets the barrier within its 30 seconds on a loaded cell, or the worker writes the row soon after | Estimate. Each reading of the rehearsal's census counts the late rows |
-| A Source that gains a second path stays found | Estimate until task 5.7 |
+| A page that does not wait is found while the whole build runs | Test |
+| A waiting page with an exact row is found, also while the checkpoint stands still | Tests |
+| A `file` call gets the barrier within its 30 seconds on a loaded cell, or the worker writes the row soon after | Estimate. Each reading of the rehearsal's census counts the late rows |
+| The Source of an original that gains a second path stays found | Test with an image |
 | Each filed text file is found within five minutes among 21,000 files | Estimate until the rehearsal passes |
 | No restart, and pages without usable vectors become fewer | Estimate until the rehearsal passes |
-| The comparison is cheap enough for each search | Estimate until task 5.5 |
+| The comparison is cheap enough for each search | A test of what it reads: no page file, and each path once. Estimate for a loaded cell until the rehearsal passes |
 
 **Not known.** No existing record shows how many pages were waiting when a search missed a filed page. That more than 512 waited is therefore an inference from the code, and the limit may not be the only cause. The rehearsal records the number with each late sample.
 

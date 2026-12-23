@@ -769,13 +769,8 @@ class FreshnessSnapshot:
         return visible
 
     @property
-    def waiting_paths(self) -> frozenset[str]:
-        """Every page under pending custody, a released one too. Their vectors can hold an older text."""
-        return frozenset() if self._pending is None else self._pending.waiting
-
-    @property
     def released_paths(self) -> frozenset[str]:
-        """The waiting pages that the word lanes may use. Their graph edges can hold an older text."""
+        """The waiting pages that the word lanes may use. Their unit vectors and graph edges can hold an older text."""
         return frozenset() if self._pending is None else self._pending.released
 
     def proven_recall_paths(self, scope: str) -> frozenset[str]:
@@ -4781,21 +4776,22 @@ def _find_semantic_units(
         "reason": "requested_mode_keyword",
     }
     if mode in {"hybrid", "vector"}:
-        waiting_parents = snapshot.waiting_paths
+        # A page that the overlay holds stays: each of its rows is compared with its current text.
+        released_only = snapshot.released_paths
         vector_allowed_refs: set[str] | None = None
         if exact_eligibility:
             # The allow-set is branch-correlated and bounded: it pushes the same
             # DNF clauses down so only rows satisfying a real `(category AND
             # kind)` branch are admitted — never the giant all-unit query under a
             # flattened cross-product filter.
-            # The lane never ranks the units of a waiting page, so their absence is no gap.
+            # The lane never ranks the units of a released page, so their absence is no gap.
             vector_allowed_refs = {
-                row.unit_ref for row in indexed or () if row.parent_path not in waiting_parents
+                row.unit_ref for row in indexed or () if row.parent_path not in released_only
             }
         vector_candidate_limit = (
             len(vector_allowed_refs) if vector_allowed_refs is not None else window + 1
         )
-        vector_parent_paths = snapshot.recall_paths(scope) - waiting_parents
+        vector_parent_paths = snapshot.recall_paths(scope) - released_only
         if allowed_parent_paths is not None:
             vector_parent_paths = vector_parent_paths & allowed_parent_paths
         # A dimension's members when the vector lane ranks them alone, else its newest members.

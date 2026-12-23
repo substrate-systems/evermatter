@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 import test_pending_recall_delta as delta
+from test_adoption_paging import _stage
 from test_lexical_deferred_upsert import (
     _clean_repair_state,  # noqa: F401
     _wait_for_flight_end,
@@ -30,7 +31,7 @@ from test_lexical_deferred_upsert import (
 )
 from test_pending_recall_delta import _lane2_state, managed_runtime  # noqa: F401
 
-from evermatter import derived_drain, derived_receipts, freshness, lexstore, vault
+from evermatter import adoption_run, derived_drain, derived_receipts, freshness, lexstore, vault
 from evermatter import find as find_module
 
 pytestmark = pytest.mark.skipif(not lexstore.fts5_available(), reason="SQLite build lacks FTS5")
@@ -371,6 +372,29 @@ def test_a_busy_index_takes_nothing_from_the_pass_and_the_row_stays_owed(
     derived_drain.signal(primed)
     passes.get(timeout=20)
     assert _row(primed, rel) == _digest(primed, rel)
+
+
+def test_one_file_call_waits_for_a_busy_index_once(primed: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each of the three chunks writes rows and looks for duplicates, and each of those steps may wait."""
+    monkeypatch.setattr(adoption_run, "APPLY_CHUNK_ITEMS", 1)
+    monkeypatch.setattr(lexstore, "_PUBLICATION_TIMEOUT_BACKGROUND", 1.0)
+    store = lexstore.get_store(primed)
+    waits: list[float] = []
+    lock = store._publication_lock
+
+    def recorded(timeout: float):
+        waits.append(timeout)
+        return lock(timeout=timeout)
+
+    monkeypatch.setattr(store, "_publication_lock", recorded)
+    for name in ("first", "second"):
+        waits.clear()
+        staged = _stage(primed, {f"{name}{number}.txt": f"Invented {name} {number}.".encode() for number in range(3)})
+        with _busy_index(primed):
+            reply = adoption_run.file(primed, path=staged)
+        assert reply["progress"]["filed"] == 3, reply
+        long = [wait for wait in waits if wait > lexstore._PUBLICATION_TIMEOUT_FOREGROUND]
+        assert long == [1.0] and len(waits) > 3, name
 
 
 def test_a_stop_ends_the_wait_for_a_busy_index(

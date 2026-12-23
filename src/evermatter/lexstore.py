@@ -1548,6 +1548,36 @@ _PUBLICATION_TIMEOUT_ADOPT = 5.0
 _PUBLICATION_ATTEMPT_SECONDS = 1.0
 
 
+class _RowWait:
+    """What is left, in seconds, of the wait for the publication barrier that the row writes of one call share."""
+
+    __slots__ = ("left",)
+
+    def __init__(self, left: float) -> None:
+        self.left = left
+
+
+_SHARED_ROW_WAIT: ContextVar[_RowWait | None] = ContextVar("shared_row_wait", default=None)
+
+
+@contextlib.contextmanager
+def shared_row_wait():
+    """Let the row writes and duplicate lookups of one call share one background wait for the publication barrier.
+
+    Without it each of them waits that long again, so an import of many chunks could hold the vault's boundary
+    for many waits. When the shared wait is used up, each write still tries once, as a foreground write does,
+    and a row that misses stays owed (`retry_payload_commits`). A scope inside another one shares its wait.
+    """
+    if _SHARED_ROW_WAIT.get() is not None:
+        yield
+        return
+    token = _SHARED_ROW_WAIT.set(_RowWait(_PUBLICATION_TIMEOUT_BACKGROUND))
+    try:
+        yield
+    finally:
+        _SHARED_ROW_WAIT.reset(token)
+
+
 @contextlib.contextmanager
 def _timed_barrier(barrier, timeout: float):
     """Enter `barrier`, attributing the time spent waiting for it to the in-flight call.
@@ -8523,6 +8553,17 @@ class LexicalStore:
                         raise
             yield
 
+    @contextlib.contextmanager
+    def _shared_publication_lock(self, share: _RowWait):
+        """The publication barrier within what is left of `share`, which then pays for the time it took."""
+        began = time.monotonic()
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(self._publication_lock(timeout=max(share.left, _PUBLICATION_TIMEOUT_FOREGROUND)))
+            finally:
+                share.left = max(0.0, share.left - (time.monotonic() - began))
+            yield
+
     def _maybe_publication_barrier(
         self, held: bool, *, timeout: float = _PUBLICATION_TIMEOUT_BACKGROUND
     ):
@@ -10133,15 +10174,16 @@ class LexicalStore:
 
     def upsert_paths(
         self, paths: list[Path], *, timeout: float = _PUBLICATION_TIMEOUT_FOREGROUND,
-        stop: threading.Event | None = None,
+        stop: threading.Event | None = None, share: _RowWait | None = None,
     ) -> bool:
         """Bounded inline upsert under the publication barrier.
 
         Replacing file rows is a LIVE-sidecar change, so it shares the publication
         barrier. Inline hooks and stale-parent request repair get only the short
-        foreground wait; `record_payload_commit` passes the longer one, and `stop` ends
-        a wait early. Contention, absence, or a noncurrent schema declines and schedules
-        atomic repair; this path never performs DDL or walks the corpus.
+        foreground wait; `record_payload_commit` passes the longer one, `stop` ends a
+        wait early, and `share` takes the wait from the one that a whole call shares.
+        Contention, absence, or a noncurrent schema declines and schedules atomic
+        repair; this path never performs DDL or walks the corpus.
         Returns whether the bounded row update committed.
         """
         if self._failed:
@@ -10151,7 +10193,8 @@ class LexicalStore:
 
         try:
             with (
-                self._publication_lock(timeout=timeout) if stop is None
+                self._shared_publication_lock(share) if share is not None
+                else self._publication_lock(timeout=timeout) if stop is None
                 else self._stoppable_publication_lock(timeout, stop)
             ):
                 applied = self._upsert_paths_locked(paths)
@@ -15210,6 +15253,7 @@ class LexicalStore:
         A row is written when the file's hash differs from the row's `content_hash`. That covers the payload
         hash, and also a page that kept its payload while its other text changed. A page whose file is absent
         stays missing unless `absent_is_settled`; a page that cannot be read for any other reason always does.
+        Without `timeout` the wait is the background one, or what is left of it inside `shared_row_wait`.
         """
         if self._reads_store():
             # The commit derived these rows in its own transaction. Reading a page file that store mode
@@ -15243,7 +15287,8 @@ class LexicalStore:
             return list(rel_paths)
         missing = unread if absent_is_settled else unread + absent
         wait = _PUBLICATION_TIMEOUT_BACKGROUND if timeout is None else timeout
-        if stale and not self.upsert_paths(list(stale.values()), timeout=wait, stop=stop):
+        share = _SHARED_ROW_WAIT.get() if timeout is None else None
+        if stale and not self.upsert_paths(list(stale.values()), timeout=wait, stop=stop, share=share):
             missing += list(stale)
         return missing
 

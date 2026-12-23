@@ -4311,6 +4311,7 @@ def _legacy_apply_invocation(
 
 
 @_within_hold
+@lexstore.shared_row_wait()
 def apply(
     root: Path,
     *,
@@ -5514,6 +5515,7 @@ def _expand_exports(root: Path, run: dict, budget: request_budget.RequestBudget)
 
 
 @_within_hold
+@lexstore.shared_row_wait()
 def file(
     root: Path,
     *,

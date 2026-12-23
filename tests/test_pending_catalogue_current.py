@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import test_pending_recall_delta as delta
+from test_adoption_paging import _stage
 from test_derived_identifier_egress import _govern, _principal
 from test_pending_recall_delta import _lane2_state, managed_runtime  # noqa: F401
 from test_recall_integration import _PageReadSentinel
@@ -27,10 +28,15 @@ from test_recall_integration import _PageReadSentinel
 from evermatter import (
     commands,
     derived_receipts,
+    embedding_index,
+    embeddings,
+    epistemic_graph,
     freshness,
     lexstore,
     pending_recall,
+    semantic_index,
     source_corrections,
+    writer_lease,
 )
 from evermatter import (
     find as find_module,
@@ -328,18 +334,30 @@ REL_ID = "11111111-aaaa-4aaa-8aaa-000000000001"
 PIER_ID = "11111111-aaaa-4aaa-8aaa-000000000002"
 
 
+def _vector(first: float, second: float = 0.0, *, size: int = embeddings.VECTOR_DIM) -> np.ndarray:
+    row = np.zeros(size, dtype=np.float32)
+    row[:2] = first, second
+    return row / np.linalg.norm(row)
+
+
+def _unit_vectors(vault: Path, rel: str, row: np.ndarray) -> None:
+    """Give each unit of the page as it is on disk the same vector."""
+    state = semantic_index.build_parent_index_state(vault, vault / rel)
+    embeddings.get_embedding_index(vault).upsert_semantic_units(
+        state, np.stack([row] * len(embedding_index.occurrence_rows(state))), 1.0
+    )
+
+
+def _embed_queries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
+    monkeypatch.setattr(embeddings, "embed_texts", lambda _texts, *, is_query: np.stack([_vector(1.0)]))
+
+
 def _released_with_older_evidence(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`REL` waits and only the word index holds its new text. Its vectors, unit vectors and edges hold the old one.
 
     The old rows match every query best, and there are more of them than the vector lane reads.
     """
-    from evermatter import embedding_index, embeddings, epistemic_graph, semantic_index
-
-    def vector(first: float, second: float = 0.0) -> np.ndarray:
-        row = np.zeros(embeddings.VECTOR_DIM, dtype=np.float32)
-        row[:2] = first, second
-        return row / np.linalg.norm(row)
-
     old = _text(
         "Old text zetaold.\n\n- [config] The old crane is zetaold ^crane\n\n"
         f"## Relations\n\n- supersedes [[{PIER.removesuffix('.md')}]]", identity=REL_ID,
@@ -349,18 +367,16 @@ def _released_with_older_evidence(vault: Path, monkeypatch: pytest.MonkeyPatch) 
     delta._write(vault, REL, old)
     delta._write(vault, PIER, pier)
     index = embeddings.get_embedding_index(vault)
-    index.upsert_file(REL, ["Old text zetaold."] * 200, np.stack([vector(1.0)] * 200), 1.0)
-    index.upsert_file(PIER, ["The pier bell zetapier."], np.stack([vector(0.8, 0.2)]), 1.0)
-    for rel, row in ((REL, vector(1.0)), (PIER, vector(0.8, 0.2))):
-        state = semantic_index.build_parent_index_state(vault, vault / rel)
-        index.upsert_semantic_units(state, np.stack([row] * len(embedding_index.occurrence_rows(state))), 1.0)
+    index.upsert_file(REL, ["Old text zetaold."] * 200, np.stack([_vector(1.0)] * 200), 1.0)
+    index.upsert_file(PIER, ["The pier bell zetapier."], np.stack([_vector(0.8, 0.2)]), 1.0)
+    _unit_vectors(vault, REL, _vector(1.0))
+    _unit_vectors(vault, PIER, _vector(0.8, 0.2))
     index.all_vectors()
     delta._prime(vault)
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
     related = find_module.find(vault, query="", scope="kb-only", mode="keyword", relations=["supersedes"])
     assert {hit.path for hit in related} == {REL, PIER}
-    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
-    monkeypatch.setattr(embeddings, "embed_texts", lambda _texts, *, is_query: np.stack([vector(1.0)]))
+    _embed_queries(monkeypatch)
 
     new = _text("New text zetanew.\n\n- [config] The new crane is zetanew ^crane", day=2, identity=REL_ID)
     _publish(vault, "batch-crane", (REL, old, new))
@@ -401,6 +417,56 @@ def test_the_unit_vectors_of_a_released_page_do_not_stop_the_unit_lane(
         found = _hits(tmp_path, "zetanew", mode="hybrid", result_level="unit", **options)
         [hit] = [hit for hit in found if hit["source_anchor"] == "crane"]
         assert "vector_rank" not in hit["signals"] and "zetaold" not in str(hit), options
+
+
+def test_below_the_limit_a_waiting_page_is_found_by_the_meaning_of_its_units(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The overlay holds the page, and its unit vectors already come from the text of its newest save."""
+    old = _text("Old text zetaold.", identity=REL_ID)
+    new = _text("New text zetanew.\n\n- [config] The new crane is zetanew ^crane", day=2, identity=REL_ID)
+    delta._seed_corpus(tmp_path)
+    delta._write(tmp_path, REL, new)
+    delta._write(tmp_path, PIER, _text("- [config] The bell is zetapier ^bell", title="Pier", identity=PIER_ID))
+    _unit_vectors(tmp_path, REL, _vector(1.0))
+    _unit_vectors(tmp_path, PIER, _vector(0.8, 0.2))
+    delta._write(tmp_path, REL, old)
+    delta._prime(tmp_path)
+    _embed_queries(monkeypatch)
+    _publish(tmp_path, "batch-crane", (REL, old, new))
+    _index(tmp_path, REL, new)
+    assert pending_recall.overlay(tmp_path).outcome == "ready" and _waiting(tmp_path, REL) == 1
+
+    # No word of the query is in either page, so only the vectors can find them.
+    for options in ({}, {"categories": ["config"]}):
+        found = _hits(tmp_path, "lifting gear", mode="vector", result_level="unit", **options)
+        ranks = [(hit["source_anchor"], hit["signals"]["vector_rank"]) for hit in found]
+        assert ranks == [("crane", 1), ("bell", 2)], options
+
+
+def test_the_image_vectors_of_a_released_page_give_no_evidence(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The picture of a waiting page matches best and has more rows than the lane reads."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.setattr(embeddings, "embed_clip_text", lambda _query: _vector(1.0, size=embeddings.CLIP_DIM))
+    waits, other = "Knowledge Base/Notes/buoy.png", "Knowledge Base/Notes/ship.png"
+    old, new = (_text(f"A picture of a buoy {word}.", title="Buoy", day=day) for word, day in (("one", 1), ("two", 2)))
+    delta._seed_corpus(tmp_path)
+    delta._write(tmp_path, f"{waits}.md", old)
+    delta._write(tmp_path, f"{other}.md", _text("A picture of a ship.", title="Ship"))
+    index = embeddings.get_clip_index(tmp_path)
+    index.upsert_frames(waits, [(float(at), _vector(1.0, size=embeddings.CLIP_DIM)) for at in range(1000)], 1.0)
+    index.upsert(other, _vector(0.8, 0.2, size=embeddings.CLIP_DIM), 1.0)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-buoy", (f"{waits}.md", old, new))
+    _index(tmp_path, f"{waits}.md", new)
+    _overflow(tmp_path)
+
+    found = _hits(tmp_path, "red hull", mode="vector", graph=False)
+    assert [(hit["path"], hit["signals"]["clip_rank"]) for hit in found] == [(f"{other}.md", 1)]
+    [hit] = [hit for hit in _hits(tmp_path, "buoy", mode="hybrid", graph=False) if hit["path"] == f"{waits}.md"]
+    assert not {"clip_rank", "clip_score"} & hit["signals"].keys()
 
 
 def test_the_edges_of_a_released_page_give_no_evidence(
@@ -616,3 +682,79 @@ def test_a_replaced_source_that_waits_is_not_served(
     _overflow(tmp_path)
 
     assert _search(tmp_path, "nureplaced") == []
+
+
+def _file_folder(vault: Path, manager: writer_lease.LeaseManager, files: dict[str, bytes]) -> None:
+    """Import a folder with the real `file` operation, as one saved call after the other until it is done."""
+    studio = next(command for command in commands.PRODUCT_COMMANDS if command.name == "adoption_studio")
+    staged, reply = _stage(vault, files), {"filing": "working"}
+    while reply["filing"] == "working":
+        arguments = {"action": "file", "path": staged, "continuation": reply.get("continuation")}
+        reply = manager.invoke(
+            studio, (vault,), {name: value for name, value in arguments.items() if value},
+            idempotency_key=f"{staged}:{reply.get('continuation')}",
+        )
+    assert reply["filing"] == "done" and reply["progress"]["failed"] == 0, reply
+
+
+def _ask(vault: Path, query: str, **options) -> list[dict]:
+    """The hits of the tool that an agent calls, while more pages wait than the limit."""
+    pending_recall.reset()
+    find_module.reset_page_and_result_caches()
+    assert pending_recall.overlay(vault).outcome == "degraded"
+    return commands.op_ask_memory(vault, query=query, mode="keyword", graph=False, **options)["hits"]
+
+
+def _sources(vault: Path) -> list[str]:
+    folder = vault / "Knowledge Base" / "Sources"
+    return sorted(page.relative_to(vault).as_posix() for page in folder.rglob("*.md") if page.name != "index.md")
+
+
+def test_an_imported_folder_is_found_while_many_pages_wait(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No other worker writes a row: what search finds, filing itself made findable.
+    monkeypatch.setattr(lexstore, "_schedule_runtime_catalog_repair", lambda *_args, **_kwargs: None)
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
+    vault = tmp_path / "vault"
+    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "lease-state"))
+    picture = b"\x89PNG\r\n\x1a\n" + b"invented bytes of a picture" * 40
+    delta._seed_corpus(vault)
+    delta._prime(vault)
+    _file_folder(vault, manager, {"omicronheld.png": picture})
+    [earlier] = _sources(vault)
+    _overflow(vault)
+
+    _file_folder(vault, manager, {
+        "log0.txt": b"The harbour log names omicronlog0.\n", "log1.txt": b"The harbour log names omicronlog1.\n",
+        "omicronheld copy.png": picture,
+    })
+
+    assert len(_sources(vault)) == 3
+    for number in range(2):
+        [hit] = _ask(vault, f"omicronlog{number}")
+        assert _waiting(vault, hit["path"]) >= 1 and "ref" not in hit
+        assert f"omicronlog{number}" in commands.op_get(vault, path=hit["path"])["body"]
+    assert [hit["path"] for hit in _ask(vault, "omicronheld")] == [earlier]
+
+    # A second copy adds its path to the Source of the first one, and the row write inside that save gives up at once.
+    write = lexstore.LexicalStore.upsert_paths
+    monkeypatch.setattr(
+        lexstore.LexicalStore, "upsert_paths",
+        lambda self, paths, **options: "timeout" in options and write(self, paths, **options),
+    )
+    _file_folder(vault, manager, {"again/omicronagain.png": picture})
+    assert len(_sources(vault)) == 3 and "omicronagain.png" in delta._read(vault, earlier)
+    assert _indexed_hash(vault, earlier) == delta._digest(delta._read(vault, earlier))
+    assert [hit["path"] for hit in _ask(vault, "omicronheld")] == [earlier]
+
+
+def test_a_unit_hit_of_a_released_page_keeps_its_reference(tmp_path: Path, low_limit: None) -> None:
+    text = _text("The crane.\n\n- [config] The crane lifts pilifted tons ^crane", identity=REL_ID)
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-unit", (REL, None, text))
+    _index(tmp_path, REL, text)
+    _overflow(tmp_path)
+    [hit] = _ask(tmp_path, "pilifted", result_level="unit")
+    assert hit["unit_ref"] == f"evermatter://memory/{REL_ID}#crane", hit

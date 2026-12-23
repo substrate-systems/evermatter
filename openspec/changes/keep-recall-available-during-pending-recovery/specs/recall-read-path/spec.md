@@ -185,7 +185,7 @@ Recall SHALL release a waiting page to its word lanes when the after hash of its
 
 ### Requirement: A release covers only the word lanes
 
-Only words, titles, substrings, lexical units, filters, catalogue browse and the hydration of their hits SHALL use a release. Vector, image, graph and unit-vector evidence, exact references and redaction SHALL keep the complete pending footprint. The vector and image lanes SHALL leave out every waiting page before they take their best rows. While custody is active, the response SHALL stay marked as incomplete and out of shared caches.
+Only words, titles, substrings, lexical units, filters, catalogue browse and the hydration of their hits SHALL use a release. Page-vector, image and graph evidence, exact references and redaction SHALL keep the complete pending footprint. The page-vector and image lanes SHALL leave out every waiting page, and the unit-vector lane every released page, before they take their best rows. While custody is active, the response SHALL stay marked as incomplete and out of shared caches.
 
 #### Scenario: Another index still holds the older text
 
@@ -196,6 +196,11 @@ Only words, titles, substrings, lexical units, filters, catalogue browse and the
 
 - **WHEN** a released page has a unit vector of an older text, and other pages have current unit vectors
 - **THEN** the unit lane still returns the units of the other pages
+
+#### Scenario: A page was saved a moment ago
+
+- **WHEN** the overlay holds a waiting page with its current text, and its unit vectors come from that text
+- **THEN** a search by meaning returns its units as it does for a page that does not wait
 
 #### Scenario: A word matches only in an inflected form
 
