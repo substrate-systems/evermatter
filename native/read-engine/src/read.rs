@@ -10,7 +10,7 @@
 //! The door computes the frame's `state.read` with the worker's own functions
 //! (`read_engine_client.read_frame_state`): configuration and constants, never a stage's result.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -32,6 +32,7 @@ use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
 use crate::sha256;
 use crate::shown::{self, Links, Shown};
 use crate::skill;
+use crate::skill_files::{self, Stored};
 use crate::store::{Control, Window, STORE_FILE};
 use crate::units::{self, Units};
 use crate::yaml::{self, Mode, Y};
@@ -609,22 +610,35 @@ fn plain_path(path: &str, state: &State) -> bool {
     if segments.iter().any(skipped) {
         return false;
     }
-    // Windows reads a device name up to the first dot.
-    let device = stem.split('.').next().unwrap_or_default().to_ascii_lowercase();
     // A skill has this one spelling of its file name.
-    if state.names.device_names.contains(&device) || (leaf.eq_ignore_ascii_case(skill::FILE) && *leaf != skill::FILE) {
+    if device_name(leaf, state) || (leaf.eq_ignore_ascii_case(skill::FILE) && *leaf != skill::FILE) {
         return false;
     }
+    !reserved(path, below, state)
+}
+
+/// Windows reads a device name up to the first dot.
+fn device_name(name: &str, state: &State) -> bool {
+    state.names.device_names.contains(&name.split('.').next().unwrap_or_default().to_ascii_lowercase())
+}
+
+/// Whether Evermatter keeps its own state at `path`, which is `below` the managed root. So does a name that no fold is
+/// known for.
+fn reserved(path: &str, below: &str, state: &State) -> bool {
     let under = |base: &str, value: &str| {
         value == base || value.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
     };
     let (Some(folded_below), Some(folded_path)) = (fold::name_key(below), fold::name_key(path)) else {
-        return false;
+        return true;
     };
-    let reserved = state.reserved.exact.iter().chain(&state.reserved.trees).any(|entry| {
+    state.reserved.exact.iter().chain(&state.reserved.trees).any(|entry| {
         under(entry.as_str(), &folded_below) || under(entry.as_str(), &folded_path)
-    });
-    !reserved
+    })
+}
+
+/// A file or folder name below a skill's folder that this port serves. Python lists a conflict copy of a page as a file.
+fn plain_file(name: &str, state: &State) -> bool {
+    plain_stem(name.trim_start_matches('_')) && !device_name(name, state) && !name.contains(".sync-conflict-")
 }
 
 /// No folder on the way to the page is a symlink (the resolver refuses one as an unsafe path).
@@ -973,6 +987,22 @@ impl Reader<'_> {
                 |row| row.get(0),
             )
             .map_err(self.fail(Reason::StoreError))
+    }
+
+    /// The stored pages below a folder, by their path relative to it.
+    fn below(&self, folder: &str) -> Result<BTreeMap<String, Stored>, Reason> {
+        let prefix = format!("{folder}/");
+        let mut pages = self
+            .conn
+            .prepare("SELECT path, size, revision FROM store_pages WHERE path >= ?1 AND path < ?1 || ?2")
+            .map_err(self.fail(Reason::StoreError))?;
+        let found = pages
+            .query_map([prefix.as_str(), "\u{10ffff}"], |row| {
+                Ok((row.get::<_, String>(0)?[prefix.len()..].to_owned(), Stored { size: row.get(1)?, revision: row.get(2)? }))
+            })
+            .and_then(Iterator::collect)
+            .map_err(self.fail(Reason::StoreError));
+        found
     }
 
     fn pending(&self, path: &str) -> Result<bool, Reason> {
@@ -1496,7 +1526,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         records.extend(citing);
     }
     if skill.is_some() {
-        fields.push(("skill".to_owned(), skill_block(state, &page, Some(&page.body))?));
+        let files = || folder_files(&reader, &page, &mut records);
+        fields.push(("skill".to_owned(), skill::block(&state.skills, &page.frontmatter, Some(&page.body), files)?));
     }
     Ok(served(request, &page, memory_ref, fields, records, false, revision))
 }
@@ -1529,8 +1560,35 @@ fn skill_of(page: &Page, state: &State) -> Result<Option<String>, Reason> {
     skill::name(&page.frontmatter)
 }
 
-fn skill_block(state: &State, page: &Page, body: Option<&str>) -> Result<J, Reason> {
-    skill::block(&state.skills, Path::new(&state.vault.root), &page.path, &page.frontmatter, body)
+/// The fields for the files in the folder of a skill, and a record of each, so that the worker decides their release too.
+fn folder_files(reader: &Reader, page: &Page, records: &mut Vec<Record>) -> Result<Vec<(String, J)>, Reason> {
+    let state = reader.state;
+    let folder = page.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    // The managed root holds Evermatter's own files beside the notes.
+    let Some(below) = folder.strip_prefix(&state.vault.managed_prefix) else {
+        return Err(Reason::PageUnported);
+    };
+    let head = |path: &str, bytes: usize| {
+        let sql = "SELECT substr(body, 1, ?2) FROM store_pages WHERE path = ?1";
+        reader.conn.query_row(sql, (path, bytes as i64), |row| row.get(0)).map_err(reader.fail(Reason::StoreError))
+    };
+    let listed = skill_files::list(
+        &state.skills.files, Path::new(&state.vault.root), &page.path, &reader.below(folder)?,
+        &|name| plain_file(name, state), &head,
+    )?;
+    for (path, revision) in listed.files {
+        if reserved(&path, &format!("{below}/{}", &path[folder.len() + 1..]), state) {
+            return Err(Reason::PageUnported);
+        }
+        if revision.is_some() {
+            let id = if reader.pending(&path)? { reader.claimed(&path)? } else { reader.settled_id(&path)? };
+            id.map_or(Ok(()), |id| state.current(&id))?;
+        }
+        // A file that is no page has no revision of its own.
+        let revision = revision.unwrap_or(page.revision);
+        records.push(Record { unit: path.clone(), path, revision, fragment: String::new() });
+    }
+    Ok(listed.fields)
 }
 
 /// Whether Python may add `ocr_text_available`, which it does for a picture whose text was taken out of it.
@@ -1624,7 +1682,8 @@ fn header(
     ];
     fields.extend(memory_ref.as_deref().map(|memory_ref| ("ref".to_owned(), J::str(memory_ref))));
     if skill.is_some() {
-        fields.push(("skill".to_owned(), skill_block(state, page, None)?));
+        let block = skill::block(&state.skills, &page.frontmatter, None, || Ok(Vec::new()))?;
+        fields.push(("skill".to_owned(), block));
     }
     Ok(served(request, page, memory_ref, fields, Vec::new(), true, revision))
 }
@@ -1785,7 +1844,8 @@ mod tests {
             },
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
             "sources": {"corrections": "/none", "extracted": "## Extracted text", "window": 5, "readings": "## Readings"},
-            "skills": {"follow": "Follow it.", "mode": "default", "mode_change": "Set a key.", "mode_keys": ["status"]},
+            "skills": {"follow": "Follow it.", "mode": "default", "mode_change": "Set a key.", "mode_keys": ["status"],
+                       "files": {"listed": 50, "scanned": 1000, "sniffed": 8192, "relations": ".rel"}},
             "registry": {"note_types": ""},
             "refuse_keys": ["media_type"], "refuse_header_keys": [],
             "reserved": {"exact": ["collections.sqlite"], "trees": ["face-deletion"]},

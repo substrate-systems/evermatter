@@ -1,10 +1,5 @@
 //! The `skill` field of a read whose page is a vault skill (`skill_block.for_page`): how to follow the skill and how
-//! it is offered. The port serves a skill that is on as each skill starts out, that names no other skill, and that
-//! has its folder to itself.
-
-use std::fs;
-use std::io;
-use std::path::Path;
+//! it is offered. The port serves a skill that is on as each skill starts out and that names no other skill.
 
 use serde::Deserialize;
 
@@ -12,6 +7,7 @@ use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::shown;
+use crate::skill_files;
 use crate::yaml::Y;
 
 /// `vault_skills.SKILL_FILE`, by its exact name.
@@ -29,6 +25,7 @@ pub struct Rules {
     mode_change: String,
     /// The keys that give a skill another mode.
     mode_keys: Vec<String>,
+    pub(crate) files: skill_files::Rules,
 }
 
 pub fn is_file(path: &str) -> bool {
@@ -51,19 +48,22 @@ pub fn name(frontmatter: &Y) -> Result<Option<String>, Reason> {
     if name.contains("[[") { Err(Reason::PageUnported) } else { Ok(Some(name)) }
 }
 
-/// The field, for a skill whose page is at `path` below `root`. A read of the frontmatter alone (`body` is None) says
-/// only how the skill is offered.
-pub fn block(rules: &Rules, root: &Path, path: &str, frontmatter: &Y, body: Option<&str>) -> Result<J, Reason> {
+/// The field. A read of the frontmatter alone (`body` is None) says only how the skill is offered. `files` gives the fields
+/// for the files in the skill's folder, once the rest is known to be served.
+pub fn block(
+    rules: &Rules, frontmatter: &Y, body: Option<&str>, files: impl FnOnce() -> Result<Vec<(String, J)>, Reason>,
+) -> Result<J, Reason> {
     if rules.mode_keys.iter().any(|key| frontmatter.get(key).is_some()) {
         return Err(Reason::PageUnported);
     }
     let mut fields = Vec::new();
     if let Some(body) = body {
-        if shown::targets(body)?.iter().any(|page| may_name_a_skill(page)) || !alone(&root.join(path))? {
+        if shown::targets(body)?.iter().any(|page| may_name_a_skill(page)) {
             return Err(Reason::PageUnported);
         }
         fields.push(("follow".to_owned(), J::str(&rules.follow)));
         fields.push(("skills".to_owned(), J::Arr(Vec::new())));
+        fields.extend(files()?);
     }
     fields.push(("mode".to_owned(), J::str(&rules.mode)));
     fields.push(("mode_change".to_owned(), J::str(&rules.mode_change)));
@@ -76,20 +76,4 @@ fn may_name_a_skill(page: &str) -> bool {
         Some((_, leaf)) => leaf.strip_suffix(".md").unwrap_or(leaf) == "SKILL",
         None => !page.is_empty(),
     }
-}
-
-/// Whether the skill's folder holds nothing beside its page. Python lists what else is in it, down to each file below.
-/// A page that was just saved may not have its folder yet.
-fn alone(page: &Path) -> Result<bool, Reason> {
-    let entries = match fs::read_dir(page.parent().unwrap_or(page)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
-        Err(_) => return Err(Reason::VaultLayout),
-    };
-    for entry in entries {
-        if entry.map_err(|_| Reason::VaultLayout)?.file_name() != FILE {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }

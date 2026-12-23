@@ -28,7 +28,13 @@ from test_read_page_parity import (  # noqa: F401
     vault_root,
 )
 
-from evermatter import extraction_parts, page_ids, read_engine_client, source_corrections
+from evermatter import (
+    extraction_parts,
+    page_ids,
+    read_engine_client,
+    skill_files,
+    source_corrections,
+)
 from evermatter import server as server_module
 
 pytestmark = pytest.mark.timeout(400)
@@ -132,8 +138,28 @@ OTHER_SKILLS = {
     "asked": ("disable-model-invocation: true\n", "Only when asked.", "explicit_only"),
     "steps": ("", f"First [[{WATCH}]].", "skills"),
     "titled": ("", "First [[The night watch]].", "skills"),
-    "filed": ("", "Read the table.", "files"),
 }
+
+KIT, INNER, OLD_ID = f"{SKILLS}/kit", f"{SKILLS}/kit/inner", "00000000-0000-4000-8000-0000000000b3"
+KIT_PAGES = {
+    f"{KIT}/SKILL.md": "---\nname: kit\ndescription: Keep the kit.\n---\n\nRead `references/table.md`.\n",
+    f"{KIT}/references/table.md": "# Depth table\n",
+    f"{KIT}/references/Zinc.md": "# Zinc anode\n",
+    f"{INNER}/SKILL.md": "---\nname: inner\ndescription: Another skill.\n---\n\nStand by.\n",
+    f"{INNER}/notes.md": "# Notes on knots\n",
+}
+#: Files of the folder that are no pages, in the order that the disk may not give: what each shows is in the test.
+KIT_FILES = {
+    "Zeta.txt": b"last\n", "alpha.txt": b"first\n", "scripts/__init__.py": b"", "_private/notes.txt": b"kept\n",
+    "quay.png": b"\x89PNG\xff", "references/table.md.evermatter-relations.jsonl": b"{}\n",
+    # Text whose first bytes end inside a character, and a file that is no text only later on.
+    "split.txt": b"a" * (skill_files.SNIFF_BYTES - 1) + "\u00e9".encode(), "late.bin": b"a" * skill_files.SNIFF_BYTES + b"\xff",
+    # A copy of a page that the store does not have, alone in a folder and beside another file.
+    "strays/copy.md": b"# Spare copy\n", "scripts/copy.md": b"# Spare copy\n",
+    ".hidden.txt": b"no\n", ".cache/x.txt": b"no\n", "_attachments/x.txt": b"no\n", "inner/tool.sh": b"no\n",
+}
+#: Folders with more files than the field lists, and with more than Python looks at.
+MANY, VAST = f"{SKILLS}/many", f"{SKILLS}/vast"
 
 
 def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
@@ -254,11 +280,11 @@ def test_a_skill_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
                 f"{SKILLS}/{name}/SKILL.md": f"---\nname: {name}\ndescription: Do it.\n{keys}---\n\n{text}\n"
                 for name, (keys, text, _) in OTHER_SKILLS.items()
             }
-            filed = {f"{SKILLS}/filed/references/table.md": "# Depth table\n", "Knowledge Base/Notes/Insights/Odd scalars.md": ODD}
+            linked = {"Knowledge Base/Notes/Insights/Odd scalars.md": ODD}
             captured = {f"{SOURCES}/SKILL.md": "---\ntype: source\nname: copy\ndescription: A copy.\n---\n\n# Spare copy\n"}
-            for rel, text in {**SKILLED, **others, **filed, **captured}.items():
+            for rel, text in {**SKILLED, **others, **linked, **captured}.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
-            for rel in (*SKILLED, *others, *filed, *captured):
+            for rel in (*SKILLED, *others, *linked, *captured):
                 await derived(vault_root, rel)
             replies = {}
             for rel in SKILLED:
@@ -278,5 +304,74 @@ def test_a_skill_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
                 assert (served.status, served.reason, served.reply) == ("not_served", "page_unported", None), rel
             _, served = await both(f"{SOURCES}/SKILL.md")
             assert (served.status, served.reason, served.reply) == ("not_served", "page_unported", None)
+
+    asyncio.run(scenario())
+
+
+def test_the_files_of_a_skill_are_listed_as_python_lists_them(vault_root, engine):  # noqa: F811
+    """An agent opens a script by its `ref`: a missing one is never run, and one from the wrong skill is run by mistake."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+
+    def write(path: str, content: bytes) -> None:
+        file = vault_root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content)
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+
+            async def listed(page: str) -> dict:
+                args = {"page": f"{page}/SKILL.md"}
+                oracle = await python_read(client, args, current=vault_root)
+                served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
+                same_reply(oracle, served, page)
+                files = oracle["skill"]["files"]
+                assert {f"{page}/{file['path']}" for file in files} <= {one["path"] for one in served.records}, "each is decided"
+                return oracle["skill"]
+
+            async def refused(reason: str) -> None:
+                answer = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": f"{KIT}/SKILL.md"})
+                assert (answer.status, answer.reason, answer.reply) == ("not_served", reason, None)
+
+            pages = {**KIT_PAGES, **{
+                f"{folder}/SKILL.md": f"---\nname: {name}\ndescription: Do it.\n---\n\nStand by.\n"
+                for folder, name in ((MANY, "many"), (VAST, "vast"))}}
+            for rel, text in pages.items():
+                await asyncio.to_thread(save, vault_root, rel, text)
+            for rel in pages:
+                await derived(vault_root, rel)
+            for name, content in KIT_FILES.items():
+                await asyncio.to_thread(write, f"{KIT}/{name}", content)
+            for at in range(skill_files.BLOCK_FILES + 3):
+                await asyncio.to_thread(write, f"{MANY}/{at}.txt", b"")
+            for at in range(skill_files.SCAN_MAX + 5):
+                await asyncio.to_thread(write, f"{VAST}/{at % 7}/{at}.txt", b"")
+
+            kit = await listed(KIT)
+            assert [(file["path"], "ref" in file) for file in kit["files"]] == [
+                ("_private/notes.txt", True), ("alpha.txt", True), ("late.bin", True), ("quay.png", False),
+                ("references/table.md", True), ("references/Zinc.md", True), ("scripts/__init__.py", True),
+                ("split.txt", True), ("Zeta.txt", True)]
+            many = await listed(MANY)
+            assert (many["files_omitted"], "files_omitted_exact" in many) == (3, False)
+            assert (await listed(VAST))["files_omitted_exact"] is False
+
+            # Python follows no link and lists no file with two names, so what it shows here is its own to decide.
+            link = vault_root / KIT / "link.txt"
+            for make in (link.symlink_to, link.hardlink_to):
+                make(vault_root / KIT / "alpha.txt")
+                await refused("page_unported")
+                link.unlink()
+            await listed(KIT)
+            old = f"{KIT}/references/old.md"
+            await asyncio.to_thread(save, vault_root, old, f"---\ntype: source\nexomem_id: {OLD_ID}\n---\n\n# Old quay plan\n")
+            await derived(vault_root, old)
+            await listed(KIT)
+            receipts = source_corrections.receipt_root(vault_root)
+            await asyncio.to_thread(receipts.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread((receipts / f"{OLD_ID}.json").write_text, "{}")
+            await refused("replaced")
 
     asyncio.run(scenario())
