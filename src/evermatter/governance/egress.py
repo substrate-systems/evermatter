@@ -7944,7 +7944,8 @@ def _with_unseen_paths_marked(
             return shown_items if isinstance(value, list) else getattr(type(value), "_make", tuple)(shown_items)
         return value
 
-    return canonical_governance.with_unproven_changed(result, lambda answer, proven: walked(answer, (), proven))
+    decided = frozenset(location for location, _path in _DECIDED_SLOTS.get())
+    return canonical_governance.with_unproven_changed(result, lambda answer, proven: walked(answer, (), proven | decided))
 
 
 def _with_sent_echoed(

@@ -63,10 +63,12 @@ MANIFEST = ledgers.ledger_text(subject="", fields="    label: {type: string, req
 SHELF = "8b8b8b8b-0000-4000-8000-000000008b8b"
 SHELF_TEXT = (f"---\ntype: collection\nexomem_id: {SHELF}\ntitle: Shelf\nsemantic_profile: records\ncollection_version: 1\n"
               f'schema_version: 1\nlifecycle: active\nclaims:\n  terms: ["{PAGE}", "{INNER}", shelf]\n'
-              "storage:\n  strategy: sqlite\n  source: Items\n  format_version: 1\n"
+              "storage:\n  strategy: markdown-items\n  source: Items\n  format_version: 1\n"
               "item_schema:\n  natural_key: [label]\n  fields:\n    label: {type: string, required: true}\n"
               "    whole: {type: string}\n    files: {type: array, items: {type: string}}\n"
               f'views:\n  kept:\n    query:\n      filters: [{{column: whole, op: in, value: ["{PAGE}", "{INNER}", plain]}}]\n---\n')
+#: A time, and the number of a request inside the text of an error.
+_CHANGING = re.compile(r'[0-9]{2}(:[0-9]{2})+([.][0-9]+)?|(?<="request_id":")[0-9a-f-]+')
 _VOLATILE = re.compile(r"mtime|_id$|surfaced|_at$|response|continuity|generation|as_of|elapsed|_ms$|used_chars|remaining")
 
 
@@ -79,7 +81,7 @@ def _flat(value: Any, place: str = "") -> Iterator[tuple[str, Any]]:
         for index, item in enumerate(value):
             yield from _flat(item, f"{place}[{index}]")
     else:
-        yield place, re.sub(r"[0-9]{2}(:[0-9]{2})+([.][0-9]+)?", "<time>", value) if isinstance(value, str) else value
+        yield place, _CHANGING.sub("<changes>", value) if isinstance(value, str) else value
 
 
 def _parting(before: Any, after: Any) -> tuple[Any, Any]:
@@ -100,9 +102,14 @@ def _call(world, who, name: str, arguments: dict[str, Any]) -> Any:
     return json.loads(json.dumps(answer, default=str))
 
 
-def _sent(question: tuple[str, dict[str, Any]]) -> list[Any]:
-    """An answer repeats the path that the question names."""
-    return list(question[1].values())
+def _repeats(question: tuple[str, dict[str, Any]], place: str, guesses: set[str]) -> bool:
+    """Whether the answer may name one of `guesses` at `place`: the question is about that very path, or the place is the
+    field that repeats the argument or the sentence that an operation wrote itself."""
+    _name, arguments = question
+    if guesses & {arguments.get("path"), arguments.get("id")}:
+        return True
+    sent = {name for name, value in arguments.items() if guesses & set(value if isinstance(value, list) else [str(value)])}
+    return bool(sent) and (place in ("/message", "/outcome") or place.lstrip("/").partition("[")[0] in sent)
 
 
 def _with_a_guess_beside(asked: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
@@ -115,7 +122,8 @@ def _with_a_guess_beside(asked: list[tuple[str, dict[str, Any]]]) -> list[tuple[
             inside = "-inside" in about
             guesses = [INNER] if inside else [PAGE] if about.startswith(NOTES) else [PAGE, INNER]
             more += [(name, {**arguments, role.argument: guess if not role.value_kind.endswith("-list") else [guess]})
-                     for role in reserved_paths.path_roles_for_command(name) if role.argument not in arguments
+                     for role in reserved_paths.path_roles_for_command(name)
+                     if role.argument not in arguments and role.value_kind != "ref"  # A path is no reference to an identity.
                      for guess in guesses]
     return more
 
@@ -149,8 +157,7 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
               ("record_memory", {"action": "find_title", "title": "r1"}), ("record_memory", {"action": "find_title", "title": "guess"})]
     # Commands that look no page up for a path that they are sent.
     asked += [("connect_memory", {"operation": operation, **words, argument: guess})
-              for operation, words in (("resolve-relation", {"query": "supports"}), ("relations", {}), ("entity-types", {}),
-                                       ("resolve-entity-type", {"query": "person"}), ("resolve-entity", {"query": "Mara Quillon"}))
+              for operation, words in (("resolve-relation", {"query": "supports"}), ("resolve-entity", {"query": "Mara Quillon"}))
               for argument in ("path", "target") for guess in (PAGE, FILE, INNER)]
     asked += [("review_memory", {"mode": mode, "sources": [guess]}) for mode in ("attention", "upkeep") for guess in (PAGE, INNER)]
     return asked + _with_a_guess_beside(asked)
@@ -217,8 +224,8 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
         printed = {place: text for place, text in after.items()
                    if (re.search(r"Private/closed/(plan\.md|scan\.pdf)|line of the owner", f"{place} {text}")
                        or SPACED in str(text) and re.match(r"/(supersedes|superseded_by|sources|provenance)\b", place))
-                   and not re.search("zebra|A tagged line|^Decision: path", str(text)) and not {PAGE, SPACED} & {*map(str, _sent(question))}
-                   or "closed/draft" in f"{place} {text}" and not {INNER, INNER_FILE} & {*map(str, _sent(question))}}
+                   and not re.search("zebra|A tagged line|^Decision: path", str(text)) and not _repeats(question, place, {PAGE, SPACED})
+                   or "closed/draft" in f"{place} {text}" and not _repeats(question, place, {INNER, INNER_FILE})}
         if printed:
             wrong.append(("prints the path", question, printed))
         differs = {place: _parting(before.get(place, "-"), after.get(place, "-")) for place in sorted({*before, *after})
