@@ -63,6 +63,7 @@ from . import (
     semantic_language_registry,
     semantic_units,
     sidecar_store,
+    source_corrections,
     traversal_profiles,
     unit_rows,
     view_lag,
@@ -10887,7 +10888,9 @@ class EpistemicGraphIndex:
         size = limit + 1
         mentions: list[dict[str, Any]] = []
         try:
-            view = GraphView(self.vault_root, conn, keep=reader, governed=governed)
+            view = GraphView(
+                self.vault_root, conn, keep=reader, governed=governed,
+            )
             edge_cut = "" if view.released is None else f" AND {view.released.edge('e')}"
             edges = trusted_source(conn, "graph_edges")
             pinned = store_read.request_memo(self.vault_root) is not None
@@ -10922,7 +10925,10 @@ class EpistemicGraphIndex:
                 ) -> dict[str, list[tuple[Any, ...]]]:
                     if pinned:
                         view.admit(source for source, _line in pages[target])
-                    return {target: [row for row in pages[target] if view.allowed(row[0])]}
+                    return {target: [
+                        row for row in pages[target]
+                        if view.allowed(row[0]) and not view.replaced.covers(row[0])
+                    ]}
 
                 found, open_keys = _seek_admitted(fetch, admitted, [target], want=size, size=size)
                 mentions = [
@@ -11275,12 +11281,15 @@ class EpistemicGraphIndex:
 
         if not seeds:
             return []
+        replaced = source_corrections.silence(self.vault_root)
         allowed_paths: dict[str, bool] = {}
 
         def _path_allowed(rel_path: str) -> bool:
             allowed = allowed_paths.get(rel_path)
             if allowed is None:
-                allowed = _recall_path_allowed(self.vault_root, rel_path)
+                allowed = not replaced.covers(rel_path) and _recall_path_allowed(
+                    self.vault_root, rel_path
+                )
                 allowed_paths[rel_path] = allowed
             return allowed
 
@@ -11324,7 +11333,7 @@ class EpistemicGraphIndex:
             # not placeholders.
             view = GraphView(
                 self.vault_root, conn, keep=keep, admitted=allowed_paths,
-                resolver=resolver, reads_placeholders=False,
+                resolver=resolver, reads_placeholders=False, replaced=replaced,
             )
             served_ends: dict[str, bool] = {}
 
@@ -11565,6 +11574,7 @@ class EpistemicGraphIndex:
         anchor_rel = _page_rel(anchor) if anchor else None
         # GraphView shares this operation's combined path and caller verdicts,
         # so repeated edge endpoints do not repeat admission work.
+        replaced = source_corrections.silence(self.vault_root)
         allowed_paths: dict[str, bool] = {}
 
         def _path_allowed(rel_path: str) -> bool:
@@ -11573,7 +11583,9 @@ class EpistemicGraphIndex:
                 from .published_admission import admission_of
                 from .vault_store import read as store_read
 
-                allowed = _recall_path_allowed(self.vault_root, rel_path)
+                allowed = not replaced.covers(rel_path) and _recall_path_allowed(
+                    self.vault_root, rel_path
+                )
                 if allowed and keep is not None:
                     offered = admission_of(keep)
                     allowed = (
@@ -11640,7 +11652,7 @@ class EpistemicGraphIndex:
                 self.vault_root, conn, keep=keep, admitted=allowed_paths, resolver=link_resolver,
                 # A link whose candidates are all withheld still reaches a
                 # withheld page, and `_add` drops that edge.
-                reads_placeholders=False, governed=governed,
+                reads_placeholders=False, governed=governed, replaced=replaced,
             )
             meaning = _relation_meaning(view, anchor=anchor_rel, registry_scope=registry_scope)
             if meaning is None:
@@ -12008,14 +12020,15 @@ class EpistemicGraphIndex:
         requested_keys = [str(k) for k in keys if k]
         if not requested_keys or (pages is not None and not pages):
             return UnitEdgeResult(status="available")
+        replaced = source_corrections.silence(self.vault_root)
         allowed_paths: dict[str, bool] = {}
 
         def _path_allowed(rel_path: str) -> bool:
             allowed = allowed_paths.get(rel_path)
             if allowed is None:
-                allowed = _recall_path_allowed(self.vault_root, rel_path) and (
-                    keep is None or keep(rel_path)
-                )
+                allowed = not replaced.covers(rel_path) and _recall_path_allowed(
+                    self.vault_root, rel_path
+                ) and (keep is None or keep(rel_path))
                 allowed_paths[rel_path] = allowed
             return allowed
 
@@ -12079,6 +12092,7 @@ class EpistemicGraphIndex:
                     reads_placeholders=False,
                     check=check,
                     governed=governed,
+                    replaced=replaced,
                 )
                 meaning = _relation_meaning(view, anchor=None, registry_scope=None)
                 if meaning is None:
@@ -12264,6 +12278,8 @@ class EpistemicGraphIndex:
             # each stored row.
             nodes = trusted_source(conn, "graph_node_rows")
             edges = trusted_source(conn, "graph_edges")
+            leads_on = speaking_rows(conn, view.replaced, "e.dst_key")
+            both_lead_on = speaking_rows(conn, view.replaced, "e1.dst_key", "e2.source_path")
             rows = conn.execute(
                 "SELECT n.path, n.title, n.source_hash, n.activation_signal_version, "
                 "n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
@@ -12275,7 +12291,7 @@ class EpistemicGraphIndex:
             menu_rows = {str(row[0]): row for row in rows}
             rows = [
                 row for row in rows
-                if activation.structurally_eligible(
+                if not view.replaced.covers(str(row[0])) and activation.structurally_eligible(
                     self.vault_root,
                     SimpleNamespace(
                         path=self.vault_root / str(row[0]), rel_path=str(row[0]),
@@ -12371,7 +12387,7 @@ class EpistemicGraphIndex:
                 "AS authored_match, "
                 f"{target_identity} FROM {edges} e "
                 f"JOIN {nodes} d ON d.node_key = e.dst_key AND d.kind = 'file' "
-                f"WHERE e.origin = 'wikilink' AND e.source_path IN ({placeholders})), "
+                f"WHERE e.origin = 'wikilink' AND e.source_path IN ({placeholders}){leads_on}), "
                 "ranked AS (SELECT *, ROW_NUMBER() OVER ("
                 "PARTITION BY source_path "
                 "ORDER BY producer_order, target_path, raw_relation) "
@@ -12500,7 +12516,7 @@ class EpistemicGraphIndex:
                 f"FROM {edges} e LEFT JOIN {nodes} d "
                 "ON d.node_key = e.dst_key AND d.kind = 'file' "
                 f"WHERE e.source_path IN ({placeholders}) AND e.origin = 'frontmatter' "
-                "AND e.source_anchor = ? AND e.relation_type = ? "
+                f"AND e.source_anchor = ? AND e.relation_type = ?{leads_on} "
                 "AND NOT EXISTS (SELECT 1 FROM authored p "
                 "WHERE p.source_path = e.source_path "
                 "AND p.dst_page_key = e.dst_key AND p.origin = 'markdown_relation' "
@@ -12539,7 +12555,7 @@ class EpistemicGraphIndex:
                 "AND e1.relation_type = ? "
                 "AND e2.origin = 'frontmatter' AND e2.source_anchor = ? "
                 "AND e2.relation_type = ? "
-                "AND e2.source_path <> e1.source_path "
+                f"AND e2.source_path <> e1.source_path{both_lead_on} "
                 "AND NOT EXISTS (SELECT 1 FROM authored p "
                 "WHERE p.source_path = e1.source_path "
                 "AND p.dst_page_key = ('file:' || e2.source_path) "
@@ -12563,9 +12579,12 @@ class EpistemicGraphIndex:
             from . import relation_sensor
 
             sensed_by_key = relation_sensor.sensed_rows_for(self.vault_root, selected, graph=conn)
-            retype_by_source = relation_sensor.retype_candidates_many(
-                conn, selected_registries, sensed_by_key
-            )
+            retype_by_source = {
+                source: _speaking_candidates(found, view.replaced)
+                for source, found in relation_sensor.retype_candidates_many(
+                    conn, selected_registries, sensed_by_key
+                ).items()
+            }
         except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
             return {
                 "status": "warming",
@@ -13968,10 +13987,17 @@ def graph_context(
     `governed` reads owned rows through the caller's bound store views, so a page the caller is not
     released
     spends no limit or count (`graph_released.governed_reads` binds them and says when to).
+
+    A replaced Source is left out in the same way for every caller, and leaves the owner the owner.
     """
+    replaced = source_corrections.silence(vault_root)
 
     def _allowed(rel_path: str) -> bool:
-        return _recall_path_allowed(vault_root, rel_path) and (keep is None or keep(rel_path))
+        return (
+            not replaced.covers(rel_path)
+            and _recall_path_allowed(vault_root, rel_path)
+            and (keep is None or keep(rel_path))
+        )
 
     budget = request_budget.current() if refuse_deadline else None
 
@@ -14024,6 +14050,7 @@ def graph_context(
             vault_root, conn, keep=keep, seed_keep=seed_keep, parent_records=parent_records,
             check=check_deadline if budget is not None else None,
             governed=governed,
+            replaced=replaced,
         )
         query_instance, query_definitions = _query_meaning(
             view, registry_scope=registry_scope, path=path, unit_ref=unit_ref
@@ -14302,7 +14329,7 @@ def graph_context(
             for edge in rows:
                 if not _current_record(
                     edge, parent_path=str(edge.get("source_path") or "")
-                ) or not _edge_recall_allowed(conn, vault_root, edge, keep=keep):
+                ) or not _edge_recall_allowed(conn, vault_root, edge, keep=keep, replaced=replaced):
                     continue
                 status = edge.get("registry_status")
                 if status == "unregistered":
@@ -14566,6 +14593,41 @@ def _without_settled_generics(
     ]
 
 
+def speaking_rows(
+    conn: sqlite3.Connection, replaced: source_corrections.Silence, *columns: str
+) -> str:
+    """SQL that keeps a row only where no column of `columns` names a replaced Source.
+
+    A column holds a page path or a page's node key. The rows leave before a rank, a total or a
+    `LIMIT` counts them. Without a receipt the text is empty and the query is the one it was.
+    """
+    if not replaced:
+        return ""
+    conn.create_function(
+        "exomem_is_replaced", 1,
+        lambda page: replaced.covers(str(page or "").removeprefix("file:")),
+    )
+    return "".join(f" AND NOT exomem_is_replaced({column})" for column in columns)
+
+
+def _speaking_candidates(
+    candidates: list[dict[str, Any]], replaced: source_corrections.Silence
+) -> list[dict[str, Any]]:
+    """`candidates` without the ones that join a replaced Source, or join two pages through it."""
+    if not replaced:
+        return candidates
+    return [
+        item for item in candidates
+        if not any(
+            page and replaced.covers(_page_rel(str(page)))
+            for page in (
+                item.get("from"), item.get("to"),
+                (item.get("evidence") or {}).get("shared_source"),
+            )
+        )
+    ]
+
+
 def suggest_relations(
     vault_root: Path,
     *,
@@ -14582,13 +14644,14 @@ def suggest_relations(
     warnings: list[str] = []
     page = None
     fit = relation_queue.RelationFit(vault_root)
+    replaced = source_corrections.silence(vault_root)
     # A draft has no page instance yet; its wikilink candidates read as core meanings.
     registry = relation_registry.core_registry()
     if path:
         rel = _page_rel(path)
         page = (
             find_module._CACHE.get(Path(vault_root) / rel, Path(vault_root))
-            if _recall_path_allowed(Path(vault_root), rel)
+            if not replaced.covers(rel) and _recall_path_allowed(Path(vault_root), rel)
             else None
         )
         if page is not None:
@@ -14620,6 +14683,7 @@ def suggest_relations(
         candidates.extend(
             _draft_wikilink_candidates(vault_root, draft_body, draft_title=draft_title)
         )
+    candidates = _speaking_candidates(candidates, replaced)
     if path and candidates:
         candidates = _without_settled_generics(vault_root, _page_rel(path), registry, candidates)
     if include_model_suggestions:
@@ -17629,7 +17693,10 @@ def indexed_unit_parent_path_resolution(
         return [], False
     try:
         _status, paths, _seeds, _drift_counts, work_exhausted = _current_unit_status(
-            GraphView(vault_root, conn, keep=keep, seed_keep=seed_keep), unit_ref
+            GraphView(
+                vault_root, conn, keep=keep, seed_keep=seed_keep,
+            ),
+            unit_ref,
         )
         return paths, work_exhausted
     finally:
@@ -17981,10 +18048,17 @@ class GraphView:
         parent_records: semantic_index.StoredParentRecords | None = None,
         governed: bool = False,
         exact: bool = False,
+        replaced: source_corrections.Silence | None = None,
     ) -> None:
         from .vault_store import read as store_read
 
         self.vault_root = Path(vault_root)
+        #: The replaced Sources, of which this view serves no node, unit or edge. The view asks for
+        #: them itself; a caller that must read those pages too passes `READS_REPLACED_PAGES`.
+        #: Not part of `keep`, which would make the owner a restricted reader.
+        if replaced is None:
+            replaced = source_corrections.silence(self.vault_root)
+        self.replaced = replaced
         self.conn = conn
         if exact:
             # A write can rely on an empty iterator without ever visiting a parent or edge.
@@ -18008,12 +18082,15 @@ class GraphView:
             with deciding(rel_paths) if batched else nullcontext():
                 admitted_paths = recall_policy.admitted_among(self.vault_root, rel_paths)
                 kept = self._kept_many([path for path in rel_paths if path in admitted_paths])
-                return {path: path in admitted_paths and kept[path] for path in rel_paths}
+                return {
+                    path: path in admitted_paths and kept[path] and not replaced.covers(path)
+                    for path in rel_paths
+                }
 
         self.parents = semantic_index.AdmittedParents(
             self._summaries,
             allowed=lambda rel_path: _recall_path_allowed(self.vault_root, rel_path)
-            and (self.keep is None or self.keep(rel_path)),
+            and (self.keep is None or self.keep(rel_path)) and not replaced.covers(rel_path),
             allowed_many=admitted_many,
             interpretations=self.interpretations,
             admitted=admitted,
@@ -18251,8 +18328,10 @@ class GraphView:
         return registry.has(str(edge.get("relation_type") or ""), behaviour)
 
     def serve(self, row: dict[str, Any]) -> dict[str, Any] | None:
-        """A stored node as this operation serves it; None when it is no unit here."""
+        """A stored node as this operation serves it; None for no unit, or a replaced Source's."""
         path = str(row.get("path") or "")
+        if self.replaced.covers(path):
+            return None
         if row.get("kind") == CANDIDATE_KIND:
             parent = self.parent(path)
             unit = (
@@ -18334,6 +18413,8 @@ class GraphView:
                         vault_module.PathGuard.capture(self.vault_root, rel, leaf_policy="absent")
                     except (OSError, vault_module.PathGuardError):
                         continue
+                if self.replaced.covers(rel):
+                    continue
                 if self.seed_keep is not None and not self.seed_keep(rel):
                     continue
                 if len(candidates) == UNIT_PARENT_REF_MAX_CANDIDATES:
@@ -18524,7 +18605,7 @@ class GraphView:
         def interpret(*row: Any) -> dict[str, Any] | None:
             key = str(row[0])
             if last[0] != key:
-                last[:] = [key, self.edge_row(row)]
+                last[:] = [key, self._interpreted(_edge_row_to_dict(row))]
             return last[1]
 
         def relation(*row: Any) -> str | None:
@@ -18576,7 +18657,23 @@ class GraphView:
         )
 
     def edge(self, row: dict[str, Any]) -> dict[str, Any] | None:
-        """One stored or re-derived edge as this operation serves it, or None."""
+        """One stored or re-derived edge as this operation serves it, or None.
+
+        None also for an edge that a replaced Source wrote or that has one at an end.
+        """
+        if self.replaced and any(
+            path is not None and self.replaced.covers(path)
+            for path in (
+                str(row.get("source_path") or ""),
+                self._page_at(str(row.get("src_key") or "")),
+                self._page_at(str(row.get("dst_key") or "")),
+            )
+        ):
+            return None
+        return self._interpreted(row)
+
+    def _interpreted(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        """The edge in its authoring page's own meaning, whatever page is at its end."""
         metadata = dict(row.get("metadata") or {})
         if row.get("registry_status") == CANDIDATE_STATUS:
             parent = self.parent(str(row.get("source_path") or ""))
@@ -18659,6 +18756,9 @@ class GraphView:
             row = self._land(row)
         return row
 
+    def _page_at(self, key: str) -> str | None:
+        return key.removeprefix("file:") if key.startswith("file:") else self.node_path(key)
+
     def _land(self, row: dict[str, Any]) -> dict[str, Any]:
         """Land a fragment on the unit the target page's own interpretation names."""
         self._require_current_parser()  # A stale target cannot identify a unit.
@@ -18666,7 +18766,7 @@ class GraphView:
         if "alias_anchor" in metadata:
             return self._land_alias(row, metadata)
         dst = str(row.get("dst_key") or "")
-        target_path = dst.removeprefix("file:") if dst.startswith("file:") else self.node_path(dst)
+        target_path = self._page_at(dst)
         page_key = _file_key(target_path) if target_path else dst
         target = self.parent(target_path) if target_path else None
         outcome = str(metadata.get("fragment_resolution") or "")
@@ -19679,15 +19779,21 @@ def _edge_recall_allowed(
     edge: dict[str, Any],
     *,
     keep: Callable[[str], bool] | None = None,
+    replaced: source_corrections.Silence = source_corrections.NOTHING_REPLACED,
 ) -> bool:
     """Reject an edge before it can reconstruct a suppressed endpoint.
 
     `keep` is the caller's release decision: an edge a withheld page authored,
-    or one that ends on a withheld page, is rejected like an excluded one.
+    or one that ends on a withheld page, is rejected like an excluded one, and so
+    is one with a `replaced` Source at an end.
     """
 
     def _allowed(rel_path: str) -> bool:
-        return _recall_path_allowed(vault_root, rel_path) and (keep is None or keep(rel_path))
+        return (
+            not replaced.covers(rel_path)
+            and _recall_path_allowed(vault_root, rel_path)
+            and (keep is None or keep(rel_path))
+        )
 
     source = str(edge.get("source_path") or "")
     if not _allowed(source):
@@ -19937,12 +20043,14 @@ def _shared_source_candidates(vault_root: Path, rel_path: str) -> list[dict[str,
             edge = view.edge(_edge_row_to_dict(row))
             if edge is not None and _is_relation(edge, relation):
                 mine.add(str(edge["dst_key"]))
+        mine = {key for key in mine if not view.replaced.covers(key.removeprefix("file:"))}
         rows: list[tuple[str, str]] = []
         if mine:
+            leads_on = speaking_rows(conn, view.replaced, "e.src_key")
             others = f"e.dst_key IN ({_marks(mine)}) AND e.src_key LIKE 'file:%' AND e.src_key != ?"
             rows = conn.execute(
                 f"SELECT e.src_key, e.dst_key FROM {edges} e WHERE e.relation_type = ? "
-                f"AND {others} ORDER BY e.src_key LIMIT 10",
+                f"AND {others}{leads_on} ORDER BY e.src_key LIMIT 10",
                 (relation, *sorted(mine), src_key),
             ).fetchall()
             # Candidates arrive in source order, so ten that mean the relation end the reading.

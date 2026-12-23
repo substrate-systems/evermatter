@@ -47,6 +47,7 @@ from . import (
     recall_space,
     semantic_index,
     semantic_units,
+    source_corrections,
 )
 from . import find as find_module
 from . import vault as vault_module
@@ -614,12 +615,13 @@ def _neighborhood(
     from .governance import egress
 
     visible = egress.reader_view(vault_root, purpose=purpose)
+    replaced = source_corrections.silence(vault_root)
     packed_canon = {corpus_aware._canon(p.rel_path) for p in packed_pages}
     # canon -> {"path", "directions": set, "referenced_by": set}
     neigh: dict[str, dict] = {}
 
     def _touch(target_path: str, packed_rel: str, direction: str) -> None:
-        if not recall_policy.is_recall_candidate(vault_root, vault_root / target_path):
+        if replaced.covers(target_path) or not recall_policy.is_recall_candidate(vault_root, vault_root / target_path):
             return
         if visible is not None and not visible(target_path):
             return

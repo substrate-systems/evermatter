@@ -40,6 +40,7 @@ from . import (
     find_corpus,
     lifecycle_statuses,
     note_types,
+    source_corrections,
     temporal,
 )
 from .governance import trusted_views
@@ -174,7 +175,10 @@ class Context:
         if not self._graph_view:
             from . import epistemic_graph
 
-            view = epistemic_graph.GraphView(self.vault_root, self.graph())
+            # Upkeep stores what it counts for every page; `upkeep` drops a replaced one when it serves.
+            view = epistemic_graph.GraphView(
+                self.vault_root, self.graph(), replaced=source_corrections.READS_REPLACED_PAGES,
+            )
             view.register_relation_functions()
             self._graph_view.append(view)
         return self._graph_view[0]

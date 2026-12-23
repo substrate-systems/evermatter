@@ -21,6 +21,7 @@ from . import (
     semantic_blocks,
     semantic_units,
     semantic_writes,
+    source_corrections,
     unit_references,
     vault,
 )
@@ -241,7 +242,8 @@ def _released_ranges(root: Path, view: epistemic_graph.GraphView, addresses: lis
 
 def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]], *, governed: bool = False) -> dict:
     view = epistemic_graph.GraphView(root, tx, keep=egress.restricted_release_filter(root),
-                                    check=request_budget.checkpoint, governed=governed)
+                                    check=request_budget.checkpoint, governed=governed,
+                                    replaced=source_corrections.silence(root))
     ordered = []
     ranges = {}
     selected = {}

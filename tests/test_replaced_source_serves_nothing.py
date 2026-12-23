@@ -1,0 +1,479 @@
+"""A replaced Source supplies no words and no name to any reply: only its successor speaks.
+
+A person asks to forget one thing. The page that holds it is append-only, so the assistant replaces it, as
+the refusal of an edit tells it to. A reply that still quotes the old page has forgotten nothing.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from _vault_backend import backend_writer, prepare_vault
+from _vault_backend import coordinator_url as coordinator_url
+from _vault_backend import vault_backend as vault_backend
+from test_vault_store_embeddings import install_encoder
+
+from evermatter import (
+    add,
+    capabilities,
+    commands,
+    embeddings,
+    episode_capture,
+    epistemic_graph,
+    find,
+    find_corpus,
+    find_types,
+    freshness,
+    lexstore,
+    memory_refs,
+    page_names,
+    readiness,
+    semantic_contract,
+    source_corrections,
+    upkeep,
+    working_set_index,
+    working_set_runtime,
+)
+from evermatter import vault as vault_module
+
+FORGOTTEN = "lantern choir"
+SLUG = "lantern-choir"
+KEPT = "marrow soup"
+BODY = f"""Dinner that week was {KEPT}. Odile got into the county {FORGOTTEN}.
+
+See [[Odile]].
+
+## Observations
+
+- [fact] Odile sings in the {FORGOTTEN}.
+"""
+
+Door = Callable[[Path, str], object]
+
+#: Every reply that can name or quote a page. Recall has its own test: without a served index it abstains, so its
+#: silence would prove nothing.
+DOORS: dict[str, Door] = {
+    "search": lambda v, _p: commands.op_find(v, query="Odile dinner", limit=10),
+    "search, one result": lambda v, _p: commands.op_find(v, query=f"Odile {FORGOTTEN}", limit=1),
+    "search for the thing itself": lambda v, _p: commands.op_find(v, query=FORGOTTEN, mode="keyword", limit=10),
+    "search of the whole vault": lambda v, _p: commands.op_find(v, query="Odile dinner", scope="vault", limit=10),
+    "search with context": lambda v, _p: commands.op_ask_memory(v, query="Odile dinner", deep=True),
+    "newest pages": lambda v, _p: commands.op_find(v, query="", limit=20),
+    "search for units": lambda v, _p: commands.op_find(v, query="Odile sings", limit=10, result_level="unit"),
+    "search for one unit": lambda v, _p: commands.op_find(v, query="Odile sings", limit=1, result_level="unit"),
+    "search for pages and units": lambda v, _p: commands.op_find(v, query="Odile sings", limit=10, result_level="mixed"),
+    "search by category": lambda v, _p: commands.op_find(v, query="Odile sings", limit=10, categories=["fact"]),
+    "openai search": lambda v, _p: commands.op_search(v, query="Odile dinner"),
+    "related pages": lambda v, _p: commands.op_connect_memory(v, "context", query="Odile dinner"),
+    "related pages by category": lambda v, _p: commands.op_connect_memory(v, "context", query="Odile sings", categories=["fact"]),
+    "related pages of the page": lambda v, p: commands.op_connect_memory(v, "context", path=p),
+    "related pages of the page by category": lambda v, p: commands.op_connect_memory(v, "context", path=p, categories=["fact"]),
+    "link suggestions": lambda v, _p: commands.op_suggest_links(v, draft_title="Odile", draft_body="Odile and dinner"),
+    "review list": lambda v, _p: commands.op_attention(v, categories=["unprocessed_source"], limit=50),
+    "graph": lambda v, _p: commands.op_graph_context(v, query="Odile"),
+    "graph of the page": lambda v, p: commands.op_graph_context(v, path=p),
+    "links to a page": lambda v, _p: commands.op_list_inbound_links(v, target="Odile"),
+    "audit": lambda v, _p: commands.op_audit(v, categories=["unprocessed_source"], detail="full"),
+    "audit of every kind": lambda v, _p: commands.op_audit(v, detail="full"),
+    "page read": lambda v, p: commands.op_get(v, p),
+    "page read with history": lambda v, p: commands.op_get(v, p, include_history=True),
+}
+#: A path that the caller typed is not a leak where the reply echoes it.
+ECHOES_THE_PATH = {door for door in DOORS if "of the page" in door or "page read" in door}
+
+
+@pytest.fixture(autouse=True)
+def owner(owner_scope):
+    return owner_scope
+
+
+def _names(reply: object, page: str) -> bool:
+    text = json.dumps(reply, default=str, ensure_ascii=False).lower()
+    return FORGOTTEN in text or SLUG in text.replace(page.lower(), "")
+
+
+def _named_by(vault: Path, page: str) -> set[str]:
+    """The doors whose reply quotes the page or names it."""
+    named = set()
+    for door, call in DOORS.items():
+        reply = call(vault, page)
+        if _names(reply, page) or (door not in ECHOES_THE_PATH and page.lower() in json.dumps(reply, default=str).lower()):
+            named.add(door)
+    return named
+
+
+@dataclass(frozen=True)
+class Saved:
+    path: str
+    text: str
+
+
+def _save(vault: Path, schema, *, title: str, content: str) -> Saved:
+    path = add.add(vault, schema, source_type="session", title=title, content=content).path
+    return Saved(path, (vault / path).read_text(encoding="utf-8"))
+
+
+def _replace(vault: Path, schema, old: Saved, *, content: str = f"Dinner that week was {KEPT}.\n") -> str:
+    return add.add(
+        vault, schema, source_type="session", title="Odile and dinner", content=content,
+        correction={"supersedes": old.path, "expected_hash": vault_module.content_hash((vault / old.path).read_text(encoding="utf-8")),
+                    "reason": "The person asked to forget part of it."},
+    ).path
+
+
+def test_a_replaced_source_is_named_by_no_reply(vault, source_schema, vault_backend):
+    """Catches a reply that still reads the old page, and a filter that runs after the cut and so drops the successor."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    assert _named_by(vault, old.path) == set(DOORS), "control: a door that never names the page would prove nothing"
+
+    new = _replace(vault, source_schema, old)
+    prepare_vault(vault)
+    with backend_writer(vault):
+        assert _named_by(vault, old.path) == set()
+        found = json.dumps(commands.op_find(vault, query="Odile dinner", limit=1), default=str, ensure_ascii=False)
+    assert KEPT in found and new in found  # what was not forgotten is still found, even as the only result
+    assert (vault / old.path).read_text(encoding="utf-8") == old.text  # the stored page is untouched
+
+
+def test_a_page_that_links_to_a_replaced_source_shows_no_title_for_it(vault, source_schema, vault_backend):
+    """Catches a read of another page that resolves its link and shows the title of the replaced page, which can
+    hold the very fact, or that lists the replaced page among the pages that link to it."""
+    title = f"Odile joins the {FORGOTTEN}"
+    old = _save(vault, source_schema, title=title, content=BODY.replace("[[Odile]]", "[[week-plan]]"))
+    target = old.path.removesuffix(".md")
+    decided = f"Cook for two after [[{target}]]."
+    note = "Knowledge Base/Notes/Insights/week-plan.md"
+    (vault / note).parent.mkdir(parents=True, exist_ok=True)
+    (vault / note).write_text(
+        f"---\ntitle: Week plan\nexomem_id: 5b0c7e0e-6f3b-4e0e-9d43-1f0a6f3b7c21\ntype: insight\nsummary: Two eat after [[{target}]].\n---\n\n# Week plan\n\n"
+        f"## Observations\n\n- [decision] {decided}\n", encoding="utf-8",
+    )
+    public = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public",
+    )
+
+    def replies() -> dict[str, object]:
+        _seed(vault)
+        # A read shows titles and inbound links only from memory, where a server holds them.
+        find.shared_resolver(vault)
+        vault_module.evict_inbound_index(vault)
+        vault_module.find_inbound_wikilinks(vault, note)
+        with capabilities.active_surface(public):
+            found = commands.op_find(vault, query="cook for two", mode="keyword", limit=1)
+            return {
+                "page": commands.op_read_memory(vault, note, links=True, units=True),
+                "brief": commands.op_read_memory(vault, note, brief=True),
+                "search": page_names.name_released_reply(vault, {"hits": found if isinstance(found, list) else found["hits"]}),
+            }
+
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    before = replies()
+    for name, reply in before.items():
+        assert title in json.dumps(reply, default=str), f"control: {name} shows the title before the page is replaced"
+    assert [row["path"] for row in before["page"]["links"]["inbound"]] == [old.path]
+
+    _replace(vault, source_schema, old)
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    prepare_vault(vault)
+    with backend_writer(vault):
+        after = replies()
+    for name, reply in after.items():
+        assert FORGOTTEN not in json.dumps(reply, default=str), name
+    page = after["page"]
+    assert decided in page["body"] and [unit["text"] for unit in page["units"]] == [decided]
+    assert page["links"] == {"inbound": [], "outbound": [target]}
+
+
+def test_a_title_that_both_pages_have_names_the_one_that_speaks(vault, source_schema):
+    """Catches a refusal that lists the replaced page beside its successor, which as a rule keeps the title."""
+    old = _save(vault, source_schema, title="Odile and dinner", content=BODY)
+    new = _replace(vault, source_schema, old)
+    assert page_names.resolve_page(vault, "Odile and dinner") == new
+    assert commands.op_read_memory(vault, "Odile and dinner")["path"] == new
+
+
+def test_a_replaced_page_that_did_not_change_is_read_once(vault, source_schema, monkeypatch):
+    """Catches a request that reads every replaced page again, so that each thing forgotten makes all of them slower."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    _replace(vault, source_schema, old)
+    assert source_corrections.silence(vault).covers(old.path)
+    source_corrections._HELD_IDS.clear()
+    read, get = [], find_corpus.CACHE.get
+    monkeypatch.setattr(find_corpus.CACHE, "get", lambda path, root: read.append(path) or get(path, root))
+    assert [source_corrections.silence(vault).covers(old.path) for _ in range(3)] == [True] * 3
+    assert read == [vault / old.path]
+
+
+def test_upkeep_offers_no_work_on_a_replaced_source_and_still_serves_the_owner(vault, source_schema):
+    """Catches an upkeep item about the replaced page, and an owner whom the receipt turns into a caller that pages
+    are withheld from."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    keep, withheld = upkeep._filters(vault)
+    assert upkeep._visible(keep, old.path) and not withheld
+
+    new = _replace(vault, source_schema, old)
+    keep, withheld = upkeep._filters(vault)
+    assert [upkeep._visible(keep, path) for path in (old.path, new)] == [False, True] and not withheld
+
+
+def _seed(vault: Path) -> None:
+    for scope in ("kb", "vault"):
+        freshness.seed(vault, scope, [(str(p), freshness.stat_signature(p)) for p in find._corpus_walk(vault, scope)])
+
+
+def _publish(vault: Path) -> None:
+    _seed(vault)
+    assert lexstore.get_store(vault).rebuild_atomic()
+
+
+def _warm(vault: Path) -> None:
+    """Recall abstains while its index warms, and an abstention would pass for silence."""
+    _seed(vault)
+    lexstore.ensure_fresh(vault)
+    working_set_index.WorkingSetIndex(vault).rebuild()
+
+
+def _recall(vault: Path) -> str:
+    reply = commands.op_activate_context(vault, turn="How was dinner with Odile?")
+    assert not reply.get("abstained"), reply.get("reason")
+    return json.dumps(reply, default=str, ensure_ascii=False)
+
+
+EPISODE = "ep-" + "0" * 32
+#: Recall needs a served index and a save needs a writer, which the staged store of these tests has not.
+FILE_MODE = pytest.mark.parametrize("vault_backend", ["file"], indirect=True)
+
+
+def _recap(vault: Path, schema, *, subject: str, summary: str, decided: str) -> str:
+    return commands.op_episode_memory(
+        vault, schema, action="record", episode=EPISODE, subject=subject, summary=summary, worked_on=["dinner"], decided=[decided],
+    )["source"]["path"]
+
+
+@FILE_MODE
+@pytest.mark.parametrize("held", [False, True], ids=["new process", "map held from before"])
+def test_a_replaced_recap_leaves_recall_and_its_replacement_takes_its_place(vault, source_schema, vault_backend, held):
+    """Catches the map's summary line of the old recap, also from a map built before the replacement, and a
+    replacement filed outside the recap folder, with which the whole conversation leaves the recent work."""
+    old = _recap(vault, source_schema, subject=f"Odile joins the {FORGOTTEN}", summary=f"Odile and the {FORGOTTEN}",
+                 decided=f"Odile sings in the {FORGOTTEN}")
+    text = (vault / old).read_text(encoding="utf-8")
+    working_set_runtime.reset_caches_for_tests()
+    _warm(vault)
+
+    def due() -> str:
+        return json.dumps(commands.op_audit(vault, categories=["uncompiled_episode"], detail="full"), default=str)
+
+    assert old in _recall(vault) and old in due(), "control: both name the recap before it is replaced"
+
+    new = _replace(vault, source_schema, Saved(old, text))
+    if not held:
+        working_set_runtime.reset_caches_for_tests()
+        _warm(vault)
+    after = _recall(vault)
+    for reply in (after, due()):
+        assert old not in reply and FORGOTTEN not in reply.lower() and SLUG not in reply
+    if not held:
+        assert new in after  # the conversation is still in the recent work
+    assert (vault / old).read_text(encoding="utf-8") == text
+
+
+@FILE_MODE
+def test_a_replaced_source_supplies_no_passage(vault, source_schema, monkeypatch):
+    """Catches a passage search that ranks the old text and cuts to the limit before it asks which page speaks.
+
+    `test_passage_evidence_store` has the same case on a served store.
+    """
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("KB_MCP_DISABLE_EMBEDDINGS", raising=False)
+    install_encoder(monkeypatch)
+    old = commands.op_capture_source(
+        vault, source_schema, title="Odile and dinner", source_kind="session",
+        passages=[{"key": "week", "text": f"Odile sang in the {FORGOTTEN} before dinner."}],
+    )["source"]["path"]
+    text = (vault / old).read_text(encoding="utf-8")
+
+    def found() -> list[tuple[str, str]]:
+        reply = commands.op_ask_memory(vault, query=f"Odile {FORGOTTEN} dinner", result_level="passage", limit=1)
+        return [(hit["path"], hit["passage_key"]) for hit in reply["hits"]]
+
+    def index() -> None:
+        embeddings.index_incremental(vault)
+        _publish(vault)
+        semantic_contract.warm_corpus_context(vault)
+
+    index()
+    assert found() == [(old, "week")], "control: the passage is found before it is replaced"
+    new = commands.op_capture_source(
+        vault, source_schema, title="Odile and dinner", source_kind="session",
+        passages=[{"key": "kept", "text": f"Dinner was {KEPT}."}],
+        correction={"supersedes": old, "expected_hash": vault_module.content_hash(text), "reason": "Asked to forget."},
+    )["source"]["path"]
+    index()
+    assert found() == [(new, "kept")]
+
+
+@FILE_MODE
+def test_the_replacement_of_a_recap_is_that_conversations_recap(vault, source_schema):
+    """Catches a next recap that rewrites the replaced page: the page would change, and the new words would be silent."""
+    old = _recap(vault, source_schema, subject=f"Odile joins the {FORGOTTEN}", summary="Dinner", decided="Soup")
+    text = (vault / old).read_text(encoding="utf-8")
+    reply = add.add(
+        vault, source_schema, source_type="letter", title="Odile and dinner", content=f"Dinner was {KEPT}.\n",
+        correction={"supersedes": old, "expected_hash": vault_module.content_hash(text), "reason": "Asked to forget."},
+    )
+    new = reply.path
+    assert Path(new).parent == Path(old).parent
+    assert episode_capture.filename_parts(new)[0] == episode_capture.filename_parts(old)[0]
+    assert any("filed as one" in warning for warning in reply.warnings), "the kind that the call named was not used, and it says so"
+
+    assert _recap(vault, source_schema, subject="Dinner again", summary="More soup", decided="Bread") == new
+    assert commands.op_get(vault, old)["path"] == new
+    assert "Bread" in (vault / new).read_text(encoding="utf-8")
+    assert (vault / old).read_text(encoding="utf-8") == text
+
+
+FERRY = "harbour ferry"
+#: Questions that the replaced page has no part in, over every reply that asks who the caller is or keeps a cache.
+OTHER_QUESTIONS: dict[str, Callable[[Path], object]] = {
+    "search": lambda v: commands.op_find(v, query=FERRY, mode="keyword", limit=10),
+    "search for units": lambda v: commands.op_find(v, query="ferry leaves", limit=10, result_level="unit"),
+    "search by category": lambda v: commands.op_find(v, query="ferry leaves", limit=10, categories=["decision"]),
+    "search for pages and units": lambda v: commands.op_find(v, query="ferry leaves", mode="keyword", limit=10, result_level="mixed"),
+    "search with context": lambda v: commands.op_ask_memory(v, query=FERRY, mode="keyword", deep=True),
+    "related pages": lambda v: commands.op_connect_memory(v, "context", query=FERRY, categories=["decision"]),
+    "graph": lambda v: commands.op_graph_context(v, query="ferry"),
+    "links to a page": lambda v: commands.op_list_inbound_links(v, target="Harbour"),
+    "link suggestions": lambda v: commands.op_suggest_links(v, draft_title="Ferry", draft_body="The harbour ferry"),
+}
+
+
+def _answers(vault: Path) -> dict[str, str]:
+    return {name: json.dumps(_lasting(ask(vault)), default=str, sort_keys=True) for name, ask in OTHER_QUESTIONS.items()}
+
+
+def _lasting(reply: object) -> object:
+    """A reply without its measured times, which differ between two equal calls."""
+    if isinstance(reply, dict):
+        return {key: _lasting(value) for key, value in reply.items() if key != "timings" and not str(key).endswith("_ms")}
+    return [_lasting(item) for item in reply] if isinstance(reply, list) else reply
+
+
+def _receipt(vault: Path) -> Path:
+    [receipt] = (vault_module.kb_root(vault) / "_Sources" / "corrections").glob("*.json")
+    return receipt
+
+
+def test_a_receipt_changes_no_other_answer_of_the_owner(vault, source_schema, vault_backend, monkeypatch):
+    """Catches a silence built as an admission check: every reader of one takes its caller for a restricted one, so
+    the owner loses the result cache and the evidence that only an unrestricted caller gets."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "16")
+    for number, words in enumerate(("leaves at nine", "leaves at noon", "stays in port")):
+        _save(vault, source_schema, title=f"The {FERRY} {number}",
+              content=f"The {FERRY} {words}.\n\nSee [[Harbour]].\n\n## Observations\n\n- [decision] The ferry {words}.\n")
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    _replace(vault, source_schema, old)
+    _publish(vault)
+    prepare_vault(vault)
+    receipt = _receipt(vault)
+    cached = []
+    with backend_writer(vault):
+        assert find.caller_admission(vault) is None, "the owner is asked no admission question"
+        with_receipt = _answers(vault)
+        for _call in range(2):
+            timings = find_types.FindTimings()
+            find.find(vault, query=f"{FERRY} leaves", mode="keyword", limit=10, timings=timings)
+            cached.append(timings.cache["hit"])
+        kept = receipt.read_bytes()
+        receipt.unlink()
+        without_receipt = _answers(vault)
+        receipt.write_bytes(kept)
+    assert all("ferry" in answer.lower() for answer in with_receipt.values()), "control: each question has an answer"
+    assert with_receipt == without_receipt
+    assert cached == [False, True]
+
+
+def test_a_reader_who_may_not_read_the_successor_gets_neither_page(vault, source_schema, vault_backend, monkeypatch):
+    """Catches a reply that falls back to the old page for a caller from whom the successor is withheld."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    new = _replace(vault, source_schema, old)
+    prepare_vault(vault)
+    with backend_writer(vault):
+        hits = find.find(vault, query="Odile dinner", mode="keyword", limit=10, admit_path=lambda path: path != new)
+        monkeypatch.setattr(source_corrections, "_authorizer", lambda _root: lambda path: path != new)
+        with pytest.raises(ValueError, match="NOT_FOUND"):
+            commands.op_get(vault, old.path)
+    assert not {hit.path for hit in hits} & {old.path, new}
+
+
+@FILE_MODE
+@pytest.mark.parametrize("damage", [b"", b"{not json", b'{"version": 99}'])
+def test_a_receipt_that_cannot_be_read_still_silences_its_source(vault, source_schema, damage):
+    """Catches a silence that parses the receipt and lets the old page speak again when that fails."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    _replace(vault, source_schema, old)
+    _receipt(vault).write_bytes(damage)
+    unread = {door: call for door, call in DOORS.items() if door not in ECHOES_THE_PATH}
+    assert not {door for door, call in unread.items() if _names(call(vault, old.path), old.path)}
+
+
+@FILE_MODE
+def test_a_source_that_no_index_can_place_is_still_silent(vault, source_schema, monkeypatch):
+    """Catches "could not look" taken for "nothing replaced": while the id index and its sidecar are both behind, a
+    running service cannot say which page a receipt means, and the old page spoke again."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    _replace(vault, source_schema, old)
+    _warm(vault)
+    _publish(vault)
+    monkeypatch.setattr(source_corrections, "_SILENCE", {})
+    with monkeypatch.context() as behind:
+        behind.setattr(memory_refs, "owners_by_id_without_walk", lambda *_args, **_kwargs: None)
+        behind.setattr(memory_refs, "recorded_owner_paths", lambda *_args, **_kwargs: ())
+        behind.setattr(readiness, "runtime_managed", lambda: True)
+        unplaced = source_corrections.silence(vault).unplaced
+    assert len(unplaced) == 1, "control: nothing can place the page"
+    monkeypatch.setattr(source_corrections, "_owners", lambda _root, identities: ({}, identities))
+    assert _named_by(vault, old.path) == set()
+
+
+@FILE_MODE
+@pytest.mark.parametrize("fault, problem", [
+    ("damaged", "the receipt cannot be read"), ("gone", "the replacement is gone"),
+])
+def test_the_audit_reports_a_correction_that_nothing_answers(vault, source_schema, fault, problem):
+    """Catches a correction that leaves both pages out of every reply while nobody is told."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    new = _replace(vault, source_schema, old)
+
+    def reported() -> list[dict]:
+        reply = commands.op_audit(vault, categories=["source_correction_unanswered"], detail="full")
+        assert not _names(reply, "")
+        return reply["findings"]
+
+    assert reported() == [], "control: a correction whose replacement answers is no finding"
+    receipt = _receipt(vault)
+    if fault == "damaged":
+        receipt.write_bytes(b"{not json")
+    else:
+        (vault / new).unlink()
+    [finding] = reported()
+    assert finding["path"] == receipt.relative_to(vault).as_posix() and problem in finding["detail"]
+
+
+@FILE_MODE
+def test_saving_the_forgotten_words_again_is_a_new_source(vault, source_schema):
+    """Catches a save that answers "already kept" with the replaced page, which no reply shows any more."""
+    first = commands.op_capture_source(vault, source_schema, title="Odile", content=BODY, source_kind="session")["source"]
+    old = Saved(first["path"], (vault / first["path"]).read_text(encoding="utf-8"))
+    _publish(vault)
+    again = commands.op_capture_source(vault, source_schema, title="Odile", content=BODY, source_kind="session")["source"]
+    assert again["path"] == old.path, "control: the same words are kept once"
+    _replace(vault, source_schema, old)
+    _publish(vault)
+    later = commands.op_capture_source(vault, source_schema, title="Odile", content=BODY, source_kind="session")["source"]
+    assert later["path"] != old.path and later.get("capture_outcome") != "reused"
