@@ -5226,7 +5226,7 @@ class StoreServer:
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
                       derivation.scope(self.root)):
                     outcome = sensitivity_lineage.settle(
-                        self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS, stop=self._aside)
+                        self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS, stop=self._window_stop())
         except Exception:  # noqa: BLE001 - a refused batch leaves the debt rows, and a later tick retries
             logger.warning("the sensitivity lineage of the vault store could not advance; retrying later", exc_info=True)
             return IMPORT_RETRY_SECONDS
@@ -5260,7 +5260,7 @@ class StoreServer:
             return _mutate(self.root, method, *args, _holder_kind="background", **kwargs)
 
     def _window_stop(self):
-        """The stop test of one views window: `_aside`, but only once the window has run its minimum.
+        """The stop test of one views window or lineage batch: `_aside`, but only once it has run its minimum.
 
         The clock starts at the first question, which a window asks at its entry, so a window that
         starts always does its first rows however busy the store is (`VIEWS_WINDOW_MIN_SECONDS`).

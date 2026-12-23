@@ -99,6 +99,7 @@ def store_thread(root, bound, monkeypatch, *, aside=lambda: False):
         root=root, _idle_released=lambda: False, _aside=aside,
         runtime=SimpleNamespace(path=connection.store_path(root), reader_pool=lambda: bound.handle.readers),
     )
+    thread._window_stop = partial(runtime.StoreServer._window_stop, thread)
     return partial(runtime.StoreServer._lineage_tick, thread)
 
 
@@ -818,19 +819,23 @@ def test_a_part_of_a_lineage_batch_that_fails_leaves_the_others_stored(
     assert classes(stored, SUMMARY) == ("health",)
 
 
-def test_the_naming_pass_gives_way_to_a_request_that_waits(stored, writer, monkeypatch, caplog):  # noqa: F811
-    """Defect: a request that is sent while an update names the stored items waits for the whole part of the pass."""
+def test_the_naming_pass_gives_way_to_a_request_only_after_its_minimum(stored, writer, monkeypatch, caplog):  # noqa: F811
+    """Defects: a request that is sent while an update names the stored items waited for the whole part of the pass;
+    then, with a request always waiting, each part ended after one item and the pass took hours."""
     commit(writer, {CLINIC: LABELLED, SUMMARY: cites("Visit Summary", "Clinic Visit")})
     settle_lineage(stored, writer)
     forget(writer, sensitivity_lineage.NAME_PROOF)
     items = [row[0] for row in writer.connection.execute("SELECT item_id FROM sensitivity_items ORDER BY item_id")]
-    waiting = [True]
-    tick = store_thread(stored, writer, monkeypatch, aside=lambda: waiting[0])
+    assert len(items) > 2
+    tick = store_thread(stored, writer, monkeypatch, aside=lambda: True)
 
-    for item in items[:2]:
-        assert tick() == 0.0
-        assert sensitivity_lineage._name_position(writer.connection) == (0, item), "each part ends after one item"
-    waiting[0] = False
+    monkeypatch.setattr(runtime, "VIEWS_WINDOW_MIN_SECONDS", 0.0)
+    assert tick() == 0.0
+    assert sensitivity_lineage._name_position(writer.connection) == (0, items[0]), "past its minimum a part ends"
+    monkeypatch.setattr(runtime, "VIEWS_WINDOW_MIN_SECONDS", 60.0)
+    assert tick() == 0.0
+    step, _after = sensitivity_lineage._name_position(writer.connection) or (99, None)
+    assert step > 0, "within its minimum a part goes on beside the request"
     tick_until_it_waits(tick, caplog)
     assert sensitivity_lineage._name_position(writer.connection) is None
 
