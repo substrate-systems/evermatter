@@ -2,16 +2,32 @@
 
 from __future__ import annotations
 
+import ast
 import itertools
 import random
+import re
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from linkify_it import LinkifyIt
 
-from evermatter import activation, epistemic_graph, semantic_contract, vault, working_set_index
-from evermatter.address_spans import address_spans
+from evermatter import (
+    activation,
+    artifact_role_state,
+    audit,
+    audit_fix,
+    entity_recurrence,
+    epistemic_graph,
+    overview,
+    semantic_contract,
+    semantic_writes,
+    vault,
+    working_set_index,
+)
+from evermatter.address_spans import address_spans, addresses
+from evermatter.governance import bridges
 
 _ADDRESS_CASES = (
     "See http://a.example/path, then https://b.example.com/q?x=1&y=2#top.",
@@ -53,7 +69,15 @@ _WIKILINK_PATTERNS = (
     activation._WIKILINK_RE,
     epistemic_graph._FRONTMATTER_WIKILINK,
     semantic_contract._WIKILINK_RE,
+    audit.WIKILINK_PATTERN,
+    audit_fix._YAML_WIKILINK,
+    semantic_writes.MOVE_WIKILINK_PATTERN,
+    # These three let a target run over a line end.
+    overview._WIKILINK,
+    artifact_role_state._WIKILINK,
+    bridges._WIKILINK_RE,
 )
+_MARKDOWN_LINK_PATTERNS = (entity_recurrence._MARKDOWN_LINK, bridges._MARKDOWN_LINK_RE)
 
 
 def test_address_spans_are_linkify_its_own() -> None:
@@ -62,8 +86,8 @@ def test_address_spans_are_linkify_its_own() -> None:
     composed = ("".join(rng.choice(_ADDRESS_PARTS) for _ in range(rng.randrange(1, 30))) for _ in range(1500))
     found = 0
     for text in (*_ADDRESS_CASES, *composed):
-        expected = [(match.index, match.last_index) for match in linkify.match(text) or ()]
-        assert list(address_spans(text)) == expected, repr(text)
+        expected = [(match.index, match.last_index, match.url) for match in linkify.match(text) or ()]
+        assert list(addresses(text)) == expected, repr(text)
         found += len(expected)
     assert found > 500  # the composed texts do hold addresses
 
@@ -74,8 +98,8 @@ def test_address_spans_walk_adjacent_scheme_names_as_linkify_it_does() -> None:
     for length in range(1, 6):
         for parts in itertools.product(atoms, repeat=length):
             text = "".join(parts)
-            expected = [(match.index, match.last_index) for match in linkify.match(text) or ()]
-            assert list(address_spans(text)) == expected, repr(text)
+            expected = [(match.index, match.last_index, match.url) for match in linkify.match(text) or ()]
+            assert list(addresses(text)) == expected, repr(text)
 
 
 def test_wikilink_iteration_is_finditer() -> None:
@@ -87,6 +111,101 @@ def test_wikilink_iteration_is_finditer() -> None:
             expected = [(match.span(), match.groups()) for match in pattern.finditer(text)]
             found = [(match.span(), match.groups()) for match in vault.iter_wikilinks(pattern, text)]
             assert found == expected, (pattern.pattern, text)
+
+
+def test_markdown_link_iteration_is_finditer() -> None:
+    for text in ("".join(chars) for length in range(8) for chars in itertools.product("[]()\na", repeat=length)):
+        for pattern in _MARKDOWN_LINK_PATTERNS:
+            expected = [(match.span(), match.groups()) for match in pattern.finditer(text)]
+            found = [(match.span(), match.groups()) for match in vault.iter_markdown_links(pattern, text)]
+            assert found == expected, (pattern.pattern, text)
+
+
+def test_replacing_found_links_is_sub() -> None:
+    pattern = entity_recurrence._MARKDOWN_LINK
+    for text in ("", "plain", "[a](b)", "x [a](b)[c](d) [e](f", "[[a]](b) ](c) [d](e)\n"):
+        links = vault.iter_markdown_links(pattern, text)
+        assert vault.replace_matches(text, links, lambda link: link.group(1)) == pattern.sub(r"\1", text)
+
+
+#: Scans that keep the pattern's own search, each with the reason that no page body can reach it.
+_BOUNDED_SCANS = {
+    # One `sources` entry of the frontmatter. It also refuses a target for an empty heading, which the
+    # linear walk would skip past.
+    ("entity_recurrence.py", r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]"),
+    # One wrapped line of the terminal pane.
+    ("ask.py", r"\[\[[^\]]+\]\]"),
+}
+_SCANS = frozenset({"finditer", "findall", "sub", "subn", "split", "search"})
+
+
+def _reads_over_openers(pattern: str) -> bool:
+    """Whether a link pattern reads on from each opener over the next ones, so openers cost their square."""
+    compiled = re.compile(pattern)
+    return any(
+        (match := compiled.search("a" + text)) is not None and match.span() == (1, 1 + len(text))
+        for text in ("[[a[[b]]", "[a[b](c)", "[a[b]")
+    )
+
+
+def _literal_pattern(call: ast.AST) -> str | None:
+    """The literal pattern a `re` call takes, if it reads over openers."""
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.args):
+        return None
+    module, source = call.func.value, call.args[0]
+    if not (isinstance(module, ast.Name) and module.id == "re" and isinstance(source, ast.Constant)):
+        return None
+    return source.value if isinstance(source.value, str) and _reads_over_openers(source.value) else None
+
+
+def _bound_patterns(tree: ast.AST) -> dict[str, str]:
+    return {
+        target.id: pattern
+        for node in ast.walk(tree) if isinstance(node, ast.Assign) and (pattern := _literal_pattern(node.value))
+        for target in node.targets if isinstance(target, ast.Name)
+    }
+
+
+def _opener_scans(sources: dict[str, str]) -> set[tuple[str, str]]:
+    """Each `(file, pattern)` that a scanning method applies to a pattern which reads over openers."""
+    trees = {name: ast.parse(text) for name, text in sources.items() if r"\[" in text}
+    bound = {name: _bound_patterns(tree) for name, tree in trees.items()}
+    anywhere = {constant: pattern for patterns in bound.values() for constant, pattern in patterns.items()}
+    names = re.compile(r"\b(?:" + "|".join(map(re.escape, anywhere)) + r")\b")
+    found = set()
+    for name, text in sources.items():
+        if name not in trees and not (anywhere and names.search(text)):
+            continue
+        for node in ast.walk(trees.get(name) or ast.parse(text)):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _SCANS):
+                continue
+            pattern, owner = _literal_pattern(node) or _literal_pattern(node.func.value), node.func.value
+            if isinstance(owner, ast.Name):
+                pattern = pattern or bound.get(name, {}).get(owner.id) or anywhere.get(owner.id)
+            elif isinstance(owner, ast.Attribute):
+                pattern = pattern or anywhere.get(owner.attr)
+            if pattern:
+                found.add((Path(name).name, pattern))
+    return found
+
+
+def test_no_body_scan_tries_every_opener() -> None:
+    """A link pattern whose target may hold another opener is walked with `vault.iter_wikilinks` or
+    `vault.iter_markdown_links`. One C call over a page of openers would hold the interpreter, and a
+    health probe with it, for the square of the page's length."""
+    root = Path(vault.__file__).parent
+    sources = {str(path.relative_to(root)): path.read_text(encoding="utf-8") for path in root.rglob("*.py")}
+    assert _opener_scans(sources) == _BOUNDED_SCANS
+
+
+def test_the_opener_guard_sees_each_way_to_scan() -> None:
+    pattern = r"\[\[([^\]]+)\]\]"
+    define = f'import re\nLINK = re.compile(r"{pattern}")\n'
+    for scan in ("LINK.finditer(body)", f're.sub(r"{pattern}", "", body)', f're.compile(r"{pattern}").findall(body)'):
+        assert _opener_scans({"a.py": define + scan}) == {("a.py", pattern)}, scan
+    assert _opener_scans({"a.py": define, "b.py": "import a\na.LINK.search(body)"}) == {("b.py", pattern)}
+    assert _opener_scans({"a.py": define + "iter_wikilinks(LINK, body)\nLINK.match(body)"}) == set()
+    assert _opener_scans({"a.py": 'import re\nre.findall(r"\\[\\[([^\\[\\]]+)\\]\\]", body)'}) == set()
 
 
 def _cost(scan: Callable[[str], object], text: str) -> float:
@@ -129,6 +248,9 @@ def _addresses(text: str) -> int:
         (vault.find_body_wikilinks, "[[a ", ""),
         (vault.find_body_wikilinks, "[[a|[[ ", ""),
         (vault.find_body_wikilinks, "[[|", "a]]"),
+        (entity_recurrence._markdown_text, "[", ""),
+        (entity_recurrence._markdown_text, "[[a ", ""),
+        (entity_recurrence._markdown_text, "[a](b ", ""),
     ],
 )
 def test_scan_cost_grows_with_the_page_not_its_square(
@@ -138,3 +260,38 @@ def test_scan_cost_grows_with_the_page_not_its_square(
     large = _cost(scan, _repeated(unit, 16_000, end))
     # Four times the text: a linear scan costs about 4 times as much, a quadratic one about 16.
     assert large < 8 * small, f"{small:.6f}s at 4 KB, {large:.6f}s at 16 KB"
+
+
+def _review_vault(root: Path, body: str) -> Path:
+    pages = root / "Knowledge Base" / "Notes" / "Insights"
+    pages.mkdir(parents=True)
+    dated = "---\ntype: insight\nstatus: active\nupdated: 2020-01-01\n---\n"
+    (pages / "linked.md").write_text(f"{dated}# Linked\n\nBody.\n", encoding="utf-8")
+    (pages / "linking.md").write_text(f"{dated}# Linking\n\n{body}\n", encoding="utf-8")
+    return root
+
+
+def test_the_review_audit_reads_a_page_of_open_brackets_in_linear_time(tmp_path: Path) -> None:
+    """The review pass audits every page body once a started server is quiet."""
+
+    def cost(size: int) -> float:
+        root = _review_vault(tmp_path / str(size), _repeated("[[", size))
+        return _cost(lambda _text: audit.audit(root, categories=["stale_review"]), "")
+
+    base, small, large = cost(0), cost(8_000), cost(32_000)
+    # The rest of an audit does not depend on the page. A square scan of the larger page dwarfs it.
+    assert large - base < 8 * max(small - base, base), f"{base:.4f}s empty, {small:.4f}s, {large:.4f}s"
+
+
+def test_the_review_audit_counts_links_as_the_pattern_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    link = "Knowledge Base/Notes/Insights/linked"
+    body = f"[[ [[{link}|a [[{link}]] text [[{link}#part]] `[[{link}]]` [[|{link}]]\n[[unclosed\n[[{link}]]"
+    root = _review_vault(tmp_path, body)
+
+    def findings() -> list[dict]:
+        report = audit.audit(root, categories=["stale_review"])
+        return sorted((finding.__dict__ for finding in report.findings), key=repr)
+
+    found = findings()
+    monkeypatch.setattr(vault, "iter_wikilinks", lambda pattern, text: pattern.finditer(text))
+    assert found and found == findings()
